@@ -26,8 +26,10 @@ test('SC-07: network loss/recovery keeps the same Session and xterm; Retry wakes
   });
 
   const { name } = await createAndAttach(page, expect, runtime, 'case-4618-7', 'Auto');
-  await command(page, "printf 'BEFORE-%s\\n' 4618");
-  await expect.poll(() => countInBuffer(page, 'BEFORE-4618'), { timeout: 20000 }).toBe(1);
+  // The shared assertTerminalContinuous helper pins its markers to the `-1213`
+  // expansion argument, so this BEFORE marker must use the same shape.
+  await command(page, "printf 'BEFORE-%s\\n' 1213");
+  await expect.poll(() => countInBuffer(page, 'BEFORE-1213'), { timeout: 20000 }).toBe(1);
   const originalCount = await page.evaluate(() => window.__nession4618Sockets.length);
   expect(originalCount).toBeGreaterThan(0);
 

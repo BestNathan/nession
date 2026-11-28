@@ -105,7 +105,10 @@ run(({ evidence }) => {
   ]);
   forbidSource([
     ['web/src/platform/probe/httpProbe.ts', "credentials: 'include'", 'probe must omit credentials'],
-    ['web/src/platform/probe/httpProbe.ts', 'no-cors', 'probe must never use an opaque no-cors response'],
+    // The forbidden marker is the actual fetch option, not the word: the
+    // source explains no-cors in comments, and forbidding prose is a false
+    // positive (the first staging run failed exactly this way).
+    ['web/src/platform/probe/httpProbe.ts', "mode: 'no-cors'", 'probe must never request an opaque response'],
   ]);
   const httpProbe = readSource('web/src/platform/probe/httpProbe.ts');
   if (!httpProbe.includes("credentials: 'omit'") || !httpProbe.includes("redirect: 'error'")) {
