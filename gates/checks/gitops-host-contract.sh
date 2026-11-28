@@ -6,10 +6,10 @@ source "${GATE_DIR}/../lib/common.sh"
 GATE_ID='gitops-host-contract'
 GATE_NAME='GitOps canonical hostname contract'
 GATE_COMMAND='node scripts/gitops-host-contract.mjs --root <gitops checkout>'
-GATE_SUCCESS='every managed environment renders canonical single-label bestnathan.top hosts, correct env backends, preserved nhome.local routes, canonical HTTPS/WSS config, and dormant MCP inactive'
-GATE_FAILURE='a managed environment lost its canonical host, rendered a wrong backend or foreign zone, changed nhome.local, downgraded secure transport, or activated a dormant MCP service'
-GATE_REPAIR='restore the canonical single-label host and correct environment backend in base/env ingress, keep nhome.local verbatim, name canonical HTTPS origins and WSS advertise endpoints, and leave dormant MCP unenrolled'
-GATE_OWNER='gitops branch base/nession + environments/*/nession, checked by scripts/gitops-host-contract.mjs (#4588)'
+GATE_SUCCESS='every managed environment renders canonical single-label bestnathan.top hosts, correct env backends, preserved nhome.local routes, canonical HTTPS/WSS config, dormant MCP inactive, and any MCP HTTP canary exact-host/HTTP-only/non-registry'
+GATE_FAILURE='a managed environment lost its canonical host, rendered a wrong backend or foreign zone, changed nhome.local, downgraded secure transport, activated a dormant MCP service, or the MCP HTTP canary gained TLS/redirect, moved host/path/backend, collided with legacy, or entered the Site Registry'
+GATE_REPAIR='restore the canonical single-label host and correct environment backend in base/env ingress, keep nhome.local verbatim, name canonical HTTPS origins and WSS advertise endpoints, leave dormant MCP unenrolled, and keep the HTTP canary on its reviewed non-registry host with no TLS and no redirect'
+GATE_OWNER='gitops branch base/nession + environments/*/nession, checked by scripts/gitops-host-contract.mjs (#4588, #4719 canary)'
 
 gate_check() {
   gate_require_command node "Install Node.js to run the GitOps hostname contract." || return $?

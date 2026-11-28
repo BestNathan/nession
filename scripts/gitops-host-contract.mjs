@@ -16,7 +16,11 @@
 //     endpoint in the rendered deployment config, with nhome.local preserved;
 //   - the staging MCP endpoint enrolled with its canonical host and exact /mcp
 //     path, the production MCP ingress present but DORMANT (not enrolled), and
-//     no MCP service created in the staging-01/preprod dormant lanes.
+//     no MCP service created in the staging-01/preprod dormant lanes;
+//   - the optional inert MCP HTTP canary (#4719): a separate Ingress with the
+//     reviewed non-registry host, no TLS block, no ssl-redirect, the exact
+//     /mcp path and the staging MCP backend. It must never collide with the
+//     legacy MCP host or enter the Site Registry.
 //
 // It does not read a cluster, apply anything, activate DNS, or change TLS.
 // Certificate ownership / readiness / retirement is owned by
@@ -24,6 +28,7 @@
 // shared with scripts/gitops-storage-contract.mjs (one parser owner).
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parseYamlDocuments } from './gitops-storage-contract.mjs';
 
 const ZONE = 'bestnathan.top';
@@ -38,6 +43,20 @@ const ENV_META = {
   staging: { suffix: '-staging', prefix: 'staging-', dot: 'staging.' },
   'staging-01': { suffix: '-staging-01', prefix: 'staging-01-', dot: 'staging-01.' },
   preprod: { suffix: '-preprod', prefix: 'preprod-', dot: 'preprod.' },
+};
+
+// Optional inert HTTP canary (#4719). It proves Higress HTTP (NodePort 31693)
+// routing/auth behavior for the MCP backend without the load-bearing legacy
+// TLS/redirect path. The host is deliberately not a Site Registry site and has
+// no published DNS; nitops#18 keeps it denied at the public router. Absence is
+// allowed (the canary is a temporary probe instrument), but when the manifest
+// is present every property below is pinned.
+const STAGING_MCP_CANARY = {
+  file: 'ingress-canary.yaml',
+  name: 'nession-mcp-staging-canary',
+  host: 'staging-canary-nession.bestnathan.top',
+  service: 'nession-mcp-staging',
+  port: '9090',
 };
 
 function fail(message) {
@@ -75,6 +94,26 @@ function readTreeFile(root, relative) {
 function optionalTreeFile(root, relative) {
   const full = path.join(root, relative);
   return fs.existsSync(full) ? fs.readFileSync(full, 'utf8') : null;
+}
+
+function repoRoot() {
+  return path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+}
+
+// Site Registry hosts are owned by this repository's reviewed registry. The
+// canary must stay outside it: a registry entry would enroll the host in the
+// protected Cloudflare/AdGuard workflows, turning a probe into a site.
+function siteRegistryHosts() {
+  const relative = 'scripts/ci/site-registry/registry.json';
+  const full = path.join(repoRoot(), relative);
+  if (!fs.existsSync(full)) fail('missing site registry: ' + relative);
+  const registry = JSON.parse(fs.readFileSync(full, 'utf8'));
+  const hosts = new Set();
+  for (const site of Array.isArray(registry.sites) ? registry.sites : []) {
+    if (typeof site?.fqdn === 'string') hosts.add(site.fqdn);
+    if (typeof site?.legacyFqdn === 'string') hosts.add(site.legacyFqdn);
+  }
+  return hosts;
 }
 
 function documents(text, relative) {
@@ -261,7 +300,7 @@ function configContract(root, environment, errors) {
   }
 }
 
-function mcpContract(root, errors) {
+function mcpContract(root, errors, lines, registryHosts) {
   // staging MCP: enrolled, canonical host, exact /mcp, correct backend.
   const stagingDir = 'environments/staging/mcp';
   const stagingKustomization = `${stagingDir}/kustomization.yaml`;
@@ -272,6 +311,7 @@ function mcpContract(root, errors) {
   }
   const [stagingIngress] = documents(readTreeFile(root, `${stagingDir}/ingress.yaml`), `${stagingDir}/ingress.yaml`);
   checkMcpIngress(stagingIngress, 'staging-mcp-nession.bestnathan.top', 'nession-mcp-staging', 'staging/mcp', errors);
+  canaryContract(root, stagingResources, stagingIngress, errors, lines, registryHosts);
 
   // production MCP: manifest present with the canonical host, but DORMANT —
   // not enrolled until #4529 prerequisites and the operational gate are met.
@@ -290,6 +330,83 @@ function mcpContract(root, errors) {
     if (fs.existsSync(path.join(root, `environments/${environment}/mcp`))) {
       errors.push(`${environment}/mcp: dormant lane must not create an MCP service`);
     }
+  }
+}
+
+function canaryContract(root, resources, legacyIngress, errors, lines, registryHosts) {
+  const stagingDir = 'environments/staging/mcp';
+  const relative = `${stagingDir}/${STAGING_MCP_CANARY.file}`;
+  const text = optionalTreeFile(root, relative);
+  const enrolled = resources.includes(STAGING_MCP_CANARY.file);
+  if (text === null) {
+    if (enrolled) errors.push(`${relative}: enrolled in kustomization but the manifest is missing`);
+    return;
+  }
+  if (!enrolled) {
+    errors.push(`${relative}: present but not enrolled in ${stagingDir}/kustomization.yaml`);
+  }
+  const where = 'staging/mcp/canary';
+  const docs = documents(text, relative);
+  if (docs.length !== 1 || docs[0]?.kind !== 'Ingress') {
+    errors.push(`${where}: must contain exactly one Ingress document`);
+    return;
+  }
+  const ingress = docs[0];
+  if (String(ingress.metadata?.name ?? '') !== STAGING_MCP_CANARY.name) {
+    errors.push(`${where}: Ingress name ${JSON.stringify(ingress.metadata?.name ?? '')} != ${STAGING_MCP_CANARY.name}`);
+  }
+  if (String(ingress.spec?.ingressClassName ?? '') !== 'higress') {
+    errors.push(`${where}: ingressClassName must be higress`);
+  }
+  const tls = ingress.spec?.tls;
+  if (Array.isArray(tls) ? tls.length > 0 : tls !== undefined) {
+    errors.push(`${where}: must not declare a TLS block (inert HTTP canary)`);
+  }
+  const annotations = ingress.metadata?.annotations ?? {};
+  if (String(annotations['higress.io/ssl-redirect'] ?? '') !== 'false') {
+    errors.push(`${where}: higress.io/ssl-redirect must be "false" (the probe must not redirect)`);
+  }
+  if (String(annotations['higress.io/upstream-read-timeout'] ?? '') !== '86400') {
+    errors.push(`${where}: higress.io/upstream-read-timeout must be "86400"`);
+  }
+  const domain = splitList(String(annotations['higress.io/domain'] ?? '').replace(/ /g, ','));
+  if (domain.length !== 1 || domain[0] !== STAGING_MCP_CANARY.host) {
+    errors.push(`${where}: higress.io/domain ${JSON.stringify(domain)} != [${STAGING_MCP_CANARY.host}]`);
+  }
+  const rules = ingress.spec?.rules ?? [];
+  const hosts = rules.map((rule) => String(rule?.host ?? ''));
+  if (hosts.length !== 1 || hosts[0] !== STAGING_MCP_CANARY.host) {
+    errors.push(`${where}: hosts ${JSON.stringify(hosts)} != [${STAGING_MCP_CANARY.host}]`);
+  }
+  const legacyHosts = new Set((legacyIngress?.spec?.rules ?? []).map((rule) => String(rule?.host ?? '')));
+  if (legacyHosts.has(STAGING_MCP_CANARY.host)) {
+    errors.push(`${where}: host collides with the load-bearing legacy MCP ingress`);
+  }
+  if (!isSingleLabelCanonical(STAGING_MCP_CANARY.host)) {
+    errors.push(`${where}: canary host is not a single-label ${ZONE} name`);
+  }
+  const publishedHosts = registryHosts ?? siteRegistryHosts();
+  if (publishedHosts.has(STAGING_MCP_CANARY.host)) {
+    errors.push(`${where}: canary host is in the Site Registry — the canary must stay unpublished`);
+  }
+  const paths = [];
+  for (const rule of rules) {
+    for (const p of rule?.http?.paths ?? []) paths.push(p);
+  }
+  if (paths.length !== 1) {
+    errors.push(`${where}: expected exactly one path, found ${paths.length}`);
+  }
+  for (const p of paths) {
+    if (String(p?.path ?? '') !== '/mcp' || String(p?.pathType ?? '') !== 'Exact') {
+      errors.push(`${where}: path ${p?.path}/${p?.pathType} != /mcp Exact`);
+    }
+    if (String(p?.backend?.service?.name ?? '') !== STAGING_MCP_CANARY.service ||
+        String(p?.backend?.service?.port?.number ?? '') !== STAGING_MCP_CANARY.port) {
+      errors.push(`${where}: backend ${p?.backend?.service?.name}:${p?.backend?.service?.port?.number} != ${STAGING_MCP_CANARY.service}:${STAGING_MCP_CANARY.port}`);
+    }
+  }
+  if (!errors.some((error) => error.startsWith(where + ':'))) {
+    lines.push(`${where}: ${STAGING_MCP_CANARY.host} is an inert HTTP /mcp canary (no TLS, no redirect, not in Site Registry)`);
   }
 }
 
@@ -319,7 +436,7 @@ function checkMcpIngress(ingress, host, service, where, errors) {
   }
 }
 
-export function checkGitOpsHosts(root) {
+export function checkGitOpsHosts(root, { registryHosts = null } = {}) {
   const errors = [];
   const lines = [];
   for (const environment of MANAGED) {
@@ -331,7 +448,7 @@ export function checkGitOpsHosts(root) {
     }
     configContract(root, environment, errors);
   }
-  mcpContract(root, errors);
+  mcpContract(root, errors, lines, registryHosts);
   return { environments: MANAGED, lines, errors };
 }
 
@@ -443,6 +560,45 @@ spec:
 `;
 }
 
+function mcpCanaryIngressYaml({
+  name = STAGING_MCP_CANARY.name,
+  host = STAGING_MCP_CANARY.host,
+  domain = host,
+  service = STAGING_MCP_CANARY.service,
+  port = STAGING_MCP_CANARY.port,
+  path = '/mcp',
+  pathType = 'Exact',
+  sslRedirect = '"false"',
+  readTimeout = '"86400"',
+  tls = false,
+} = {}) {
+  const tlsBlock = tls
+    ? `  tls:\n    - hosts:\n        - ${host}\n      secretName: nession-mcp-staging-tls\n`
+    : '';
+  return `apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: ${name}
+  annotations:
+    higress.io/domain: "${domain}"
+    higress.io/ssl-redirect: ${sslRedirect}
+    higress.io/upstream-read-timeout: ${readTimeout}
+spec:
+  ingressClassName: higress
+${tlsBlock}  rules:
+    - host: ${host}
+      http:
+        paths:
+          - path: ${path}
+            pathType: ${pathType}
+            backend:
+              service:
+                name: ${service}
+                port:
+                  number: ${port}
+`;
+}
+
 function fixtureTree() {
   const tree = {};
   for (const role of Object.keys(ROLES)) {
@@ -481,10 +637,12 @@ kind: Kustomization
 namespace: nession
 resources:
 - ingress.yaml
+- ingress-canary.yaml
 - service.yaml
 `;
   tree['environments/staging/mcp/ingress.yaml'] =
     mcpIngressYaml('staging-mcp-nession.bestnathan.top', 'nession-mcp-staging');
+  tree['environments/staging/mcp/ingress-canary.yaml'] = mcpCanaryIngressYaml();
   tree['environments/production/mcp/kustomization.yaml'] =
     `apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
@@ -509,14 +667,15 @@ function writeTree(root, tree) {
 export function selfTest() {
   const os = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'gitops-host-contract-'));
   const cases = [];
-  const run = (name, mutate, expectReject) => {
+  let rejections = 0;
+  const run = (name, mutate, expectReject, options = {}) => {
     const root = path.join(os, name.replace(/[^a-z0-9]+/gi, '-'));
     const tree = fixtureTree();
     if (mutate) mutate(tree);
     writeTree(root, tree);
     let errors = [];
     try {
-      errors = checkGitOpsHosts(root).errors;
+      errors = checkGitOpsHosts(root, options).errors;
     } catch (error) {
       errors = [error.message];
     }
@@ -524,6 +683,7 @@ export function selfTest() {
     if (rejected !== expectReject) {
       fail(`self-test ${name}: expected ${expectReject ? 'rejection' : 'acceptance'}, got ${JSON.stringify(errors)}`);
     }
+    if (expectReject) rejections += 1;
     cases.push(name);
     fs.rmSync(root, { recursive: true, force: true });
   };
@@ -575,6 +735,53 @@ export function selfTest() {
     tree['environments/staging/mcp/ingress.yaml'] =
       tree['environments/staging/mcp/ingress.yaml'].replace('pathType: Exact', 'pathType: Prefix');
   }, true);
+  run('staging-mcp-ingress-unenrolled', (tree) => {
+    tree['environments/staging/mcp/kustomization.yaml'] =
+      tree['environments/staging/mcp/kustomization.yaml'].replace('- ingress.yaml\n', '');
+  }, true);
+  run('canary-absent', (tree) => {
+    delete tree['environments/staging/mcp/ingress-canary.yaml'];
+    tree['environments/staging/mcp/kustomization.yaml'] =
+      tree['environments/staging/mcp/kustomization.yaml'].replace('- ingress-canary.yaml\n', '');
+  }, false);
+  run('canary-tls-block', (tree) => {
+    tree['environments/staging/mcp/ingress-canary.yaml'] = mcpCanaryIngressYaml({ tls: true });
+  }, true);
+  run('canary-ssl-redirect-true', (tree) => {
+    tree['environments/staging/mcp/ingress-canary.yaml'] = mcpCanaryIngressYaml({ sslRedirect: '"true"' });
+  }, true);
+  run('canary-ssl-redirect-absent', (tree) => {
+    tree['environments/staging/mcp/ingress-canary.yaml'] =
+      tree['environments/staging/mcp/ingress-canary.yaml'].replace('    higress.io/ssl-redirect: "false"\n', '');
+  }, true);
+  run('canary-host-not-reviewed', (tree) => {
+    tree['environments/staging/mcp/ingress-canary.yaml'] =
+      mcpCanaryIngressYaml({ host: 'staging-mcp-canary-nession.bestnathan.top' });
+  }, true);
+  run('canary-host-uses-legacy-host', (tree) => {
+    tree['environments/staging/mcp/ingress-canary.yaml'] =
+      mcpCanaryIngressYaml({ host: 'staging-mcp-nession.bestnathan.top' });
+  }, true);
+  run('canary-host-published', null, true, {
+    registryHosts: new Set([STAGING_MCP_CANARY.host]),
+  });
+  run('canary-wrong-backend', (tree) => {
+    tree['environments/staging/mcp/ingress-canary.yaml'] =
+      mcpCanaryIngressYaml({ service: 'nession-mcp-production' });
+  }, true);
+  run('canary-prefix-path', (tree) => {
+    tree['environments/staging/mcp/ingress-canary.yaml'] = mcpCanaryIngressYaml({ pathType: 'Prefix' });
+  }, true);
+  run('canary-name-not-explicit', (tree) => {
+    tree['environments/staging/mcp/ingress-canary.yaml'] = mcpCanaryIngressYaml({ name: 'nession-mcp-staging' });
+  }, true);
+  run('canary-not-enrolled', (tree) => {
+    tree['environments/staging/mcp/kustomization.yaml'] =
+      tree['environments/staging/mcp/kustomization.yaml'].replace('- ingress-canary.yaml\n', '');
+  }, true);
+  run('canary-enrolled-file-missing', (tree) => {
+    delete tree['environments/staging/mcp/ingress-canary.yaml'];
+  }, true);
   run('missing-canonical-https-origin', (tree) => {
     tree['environments/staging/nession/patch-server-env.yaml'] =
       tree['environments/staging/nession/patch-server-env.yaml']
@@ -602,7 +809,8 @@ export function selfTest() {
   }, true);
 
   fs.rmSync(os, { recursive: true, force: true });
-  return `gitops-host-contract self-test: baseline accepted and ${cases.length - 1} regressions rejected`;
+  return `gitops-host-contract self-test: ${cases.length} cases proven ` +
+    `(${cases.length - rejections} accepted, ${rejections} regressions rejected)`;
 }
 
 // ---------------------------------------------------------------------------
@@ -632,7 +840,8 @@ function main() {
     return;
   }
   console.log('gitops-host-contract: ' + result.environments.length +
-    ' environments render canonical single-label hosts, preserved nhome.local, dormant MCP inactive');
+    ' environments render canonical single-label hosts, preserved nhome.local, dormant MCP inactive, ' +
+    'and any MCP HTTP canary inert');
 }
 
 if (import.meta.url === 'file://' + process.argv[1]) {
