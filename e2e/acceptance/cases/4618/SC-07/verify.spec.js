@@ -25,7 +25,12 @@ test('SC-07: network loss/recovery keeps the same Session and xterm; Retry wakes
     });
   });
 
-  const { name } = await createAndAttach(page, expect, runtime, 'case-4618-7', 'Auto');
+  // P2P (not 'Auto'): the shared helper clicks the mode button by /^<mode>\b/,
+  // which is ambiguous with the PathChoices "Auto" row button — the first
+  // staging run failed on that strict-mode collision (SC-07 receipt @ cfcefc1).
+  // P2P direct attach to the fast advertised candidate is the route this SC
+  // exercises (incremental candidate reachability + recovery).
+  const { name } = await createAndAttach(page, expect, runtime, 'case-4618-7', 'P2P');
   // The shared assertTerminalContinuous helper pins its markers to the `-1213`
   // expansion argument, so this BEFORE marker must use the same shape.
   await command(page, "printf 'BEFORE-%s\\n' 1213");
