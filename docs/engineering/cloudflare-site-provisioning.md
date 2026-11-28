@@ -228,8 +228,9 @@ The read-only `public-plan` job also runs
 [cloudflare-ssl-readback.mjs](../../scripts/ci/cloudflare-ssl-readback.mjs) with
 the same protected public-provider token and uploads
 `site-ssl-readback-<environment>`. It only GETs the zone SSL setting, the
-Universal SSL setting, the `ssl` and `http_origin` ruleset entrypoints and the
-reviewed site's DNS record. A missing permission is recorded as `denied` with
+Universal SSL setting, the `http_config_settings` (Configuration Rules) and
+`http_request_origin` (Origin Rules) entrypoints, Page Rules and the reviewed
+site's DNS record. A missing permission is recorded as `denied` with
 the Cloudflare error code instead of failing the plan; the artifact is the
 evidence used to decide whether a host-scoped Full (strict) configuration rule
 can be applied. This readback never mutates Cloudflare; the scoped apply is a
