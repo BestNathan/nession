@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 46166177022,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "feat/4618-network-probe-recovery",
+    "target_sha": "61b0f467f1b066643e0bf7dda49a4b8aed1ae93c",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/46166177022",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "c7fdc96d47d9e333c75be98113e05e72aaed373b06da34bda0ec8f8f7172a7c2"
+  },
+  "record": "runs/2026-11-28/46166177022-1/scenario/terminal-attach-resume-1.json",
+  "execution_id": "0422bdeca77920793540d799ed875d037ff80d5e62384cae70294642a549ed21"
+}
