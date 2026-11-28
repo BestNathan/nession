@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "01b8a187f12d228429390e29851d5cd365cdcae78c96e16dd799628682be8c0a",
+  "run_id": 46167761691,
+  "run_attempt": 1,
+  "issue": 4618,
+  "criterion": "SC-07",
+  "criterion_text": "Controlled Chromium visible/foreground/offline/online and slow-candidate scenario shows incremental reachability, preserves Workspace/xterm and existing Session ID, exits spinner when all recovery budgets exhausted, manual Retry triggers rediscovery; successful recovery needs no page reload/login.",
+  "stage": "staging",
+  "target_sha": "5d22ae7fc294fee8ed8e49c7e9ecdc407280cdd8",
+  "contract_sha256": "3999b29bde0c05b9950c722486db3e3e4e776c54438e077d82486e0fff34e4a4",
+  "case_revision": "5d22ae7fc294fee8ed8e49c7e9ecdc407280cdd8",
+  "case_tree_sha": "f8cb99477027437a4346be41918dbaca2c4098a6",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Fail",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-28T16:59:22.199Z",
+  "finished_at": "2026-11-28T16:59:38.901Z",
+  "duration_ms": 16702,
+  "verifiers": [
+    {
+      "type": "browser",
+      "entry": "verify.spec.js",
+      "result": "Fail",
+      "summary": "Playwright assertions failed at foreground-resume-browser.cjs:112:55",
+      "evidence": [],
+      "execution": {
+        "discovered": 1,
+        "passed": 0,
+        "failed": 1,
+        "skipped": 0,
+        "flaky": 0,
+        "assertions": 31
+      },
+      "duration_ms": 5775,
+      "exit_code": 1
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46167761691,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "5d22ae7fc294fee8ed8e49c7e9ecdc407280cdd8",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46167761691",
+    "record_path": "runs/2026-11-28/46167761691-1/4618/SC-07.json",
+    "source_result_sha256": "f663f39b876041a14076ac458240f25169073f8e3c2901d757232d7361e4b446"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46167761691-1",
+    "sha256": "f663f39b876041a14076ac458240f25169073f8e3c2901d757232d7361e4b446",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46167761691",
+    "durability": "time-limited; object archival not configured"
+  }
+}
