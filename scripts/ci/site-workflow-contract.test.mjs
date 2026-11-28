@@ -135,6 +135,14 @@ test('plan jobs are read-only; apply jobs require an authenticated reviewed plan
   assert.ok(jobSection('lan-apply').includes('SITE_READY_SITES'));
 });
 
+test('public plan includes a read-only SSL/ruleset readback artifact', () => {
+  const section = jobSection('public-plan');
+  assert.ok(section.includes('SITE_SSL_OUT'));
+  assert.ok(section.includes('scripts/ci/cloudflare-ssl-readback.mjs'));
+  assert.ok(section.includes('site-ssl-readback-'));
+  assert.equal(section.includes("inputs.action == 'apply'"), false);
+});
+
 test('verify job executes the full deterministic site contract suite', () => {
   const section = jobSection('verify');
   for (const file of [
@@ -146,6 +154,7 @@ test('verify job executes the full deterministic site contract suite', () => {
     'scripts/ci/site-registry/gateway-rollout.test.mjs',
     'scripts/ci/site-registry/retire-origin-ca.test.mjs',
     'scripts/ci/issue-cloudflare-origin-ca.test.mjs',
+    'scripts/ci/cloudflare-ssl-readback.test.mjs',
     'scripts/ci/site-workflow-contract.test.mjs'
   ]) {
     assert.ok(section.includes(file), file);
