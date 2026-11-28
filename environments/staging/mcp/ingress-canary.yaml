@@ -1,0 +1,56 @@
+# Inert HTTP-only MCP canary route (#4719).
+#
+# Purpose: prove the Higress HTTP listener (NodePort 31693) routing/auth
+# behavior for the MCP backend WITHOUT touching the load-bearing legacy TLS
+# path in ingress.yaml. The public path stays on `nodePort :80 -> 308` until the
+# #4588 retirement prerequisites are met; this canary is a separate host that
+# has no DNS record and is denied at every public/LAN entrypoint.
+#
+# Host ownership: `staging-canary-nession.bestnathan.top` is NOT a Site Registry
+# site, has no Cloudflare/AdGuard record (the protected site workflow only
+# manages reviewed registry sites), and the nitops public router deny regex
+# rejects it with 444 (BestNathan/nitops#18, tests/router/test-nession-policy.sh).
+# Reuse that reviewed name; do not invent a new bestnathan.top host here.
+#
+# Probe (direct Higress HTTP, forced Host; expected 401/405, never 308):
+#   curl -s -o /dev/null -w '%{http_code}\n' \
+#     -H 'Host: staging-canary-nession.bestnathan.top' \
+#     http://<higress-node-ip>:31693/mcp
+#
+# Invariants (enforced by scripts/gitops-host-contract.mjs on main):
+# - exact canary host, exact /mcp path, backend nession-mcp-staging:9090;
+# - no spec.tls block, `higress.io/ssl-redirect: "false"` (HTTP is the point);
+# - the host never appears in scripts/ci/site-registry/registry.json;
+# - the legacy ingress.yaml (TLS + ssl-redirect) remains untouched.
+# Do not merge this route with the legacy ingress, add TLS here, or publish DNS
+# for the canary host. ArgoCD applying this Ingress does not change any live
+# route: the canary host has no published resolution.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: nession-mcp-staging-canary
+  labels:
+    app: nession
+    component: mcp
+    env: staging
+    canary: mcp-http
+  annotations:
+    higress.io/domain: "staging-canary-nession.bestnathan.top"
+    # The canary exists to exercise the HTTP listener; any redirect would
+    # recreate the legacy behavior this probe is meant to exclude.
+    higress.io/ssl-redirect: "false"
+    # Same long-running streaming convention as the legacy MCP ingress.
+    higress.io/upstream-read-timeout: "86400"
+spec:
+  ingressClassName: higress
+  rules:
+    - host: staging-canary-nession.bestnathan.top
+      http:
+        paths:
+          - path: /mcp
+            pathType: Exact
+            backend:
+              service:
+                name: nession-mcp-staging
+                port:
+                  number: 9090
