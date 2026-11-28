@@ -222,6 +222,19 @@ completion). A stale plan fails closed. Partial provider failure is observable
 per site; successful independent changes are never automatically undone, and
 AdGuard failure is not hidden by Cloudflare success.
 
+### Read-only SSL/ruleset readback (#4719)
+
+The read-only `public-plan` job also runs
+[cloudflare-ssl-readback.mjs](../../scripts/ci/cloudflare-ssl-readback.mjs) with
+the same protected public-provider token and uploads
+`site-ssl-readback-<environment>`. It only GETs the zone SSL setting, the
+Universal SSL setting, the `ssl` and `http_origin` ruleset entrypoints and the
+reviewed site's DNS record. A missing permission is recorded as `denied` with
+the Cloudflare error code instead of failing the plan; the artifact is the
+evidence used to decide whether a host-scoped Full (strict) configuration rule
+can be applied. This readback never mutates Cloudflare; the scoped apply is a
+separate owner-approved action.
+
 ## Approvals
 
 [approvals.json](../../scripts/ci/site-registry/approvals.json) records reviewed

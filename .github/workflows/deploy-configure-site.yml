@@ -62,6 +62,8 @@ on:
     branches: [main]
     paths:
       - 'scripts/ci/site-registry/**'
+      - 'scripts/ci/cloudflare-ssl-readback.mjs'
+      - 'scripts/ci/cloudflare-ssl-readback.test.mjs'
       - 'scripts/ci/configure-cloudflare-site.mjs'
       - 'scripts/ci/configure-adguard-dns.mjs'
       - 'scripts/ci/site-dns-tunnel.sh'
@@ -106,6 +108,7 @@ jobs:
             scripts/ci/site-registry/gateway-rollout.test.mjs \
             scripts/ci/site-registry/retire-origin-ca.test.mjs \
             scripts/ci/issue-cloudflare-origin-ca.test.mjs \
+            scripts/ci/cloudflare-ssl-readback.test.mjs \
             scripts/ci/site-workflow-contract.test.mjs
           node scripts/ci/site-registry/site-registry.mjs validate
           node scripts/ci/site-registry/edge-policy.mjs check-fixture
@@ -287,6 +290,26 @@ jobs:
           done
           echo "### Public DNS plan ($TARGET_ACTION, environment $TARGET_ENVIRONMENT)" >> "$GITHUB_STEP_SUMMARY"
           echo 'Sanitized receipt uploaded; origin IP and token are never logged.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Read-only Cloudflare SSL and ruleset readback (protected public site)
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.environment || 'staging' }}
+          SITE_SELECTION: ${{ inputs.site || 'all' }}
+          SOURCE_SHA: ${{ github.sha }}
+          CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          SITE_SSL_OUT: ${{ runner.temp }}/site-ssl-readback.json
+        run: |
+          set -euo pipefail
+          GITOPS_REVISION="$(git -C gitops rev-parse HEAD)"
+          export GITOPS_REVISION
+          node scripts/ci/cloudflare-ssl-readback.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: site-ssl-readback-${{ inputs.environment || 'staging' }}
+          path: ${{ runner.temp }}/site-ssl-readback.json
+          if-no-files-found: ignore
+          retention-days: 90
       - uses: actions/upload-artifact@v4
         with:
           name: site-plan-public-${{ inputs.environment || 'staging' }}
