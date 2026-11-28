@@ -16,6 +16,14 @@ const READABLE = 'readable';
 const DENIED = 'denied';
 const ERROR = 'error';
 
+// Ruleset Engine phases that can carry a host-scoped SSL/origin override.
+// `ssl` and `http_origin` are not valid phase names (Cloudflare returns 400
+// unknown phase); the live phases are Configuration Rules and Origin Rules.
+export const RULESET_PHASES = Object.freeze({
+  config: 'http_config_settings',
+  origin: 'http_request_origin'
+});
+
 function permissionForStatus(status) {
   if (status >= 200 && status < 300) return READABLE;
   if (status === 401 || status === 403) return DENIED;
@@ -114,8 +122,9 @@ export async function buildReadback({ token, zoneId, site, sourceSha, gitopsRevi
   const paths = {
     ssl_setting: '/zones/' + zoneId + '/settings/ssl',
     universal_ssl: '/zones/' + zoneId + '/ssl/universal/settings',
-    ssl_phase: '/zones/' + zoneId + '/rulesets/phases/ssl/entrypoint',
-    origin_phase: '/zones/' + zoneId + '/rulesets/phases/http_origin/entrypoint',
+    config_phase: '/zones/' + zoneId + '/rulesets/phases/' + RULESET_PHASES.config + '/entrypoint',
+    origin_phase: '/zones/' + zoneId + '/rulesets/phases/' + RULESET_PHASES.origin + '/entrypoint',
+    page_rules: '/zones/' + zoneId + '/pagerules',
     dns_record: '/zones/' + zoneId + '/dns_records?name=' + encodeURIComponent(site.hostname)
   };
   const endpoints = {};
@@ -154,13 +163,23 @@ export async function buildReadback({ token, zoneId, site, sourceSha, gitopsRevi
         endpoints.universal_ssl.permission === READABLE
           ? endpoints.universal_ssl.result ?? null
           : null,
-      ssl_phase:
-        endpoints.ssl_phase.permission === READABLE
-          ? sanitizeRuleset(endpoints.ssl_phase.result)
+      config_phase:
+        endpoints.config_phase.permission === READABLE
+          ? sanitizeRuleset(endpoints.config_phase.result)
           : null,
       origin_phase:
         endpoints.origin_phase.permission === READABLE
           ? sanitizeRuleset(endpoints.origin_phase.result)
+          : null,
+      page_rules:
+        endpoints.page_rules.permission === READABLE && Array.isArray(endpoints.page_rules.result)
+          ? endpoints.page_rules.result.map(rule => ({
+              id: rule.id ?? null,
+              targets: rule.targets ?? null,
+              actions: rule.actions ?? null,
+              status: rule.status ?? null,
+              priority: rule.priority ?? null
+            }))
           : null,
       dns_record: record
         ? {
@@ -220,8 +239,8 @@ async function main() {
   console.log(
     'ssl-readback: site=' + readback.site + ' host=' + readback.hostname +
     ' ssl=' + p.ssl_setting + ' universal=' + p.universal_ssl +
-    ' ssl_phase=' + p.ssl_phase + ' origin_phase=' + p.origin_phase +
-    ' dns=' + p.dns_record
+    ' config_phase=' + p.config_phase + ' origin_phase=' + p.origin_phase +
+    ' page_rules=' + p.page_rules + ' dns=' + p.dns_record
   );
 }
 
