@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "a5b7dd8075c26e864b96c163e0af0737d865c3c9",
+  "run_id": 46180675999,
+  "run_attempt": 1,
+  "plan_digest": "e29cbf95e23f621650f9a8b77f83000f39deb34a0d50c2397809c5af4c644c15",
+  "artifact_digest": "sha256:7c5de2bf4c40e260768f1bb67b58e431138704125584e244467c6cb1b68526d1",
+  "results": [
+    {
+      "id": "attach-critical-path",
+      "result": "Pass",
+      "discovered": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 27
+    }
+  ]
+}
