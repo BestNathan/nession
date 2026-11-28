@@ -9,6 +9,29 @@ Cloudflare Full (strict) origin TLS, HTTP redirect, and actual authenticated
 Streamable HTTP requests have passed. A 404 from the operator's origin Nginx
 is not a positive MCP endpoint test (#3945).
 
+## Inert HTTP canary (#4719)
+
+`ingress-canary.yaml` adds a separate `nession-mcp-staging-canary` Ingress on
+`staging-canary-nession.bestnathan.top`, an unpublished non-registry host that
+the nitops public router denies with 444 (BestNathan/nitops#18,
+`tests/router/test-nession-policy.sh`). It has **no `tls` block** and
+`higress.io/ssl-redirect: "false"`, so a forced-Host request to the Higress HTTP
+NodePort reaches the MCP backend with normal auth handling (expected 401/405),
+instead of the legacy `:80 -> 308` redirect. The legacy `ingress.yaml` (TLS +
+redirect) is unchanged and remains load-bearing.
+
+Direct probe (not a rollout; it does not activate public/LAN traffic):
+
+```sh
+curl -s -o /dev/null -w '%{http_code}\n' \
+  -H 'Host: staging-canary-nession.bestnathan.top' \
+  http://<higress-node-ip>:31693/mcp
+```
+
+Do not publish DNS for the canary host, add TLS to it, merge it into the legacy
+Ingress, or add it to the Site Registry; `scripts/gitops-host-contract.mjs` on
+`main` pins those invariants.
+
 ## Config ownership: GitOps only (user decision 2026-11-19)
 
 `mcp.toml` is a checked-in, **nonsecret** file under this directory. Its

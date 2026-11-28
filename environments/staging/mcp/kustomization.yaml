@@ -18,6 +18,7 @@ resources:
 - deployment.yaml
 - service.yaml
 - ingress.yaml
+- ingress-canary.yaml
 
 # Non-secret standalone MCP config lives only in this GitOps source file.
 # Keep the default Kustomize content hash so config edits roll the MCP Pod.
