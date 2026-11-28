@@ -126,6 +126,18 @@ cert-manager, deletes a shared Secret, restarts gost/WireGuard outside a
 separately approved maintenance window, or changes unrelated ingress redirect/TLS
 semantics globally. Canary first; HK must not depend on the SLB.
 
+### Inert Higress HTTP canary
+
+The Nession GitOps off-path probe is a separate Ingress,
+`environments/staging/mcp/ingress-canary.yaml` (name
+`nession-mcp-staging-canary`, host `staging-canary-nession.bestnathan.top`).
+It has no `tls` block, `higress.io/ssl-redirect: "false"`, the exact `/mcp`
+path and the staging MCP backend. The host is not a Site Registry site, has no
+Cloudflare/AdGuard record, and nitops#18 keeps it denied with `444` at the
+legacy router. `gitops-host-contract` pins these invariants whenever the manifest
+is present. The legacy `ingress.yaml` TLS/redirect remains untouched; the canary
+does not activate public/LAN traffic and a green PR is not a rollout.
+
 ## Operational evidence checklist
 
 All items below are **Pending** until an authorized operator produces the
