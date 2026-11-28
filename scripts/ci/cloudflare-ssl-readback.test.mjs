@@ -5,10 +5,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  RULESET_PHASES,
   selectPublicSite,
   summarizeEndpoint,
   sanitizeRuleset
 } from './cloudflare-ssl-readback.mjs';
+
+test('uses valid Cloudflare Ruleset Engine phase names', () => {
+  assert.deepEqual(RULESET_PHASES, {
+    config: 'http_config_settings',
+    origin: 'http_request_origin'
+  });
+});
 
 function site(overrides = {}) {
   return {
