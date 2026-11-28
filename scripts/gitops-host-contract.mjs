@@ -300,7 +300,7 @@ function configContract(root, environment, errors) {
   }
 }
 
-function mcpContract(root, errors, lines) {
+function mcpContract(root, errors, lines, registryHosts) {
   // staging MCP: enrolled, canonical host, exact /mcp, correct backend.
   const stagingDir = 'environments/staging/mcp';
   const stagingKustomization = `${stagingDir}/kustomization.yaml`;
@@ -311,7 +311,7 @@ function mcpContract(root, errors, lines) {
   }
   const [stagingIngress] = documents(readTreeFile(root, `${stagingDir}/ingress.yaml`), `${stagingDir}/ingress.yaml`);
   checkMcpIngress(stagingIngress, 'staging-mcp-nession.bestnathan.top', 'nession-mcp-staging', 'staging/mcp', errors);
-  canaryContract(root, stagingResources, stagingIngress, errors, lines);
+  canaryContract(root, stagingResources, stagingIngress, errors, lines, registryHosts);
 
   // production MCP: manifest present with the canonical host, but DORMANT —
   // not enrolled until #4529 prerequisites and the operational gate are met.
@@ -333,7 +333,7 @@ function mcpContract(root, errors, lines) {
   }
 }
 
-function canaryContract(root, resources, legacyIngress, errors, lines) {
+function canaryContract(root, resources, legacyIngress, errors, lines, registryHosts) {
   const stagingDir = 'environments/staging/mcp';
   const relative = `${stagingDir}/${STAGING_MCP_CANARY.file}`;
   const text = optionalTreeFile(root, relative);
@@ -385,7 +385,8 @@ function canaryContract(root, resources, legacyIngress, errors, lines) {
   if (!isSingleLabelCanonical(STAGING_MCP_CANARY.host)) {
     errors.push(`${where}: canary host is not a single-label ${ZONE} name`);
   }
-  if (siteRegistryHosts().has(STAGING_MCP_CANARY.host)) {
+  const publishedHosts = registryHosts ?? siteRegistryHosts();
+  if (publishedHosts.has(STAGING_MCP_CANARY.host)) {
     errors.push(`${where}: canary host is in the Site Registry — the canary must stay unpublished`);
   }
   const paths = [];
@@ -435,7 +436,7 @@ function checkMcpIngress(ingress, host, service, where, errors) {
   }
 }
 
-export function checkGitOpsHosts(root) {
+export function checkGitOpsHosts(root, { registryHosts = null } = {}) {
   const errors = [];
   const lines = [];
   for (const environment of MANAGED) {
@@ -447,7 +448,7 @@ export function checkGitOpsHosts(root) {
     }
     configContract(root, environment, errors);
   }
-  mcpContract(root, errors, lines);
+  mcpContract(root, errors, lines, registryHosts);
   return { environments: MANAGED, lines, errors };
 }
 
@@ -667,14 +668,14 @@ export function selfTest() {
   const os = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'gitops-host-contract-'));
   const cases = [];
   let rejections = 0;
-  const run = (name, mutate, expectReject) => {
+  const run = (name, mutate, expectReject, options = {}) => {
     const root = path.join(os, name.replace(/[^a-z0-9]+/gi, '-'));
     const tree = fixtureTree();
     if (mutate) mutate(tree);
     writeTree(root, tree);
     let errors = [];
     try {
-      errors = checkGitOpsHosts(root).errors;
+      errors = checkGitOpsHosts(root, options).errors;
     } catch (error) {
       errors = [error.message];
     }
@@ -757,10 +758,13 @@ export function selfTest() {
     tree['environments/staging/mcp/ingress-canary.yaml'] =
       mcpCanaryIngressYaml({ host: 'staging-mcp-canary-nession.bestnathan.top' });
   }, true);
-  run('canary-host-in-registry', (tree) => {
+  run('canary-host-uses-legacy-host', (tree) => {
     tree['environments/staging/mcp/ingress-canary.yaml'] =
       mcpCanaryIngressYaml({ host: 'staging-mcp-nession.bestnathan.top' });
   }, true);
+  run('canary-host-published', null, true, {
+    registryHosts: new Set([STAGING_MCP_CANARY.host]),
+  });
   run('canary-wrong-backend', (tree) => {
     tree['environments/staging/mcp/ingress-canary.yaml'] =
       mcpCanaryIngressYaml({ service: 'nession-mcp-production' });
