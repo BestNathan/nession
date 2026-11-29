@@ -53,7 +53,29 @@ function cliHelp(stack) {
   return String(help.stdout || '') + '\n' + String(help.stderr || '');
 }
 
+/**
+ * `enter` may answer `pending`: the launch line was sent, but the resulting
+ * conversation is not verified yet, and the contract says to read status
+ * rather than enter again. The id in that reply is the id to settle on.
+ */
+function enteredId(reply, label) {
+  if (!reply || !reply.conversation_id) {
+    throw new Error(label + ' returned no conversation id: ' + oneLine(JSON.stringify(reply)));
+  }
+  return reply.conversation_id;
+}
+
 runLive(async ({ evidence }) => {
+  try {
+    return await liveBody({ evidence });
+  } catch (error) {
+    // The acceptance contract requires a single-line failure summary; Node's
+    // assertion diff and settleClaude's pane dump are multiline.
+    throw new Error(oneLine(error && error.message ? error.message : String(error), 4000));
+  }
+});
+
+async function liveBody({ evidence }) {
   const sha = targetSha();
   const stack = await startLiveStack();
   try {
@@ -62,10 +84,10 @@ runLive(async ({ evidence }) => {
     const help = cliHelp(stack);
 
     const first = await enter(stack, 'new');
-    assert.equal(first.status, 'entered', 'a fresh conversation was not entered: ' + JSON.stringify(first));
-    assert.ok(first.conversation_id, 'enter(new) did not verify an actual id');
-    const id1 = first.conversation_id;
-    await settleClaude(stack, { expectedConversationId: id1 });
+    const id1 = enteredId(first, 'enter(new)');
+    // A pending launch is truthful, not a failure: settle the returned id.
+    const started = await settleClaude(stack, { expectedConversationId: id1 });
+    assert.equal(started.conversation_id, id1, 'status did not observe the started conversation id');
     await seedConversation(stack, id1);
 
     const seeded = await directRead(stack, id1, { limit: 50 });
@@ -75,7 +97,7 @@ runLive(async ({ evidence }) => {
       type: 'runtime',
       value:
         'exact SHA ' + sha + ': CLI ' + stack.cli.requested + ' (resolved ' + version +
-        '); status verified start id ' + id1 + '; a direct conversation_id read needed no Session and returned the seeded page',
+        '); enter(new) answered ' + first.status + ' for id ' + id1 + ' and status verified that id; a direct conversation_id read needed no Session and returned the seeded page',
     });
 
     // A shell cwd change, then resume the same conversation from the new cwd.
@@ -88,7 +110,8 @@ runLive(async ({ evidence }) => {
       return stack.capture().includes(other) ? true : null;
     }, { timeoutMs: 20_000, intervalMs: 500 });
     const resumed = await enter(stack, 'resume', id1);
-    assert.equal(resumed.status, 'entered', 'resume after cwd drift did not enter: ' + JSON.stringify(resumed));
+    assert.equal(enteredId(resumed, 'enter(resume)'), id1,
+      'resume after cwd drift did not address the requested conversation');
     await settleClaude(stack, { expectedConversationId: id1 });
     const afterCwd = await status(stack);
     assert.equal(afterCwd.conversation_id, id1, 'status lost the actual id after a cwd change');
@@ -101,9 +124,8 @@ runLive(async ({ evidence }) => {
 
     // Controlled /clear: the in-process path must observe a new actual id.
     const cleared = await enter(stack, 'new');
-    assert.equal(cleared.status, 'entered', 'in-process /clear was not verified: ' + JSON.stringify(cleared));
-    const id2 = cleared.conversation_id;
-    assert.ok(id2 && id2 !== id1, 'the cleared conversation did not change identity');
+    const id2 = enteredId(cleared, 'in-process /clear');
+    assert.ok(id2 !== id1, 'the cleared conversation did not change identity');
     await settleClaude(stack, { expectedConversationId: id2 });
     assert.equal((await status(stack)).conversation_id, id2);
     const current = await sessionRead(stack);
@@ -127,7 +149,8 @@ runLive(async ({ evidence }) => {
 
     // /resume back to the persisted conversation.
     const back = await enter(stack, 'resume', id1);
-    assert.equal(back.status, 'entered', '/resume did not enter: ' + JSON.stringify(back));
+    assert.equal(enteredId(back, 'enter(resume)'), id1,
+      '/resume did not address the requested conversation');
     await settleClaude(stack, { expectedConversationId: id1 });
     assert.equal((await status(stack)).conversation_id, id1);
     const sessionNow = await sessionRead(stack);
@@ -211,4 +234,4 @@ runLive(async ({ evidence }) => {
   } finally {
     await stack.stop();
   }
-});
+}
