@@ -159,20 +159,13 @@ runLive(async ({ evidence }) => {
         oneLine(error.message) + '; pane:\n' + lastLines(stack.capture(), 24),
       );
     }
-    const forkAdvertised = /--fork-session|\/fork\b/.test(help);
-    let fork = 'not-advertised';
-    if (forkAdvertised) {
-      // Only drive /fork when this build advertises it. The resulting id is
-      // recorded as observed; no guessed command is ever sent.
-      stack.sendLiteral('/fork');
-      const idle = await waitForStatus(
-        stack,
-        (value) => value.process === 'running' && value.activity === 'idle',
-        'idle after /fork',
-        120_000,
-      );
-      fork = 'observed id ' + String(idle.conversation_id);
-    }
+    const forkAdvertised = /--fork-session/.test(help);
+    // The installed CLI advertises fork only as the `--fork-session` resume
+    // flag, not as an interactive slash command. Record that observed surface
+    // rather than sending an unverified `/fork` into the live Session.
+    const fork = forkAdvertised
+      ? 'advertised via --fork-session; not driven by the interactive Session contract'
+      : 'not-advertised';
     evidence.push({
       type: 'runtime',
       value: 'CLI ' + version + ' external semantics: /compact=' + compact +
