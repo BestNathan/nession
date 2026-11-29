@@ -13,6 +13,23 @@ test('fixture-only, web-only, rust-only and terminal protocol diffs',()=>{
   assert.deepEqual(flags(['crates/nession-agent/src/session/runtime.rs']),{...none,rust:true,native:true});
   assert.deepEqual(flags(['crates/nession-protocol/src/contracts/terminal/v1.rs','web/src/generated/protocol/a.ts']),{...none,rust:true,web:true,tooling:true,native:true});
 });
+test('product Skill bundles are embedded Rust and native build inputs (#4579)',()=>{
+  // `include_bytes!` compiles every published Markdown file into the binary, so a
+  // Skill-only diff must still select the Rust and native proofs; otherwise a
+  // prose edit could reach a release without either build being verified.
+  for(const p of [
+    'skills/nession/SKILL.md',
+    'skills/nession/references/upgrade.md',
+    'crates/nession-claude-code/skills/nession-claude/SKILL.md',
+  ]){
+    assert.deepEqual(flags([p]),{...none,rust:true,native:true},p);
+    assert.equal(explain([p]).unknownPaths.length,0,p);
+  }
+  assert.equal(explain(['skills/nession/SKILL.md']).reasons.rust[0].rule,'embedded-skill-asset');
+  // A page that merely documents Skills is ordinary documentation, not an input.
+  assert.deepEqual(flags(['docs/skills.md']),none);
+});
+
 test('native macOS runtime family selects native-binary crates and their CI owners (#4584)',()=>{
   // Positive: the native runtime crates and the two workflows that own the
   // native job select native proof.

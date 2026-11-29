@@ -247,6 +247,7 @@ impl StandaloneConfig {
             max_concurrent_calls: self.mcp.max_concurrent_calls,
             allowed_origins: self.mcp.allowed_origins.clone(),
             allowed_hosts,
+            page_size: crate::protocol::DEFAULT_PAGE_SIZE,
         }
     }
 

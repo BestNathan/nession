@@ -35,6 +35,33 @@ pub struct McpToolDescriptor {
     pub output_schema: serde_json::Value,
 }
 
+/// The product Skill one capability owner publishes (`#4579`).
+///
+/// This is an **announcement, not content**: the bundle's bytes stay with its
+/// owner and never travel in a manifest. A receiver that can prove it holds the
+/// exact same package — same owner identity, same owner version, same content
+/// digest — may publish the Skill on that owner's behalf; one that cannot
+/// advertises nothing for that root and says why. The fields are all derived
+/// from the packaged bytes at the owner's catalog, so an Agent cannot advertise a
+/// package that disagrees with what it serves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct McpSkillAnnouncement {
+    /// The stable capability owner, identical to its Tool `provider` identity.
+    pub owner_id: String,
+    /// The owner build version that packaged the bytes.
+    pub owner_version: String,
+    /// The Skill root directory name, e.g. `nession-claude`.
+    pub root_name: String,
+    /// `sha256:<64 lowercase hex>` over every packaged path and byte.
+    pub content_digest: String,
+    /// The packaged file count, including `SKILL.md`.
+    pub file_count: u32,
+    /// The total packaged bytes.
+    pub byte_size: u64,
+}
+
 /// What one Agent's Extensions contribute to the shared MCP endpoint.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -44,6 +71,14 @@ pub struct McpToolManifest {
     pub manifest_version: u32,
     /// Contributed Tools in composition order.
     pub tools: Vec<McpToolDescriptor>,
+    /// Product Skills the same owners publish, in composition order.
+    ///
+    /// Absent from a manifest written before `#4579`, which deserializes to an
+    /// empty list: an Agent with no Skill contribution still contributes its
+    /// Tools exactly as before, and a Server that cannot prove a bundle publishes
+    /// no Skill for it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<McpSkillAnnouncement>,
 }
 
 impl McpToolManifest {
@@ -52,6 +87,16 @@ impl McpToolManifest {
         Self {
             manifest_version: MCP_TOOL_MANIFEST_VERSION,
             tools,
+            skills: Vec::new(),
+        }
+    }
+
+    /// A version-1 manifest over the given Tools and Skill announcements.
+    pub fn with_skills(tools: Vec<McpToolDescriptor>, skills: Vec<McpSkillAnnouncement>) -> Self {
+        Self {
+            manifest_version: MCP_TOOL_MANIFEST_VERSION,
+            tools,
+            skills,
         }
     }
 
