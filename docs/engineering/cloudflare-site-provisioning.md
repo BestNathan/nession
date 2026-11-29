@@ -44,9 +44,14 @@ GitOps manifest that declares its hosts.
 
 - All Server/Agent/UI sites are **private**, including staging-01/preprod.
 - Only `staging-mcp` and `production-mcp` are in the public allowlist.
-  `production-mcp` is declared but **not enabled**: its ingress is not enrolled
-  (#4529 pilot); activation requires a reviewed registry change, ingress
-  enrollment and an explicit approval.
+  `production-mcp` is enabled by the separately approved public activation
+  #4751 (linked from the internal-only pilot #4529 and the gateway parent
+  #4719), with a `public-activate` approval bound to the exact registry content
+  hash. Enabling the registry entry does not itself publish DNS: the protected
+  `Deploy / Configure Site` production plan/apply/`ssl-apply` runs, the distinct
+  nitops HK certificate delivery and the nsible HK vhost are separate
+  owner-gated operational steps, and every live item stays Pending until its
+  receipt exists.
 - `nhome.local` and unrelated `bestnathan.top` services are entirely out of
   scope and preserved.
 
@@ -73,9 +78,10 @@ Cluster: Service -> Service
 The registry remains the single hostname/visibility/enabled/path authority.
 [gateway-policy.mjs](../../scripts/ci/site-registry/gateway-policy.mjs) renders
 and validates the cross-repository policy artifact: explicit ownership per hop,
-the public eligible/active split (`production-mcp` eligible but disabled),
-exact `/mcp` public paths, private-host and wildcard denial, no HK→SLB chain,
-no Higress business TLS and no public NodePort. Consumers pin the exact reviewed
+the public eligible/active split (both MCP sites eligible; activation follows
+the reviewed `enabled` flag plus approval), exact `/mcp` public paths,
+private-host and wildcard denial, no HK→SLB chain, no Higress business TLS and
+no public NodePort. Consumers pin the exact reviewed
 Nession SHA; the checked-in fixture is a contract template, not a pinned
 artifact. Route fixtures for private/disabled exposure, wildcard authorization,
 HK→SLB chaining or Higress TLS dependency fail deterministically.

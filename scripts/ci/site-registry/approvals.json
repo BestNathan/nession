@@ -14,6 +14,21 @@
       "issue": 3963,
       "lineage": true,
       "note": "Recorded lineage of the existing reviewed public staging MCP activation (#3963/#3992). The Cloudflare A record is already Nession-owned; this entry authorizes continued maintenance of exactly that reviewed desired state, not a new exposure."
+    },
+    {
+      "id": "production-mcp-public-activate-4751",
+      "site": "production-mcp",
+      "operation": "public-activate",
+      "scope": {
+        "fqdn": "mcp-nession.bestnathan.top",
+        "visibility": "public",
+        "originRef": "CLOUDFLARE_ORIGIN_IPV4"
+      },
+      "issue": 4751,
+      "registryHash": "ebb075c9418e00d1814766bf07fd2650135c48702979a9199e17919133004fac",
+      "approvedBy": "BestNathan",
+      "approvedAt": "2026-11-29",
+      "note": "Owner-authorized public activation of the production standalone MCP through the parallel HK gateway (#4751, linked from #4529/#4719). Bound to the exact registry content that enables production-mcp; any further registry change requires a fresh reviewed approval. DNS/SSL mutation remains blocked on the protected production Environment review and the operational certificate/route gates."
     }
   ]
 }

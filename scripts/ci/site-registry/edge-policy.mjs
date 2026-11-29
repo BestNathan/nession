@@ -18,6 +18,7 @@ export function renderEdgePolicy(registry = loaded.registry) {
   const publicSites = renderPublicPlan(registry).map(entry => {
     const site = registry.sites.find(candidate => candidate.id === entry.site);
     return {
+      site: entry.site,
       host: entry.hostname,
       path: site.route.path,
       pathType: site.route.pathType,

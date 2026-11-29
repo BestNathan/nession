@@ -303,8 +303,11 @@ test('site selection is bounded to reviewed enabled sites', async () => {
   const fake = fakeAdguard();
   await assert.rejects(() => configureAdguard(params(fake, { siteSelection: 'ghost' })),
     /Unregistered or disabled/);
-  await assert.rejects(() => configureAdguard(params(fake, { siteSelection: 'production-mcp' })),
-    /Unregistered or disabled/);
+  const dormant = structuredClone(loaded.registry);
+  dormant.sites.find(entry => entry.id === 'production-mcp').enabled = false;
+  await assert.rejects(() => configureAdguard(params(fake, {
+    siteSelection: 'production-mcp', registry: dormant
+  })), /Unregistered or disabled/);
   const single = await configureAdguard(params(fake, { mode: 'plan', siteSelection: 'staging-server' }));
   assert.deepEqual(single.operations.map(op => op.domain), ['staging-nession.bestnathan.top']);
 });
