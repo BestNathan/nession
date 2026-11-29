@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "5cafa3796daa7ae1fc2ca854c63a65fc9b18315c9af67a571c50b690ce1f48d2",
+  "run_id": 46239389638,
+  "run_attempt": 1,
+  "issue": 4760,
+  "criterion": "SC-03",
+  "criterion_text": "On authenticated staging deployment, read-only probe through actual private staging Server and Agent hostnames verifies HTTP response and Chromium Fetch from http://staging.nession.nhome.local; capture DNS/TCP/TTFB/total, cold/warm samples and OPTIONS count without imposing invented latency SLO. Verify configured HTTPS routes where activated and record policy blockers rather than mislabeling them as network failure. Record desired and observed image digest/GitOps revision. Use trusted staging runner with LAN/VPN reachability; if unavailable keep Pending, do not substitute loopback or expose private endpoints.",
+  "stage": "post-merge",
+  "target_sha": "da2b28809e5740cd60a8ef34cd9d3f59961f5bdb",
+  "contract_sha256": "0f0ad500f6debcc6fcd503c81cbc527dcafc41cda6257f5d0111257f00d75072",
+  "case_revision": "da2b28809e5740cd60a8ef34cd9d3f59961f5bdb",
+  "case_tree_sha": "8e496a8a989b884d01f7d08084b6d29e36aa71fa",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pending",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-29T07:47:30.595Z",
+  "finished_at": "2026-11-29T07:47:38.053Z",
+  "duration_ms": 7458,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "connectivity.cjs",
+      "result": "Pending",
+      "summary": "Server private hostname is not resolvable from this runner | Agent private hostname is not resolvable from this runner; the deployed Case requires a trusted LAN/VPN-capable runner (hosted runner is not on the private staging network)",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "Server DNS staging.nession.nhome.local failed: ENOTFOUND (private LAN authority; no trusted LAN/VPN runner route)"
+        },
+        {
+          "type": "runtime",
+          "value": "Agent DNS staging.agent.nession.nhome.local failed: ENOTFOUND (private LAN authority; no trusted LAN/VPN runner route)"
+        }
+      ],
+      "duration_ms": 167,
+      "exit_code": 0
+    },
+    {
+      "type": "browser",
+      "entry": "verify.spec.js",
+      "result": "Pending",
+      "summary": "Browser Case has zero passed tests, skipped/flaky tests or no recorded assertions",
+      "evidence": [],
+      "execution": {
+        "discovered": 1,
+        "passed": 0,
+        "failed": 0,
+        "skipped": 1,
+        "flaky": 0,
+        "assertions": 0
+      },
+      "duration_ms": 1171,
+      "exit_code": 0
+    }
+  ],
+  "deployment": {
+    "environment_id": "staging",
+    "deployed_source_sha": "da2b28809e5740cd60a8ef34cd9d3f59961f5bdb",
+    "attestation_execution_id": "8fd498ba68e989c6f1ff03a6ae1947486e8ee5074a23b9c3405d72125e94e969",
+    "gitops_revision": "f829329c75f5269ca3df76e1226eeb0e25f8d5a8",
+    "image_digests": {
+      "agent": "sha256:5529a3e8e6f81e5ae9b21c2f34b4c53109639dba320133b274812909a95c98fb",
+      "server": "sha256:70b9b7c7898630ad6f13a33ab0bc837ee938339f3480a1b5c7774432d1e89f02",
+      "ui": "sha256:ce3d9245b8added72aeed8dbcc37b70f41dae56879973102427d8da0afd19eb4"
+    }
+  },
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46239389638,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "8259b0b9671e97cd6331ad83ff75f40296bd4859",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46239389638",
+    "record_path": "runs/2026-11-29/46239389638-1/4760/SC-03.json",
+    "source_result_sha256": "dcefbe10080dc40cbf0ff55892a55ab72bf542c6bccd5524cd8266cc839ac722"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46239389638-1",
+    "sha256": "dcefbe10080dc40cbf0ff55892a55ab72bf542c6bccd5524cd8266cc839ac722",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46239389638",
+    "durability": "time-limited; object archival not configured"
+  }
+}
