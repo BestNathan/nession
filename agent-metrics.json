@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "kind": "agent_metrics_aggregate",
-  "generated_at": "2026-11-29T12:54:37.273Z",
+  "generated_at": "2026-11-29T13:38:06.124Z",
   "windows": {
     "7d": {
       "runs": {
