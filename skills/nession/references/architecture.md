@@ -105,8 +105,11 @@ that declares its owner and version
 `docs/architecture/mcp.md:371-382`).
 
 Extensions are also the unit that publishes **product Skills**: at most one
-Skill per capability owner, never one per Tool, Agent, Session or project
-(`crates/nession-mcp/src/skills.rs:1-8`). See `references/mcp.md`.
+Skill per capability owner, never one per Tool, Agent, Session or project. The
+owner keeps the immutable package; the Server and each standalone host obtain,
+re-verify and cache those exact bytes over the internal capability-distribution
+lanes, so a host needs no capability-specific build and no source checkout. See
+`references/mcp.md`.
 
 ## Shipped in 1.1.0 versus the 1.x target
 
@@ -160,9 +163,10 @@ Skill per capability owner, never one per Tool, Agent, Session or project
 
 ## Provenance and version scope
 
-Read in the Nession repository at the `feat/4579-mcp-product-skills` tree:
+Read in the Nession repository (`main`, after the `#4768` distribution work):
 `crates/nession-mcp/src/lib.rs`, `backend.rs`, `catalog.rs`, `provider.rs`,
-`skills.rs`, `error.rs`, `tools/mod.rs`,
+`skills.rs`, `remote.rs`, `standalone.rs`, `error.rs`, `tools/mod.rs`,
+`crates/nession-server/src/server/{extension_tools,skill_distribution}.rs`,
 `crates/nession-protocol/src/contracts/mcp/v1.rs`,
 `crates/nession-agent/src/server/mcp.rs`, `docs/architecture/mcp.md`,
 `docs/design/product-model.md`, `PRODUCT.md`, `VISION.md`, `Cargo.toml`.
