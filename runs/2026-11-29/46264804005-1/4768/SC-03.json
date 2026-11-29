@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "282e81bab521b0f72fbb94fa1bba501a5ddb9077172acb183afe9528a4ceeebc",
+  "run_id": 46264804005,
+  "run_attempt": 1,
+  "issue": 4768,
+  "criterion": "SC-03",
+  "criterion_text": "Real isolated multi-Agent runtime registration/reconnect/upgrade/uninstall/re-register demonstrates identical dedupe, conflicting versions withhold only contested Skill while compatible Tools continue, offline retention, failed/corrupt fetch, late fetch after revocation, recovery/restart and standalone live refresh/revocation; authenticated read denials and cursor generation invariants, no production credentials.",
+  "stage": "staging",
+  "target_sha": "d0ca8c031d0ef6d05458132e0245d1d1fd55ba4a",
+  "contract_sha256": "e0fb027f17e1fa35a38020c3e9ad6f35c020d2d09a9e1b18d6b7e6df39954f08",
+  "case_revision": "d0ca8c031d0ef6d05458132e0245d1d1fd55ba4a",
+  "case_tree_sha": "6e0c6be2c562203eccdfeaeed3dac3404103715e",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-29T12:59:19.560Z",
+  "finished_at": "2026-11-29T13:03:00.355Z",
+  "duration_ms": 220795,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Every documented multi-contributor catalog outcome held against real Server/Agent/standalone processes, with no half-published generation and no Tool routing regression.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA d0ca8c031d0ef6d05458132e0245d1d1fd55ba4a: two real Agents announcing one identical package published exactly one skill://nession-claude, and deleting one contributor while the other remained kept it published"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA d0ca8c031d0ef6d05458132e0245d1d1fd55ba4a: two real contributors announcing different verified packages for skill://nession-claude published neither version while both contributors' compatible Tools stayed advertised; removing the conflicting registration republished the surviving verified package"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA d0ca8c031d0ef6d05458132e0245d1d1fd55ba4a: an offline contributor kept its verified Skill published and readable while its registration remained"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA d0ca8c031d0ef6d05458132e0245d1d1fd55ba4a: deleting the offline contributor revoked the Skill immediately and a previously advertised file URI was refused with the protocol-defined error"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA d0ca8c031d0ef6d05458132e0245d1d1fd55ba4a: a running standalone host, never restarted, dropped the revoked skill://nession-claude on its next bounded refresh tick"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA d0ca8c031d0ef6d05458132e0245d1d1fd55ba4a: a completed transfer for a removed claim was discarded with its cached bytes instead of being republished"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA d0ca8c031d0ef6d05458132e0245d1d1fd55ba4a: a pagination cursor from a retired generation was refused deterministically and the listing recovered by restarting"
+        }
+      ],
+      "duration_ms": 214112,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46264804005,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "62d4db173cdc58886b72debad73f7eb7883c5849",
+      "head_branch": "main",
+      "workflow_id": 378275235,
+      "dispatch_binding": {
+        "target_sha": "d0ca8c031d0ef6d05458132e0245d1d1fd55ba4a",
+        "stage": "staging",
+        "issue": 4768,
+        "criterion": "SC-03",
+        "job_id": 141352286385,
+        "step_number": 4
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46264804005",
+    "record_path": "runs/2026-11-29/46264804005-1/4768/SC-03.json",
+    "source_result_sha256": "f0411cd56d3331148f5e12b7b468bac3066437eed8e4762a4904632d6ddc5002"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46264804005-1",
+    "sha256": "f0411cd56d3331148f5e12b7b468bac3066437eed8e4762a4904632d6ddc5002",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46264804005",
+    "durability": "time-limited; object archival not configured"
+  }
+}
