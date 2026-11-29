@@ -59,6 +59,26 @@ server {
         proxy_send_timeout 90s;
     }
 
+    # Browser reachability probe (#4760). The exact reserved path must reach
+    # the Rust probe owner on every packaged front door; it must never fall
+    # through to the Web SPA. The backend owns the 204 / marker / no-store /
+    # CORS contract, so this proxy only preserves the request (including the
+    # browser Origin and preflight headers) and never synthesizes a response.
+    location = /probe {
+        proxy_pass http://nession_backend;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        proxy_set_header Origin $http_origin;
+        proxy_set_header Access-Control-Request-Method $http_access_control_request_method;
+        proxy_set_header Access-Control-Request-Headers $http_access_control_request_headers;
+        proxy_set_header Access-Control-Request-Private-Network $http_access_control_request_private_network;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_redirect off;
+    }
+
     # Static files (web UI)
     location / {
         root /usr/share/nginx/html;

@@ -322,6 +322,20 @@ Reachability observation is separate from transport authority:
   database/tmux/business protocol. `/probe` is reserved against configured MCP
   paths. A probe success means "this HTTP path responded", never peer identity,
   WS upgrade/auth readiness or Session authority.
+- **Packaged front door.** Every image front door — the shared
+  `deploy/nginx.conf.template` used by all four Server/Agent packaged variants,
+  and the entrypoint-generated `443 ssl` block — must carry an exact
+  `location = /probe` proxy ahead of the Web SPA. It forwards `GET` and
+  `OPTIONS`, the browser `Origin` and the `Access-Control-Request-*`
+  preflight headers to the same Rust backend as `/ws`, and must not synthesize
+  a status, marker or CORS policy at the proxy. A `/probe` that falls into the
+  SPA returns `200 text/html` with no marker/exposure and is correctly
+  rejected by the browser. `scripts/probe-proxy-contract.mjs` (Gate
+  `probe-proxy-contract`) owns the deterministic template/entrypoint/variant
+  contract; the source-aligned #4760 Case proves the real packaged
+  `runtime-tools` containers. Any deployment that prefixes or terminates the
+  WebSocket path must also route `/probe` on the advertised authority, or
+  advertise an explicit `probe_url`.
 - **Advertisement.** `AgentAddress.probe_url` is an optional additive field
   (absence preserves the old meaning). The Agent advertises a derived
   same-authority probe URL, or an explicit owner-approved config value for a

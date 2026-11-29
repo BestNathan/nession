@@ -87,7 +87,7 @@ configuration, not fixed constants. Images `EXPOSE`: Server `10080 18080`, Agent
 :18080           in-container Server listener (SERVER_LISTEN); published host port for `server`
 :13000           Vite dev server; published host port for the standalone `agent` service
 :4173            Vite preview origin
-:10080           nginx in the Server/Agent images (Web UI, /health, /ws, /api, /mcp)
+:10080           nginx in the Server/Agent images (Web UI, /health, /ws, /api, /mcp, /probe)
 :9090            standalone MCP listener
 ```
 
@@ -163,7 +163,10 @@ alive, not that a backend is reachable — a Server outage surfaces as `tools/ca
   exposure needs TLS or a trusted TLS-terminating proxy. With both `TLS_CERT_PATH` and `TLS_KEY_PATH` set,
   the Server entrypoint adds an HTTP→HTTPS redirect and a `443 ssl` block (TLSv1.2/1.3). The nginx template
   keeps `/mcp` out of the SPA fallback and forwards `Authorization`, `MCP-Protocol-Version`,
-  `Mcp-Session-Id` and `Origin` with SSE buffering disabled.
+  `Mcp-Session-Id` and `Origin` with SSE buffering disabled. It also keeps the reserved browser probe
+  `GET`/`OPTIONS /probe` out of the SPA fallback and forwards the `Origin` and `Access-Control-Request-*`
+  preflight headers to the Rust probe owner, which alone owns the `204`/marker/CORS response; the generated
+  `443 ssl` block carries the same location.
 - CLI `--auth-token` is visible in shell history and process listings; prefer
   `nession profile credential set <name> --stdin` (prompt or stdin, never argv) or `NESSION_AUTH_TOKEN`.
 

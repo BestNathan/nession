@@ -556,10 +556,14 @@ address. `useAttachedAgentProbe` maintains the attached Agent and wakes the
 runtime's existing recovery when a candidate becomes reachable while the route is
 unhealthy — never preempting a healthy socket.
 
-The probe contract, policy separation (a probe success never clears a WS failure
-budget; latency jitter never migrates a healthy route), fresh-inventory adoption
-and the physical dial deadline are canonical in
-[websocket-runtime.md](websocket-runtime.md) §7–8.
+The probe URL is derived from the advertised WebSocket authority. A reverse
+proxy on that authority must forward the reserved `/probe` path to the Rust
+backend ahead of its SPA fallback (the packaged Nginx front doors do); an SPA
+HTML `200` or a proxy-synthesized `204` has no `Nession-Probe` marker and is
+never success. The probe contract, packaged front-door requirement, policy
+separation (a probe success never clears a WS failure budget; latency jitter
+never migrates a healthy route), fresh-inventory adoption and the physical dial
+deadline are canonical in [websocket-runtime.md](websocket-runtime.md) §7–8.
 
 ## Quality gates
 
