@@ -932,11 +932,26 @@ impl ClaudeCodeAgentExtension {
             Some(session) => self.context.session_claude_config(session).await,
             None => None,
         };
+        // Root canonicalization and exact-id discovery are blocking filesystem
+        // work. They run on the blocking pool so the per-Agent fan-out timeout
+        // and the MCP tool deadline remain observable at an await boundary
+        // instead of being blocked behind a synchronous scan.
         let roots = ProviderRoots::effective(config.as_ref());
-        let chosen = match conversation_resource::resolve_conversation_id(
-            &request.conversation_id,
-            &roots,
-        ) {
+        let conversation_id = request.conversation_id.clone();
+        let resolved = match tokio::task::spawn_blocking(move || {
+            conversation_resource::resolve_conversation_id(&conversation_id, &roots)
+        })
+        .await
+        {
+            Ok(resolved) => resolved,
+            Err(error) => {
+                return ResourceMessagesResponse::with_detail(
+                    ResourceReadState::Unavailable,
+                    format!("the resource lookup did not complete: {error}"),
+                )
+            }
+        };
+        let chosen = match resolved {
             ResolvedConversation::Found(chosen) => *chosen,
             ResolvedConversation::NotFound => {
                 return ResourceMessagesResponse::bare(ResourceReadState::NotFound)
@@ -1038,14 +1053,25 @@ impl ClaudeCodeAgentExtension {
         request: ResourceConversationsRequest,
     ) -> ResourceConversationsResponse {
         let Some(session) = request.session_hint.as_deref() else {
+            // The resource listing enumerates and head/tail-reads every
+            // transcript in the authorized roots. Keep that blocking work off
+            // the async worker so a large tree cannot defeat the fan-out/MCP
+            // deadlines.
             let roots = ProviderRoots::effective(None);
-            return match conversation_resource::list_conversations(
-                &roots,
-                request.cwd.as_deref(),
-                request.cursor.as_deref(),
-                request.limit,
-            ) {
-                Ok(listing) => {
+            let cwd = request.cwd.clone();
+            let cursor = request.cursor.clone();
+            let limit = request.limit;
+            let listing = tokio::task::spawn_blocking(move || {
+                conversation_resource::list_conversations(
+                    &roots,
+                    cwd.as_deref(),
+                    cursor.as_deref(),
+                    limit,
+                )
+            })
+            .await;
+            return match listing {
+                Ok(Ok(listing)) => {
                     let unreadable = listing.unreadable_locations;
                     let empty = listing.items.is_empty();
                     let state = if empty && unreadable > 0 {
@@ -1076,13 +1102,17 @@ impl ClaudeCodeAgentExtension {
                         detail,
                     }
                 }
-                Err(ListingError::ListingChanged) => ResourceConversationsResponse {
+                Ok(Err(ListingError::ListingChanged)) => ResourceConversationsResponse {
                     detail: Some("listing_changed".to_string()),
                     ..ResourceConversationsResponse::bare(ResourceReadState::Error)
                 },
-                Err(ListingError::InvalidCursor) => ResourceConversationsResponse {
+                Ok(Err(ListingError::InvalidCursor)) => ResourceConversationsResponse {
                     detail: Some("cursor is not a position in this listing".to_string()),
                     ..ResourceConversationsResponse::bare(ResourceReadState::Error)
+                },
+                Err(error) => ResourceConversationsResponse {
+                    detail: Some(format!("the resource listing did not complete: {error}")),
+                    ..ResourceConversationsResponse::bare(ResourceReadState::Unavailable)
                 },
             };
         };

@@ -44,9 +44,14 @@ run(({ evidence }) => {
     'distributed::tests::no_match_with_an_unavailable_agent_is_incomplete_not_not_found',
     'distributed::tests::an_offline_agent_makes_a_no_match_search_incomplete',
     'distributed::tests::a_missing_fanout_outcome_is_partial_coverage_not_a_complete_search',
+    'distributed::tests::an_owner_argument_refusal_is_not_reported_as_incomplete_coverage',
     'distributed::tests::cluster_discovery_unavailable_never_becomes_a_local_search',
     'distributed::tests::listing_merges_pages_stably_without_duplicates',
+    'distributed::tests::a_multi_page_listing_follows_the_cursor_without_duplicates_or_loss',
+    'distributed::tests::a_session_filtered_listing_terminates_when_an_agent_lacks_the_session',
+    'distributed::tests::a_provider_listing_change_is_a_conflict_not_an_endless_retry',
     'distributed::tests::an_unavailable_agent_stays_in_the_cursor_instead_of_becoming_done',
+    'distributed::tests::a_crafted_cursor_cannot_bypass_the_agent_bound',
     'distributed::tests::a_cursor_from_another_query_is_refused',
   ]);
 
@@ -57,6 +62,15 @@ run(({ evidence }) => {
   );
   assertRan(routed, [
     'catalog::tests::a_routed_resource_search_accepts_an_absent_agent_and_reports_cluster_unavailable',
+  ]);
+
+  const legacy = crateTests(
+    'nession-mcp',
+    ['--lib', 'provider::tests::a_legacy_both_id_call_is_not_routed_by_the_session_hint'],
+    600_000,
+  );
+  assertRan(legacy, [
+    'provider::tests::a_legacy_both_id_call_is_not_routed_by_the_session_hint',
   ]);
 
   const agent = crateTests(

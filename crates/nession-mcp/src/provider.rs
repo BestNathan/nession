@@ -283,7 +283,11 @@ impl ToolHandler for DistributedResourceTool {
                 .call_extension_tool(&agent_id, &self.descriptor.name, arguments)
                 .await;
         }
-        if let Some(agent_id) = session_agent(&arguments) {
+        // A canonical Session id is an Agent locator only for a
+        // **Session-selector** call. When `conversation_id` is present it is
+        // the selector and `session_id` is a deprecated hint; the hint must
+        // not decide which Agent answers.
+        if let Some(agent_id) = session_agent_for_routing(&arguments) {
             let arguments = self.direct_arguments(agent_id, &arguments);
             return context
                 .node
@@ -304,14 +308,53 @@ impl ToolHandler for DistributedResourceTool {
     }
 }
 
-/// The Agent prefix of a canonical Session id, when the caller supplied one.
-fn session_agent(arguments: &Map<String, Value>) -> Option<&str> {
+/// The Agent prefix of a canonical Session id, when the caller supplied one
+/// **as the selector**.
+///
+/// A request that also carries `conversation_id` uses that id as the resource
+/// selector; the Session id is then only a compatibility hint and must not
+/// narrow the search to one Agent.
+fn session_agent_for_routing(arguments: &Map<String, Value>) -> Option<&str> {
+    let has_conversation = arguments
+        .get("conversation_id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.trim().is_empty());
+    if has_conversation {
+        return None;
+    }
     arguments
         .get("session_id")
         .and_then(Value::as_str)
         .and_then(|session_id| session_id.split_once(':'))
         .map(|(agent_id, _)| agent_id)
         .filter(|agent_id| !agent_id.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn map(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().expect("object")
+    }
+
+    #[test]
+    fn a_legacy_both_id_call_is_not_routed_by_the_session_hint() {
+        assert_eq!(
+            session_agent_for_routing(&map(json!({
+                "session_id": "agent-a:dev",
+                "conversation_id": "conv-on-b"
+            }))),
+            None,
+            "the conversation selector must win over the Session hint"
+        );
+        assert_eq!(
+            session_agent_for_routing(&map(json!({"session_id": "agent-a:dev"}))),
+            Some("agent-a"),
+            "a Session-only selector still routes directly"
+        );
+    }
 }
 
 /// Why a provider could not enumerate its contributions.

@@ -11,9 +11,12 @@
 //!
 //! Roots come from the effective user's Claude configuration and, when a
 //! Session is named, that Session's own observed `HOME`/`CLAUDE_CONFIG_DIR`.
-//! A caller cannot supply a filesystem root; an arbitrary path is never opened.
-//! Every candidate is canonicalized and required to stay inside the canonical
-//! projects directory, so a symlink that leaves the root is refused.
+//! No MCP argument supplies a filesystem root; an arbitrary path is never
+//! opened. A named Session's environment is trusted as that Session's own
+//! provider scope — the same environment that selects the Session's Claude
+//! configuration — not as a caller-provided root parameter. Every candidate is
+//! canonicalized and required to stay inside the canonical projects directory,
+//! so a symlink that leaves the root is refused.
 //!
 //! ## Identity, duplicates and unreadable roots
 //!
@@ -648,6 +651,35 @@ mod tests {
             .map(|item| item.claude_session_id.as_str())
             .collect();
         assert_eq!(ids, vec!["b", "a"]);
+    }
+
+    #[test]
+    fn a_symlinked_projects_root_is_authorized_consistently_for_get_and_list() {
+        let root = root();
+        let real = root.path().join("real-config");
+        let projects = real.join("projects");
+        transcript(&projects, "-p", "conv-1", "/w", "2026-01-01T00:00:01Z");
+        let linked = root.path().join("linked-config");
+        std::fs::create_dir_all(&linked).expect("linked config");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&projects, linked.join("projects")).expect("symlink");
+        let roots = roots(&[&linked]);
+
+        let resolved = resolve_conversation_id("conv-1", &roots);
+        assert!(
+            matches!(resolved, ResolvedConversation::Found(_)),
+            "the exact-id read refused a symlinked projects root: {resolved:?}"
+        );
+        let listing = list_conversations(&roots, None, None, None).expect("listing");
+        assert_eq!(
+            listing
+                .items
+                .iter()
+                .map(|item| item.claude_session_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["conv-1"],
+            "the listing and exact-id read disagree about a symlinked projects root"
+        );
     }
 
     #[test]

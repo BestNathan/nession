@@ -92,6 +92,23 @@ pub enum CatalogError {
         /// The provider that contributes it.
         provider: String,
     },
+    /// A resource-routed Tool's output contract cannot carry the routing
+    /// envelope (state/candidates/coverage or the list fields).
+    #[error(
+        "MCP Tool `{name}` from provider `{provider}` declares routing {routing:?} but its \
+         output schema cannot carry the routing envelope field `{field}`; the routing host \
+         would emit a value outside the advertised contract"
+    )]
+    MissingRoutingEnvelope {
+        /// The contributed Tool name.
+        name: String,
+        /// The provider that contributes it.
+        provider: String,
+        /// The routing mode that requires the field.
+        routing: McpToolRouting,
+        /// The missing envelope field.
+        field: &'static str,
+    },
     /// A contribution's advertised contract and its handler disagree.
     #[error(
         "MCP Tool `{name}` from provider `{provider}` has a handler and an advertised contract \
@@ -165,6 +182,35 @@ fn declares_agent_id(schema: &Value, required: bool) -> bool {
         .get("required")
         .and_then(Value::as_array)
         .is_some_and(|required| required.iter().any(|field| field == "agent_id"))
+}
+
+/// The first routing-envelope field a resource-routed descriptor cannot carry.
+///
+/// The routing merge constructs/embeds these provider-neutral fields; an
+/// output schema that closes `additionalProperties` without declaring them
+/// would make the merge violate the Tool's own advertised contract.
+fn missing_routing_envelope(schema: &Value, routing: McpToolRouting) -> Option<&'static str> {
+    if routing == McpToolRouting::Agent {
+        return None;
+    }
+    let properties = schema.get("properties").and_then(Value::as_object);
+    let closed = schema.get("additionalProperties").and_then(Value::as_bool) == Some(false);
+    let declares =
+        |field: &str| properties.is_some_and(|properties| properties.get(field).is_some());
+    if !declares("state") {
+        return Some("state");
+    }
+    if !closed {
+        // Open output schemas may carry the merge fields even when they are
+        // not declared; the state field above is the only universal one.
+        return None;
+    }
+    let required: &[&'static str] = match routing {
+        McpToolRouting::Agent => return None,
+        McpToolRouting::ResourceSearch => &["candidates", "coverage"],
+        McpToolRouting::ResourceList => &["items", "next_cursor", "has_more", "coverage"],
+    };
+    required.iter().copied().find(|field| !declares(field))
 }
 
 /// One immutable generation of the advertised Tool catalog.
@@ -500,6 +546,16 @@ fn collect_handlers(
                 return Err(CatalogError::MissingRoutingField {
                     name,
                     provider: provider_name.to_string(),
+                });
+            }
+            if let Some(field) =
+                missing_routing_envelope(&descriptor.output_schema, descriptor.routing)
+            {
+                return Err(CatalogError::MissingRoutingEnvelope {
+                    name,
+                    provider: provider_name.to_string(),
+                    routing: descriptor.routing,
+                    field,
                 });
             }
             owners.insert(name, format!("provider `{provider_name}`"));
@@ -1279,8 +1335,10 @@ mod tests {
             }),
             output_schema: json!({
                 "type": "object",
+                "additionalProperties": false,
                 "properties": {
                     "state": { "type": "string" },
+                    "candidates": { "type": "array", "items": { "type": "object" } },
                     "coverage": { "type": "object" }
                 }
             }),
@@ -1311,6 +1369,36 @@ mod tests {
             "{}",
             error.message
         );
+    }
+
+    #[test]
+    fn a_resource_routed_descriptor_must_declare_the_merge_envelope() {
+        let manifest = McpToolManifest::new(vec![McpToolDescriptor {
+            name: "fixture_resource_read".to_string(),
+            provider: "fixture".to_string(),
+            description: "read one resource".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "agent_id": { "type": ["string", "null"] },
+                    "conversation_id": { "type": "string" }
+                }
+            }),
+            output_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": { "state": { "type": "string" } }
+            }),
+            routing: McpToolRouting::ResourceSearch,
+        }]);
+        match McpCatalog::from_manifest(&manifest) {
+            Err(CatalogError::MissingRoutingEnvelope { field, .. }) => {
+                assert_eq!(field, "candidates")
+            }
+            Err(other) => panic!("expected a routing-envelope refusal, got {other:?}"),
+            Ok(_) => panic!("expected a routing-envelope refusal, got a catalog"),
+        }
     }
 
     #[test]

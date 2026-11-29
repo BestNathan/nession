@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 16,
-    "entries": 1943,
+    "entries": 1944,
     "references": 1057,
     "unresolved": 0
   },
@@ -457,7 +457,7 @@
       "file": "crates/nession-claude-code/src/agent.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1521
+      "line": 1551
     },
     {
       "file": "crates/nession-claude-code/src/binding.rs",
@@ -493,7 +493,7 @@
       "file": "crates/nession-claude-code/src/conversation_resource.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 460
+      "line": 463
     },
     {
       "file": "crates/nession-claude-code/src/conversation.rs",
@@ -673,7 +673,7 @@
       "file": "crates/nession-claude-code/src/resolution.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 164
+      "line": 175
     },
     {
       "file": "crates/nession-claude-code/src/scanner.rs",
@@ -709,7 +709,7 @@
       "file": "crates/nession-claude-code/src/tools/nession_claude_get_conversation.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 582
+      "line": 585
     },
     {
       "file": "crates/nession-claude-code/src/tools/nession_claude_list_conversations.rs",
@@ -1729,13 +1729,13 @@
       "file": "crates/nession-mcp/src/catalog.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 513
+      "line": 569
     },
     {
       "file": "crates/nession-mcp/src/distributed.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 810
+      "line": 890
     },
     {
       "file": "crates/nession-mcp/src/error.rs",
@@ -1748,6 +1748,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 57
+    },
+    {
+      "file": "crates/nession-mcp/src/provider.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 333
     },
     {
       "file": "crates/nession-mcp/src/registry.rs",

@@ -488,10 +488,13 @@ async fn read_session_current(
             "the current conversation is known, but its transcript is not available yet"
                 .to_string(),
         );
-    } else if output.state == McpResourceReadState::Unavailable {
+    } else if matches!(
+        output.state,
+        McpResourceReadState::Unavailable | McpResourceReadState::Error
+    ) {
         // The identity is verified even when its authorized roots are not
-        // readable; keep it in the answer so the caller does not fall back to
-        // an older conversation.
+        // readable (or the cursor was malformed); keep it in the answer so the
+        // caller does not fall back to an older conversation.
         output.conversation_id = Some(conversation_id);
     }
     output

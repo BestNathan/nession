@@ -99,6 +99,9 @@ struct ListReplyView {
     has_more: bool,
     #[serde(default)]
     revision: Option<String>,
+    /// The provider's bounded reason (e.g. `listing_changed`).
+    #[serde(default)]
+    detail: Option<String>,
 }
 
 impl ListReplyView {
@@ -388,13 +391,22 @@ pub async fn search(
                 // not advertise it", not a resource absence; the Tool's own
                 // absence answer is a successful `state: not_found`.
                 crate::ToolErrorKind::NotFound => {}
+                // The owning Tool rejected the arguments. That is the caller's
+                // error, not an Agent coverage gap; surface the owner's
+                // refusal instead of an "incomplete search" sentence.
+                crate::ToolErrorKind::InvalidArgument => return Err(error),
                 _ => unavailable.push(outcome.agent_id),
             },
         }
     }
 
+    searched.sort();
+    searched.dedup();
+    unavailable.sort();
+    unavailable.dedup();
     let coverage = McpSearchCoverage::new(searched, unavailable);
     if found.len() > 1 {
+        found.sort_by(|left, right| left.0.cmp(&right.0));
         let resource_id = arguments
             .get("conversation_id")
             .or_else(|| arguments.get("session_id"))
@@ -466,6 +478,10 @@ pub async fn list(
         .unwrap_or(50)
         .clamp(1, 200);
     let query = query_hash(tool, &arguments, limit);
+    let session_filtered = arguments
+        .get("session_id")
+        .and_then(Value::as_str)
+        .is_some_and(|session| !session.trim().is_empty());
 
     let mut cursor = match arguments.get("cursor").and_then(Value::as_str) {
         Some(raw) => decode_list_cursor(raw, &query)?,
@@ -623,11 +639,31 @@ pub async fn list(
                         continue;
                     }
                 };
-                if view.state == McpResourceReadState::Unavailable
-                    || view.state == McpResourceReadState::Error
-                {
+                if view.state == McpResourceReadState::Error {
+                    if view.detail.as_deref() == Some("listing_changed") {
+                        return Err(ToolError::conflict(format!(
+                            "the listing changed on Agent '{agent_id}' between pages; restart the \
+                             listing"
+                        )));
+                    }
                     retry_agents.insert(agent_id.clone());
                     unavailable.push(agent_id);
+                    continue;
+                }
+                if view.state == McpResourceReadState::Unavailable {
+                    if session_filtered {
+                        // A Session-filtered Agent answered "this Session is
+                        // not observable here"; that is a terminal page for
+                        // this Agent, not an Agent that failed to answer.
+                        // Keep it in the coverage gap but never promise a
+                        // continuation that cannot change.
+                        retry_agents.remove(&agent_id);
+                        entry.done = true;
+                        unavailable.push(agent_id);
+                    } else {
+                        retry_agents.insert(agent_id.clone());
+                        unavailable.push(agent_id);
+                    }
                     continue;
                 }
                 if view.has_more && view.next_cursor.is_none() {
@@ -653,11 +689,17 @@ pub async fn list(
                          consumed; restart the listing"
                     )));
                 }
+                // Normalize the provider page to the merge order before the
+                // positional `consumed` skip. A provider is free to sort its
+                // own page differently (the Session view historically did);
+                // the cursor must not then skip the wrong row or repeat one.
+                let mut page_items = view.items;
+                sort_items(&mut page_items);
                 entry.page_len = page_len;
                 entry.page_has_more = view.has_more;
                 entry.page_next_cursor = view.next_cursor;
                 searched.push(agent_id.clone());
-                for item in view.items.into_iter().skip(entry.consumed) {
+                for item in page_items.into_iter().skip(entry.consumed) {
                     // The routing Agent is the authority on which Agent
                     // answered; a page cannot relabel its rows as another
                     // Agent's and evade the source-scoped cursor accounting.
@@ -671,6 +713,7 @@ pub async fn list(
                     // This Agent does not advertise the listing Tool; it is
                     // outside the capability's authorized scope, not a page.
                 }
+                crate::ToolErrorKind::InvalidArgument => return Err(error),
                 _ => {
                     retry_agents.insert(agent_id.clone());
                     unavailable.push(agent_id);
@@ -679,12 +722,7 @@ pub async fn list(
         }
     }
 
-    available.sort_by(|a, b| {
-        b.updated_at
-            .cmp(&a.updated_at)
-            .then_with(|| a.resource_id.cmp(&b.resource_id))
-            .then_with(|| a.agent_id.cmp(&b.agent_id))
-    });
+    sort_items(&mut available);
     let selected: Vec<McpResourceListItem> = available.into_iter().take(limit as usize).collect();
     for item in &selected {
         if let Some(entry) = by_agent.get_mut(&item.agent_id) {
@@ -718,6 +756,10 @@ pub async fn list(
             !entry.done && (entry.consumed < entry.page_len || entry.page_cursor.is_some())
         });
 
+    searched.sort();
+    searched.dedup();
+    unavailable.sort();
+    unavailable.dedup();
     let coverage = McpSearchCoverage::new(searched, unavailable);
     if coverage.searched_agents.is_empty() && !coverage.complete {
         return Err(ToolError::unavailable(
@@ -757,6 +799,30 @@ fn decode_list_cursor(raw: &str, query: &str) -> Result<ListCursor, ToolError> {
             "the listing cursor belongs to a different query; restart the listing",
         ));
     }
+    // The cursor is caller-supplied opaque state, not a trusted scope. A
+    // crafted cursor must not bypass the same Agent/page bounds as a first
+    // page, duplicate a target into repeated work, or carry an out-of-range
+    // page size/position.
+    if cursor.agents.len() > MAX_SEARCH_AGENTS {
+        return Err(ToolError::invalid_argument(format!(
+            "the listing cursor names {} Agents; one bounded listing covers at most {}",
+            cursor.agents.len(),
+            MAX_SEARCH_AGENTS
+        )));
+    }
+    let mut pinned = BTreeSet::new();
+    for agent in &cursor.agents {
+        if agent.agent_id.trim().is_empty() || !pinned.insert(agent.agent_id.clone()) {
+            return Err(ToolError::invalid_argument(
+                "the listing cursor names an empty or duplicate Agent",
+            ));
+        }
+        if !(1..=200).contains(&agent.page_limit) || agent.consumed > agent.page_len {
+            return Err(ToolError::invalid_argument(
+                "the listing cursor carries an out-of-range page position",
+            ));
+        }
+    }
     Ok(cursor)
 }
 
@@ -774,6 +840,20 @@ fn prefix_session(agent_id: &str, arguments: &mut Map<String, Value>) {
             );
         }
     }
+}
+
+/// The one stable merge order for a distributed listing.
+///
+/// Newest first, then the provider resource id, then the owning Agent. Using
+/// the same order for a provider page and the global merge is what makes the
+/// positional page cursor exact.
+fn sort_items(items: &mut [McpResourceListItem]) {
+    items.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.resource_id.cmp(&b.resource_id))
+            .then_with(|| a.agent_id.cmp(&b.agent_id))
+    });
 }
 
 /// A stable hash of the query a listing cursor belongs to.
@@ -1082,6 +1162,28 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_owner_argument_refusal_is_not_reported_as_incomplete_coverage() {
+        let mut replies = BTreeMap::new();
+        replies.insert(
+            "agent-a".to_string(),
+            Err(ToolError::invalid_argument(
+                "exactly one selector is required",
+            )),
+        );
+        let error = search(
+            &context(vec![agent("agent-a", "online")], replies),
+            "read",
+            arguments(serde_json::json!({})),
+            None,
+            None,
+        )
+        .await
+        .expect_err("owner refusal");
+        assert_eq!(error.kind, crate::ToolErrorKind::InvalidArgument);
+        assert!(error.message.contains("selector"), "{}", error.message);
+    }
+
+    #[tokio::test]
     async fn an_offline_agent_makes_a_no_match_search_incomplete() {
         let mut replies = BTreeMap::new();
         replies.insert(
@@ -1282,6 +1384,211 @@ mod tests {
             reply["next_cursor"].as_str().is_some(),
             "no continuation retries the unavailable Agent"
         );
+    }
+
+    #[tokio::test]
+    async fn a_crafted_cursor_cannot_bypass_the_agent_bound() {
+        let request_arguments = arguments(serde_json::json!({"limit": 5}));
+        let query = query_hash("list", &request_arguments, 5);
+        let cursor = ListCursor {
+            version: LIST_CURSOR_VERSION,
+            query,
+            agents: (0..33)
+                .map(|index| AgentPageCursor {
+                    agent_id: format!("agent-{index}"),
+                    page_cursor: None,
+                    page_limit: 5,
+                    page_len: 0,
+                    consumed: 0,
+                    revision: None,
+                    page_has_more: false,
+                    page_next_cursor: None,
+                    done: false,
+                })
+                .collect(),
+        };
+        let raw = serde_json::to_string(&cursor).expect("cursor");
+        let error = list(
+            &context(Vec::new(), BTreeMap::new()),
+            "list",
+            arguments(serde_json::json!({"limit": 5, "cursor": raw})),
+            None,
+            None,
+        )
+        .await
+        .expect_err("oversized cursor");
+        assert_eq!(error.kind, crate::ToolErrorKind::InvalidArgument);
+    }
+
+    #[tokio::test]
+    async fn a_multi_page_listing_follows_the_cursor_without_duplicates_or_loss() {
+        struct PagedNode;
+        #[async_trait]
+        impl NodeBackend for PagedNode {
+            async fn list_sessions(&self, _: &str) -> Result<SessionListOutput, ToolError> {
+                Err(ToolError::unavailable("not used"))
+            }
+            async fn create_session(
+                &self,
+                _: &str,
+                _: &str,
+                _: Option<&str>,
+                _: Option<&SessionInitialMetadata>,
+            ) -> Result<SessionCreatedOutput, ToolError> {
+                Err(ToolError::unavailable("not used"))
+            }
+            async fn kill_session(
+                &self,
+                _: &str,
+                _: &str,
+                _: &str,
+            ) -> Result<SessionKillResponse, ToolError> {
+                Err(ToolError::unavailable("not used"))
+            }
+            async fn get_session_metadata(
+                &self,
+                _: &str,
+                _: &str,
+            ) -> Result<SessionMetadataResponse, ToolError> {
+                Err(ToolError::unavailable("not used"))
+            }
+            async fn update_session_metadata(
+                &self,
+                _: &str,
+                _: SessionMetadataPatchPayload,
+            ) -> Result<SessionMetadataResponse, ToolError> {
+                Err(ToolError::unavailable("not used"))
+            }
+            async fn call_extension_tool(
+                &self,
+                agent_id: &str,
+                _: &str,
+                arguments: Map<String, Value>,
+            ) -> Result<Value, ToolError> {
+                let cursor = arguments.get("cursor").and_then(Value::as_str);
+                let reply = match (agent_id, cursor) {
+                    ("agent-a", None) => serde_json::json!({
+                        "state": "ready",
+                        "items": [
+                            {"agent_id":"agent-a","resource_id":"a2","cwd":"/w"},
+                            {"agent_id":"agent-a","resource_id":"a1","cwd":"/w"}
+                        ],
+                        "has_more": true,
+                        "next_cursor": "page-2",
+                        "revision": "ra"
+                    }),
+                    ("agent-a", Some("page-2")) => serde_json::json!({
+                        "state": "ready",
+                        "items": [{"agent_id":"agent-a","resource_id":"a0","cwd":"/w"}],
+                        "has_more": false,
+                        "revision": "ra"
+                    }),
+                    ("agent-b", None) => serde_json::json!({
+                        "state": "ready",
+                        "items": [{"agent_id":"agent-b","resource_id":"b1","cwd":"/w"}],
+                        "has_more": false,
+                        "revision": "rb"
+                    }),
+                    _ => serde_json::json!({"state": "not_found"}),
+                };
+                Ok(reply)
+            }
+        }
+
+        let context = ToolContext::new(
+            Arc::new(FixtureCluster(vec![
+                agent("agent-a", "online"),
+                agent("agent-b", "online"),
+            ])),
+            Arc::new(PagedNode),
+        );
+        let mut cursor: Option<String> = None;
+        let mut all = Vec::new();
+        for _ in 0..8 {
+            let mut request = serde_json::json!({"limit": 1});
+            if let Some(cursor) = &cursor {
+                request["cursor"] = Value::String(cursor.clone());
+            }
+            let page = list(&context, "list", arguments(request), None, None)
+                .await
+                .expect("page");
+            for item in page["items"].as_array().expect("items") {
+                all.push(item["resource_id"].as_str().unwrap_or_default().to_string());
+            }
+            cursor = page["next_cursor"].as_str().map(str::to_string);
+            if cursor.is_none() {
+                break;
+            }
+        }
+        all.sort();
+        assert_eq!(
+            all,
+            vec!["a0", "a1", "a2", "b1"],
+            "the cursor duplicated or lost a row from an unsorted provider page"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_session_filtered_listing_terminates_when_an_agent_lacks_the_session() {
+        let mut replies = BTreeMap::new();
+        replies.insert(
+            "agent-a".to_string(),
+            Ok(serde_json::json!({
+                "state": "ready",
+                "items": [{"agent_id":"agent-a","resource_id":"a1","cwd":"/w"}],
+                "has_more": false,
+                "revision": "ra"
+            })),
+        );
+        replies.insert(
+            "agent-b".to_string(),
+            Ok(serde_json::json!({"state": "unavailable"})),
+        );
+        let reply = list(
+            &context(
+                vec![agent("agent-a", "online"), agent("agent-b", "online")],
+                replies,
+            ),
+            "list",
+            arguments(serde_json::json!({"session_id": "dev", "limit": 5})),
+            None,
+            None,
+        )
+        .await
+        .expect("terminal partial listing");
+        assert_eq!(
+            reply["has_more"], false,
+            "the Session filter cannot advance"
+        );
+        assert!(
+            reply["next_cursor"].is_null(),
+            "a Session-filtered page must terminate: {reply}"
+        );
+        assert_eq!(reply["coverage"]["complete"], false);
+        assert_eq!(reply["items"][0]["resource_id"], "a1");
+    }
+
+    #[tokio::test]
+    async fn a_provider_listing_change_is_a_conflict_not_an_endless_retry() {
+        let mut replies = BTreeMap::new();
+        replies.insert(
+            "agent-a".to_string(),
+            Ok(serde_json::json!({
+                "state": "error",
+                "detail": "listing_changed"
+            })),
+        );
+        let error = list(
+            &context(vec![agent("agent-a", "online")], replies),
+            "list",
+            arguments(serde_json::json!({"limit": 5})),
+            None,
+            None,
+        )
+        .await
+        .expect_err("stale provider cursor");
+        assert_eq!(error.kind, crate::ToolErrorKind::Conflict);
+        assert!(error.message.contains("changed"), "{}", error.message);
     }
 
     #[tokio::test]

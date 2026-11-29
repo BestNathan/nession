@@ -145,6 +145,16 @@ A read Tool may instead declare `routing: resource_search` or
   that sets `has_more` must carry `next_cursor`; a page that cannot be
   continued is reported as unavailable rather than silently treated as the
   end.
+* the current routing envelope recognizes the Nession `session_id`
+  (`agent_id:session_name`) locator and labels ambiguity candidates from
+  `conversation_id`/`session_id`. A future provider whose resource Tool uses
+  different selector argument names needs an explicit descriptor declaration
+  before opting into these modes; it must not silently inherit Claude's field
+  names.
+* the catalog refuses a resource-routed descriptor whose closed output schema
+  cannot carry the envelope fields it will receive (`state`, plus
+  `candidates`/`coverage` for search or the list fields for listing), so the
+  routing host cannot emit `structuredContent` outside the advertised contract.
 
 The Agent-embedded endpoint executes its own Agent through the owning handler
 and reaches other Agents only through its configured Server; a standalone Agent
@@ -152,7 +162,10 @@ reports cluster discovery as unavailable rather than treating itself as the
 cluster. A registered Agent is an authenticated control-plane peer
 (`is_authenticated`, not only a browser-style `server.auth`) for the
 `server.mcp.tool.call` query route; the route's target and manifest checks still
-decide every call.
+decide every call. That Agent endpoint must therefore be exposed only to callers
+trusted with the Agent's configured Server routing: the caller authenticates with
+the Agent token, and the Agent supplies the Server credential for the bounded
+read. A standalone Agent without a Server has no cross-Agent route and says so.
 
 ## Tool contract: mandatory input and output schemas
 
