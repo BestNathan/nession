@@ -167,7 +167,7 @@ types**:
 | Path | Tool | Ownership |
 |---|---|---|
 | Agent-owned creation | `nession_agent_create_session` | no `project_id` argument and no implicit Project lookup; an optional initial `metadata` object is committed with the create (#4081) |
-| Project-context creation | `nession_server_project_session_create` | Server validates the Project and target, resolves Project defaults, delegates the create to the Agent through `server.session.create`, and persists the association |
+| Project-context creation | `nession_server_project_session_create` | Server validates the Project and target, resolves Project defaults, delegates the create to the Agent through `server.session.create`, and persists the association; the same optional top-level `metadata` is committed with the create (#4761) |
 
 There is no `session_type`, `is_project_session`, creation-source flag or
 Project-owned tmux/SessionManager. The only Session state Project adds is an
@@ -194,12 +194,26 @@ resolve the Project's ordered Server ENV references at **create time**;
 `[]` to bind no environment. The resolved set becomes the Session's own
 binding; a later Project edit never rebinds an existing Session.
 
-The reply is not a request echo: it carries `session_id`, `name`, the
-**confirmed** `project_id`, and warnings. If the Agent created the Session but
-the Server could not persist the association, the Tool returns a recoverable
+An optional top-level `metadata: { title?, description?, tags? }` supplies the
+Session's initial work context. It is the same input-only
+`SessionInitialMetadata` contract, normalization and bounds as
+`nession_agent_create_session` (#4081/#4761); unknown/owner-written fields are
+refused before the Server or Agent is asked to create anything. The Tool
+forwards the normalized object as `initial_metadata` on the canonical
+`server.session.create` payload, so Existing, Managed, Project ENV and Project
+binding all describe one create. The Agent commits it as the new incarnation's
+revision 1 before reporting success.
+
+The success reply is not a request echo: it carries `session_id`, `name`, the
+**confirmed** `project_id`, the committed `metadata` and the authoritative
+`instance_id`, plus warnings. If the Agent created the Session but the Server
+could not persist the association or the committed metadata is absent,
+malformed or belongs to a different record, the Tool returns a recoverable
 partial/ambiguous error naming the created Session and requiring readback
-before retry; it never reports an unconfirmed association as successful and
-never performs a destructive rollback or duplicate create.
+before retry; it never reports an unconfirmed association or an unconfirmed
+initial context as successful, never synthesizes metadata from the request,
+and never performs a destructive rollback or duplicate create. An omitted
+`metadata` preserves the previous Project create exactly.
 
 `nession_server_project_session_list` is a filtered Server query view over the
 same `server.session.list` registry. It returns Sessions whose **current
@@ -265,15 +279,18 @@ already-reported instance identity; the Server projects it into
 `server.session.list` and refreshes it when the MCP list forces live Agent
 state. Listing never creates or writes metadata.
 
-### Creation-time initial metadata (#4081)
+### Creation-time initial metadata (#4081, #4761)
 
-`nession_agent_create_session` accepts an optional
-`metadata: { title?, description?, tags? }`. It is **initial input**, not the
-persisted read model: `revision`, timestamps and the tmux instance identity are
-owner-written and rejected as unknown fields. The same
-`validate_session_metadata` normalization and bounds as Get/Update apply, and
-are checked before the Session backend is called and again by the Agent at its
-own boundary.
+Both creation paths accept the same optional
+`metadata: { title?, description?, tags? }` — top-level on
+`nession_agent_create_session` and on `nession_server_project_session_create`.
+It is **initial input**, not the persisted read model: `revision`, timestamps
+and the tmux instance identity are owner-written and rejected as unknown
+fields. The same `validate_session_metadata` normalization and bounds as
+Get/Update apply, and are checked before the Session backend is called and
+again by the Agent at its own boundary. The MCP Tool and the Server forward the
+**normalized** object; no adapter forwards caller whitespace or emulates a
+create/get/update sequence.
 
 Every hosting route — Agent-embedded, Server-embedded, Server-routed standalone
 and direct-Agent standalone — carries the object as `initial_metadata` on the
@@ -289,7 +306,9 @@ The success reply carries the committed `metadata` and the authoritative
 `instance_id`, and both Get and the list summary observe them immediately; there
 is no `create → get → update` round trip and no separate metadata store. An
 omitted `metadata` preserves the pre-#4081 create and a confirmed revision-0
-record.
+record. A success from a peer that cannot report the requested context is an
+explicit partial failure with readback guidance, never a successful create
+with the field silently dropped.
 
 ## Flat Tool structure
 
