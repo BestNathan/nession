@@ -16,7 +16,7 @@ import { pathToFileURL } from 'node:url';
 const API = 'https://api.cloudflare.com/client/v4';
 export const SSL_PHASE = 'http_config_settings';
 export const PLAN_KIND = 'cloudflare-ssl-readback';
-export const RULE_DESCRIPTION = 'Nession #4719 staging MCP Full (strict)';
+export const RULE_DESCRIPTION = 'Nession #4719 MCP Full (strict)';
 
 export function buildRule(hostname) {
   return {
