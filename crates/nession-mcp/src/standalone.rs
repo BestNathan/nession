@@ -31,20 +31,24 @@
 //! agent_id = "agent-..."
 //! ```
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::env::VarError;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use nession_protocol::contracts::mcp::v1::McpToolManifest;
+use nession_protocol::contracts::mcp::v1::{McpSkillAnnouncement, McpToolManifest};
 use serde::Deserialize;
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::backend::NodeBackend;
 use crate::catalog::McpCatalog;
 use crate::protocol;
 use crate::remote::{RemoteClusterBackend, RemoteNodeBackend, ServerRoutedNodeBackend};
 use crate::service::{allowed_hosts_for_bind, McpService, ServiceConfig};
+use crate::skills::{
+    valid_announcement, McpSkillContribution, McpSkillPackage, MAX_TRANSFER_BYTES,
+};
 
 /// The standalone document.
 #[derive(Debug, Clone, Deserialize)]
@@ -131,6 +135,30 @@ pub struct ServerBackendConfig {
     /// Optional per-call request deadline.
     #[serde(default)]
     pub request_timeout_secs: Option<u64>,
+    /// How often this host re-reads the Server's capability manifest and
+    /// reconciles the published Skills (`#4768`).
+    ///
+    /// `60` seconds unless configured; `0` disables the refresh, which leaves the
+    /// host on the packages it verified at startup. A running host must pick up a
+    /// capability upgrade, uninstall or re-registration without a restart, and
+    /// this bounded refresh is that fallback — the Server keeps no push channel
+    /// for package bytes.
+    #[serde(default)]
+    pub skill_refresh_secs: Option<u64>,
+}
+
+impl ServerBackendConfig {
+    /// The refresh interval this document asks for, if any.
+    ///
+    /// Bounded below so a misconfiguration cannot turn into a request storm
+    /// against the Server.
+    fn skill_refresh_interval(&self) -> Option<Duration> {
+        match self.skill_refresh_secs {
+            Some(0) => None,
+            Some(seconds) => Some(Duration::from_secs(seconds.max(10))),
+            None => Some(Duration::from_secs(60)),
+        }
+    }
 }
 
 /// One Agent endpoint and its operator credential.
@@ -292,22 +320,39 @@ impl StandaloneConfig {
                 McpToolManifest::new(Vec::new())
             }
         };
-        let catalog = match McpCatalog::from_manifest(&manifest) {
-            Ok(catalog) => catalog,
-            Err(error) => {
-                warn!(
-                    "the Server's Extension Tool manifest is not usable by this host; advertising \
-                     the baseline catalog only: {error}"
-                );
-                McpCatalog::baseline()?
-            }
-        };
-        let service = McpService::with_catalog(
-            self.service_config(),
-            Arc::new(cluster),
-            node,
-            Arc::new(catalog),
-        )?;
+        // Publish exactly what the Server verified (`#4768`): the announced
+        // packages are fetched by identity and re-checked here, so this host
+        // needs neither a source checkout nor a pre-installed capability bundle.
+        let cluster = Arc::new(cluster);
+        let bundles = resolve_bundles(&cluster, &manifest, &BTreeMap::new()).await;
+        let (catalog, applied_manifest, applied_bundles) =
+            match McpCatalog::from_manifest_with_skill_bundles(&manifest, &bundles) {
+                Ok(catalog) => (catalog, manifest, bundles),
+                Err(error) => {
+                    warn!(
+                        "the Server's Extension Tool manifest is not usable by this host; \
+                         advertising the baseline catalog only: {error}"
+                    );
+                    (
+                        McpCatalog::baseline()?,
+                        McpToolManifest::new(Vec::new()),
+                        Vec::new(),
+                    )
+                }
+            };
+        let catalog = Arc::new(catalog);
+        if let Some(interval) = server.skill_refresh_interval() {
+            // The loop starts from the state this host actually applied, so it
+            // does not republish an identical generation on its first tick.
+            spawn_skill_refresh(
+                Arc::clone(&cluster),
+                Arc::clone(&catalog),
+                interval,
+                (applied_manifest, digests_of(&applied_bundles)),
+                verified_by_digest(&applied_bundles),
+            );
+        }
+        let service = McpService::with_catalog(self.service_config(), cluster, node, catalog)?;
         Ok(Arc::new(service))
     }
 
@@ -353,6 +398,220 @@ fn resolve_credential_value(
         anyhow::bail!("{field_name} is an unresolved placeholder: supply the fixed credential environment variable");
     }
     Ok(())
+}
+
+/// Fetch and re-verify every package the Server advertises (`#4768`).
+///
+/// A package that is missing, undecodable, structurally invalid or not the exact
+/// announced bytes is not published from this refresh. A bundle this host
+/// already verified for the **same announcement** is kept across a transient
+/// failure, so a failed refresh keeps the previous verified state and retries on
+/// the next tick instead of unpublishing a capability the Server still
+/// advertises. An announcement that is no longer present is a real removal and
+/// is not carried.
+async fn resolve_bundles(
+    cluster: &RemoteClusterBackend,
+    manifest: &McpToolManifest,
+    previous: &BTreeMap<String, McpSkillContribution>,
+) -> Vec<McpSkillContribution> {
+    let mut bundles = Vec::with_capacity(manifest.skills.len());
+    for announcement in &manifest.skills {
+        // An announcement is untrusted input, and a package above the transfer
+        // bound cannot arrive in one internal message; asking for it would fail
+        // in the transport instead of producing a diagnosis.
+        if let Err(reason) = valid_announcement(announcement) {
+            warn!(
+                skill_root = %announcement.root_name,
+                reason = %reason,
+                "the Server announced a Skill this host cannot accept"
+            );
+            continue;
+        }
+        if announcement.byte_size > MAX_TRANSFER_BYTES {
+            warn!(
+                skill_root = %announcement.root_name,
+                bytes = announcement.byte_size,
+                bound = MAX_TRANSFER_BYTES,
+                "the advertised capability Skill package is above the internal transfer bound"
+            );
+            continue;
+        }
+        let payload = match cluster
+            .mcp_skill_package(
+                &announcement.owner_id,
+                &announcement.root_name,
+                &announcement.owner_version,
+                &announcement.content_digest,
+            )
+            .await
+        {
+            Ok(payload) => payload,
+            Err(error) => {
+                warn!(
+                    skill_root = %announcement.root_name,
+                    reason = %error.message,
+                    "the Server did not provide this capability Skill package"
+                );
+                if let Some(carried) = carried_bundle(previous, announcement) {
+                    warn!(
+                        skill_root = %announcement.root_name,
+                        "keeping the previously verified package for the same announcement"
+                    );
+                    bundles.push(carried);
+                }
+                continue;
+            }
+        };
+        let bundle = match McpSkillPackage::from_payload(&payload) {
+            Ok(bundle) => bundle,
+            Err(error) => {
+                warn!(
+                    skill_root = %announcement.root_name,
+                    reason = %error,
+                    "the Server's Skill package could not be decoded"
+                );
+                if let Some(carried) = carried_bundle(previous, announcement) {
+                    bundles.push(carried);
+                }
+                continue;
+            }
+        };
+        match bundle.validate() {
+            Ok(package) => match package.satisfies(announcement) {
+                Ok(()) => bundles.push(bundle),
+                Err(error) => {
+                    warn!(
+                        skill_root = %announcement.root_name,
+                        reason = %error,
+                        "the Server's Skill package does not satisfy its announcement"
+                    );
+                    if let Some(carried) = carried_bundle(previous, announcement) {
+                        bundles.push(carried);
+                    }
+                }
+            },
+            Err(error) => {
+                warn!(
+                    skill_root = %announcement.root_name,
+                    reason = %error,
+                    "the Server's Skill package is not publishable here"
+                );
+                if let Some(carried) = carried_bundle(previous, announcement) {
+                    bundles.push(carried);
+                }
+            }
+        }
+    }
+    bundles
+}
+
+/// The previously verified bundle that still satisfies this announcement.
+///
+/// A digest names the exact bytes, and the announcement's identity, version and
+/// shape are re-checked, so a carried bundle is the same package — not a stale
+/// substitute for a newer announcement.
+fn carried_bundle(
+    previous: &BTreeMap<String, McpSkillContribution>,
+    announcement: &McpSkillAnnouncement,
+) -> Option<McpSkillContribution> {
+    let bundle = previous.get(&announcement.content_digest)?;
+    let package = bundle.validate().ok()?;
+    package.satisfies(announcement).ok()?;
+    Some(bundle.clone())
+}
+
+/// The content digests of these bundles, in order.
+fn digests_of(bundles: &[McpSkillContribution]) -> Vec<String> {
+    bundles
+        .iter()
+        .filter_map(|bundle| {
+            bundle
+                .validate()
+                .ok()
+                .map(|package| package.content_digest())
+        })
+        .collect()
+}
+
+/// The verified bundles keyed by the exact bytes they carry, for carry-over
+/// across a transient refresh failure.
+fn verified_by_digest(bundles: &[McpSkillContribution]) -> BTreeMap<String, McpSkillContribution> {
+    bundles
+        .iter()
+        .filter_map(|bundle| {
+            bundle
+                .validate()
+                .ok()
+                .map(|package| (package.content_digest(), bundle.clone()))
+        })
+        .collect()
+}
+
+/// Reconcile the published Skills with the Server while this host runs.
+///
+/// The loop owns the state it actually applied — seeded from startup — so an
+/// unchanged Server catalog does not advance the local generation: ordinary
+/// traffic and unrelated Sessions must never churn it, and the first tick after
+/// startup is not a change either. A failed refresh keeps the previous verified
+/// state and retries on the next tick.
+fn spawn_skill_refresh(
+    cluster: Arc<RemoteClusterBackend>,
+    catalog: Arc<McpCatalog>,
+    interval: Duration,
+    applied_state: (McpToolManifest, Vec<String>),
+    verified: BTreeMap<String, McpSkillContribution>,
+) {
+    tokio::spawn(async move {
+        let weak = Arc::downgrade(&catalog);
+        drop(catalog);
+        let mut applied = Some(applied_state);
+        let mut verified = verified;
+        loop {
+            tokio::time::sleep(interval).await;
+            let Some(catalog) = weak.upgrade() else {
+                return;
+            };
+            let manifest = match cluster.mcp_tool_manifest().await {
+                Ok(manifest) => manifest,
+                Err(error) => {
+                    warn!(
+                        reason = %error.message,
+                        "could not re-read the Server's capability manifest"
+                    );
+                    continue;
+                }
+            };
+            let bundles = resolve_bundles(&cluster, &manifest, &verified).await;
+            // Remember what is verified, and forget bytes the Server no longer
+            // announces: the map stays bounded by the current manifest.
+            let announced: BTreeSet<&str> = manifest
+                .skills
+                .iter()
+                .map(|announcement| announcement.content_digest.as_str())
+                .collect();
+            verified.retain(|digest, _| announced.contains(digest.as_str()));
+            for (digest, bundle) in verified_by_digest(&bundles) {
+                verified.insert(digest, bundle);
+            }
+            let state = (manifest.clone(), digests_of(&bundles));
+            if applied.as_ref() == Some(&state) {
+                continue;
+            }
+            match catalog.reconfigure_from_manifest(&manifest, &bundles) {
+                Ok(_) => {
+                    info!(
+                        skills = bundles.len(),
+                        "reconciled the published capability Skills with the Server"
+                    );
+                    applied = Some(state);
+                }
+                Err(error) => warn!(
+                    reason = %error,
+                    "could not publish the Server's capability Skills"
+                ),
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -434,5 +693,64 @@ mod credential_tests {
         let parsed: super::StandaloneConfig = toml::from_str(config).unwrap();
         assert!(parsed.mcp.auth_token.is_empty());
         assert!(parsed.backend.server.unwrap().auth_token.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::{carried_bundle, digests_of, verified_by_digest};
+    use crate::skills::{McpSkillContribution, McpSkillFile};
+    use nession_protocol::contracts::mcp::v1::McpSkillAnnouncement;
+
+    fn bundle() -> McpSkillContribution {
+        McpSkillContribution {
+            owner_id: "claude-code".to_string(),
+            owner_version: "1.1.0".to_string(),
+            root_name: "nession-claude".to_string(),
+            approved_files: vec![
+                McpSkillFile::new(
+                    "SKILL.md",
+                    b"---\nname: nession-claude\ndescription: Use nession-claude\n---\n\n# Claude\n"
+                        .to_vec(),
+                ),
+                McpSkillFile::new("references/guide.md", b"# Guide\n".to_vec()),
+            ],
+        }
+    }
+
+    fn announcement(bundle: &McpSkillContribution) -> McpSkillAnnouncement {
+        let package = bundle.validate().expect("package");
+        McpSkillAnnouncement {
+            owner_id: package.owner_id().to_string(),
+            owner_version: package.owner_version().to_string(),
+            root_name: package.root_name().to_string(),
+            content_digest: package.content_digest(),
+            file_count: u32::try_from(package.file_count()).expect("fits"),
+            byte_size: package.byte_size(),
+        }
+    }
+
+    #[test]
+    fn a_transient_failure_keeps_the_verified_bundle_for_the_same_announcement() {
+        let bundle = bundle();
+        let package = bundle.validate().expect("package");
+        let announcement = announcement(&bundle);
+        let previous = verified_by_digest(std::slice::from_ref(&bundle));
+        let carried = carried_bundle(&previous, &announcement)
+            .expect("the same announcement is carried across a failed refresh");
+        assert_eq!(carried.owner_id, bundle.owner_id);
+        assert_eq!(carried.owner_version, bundle.owner_version);
+        assert_eq!(digests_of(&[carried]), vec![package.content_digest()]);
+
+        // A changed digest is a different package, not something old bytes may
+        // stand in for.
+        let mut newer = announcement.clone();
+        newer.content_digest = format!("sha256:{}", "0".repeat(64));
+        assert!(carried_bundle(&previous, &newer).is_none());
+
+        // The digest alone does not make another owner's claim this bundle.
+        let mut other_owner = announcement;
+        other_owner.owner_id = "another-capability".to_string();
+        assert!(carried_bundle(&previous, &other_owner).is_none());
     }
 }

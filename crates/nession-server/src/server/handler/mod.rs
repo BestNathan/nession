@@ -1583,6 +1583,7 @@ mod server_image_tag_remove_v1;
 mod server_image_tag_set_v1;
 mod server_info_v1;
 mod server_mcp_endpoint_v1;
+mod server_mcp_skill_get_v1;
 mod server_mcp_tool_call_v1;
 mod server_mcp_tools_list_v1;
 mod server_project_create_v1;

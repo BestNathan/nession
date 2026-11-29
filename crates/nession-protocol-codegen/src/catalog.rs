@@ -2427,6 +2427,33 @@ wires: &["agent.env.delete"],
         },
         Unit {
             owner: "core",
+            id: "agent.mcp.skill.fetch",
+            version: 1,
+            wires: &["agent.mcp.skill.fetch"],
+            // The Server asks one Agent for the exact approved Skill package it
+            // announced (#4768). The Agent names its own catalog as the only
+            // source; the Server verifies identity, digest and count before it
+            // publishes anything on that owner's behalf.
+            decls: vec![
+                decl_of::<nession_protocol::contracts::mcp::v1::McpSkillFetchPayload>(cfg),
+                decl_of::<nession_protocol::contracts::mcp::v1::McpSkillPackageReply>(cfg),
+                decl_of::<nession_protocol::contracts::mcp::v1::McpSkillPackagePayload>(cfg),
+                decl_of::<nession_protocol::contracts::mcp::v1::McpSkillPackageFile>(cfg),
+                decl_of::<nession_protocol::contracts::mcp::v1::McpToolCallError>(cfg),
+            ],
+            request: Some((
+                "AgentMcpSkillFetch",
+                nession_protocol::contracts::mcp::v1::McpSkillFetchPayload::inline,
+                schema_of::<nession_protocol::contracts::mcp::v1::McpSkillFetchPayload>,
+            )),
+            response: Some((
+                "AgentMcpSkillFetchReply",
+                nession_protocol::contracts::mcp::v1::McpSkillPackageReply::inline,
+                schema_of::<nession_protocol::contracts::mcp::v1::McpSkillPackageReply>,
+            )),
+        },
+        Unit {
+            owner: "core",
             id: "server.info",
             version: 1,
 wires: &["server.info"],
@@ -2518,6 +2545,33 @@ wires: &["server.info"],
                 "ServerMcpToolCallReply",
                 nession_protocol::contracts::mcp::v1::McpToolCallReply::inline,
                 schema_of::<nession_protocol::contracts::mcp::v1::McpToolCallReply>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.mcp.skill.get",
+            version: 1,
+            wires: &["server.mcp.skill.get"],
+            // A standalone host asks the Server for the exact package bytes it
+            // already verified (#4768). The Server answers only from its
+            // verified store, or fetches from the advertising Agent and verifies
+            // before answering; it never invents or substitutes a package.
+            decls: vec![
+                decl_of::<nession_protocol::contracts::mcp::v1::McpSkillGetPayload>(cfg),
+                decl_of::<nession_protocol::contracts::mcp::v1::McpSkillPackageReply>(cfg),
+                decl_of::<nession_protocol::contracts::mcp::v1::McpSkillPackagePayload>(cfg),
+                decl_of::<nession_protocol::contracts::mcp::v1::McpSkillPackageFile>(cfg),
+                decl_of::<nession_protocol::contracts::mcp::v1::McpToolCallError>(cfg),
+            ],
+            request: Some((
+                "ServerMcpSkillGet",
+                nession_protocol::contracts::mcp::v1::McpSkillGetPayload::inline,
+                schema_of::<nession_protocol::contracts::mcp::v1::McpSkillGetPayload>,
+            )),
+            response: Some((
+                "ServerMcpSkillGetReply",
+                nession_protocol::contracts::mcp::v1::McpSkillPackageReply::inline,
+                schema_of::<nession_protocol::contracts::mcp::v1::McpSkillPackageReply>,
             )),
         },
         Unit {

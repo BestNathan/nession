@@ -8,6 +8,7 @@ mod mcp;
 pub mod offline_grace;
 mod orphan_sweep;
 pub mod outbound;
+pub mod skill_distribution;
 
 // `server_descriptors` is generated in `handler` because the handlers it
 // describes are that module's private methods; it is re-exported here so

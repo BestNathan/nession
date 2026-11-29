@@ -48,7 +48,10 @@ use nession_protocol::contracts::env::v1::{
     AgentSessionEnvBindingReportEntry, AgentSessionEnvBindingReportPayload,
     ServerSessionEnvBindingGetPayload, ServerSessionEnvBindingSetPayload,
 };
-use nession_protocol::contracts::mcp::v1::{McpToolCallPayload, McpToolCallReply, McpToolManifest};
+use nession_protocol::contracts::mcp::v1::{
+    McpSkillFetchPayload, McpSkillPackageFile, McpSkillPackagePayload, McpSkillPackageReply,
+    McpToolCallPayload, McpToolCallReply, McpToolManifest,
+};
 use nession_protocol::contracts::session::v1::{
     AgentGitInvalidatedPayload, AgentSessionActivityPayload, AgentSessionUpdatePayload,
     AgentTerminalResizePayload, ServerSessionCreatePayload, ServerSessionProcessesPayload,
@@ -6493,6 +6496,128 @@ core_routes!(agent, msg, responses;
                     if let Some(object) = payload.as_object_mut() {
                         object.insert("request_id".to_string(), serde_json::json!(request_id));
                         object.insert("command".to_string(), serde_json::json!("mcp.tool.call"));
+                    }
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": payload,
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    // One exact approved Skill package for a capability this Agent advertises
+    // (#4768). The Server requests it only after verifying the announcement; the
+    // Agent serves exactly the bytes its own catalog publishes and refuses any
+    // other identity, so an announced digest can never be satisfied by a
+    // different package.
+    "agent.mcp.skill.fetch" => "agent.mcp.skill.fetch" => 1 => Query => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    let reply = match agent.mcp_catalog.as_ref() {
+                        Some(catalog) => {
+                            match serde_json::from_value::<McpSkillFetchPayload>(msg.payload.clone()) {
+                                Ok(fetch) if fetch.agent_id == agent.agent_id => {
+                                    let snapshot = catalog.snapshot();
+                                    match snapshot.skills().package(&fetch.root_name) {
+                                        Some(package)
+                                            if package.owner_id() == fetch.owner_id
+                                                && package.owner_version()
+                                                    == fetch.owner_version
+                                                && package.content_digest()
+                                                    == fetch.content_digest =>
+                                        {
+                                            if package.byte_size()
+                                                > nession_mcp::skills::MAX_TRANSFER_BYTES
+                                            {
+                                                McpSkillPackageReply::failure(
+                                                    "unavailable",
+                                                    format!(
+                                                        "`{}` is {} bytes, above the {} byte internal transfer bound; it cannot be delivered in one message",
+                                                        fetch.root_name,
+                                                        package.byte_size(),
+                                                        nession_mcp::skills::MAX_TRANSFER_BYTES
+                                                    ),
+                                                )
+                                            } else {
+                                                use base64::Engine as _;
+                                                let files = package
+                                                    .entries()
+                                                    .map(|entry| McpSkillPackageFile {
+                                                        path: entry.path.clone(),
+                                                        content_base64:
+                                                            base64::engine::general_purpose::STANDARD
+                                                                .encode(entry.bytes.as_ref()),
+                                                    })
+                                                    .collect();
+                                                McpSkillPackageReply::delivered(
+                                                    McpSkillPackagePayload {
+                                                        owner_id: package.owner_id().to_string(),
+                                                        root_name: package.root_name().to_string(),
+                                                        owner_version: package
+                                                            .owner_version()
+                                                            .to_string(),
+                                                        content_digest: package.content_digest(),
+                                                        files,
+                                                    },
+                                                )
+                                            }
+                                        }
+                                        Some(_) => McpSkillPackageReply::failure(
+                                            "not_found",
+                                            format!(
+                                                "this Agent does not publish `{}` at the requested identity and digest",
+                                                fetch.root_name
+                                            ),
+                                        ),
+                                        None => McpSkillPackageReply::failure(
+                                            "not_found",
+                                            format!(
+                                                "this Agent publishes no product Skill `{}`",
+                                                fetch.root_name
+                                            ),
+                                        ),
+                                    }
+                                }
+                                Ok(fetch) => McpSkillPackageReply::failure(
+                                    "invalid_argument",
+                                    format!(
+                                        "this Agent is '{}', not '{}'",
+                                        agent.agent_id, fetch.agent_id
+                                    ),
+                                ),
+                                Err(error) => McpSkillPackageReply::failure(
+                                    "invalid_argument",
+                                    format!("the fetch does not match its contract: {error}"),
+                                ),
+                            }
+                        }
+                        None => McpSkillPackageReply::failure(
+                            "unavailable",
+                            "this Agent has no composed contribution catalog",
+                        ),
+                    };
+                    // The serialized reply — paths, base64 and envelope — is
+                    // what must fit one frame; a reply that would not is a
+                    // named refusal, not an oversized message.
+                    let reply = nession_mcp::skills::bounded_transfer_reply(reply);
+                    let mut payload = match serde_json::to_value(&reply) {
+                        Ok(payload) => payload,
+                        Err(_) => serde_json::json!({
+                            "success": false,
+                            "error": {
+                                "kind": "backend",
+                                "message": "the package reply could not be serialized",
+                            },
+                        }),
+                    };
+                    if let Some(object) = payload.as_object_mut() {
+                        object.insert(
+                            "request_id".to_string(),
+                            serde_json::json!(request_id),
+                        );
+                        object.insert(
+                            "command".to_string(),
+                            serde_json::json!("mcp.skill.fetch"),
+                        );
                     }
                     let response = serde_json::json!({
                         "msg_type": "server.agent.command-response",
