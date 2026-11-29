@@ -5,7 +5,7 @@
   "summary": {
     "crates": 16,
     "entries": 1950,
-    "references": 1059,
+    "references": 1058,
     "unresolved": 0
   },
   "crates": [
@@ -11664,20 +11664,11 @@
     },
     {
       "file": "crates/nession-claude-code/src/plugin.rs",
-      "line": 512,
+      "line": 518,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "let mut command = Command::new(\"sh\");",
-      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
-    },
-    {
-      "file": "crates/nession-claude-code/src/plugin.rs",
-      "line": 522,
-      "kind": "process-spawn",
-      "effect": "execute",
-      "disposition": "test-runtime-root",
-      "reference": "let mut child = command.spawn().expect(\"run hook\");",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
