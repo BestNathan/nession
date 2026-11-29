@@ -1101,3 +1101,17 @@
 - Categories: architecture, security, delivery, registry, workflows
 - Reason: Record the #4719 owner decision for parallel HK public/SLB private entrypoints, the pinned cross-repo gateway policy and route-fixture negatives, and the independently attested cross-repo receipt now required before Origin CA retirement; live rollout evidence remains Pending
 - Source: https://github.com/BestNathan/nession/issues/4719
+
+## 2026-11-29T07:50:00Z | create | Browser reachability probe and packaged front-door contract
+- Path: topics/engineering/browser-reachability-probe-and-packaged-front-door-contract.md
+- Topic: engineering
+- Categories: architecture, websocket, probe, reachability, deployment, ingress
+- Reason: Record the credential-free /probe contract and the exact-match packaged Nginx front-door requirement after the deployed staging rollout, including the real Chromium cross-origin readback and the Pending LAN/VPN boundary
+- Source: https://github.com/BestNathan/nession/pull/4762
+
+## 2026-11-29T07:50:00Z | update | Nession WebSocket runtime architecture and message dispatch
+- Path: topics/engineering/nession-websocket-runtime-architecture-and-message-dispatch.md
+- Topic: engineering
+- Categories: architecture, websocket, runtime, protocol, server, agent
+- Reason: Cross-link the new reachability probe and packaged front-door article
+- Source: https://github.com/BestNathan/nession/pull/4762

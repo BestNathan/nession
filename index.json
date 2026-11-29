@@ -20,6 +20,21 @@
     ],
     "engineering": [
       {
+        "title": "Browser reachability probe and packaged front-door contract",
+        "description": "The reserved credential-free /probe: Rust-owned 204/marker/no-store/CORS, exact-match forwarding through every packaged Nginx front door, and the boundary between an HTTP observation and WebSocket authority",
+        "path": "topics/engineering/browser-reachability-probe-and-packaged-front-door-contract.md",
+        "status": "verified",
+        "categories": [
+          "architecture",
+          "websocket",
+          "probe",
+          "reachability",
+          "deployment",
+          "ingress"
+        ],
+        "updated_at": "2026-11-29T07:50:00Z"
+      },
+      {
         "title": "Claude Code MCP configuration and Nession onboarding",
         "description": "Claude Code's own MCP configuration is a client-side owner: Session-scoped inventory, explicit bounded discovery, local/project mutation through the native CLI, and fail-closed Nession registration",
         "path": "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
@@ -223,7 +238,7 @@
           "server",
           "agent"
         ],
-        "updated_at": "2026-11-24T12:45:00Z"
+        "updated_at": "2026-11-29T07:50:00Z"
       },
       {
         "title": "Project declaration and Workspace location ownership",
@@ -582,6 +597,7 @@
       "topics/web/unified-overlay-and-operation-surface-system.md"
     ],
     "architecture": [
+      "topics/engineering/browser-reachability-probe-and-packaged-front-door-contract.md",
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
       "topics/engineering/claude-conversation-identity-resolution.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
@@ -627,6 +643,9 @@
       "topics/engineering/nession-site-registry-and-split-dns-exposure-contract.md",
       "topics/workflows/nession-public-pages-source-publication-and-orphan-branch-signals.md"
     ],
+    "deployment": [
+      "topics/engineering/browser-reachability-probe-and-packaged-front-door-contract.md"
+    ],
     "design": [
       "topics/engineering/nession-instruction-architecture-and-knowledge-ownership.md",
       "topics/terminal/terminal-tools-capsule-chord-and-command-ownership.md",
@@ -662,6 +681,9 @@
     ],
     "images": [
       "topics/engineering/global-erofs-image-manager.md"
+    ],
+    "ingress": [
+      "topics/engineering/browser-reachability-probe-and-packaged-front-door-contract.md"
     ],
     "instructions": [
       "topics/engineering/nession-instruction-architecture-and-knowledge-ownership.md"
@@ -736,6 +758,9 @@
       "topics/web/git-changes-read-only-worktree-preview-and-repository-scoped-file-read-authority.md",
       "topics/web/session-and-project-operation-surface-presentation-by-experience.md"
     ],
+    "probe": [
+      "topics/engineering/browser-reachability-probe-and-packaged-front-door-contract.md"
+    ],
     "process": [
       "topics/engineering/nession-cli-release-versioning-and-single-active-daemons.md",
       "topics/engineering/nession-runtime-directories-and-daemon-process-state-ownership.md"
@@ -759,6 +784,9 @@
     ],
     "provenance": [
       "topics/engineering/karpathy-llm-wiki-principles-for-nession-project-knowledge.md"
+    ],
+    "reachability": [
+      "topics/engineering/browser-reachability-probe-and-packaged-front-door-contract.md"
     ],
     "read-only": [
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md",
@@ -883,6 +911,7 @@
       "topics/web/web-session-first-navigation-reserved-rail-and-explicit-experience-mode.md"
     ],
     "websocket": [
+      "topics/engineering/browser-reachability-probe-and-packaged-front-door-contract.md",
       "topics/engineering/nession-websocket-runtime-architecture-and-message-dispatch.md",
       "topics/engineering/websocket-execution-budgets-and-backpressure.md",
       "topics/engineering/websocket-runtime-observability-and-reliability.md",

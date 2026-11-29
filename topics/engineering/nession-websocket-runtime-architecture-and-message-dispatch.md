@@ -5,7 +5,7 @@ topic: engineering
 categories: ["architecture", "websocket", "runtime", "protocol", "server", "agent"]
 status: verified
 created_at: 2026-11-24T12:45:00Z
-updated_at: 2026-11-24T12:45:00Z
+updated_at: 2026-11-29T07:50:00Z
 sources: ["https://github.com/BestNathan/nession/blob/ead4ef4cda05317b068661f439407763b4eafb25/docs/architecture/websocket-runtime.md", "https://github.com/BestNathan/nession/blob/6ee47ebac993847172ea1918f9daf125330dc4bf/crates/nession-runtime/src/lane.rs", "https://github.com/BestNathan/nession/blob/6ee47ebac993847172ea1918f9daf125330dc4bf/crates/nession-runtime/src/outbound.rs", "https://github.com/BestNathan/nession/blob/6ee47ebac993847172ea1918f9daf125330dc4bf/crates/nession-server/src/server/websocket.rs"]
 ---
 
@@ -54,6 +54,7 @@ payload field, and there is no second consumer-visible route registry.
 - [WebSocket execution budgets and backpressure](websocket-execution-budgets-and-backpressure.md)
 - [WebSocket stream delivery and recovery](websocket-stream-delivery-and-recovery.md)
 - [WebSocket runtime observability and reliability](websocket-runtime-observability-and-reliability.md)
+- [Browser reachability probe and packaged front-door contract](browser-reachability-probe-and-packaged-front-door-contract.md)
 - [Endpoint-owned Server and Agent tokens](endpoint-owned-server-and-agent-tokens.md)
 - [Session Activity ownership](session-activity-ownership.md)
 - [Terminal parser progress and exception reconciliation](../terminal/terminal-parser-progress-and-exception-reconciliation.md)
