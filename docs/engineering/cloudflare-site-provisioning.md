@@ -236,6 +236,15 @@ evidence used to decide whether a host-scoped Full (strict) configuration rule
 can be applied. This readback never mutates Cloudflare; the scoped apply is a
 separate owner-approved action.
 
+### Host-scoped Full (strict) apply (#4719)
+
+`ssl-apply` is the only mutation in this group. It requires a reviewed
+`site-ssl-readback` plan run and creates or updates the `http_config_settings`
+(Configuration Rules) entrypoint with one exact-host rule
+(`set_config { ssl: "strict" }`), preserving unrelated rules. It never changes
+the zone-wide SSL setting, DNS or Page Rules. The `site-ssl-result-<environment>`
+artifact records the before/after ruleset version for rollback.
+
 ## Approvals
 
 [approvals.json](../../scripts/ci/site-registry/approvals.json) records reviewed
