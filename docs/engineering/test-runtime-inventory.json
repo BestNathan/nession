@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 16,
-    "entries": 1934,
-    "references": 1051,
+    "entries": 1938,
+    "references": 1053,
     "unresolved": 0
   },
   "crates": [
@@ -7021,6 +7021,26 @@
     },
     {
       "file": "e2e/acceptance/cases/4665/SC-02/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4760/SC-01/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4760/SC-02/verify-policy.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4760/SC-02/verify.spec.js",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4760/SC-03/verify.spec.js",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -16472,6 +16492,24 @@
       "effect": "resolve/read",
       "disposition": "case-owned-root",
       "reference": "fs.writeFileSync(path.join(homeL, 'agent-config.toml'), 'server_url = \"ws://127.0.0.1:19097/ws\"\\nauth_token = \"\"\\n');",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4760/SC-02/verify.spec.js",
+      "line": 90,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "const workDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-4760-browser-'));",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4760/SC-02/verify.spec.js",
+      "line": 233,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(workDir, { recursive: true, force: true });",
       "replacement": "Case-owned root from makeRoot/createRunRoot"
     },
     {
