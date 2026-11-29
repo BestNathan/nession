@@ -344,7 +344,10 @@ the same way as the rest of the stack:
   `ready`/`failed`). The normalized Git comparison ignores a trailing `.git`;
   a full-commit Project ref is compared with the image's resolved `source_sha`.
   An `attempt_id` fences concurrent attempts for one Session name: a losing
-  attempt cannot overwrite the winner's disposition.
+  attempt cannot overwrite the winner's disposition. A success that does not
+  report the prepared workspace is a partial outcome — the context is marked
+  `failed` rather than `ready`, so a peer that ignored the Managed request
+  cannot be recorded as a successful Managed Session.
 - **Agent.** `agent.session.create` with the managed grants — on both the
   direct P2P projection and the Server-relayed central payload — opens the
   durable identity-namespaced EROFS cache, downloads/verifies each image

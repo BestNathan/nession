@@ -125,6 +125,23 @@ impl ConnectionHandler {
             },
         };
 
+        // Pre-read the initial metadata object so an owner-written or unknown
+        // field names itself. `SessionInitialMetadata` is closed, so the typed
+        // parse below would otherwise collapse the whole payload into the
+        // generic identity refusal (#4761). Validation of the values remains
+        // with the shared contract below.
+        if let Some(value) = msg.payload.get("initial_metadata") {
+            if !value.is_null() {
+                if let Err(error) = serde_json::from_value::<SessionInitialMetadata>(value.clone())
+                {
+                    return Ok(session_create_reply(
+                        &msg.id,
+                        refusal(&format!("invalid initial_metadata: {error}")),
+                    ));
+                }
+            }
+        }
+
         // `env_files` is declared now. The handler read it off the payload after
         // this parse would have moved it, so the compiler showed the contract
         // was missing a field rather than a reviewer having to notice.
@@ -461,111 +478,132 @@ impl ConnectionHandler {
                     .get("workspace")
                     .and_then(serde_json::Value::as_str)
                     .map(std::string::ToString::to_string);
-                let (session_id, binding_warning, project_id) = if success {
-                    let sid = format!("{agent_id}:{name}");
-                    // The SessionWatcher may have reported the real pane
-                    // command *before* this create ACK was delivered (#2021).
-                    // Only fill an absent row. Overwriting an existing Agent
-                    // report with foreground_command=None would roll "bash"
-                    // back to "unknown" even after the server already pushed
-                    // the authoritative value to the browser.
-                    let session_info = crate::registry::session::SessionInfo {
-                        session_id: sid.clone(),
-                        agent_id: agent_id.to_string(),
-                        session_name: name.to_string(),
-                        status: crate::registry::session::SessionStatus::Detached,
-                        window_count: 1,
-                        attached_clients: 0,
-                        // Just created: the agent reports the pane command on
-                        // its next update.
-                        foreground_command: None,
-                        working_dir: None,
-                        created_at: chrono::Utc::now(),
-                        last_activity: chrono::Utc::now(),
-                        instance_id: None,
-                        // The Agent's first inventory reports the summary.
-                        metadata: None,
-                        activity: None,
-                        activity_epoch: None,
-                        activity_generation: 0,
-                    };
-                    self.session_registry
-                        .insert_session_if_absent(session_info)
-                        .await;
-                    // Apply the staged Environment Binding before the broadcast:
-                    // the create reply is the frame this client expects next,
-                    // and awaiting the binding after the broadcast let the
-                    // queued sessions-changed frame arrive first.
-                    let binding_warning = self
-                        .apply_create_binding(&session_id_for_binding, candidate_binding.as_ref())
-                        .await;
-                    // Commit the Project membership with the same create. The
-                    // Agent never sees it; the Server owns the link. The first
-                    // Agent report adopts the binding with the tmux creation
-                    // time, which is what makes a later name reuse a different
-                    // incarnation (#3082 SC-01/SC-02).
-                    let project_id = if let Some(pid) = project_id.as_deref() {
-                        match self
-                            .apply_create_project_binding(&session_id_for_binding, pid)
-                            .await
-                        {
-                            Ok(()) => Some(pid.to_string()),
-                            Err(e) => {
-                                tracing::error!(
+                let (session_id, binding_warning, project_id, managed_workspace_confirmed) =
+                    if success {
+                        let sid = format!("{agent_id}:{name}");
+                        // The SessionWatcher may have reported the real pane
+                        // command *before* this create ACK was delivered (#2021).
+                        // Only fill an absent row. Overwriting an existing Agent
+                        // report with foreground_command=None would roll "bash"
+                        // back to "unknown" even after the server already pushed
+                        // the authoritative value to the browser.
+                        let session_info = crate::registry::session::SessionInfo {
+                            session_id: sid.clone(),
+                            agent_id: agent_id.to_string(),
+                            session_name: name.to_string(),
+                            status: crate::registry::session::SessionStatus::Detached,
+                            window_count: 1,
+                            attached_clients: 0,
+                            // Just created: the agent reports the pane command on
+                            // its next update.
+                            foreground_command: None,
+                            working_dir: None,
+                            created_at: chrono::Utc::now(),
+                            last_activity: chrono::Utc::now(),
+                            instance_id: None,
+                            // The Agent's first inventory reports the summary.
+                            metadata: None,
+                            activity: None,
+                            activity_epoch: None,
+                            activity_generation: 0,
+                        };
+                        self.session_registry
+                            .insert_session_if_absent(session_info)
+                            .await;
+                        // Apply the staged Environment Binding before the broadcast:
+                        // the create reply is the frame this client expects next,
+                        // and awaiting the binding after the broadcast let the
+                        // queued sessions-changed frame arrive first.
+                        let binding_warning = self
+                            .apply_create_binding(
+                                &session_id_for_binding,
+                                candidate_binding.as_ref(),
+                            )
+                            .await;
+                        // Commit the Project membership with the same create. The
+                        // Agent never sees it; the Server owns the link. The first
+                        // Agent report adopts the binding with the tmux creation
+                        // time, which is what makes a later name reuse a different
+                        // incarnation (#3082 SC-01/SC-02).
+                        let project_id = if let Some(pid) = project_id.as_deref() {
+                            match self
+                                .apply_create_project_binding(&session_id_for_binding, pid)
+                                .await
+                            {
+                                Ok(()) => Some(pid.to_string()),
+                                Err(e) => {
+                                    tracing::error!(
                                     "Failed to persist Project membership for {session_id_for_binding}: {e:#}"
                                 );
-                                None
+                                    None
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        if let Some(context) = &managed_context {
+                            // A success without the prepared workspace is not a
+                            // Managed Session; record the failed disposition so
+                            // a retry and the UI never see it as ready.
+                            let disposition = if managed_workspace.is_some() {
+                                self.db
+                                    .mark_session_managed_context_ready(
+                                        &session_id_for_binding,
+                                        &context.attempt_id,
+                                        managed_workspace.as_deref(),
+                                    )
+                                    .await
+                            } else {
+                                self.db
+                                    .mark_session_managed_context_failed(
+                                        &session_id_for_binding,
+                                        &context.attempt_id,
+                                        "the Agent's success reply did not confirm the Managed workspace",
+                                    )
+                                    .await
+                            };
+                            if let Err(e) = disposition {
+                                tracing::error!(
+                                    "Failed to record the managed context disposition for {session_id_for_binding}: {e:#}"
+                                );
                             }
                         }
+                        // Broadcast the current registry snapshot, which might
+                        // contain a newer Agent report than this create reply.
+                        self.broadcast_sessions().await;
+                        (
+                            Some(sid),
+                            binding_warning,
+                            project_id,
+                            managed_context.is_none() || managed_workspace.is_some(),
+                        )
                     } else {
-                        None
-                    };
-                    if let Some(context) = &managed_context {
-                        if let Err(e) = self
-                            .db
-                            .mark_session_managed_context_ready(
-                                &session_id_for_binding,
-                                &context.attempt_id,
-                                managed_workspace.as_deref(),
-                            )
-                            .await
-                        {
-                            tracing::error!(
-                                "Failed to mark managed context ready for {session_id_for_binding}: {e:#}"
-                            );
-                        }
-                    }
-                    // Broadcast the current registry snapshot, which might
-                    // contain a newer Agent report than this create reply.
-                    self.broadcast_sessions().await;
-                    (Some(sid), binding_warning, project_id)
-                } else {
-                    // The Agent refused the create (a duplicate name or another
-                    // refusal). This attempt does not own the Session, so its
-                    // staged candidate is discarded without touching the
-                    // existing binding. A Managed attempt records the refusal
-                    // so a retry sees a truthful failed disposition.
-                    if let Some(context) = &managed_context {
-                        let reason = response
-                            .get("error")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or("Managed creation was refused by the Agent");
-                        if let Err(e) = self
-                            .db
-                            .mark_session_managed_context_failed(
-                                &session_id_for_binding,
-                                &context.attempt_id,
-                                reason,
-                            )
-                            .await
-                        {
-                            tracing::error!(
+                        // The Agent refused the create (a duplicate name or another
+                        // refusal). This attempt does not own the Session, so its
+                        // staged candidate is discarded without touching the
+                        // existing binding. A Managed attempt records the refusal
+                        // so a retry sees a truthful failed disposition.
+                        if let Some(context) = &managed_context {
+                            let reason = response
+                                .get("error")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("Managed creation was refused by the Agent");
+                            if let Err(e) = self
+                                .db
+                                .mark_session_managed_context_failed(
+                                    &session_id_for_binding,
+                                    &context.attempt_id,
+                                    reason,
+                                )
+                                .await
+                            {
+                                tracing::error!(
                                 "Failed to mark managed context failed for {session_id_for_binding}: {e:#}"
                             );
+                            }
                         }
-                    }
-                    (None, None, None)
-                };
+                        (None, None, None, true)
+                    };
                 let error = response
                     .get("error")
                     .and_then(|v| v.as_str())
@@ -611,6 +649,32 @@ impl ConnectionHandler {
                 // the Session exists, so the caller must read back instead of
                 // retrying blindly.
                 if success {
+                    // A Managed create is only successful when the Agent
+                    // confirms the workspace it prepared. A legacy Agent that
+                    // ignored `managed` used to answer success for a Native
+                    // Session, which the Server then recorded as a ready
+                    // Managed context (#4761 forwarding-chain review).
+                    if !managed_workspace_confirmed {
+                        let sid = session_id
+                            .as_deref()
+                            .unwrap_or(session_id_for_binding.as_str())
+                            .to_string();
+                        return Ok(session_create_reply(
+                            &msg.id,
+                            ClientSessionCreateResponsePayload {
+                                success: false,
+                                error: Some(format!(
+                                    "Session '{sid}' was created, but the Agent did not confirm the requested Managed workspace context. Read the Agent's Sessions and the Session's Managed context before retrying; do not create the Session again."
+                                )),
+                                session_id: Some(sid),
+                                warnings,
+                                project_id,
+                                sandbox: sandbox_report,
+                                instance_id,
+                                metadata: None,
+                            },
+                        ));
+                    }
                     if let Some(requested) = initial_metadata.as_ref() {
                         let confirmed = metadata_error.is_none()
                             && metadata.as_ref().is_some_and(|committed| {

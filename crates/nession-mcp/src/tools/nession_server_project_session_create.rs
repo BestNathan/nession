@@ -727,6 +727,26 @@ mod tests {
         assert!(error
             .message
             .contains("do not create the Session again blindly"));
+
+        // The same readback boundary covers a disconnect.
+        recorder.set_create_project_session_reply(json!({
+            "success": false,
+            "error": "Agent disconnected",
+            "warnings": []
+        }));
+        let mut input = existing_arguments();
+        input["metadata"] = json!({ "title": "Fix #4760" });
+        let error = NessionServerProjectSessionCreate
+            .call(&context(&recorder), arguments(input))
+            .await
+            .expect_err("disconnected create");
+        assert_eq!(error.kind, crate::error::ToolErrorKind::Backend);
+        assert!(error
+            .message
+            .contains("read the Project's Sessions before retrying"));
+        assert!(error
+            .message
+            .contains("do not create the Session again blindly"));
     }
 
     #[tokio::test]

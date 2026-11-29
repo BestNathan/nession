@@ -48,6 +48,16 @@ run(({ evidence }) => {
     'server::handler::tests::server_session_managed_v1::managed_create_with_unconfirmed_metadata_is_a_partial_outcome',
   ]);
 
+  const managedPeer = crateTests(
+    'nession-server',
+    ['--lib', 'a_managed_success_without_a_workspace_is_a_partial_outcome'],
+    600_000,
+    env,
+  );
+  assertRan(managedPeer, [
+    'server::handler::tests::server_session_managed_v1::a_managed_success_without_a_workspace_is_a_partial_outcome',
+  ]);
+
   // The same real fixture also exercises a duplicate-name Project create: the
   // refusal leaves the live incarnation and its committed record unchanged.
   const runtime = crateTests(
@@ -133,8 +143,9 @@ run(({ evidence }) => {
     type: 'runtime',
     value:
       'exact SHA ' + sha + ': a Managed create on an Agent without a Sandbox runtime was refused ' +
-      'with no tmux Session created, closing the previous silent Native fallback for the ' +
-      'relayed managed payload',
+      'with no tmux Session created, and a Managed success that did not confirm the prepared ' +
+      'workspace was a partial outcome with the context marked failed, closing the previous ' +
+      'silent Native fallback for the relayed managed payload',
   });
   return 'Duplicate, invalid, unsupported-peer and partial Project creates fail truthfully without mutating a foreign or live incarnation';
 });

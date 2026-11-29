@@ -1116,6 +1116,29 @@ async fn project_session_create_refuses_invalid_initial_metadata_before_the_agen
             .is_none(),
         "no Session row exists for a refused create"
     );
+
+    // Owner-written fields name themselves instead of collapsing into the
+    // generic identity refusal (#4761).
+    let reply = create_reply(
+        &mut h,
+        json!({
+            "agent_id": "a1",
+            "name": "owner-written-metadata",
+            "working_dir": "/srv/project",
+            "project_id": PROJECT_ID,
+            "initial_metadata": { "revision": 3 }
+        }),
+    )
+    .await;
+    assert_eq!(reply["payload"]["success"], false);
+    let error = reply["payload"]["error"].as_str().unwrap();
+    assert!(error.contains("initial_metadata"), "{error}");
+    assert!(error.contains("revision"), "{error}");
+    assert!(h
+        .session_registry
+        .get("a1:owner-written-metadata")
+        .await
+        .is_none());
 }
 
 #[tokio::test]

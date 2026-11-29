@@ -859,6 +859,58 @@ async fn managed_create_forwards_and_confirms_initial_metadata() {
     assert_eq!(reply["payload"]["metadata"]["title"], json!("Fix #4760"));
 }
 
+/// #4761: a Managed success that does not confirm the prepared workspace is an
+/// explicit partial outcome. A legacy Agent that ignored `managed` answers
+/// success for a Native Session; the Server must not record that as a ready
+/// Managed context.
+#[tokio::test]
+async fn a_managed_success_without_a_workspace_is_a_partial_outcome() {
+    let deps = managed_deps(Some(WORKSPACE_DIGEST)).await;
+    deps.db
+        .insert_image(&image_row(
+            "image-w",
+            WORKSPACE_DIGEST,
+            "ready",
+            Some(SOURCE_SHA),
+        ))
+        .await
+        .unwrap();
+    deps.db
+        .insert_image(&image_row("image-b", BASE_DIGEST, "ready", None))
+        .await
+        .unwrap();
+    let mut h = deps.handler("");
+    h.authenticated_client = true;
+    register_agent_id(&h, "a1", None).await;
+
+    let (reply, _request) = create_with_agent(
+        &mut h,
+        "managed-no-workspace",
+        json!({ "success": true, "instance_id": "instance-native" }),
+    )
+    .await;
+
+    assert_eq!(reply["payload"]["success"], json!(false));
+    assert_eq!(
+        reply["payload"]["session_id"],
+        json!("a1:managed-no-workspace"),
+        "the partial outcome names the Session that exists"
+    );
+    let error = reply["payload"]["error"].as_str().unwrap();
+    assert!(error.contains("Managed workspace"), "{error}");
+    assert!(error.contains("do not create the Session again"), "{error}");
+    let context =
+        h.db.get_session_managed_context("a1:managed-no-workspace")
+            .await
+            .unwrap()
+            .expect("the attempt is recorded");
+    assert_eq!(
+        context.status, "failed",
+        "an unconfirmed Managed success is not marked ready"
+    );
+    assert!(context.workspace.is_none());
+}
+
 /// #4761: a Managed create whose Agent does not confirm the requested metadata
 /// is an explicit partial outcome, not a successful create with the field
 /// silently dropped.
