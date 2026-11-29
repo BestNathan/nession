@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "b2f5e8e4835c60bfbc256e6d36f2a126473c206acb93deae2d1eff39a1348a0c",
+  "run_id": 46264113821,
+  "run_attempt": 1,
+  "issue": 4768,
+  "criterion": "SC-02",
+  "criterion_text": "Actual isolated Agent-embedded, Server-embedded and standalone MCP executables with registered Claude capability expose exactly nession + nession-claude, use official modern client to list/get/read every file and verify exact manifest bytes/digest, no source checkout, no preinstalled Claude bundle on Server/standalone needed. Legacy client unchanged. Verify actual release-style standalone image/package, not just Dockerfile source.",
+  "stage": "staging",
+  "target_sha": "d0ca8c031d0ef6d05458132e0245d1d1fd55ba4a",
+  "contract_sha256": "e0fb027f17e1fa35a38020c3e9ad6f35c020d2d09a9e1b18d6b7e6df39954f08",
+  "case_revision": "d0ca8c031d0ef6d05458132e0245d1d1fd55ba4a",
+  "case_tree_sha": "324d88e021e8ca1ab2b1dad5eb812f8459aa14e5",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-29T12:50:54.573Z",
+  "finished_at": "2026-11-29T12:54:16.049Z",
+  "duration_ms": 201476,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify-build-binary.cjs",
+      "result": "Pass",
+      "summary": "Built the standalone MCP host and test Server at the exact target SHA",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA d0ca8c031d0ef6d05458132e0245d1d1fd55ba4a: cargo build produced the nession-mcp standalone host and the test Server from this checkout"
+        }
+      ],
+      "duration_ms": 93314,
+      "exit_code": 0
+    },
+    {
+      "type": "runtime",
+      "entry": "verify-build-image.cjs",
+      "result": "Pass",
+      "summary": "Built the dedicated standalone MCP image at the exact target SHA",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA d0ca8c031d0ef6d05458132e0245d1d1fd55ba4a: Dockerfile.mcp.prebuilt built the standalone MCP image from the architecture-matched nession-mcp binary of this checkout, inspected inside the image, so the verified host behavior above is the behavior of the binary the release lane packages"
+        }
+      ],
+      "duration_ms": 11440,
+      "exit_code": 0
+    },
+    {
+      "type": "runtime",
+      "entry": "verify-hosts.cjs",
+      "result": "Pass",
+      "summary": "All three real hosts published and byte-verified the registered capability Skill without a capability-specific Server build.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA d0ca8c031d0ef6d05458132e0245d1d1fd55ba4a: the real Agent-embedded endpoint, the real Server-embedded endpoint and the real nession-mcp standalone binary each published exactly skill://nession and skill://nession-claude; an official rmcp 2026-07-28 client verified every advertised file size and sha256 digest on all three"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA d0ca8c031d0ef6d05458132e0245d1d1fd55ba4a: cargo tree over normal dependency edges shows nession-server does not link nession-claude-code, so the Server obtained the capability package over the authenticated internal lane rather than from its own build"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA d0ca8c031d0ef6d05458132e0245d1d1fd55ba4a: the contributed Claude Tools stayed advertised on the Server alongside the published Skill"
+        }
+      ],
+      "duration_ms": 90084,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46264113821,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "41bc7c702c49bf49fb90396717e8e5ff85dfd0c9",
+      "head_branch": "main",
+      "workflow_id": 378275235,
+      "dispatch_binding": {
+        "target_sha": "d0ca8c031d0ef6d05458132e0245d1d1fd55ba4a",
+        "stage": "staging",
+        "issue": 4768,
+        "criterion": "SC-02",
+        "job_id": 141350115390,
+        "step_number": 4
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46264113821",
+    "record_path": "runs/2026-11-29/46264113821-1/4768/SC-02.json",
+    "source_result_sha256": "d6b1cf541f81dcd196b85bdfc168bf45ddb1a826cd140806adaa6f9e05d30f24"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46264113821-1",
+    "sha256": "d6b1cf541f81dcd196b85bdfc168bf45ddb1a826cd140806adaa6f9e05d30f24",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46264113821",
+    "durability": "time-limited; object archival not configured"
+  }
+}
