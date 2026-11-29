@@ -23,7 +23,7 @@ First classify the shape:
 | Message | `kind` | Which boundary failed | Next inspection |
 |---|---|---|---|
 | `unknown tool \`<name>\`` | `invalid_argument` | this endpoint's catalog does not hold that name | `tools/list`; never assume a Tool from documentation |
-| `` `agent_id` must name the Agent that owns this Tool`` | `invalid_argument` | a routing host cannot select an owner | re-send with a non-empty `agent_id` |
+| `` `agent_id` must name the Agent that owns this Tool`` | `invalid_argument` | a **per-Agent** Tool cannot be routed without an owner; a resource read may instead omit it and let the routing host search | re-send with a non-empty `agent_id`, or use a resource-read Tool without one |
 | `Agent '<agent_id>' is not in the registry` | `not_found` | Server discovery: no such Agent | `nession_server_list_agents` |
 | `Agent '<agent_id>' advertises no validated MCP Tool manifest` | `not_found` | that Agent never contributed a Claude catalog | pick the Agent that runs Claude, or have it register |
 | ``Agent '<agent_id>' does not advertise contributed Tool `<name>` `` | `not_found` | the Tool is absent from that Agent's validated manifest | `tools/list`, then re-read that Agent's manifest |
