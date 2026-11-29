@@ -36,9 +36,10 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use nession_protocol::contracts::mcp::v1::McpToolDescriptor;
+use nession_protocol::contracts::mcp::v1::{McpToolDescriptor, McpToolRouting};
 use serde_json::{Map, Value};
 
+use crate::distributed;
 use crate::error::ToolError;
 use crate::skills::{McpSkillContribution, SkillPackageError};
 use crate::tool::{ToolContext, ToolHandler};
@@ -68,6 +69,7 @@ impl McpToolContribution {
             description: handler.description().to_string(),
             input_schema: Value::Object(handler.input_schema()),
             output_schema: Value::Object(handler.output_schema()),
+            routing: handler.routing(),
         };
         Self {
             descriptor,
@@ -76,8 +78,18 @@ impl McpToolContribution {
     }
 
     /// Advertise an already-validated descriptor and route its calls.
+    ///
+    /// A per-Agent Tool keeps the pre-#4767 [`RoutedTool`]: an absent
+    /// `agent_id` is an argument error. A Tool whose owner declared resource
+    /// search or listing gets [`DistributedResourceTool`], which may coordinate
+    /// the call across the bounded Agent set.
     pub fn routed(descriptor: McpToolDescriptor) -> Self {
-        let handler = Arc::new(RoutedTool::new(descriptor.clone()));
+        let handler: Arc<dyn ToolHandler> = match descriptor.routing {
+            McpToolRouting::Agent => Arc::new(RoutedTool::new(descriptor.clone())),
+            McpToolRouting::ResourceSearch | McpToolRouting::ResourceList => {
+                Arc::new(DistributedResourceTool::new(descriptor.clone()))
+            }
+        };
         Self {
             descriptor,
             handler,
@@ -185,6 +197,121 @@ impl ToolHandler for RoutedTool {
             .call_extension_tool(&agent_id, &self.descriptor.name, arguments)
             .await
     }
+}
+
+/// A resource-read Tool advertised from another Agent's validated manifest,
+/// with the owner's declared distributed routing (#4767).
+///
+/// Three paths, all explicit:
+///
+/// 1. a named `agent_id` routes to exactly that Agent — never another;
+/// 2. a canonical `agent_id:session_name` routes directly to the prefix Agent
+///    (an explicit `agent_id` must agree with it);
+/// 3. no Agent and an unqualified Session name or plain resource identity asks
+///    the bounded fan-out to find/merge the answer.
+///
+/// The handler never interprets the owner's semantic reply; it merges only the
+/// provider-neutral state/location/coverage envelope.
+pub struct DistributedResourceTool {
+    descriptor: McpToolDescriptor,
+}
+
+impl DistributedResourceTool {
+    /// A distributed routing handler for one advertised descriptor.
+    pub fn new(descriptor: McpToolDescriptor) -> Self {
+        Self { descriptor }
+    }
+
+    fn direct_arguments(
+        &self,
+        agent_id: &str,
+        arguments: &Map<String, Value>,
+    ) -> Map<String, Value> {
+        let mut arguments = arguments.clone();
+        arguments.insert("agent_id".to_string(), Value::String(agent_id.to_string()));
+        // A direct call to one Agent still spells its Session canonically; an
+        // unqualified Session name is only meaningful in the fan-out, where the
+        // candidate Agent supplies the prefix.
+        if let Some(session) = arguments.get("session_id").and_then(Value::as_str) {
+            if !session.contains(':') {
+                arguments.insert(
+                    "session_id".to_string(),
+                    Value::String(format!("{agent_id}:{session}")),
+                );
+            }
+        }
+        arguments
+    }
+}
+
+#[async_trait]
+impl ToolHandler for DistributedResourceTool {
+    fn name(&self) -> &str {
+        &self.descriptor.name
+    }
+
+    fn description(&self) -> &str {
+        &self.descriptor.description
+    }
+
+    fn input_schema(&self) -> Map<String, Value> {
+        schema_object(&self.descriptor.input_schema)
+    }
+
+    fn output_schema(&self) -> Map<String, Value> {
+        schema_object(&self.descriptor.output_schema)
+    }
+
+    fn routing(&self) -> McpToolRouting {
+        self.descriptor.routing
+    }
+
+    async fn call(
+        &self,
+        context: &ToolContext,
+        arguments: Map<String, Value>,
+    ) -> Result<Value, ToolError> {
+        let named_agent = arguments
+            .get("agent_id")
+            .and_then(Value::as_str)
+            .filter(|agent_id| !agent_id.trim().is_empty())
+            .map(str::to_owned);
+        if let Some(agent_id) = named_agent {
+            let arguments = self.direct_arguments(&agent_id, &arguments);
+            return context
+                .node
+                .call_extension_tool(&agent_id, &self.descriptor.name, arguments)
+                .await;
+        }
+        if let Some(agent_id) = session_agent(&arguments) {
+            let arguments = self.direct_arguments(agent_id, &arguments);
+            return context
+                .node
+                .call_extension_tool(agent_id, &self.descriptor.name, arguments)
+                .await;
+        }
+        match self.descriptor.routing {
+            McpToolRouting::ResourceSearch => {
+                distributed::search(context, &self.descriptor.name, arguments, None, None).await
+            }
+            McpToolRouting::ResourceList => {
+                distributed::list(context, &self.descriptor.name, arguments, None, None).await
+            }
+            McpToolRouting::Agent => Err(ToolError::invalid_argument(
+                "`agent_id` must name the Agent that owns this Tool",
+            )),
+        }
+    }
+}
+
+/// The Agent prefix of a canonical Session id, when the caller supplied one.
+fn session_agent(arguments: &Map<String, Value>) -> Option<&str> {
+    arguments
+        .get("session_id")
+        .and_then(Value::as_str)
+        .and_then(|session_id| session_id.split_once(':'))
+        .map(|(agent_id, _)| agent_id)
+        .filter(|agent_id| !agent_id.is_empty())
 }
 
 /// Why a provider could not enumerate its contributions.

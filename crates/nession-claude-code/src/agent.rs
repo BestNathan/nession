@@ -32,6 +32,11 @@ use serde_json::Value;
 use tracing::debug;
 
 use crate::conversation;
+use crate::conversation_reader::{
+    ResourceConversationItem, ResourceConversationsRequest, ResourceConversationsResponse,
+    ResourceMessagesRequest, ResourceMessagesResponse, ResourceReadState,
+};
+use crate::conversation_resource::{self, ListingError, ProviderRoots, ResolvedConversation};
 use crate::mcp;
 use crate::memory;
 use crate::messages;
@@ -911,6 +916,245 @@ impl ClaudeCodeAgentExtension {
         })?)
     }
 
+    /// Read one exact conversation id without a Session/cwd/binding gate
+    /// (#4767).
+    ///
+    /// The resolver owns the authorized provider roots and identity check; this
+    /// method only turns its outcome into the reader answer and reuses the same
+    /// canonical page reader as `claude-code.messages`. A missing transcript is
+    /// `not_found` here; the MCP Session selector upgrades that to `pending`
+    /// when status named it as the current conversation, and never falls back.
+    pub async fn read_resource_messages(
+        &self,
+        request: ResourceMessagesRequest,
+    ) -> ResourceMessagesResponse {
+        let config = match request.session_hint.as_deref() {
+            Some(session) => self.context.session_claude_config(session).await,
+            None => None,
+        };
+        let roots = ProviderRoots::effective(config.as_ref());
+        let chosen = match conversation_resource::resolve_conversation_id(
+            &request.conversation_id,
+            &roots,
+        ) {
+            ResolvedConversation::Found(chosen) => *chosen,
+            ResolvedConversation::NotFound => {
+                return ResourceMessagesResponse::bare(ResourceReadState::NotFound)
+            }
+            ResolvedConversation::Ambiguous { matches } => {
+                return ResourceMessagesResponse::with_detail(
+                    ResourceReadState::Ambiguous,
+                    format!(
+                        "conversation id is recorded by {matches} authorized Claude provider \
+                         roots; it is not first-match selected"
+                    ),
+                )
+            }
+            ResolvedConversation::Unavailable { detail } => {
+                return ResourceMessagesResponse::with_detail(
+                    ResourceReadState::Unavailable,
+                    detail,
+                )
+            }
+        };
+
+        let offset = match request.cursor.as_deref() {
+            Some(raw) => match raw.parse::<u64>() {
+                Ok(offset) => offset,
+                Err(_) => {
+                    return ResourceMessagesResponse::with_detail(
+                        ResourceReadState::Error,
+                        "cursor is not a position in this conversation",
+                    )
+                }
+            },
+            None => u64::MAX,
+        };
+        let limit = MessagesResponseV1::page_limit(request.limit);
+        let page = match read_page_blocking(chosen.clone(), offset, limit).await {
+            Ok(page) => page,
+            Err(ReadFailure::Read(e)) => {
+                debug!("claude-code resource read failed: {e}");
+                return ResourceMessagesResponse::with_detail(
+                    ResourceReadState::Error,
+                    "the transcript could not be read",
+                );
+            }
+            Err(ReadFailure::Task(e)) => {
+                debug!("claude-code resource read task failed: {e}");
+                return ResourceMessagesResponse::with_detail(
+                    ResourceReadState::Error,
+                    "the transcript read did not complete",
+                );
+            }
+        };
+
+        // Activity is display metadata, not resource visibility. The Activity
+        // adapter's verified identity names the Session's current conversation;
+        // a resource-first read never depends on that cache to find the file.
+        let activity = match request.session_hint.as_deref() {
+            Some(session) => {
+                let verified = self
+                    .context
+                    .session_claude_verified_conversation(session)
+                    .await;
+                let is_bound = verified.as_deref() == Some(request.conversation_id.as_str());
+                Some(activity_of(
+                    self.context.session_claude_active(session).await,
+                    is_bound,
+                ))
+            }
+            None => None,
+        };
+
+        let item = conversation_item(&chosen);
+        ResourceMessagesResponse {
+            state: ResourceReadState::Ready,
+            conversation: Some(ResourceConversationItem {
+                id: item.id,
+                cwd: item.cwd,
+                updated_at: item.updated_at,
+                title: item.title,
+                preview: item.preview,
+            }),
+            activity,
+            items: page.items,
+            next_cursor: page.next_offset.map(|offset| offset.to_string()),
+            has_more: page.has_more,
+            partial_tail: page.partial_tail,
+            skipped: page.skipped,
+            detail: None,
+        }
+    }
+
+    /// List authorized provider conversations (#4767).
+    ///
+    /// With no Session hint this is a resource listing over the effective
+    /// provider roots; `cwd` is only an explicit filter. With a Session hint it
+    /// is the documented Session-context compatibility view over the existing
+    /// resolution owner — a filter, never the resource access gate.
+    pub async fn read_resource_conversations(
+        &self,
+        request: ResourceConversationsRequest,
+    ) -> ResourceConversationsResponse {
+        let Some(session) = request.session_hint.as_deref() else {
+            let roots = ProviderRoots::effective(None);
+            return match conversation_resource::list_conversations(
+                &roots,
+                request.cwd.as_deref(),
+                request.cursor.as_deref(),
+                request.limit,
+            ) {
+                Ok(listing) => {
+                    let unreadable = listing.unreadable_locations;
+                    let empty = listing.items.is_empty();
+                    let state = if empty && unreadable > 0 {
+                        ResourceReadState::Unavailable
+                    } else {
+                        ResourceReadState::Ready
+                    };
+                    let detail = (unreadable > 0).then(|| {
+                        if empty {
+                            format!(
+                                "{unreadable} authorized provider location(s) could not be read"
+                            )
+                        } else {
+                            format!(
+                                "partial listing: {unreadable} provider location(s) could not be \
+                                 read"
+                            )
+                        }
+                    });
+                    ResourceConversationsResponse {
+                        state,
+                        cwd: None,
+                        binding: None,
+                        items: listing.items.iter().map(resource_item).collect(),
+                        next_cursor: listing.next_cursor,
+                        has_more: listing.has_more,
+                        revision: Some(listing.revision),
+                        detail,
+                    }
+                }
+                Err(ListingError::ListingChanged) => ResourceConversationsResponse {
+                    detail: Some("listing_changed".to_string()),
+                    ..ResourceConversationsResponse::bare(ResourceReadState::Error)
+                },
+                Err(ListingError::InvalidCursor) => ResourceConversationsResponse {
+                    detail: Some("cursor is not a position in this listing".to_string()),
+                    ..ResourceConversationsResponse::bare(ResourceReadState::Error)
+                },
+            };
+        };
+
+        let Some(resolved) = resolution::resolve(self.context.as_ref(), session).await else {
+            return ResourceConversationsResponse::bare(ResourceReadState::Unavailable);
+        };
+        let mut found = resolved.conversations;
+        if let Some(cwd) = request.cwd.as_deref() {
+            found.retain(|conversation| conversation.cwd == cwd);
+        }
+        // The binding is a fact about the Session, so it stays beside the
+        // items; a filter that removed it from this view also removes it here
+        // rather than reporting an id the page does not carry.
+        let active = self.context.session_claude_active(session).await;
+        let binding = resolved.current.and_then(|bound| {
+            found
+                .iter()
+                .any(|conversation| conversation.claude_session_id == bound.claude_session_id)
+                .then(|| ConversationBindingV1 {
+                    conversation_id: bound.claude_session_id.clone(),
+                    activity: activity_of(active, true),
+                })
+        });
+        let revision = conversation_listing_revision(&found, binding.as_ref());
+        let start = match request.cursor.as_deref() {
+            Some(raw) => match raw.rsplit_once(':') {
+                Some((cursor_revision, _)) if cursor_revision != revision => {
+                    return ResourceConversationsResponse {
+                        detail: Some("listing_changed".to_string()),
+                        ..ResourceConversationsResponse::bare(ResourceReadState::Error)
+                    }
+                }
+                Some((_, raw_index)) => match raw_index.parse::<usize>() {
+                    Ok(index) if index <= found.len() => index,
+                    _ => {
+                        return ResourceConversationsResponse {
+                            detail: Some("cursor is not a position in this listing".to_string()),
+                            ..ResourceConversationsResponse::bare(ResourceReadState::Error)
+                        }
+                    }
+                },
+                None => {
+                    return ResourceConversationsResponse {
+                        detail: Some("cursor is not a position in this listing".to_string()),
+                        ..ResourceConversationsResponse::bare(ResourceReadState::Error)
+                    }
+                }
+            },
+            None => 0,
+        };
+        let limit = ConversationsResponseV1::page_limit(request.limit) as usize;
+        let items: Vec<ResourceConversationItem> = found
+            .iter()
+            .skip(start)
+            .take(limit)
+            .map(resource_item)
+            .collect();
+        let end = start + items.len();
+        let has_more = end < found.len();
+        ResourceConversationsResponse {
+            state: ResourceReadState::Ready,
+            cwd: Some(resolved.cwd),
+            binding,
+            items,
+            next_cursor: has_more.then(|| format!("{revision}:{end}")),
+            has_more,
+            revision: Some(revision),
+            detail: None,
+        }
+    }
+
     /// Answer `claude-code.mcp-servers` (#3600).
     async fn handle_mcp_servers(&self, payload: Value) -> anyhow::Result<Value> {
         let request: McpServersRequestV1 = match serde_json::from_value(payload) {
@@ -1052,6 +1296,16 @@ fn conversation_listing_revision(
 /// A discovered conversation as the wire item. The provider-internal
 /// `claude_session_id` is the item's `id`: inside this provider's namespace the
 /// longer name says nothing the shorter one does not.
+fn resource_item(c: &conversation::Discovered) -> ResourceConversationItem {
+    ResourceConversationItem {
+        id: c.claude_session_id.clone(),
+        cwd: c.cwd.clone(),
+        updated_at: c.updated_at.clone(),
+        title: c.title.clone(),
+        preview: c.preview.clone(),
+    }
+}
+
 fn conversation_item(c: &conversation::Discovered) -> ConversationItemV1 {
     ConversationItemV1 {
         id: c.claude_session_id.clone(),

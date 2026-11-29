@@ -77,6 +77,7 @@
 
 pub mod backend;
 pub mod catalog;
+pub mod distributed;
 pub mod error;
 pub mod http;
 pub mod pending_mutation;

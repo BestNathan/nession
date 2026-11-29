@@ -110,6 +110,50 @@ routes and Web/CLI behavior are unchanged**; only the MCP names are gone.
 No MCP Tool mints or returns a P2P credential, and no removed Tool added a
 second management control plane.
 
+The Claude raw Transcript Tool (`nession_claude_get_transcript`) was removed by
+the `#4767` owner decision. Its registration, schemas, routing and product
+Skill references are gone in every hosting mode; an obsolete call is the normal
+`unknown tool` error. The underlying `claude-code.transcript-records` /
+`claude-code.transcript-record` Units and the Web/App raw inspector remain
+unchanged. The Claude conversation surface is five Tools: status, enter,
+submit, list and get.
+
+### Resource-first extension reads (`#4767`)
+
+An Extension-contributed Tool is per-Agent by default: its input schema must
+require `agent_id`, and a routing host forwards the call to exactly that Agent.
+A read Tool may instead declare `routing: resource_search` or
+`routing: resource_list` and an **optional** `agent_id`:
+
+* a named `agent_id` still targets exactly that Agent (no fallback);
+* a canonical `agent_id:session_name` routes directly to the prefix Agent;
+* without an `agent_id`, the hosting routing layer owns a bounded fan-out —
+  at most 32 Agents (online first; offline/degraded Agents are still candidates
+  so their silence is unavailable coverage, not absence), 8 concurrent calls, a
+  5 s per-Agent timeout and a 15 s global deadline. Duplicate answers are an
+  explicit `ambiguous` result; Agents that cannot answer make the search
+  incomplete, never an authoritative `not_found`;
+* a listing cursor is opaque, bound to its query (`tool` + filter + page size)
+  and pins its Agent scope plus per-Agent revisions. A changed provider
+  revision returns `listing_changed` instead of duplicating or losing rows;
+* the owning Agent still validates every argument and enforces its own
+  authorized-root/containment boundary. The routing layer never parses a
+  semantic reply body beyond the provider-neutral `state`/`coverage` fields.
+* a resource-search owner must express **resource absence** as a successful
+  `state: not_found`, not as an MCP `not_found` error: at the routing boundary
+  that error means "this Agent does not advertise the Tool". A listing page
+  that sets `has_more` must carry `next_cursor`; a page that cannot be
+  continued is reported as unavailable rather than silently treated as the
+  end.
+
+The Agent-embedded endpoint executes its own Agent through the owning handler
+and reaches other Agents only through its configured Server; a standalone Agent
+reports cluster discovery as unavailable rather than treating itself as the
+cluster. A registered Agent is an authenticated control-plane peer
+(`is_authenticated`, not only a browser-style `server.auth`) for the
+`server.mcp.tool.call` query route; the route's target and manifest checks still
+decide every call.
+
 ## Tool contract: mandatory input and output schemas
 
 Every Nession-owned Tool declares **both** a typed `inputSchema` and a typed

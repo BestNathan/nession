@@ -33,8 +33,10 @@ First classify the shape:
 
 ## 2. The target is refused before anything is observed
 
-All from `crates/nession-claude-code/src/tools/mod.rs`, and always `invalid_argument`.
-Nothing was read, nothing was sent:
+For control/status Tools, from `crates/nession-claude-code/src/tools/mod.rs`, and
+always `invalid_argument`. Nothing was read, nothing was sent. Read Tools use the
+same rules only when they actually address one Agent; an absent `agent_id` is a
+bounded search, not a malformed target.
 
 ```text
 this Claude provider is Agent '<local_agent_id>', not '<agent_id>'
@@ -107,25 +109,30 @@ Argument refusals are separate: `` `conversation_id` must be the verified conver
 not an execution result: there is no operation id, no result object and no
 get-result Tool. Progress is the same conversation read again later.
 
-## 6. Reads: empty, missing or stale
+## 6. Reads: empty, missing, pending, ambiguous or incomplete
 
-From the existing Protocol Units, surfaced unchanged by the three read Tools.
+The two read Tools report a provider-neutral `state`; a distributed search also
+reports `coverage`.
 
 | Reply | Meaning | Next step |
 |---|---|---|
 | `state: ready`, `items: []` | a successful answer: this scope holds no conversations | not a failure — do not create one to "fix" it |
-| `state: unavailable` | the Session's cwd cannot be established, so the scope is unknown | re-read the Session; this is not "no conversations" |
-| `state: not_found` | the named `conversation_id` / `transcript_id` / `record_ref` is not visible to this Session | re-list and name a real id; nothing is substituted |
-| `state: stale_cursor` | the cursor's page was rewritten, or it belongs to another transcript | reload from the newest page (no `cursor`) |
-| `state: stale_generation` | the `record_ref`'s own line changed | re-read the page for a fresh reference |
-| `state: error` | the read was attempted and failed; `error` says why | report it; do not retry blindly |
+| `state: unavailable` | the authorized roots or the Session scope cannot be observed | re-read the Session/host; this is not "no conversations" |
+| `state: not_found` | no authorized root holds the named `conversation_id` | re-list and name a real id; nothing is substituted |
+| `state: pending` | the Session's current id is known but its transcript is not materialized | keep that `conversation_id`; read it again later. Never use the previous conversation |
+| `state: ambiguous` | more than one authorized root/Agent answered for the id | choose an explicit `agent_id` / id; the Tool never picks |
+| `coverage.complete: false` | some Agents could not answer the Agent-less search | this is not an authoritative absence; retry with an explicit Agent or after the unavailable nodes recover |
+| `state: error`, `detail: listing_changed` | the listing changed between pages | reload from the newest page (no `cursor`) |
 
-Selection refusals (all `invalid_argument`): ``select exactly one transcript: pass conversation_id for the Session's own transcript, or transcript_id for any listed transcript``,
-`a transcript page needs exactly one of conversation_id or transcript_id; there is no implicit or newest selection`,
-``a `record_ref` read names one record: omit conversation_id, transcript_id, cursor and limit``,
-`` `offset` and `chunk_limit` are only valid together with `record_ref` ``.
-No reply carries a filesystem path; a page whose record is too large carries a
-`record_ref` and no `raw` — it is neither truncated nor dropped.
+Selection refusals (all `invalid_argument`): ``exactly one of `conversation_id`
+and `session_id` is required``, a blank selector field, a conflicting explicit
+`agent_id` vs a canonical Session prefix, and a cursor from a different query.
+A legacy both-ids call is accepted: `conversation_id` selects and `session_id`
+is only a hint.
+
+No reply carries a filesystem path. Raw records, subagent transcripts and
+record chunks are not MCP capabilities after #4767; use the Web/App raw
+inspector when that level of detail is genuinely required.
 
 ## 7. Endpoint, Skill and timeout refusals
 
@@ -154,8 +161,8 @@ No reply carries a filesystem path; a page whose record is too large carries a
 
 ## Provenance and version scope
 
-Read in this repository: `crates/nession-claude-code/src/tools/{mod.rs,nession_claude_status.rs,nession_claude_enter.rs,nession_claude_submit.rs,nession_claude_get_transcript.rs,nession_claude_list_conversations.rs,nession_claude_get_conversation.rs}`,
-`crates/nession-claude-code/src/{control.rs,composer.rs,plugin.rs,workspace_trust.rs,conversation_reader.rs}`,
+Read in this repository: `crates/nession-claude-code/src/tools/{mod.rs,nession_claude_status.rs,nession_claude_enter.rs,nession_claude_submit.rs,nession_claude_list_conversations.rs,nession_claude_get_conversation.rs}`,
+`crates/nession-claude-code/src/{control.rs,composer.rs,plugin.rs,workspace_trust.rs,conversation_reader.rs,conversation_resource.rs}`,
 `crates/nession-claude-code/src/mcp/{cli.rs,config.rs}`,
 `crates/nession-claude-code/src/protocol/{conversations,messages,transcript_records,transcript_record}/v1.rs`,
 `crates/nession-agent/src/claude_control.rs`, `crates/nession-agent/src/claude_workspace_trust.rs`,

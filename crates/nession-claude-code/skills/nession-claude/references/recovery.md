@@ -22,7 +22,7 @@ one owner.
 | Is a Claude process running in it, and is the claim proved? | `nession_claude_status` → `process` + `observation` | Agent process discovery |
 | What is Claude doing now? | `nession_claude_status` → `activity`, `waiting_for` | the CLI's own answer |
 | Which conversation is this Session in? | `nession_claude_status` → `conversation_id` | verified binding, never recency |
-| What actually happened? | `nession_claude_list_conversations`, `nession_claude_get_conversation`, `nession_claude_get_transcript` | the existing Protocol Units |
+| What actually happened? | `nession_claude_list_conversations`, `nession_claude_get_conversation` | the existing Protocol Units / resource resolver |
 
 `nession_claude_status` is a read: it never sends keys, never launches anything and is
 safe to call repeatedly. It is always the first move.
@@ -62,7 +62,7 @@ does not invalidate them; only a rewrite of the covered bytes does.
 
 | Action | Blind retry? | Why |
 |---|---|---|
-| `nession_claude_status`, the three read Tools | safe | pure reads; the newest page is a bounded latest observation |
+| `nession_claude_status`, the two read Tools | safe | pure reads; the newest page is a bounded latest observation |
 | `nession_claude_enter` after `refused` | safe once the refusal reason is resolved | nothing was sent on a refusal |
 | `nession_claude_enter` after `pending` | **not safe** | the command **was** sent; resending can launch or redirect Claude again |
 | `nession_claude_submit` after `refused` | safe once the reason is resolved | a refusal sends nothing |
@@ -137,7 +137,7 @@ and no second "get result" Tool to poll.
 ## Provenance and version scope
 
 Read in this repository: `crates/nession-claude-code/src/control.rs`,
-`crates/nession-claude-code/src/tools/{mod.rs,nession_claude_enter.rs,nession_claude_submit.rs,nession_claude_get_transcript.rs}`,
+`crates/nession-claude-code/src/tools/{mod.rs,nession_claude_enter.rs,nession_claude_submit.rs,nession_claude_get_conversation.rs}`,
 `crates/nession-claude-code/src/records.rs`, `crates/nession-claude-code/src/composer.rs`,
 `crates/nession-claude-code/src/protocol/{messages,transcript_records,transcript_record,conversations}/v1.rs`,
 `crates/nession-agent/src/claude_control.rs`,
