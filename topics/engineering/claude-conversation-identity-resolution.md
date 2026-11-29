@@ -1,12 +1,12 @@
 ---
 title: "Claude conversation identity resolution"
-description: "Reported identity outranks inferred cwd: how a Nession Session discovers its Claude conversations and current binding across resume and cwd drift (#4664)"
+description: "Reported identity outranks inferred cwd across resume/cwd drift (#4664), and resource-first MCP reads resolve a persisted conversation by id with no Session, cwd or binding (#4767)"
 topic: engineering
 categories: ["agent","architecture","protocol","session","identity","ownership"]
 status: verified
 created_at: 2026-11-27T15:20:00Z
-updated_at: 2026-11-27T15:20:00Z
-sources: ["https://github.com/BestNathan/nession/issues/4664","https://github.com/BestNathan/nession/blob/235f63293b799dfc0d3f35a1938241780a090dc1/crates/nession-claude-code/src/resolution.rs","https://github.com/BestNathan/nession/blob/235f63293b799dfc0d3f35a1938241780a090dc1/crates/nession-claude-code/src/conversation.rs"]
+updated_at: 2026-11-29T10:30:00Z
+sources: ["https://github.com/BestNathan/nession/issues/4664","https://github.com/BestNathan/nession/blob/235f63293b799dfc0d3f35a1938241780a090dc1/crates/nession-claude-code/src/resolution.rs","https://github.com/BestNathan/nession/blob/235f63293b799dfc0d3f35a1938241780a090dc1/crates/nession-claude-code/src/conversation.rs","https://github.com/BestNathan/nession/issues/4767","https://github.com/BestNathan/nession/pull/4769","https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-claude-code/src/conversation_resource.rs","https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-mcp/src/distributed.rs"]
 ---
 
 # Claude conversation identity resolution
@@ -53,6 +53,45 @@ not directory coincidence** (#4664, design D1–D7). One owner —
   conversation for a Session, the conversation list includes it and reports it
   as the binding (SC-10). The control path keeps process/activity/enter/submit
   authority unchanged.
+
+## Resource-first MCP reads (#4767, 2026-11-29)
+
+The Session-resolution owner above still serves the conversation/transcript
+Units and the documented Session-filtered MCP list. The MCP **read capability**
+adds a second, narrower resource owner:
+`nession_claude_code::conversation_resource`.
+
+- **A persisted conversation is a provider resource, not a Session property.**
+  `nession_claude_get_conversation` requires exactly one selector.
+  `conversation_id` reads the transcript directly and works with no Session,
+  after the Session was deleted, with an unknown cwd and with an empty
+  binding/history. A legacy call may send both ids: `conversation_id` selects
+  and `session_id` is only a deprecated hint, never a routing or read gate.
+- **Authorized roots, not caller paths.** Roots are the host's effective
+  Claude config and, when a Session is named, that Session's observed
+  `HOME`/`CLAUDE_CONFIG_DIR` (the Sandbox boundary included). Exact-id lookup
+  scans each root's project directories for `<id>.jsonl`, verifies the
+  transcript's own `sessionId`, canonicalizes the file and requires
+  containment; the same id in two roots is explicit `ambiguous`, and an
+  unreadable root/candidate is `unavailable`, never a confident `not_found`.
+- **The Session selector is live status.** It asks the Agent's verified
+  `claude agents --json` observation for the current id and then reads that id
+  through the same resource reader. If the id is current but its transcript is
+  not materialized yet, the answer is `pending` for that id; the previous
+  conversation is never substituted. The Activity cache is display metadata,
+  not resource visibility.
+- **Optional Agent and bounded distribution.** `agent_id` is optional for
+  reads. A named Agent is the only target; a canonical
+  `agent_id:session_name` routes directly. Without one, the routing host fans
+  out to at most 32 Agents (online first; offline/degraded count as unavailable
+  coverage), 8 concurrent, 5 s per Agent, 15 s total, and merges a stable
+  source-scoped listing. Duplicate matches are `ambiguous`; unavailable Agents
+  make the search incomplete, never a false `not_found`; a changed provider
+  revision is a `listing_changed` conflict.
+- **Raw transcript access is not an MCP capability.** The exposed surface is
+  five Tools (status/enter/submit/list/get). The internal JSONL and Transcript
+  Protocol Units and the Web/App raw inspector remain unchanged; an obsolete
+  `nession_claude_get_transcript` call is the ordinary unknown-Tool error.
 
 ## Context and evidence
 

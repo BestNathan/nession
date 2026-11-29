@@ -51,7 +51,7 @@
       },
       {
         "title": "Claude conversation identity resolution",
-        "description": "Reported identity outranks inferred cwd: how a Nession Session discovers its Claude conversations and current binding across resume and cwd drift (#4664)",
+        "description": "Reported identity outranks inferred cwd across resume/cwd drift (#4664), and resource-first MCP reads resolve a persisted conversation by id with no Session, cwd or binding (#4767)",
         "path": "topics/engineering/claude-conversation-identity-resolution.md",
         "status": "verified",
         "categories": [
@@ -62,7 +62,7 @@
           "identity",
           "ownership"
         ],
-        "updated_at": "2026-11-27T15:20:00Z"
+        "updated_at": "2026-11-29T10:30:00Z"
       },
       {
         "title": "Endpoint-owned Server and Agent tokens",
@@ -171,7 +171,7 @@
       },
       {
         "title": "Nession MCP access layer semantic tool ownership and protocol versions",
-        "description": "Four business-owned MCP Tools behind a flat startup registry, Agent-owned Session routing through the Server, and dual-era MCP 2026-07-28 / 2025-03-26 hosting",
+        "description": "Server/Agent business Tools plus extension-contributed capabilities behind a flat startup registry, bounded resource-first Agent routing, and dual-era MCP 2026-07-28 / 2025-03-26 hosting",
         "path": "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md",
         "status": "verified",
         "categories": [
@@ -181,7 +181,7 @@
           "integration",
           "ownership"
         ],
-        "updated_at": "2026-11-15T16:51:08Z"
+        "updated_at": "2026-11-29T10:30:00Z"
       },
       {
         "title": "Nession runtime directories and daemon process state ownership",

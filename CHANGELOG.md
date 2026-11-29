@@ -1129,3 +1129,17 @@
 - Categories: architecture, project, workspace, session, ownership, server, protocol
 - Reason: Record the optional initial metadata on Project-context Session creation, its normalized forwarding with Project association/ENV/target, and the confirmed-metadata success boundary
 - Source: https://github.com/BestNathan/nession/pull/4764
+
+## 2026-11-29T10:30:00Z | update | Claude conversation identity resolution
+- Path: topics/engineering/claude-conversation-identity-resolution.md
+- Topic: engineering
+- Categories: agent, architecture, protocol, session, identity, ownership
+- Reason: Add resource-first MCP reads (#4767): a persisted conversation_id is readable with no Session/cwd/binding, the session selector uses verified live status and returns pending rather than falling back, optional Agent routing is bounded and reports ambiguity/incomplete coverage, and raw transcript MCP exposure was removed while internal Units remain
+- Source: https://github.com/BestNathan/nession/issues/4767
+
+## 2026-11-29T10:30:00Z | update | Nession MCP access layer semantic tool ownership and protocol versions
+- Path: topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, integration, ownership
+- Reason: Record the current baseline-plus-extension catalog, the #4767 optional-Agent resource routing envelope (bounded fan-out, coverage, ambiguity/incomplete semantics, untrusted cursor bounds and catalog envelope validation), and the removal of the exposed raw transcript Tool
+- Source: https://github.com/BestNathan/nession/issues/4767
