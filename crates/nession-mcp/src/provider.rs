@@ -36,9 +36,10 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use nession_protocol::contracts::mcp::v1::McpToolDescriptor;
+use nession_protocol::contracts::mcp::v1::{McpToolDescriptor, McpToolRouting};
 use serde_json::{Map, Value};
 
+use crate::distributed;
 use crate::error::ToolError;
 use crate::skills::{McpSkillContribution, SkillPackageError};
 use crate::tool::{ToolContext, ToolHandler};
@@ -68,6 +69,7 @@ impl McpToolContribution {
             description: handler.description().to_string(),
             input_schema: Value::Object(handler.input_schema()),
             output_schema: Value::Object(handler.output_schema()),
+            routing: handler.routing(),
         };
         Self {
             descriptor,
@@ -76,8 +78,18 @@ impl McpToolContribution {
     }
 
     /// Advertise an already-validated descriptor and route its calls.
+    ///
+    /// A per-Agent Tool keeps the pre-#4767 [`RoutedTool`]: an absent
+    /// `agent_id` is an argument error. A Tool whose owner declared resource
+    /// search or listing gets [`DistributedResourceTool`], which may coordinate
+    /// the call across the bounded Agent set.
     pub fn routed(descriptor: McpToolDescriptor) -> Self {
-        let handler = Arc::new(RoutedTool::new(descriptor.clone()));
+        let handler: Arc<dyn ToolHandler> = match descriptor.routing {
+            McpToolRouting::Agent => Arc::new(RoutedTool::new(descriptor.clone())),
+            McpToolRouting::ResourceSearch | McpToolRouting::ResourceList => {
+                Arc::new(DistributedResourceTool::new(descriptor.clone()))
+            }
+        };
         Self {
             descriptor,
             handler,
@@ -184,6 +196,241 @@ impl ToolHandler for RoutedTool {
             .node
             .call_extension_tool(&agent_id, &self.descriptor.name, arguments)
             .await
+    }
+}
+
+/// A resource-read Tool advertised from another Agent's validated manifest,
+/// with the owner's declared distributed routing (#4767).
+///
+/// Three paths, all explicit:
+///
+/// 1. a named `agent_id` routes to exactly that Agent — never another;
+/// 2. a canonical `agent_id:session_name` routes directly to the prefix Agent
+///    (an explicit `agent_id` must agree with it);
+/// 3. no Agent and an unqualified Session name or plain resource identity asks
+///    the bounded fan-out to find/merge the answer.
+///
+/// The handler never interprets the owner's semantic reply; it merges only the
+/// provider-neutral state/location/coverage envelope.
+pub struct DistributedResourceTool {
+    descriptor: McpToolDescriptor,
+}
+
+impl DistributedResourceTool {
+    /// A distributed routing handler for one advertised descriptor.
+    pub fn new(descriptor: McpToolDescriptor) -> Self {
+        Self { descriptor }
+    }
+
+    fn direct_arguments(
+        &self,
+        agent_id: &str,
+        arguments: &Map<String, Value>,
+    ) -> Map<String, Value> {
+        let mut arguments = arguments.clone();
+        arguments.insert("agent_id".to_string(), Value::String(agent_id.to_string()));
+        // A direct call to one Agent still spells its Session canonically; an
+        // unqualified Session name is only meaningful in the fan-out, where the
+        // candidate Agent supplies the prefix.
+        if let Some(session) = arguments.get("session_id").and_then(Value::as_str) {
+            if !session.contains(':') {
+                arguments.insert(
+                    "session_id".to_string(),
+                    Value::String(format!("{agent_id}:{session}")),
+                );
+            }
+        }
+        arguments
+    }
+}
+
+#[async_trait]
+impl ToolHandler for DistributedResourceTool {
+    fn name(&self) -> &str {
+        &self.descriptor.name
+    }
+
+    fn description(&self) -> &str {
+        &self.descriptor.description
+    }
+
+    fn input_schema(&self) -> Map<String, Value> {
+        schema_object(&self.descriptor.input_schema)
+    }
+
+    fn output_schema(&self) -> Map<String, Value> {
+        schema_object(&self.descriptor.output_schema)
+    }
+
+    fn routing(&self) -> McpToolRouting {
+        self.descriptor.routing
+    }
+
+    async fn call(
+        &self,
+        context: &ToolContext,
+        arguments: Map<String, Value>,
+    ) -> Result<Value, ToolError> {
+        let named_agent = arguments
+            .get("agent_id")
+            .and_then(Value::as_str)
+            .filter(|agent_id| !agent_id.trim().is_empty())
+            .map(str::to_owned);
+        if let Some(agent_id) = named_agent {
+            let arguments = self.direct_arguments(&agent_id, &arguments);
+            return context
+                .node
+                .call_extension_tool(&agent_id, &self.descriptor.name, arguments)
+                .await;
+        }
+        // A canonical Session id is an Agent locator only for a
+        // **Session-selector** call. When `conversation_id` is present it is
+        // the selector and `session_id` is a deprecated hint; the hint must
+        // not decide which Agent answers.
+        if let Some(agent_id) = session_agent_for_routing(&arguments) {
+            let arguments = self.direct_arguments(agent_id, &arguments);
+            return context
+                .node
+                .call_extension_tool(agent_id, &self.descriptor.name, arguments)
+                .await;
+        }
+        match self.descriptor.routing {
+            McpToolRouting::ResourceSearch => {
+                validate_resource_search_arguments(&arguments)?;
+                distributed::search(context, &self.descriptor.name, arguments, None, None).await
+            }
+            McpToolRouting::ResourceList => {
+                distributed::list(context, &self.descriptor.name, arguments, None, None).await
+            }
+            McpToolRouting::Agent => Err(ToolError::invalid_argument(
+                "`agent_id` must name the Agent that owns this Tool",
+            )),
+        }
+    }
+}
+
+/// The Agent prefix of a canonical Session id, when the caller supplied one
+/// **as the selector**.
+///
+/// A request that also carries `conversation_id` uses that id as the resource
+/// selector; the Session id is then only a compatibility hint and must not
+/// narrow the search to one Agent.
+fn session_agent_for_routing(arguments: &Map<String, Value>) -> Option<&str> {
+    let has_conversation = arguments
+        .get("conversation_id")
+        .and_then(Value::as_str)
+        .is_some_and(|id| !id.trim().is_empty());
+    if has_conversation {
+        return None;
+    }
+    arguments
+        .get("session_id")
+        .and_then(Value::as_str)
+        .and_then(|session_id| session_id.split_once(':'))
+        .map(|(agent_id, _)| agent_id)
+        .filter(|agent_id| !agent_id.is_empty())
+}
+
+/// Reject malformed arguments before the bounded fan-out.
+///
+/// The owning Tool remains the authority; this only refuses the shapes the
+/// current routing envelope can already prove invalid (wrong types, an empty
+/// Agent id, no resource selector), so a caller error does not become up to 32
+/// cross-Agent calls. The exact selector grammar beyond "one non-empty string"
+/// stays with the owner.
+fn validate_resource_search_arguments(arguments: &Map<String, Value>) -> Result<(), ToolError> {
+    if let Some(agent_id) = arguments.get("agent_id") {
+        match agent_id {
+            Value::Null => {}
+            Value::String(agent_id) if !agent_id.trim().is_empty() => {}
+            Value::String(_) => {
+                return Err(ToolError::invalid_argument(
+                    "`agent_id` must be a non-empty string",
+                ))
+            }
+            _ => return Err(ToolError::invalid_argument("`agent_id` must be a string")),
+        }
+    }
+    let selector = |key: &str| {
+        arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+    };
+    if !selector("conversation_id") && !selector("session_id") {
+        return Err(ToolError::invalid_argument(
+            "exactly one of `conversation_id` and `session_id` is required",
+        ));
+    }
+    for key in ["conversation_id", "session_id", "cursor", "cwd"] {
+        if let Some(value) = arguments.get(key) {
+            if !value.is_null() && !value.is_string() {
+                return Err(ToolError::invalid_argument(format!(
+                    "`{key}` must be a string"
+                )));
+            }
+        }
+    }
+    if let Some(limit) = arguments.get("limit") {
+        if !limit.is_null() && limit.as_u64().is_none() {
+            return Err(ToolError::invalid_argument(
+                "`limit` must be a non-negative integer",
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn map(value: Value) -> Map<String, Value> {
+        value.as_object().cloned().expect("object")
+    }
+
+    #[test]
+    fn malformed_resource_search_arguments_are_refused_before_any_fanout() {
+        for value in [
+            json!({}),
+            json!({"conversation_id": " "}),
+            json!({"session_id": 7}),
+            json!({"agent_id": 7, "conversation_id": "c1"}),
+            json!({"agent_id": " ", "conversation_id": "c1"}),
+            json!({"conversation_id": "c1", "cursor": 3}),
+            json!({"conversation_id": "c1", "limit": -1}),
+        ] {
+            let error = validate_resource_search_arguments(&map(value.clone()))
+                .expect_err("malformed arguments must be refused");
+            assert_eq!(error.kind, crate::ToolErrorKind::InvalidArgument, "{value}");
+        }
+        for value in [
+            json!({"conversation_id": "c1"}),
+            json!({"session_id": "agent-a:dev"}),
+            json!({"conversation_id": "c1", "session_id": "agent-a:dev"}),
+            json!({"agent_id": "agent-a", "session_id": "dev"}),
+        ] {
+            validate_resource_search_arguments(&map(value.clone()))
+                .expect("valid arguments must pass");
+        }
+    }
+
+    #[test]
+    fn a_legacy_both_id_call_is_not_routed_by_the_session_hint() {
+        assert_eq!(
+            session_agent_for_routing(&map(json!({
+                "session_id": "agent-a:dev",
+                "conversation_id": "conv-on-b"
+            }))),
+            None,
+            "the conversation selector must win over the Session hint"
+        );
+        assert_eq!(
+            session_agent_for_routing(&map(json!({"session_id": "agent-a:dev"}))),
+            Some("agent-a"),
+            "a Session-only selector still routes directly"
+        );
     }
 }
 

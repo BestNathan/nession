@@ -1,19 +1,24 @@
-//! Typed MCP Tools contributed by the Claude Code Extension (`#3779`).
+//! Typed MCP Tools contributed by the Claude Code Extension (`#3779`,
+//! resource-first in `#4767`).
 //!
 //! One flat file per Tool, named exactly like the MCP Tool. The module owns its
 //! contract and validation; execution is delegated to the Agent-supplied
 //! [`crate::control::ClaudeControl`] for live control, and to the Agent's
-//! existing Conversation/Transcript Protocol Units through
+//! existing Conversation Protocol Units / resource resolver through
 //! [`crate::conversation_reader::ClaudeConversationReader`] for reads.
+//!
+//! The exposed conversation surface is deliberately five Tools — status,
+//! enter, submit, list, get. The raw transcript Tool was removed by the #4767
+//! owner decision; the internal JSONL/Transcript Protocol Units and the Web/App
+//! raw inspector remain, but are not MCP capabilities.
 //!
 //! The same provider also declares the capability's **one product Skill**
 //! (`#4579`): the Claude owner publishes `nession-claude` from the bundle owned by
-//! [`crate::skill_assets`], bound to this same stable provider identity. Six
+//! [`crate::skill_assets`], bound to this same stable provider identity. Five
 //! Tools, one Skill — the number of Tools says nothing about the number of Skills.
 
 pub mod nession_claude_enter;
 pub mod nession_claude_get_conversation;
-pub mod nession_claude_get_transcript;
 pub mod nession_claude_list_conversations;
 pub mod nession_claude_status;
 pub mod nession_claude_submit;
@@ -123,12 +128,7 @@ impl McpToolProvider for ClaudeCodeToolProvider {
                 nession_claude_get_conversation::NessionClaudeGetConversation::new(
                     self.local_agent_id.clone(),
                     Arc::clone(&self.reader),
-                ),
-            ),
-            Arc::new(
-                nession_claude_get_transcript::NessionClaudeGetTranscript::new(
-                    self.local_agent_id.clone(),
-                    Arc::clone(&self.reader),
+                    Arc::clone(&self.control),
                 ),
             ),
         ])
@@ -153,7 +153,6 @@ mod skill_consistency {
             nession_claude_submit::NAME,
             nession_claude_list_conversations::NAME,
             nession_claude_get_conversation::NAME,
-            nession_claude_get_transcript::NAME,
         ]
     }
 

@@ -265,7 +265,7 @@ pub fn resolve_by_identity(
 /// Like [`inspect`], but the gate is the transcript's own `sessionId` rather
 /// than its cwd: the caller already holds a reported identity and is asking
 /// whether *this file* is that conversation's transcript.
-fn inspect_identity(path: &Path, id: &str, fallback_cwd: &str) -> Option<Discovered> {
+pub(crate) fn inspect_identity(path: &Path, id: &str, fallback_cwd: &str) -> Option<Discovered> {
     let head = head_facts(path);
     if head.session_id.as_deref() != Some(id) {
         return None;
@@ -379,6 +379,40 @@ fn inspect(path: &Path, cwd: &str) -> Option<Discovered> {
     Some(Discovered {
         claude_session_id,
         cwd: recorded_cwd,
+        created_at: head.created_at,
+        updated_at: tail.updated_at,
+        title: tail.title,
+        preview: tail.preview,
+        kind: TranscriptKind::Primary,
+        parent_id: None,
+        agent_id: None,
+        path: path.to_path_buf(),
+    })
+}
+
+/// The `sessionId` the transcript's head records, when it can be read.
+///
+/// #4767 uses this to tell "this file belongs to another conversation" from
+/// "this candidate could not be validated": the first is not a match, the
+/// second is an unreadable/partial transcript and must not become a
+/// confident `not_found`.
+pub(crate) fn head_session_id(path: &Path) -> Option<String> {
+    head_facts(path).session_id
+}
+
+/// A primary transcript with no cwd scope (#4767).
+///
+/// The resource-first readers list what an authorized provider root holds,
+/// not what one Session's cwd happens to contain. The transcript's own
+/// `sessionId` is still the gate: a JSONL file without one is not a
+/// conversation and cannot be selected or paginated by identity.
+pub(crate) fn inspect_any(path: &Path) -> Option<Discovered> {
+    let head = head_facts(path);
+    let claude_session_id = head.session_id?;
+    let tail = tail_facts(path);
+    Some(Discovered {
+        claude_session_id,
+        cwd: head.cwd.unwrap_or_default(),
         created_at: head.created_at,
         updated_at: tail.updated_at,
         title: tail.title,

@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 16,
-    "entries": 1946,
-    "references": 1056,
+    "entries": 1950,
+    "references": 1059,
     "unresolved": 0
   },
   "crates": [
@@ -199,7 +199,7 @@
       "file": "crates/nession-agent/src/server/mcp.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 389
+      "line": 423
     },
     {
       "file": "crates/nession-agent/src/server/outbound.rs",
@@ -457,7 +457,7 @@
       "file": "crates/nession-claude-code/src/agent.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1267
+      "line": 1551
     },
     {
       "file": "crates/nession-claude-code/src/binding.rs",
@@ -487,13 +487,19 @@
       "file": "crates/nession-claude-code/src/conversation_reader.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 140
+      "line": 300
+    },
+    {
+      "file": "crates/nession-claude-code/src/conversation_resource.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 463
     },
     {
       "file": "crates/nession-claude-code/src/conversation.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 757
+      "line": 791
     },
     {
       "file": "crates/nession-claude-code/src/mcp/cli.rs",
@@ -667,7 +673,7 @@
       "file": "crates/nession-claude-code/src/resolution.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 164
+      "line": 175
     },
     {
       "file": "crates/nession-claude-code/src/scanner.rs",
@@ -709,19 +715,13 @@
       "file": "crates/nession-claude-code/src/tools/nession_claude_get_conversation.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 113
-    },
-    {
-      "file": "crates/nession-claude-code/src/tools/nession_claude_get_transcript.rs",
-      "owner": "scripts/test-runtime.sh",
-      "disposition": "harness-owned-context",
-      "line": 219
+      "line": 585
     },
     {
       "file": "crates/nession-claude-code/src/tools/nession_claude_list_conversations.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 108
+      "line": 317
     },
     {
       "file": "crates/nession-claude-code/src/tools/nession_claude_status.rs",
@@ -1735,7 +1735,13 @@
       "file": "crates/nession-mcp/src/catalog.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 545
+      "line": 618
+    },
+    {
+      "file": "crates/nession-mcp/src/distributed.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 890
     },
     {
       "file": "crates/nession-mcp/src/error.rs",
@@ -1748,6 +1754,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 57
+    },
+    {
+      "file": "crates/nession-mcp/src/provider.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 384
     },
     {
       "file": "crates/nession-mcp/src/registry.rs",
@@ -1783,7 +1795,7 @@
       "file": "crates/nession-mcp/src/tool.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 169
+      "line": 181
     },
     {
       "file": "crates/nession-mcp/src/tools/env_target.rs",
@@ -7067,6 +7079,16 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/acceptance/cases/4767/SC-03/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4767/SC-04/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/acceptance/cases/4768/SC-02/verify-build-binary.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -10633,6 +10655,15 @@
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
+      "file": "crates/nession-agent/src/server/mcp.rs",
+      "line": 505,
+      "kind": "session-metadata",
+      "effect": "resolve/read",
+      "disposition": "test-runtime-root",
+      "reference": "session_metadata: Arc::new(SessionMetadataStore::new(tmux)),",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
       "file": "crates/nession-agent/src/server/outbound.rs",
       "line": 534,
       "kind": "process-spawn",
@@ -11417,7 +11448,7 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/mcp.rs",
-      "line": 1161,
+      "line": 1196,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14594,7 +14625,7 @@
     },
     {
       "file": "crates/nession-server/tests/integration/mcp.rs",
-      "line": 551,
+      "line": 594,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14603,11 +14634,29 @@
     },
     {
       "file": "crates/nession-server/tests/integration/mcp.rs",
-      "line": 673,
+      "line": 716,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "let server_task = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-server/tests/integration/mcp.rs",
+      "line": 971,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let target = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-server/tests/integration/mcp.rs",
+      "line": 1229,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "tasks.push(tokio::spawn(serve(agent_id, world(agent_id), sink, stream)));",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {

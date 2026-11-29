@@ -33,7 +33,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
 use nession_protocol::contracts::mcp::v1::{
-    McpSkillAnnouncement, McpToolDescriptor, McpToolManifest,
+    McpSkillAnnouncement, McpToolDescriptor, McpToolManifest, McpToolRouting,
 };
 use rmcp::model::Tool;
 use serde_json::{Map, Value};
@@ -82,14 +82,32 @@ pub enum CatalogError {
     Registry(#[from] RegistryError),
     /// A contributed Tool cannot be routed to its owning Agent.
     #[error(
-        "MCP Tool `{name}` from provider `{provider}` must declare a required top-level \
-         `agent_id` string argument; a contributed call always names its owning Agent"
+        "MCP Tool `{name}` from provider `{provider}` must declare a top-level `agent_id` \
+         string argument (required for a per-Agent Tool, optional for a resource read); a \
+         contributed call always names the Agent it executes on"
     )]
     MissingRoutingField {
         /// The contributed Tool name.
         name: String,
         /// The provider that contributes it.
         provider: String,
+    },
+    /// A resource-routed Tool's output contract cannot carry the routing
+    /// envelope (state/candidates/coverage or the list fields).
+    #[error(
+        "MCP Tool `{name}` from provider `{provider}` declares routing {routing:?} but its \
+         output schema cannot carry the routing envelope field `{field}`; the routing host \
+         would emit a value outside the advertised contract"
+    )]
+    MissingRoutingEnvelope {
+        /// The contributed Tool name.
+        name: String,
+        /// The provider that contributes it.
+        provider: String,
+        /// The routing mode that requires the field.
+        routing: McpToolRouting,
+        /// The missing envelope field.
+        field: &'static str,
     },
     /// A contribution's advertised contract and its handler disagree.
     #[error(
@@ -132,25 +150,67 @@ pub enum CatalogError {
     },
 }
 
-/// Whether a contributed Tool's argument schema names its owning Agent.
+/// Whether a contributed Tool's argument schema can carry an owning Agent.
 ///
-/// The Server and every standalone host route a contributed call by the
-/// explicit `agent_id` the caller supplies; a Tool whose schema cannot carry
-/// one could be advertised but never routed, so it cannot enter the catalog.
-fn declares_agent_id(schema: &Value) -> bool {
+/// The Server and every standalone host route a contributed call by an
+/// explicit `agent_id`; a Tool whose schema has no such field could be
+/// advertised but never routed. A per-Agent Tool (#4767 default) additionally
+/// requires it, because omitting it has no defined meaning; a resource-search
+/// or resource-list Tool declares it optionally, and the routing host injects
+/// one candidate Agent per call.
+fn declares_agent_id(schema: &Value, required: bool) -> bool {
     let typed = schema
         .get("properties")
         .and_then(Value::as_object)
         .and_then(|properties| properties.get("agent_id"))
         .and_then(Value::as_object)
         .and_then(|property| property.get("type"))
-        .and_then(Value::as_str)
-        == Some("string");
-    let required = schema
+        .is_some_and(|ty| match ty {
+            Value::String(name) => name == "string",
+            // `Option<String>` is emitted as a nullable type union by the
+            // schema generator; it still carries a string argument when set.
+            Value::Array(names) => names.iter().any(|name| name.as_str() == Some("string")),
+            _ => false,
+        });
+    if !typed {
+        return false;
+    }
+    if !required {
+        return true;
+    }
+    schema
         .get("required")
         .and_then(Value::as_array)
-        .is_some_and(|required| required.iter().any(|field| field == "agent_id"));
-    typed && required
+        .is_some_and(|required| required.iter().any(|field| field == "agent_id"))
+}
+
+/// The first routing-envelope field a resource-routed descriptor cannot carry.
+///
+/// The routing merge constructs/embeds these provider-neutral fields; an
+/// output schema that closes `additionalProperties` without declaring them
+/// would make the merge violate the Tool's own advertised contract.
+fn missing_routing_envelope(schema: &Value, routing: McpToolRouting) -> Option<&'static str> {
+    if routing == McpToolRouting::Agent {
+        return None;
+    }
+    let properties = schema.get("properties").and_then(Value::as_object);
+    let closed = schema.get("additionalProperties").and_then(Value::as_bool) == Some(false);
+    let declares =
+        |field: &str| properties.is_some_and(|properties| properties.get(field).is_some());
+    if !declares("state") {
+        return Some("state");
+    }
+    if !closed {
+        // Open output schemas may carry the merge fields even when they are
+        // not declared; the state field above is the only universal one.
+        return None;
+    }
+    let required: &[&'static str] = match routing {
+        McpToolRouting::Agent => return None,
+        McpToolRouting::ResourceSearch => &["candidates", "coverage"],
+        McpToolRouting::ResourceList => &["items", "next_cursor", "has_more", "coverage"],
+    };
+    required.iter().copied().find(|field| !declares(field))
 }
 
 /// One immutable generation of the advertised Tool catalog.
@@ -528,10 +588,23 @@ fn collect_handlers(
                     field,
                 });
             }
-            if !declares_agent_id(&descriptor.input_schema) {
+            if !declares_agent_id(
+                &descriptor.input_schema,
+                descriptor.routing == McpToolRouting::Agent,
+            ) {
                 return Err(CatalogError::MissingRoutingField {
                     name,
                     provider: provider_name.to_string(),
+                });
+            }
+            if let Some(field) =
+                missing_routing_envelope(&descriptor.output_schema, descriptor.routing)
+            {
+                return Err(CatalogError::MissingRoutingEnvelope {
+                    name,
+                    provider: provider_name.to_string(),
+                    routing: descriptor.routing,
+                    field,
                 });
             }
             owners.insert(name, format!("provider `{provider_name}`"));
@@ -545,6 +618,7 @@ fn collect_handlers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::ToolErrorKind;
     use crate::provider::ToolProviderError;
     use crate::tool::{non_empty, parse_arguments, reply_value, schema_for};
     use async_trait::async_trait;
@@ -1290,6 +1364,92 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_routed_resource_search_accepts_an_absent_agent_and_reports_cluster_unavailable() {
+        // The standalone host adopts the Server's manifest. A resource-search
+        // descriptor must not fall back to the per-Agent RoutedTool's
+        // "`agent_id` is required" argument error; without cluster discovery it
+        // reports unavailable (#4767).
+        let manifest = McpToolManifest::new(vec![McpToolDescriptor {
+            name: "fixture_resource_read".to_string(),
+            provider: "fixture".to_string(),
+            description: "read one resource".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "agent_id": { "type": ["string", "null"] },
+                    "conversation_id": { "type": "string" }
+                }
+            }),
+            output_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "state": { "type": "string" },
+                    "candidates": { "type": "array", "items": { "type": "object" } },
+                    "coverage": { "type": "object" }
+                }
+            }),
+            routing: McpToolRouting::ResourceSearch,
+        }]);
+        let catalog = McpCatalog::from_manifest(&manifest).expect("routed catalog");
+        let context = ToolContext::new(
+            Arc::new(crate::backend::UnavailableClusterBackend::new("no server")),
+            Arc::new(crate::backend::UnavailableNodeBackend::new("no agent")),
+        );
+        let error = catalog
+            .snapshot()
+            .call(
+                &context,
+                "fixture_resource_read",
+                Some(
+                    json!({ "conversation_id": "c1" })
+                        .as_object()
+                        .cloned()
+                        .expect("object"),
+                ),
+            )
+            .await
+            .expect_err("no cluster discovery");
+        assert_eq!(error.kind, ToolErrorKind::Unavailable);
+        assert!(
+            error.message.contains("cluster discovery"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn a_resource_routed_descriptor_must_declare_the_merge_envelope() {
+        let manifest = McpToolManifest::new(vec![McpToolDescriptor {
+            name: "fixture_resource_read".to_string(),
+            provider: "fixture".to_string(),
+            description: "read one resource".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "agent_id": { "type": ["string", "null"] },
+                    "conversation_id": { "type": "string" }
+                }
+            }),
+            output_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": { "state": { "type": "string" } }
+            }),
+            routing: McpToolRouting::ResourceSearch,
+        }]);
+        match McpCatalog::from_manifest(&manifest) {
+            Err(CatalogError::MissingRoutingEnvelope { field, .. }) => {
+                assert_eq!(field, "candidates")
+            }
+            Err(other) => panic!("expected a routing-envelope refusal, got {other:?}"),
+            Ok(_) => panic!("expected a routing-envelope refusal, got a catalog"),
+        }
+    }
+
     #[test]
     fn a_host_routing_another_manifest_publishes_the_core_and_its_own_bundles() {
         // The standalone and Server-routed hosts never receive a bundle over the
@@ -1309,6 +1469,7 @@ mod tests {
                 "type": "object",
                 "properties": { "message": { "type": "string" } }
             }),
+            routing: McpToolRouting::Agent,
         }]);
         let bundle = bundle("nession-claude", "claude-code", "# guide\n");
         let provider: Arc<dyn McpToolProvider> =

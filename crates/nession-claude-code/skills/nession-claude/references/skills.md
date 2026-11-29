@@ -11,7 +11,7 @@ or from assuming Nession controls what the Claude runtime loads.
 
 | | What it is | Who owns it | How it is reached |
 |---|---|---|---|
-| **(a)** | **This bundle**: the `nession-claude` product Skill | `nession-claude-code`, the same owner as the six Tools | MCP: `skills/list` → `skills/get` → `resources/read` |
+| **(a)** | **This bundle**: the `nession-claude` product Skill | `nession-claude-code`, the same owner as the five Tools | MCP: `skills/list` → `skills/get` → `resources/read` |
 | **(b)** | The **Claude runtime's own** instruction assets inside the execution environment — its Skills, its `CLAUDE_CONFIG_DIR` state, its settings, its plugins and hooks | the Claude Code process and whoever provisioned that machine | nothing in this bundle; Nession neither reads nor publishes them |
 | **(c)** | Nession's **development-time** instruction trees checked into the source repository: task Skills, scoped instruction owners and the compatibility symlink a third agent runtime exposes | the Nession repository, for people changing Nession | not over MCP; they are not product knowledge and are not served here |
 
@@ -32,7 +32,7 @@ Claude capability's single Skill:
   container serves them with no repository checkout, no mounted volume and no network
   fetch.
 - One Skill per capability, deliberately: never one per Tool, never one per feature,
-  Agent, Session or project. A provider with six Tools still owns one Skill.
+  Agent, Session or project. A provider with five Tools still owns one Skill.
 
 A second bundle, `skill://nession/SKILL.md`, belongs to the core owner `nession` and
 covers the platform itself (Server/Agent/Client, installation, configuration,
@@ -83,11 +83,12 @@ lifecycle payload into the file whose path the Agent injected through
 `NESSION_RUNTIME_BINDING_HISTORY`. It parses nothing, it is inert outside a Nession
 Session, and it is not a Skill and not a way to run code.
 
-The Tools read Claude's conversation and transcript **records** through the existing
-Protocol Units, with three hard limits: no filesystem path crosses the wire, identity
-is opaque, and unknown record types are reported as recorded rather than dropped.
-That is a read of dialogue, not an inventory of the runtime's instruction assets —
-there is no Tool that lists, reads, installs or edits the Claude runtime's own Skills.
+The read Tools expose Claude **conversations** semantically: messages, tool calls
+with paired results, bounded payloads and opaque cursors. Raw JSONL and subagent
+records remain internal to the Web/App inspector and are not MCP capabilities. No
+filesystem path crosses the wire and identity is opaque. That is a read of dialogue,
+not an inventory of the runtime's instruction assets — there is no Tool that lists,
+reads, installs or edits the Claude runtime's own Skills.
 
 ## (c) What Nession never publishes over MCP
 
