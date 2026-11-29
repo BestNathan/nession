@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "c6c7054c5ba3b7ec743b25a3f3f25f147232232862d35abcc28ea2d3c7196918",
+  "run_id": 46233447295,
+  "run_attempt": 1,
+  "issue": 4579,
+  "criterion": "SC-03",
+  "criterion_text": "With official modern rmcp client, all three hosts in isolated integration (Server, Agent, Standalone) discover Skills, list/get matching entries, fetch every manifest file by URI and verify byte size/SHA-256/frontmatter; deliberately small page size enumerates without duplicate/omission; unknown/unlisted/traversal and unauthenticated reads/list/get are rejected. No optional directory capability is advertised unless implemented. A legacy SDK client still discovers/calls unchanged baseline and extension fixture Tools.",
+  "stage": "staging",
+  "target_sha": "5f2ce2888310a174ae815f7be36cad86b4a82aa4",
+  "contract_sha256": "ca6daa55ba45e8bacbac0d6b29dc8c58acb449a678e70ad204224e842d8c1004",
+  "case_revision": "5f2ce2888310a174ae815f7be36cad86b4a82aa4",
+  "case_tree_sha": "2a911a014d0ea4241d935a63d9fcef7cee94dce8",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-29T06:29:11.381Z",
+  "finished_at": "2026-11-29T06:31:04.618Z",
+  "duration_ms": 113237,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "All hosting modes publish the core product Skill with byte-proven manifests; an official client verified every digest, refusal and pagination invariant.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA 5f2ce2888310a174ae815f7be36cad86b4a82aa4: an official rmcp 2026-07-28 client against a live listener discovered the published Skill, received the identical entry from skills/list and skills/get, and read every manifest file by its advertised skill:// URI with matching byte size, sha256 digest and verbatim frontmatter"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA 5f2ce2888310a174ae815f7be36cad86b4a82aa4: with a page size of one, both skills/list and resources/list enumerated every entry with no duplicate and no omission, and the SDK aggregator reached the same set"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA 5f2ce2888310a174ae815f7be36cad86b4a82aa4: an unknown Skill URI, an unlisted reference, every traversal/encoded/absolute URI and every unauthenticated call to skills/list, skills/get, resources/list and resources/read were refused; resources/directory/read was not advertised"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA 5f2ce2888310a174ae815f7be36cad86b4a82aa4: a 2025-03-26 peer kept the Tools-only capability set and still discovered and called the baseline and contributed Tools, while the extension methods answered method-not-found"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA 5f2ce2888310a174ae815f7be36cad86b4a82aa4: the baseline generation publishes exactly the core bundle on every host, and a routed host publishes the core bundle plus the bundles its own build proves"
+        }
+      ],
+      "duration_ms": 106583,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46233447295,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "17d2f10e4642c3acf2e8b99f324cf8192514b704",
+      "head_branch": "main",
+      "workflow_id": 378275235,
+      "dispatch_binding": {
+        "target_sha": "5f2ce2888310a174ae815f7be36cad86b4a82aa4",
+        "stage": "staging",
+        "issue": 4579,
+        "criterion": "SC-03",
+        "job_id": 141254152496,
+        "step_number": 4
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46233447295",
+    "record_path": "runs/2026-11-29/46233447295-1/4579/SC-03.json",
+    "source_result_sha256": "de0bbaceaabb86f8318338ccde10f6428d36c214084a5dd3c1d22a59e2bee45d"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46233447295-1",
+    "sha256": "de0bbaceaabb86f8318338ccde10f6428d36c214084a5dd3c1d22a59e2bee45d",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46233447295",
+    "durability": "time-limited; object archival not configured"
+  }
+}
