@@ -1,12 +1,12 @@
 ---
 title: "Nession MCP access layer semantic tool ownership and protocol versions"
-description: "Server/Agent business Tools plus extension-contributed capabilities behind a flat startup registry, bounded resource-first Agent routing, and dual-era MCP 2026-07-28 / 2025-03-26 hosting"
+description: "Server/Agent business Tools plus extension-contributed capabilities behind a flat startup registry, bounded resource-first Agent routing, verified product-Skill publication, and dual-era MCP 2026-07-28 / 2025-03-26 hosting"
 topic: engineering
 categories: ["architecture", "protocol", "agent", "integration", "ownership"]
 status: verified
 created_at: 2026-11-11T13:15:17Z
-updated_at: 2026-11-29T10:30:00Z
-sources: ["https://github.com/BestNathan/nession/issues/3264", "https://github.com/BestNathan/nession/pull/3289", "https://github.com/BestNathan/nession/blob/a571cbc810e9ed6f9c3633ce4f0c0c02c70cefa6/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/a571cbc810e9ed6f9c3633ce4f0c0c02c70cefa6/crates/nession-mcp/src/tools/mod.rs", "https://github.com/BestNathan/nession/blob/2909dcbb0ad65c9e9bff4c874a36f2a8de29918f/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/pull/3493", "https://github.com/BestNathan/nession/blob/e5284b019fd8d4b0206361dd53d206042a35bcc2/docs/architecture/claude-code-mcp.md", "https://github.com/BestNathan/nession/issues/4767", "https://github.com/BestNathan/nession/pull/4769", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-mcp/src/distributed.rs", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-protocol/src/contracts/mcp/v1.rs"]
+updated_at: 2026-11-29T13:05:05Z
+sources: ["https://github.com/BestNathan/nession/issues/3264", "https://github.com/BestNathan/nession/pull/3289", "https://github.com/BestNathan/nession/blob/a571cbc810e9ed6f9c3633ce4f0c0c02c70cefa6/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/a571cbc810e9ed6f9c3633ce4f0c0c02c70cefa6/crates/nession-mcp/src/tools/mod.rs", "https://github.com/BestNathan/nession/blob/2909dcbb0ad65c9e9bff4c874a36f2a8de29918f/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/pull/3493", "https://github.com/BestNathan/nession/blob/e5284b019fd8d4b0206361dd53d206042a35bcc2/docs/architecture/claude-code-mcp.md", "https://github.com/BestNathan/nession/issues/4767", "https://github.com/BestNathan/nession/pull/4769", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-mcp/src/distributed.rs", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-protocol/src/contracts/mcp/v1.rs", "https://github.com/BestNathan/nession/issues/4768", "https://github.com/BestNathan/nession/pull/4770", "https://github.com/BestNathan/nession/blob/a5d353e8739fc99f2e9d6213f0569ee791d6c8b1/docs/architecture/mcp.md"]
 ---
 
 # Nession MCP access layer semantic tool ownership and protocol versions
@@ -26,6 +26,12 @@ the endpoint runs or how a request routes.
   `resource_list`, which makes `agent_id` optional for that Tool (#4767). The
   eight #565 Protocol-mirror projections were removed from MCP; their Protocol
   routes and Web/CLI behavior remain.
+- **Product Skills (#4579/#4768):** the same immutable catalog generation also
+  publishes one product Skill per capability owner — the core `nession` bundle
+  plus at most one per registered Extension. The bytes stay with the owner; the
+  Server and standalone hosts obtain, verify and cache them over authenticated
+  internal lanes, without adding a public Tool. The model is
+  [Capability Skill publication and cross-host distribution](nession-mcp-capability-skill-publication-and-cross-host-distribution.md).
 - **Structure:** one `crates/nession-mcp/src/tools/<tool_name>.rs` per Tool,
   flat with no nested owner directories. Each module owns its name,
   description, typed `serde` arguments, emitted JSON Schema (generated from the
@@ -88,6 +94,13 @@ both the Server and MCP route Session work to the owning Agent rather than
 creating a second authority. The bearer each host verifies is described by
 [Endpoint-owned Server and Agent tokens](endpoint-owned-server-and-agent-tokens.md).
 
+The product-Skill cognitive surface (`skills/list`, `skills/get` and file reads
+from `2026-07-28` up) and the verified package distribution that feeds every
+hosting mode are described by
+[Capability Skill publication and cross-host distribution](nession-mcp-capability-skill-publication-and-cross-host-distribution.md).
+It publishes first-party capability packages only; Agent-runtime and development
+instruction Skills are a different surface.
+
 Claude Code's own MCP client configuration is a **separate owner**. The
 Session-scoped inventory, explicit bounded discovery, local/project mutation and
 one-click Nession registration are described by
@@ -106,6 +119,9 @@ inbound authentication.
   parameter today; adding one is a Tool-local schema change plus header tests.
 - Legacy `2025-03-26` sessions use the SDK's in-memory session manager; there
   is no cross-instance session store. Modern requests are stateless.
+- The published product Skills are first-party capability packages only; user,
+  project and Agent-runtime Skills are not published through MCP, and one
+  transferred package must fit one internal message.
 - Revisit if a future revision adds required discovery/header semantics, if a
   Server-owned cluster-index Tool is approved as a separate need, or if the
   Host allowlist policy changes for non-loopback deployments.

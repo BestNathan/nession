@@ -1143,3 +1143,17 @@
 - Categories: architecture, protocol, agent, integration, ownership
 - Reason: Record the current baseline-plus-extension catalog, the #4767 optional-Agent resource routing envelope (bounded fan-out, coverage, ambiguity/incomplete semantics, untrusted cursor bounds and catalog envelope validation), and the removal of the exposed raw transcript Tool
 - Source: https://github.com/BestNathan/nession/issues/4767
+
+## 2026-11-29T13:05:05Z | create | Nession MCP capability Skill publication and cross-host distribution
+- Path: topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, ownership, integration
+- Reason: Record the distributed product-Skill model delivered by #4768: owner-held immutable packages, two authenticated internal transfer lanes, verification against the announcement plus the shared validator, a bounded and cancellation-safe cache, mixed-version isolation, revocation fencing and live standalone convergence
+- Source: https://github.com/BestNathan/nession/issues/4768
+
+## 2026-11-29T13:05:05Z | update | Nession MCP access layer semantic tool ownership and protocol versions
+- Path: topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, integration, ownership
+- Reason: Link product-Skill publication into the catalog decision, state that only first-party capability packages are published, and record the no-new-public-Tool distribution boundary (#4768)
+- Source: https://github.com/BestNathan/nession/issues/4768

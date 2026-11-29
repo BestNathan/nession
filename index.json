@@ -171,7 +171,7 @@
       },
       {
         "title": "Nession MCP access layer semantic tool ownership and protocol versions",
-        "description": "Server/Agent business Tools plus extension-contributed capabilities behind a flat startup registry, bounded resource-first Agent routing, and dual-era MCP 2026-07-28 / 2025-03-26 hosting",
+        "description": "Server/Agent business Tools plus extension-contributed capabilities behind a flat startup registry, bounded resource-first Agent routing, verified product-Skill publication, and dual-era MCP 2026-07-28 / 2025-03-26 hosting",
         "path": "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md",
         "status": "verified",
         "categories": [
@@ -181,7 +181,21 @@
           "integration",
           "ownership"
         ],
-        "updated_at": "2026-11-29T10:30:00Z"
+        "updated_at": "2026-11-29T13:05:05Z"
+      },
+      {
+        "title": "Nession MCP capability Skill publication and cross-host distribution",
+        "description": "One product Skill per capability owner, distributed as verified immutable packages over authenticated internal lanes, with bounded caches, mixed-version isolation and live standalone convergence",
+        "path": "topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md",
+        "status": "verified",
+        "categories": [
+          "architecture",
+          "protocol",
+          "agent",
+          "ownership",
+          "integration"
+        ],
+        "updated_at": "2026-11-29T13:05:05Z"
       },
       {
         "title": "Nession runtime directories and daemon process state ownership",
@@ -578,6 +592,7 @@
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
       "topics/engineering/global-erofs-image-manager.md",
       "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md",
+      "topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md",
       "topics/engineering/nession-sandbox-policy-and-execution-isolation-architecture.md",
       "topics/engineering/nession-websocket-runtime-architecture-and-message-dispatch.md",
       "topics/engineering/session-activity-ownership.md",
@@ -606,6 +621,7 @@
       "topics/engineering/nession-cli-local-logs-and-startup-diagnostics.md",
       "topics/engineering/nession-cli-release-versioning-and-single-active-daemons.md",
       "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md",
+      "topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md",
       "topics/engineering/nession-runtime-directories-and-daemon-process-state-ownership.md",
       "topics/engineering/nession-sandbox-policy-and-execution-isolation-architecture.md",
       "topics/engineering/nession-site-registry-and-split-dns-exposure-contract.md",
@@ -690,7 +706,8 @@
     ],
     "integration": [
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
-      "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md"
+      "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md",
+      "topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md"
     ],
     "interaction": [
       "topics/app/app-mobile-spatial-navigation-and-terminal-touch-ownership.md",
@@ -735,6 +752,7 @@
       "topics/app/app-mobile-spatial-navigation-and-terminal-touch-ownership.md",
       "topics/engineering/claude-conversation-identity-resolution.md",
       "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md",
+      "topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md",
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
       "topics/terminal/terminal-tools-capsule-chord-and-command-ownership.md",
@@ -774,6 +792,7 @@
       "topics/engineering/claude-conversation-identity-resolution.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
       "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md",
+      "topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md",
       "topics/engineering/nession-websocket-runtime-architecture-and-message-dispatch.md",
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
       "topics/engineering/session-activity-ownership.md",
