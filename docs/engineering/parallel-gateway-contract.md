@@ -32,8 +32,13 @@ remains an authorized operator action under the parent issue and is **Pending**.
 No second certificate or route owner is introduced. Nession installs no
 cert-manager, issues no Certificate/Issuer and writes no competing TLS Secret.
 HK and the SLB independently consume the nitops-managed certificate lifecycle;
-the HK public certificate has a distinct private key and is never the LAN
-wildcard key copied to the public host.
+the HK public certificates have distinct private keys and are never the LAN
+wildcard key copied to the public host. Each enabled HK public host has its own
+narrowly scoped public-SAN Certificate and Secret: the staging MCP host keeps
+its existing certificate, and `mcp-nession.bestnathan.top` gets a separate
+production Certificate whose SAN is only that host, delivered through a
+restricted reader identity and installed atomically by the HK consumer. The
+production key is distinct from both the staging HK key and the SLB wildcard.
 
 ## Policy artifact and SHA pinning
 
@@ -54,10 +59,15 @@ The artifact contains symbolic `CLOUDFLARE_ORIGIN_IPV4` / `LAN_GATEWAY_IP` /
 `ADGUARD_*` references only; literal addresses and URLs are rejected.
 
 Public activation is derived from **both** the reviewed allowlist and
-`enabled: true`. `production-mcp` stays eligible but disabled until #4529 is
-separately approved, so a public route fixture for it is rejected at HK despite
-the allowlist entry. Wildcard Host authorization is never accepted; unknown,
-private and disabled hosts have no fallback route.
+`enabled: true`. `production-mcp` is enabled by the separately approved public
+activation #4751, which is linked from the internal-only pilot #4529 and this
+parent; its approval is bound to the exact registry content hash and its
+operational publication remains owner-gated. A public route fixture for a
+disabled or unapproved site is still rejected, and the GitOps host contract
+derives production enrollment authorization from the registry enabled flag plus
+that approval rather than a hard-coded dormancy flag. Wildcard Host
+authorization is never accepted; unknown, private and disabled hosts have no
+fallback route.
 
 Migrated Nession route fixtures are validated by `evaluateRouteFixture()`.
 They are rejected when they expose a private/disabled host publicly, authorize a
@@ -158,7 +168,11 @@ authenticated receipts; a green PR or merge is not a rollout.
       true.
 - [ ] All 12 LAN canonical sites (dormant only if deployed), `nhome.local` and
       unrelated services verified; rollback result recorded.
-- [ ] Production MCP remains dormant until #4529 is separately approved.
+- [ ] Production MCP public activation (#4751): protected production
+      `site-ssl-readback-production` plan, reviewed DNS `apply`, reviewed
+      `ssl-apply`, distinct `mcp-nession.bestnathan.top` certificate delivery and
+      HK vhost apply, internal/public authenticated and negative probes, and
+      rollback receipt. Each stays Pending until observed.
 
 ## Scope and non-goals
 
@@ -167,9 +181,10 @@ authenticated receipts; a green PR or merge is not a rollout.
 - `nhome.local` and legacy names are unchanged until verified retirement.
 - No Nession Certificate/Issuer or second certificate lifecycle.
 - #4588 remains hostname/TLS retirement owner; #4589 remains registry
-  implementation history; #4529 remains the separate production-activation
-  approval. The parent Issue #4719 stays open until linked work and operational
-  gates complete.
+  implementation history; #4529 remains the internal-only production MCP pilot
+  (its no-DNS success criteria are unchanged); #4751 is the separately approved
+  public activation of that standalone MCP. The parent Issue #4719 stays open
+  until linked work and operational gates complete.
 
 Executable contract: `parallel-gateway-contract` Gate
 ([checks/parallel-gateway-contract.sh](../../gates/checks/parallel-gateway-contract.sh)).

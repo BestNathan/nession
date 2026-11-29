@@ -52,7 +52,7 @@ test('rendered policy matches the checked-in fixture and declares parallel entry
   assert.equal(policy.tls.nessionOwnsCertificate, false);
   assert.equal(policy.tls.higressBusinessTls, false);
   assert.deepEqual(policy.entrypoints.public.eligibleSites, ['production-mcp', 'staging-mcp']);
-  assert.deepEqual(policy.entrypoints.public.activeSites, ['staging-mcp']);
+  assert.deepEqual(policy.entrypoints.public.activeSites, ['production-mcp', 'staging-mcp']);
   assert.deepEqual(policy.prohibited, [...PROHIBITED]);
   for (const prohibition of PROHIBITED) assert.ok(policy.prohibited.includes(prohibition));
   assert.ok(!JSON.stringify(policy).includes('192.168.'));
@@ -119,15 +119,10 @@ test('policy validator rejects topology, ownership and exposure mutations', () =
     ['public-shape', policy => { policy.entrypoints.public.activeSites = 'staging-mcp'; }],
     ['public-eligibility', policy => { policy.entrypoints.public.eligibleSites = ['staging-mcp']; }],
     ['public-activation', policy => {
-      policy.entrypoints.public.activeSites = ['production-mcp', 'staging-mcp'];
+      policy.entrypoints.public.activeSites = ['production-mcp'];
     }],
-    ['public-activation', policy => {
-      policy.entrypoints.public.activeSites = ['production-mcp', 'staging-mcp'];
-      policy.entrypoints.public.routes.push({
-        host: 'mcp-nession.bestnathan.top', path: '/mcp', pathType: 'Exact',
-        backend: { service: 'nession-mcp-production', port: 9090 },
-        originTls: 'full-strict', authentication: 'required'
-      });
+    ['public-route-count', policy => {
+      policy.entrypoints.public.routes.pop();
     }],
     ['wildcard-authorization', policy => {
       policy.entrypoints.public.routes[0].host = '*.bestnathan.top';
@@ -181,9 +176,11 @@ test('route fixtures reject private, disabled and wildcard public exposure', () 
     site: 'staging-server', host: 'staging-nession.bestnathan.top',
     path: '/', pathType: 'Prefix'
   }), { registry }), /private-host-public-exposure/);
+  const dormant = clone(registry);
+  dormant.sites.find(site => site.id === 'production-mcp').enabled = false;
   assert.throws(() => evaluateRouteFixture(route({
     site: 'production-mcp', host: 'mcp-nession.bestnathan.top'
-  }), { registry }), /disabled-host-public-exposure/);
+  }), { registry: dormant }), /disabled-host-public-exposure/);
   assert.throws(() => evaluateRouteFixture(route({ host: '*.bestnathan.top' }), { registry }),
     /wildcard-authorization/);
   assert.throws(() => evaluateRouteFixture(route({ wildcard: true }), { registry }),
@@ -259,15 +256,25 @@ test('cluster routes stay service-to-service without external gateways or TLS', 
 });
 
 test('public activation follows the registry enabled flag, not eligibility alone', () => {
-  const activated = clone(registry);
-  activated.sites.find(site => site.id === 'production-mcp').enabled = true;
-  const policy = renderGatewayPolicy(activated);
+  const active = clone(registry);
+  active.sites.find(site => site.id === 'production-mcp').enabled = true;
+  const policy = renderGatewayPolicy(active);
   assert.deepEqual(policy.entrypoints.public.activeSites, ['production-mcp', 'staging-mcp']);
   assert.deepEqual(policy.entrypoints.public.routes.map(entry => entry.host),
     ['mcp-nession.bestnathan.top', 'staging-mcp-nession.bestnathan.top']);
-  validateGatewayPolicy(policy, activated);
-  const routeResult = evaluateRouteFixture(route({
+  validateGatewayPolicy(policy, active);
+  assert.equal(evaluateRouteFixture(route({
     site: 'production-mcp', host: 'mcp-nession.bestnathan.top'
-  }), { registry: activated });
-  assert.equal(routeResult.decision, 'allow');
+  }), { registry: active }).decision, 'allow');
+
+  const dormant = clone(registry);
+  dormant.sites.find(site => site.id === 'production-mcp').enabled = false;
+  const dormantPolicy = renderGatewayPolicy(dormant);
+  assert.deepEqual(dormantPolicy.entrypoints.public.activeSites, ['staging-mcp']);
+  assert.deepEqual(dormantPolicy.entrypoints.public.routes.map(entry => entry.host),
+    ['staging-mcp-nession.bestnathan.top']);
+  validateGatewayPolicy(dormantPolicy, dormant);
+  assert.throws(() => evaluateRouteFixture(route({
+    site: 'production-mcp', host: 'mcp-nession.bestnathan.top'
+  }), { registry: dormant }), /disabled-host-public-exposure/);
 });

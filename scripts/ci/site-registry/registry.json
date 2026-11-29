@@ -188,7 +188,7 @@
       "fqdn": "mcp-nession.bestnathan.top",
       "legacyFqdn": null,
       "visibility": "public",
-      "enabled": false,
+      "enabled": true,
       "backend": { "service": "nession-mcp-production", "port": 9090 },
       "route": { "path": "/mcp", "pathType": "Exact" },
       "lanDns": "LAN_GATEWAY_IP",

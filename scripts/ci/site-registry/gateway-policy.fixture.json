@@ -6,7 +6,7 @@
   "source": {
     "repository": "BestNathan/nession",
     "registryPath": "scripts/ci/site-registry/registry.json",
-    "registryHash": "254a632f49048cc580235bc7448e29a7f57de4332d6157d39fc57339aa5911ec",
+    "registryHash": "ebb075c9418e00d1814766bf07fd2650135c48702979a9199e17919133004fac",
     "revision": null,
     "revisionRequirement": "exact-40-hex-at-consumption"
   },
@@ -64,10 +64,24 @@
         "staging-mcp"
       ],
       "activeSites": [
+        "production-mcp",
         "staging-mcp"
       ],
       "routes": [
         {
+          "site": "production-mcp",
+          "host": "mcp-nession.bestnathan.top",
+          "path": "/mcp",
+          "pathType": "Exact",
+          "backend": {
+            "service": "nession-mcp-production",
+            "port": 9090
+          },
+          "originTls": "full-strict",
+          "authentication": "required"
+        },
+        {
+          "site": "staging-mcp",
           "host": "staging-mcp-nession.bestnathan.top",
           "path": "/mcp",
           "pathType": "Exact",
