@@ -13,8 +13,9 @@ happens to support.
 
 ```text
 nession-claude-code (extension crate)
-  ├─ ClaudeCodeToolProvider        six MCP Tools + one product Skill declaration
-  ├─ ClaudeCodeAgentExtension      Protocol Unit handlers (conversation reads)
+  ├─ ClaudeCodeToolProvider        five MCP Tools + one product Skill declaration
+  ├─ ClaudeCodeAgentExtension      Protocol Unit handlers (Session views)
+  ├─ ConversationResolver          authorized provider roots, exact-id reads (#4767)
   └─ ClaudeControl / ClaudeConversationReader   seams the Agent implements
                  ↑ composed by
 nession-agent  (the owning Agent node)
@@ -25,7 +26,8 @@ nession-agent  (the owning Agent node)
 nession-server
   ├─ validates each Agent's tool manifest
   ├─ merges compatible Tools into its own catalog generation
-  └─ brokers one contributed call to the Agent the caller named
+  ├─ brokers one contributed call to the Agent the caller named
+  └─ bounds and merges an Agent-less resource search/listing (#4767)
                  ↓ served to
 Web / App / CLI / any MCP client
 ```
@@ -44,18 +46,21 @@ Web / App / CLI / any MCP client
 The capability reaches clients as **Protocol Units** and as **MCP Tools**, and
 they are deliberately the same answer rather than two implementations:
 
-| MCP Tool | Underlying Protocol Unit |
+| MCP Tool | Underlying owner |
 |---|---|
-| `nession_claude_list_conversations` | `claude-code.conversations` |
-| `nession_claude_get_conversation` | `claude-code.messages` |
-| `nession_claude_get_transcript` (page) | `claude-code.transcript-records` |
-| `nession_claude_get_transcript` (record) | `claude-code.transcript-record` |
+| `nession_claude_list_conversations` | resource listing over authorized provider roots; or `claude-code.conversations` when a Session filter is named |
+| `nession_claude_get_conversation` | resource read over authorized provider roots; or `claude-code.messages` when a Session filter is named |
 
 The reader behind those Tools is a seam that calls the same handler the Agent's
-protocol routing uses. There is no second discovery, selection, pagination or
-raw-record parser on the MCP path — which is why an MCP answer and the Web
-conversation view cannot legitimately disagree. The unit's own response type
-*is* the Tool's output contract; the MCP layer does not restate it.
+protocol routing uses. Messages are parsed by the same canonical reader, and a
+Session-filtered list is the same `claude-code.conversations` answer as the Web.
+There is no second message or pagination parser on the MCP path.
+
+The raw transcript Units (`claude-code.transcript-records` /
+`claude-code.transcript-record`) still power the Web/App raw inspector and
+internal sidechain views. After the #4767 owner decision they are **not**
+projected as MCP Tools, and no MCP response carries a record chunk, a subagent
+transcript or a filesystem path.
 
 `nession_claude_status`, `nession_claude_enter` and `nession_claude_submit` are
 not Unit projections. They are live control operations, and their execution
@@ -87,11 +92,14 @@ never to a default and never to the newest conversation.
 
 ## What reaches MCP
 
-- **Tools**: the six Claude Tools appear in `tools/list` with both an input and
-  an output schema. A contributed Tool must declare a required top-level
-  `agent_id` string or the catalog refuses it — that is why every Claude Tool
-  names its Agent. One Tool name means one contract across the fleet, so the
-  Server refuses a manifest whose descriptor differs from another Agent's.
+- **Tools**: the five Claude Tools appear in `tools/list` with both an input and
+  an output schema. A per-Agent Tool must declare a required top-level
+  `agent_id` string; a resource read may declare it optional and must declare
+  its `routing` mode (`resource_search` / `resource_list`). One Tool name means
+  one contract across the fleet, so the Server refuses a manifest whose
+  descriptor differs from another Agent's. A mixed-version fleet therefore keeps
+  the previous valid generation until its Agents agree; upgrade Agents and the
+  Server together.
 - **Skills**: the same provider that contributes the Tools declares **one**
   product Skill, root `nession-claude`, owner `claude-code`, versioned by the
   build that packaged it. Everything the manifest advertises — frontmatter,
@@ -102,6 +110,15 @@ never to a default and never to the newest conversation.
   Claude going busy, or a transient disconnect never re-advertises Tools; only
   an explicit manifest install/removal or host reconfiguration advances the
   catalog revision, which a modern client observes as `_meta` on `tools/list`.
+- **Distributed reads**: absent `agent_id`, the host fans out to at most 32
+  Agents (online first) with 8 concurrent calls, a 5 s per-Agent timeout and a
+  15 s global deadline. Offline/degraded Agents remain candidates so their
+  silence is unavailable coverage, not absence. A named Agent is the only
+  target; a canonical `agent_id:session_name` routes directly. Duplicate
+  answers are `ambiguous`, and an unavailable Agent makes the search incomplete
+  rather than `not_found`.
+  Listing cursors are opaque, query-bound and pin their Agent scope and
+  revisions, so a page cannot silently duplicate or lose an item.
 - **Server-mediated reads**: a Server-attached or Server-routed client reaches
   contributed Tools through the Server's routing; the Server never executes a
   Session operation itself. A Server cannot receive bundle bytes over the wire —
@@ -118,8 +135,11 @@ never to a default and never to the newest conversation.
 - The extension never depends back on its host: the Agent *injects* a session
   view, so the provider can be built and tested alone.
 - There is no per-Extension MCP server, no second Session management plane and
-  no machine-wide scan. An Agent's Claude Tools answer for that Agent's
-  Sessions only.
+  no unbounded machine-wide scan. An Agent reads only roots it is authorized to
+  use (its effective user config and a named Session's observed config). It
+  answers for persisted conversations even when no Session exists; an
+  Agent-less *cluster* search is the routing host's bounded job, not a
+  machine-wide scan by one Agent.
 - A digest is an **integrity** claim: it proves the bytes you read are the bytes
   advertised. It is not source trust and never authorizes executing what the
   content describes.
@@ -132,21 +152,23 @@ Repository paths read for this reference (worktree
 `feat-4579-mcp-product-skills`):
 
 - `crates/nession-claude-code/src/tools/mod.rs`, `control.rs`,
-  `conversation_reader.rs`, `agent_view.rs`, `process.rs`, `resolution.rs`,
-  `binding.rs`, `session_context.rs`, `composer.rs`, `workspace_trust.rs`,
-  `skill_assets.rs`, `plugin.rs`, `protocol/mod.rs`,
+  `conversation_reader.rs`, `conversation_resource.rs`, `agent_view.rs`,
+  `process.rs`, `resolution.rs`, `binding.rs`, `session_context.rs`,
+  `composer.rs`, `workspace_trust.rs`, `skill_assets.rs`, `plugin.rs`,
+  `protocol/mod.rs`,
   `protocol/{conversations,messages,transcript_records,transcript_record}/v1.rs`
 - `crates/nession-agent/src/runtime.rs`, `claude_control.rs`,
   `claude_session_context.rs`, `claude_binding.rs`, `server/mcp.rs`,
   `session/activity/claude.rs`
-- `crates/nession-mcp/src/{provider,catalog,skills,skill_assets,error,service,tool}.rs`,
-  `crates/nession-mcp/src/tools/mod.rs`
+- `crates/nession-mcp/src/{provider,catalog,distributed,skills,skill_assets,error,service,tool}.rs`,
+  `crates/nession-mcp/src/tools/mod.rs`,
+  `crates/nession-protocol/src/contracts/mcp/v1.rs`
 - `crates/nession-server/src/server/{mcp,extension_tools,websocket}.rs`
 - `crates/nession-agent/tests/integration/mcp.rs`
 - `docs/architecture/claude-code-mcp.md`, `docs/architecture/mcp.md`
 
 Verified against the workspace at version `1.1.0` (`Cargo.toml`), whose latest
 release tag is `v1.1.0`. This describes the capability as it exists in this
-tree: the six Claude Tools, four projected read Units and one product Skill.
-Anything not in this list is not shipped by this capability, whatever later
-plans say.
+tree: the five Claude Tools, two projected read paths, the internal raw Units
+used by the Web/App inspector, and one product Skill. Anything not in this list
+is not shipped by this capability, whatever later plans say.

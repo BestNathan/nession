@@ -26,20 +26,23 @@ owning Agent          the Nession Agent node that executes every call
             └─ conversation  Claude's own session id + its transcript (may outlive both)
 ```
 
-- The **owning Agent** is authority. Every Claude Tool call names `agent_id` and
-  `session_id`; the call never falls back to "the host running MCP".
+- The **owning Agent** is authority. Control and status calls name `agent_id` and
+  `session_id`; reads may name one Agent, or omit it and let the routing host
+  search the accessible Agents it can actually reach. Nothing ever falls back
+  to "the host running MCP".
 - The **Nession Session** is a shell, not a Claude object. It exists whether or
   not Claude is running, and it can host a shell, a build, and then Claude.
 - The **Claude process** may be `running`, `not_running` or `unknown`. Its
   existence proves nothing about which conversation it is in, or whether a prompt
   reached it.
-- The **conversation** is Claude's own identity with its own lifetime: readable
-  after the process exits, resumable in a new process, and scoped by the
-  Session's working directory.
+- The **conversation** is a Claude-persisted resource with its own lifetime:
+  readable after the process exits, after the Session is deleted, and after the
+  shell's cwd moved. A Session's *current* conversation is an observed runtime
+  fact, not the conversation's identity or its read precondition.
 
 ## Capability boundary
 
-The Claude capability is exactly six Tools. A Tool that would be reasonable is
+The Claude capability is exactly five Tools. A Tool that would be reasonable is
 not evidence that it exists — read the advertised schema.
 
 | Tool | What it actually does |
@@ -47,9 +50,12 @@ not evidence that it exists — read the advertised schema.
 | `nession_claude_status` | observe process / activity / waiting / verified conversation id |
 | `nession_claude_enter` | enter a new, or an explicitly selected, conversation |
 | `nession_claude_submit` | send **one** prompt line to the verified idle conversation |
-| `nession_claude_list_conversations` | the conversations visible to that Session |
-| `nession_claude_get_conversation` | one named conversation's ordered, paged timeline |
-| `nession_claude_get_transcript` | raw JSONL page, or one bounded large-record chunk |
+| `nession_claude_list_conversations` | authorized provider conversations, or the Session-filtered compatibility view |
+| `nession_claude_get_conversation` | one conversation by `conversation_id`, or the Session's current one by `session_id` |
+
+The raw transcript Tool was removed. The Web/App raw inspector and the internal
+JSONL/Transcript Protocol Units still exist, but no MCP Tool exposes raw records,
+paths or subagent chunks.
 
 Everything they cannot do is listed in `references/capability-boundaries.md`.
 Session lifecycle (create/kill), terminal attachment and keystrokes, files and
@@ -61,9 +67,14 @@ environment belong to other Nession owners, not to this capability.
    does not mean a prompt landed; `idle` does not mean the last answer was the
    result of *your* prompt. Identity is only ever the verified
    `conversation_id`, and an absent one is `null`, never "the newest".
-2. **Always name an explicit target.** Pass `agent_id` and
-   `session_id` as `agent_id:session_name`. A foreign Agent, or a Session id
-   without that prefix, is refused before anything is observed.
+2. **Name the resource, not a guessed context.** Control Tools require
+   `agent_id` and `session_id` as `agent_id:session_name`. For a conversation
+   read, pass exactly one selector: `conversation_id` for a persisted resource
+   (no Session, cwd or binding needed), or a canonical `session_id` for that
+   Session's current conversation. `agent_id` is an optional location selector;
+   without it the host searches only the Agents it can actually reach and says
+   how complete that search was. Never replace a missing selector with "the
+   newest" or "the local Agent".
 3. **Re-read state before every write.** `nession_claude_enter` and
    `nession_claude_submit` refuse a busy, waiting, unknown or mismatched
    target rather than forcing input into it. A refusal is the safe answer.
@@ -116,10 +127,17 @@ Three fields travel together and mean different things:
 - `detail` — a bounded reason for a non-verified or refused answer.
 
 A `pending` or `unknown` result is an honest statement of limits, not a transport
-error. The three read Tools carry the same discipline in their own `state`
-field: the conversation list is `ready`, `unavailable` or `error`; a
-conversation page or transcript read adds `not_found` for an id that is not
-visible to that Session; a transcript page can also say `stale_cursor` and a
-record chunk `stale_generation`. An empty list under `ready` is a settled "there
-is nothing here", while `unavailable` means the scope itself was out of reach —
-never an empty answer.
+error. The two read Tools carry the same discipline in their own `state` field:
+`ready`, `not_found`, `pending`, `unavailable`, `ambiguous` or `error`.
+
+- `pending` means the current conversation id is known but its transcript is not
+  materialized yet. Read that id later; never fall back to the conversation it
+  replaced.
+- `ambiguous` means more than one authorized location (or Agent) answered for
+  the same identity. Choose one explicitly; the Tool never picks.
+- `not_found` after a distributed search is authoritative only when
+  `coverage.complete` is true. If some Agents could not answer, the call reports
+  an incomplete search instead of a false absence.
+- `unavailable` means the scope itself was out of reach — never an empty answer.
+
+An empty list under `ready` is a settled "there is nothing here".
