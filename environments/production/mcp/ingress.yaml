@@ -1,5 +1,13 @@
-# #4529 production pilot: TLS terminates at existing operator-managed origin.
-# Do not expose this internal HTTP route directly to the public internet.
+# #4751 public activation (linked from the internal-only pilot #4529 and the
+# parallel-gateway parent #4719). The public path is
+# Cloudflare (Full strict for this exact host) -> HK :443 (dedicated public SAN
+# certificate + Cloudflare source ACL) -> WireGuard/gost -> Higress private HTTP
+# :31693 -> nession-mcp-production:9090. HK terminates TLS, so this Ingress has
+# no `tls` block and sets `higress.io/ssl-redirect: "false"` explicitly (an
+# absent annotation is not equivalent: Higress restores true for a TLS Ingress).
+# The backend accepts only authenticated /mcp requests; never expose `/` or an
+# alternate path. Do not add a `tls` block or point public DNS directly at the
+# cluster. Rollback un-enrols this manifest from kustomization.yaml.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
@@ -10,6 +18,7 @@ metadata:
     env: production
   annotations:
     higress.io/domain: "mcp-nession.bestnathan.top"
+    higress.io/ssl-redirect: "false"
     higress.io/upstream-read-timeout: "86400"
 spec:
   ingressClassName: higress
