@@ -4,6 +4,7 @@
   "zone": "bestnathan.top",
   "public": [
     {
+      "site": "production-mcp",
       "host": "mcp-nession.bestnathan.top",
       "path": "/mcp",
       "pathType": "Exact",
@@ -15,6 +16,7 @@
       "authentication": "required"
     },
     {
+      "site": "staging-mcp",
       "host": "staging-mcp-nession.bestnathan.top",
       "path": "/mcp",
       "pathType": "Exact",
