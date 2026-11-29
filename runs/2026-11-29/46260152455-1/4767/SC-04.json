@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "7459a7e423eba647288aae56dce252d8b42a09589b0a631d417a95b6fd49ab70",
+  "run_id": 46260152455,
+  "run_attempt": 1,
+  "issue": 4767,
+  "criterion": "SC-04",
+  "criterion_text": "With existing isolated real Claude control fixture and supported CLI, status observes actual conversation ID on start and external/manual or controlled /clear and /resume, across cwd change, with no transcript yet; session-selector reads select latest verified ID without falling back to previous transcript, direct old-ID reads remain valid; stale submit/instance/control refusal holds. Record installed version and observed /compact and supported fork semantics; use actual observed IDs, not guessed commands. No production credential exposure; if actual provider lane unavailable, keep real lifecycle acceptance pending and provision approved isolated lane before claiming pass.",
+  "stage": "staging",
+  "target_sha": "f8a4c29a4a611c53910eed20260ed383b718cb9e",
+  "contract_sha256": "a72e3a94770b945fd15e68ab74245fa59110a6ead8425355fdb2fb0397b6784a",
+  "case_revision": "f8a4c29a4a611c53910eed20260ed383b718cb9e",
+  "case_tree_sha": "1e87cae39f8bd51cf0c668ed1683b8fc70b38984",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Fail",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-29T12:10:36.648Z",
+  "finished_at": "2026-11-29T12:11:00.525Z",
+  "duration_ms": 23877,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Fail",
+      "summary": "a fresh conversation was not entered: {\"activity\":\"unknown\",\"agent_id\":\"claude-live\",\"conversation_id\":\"2c72e186-4a8f-49a6-b254-0dd73022f6a7\",\"detail\":\"the launch was sent but the resulting conversation is not yet verified; read status before relying on it\",\"observation\":\"unknown\",\"observed_at\":\"2026-11-29T12:10:55.077204797+00:00\",\"process\":\"unknown\",\"session_id\":\"claude-live:claude-live\",\"status\":\"pending\"}\n+ actual - expected\n\n+ 'pending'\n- 'entered'",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "the live external-CLI path did not establish the criterion"
+        }
+      ],
+      "duration_ms": 17902,
+      "exit_code": 1
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46260152455,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "f8a4c29a4a611c53910eed20260ed383b718cb9e",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46260152455",
+    "record_path": "runs/2026-11-29/46260152455-1/4767/SC-04.json",
+    "source_result_sha256": "4b7b82d2ee983e2ae8efc3271fcb5edf439eb40ddef6f2afe88edd819c92cc03"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46260152455-1",
+    "sha256": "4b7b82d2ee983e2ae8efc3271fcb5edf439eb40ddef6f2afe88edd819c92cc03",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46260152455",
+    "durability": "time-limited; object archival not configured"
+  }
+}
