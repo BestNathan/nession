@@ -82,12 +82,12 @@ Consequences you can rely on:
 | `nession_server_project_list` | none (`{}`) | `projects`: `project_id`, `name`, `description?`, `updated_at` |
 | `nession_server_project_get` | `project_id` | the full `Project` declaration |
 | `nession_server_project_session_list` | `project_id`, optional `agent_id`, optional `force` | `project_id`, `sessions`, `stale_agents` |
-| `nession_server_project_session_create` | `project_id`, `agent_id`, `name`, `target`, optional `environment` | `session_id`, `name`, `project_id`, `warnings` |
+| `nession_server_project_session_create` | `project_id`, `agent_id`, `name`, `target`, optional `environment`, optional `metadata` | `session_id`, `name`, `project_id`, `warnings`, `instance_id?`, `metadata?` |
 
 (`crates/nession-mcp/src/tools/nession_server_project_list.rs:19-53`,
 `nession_server_project_get.rs:21-46`,
 `nession_server_project_session_list.rs:22-33,76-85`,
-`nession_server_project_session_create.rs:35-49,120-131`.)
+`nession_server_project_session_create.rs:38-56,129-147`.)
 
 Discovery and detail are Server-owned and work **independently of Agent online
 status**, and a failed read is reported as an error rather than an empty list
@@ -123,28 +123,40 @@ discriminated by `kind`:
 - `{"kind":"existing","working_dir":"…"}` — the directory must be an Existing
   Location `{agent_id, path}` this Project declares. You cannot attach an
   arbitrary directory by asserting a Project id
-  (`…/nession_server_project_session_create.rs:61-70`;
+  (`…/nession_server_project_session_create.rs:72-86`;
   `docs/architecture/mcp.md:180-183`).
 - `{"kind":"managed","base_digest":"sha256:…","toolchains":[…]}` — the canonical
   managed contract; the Server resolves and authorizes the Project image and each
   artifact, the Agent owns preparation, and an unsupported Agent refuses the
   create. There is no Native fallback
-  (`…/nession_server_project_session_create.rs:78-96,180-196`;
+  (`…/nession_server_project_session_create.rs:89-108,217-235`;
   `docs/architecture/mcp.md:184-188`).
 
 Optional `environment` carries create-time ENV intent: absent or
 `{"mode":"inherit"}` resolves the Project's ordered references at create time and
 must **not** include `env_files`; `{"mode":"replace","env_files":[…]}` uses that
 selection exactly, where `[]` binds no environment
-(`…/nession_server_project_session_create.rs:98-117,198-218`).
+(`…/nession_server_project_session_create.rs:109-127,236-257`).
+
+Optional top-level `metadata` is the same input-only
+`{title?, description?, tags?}` contract, normalization and bounds as
+`nession_agent_create_session` (`session.md`). Unknown or owner-written fields
+are refused before the Server/Agent is asked to create anything. The normalized
+value rides `initial_metadata` on the canonical Server create, the Agent commits
+it as the new incarnation's revision 1, and the reply returns that committed
+record plus the authoritative `instance_id` — never a request echo. Omit the
+field to preserve the previous Project create
+(`…/nession_server_project_session_create.rs:187-210,258-320`;
+`docs/architecture/mcp.md:282-310`).
 
 The reply is not an echo: it returns the **confirmed** `project_id`. If the Agent
 created the Session but the association could not be confirmed, the Tool returns
 an error naming the created Session and telling you to read the Project's Sessions
 before retrying — it never reports an unconfirmed association as success and never
 rolls back or duplicates the create
-(`…/nession_server_project_session_create.rs:240-268`). The same readback rule
-applies to a timeout or a disconnect.
+(`…/nession_server_project_session_create.rs:281-320`). The same readback rule
+applies to a timeout, a disconnect, or a requested metadata record the Agent
+cannot confirm.
 
 ## What you cannot do with a Project over MCP
 
@@ -152,7 +164,7 @@ There is no MCP Tool that creates, updates or deletes a Project, and none that
 sets, unsets, moves or converts a Session's Project association: the Web's
 `server.session.project.set` remains its only owner and the MCP views merely
 observe its current result (`crates/nession-mcp/src/tools/mod.rs:71-89`;
-`docs/architecture/mcp.md:227-229`). A Project declaration you need but cannot
+`docs/architecture/mcp.md:241-243`). A Project declaration you need but cannot
 find in `nession_server_project_list` is a gap to report to the operator, not
 something to forge by creating an unbound Session and assuming it counts.
 

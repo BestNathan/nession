@@ -2562,6 +2562,144 @@ mod tests {
         server_handle.abort();
     }
 
+    /// Mock server that sends a Managed create command after registration.
+    async fn start_mock_server_with_managed_create(
+        session_name: String,
+    ) -> (
+        std::net::SocketAddr,
+        tokio::task::JoinHandle<()>,
+        mpsc::Receiver<String>,
+    ) {
+        let (msg_tx, msg_rx) = mpsc::channel(100);
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("failed to bind mock server");
+        let addr = listener.local_addr().expect("mock server local_addr");
+
+        let handle = tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                let ws = accept_async(stream).await.expect("failed to accept ws");
+                let (mut sink, mut stream) = ws.split();
+
+                let response = serde_json::json!({
+                    "msg_type": "server.agent.register",
+                    "id": "test-id",
+                    "timestamp": 1234567890,
+                    "payload": {
+                        "status": "accepted",
+                        "message": "ok"
+                    }
+                });
+                let _ = sink.send(WsMessage::Text(response.to_string())).await;
+                let _ = stream.next().await;
+
+                let create_cmd = serde_json::json!({
+                    "msg_type": "agent.session.create",
+                    "id": "cmd-managed",
+                    "timestamp": 1234567891,
+                    "payload": {
+                        "request_id": "req-managed",
+                        "name": session_name,
+                        "width": 100,
+                        "height": 30,
+                        "managed": {
+                            "images": [{
+                                "role": "base",
+                                "digest": format!("sha256:{}", "a".repeat(64)),
+                                "path": "/images/blobs/aaa"
+                            }]
+                        }
+                    }
+                });
+                let _ = sink.send(WsMessage::Text(create_cmd.to_string())).await;
+
+                while let Some(Ok(msg)) = stream.next().await {
+                    if let WsMessage::Text(text) = msg {
+                        let _ = msg_tx.send(text.clone()).await;
+                    }
+                }
+            }
+        });
+
+        (addr, handle, msg_rx)
+    }
+
+    /// #4761 forwarding-chain review: a Managed create that this Agent cannot
+    /// honour is refused before any tmux Session exists. It used to ignore the
+    /// `managed` field and create a Native Session, which the Server then
+    /// recorded as a ready Managed context.
+    #[tokio::test]
+    async fn a_managed_create_without_a_sandbox_runtime_is_refused_not_created_native() {
+        let session = TestSession::new("server-managed");
+        let session_name = session.name().to_string();
+
+        let (addr, server_handle, mut msg_rx) =
+            start_mock_server_with_managed_create(session_name.clone()).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let metadata = AgentMetadata {
+            tmux_version: "3.3".to_string(),
+            os_version: "Linux".to_string(),
+            nession_version: "0.1.0".to_string(),
+            image_tag: "test".to_string(),
+            architecture: String::new(),
+            os: String::new(),
+            variant: None,
+        };
+        let client = ServerClient::new(
+            format!("ws://{addr}"),
+            "test-token",
+            "test-agent-managed",
+            "test-host",
+            "127.0.0.1",
+            8080,
+            None,
+            vec![],
+            None,
+            metadata,
+            Arc::new(SessionManager::new()),
+            "/tmp".to_string(),
+            None,
+            SecretString::new("test-agent-token-000000"),
+            crate::execution::mutation_scheduler(),
+        );
+        let (handle, _interval) = client.connect_and_run().await.expect("connect failed");
+
+        let parsed = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(msg) = msg_rx.recv().await {
+                let parsed: serde_json::Value = serde_json::from_str(&msg).unwrap();
+                if parsed["msg_type"] == "server.agent.command-response" {
+                    return parsed;
+                }
+            }
+            panic!("channel closed before command response")
+        })
+        .await
+        .expect("timeout waiting for command response");
+
+        assert_eq!(parsed["payload"]["request_id"], "req-managed");
+        assert_eq!(parsed["payload"]["success"], false);
+        assert!(
+            parsed["payload"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("no Sandbox runtime configured"),
+            "{parsed}"
+        );
+        assert!(
+            !SessionManager::new()
+                .list_sessions()
+                .await
+                .expect("tmux list")
+                .iter()
+                .any(|live| live.name == session_name),
+            "a refused Managed create must not leave a Native Session"
+        );
+
+        handle.shutdown().await.ok();
+        server_handle.abort();
+    }
+
     /// Mock server that sends a session kill command after registration.
     async fn start_mock_server_with_session_kill(
         session_name: String,
@@ -4961,9 +5099,139 @@ core_routes!(agent, msg, responses;
                             return Ok(());
                         }
                     };
+                    // Managed EROFS creation (#3062): the Server pinned and
+                    // authorized every image, so the Agent prepares its own
+                    // cache and composition before any tmux resource exists.
+                    // The field was declared on this Server-relayed payload but
+                    // this arm used to ignore it, silently creating a Native
+                    // Session and letting the Server mark a Managed context
+                    // ready (#4761 forwarding-chain review). A missing runtime
+                    // or cache refuses the create; there is no Native fallback.
+                    // Preparation runs after the non-resource validations above
+                    // so a refused request never allocates a workspace.
+                    let managed = match payload.managed.as_ref() {
+                        Some(images) => {
+                            if payload.sandbox.is_some() {
+                                let response = serde_json::json!({
+                                    "msg_type": "server.agent.command-response",
+                                    "id": uuid::Uuid::new_v4().to_string(),
+                                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                                    "payload": {
+                                        "request_id": request_id,
+                                        "command": "session.create",
+                                        "success": false,
+                                        "error": "a Managed create carries its own sandbox composition",
+                                        "session_name": null,
+                                        "warnings": [],
+                                    }
+                                });
+                                responses.send(WsMessage::Text(response.to_string())).await?;
+                                return Ok(());
+                            }
+                            let Some(runtime) = agent.tmux.sandbox_runtime().cloned() else {
+                                let response = serde_json::json!({
+                                    "msg_type": "server.agent.command-response",
+                                    "id": uuid::Uuid::new_v4().to_string(),
+                                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                                    "payload": {
+                                        "request_id": request_id,
+                                        "command": "session.create",
+                                        "success": false,
+                                        "error": "this Agent has no Sandbox runtime configured; refusing Managed creation",
+                                        "session_name": null,
+                                        "warnings": [],
+                                    }
+                                });
+                                responses.send(WsMessage::Text(response.to_string())).await?;
+                                return Ok(());
+                            };
+                            let Some(cache) = runtime.erofs_cache() else {
+                                let response = serde_json::json!({
+                                    "msg_type": "server.agent.command-response",
+                                    "id": uuid::Uuid::new_v4().to_string(),
+                                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                                    "payload": {
+                                        "request_id": request_id,
+                                        "command": "session.create",
+                                        "success": false,
+                                        "error": "this Agent has no EROFS cache configured; refusing Managed creation",
+                                        "session_name": null,
+                                        "warnings": [],
+                                    }
+                                });
+                                responses.send(WsMessage::Text(response.to_string())).await?;
+                                return Ok(());
+                            };
+                            match crate::managed_session::prepare(
+                                &cache,
+                                &images.images,
+                                agent.tmux.server_url(),
+                                agent.tmux.server_auth_token(),
+                                runtime.settings().state_dir.as_path(),
+                            )
+                            .await
+                            {
+                                Ok(prepared) => Some(prepared),
+                                Err(error) => {
+                                    let response = serde_json::json!({
+                                        "msg_type": "server.agent.command-response",
+                                        "id": uuid::Uuid::new_v4().to_string(),
+                                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                                        "payload": {
+                                            "request_id": request_id,
+                                            "command": "session.create",
+                                            "success": false,
+                                            "error": error.to_string(),
+                                            "session_name": null,
+                                            "warnings": [],
+                                        }
+                                    });
+                                    responses.send(WsMessage::Text(response.to_string())).await?;
+                                    return Ok(());
+                                }
+                            }
+                        }
+                        None => None,
+                    };
                     let revision = payload
                         .binding_revision
                         .unwrap_or(if profiles.is_empty() { 0 } else { 1 });
+                    let outcome = if let Some(prepared) = managed.as_ref() {
+                        agent
+                            .tmux
+                            .create_session_managed(
+                                &name,
+                                terminal_cols,
+                                payload.height,
+                                prepared.workspace.to_string_lossy().as_ref(),
+                                crate::managed_session::MANAGED_WORKING_DIR,
+                                Some(SessionBindingInput {
+                                    revision,
+                                    profiles: &profiles,
+                                    snapshots: &payload.env_snapshots,
+                                }),
+                                &prepared.policy,
+                                initial.as_ref(),
+                            )
+                            .await
+                    } else {
+                        agent
+                            .tmux
+                            .create_session_with_options(
+                                &name,
+                                terminal_cols,
+                                payload.height,
+                                &initial_working_dir,
+                                Some(SessionBindingInput {
+                                    revision,
+                                    profiles: &profiles,
+                                    snapshots: &payload.env_snapshots,
+                                }),
+                                payload.sandbox.as_ref(),
+                                initial.as_ref(),
+                            )
+                            .await
+                    };
                     let (
                         success,
                         error,
@@ -4972,23 +5240,8 @@ core_routes!(agent, msg, responses;
                         sandbox_report,
                         instance_id,
                         metadata,
-                    ) = match agent
-                        .tmux
-                        .create_session_with_options(
-                            &name,
-                            terminal_cols,
-                            payload.height,
-                            &initial_working_dir,
-                            Some(SessionBindingInput {
-                                revision,
-                                profiles: &profiles,
-                                snapshots: &payload.env_snapshots,
-                            }),
-                            payload.sandbox.as_ref(),
-                            initial.as_ref(),
-                        )
-                        .await
-                    {
+                        workspace,
+                    ) = match outcome {
                         Ok(outcome) => {
                             if let Some(publish) = agent.session_publish_handle() {
                                 if let Err(e) = crate::sync::session_watcher::publish_session_snapshot(
@@ -5011,17 +5264,29 @@ core_routes!(agent, msg, responses;
                                 outcome.sandbox,
                                 outcome.instance_id,
                                 outcome.metadata,
+                                managed
+                                    .as_ref()
+                                    .map(|prepared| prepared.workspace.display().to_string()),
                             )
                         }
-                        Err(e) => (
-                            false,
-                            Some(format!("{e:#}")),
-                            None,
-                            Vec::new(),
-                            None,
-                            None,
-                            None,
-                        ),
+                        Err(e) => {
+                            // A failed managed create leaves no Session; the
+                            // prepared workspace is this attempt's and is
+                            // removed. Shared cache bytes are untouched.
+                            if let Some(prepared) = managed.as_ref() {
+                                let _ = std::fs::remove_dir_all(&prepared.workspace);
+                            }
+                            (
+                                false,
+                                Some(format!("{e:#}")),
+                                None,
+                                Vec::new(),
+                                None,
+                                None,
+                                None,
+                                None,
+                            )
+                        }
                     };
 
                     // #4073: creation-time preparation for the Session that now
@@ -5053,6 +5318,7 @@ core_routes!(agent, msg, responses;
                             "session_name": session_name,
                             "warnings": warnings,
                             "sandbox": sandbox_report,
+                            "workspace": workspace,
                             "instance_id": instance_id,
                             "metadata": metadata,
                         }

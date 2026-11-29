@@ -975,6 +975,10 @@ async fn project_session_create_uses_the_declared_existing_location() {
             parsed["payload"].get("project_id").is_none(),
             "the Project declaration must not leak into the Agent payload: {parsed}"
         );
+        assert!(
+            parsed["payload"]["initial_metadata"].is_null(),
+            "an omitted metadata object stays null on the relayed wire: {parsed}"
+        );
         let request_id = parsed["payload"]["request_id"].as_str().unwrap();
         broker
             .resolve_command("a1", request_id, json!({ "success": true }))
@@ -997,6 +1001,210 @@ async fn project_session_create_uses_the_declared_existing_location() {
     assert_eq!(
         binding.agent_created_at, 0,
         "the first Agent report adopts the tmux creation time"
+    );
+}
+
+/// #4761: a Project-aware Existing create forwards the normalized initial
+/// metadata and reports the Agent's committed record and durable instance.
+#[tokio::test]
+async fn project_session_create_forwards_and_confirms_initial_metadata() {
+    let mut h = handler_with_online_agent().await;
+    seed_project(&h, PROJECT_ID, vec![location("a1", "/srv/project")]).await;
+
+    let (sender, mut rx) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+    let broker = Arc::clone(&h.command_broker);
+
+    let create = h.handle_message(proto_msg(
+        "server.session.create",
+        json!({
+            "agent_id": "a1",
+            "name": "project-metadata",
+            "working_dir": "/srv/project",
+            "project_id": PROJECT_ID,
+            "initial_metadata": {
+                "title": "  Fix #4760  ",
+                "description": "  Repair probe routing  ",
+                "tags": ["bug", " probe "]
+            }
+        }),
+    ));
+    let agent = async move {
+        let text = rx
+            .recv()
+            .await
+            .expect("Agent receives session.create")
+            .message
+            .to_text()
+            .unwrap()
+            .to_string();
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed["payload"]["initial_metadata"]["title"], "Fix #4760");
+        assert_eq!(
+            parsed["payload"]["initial_metadata"]["description"],
+            "Repair probe routing"
+        );
+        assert_eq!(
+            parsed["payload"]["initial_metadata"]["tags"],
+            json!(["bug", "probe"])
+        );
+        let request_id = parsed["payload"]["request_id"].as_str().unwrap();
+        broker
+            .resolve_command(
+                "a1",
+                request_id,
+                json!({
+                    "success": true,
+                    "session_name": "project-metadata",
+                    "instance_id": "instance-project",
+                    "metadata": {
+                        "revision": 1,
+                        "title": "Fix #4760",
+                        "description": "Repair probe routing",
+                        "tags": ["bug", "probe"],
+                        "created_at": 1,
+                        "updated_at": 1
+                    }
+                }),
+            )
+            .await;
+    };
+    let (action, ()) = tokio::join!(create, agent);
+    let reply = parse_reply(action.unwrap());
+    assert_eq!(reply["payload"]["success"], true);
+    assert_eq!(reply["payload"]["project_id"], PROJECT_ID);
+    assert_eq!(
+        reply["payload"]["instance_id"],
+        json!("instance-project"),
+        "the Server reports the Agent's authoritative instance"
+    );
+    assert_eq!(reply["payload"]["metadata"]["revision"], json!(1));
+    assert_eq!(reply["payload"]["metadata"]["title"], json!("Fix #4760"));
+    assert_eq!(
+        reply["payload"]["metadata"]["tags"],
+        json!(["bug", "probe"]),
+        "the committed record is projected, not the request echo"
+    );
+}
+
+#[tokio::test]
+async fn project_session_create_refuses_invalid_initial_metadata_before_the_agent() {
+    let mut h = handler_with_online_agent().await;
+    seed_project(&h, PROJECT_ID, vec![location("a1", "/srv/project")]).await;
+
+    let reply = create_reply(
+        &mut h,
+        json!({
+            "agent_id": "a1",
+            "name": "invalid-metadata",
+            "working_dir": "/srv/project",
+            "project_id": PROJECT_ID,
+            "initial_metadata": { "title": "x".repeat(121) }
+        }),
+    )
+    .await;
+
+    assert_eq!(reply["payload"]["success"], false);
+    let error = reply["payload"]["error"].as_str().unwrap();
+    assert!(error.contains("invalid"), "{error}");
+    assert!(error.contains("title"), "{error}");
+    assert!(
+        h.session_registry
+            .get("a1:invalid-metadata")
+            .await
+            .is_none(),
+        "no Session row exists for a refused create"
+    );
+
+    // Owner-written fields name themselves instead of collapsing into the
+    // generic identity refusal (#4761).
+    let reply = create_reply(
+        &mut h,
+        json!({
+            "agent_id": "a1",
+            "name": "owner-written-metadata",
+            "working_dir": "/srv/project",
+            "project_id": PROJECT_ID,
+            "initial_metadata": { "revision": 3 }
+        }),
+    )
+    .await;
+    assert_eq!(reply["payload"]["success"], false);
+    let error = reply["payload"]["error"].as_str().unwrap();
+    assert!(error.contains("initial_metadata"), "{error}");
+    assert!(error.contains("revision"), "{error}");
+    assert!(h
+        .session_registry
+        .get("a1:owner-written-metadata")
+        .await
+        .is_none());
+}
+
+#[tokio::test]
+async fn project_session_create_with_unconfirmed_metadata_is_a_partial_outcome() {
+    let mut h = handler_with_online_agent().await;
+    seed_project(&h, PROJECT_ID, vec![location("a1", "/srv/project")]).await;
+
+    let (sender, mut rx) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+    let broker = Arc::clone(&h.command_broker);
+    let create = h.handle_message(proto_msg(
+        "server.session.create",
+        json!({
+            "agent_id": "a1",
+            "name": "partial-metadata",
+            "working_dir": "/srv/project",
+            "project_id": PROJECT_ID,
+            "initial_metadata": { "title": "Fix #4760" }
+        }),
+    ));
+    let agent = async move {
+        let text = rx
+            .recv()
+            .await
+            .expect("Agent receives session.create")
+            .message
+            .to_text()
+            .unwrap()
+            .to_string();
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let request_id = parsed["payload"]["request_id"].as_str().unwrap();
+        broker
+            .resolve_command(
+                "a1",
+                request_id,
+                json!({
+                    "success": true,
+                    "session_name": "partial-metadata",
+                    "instance_id": "instance-partial"
+                }),
+            )
+            .await;
+    };
+    let (action, ()) = tokio::join!(create, agent);
+    let reply = parse_reply(action.unwrap());
+    assert_eq!(reply["payload"]["success"], false);
+    assert_eq!(
+        reply["payload"]["session_id"],
+        json!("a1:partial-metadata"),
+        "the partial outcome names the Session the Agent created"
+    );
+    assert_eq!(
+        reply["payload"]["project_id"],
+        json!(PROJECT_ID),
+        "the confirmed Project membership remains truthful"
+    );
+    let error = reply["payload"]["error"].as_str().unwrap();
+    assert!(error.contains("could not be confirmed"), "{error}");
+    assert!(error.contains("do not create the Session again"), "{error}");
+    assert!(
+        h.session_registry
+            .get("a1:partial-metadata")
+            .await
+            .is_some(),
+        "the Session exists and is not rolled back by the Server"
     );
 }
 

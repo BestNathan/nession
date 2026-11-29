@@ -150,6 +150,13 @@ each; values are trimmed, an all-whitespace title or description becomes absent,
 empty tags are rejected, and tags are case-insensitively unique in first-seen
 order (`crates/nession-protocol/src/contracts/session/v1.rs:1850-1856,2384-2449`).
 
+`nession_server_project_session_create` accepts the **same** optional top-level
+`metadata` object on a Project-context create. It uses the same validation and
+normalization, rides the canonical Server create payload, and the Agent commits
+it with the Project binding; the reply carries the committed `metadata` and
+authoritative `instance_id` (`references/project.md`). An omitted object
+preserves the previous Project create.
+
 `nession_agent_update_session_metadata` sends a **patch** under two
 preconditions, `expected_instance_id` and `expected_revision`. Per field:
 omitted preserves, explicit `null` clears title or description, a supplied value
