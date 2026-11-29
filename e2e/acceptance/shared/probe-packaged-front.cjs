@@ -30,8 +30,9 @@ const VARIANTS = [
 
 // The Acceptance runtime sanitizes HOME, which hides Docker Desktop/OrbStack's
 // context config on macOS. CI (Linux) uses the daemon socket directly; local
-// preflight needs the user-scoped socket. Only a socket path, never the user's
-// Docker credential config, is handed to the Docker CLI.
+// preflight needs the user-scoped config so the CLI finds the active context
+// and the buildx plugin. That config is read by the Docker CLI, never printed
+// or handed to product code.
 function dockerEnv() {
   const env = { ...process.env, RUSTC_WRAPPER: '', GH_TOKEN: '', GITHUB_TOKEN: '' };
   let home = '';
@@ -71,6 +72,11 @@ function docker(args, timeout) {
   return command('docker', args, { timeout });
 }
 
+/** Best-effort Docker call (inspect/cleanup) under the same resolved env. */
+function dockerSync(args, timeout = 20000) {
+  return spawnSync('docker', args, { encoding: 'utf8', timeout, env: dockerEnv() });
+}
+
 function imageTag(variant, targetSha) {
   if (!/^[0-9a-f]{7,40}$/.test(String(targetSha || ''))) {
     throw new Error('an exact target SHA is required to tag the packaged image');
@@ -80,9 +86,7 @@ function imageTag(variant, targetSha) {
 
 /** Build the exact packaged `runtime-tools` stage if this SHA has not built it. */
 function ensureVariantImage({ root, variant, tag }) {
-  const inspected = spawnSync('docker', ['image', 'inspect', tag], {
-    encoding: 'utf8', timeout: 20000,
-  });
+  const inspected = dockerSync(['image', 'inspect', tag]);
   if (inspected.status === 0) return tag;
   // The build context and Dockerfile path are repository-root relative. The
   // Acceptance browser driver runs with cwd=e2e, so never inherit cwd here.
@@ -242,7 +246,7 @@ async function startFront({
       }
     }, 45000, 'packaged ' + variant.suffix + ' front door');
   } catch (error) {
-    spawnSync('docker', ['rm', '-f', name], { encoding: 'utf8', timeout: 20000 });
+    dockerSync(['rm', '-f', name]);
     await forwarder.stop();
     throw new Error(error.message + ' (front log: ' + frontLog(name) + ')');
   }
@@ -256,14 +260,14 @@ async function startFront({
     probe: (options = {}) => request({ port: healthPort, tls, ...options }),
     http: (options = {}) => request({ port: httpPort, ...options }),
     stop: () => {
-      spawnSync('docker', ['rm', '-f', name], { encoding: 'utf8', timeout: 20000 });
+      dockerSync(['rm', '-f', name]);
       return forwarder.stop();
     },
   };
 }
 
 function frontLog(name) {
-  const result = spawnSync('docker', ['logs', name], { encoding: 'utf8', timeout: 20000 });
+  const result = dockerSync(['logs', name]);
   return (String(result.stdout || '') + String(result.stderr || '')).slice(-1500);
 }
 
