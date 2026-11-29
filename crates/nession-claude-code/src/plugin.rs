@@ -506,27 +506,26 @@ mod tests {
     /// variables, the way Claude Code runs it.
     #[cfg(unix)]
     fn run_hook(script: &str, payload: &[u8], vars: &[(&str, &str)]) -> bool {
-        use std::io::Write;
+        use std::io::{Seek, Write};
         use std::process::{Command, Stdio};
 
+        // The missing-identity guard may exit before reading any input.
+        // Prepare stdin before spawning so that a correct early exit cannot
+        // race a write to a child pipe in this test driver.
+        let mut input = tempfile::tempfile().expect("hook input");
+        input.write_all(payload).expect("write input");
+        input.rewind().expect("rewind input");
         let mut command = Command::new("sh");
         command
             .arg("-c")
             .arg(script)
             .env_clear()
             .env("PATH", "/usr/bin:/bin")
-            .stdin(Stdio::piped());
+            .stdin(Stdio::from(input));
         for (name, value) in vars {
             command.env(name, value);
         }
-        let mut child = command.spawn().expect("run hook");
-        child
-            .stdin
-            .take()
-            .expect("hook stdin")
-            .write_all(payload)
-            .expect("write input");
-        child.wait().expect("hook exit").success()
+        command.status().expect("hook exit").success()
     }
 
     #[cfg(unix)]
