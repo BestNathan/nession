@@ -231,6 +231,61 @@ mod tests {
     }
 
     #[test]
+    fn the_core_bundle_teaches_only_the_baseline_tool_inventory() {
+        // The core bundle ships with every host, so it may only teach Tools
+        // every host has. A renamed or invented Tool name — or a contributed
+        // capability Tool that leaked into the core knowledge — fails here
+        // (#4768 SC-04).
+        let package = core_contribution().validate().expect("core bundle");
+        let baseline = crate::tools::TOOL_NAMES;
+        for tool in package.tool_references() {
+            assert!(
+                baseline.contains(&tool.as_str()),
+                "the core bundle teaches `{tool}`, which is not a baseline Tool"
+            );
+        }
+        // And the knowledge must mention the core Tool surface at all, so a
+        // rename that empties the inventory cannot pass silently.
+        let references = package.tool_references();
+        let referenced: Vec<&str> = references.iter().map(String::as_str).collect();
+        for required in ["nession_server_list_agents", "nession_agent_list_sessions"] {
+            assert!(
+                referenced.contains(&required),
+                "the core bundle no longer mentions `{required}`"
+            );
+        }
+    }
+
+    #[test]
+    fn every_json_example_in_the_core_bundle_parses() {
+        // A malformed example is worse than no example: an agent may copy it
+        // verbatim into a Tool call.
+        let package = core_contribution().validate().expect("core bundle");
+        for file in package.entries() {
+            let text = std::str::from_utf8(&file.bytes).expect("UTF-8");
+            for block in fenced_json_blocks(text) {
+                serde_json::from_str::<serde_json::Value>(&block).unwrap_or_else(|error| {
+                    panic!("{}: a ```json example does not parse: {error}", file.path)
+                });
+            }
+        }
+    }
+
+    fn fenced_json_blocks(text: &str) -> Vec<String> {
+        let mut blocks = Vec::new();
+        let mut rest = text;
+        while let Some(open) = rest.find("```json") {
+            let after = &rest[open + "```json".len()..];
+            let Some(close) = after.find("```") else {
+                break;
+            };
+            blocks.push(after[..close].to_string());
+            rest = &after[close + 3..];
+        }
+        blocks
+    }
+
+    #[test]
     fn no_core_reference_links_outside_the_bundle() {
         // A relative link that leaves the root, or a link to an unpublished file,
         // would make the bundle unreadable without a source checkout. A remote URL

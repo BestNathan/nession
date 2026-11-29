@@ -360,3 +360,119 @@ pub struct McpToolCallError {
     /// The owner's message; never contains a credential.
     pub message: String,
 }
+
+/// One approved file of a product Skill package in transit (`#4768`).
+///
+/// The bytes are the owner's packaged bytes, base64-encoded so the JSON wire
+/// carries them unchanged. `path` is already validated by the owner's packaging
+/// site; the receiver validates it again before publishing anything.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct McpSkillPackageFile {
+    /// Path relative to the Skill root, e.g. `references/upgrade.md`.
+    pub path: String,
+    /// The exact packaged bytes, base64-encoded.
+    pub content_base64: String,
+}
+
+/// The complete approved package one capability owner serves (`#4768`).
+///
+/// Identity and content travel together: a receiver must prove that these bytes
+/// digest to `content_digest` and that identity/version match the announcement it
+/// is satisfying, before it may publish the package.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct McpSkillPackagePayload {
+    /// The stable capability owner.
+    pub owner_id: String,
+    /// The Skill root directory name.
+    pub root_name: String,
+    /// The owner build version that packaged these bytes.
+    pub owner_version: String,
+    /// `sha256:<64 lowercase hex>` over every packaged path and byte.
+    pub content_digest: String,
+    /// Every packaged file, including `SKILL.md`.
+    pub files: Vec<McpSkillPackageFile>,
+}
+
+/// `agent.mcp.skill.fetch`: ask one Agent for the exact package it announced.
+///
+/// The caller names the Agent explicitly, exactly like a contributed Tool call;
+/// there is no fallback to "the Agent that happens to answer".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct McpSkillFetchPayload {
+    /// The owning Agent the caller explicitly names.
+    pub agent_id: String,
+    /// The announced owner identity.
+    pub owner_id: String,
+    /// The announced Skill root.
+    pub root_name: String,
+    /// The announced owner version.
+    pub owner_version: String,
+    /// The announced content digest the reply must reproduce.
+    pub content_digest: String,
+}
+
+/// `server.mcp.skill.get`: ask the Server for an exact package from its verified
+/// store (`#4768`).
+///
+/// A standalone host uses this to publish the capabilities its Server already
+/// validated, without a capability-crate dependency and without a source
+/// checkout. The Server answers only with bytes it verified against this exact
+/// identity, or refuses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct McpSkillGetPayload {
+    /// The announced owner identity.
+    pub owner_id: String,
+    /// The announced Skill root.
+    pub root_name: String,
+    /// The announced owner version.
+    pub owner_version: String,
+    /// The announced content digest the reply must reproduce.
+    pub content_digest: String,
+}
+
+/// The answer to a package fetch: the complete package, or a stable refusal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct McpSkillPackageReply {
+    /// Whether the exact requested package is present in the reply.
+    pub success: bool,
+    /// The complete package, when `success`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<McpSkillPackagePayload>,
+    /// A stable refusal, when not `success`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<McpToolCallError>,
+}
+
+impl McpSkillPackageReply {
+    /// A reply carrying the exact requested package.
+    pub fn delivered(package: McpSkillPackagePayload) -> Self {
+        Self {
+            success: true,
+            package: Some(package),
+            error: None,
+        }
+    }
+
+    /// A refusal with a stable kind (`not_found`, `unavailable`,
+    /// `invalid_argument`, `backend`).
+    pub fn failure(kind: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            success: false,
+            package: None,
+            error: Some(McpToolCallError {
+                kind: kind.into(),
+                message: message.into(),
+            }),
+        }
+    }
+}

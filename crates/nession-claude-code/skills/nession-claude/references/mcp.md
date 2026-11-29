@@ -42,8 +42,8 @@ contributes exactly five Tools, each one flat file named after the Tool:
 | `nession_claude_list_conversations` | optional `agent_id`, optional `session_id`, optional `cwd`, `cursor`, `limit` |
 | `nession_claude_get_conversation` | optional `agent_id`, one of `conversation_id` / `session_id` (legacy both allowed), `cursor`, `limit` |
 
-The raw transcript Tool is gone. Do not look for `nession_claude_get_transcript`;
-an obsolete call is the ordinary ``unknown tool `nession_claude_get_transcript` ``.
+The raw transcript Tool is gone. Calling it now returns the ordinary
+unknown-tool error; do not look for a raw transcript reader.
 
 ### Selectors and Agent location
 
