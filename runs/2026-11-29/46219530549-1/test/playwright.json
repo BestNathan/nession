@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_test_run",
+  "mode": "test",
+  "target_sha": "92baba1d67b729765d9775b650683f375bdfce1f",
+  "source_tree_sha": "7f7823aeb121692c4e1c23d30facb80a75602d83",
+  "run_id": 46219530549,
+  "run_attempt": 1,
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 382193593,
+    "run_id": 46219530549,
+    "run_attempt": 1,
+    "head_sha": "92baba1d67b729765d9775b650683f375bdfce1f",
+    "head_branch": "staging",
+    "event": "push"
+  },
+  "started_at": "2026-11-29T03:15:31Z",
+  "status": "Completed",
+  "evaluation": null,
+  "test_scope": "not-required",
+  "test_scope_receipt": {
+    "kind": "verified_e2e_not_required",
+    "run_id": 46219530549,
+    "run_attempt": 1,
+    "sha": "92baba1d67b729765d9775b650683f375bdfce1f",
+    "event": "push",
+    "branch": "staging",
+    "plan_mode": "not-required",
+    "skipped_e2e_only_steps": [
+      "rust_toolchain",
+      "cargo_build",
+      "tmux"
+    ],
+    "browser_scope": "required",
+    "design_gate": "success",
+    "evidence": "GitHub API Run/Attempt/job step outcomes + exact original not-required E2E job log receipt emitted by the measured run"
+  },
+  "test_scope_assertion": {
+    "scope": "not-required",
+    "target_sha": "92baba1d67b729765d9775b650683f375bdfce1f",
+    "run_id": 46219530549,
+    "run_attempt": 1,
+    "verified_ids": [],
+    "plan_digest": "cf78ac1097792576fb05b4f43d06794e1bd8890a8bcad0523811351725eb3692",
+    "evidence": "authenticated SHA256 artifact + independent per-ID assertions"
+  },
+  "selected_e2e_artifact": null,
+  "test_job": {
+    "job_id": 141210939769,
+    "name": "e2e",
+    "conclusion": "success",
+    "run_attempt": 1
+  },
+  "evidence": {
+    "artifact_id": 15293144053,
+    "name": "issue-e2e-verification",
+    "size_bytes": 16693,
+    "sha256": "ddfe51a414aa243c1535e5aacfac7688a980d93de0ad711b12cab90fe168d8e7",
+    "expires_at": "2026-12-13T03:20:12Z",
+    "durability": "GitHub Actions artifact; time-limited, not indefinitely archived"
+  },
+  "execution_id": "15df5dc5b6752b695e1d1f13674173fe07272b000fa63f128a8fb5f0f6d24c38"
+}
