@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "mode": "acceptance",
+  "source": {
+    "repository": "BestNathan/nession",
+    "run_id": 46233156101,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "head_sha": "363e2127d12e1010db1f9168e08ba5ecf738b376",
+    "head_branch": "fix/4760-probe-nginx-route",
+    "workflow_id": 378248506,
+    "source_kind": "pr-smoke",
+    "pr_binding": {
+      "pr_number": 4762,
+      "issue": 4760,
+      "head_sha": "363e2127d12e1010db1f9168e08ba5ecf738b376",
+      "case_job_id": 141253242176,
+      "artifact_id": 15298464889,
+      "quality_run_id": 46233156034,
+      "e2e_run_id": 46233156003
+    }
+  },
+  "record": "runs/2026-11-29/46233156101-1/4760/SC-02.json",
+  "execution_id": "2dc5307099f4137e6f3dc63c58c0f8e07577cc2f33465b14fb867fc5a8422d38",
+  "target_sha": "363e2127d12e1010db1f9168e08ba5ecf738b376",
+  "issue": 4760,
+  "criterion": "SC-02",
+  "stage": "pr",
+  "case_tree_sha": "1541091bb5a053976886c52158ade27041907dc7",
+  "contract_sha256": "0f0ad500f6debcc6fcd503c81cbc527dcafc41cda6257f5d0111257f00d75072"
+}

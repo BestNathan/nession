@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "ecb090d5631ad78bbdd3e9da4ca0632bb6f59960f198478cc61d69102c31ec0a",
+  "run_id": 46233156101,
+  "run_attempt": 1,
+  "issue": 4760,
+  "criterion": "SC-01",
+  "criterion_text": "Packaged Server and Agent Nginx route GET and OPTIONS /probe to real Rust backend; actual responses preserve status, marker, no-store and applicable CORS; unknown path is not accepted as probe; existing routes unchanged.",
+  "stage": "pr",
+  "target_sha": "363e2127d12e1010db1f9168e08ba5ecf738b376",
+  "contract_sha256": "0f0ad500f6debcc6fcd503c81cbc527dcafc41cda6257f5d0111257f00d75072",
+  "case_revision": "363e2127d12e1010db1f9168e08ba5ecf738b376",
+  "case_tree_sha": "ac7c26dd46e20c0dbacf077e185c8ebbe0397086",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-29T06:25:14.570Z",
+  "finished_at": "2026-11-29T06:25:54.631Z",
+  "duration_ms": 40061,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "All four packaged Server/Agent Nginx variants and the generated HTTPS front door forward GET/OPTIONS /probe to the real Rust backend, preserve the 204/marker/no-store/CORS contract, and leave /health, /api, /mcp and the SPA fallback unchanged",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "sha=363e2127d12e1010db1f9168e08ba5ecf738b376: server-prebuilt: GET 204+marker+no-store, OPTIONS 204+CORS/PNA, SPA fallback preserved | server-full: GET 204+marker+no-store, OPTIONS 204+CORS/PNA, SPA fallback preserved | agent-prebuilt: GET 204+marker+no-store, OPTIONS 204+CORS/PNA, SPA fallback preserved | agent-full: GET 204+marker+no-store, OPTIONS 204+CORS/PNA, SPA fallback preserved | tls: GET/OPTIONS 204+marker+CORS+PNA through the generated HTTPS front; HTTP listener keeps its 301"
+        }
+      ],
+      "duration_ms": 34155,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46233156101,
+      "run_attempt": 1,
+      "event": "pull_request",
+      "head_sha": "363e2127d12e1010db1f9168e08ba5ecf738b376",
+      "head_branch": "fix/4760-probe-nginx-route",
+      "workflow_id": 378248506,
+      "source_kind": "pr-smoke",
+      "pr_binding": {
+        "pr_number": 4762,
+        "issue": 4760,
+        "head_sha": "363e2127d12e1010db1f9168e08ba5ecf738b376",
+        "case_job_id": 141253242176,
+        "artifact_id": 15298464889,
+        "quality_run_id": 46233156034,
+        "e2e_run_id": 46233156003
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46233156101",
+    "record_path": "runs/2026-11-29/46233156101-1/4760/SC-01.json",
+    "source_result_sha256": "a0ea3207d07e4de61ce934508392bcf53803af9bf9959992fba4f7ee77e44620"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46233156101-1",
+    "sha256": "a0ea3207d07e4de61ce934508392bcf53803af9bf9959992fba4f7ee77e44620",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46233156101",
+    "durability": "time-limited; object archival not configured"
+  }
+}

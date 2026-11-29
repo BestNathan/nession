@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "2dc5307099f4137e6f3dc63c58c0f8e07577cc2f33465b14fb867fc5a8422d38",
+  "run_id": 46233156101,
+  "run_attempt": 1,
+  "issue": 4760,
+  "criterion": "SC-02",
+  "criterion_text": "Real Chromium cross-origin browser case through packaged proxy with separate origins reads 204 and exact marker without credentials or ordinary CORS OPTIONS for simple GET; negative missing exposure/marker, redirect, HTML and denied Server origin are not success; healthy WS remains eligible on ambiguous failure.",
+  "stage": "pr",
+  "target_sha": "363e2127d12e1010db1f9168e08ba5ecf738b376",
+  "contract_sha256": "0f0ad500f6debcc6fcd503c81cbc527dcafc41cda6257f5d0111257f00d75072",
+  "case_revision": "363e2127d12e1010db1f9168e08ba5ecf738b376",
+  "case_tree_sha": "1541091bb5a053976886c52158ade27041907dc7",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-29T06:25:54.631Z",
+  "finished_at": "2026-11-29T06:26:04.906Z",
+  "duration_ms": 10275,
+  "verifiers": [
+    {
+      "type": "browser",
+      "entry": "verify.spec.js",
+      "result": "Pass",
+      "summary": "Playwright JSON confirms executed passing tests and assertions with no skips",
+      "evidence": [
+        {
+          "type": "browser",
+          "value": "Playwright discovered=1 passed=1 skipped=0 assertions=28"
+        }
+      ],
+      "execution": {
+        "discovered": 1,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "assertions": 28
+      },
+      "duration_ms": 3716,
+      "exit_code": 0
+    },
+    {
+      "type": "runtime",
+      "entry": "verify-policy.cjs",
+      "result": "Pass",
+      "summary": "A probe observation never retires a healthy WebSocket route; only a real transport failure does",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "AddressAttachPolicy healthy-route preservation: 12 exact-SHA assertions (latency-only reorders and membership churn never migrate a healthy route; a real transport failure still rotates)"
+        }
+      ],
+      "duration_ms": 697,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46233156101,
+      "run_attempt": 1,
+      "event": "pull_request",
+      "head_sha": "363e2127d12e1010db1f9168e08ba5ecf738b376",
+      "head_branch": "fix/4760-probe-nginx-route",
+      "workflow_id": 378248506,
+      "source_kind": "pr-smoke",
+      "pr_binding": {
+        "pr_number": 4762,
+        "issue": 4760,
+        "head_sha": "363e2127d12e1010db1f9168e08ba5ecf738b376",
+        "case_job_id": 141253242176,
+        "artifact_id": 15298464889,
+        "quality_run_id": 46233156034,
+        "e2e_run_id": 46233156003
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46233156101",
+    "record_path": "runs/2026-11-29/46233156101-1/4760/SC-02.json",
+    "source_result_sha256": "e47fb90369646c4b06e09af1138fab5a256291cd4a75d23138d83c8a1a5581ec"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46233156101-1",
+    "sha256": "e47fb90369646c4b06e09af1138fab5a256291cd4a75d23138d83c8a1a5581ec",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46233156101",
+    "durability": "time-limited; object archival not configured"
+  }
+}
