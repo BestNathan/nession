@@ -6,6 +6,7 @@ pub mod composer;
 pub mod control;
 pub mod conversation;
 pub mod conversation_reader;
+pub mod conversation_resource;
 pub(crate) mod fingerprint;
 pub mod mcp;
 pub mod memory;

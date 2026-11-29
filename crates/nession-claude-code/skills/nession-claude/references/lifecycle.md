@@ -13,7 +13,7 @@ one owner; a client consumes that owner's answer and never replaces it.
 
 | Layer | Owns | Never owns |
 |---|---|---|
-| `nession-claude-code` (this Extension) | The six Tool contracts, target validation, Workspace Trust preparation, transcript/conversation reading, the Claude CLI process predicate | tmux, the Session, the endpoint |
+| `nession-claude-code` (this Extension) | The five Tool contracts, target/selector validation, Workspace Trust preparation, authorized-root conversation reading, the Claude CLI process predicate | tmux, the Session, the endpoint |
 | The **Agent** that hosts it | Execution authority: its private tmux Sessions, process discovery, the live Session environment, on-demand CLI observation | Agent discovery, authorization |
 | The **Server** | Agent registry, authorization, routing of a contributed call, the validated Tool manifest, its own `/mcp` endpoint | What is happening on an Agent node |
 | `nession-mcp` | MCP protocol, catalog generations, auth, deadlines, result/error shape | Any Claude-specific semantics |
@@ -28,14 +28,18 @@ one owner; a client consumes that owner's answer and never replaces it.
    `compose_mcp_tool_providers` in `crates/nession-agent/src/runtime.rs`. There is no
    side-effect registration: a provider reaches the endpoint only because a host
    handed it to `McpCatalog`.
-2. It contributes six Tools (`nession_claude_status`, `nession_claude_enter`,
+2. It contributes five Tools (`nession_claude_status`, `nession_claude_enter`,
    `nession_claude_submit`, `nession_claude_list_conversations`,
-   `nession_claude_get_conversation`, `nession_claude_get_transcript`) and **at most
-   one** product Skill (`nession-claude`). Tool count never implies Skill count.
+   `nession_claude_get_conversation`) and **at most one** product Skill
+   (`nession-claude`). Tool count never implies Skill count.
 3. On `server.agent.register` the Agent advertises a typed `McpToolManifest`
-   (`mcp_tool_manifest`) carrying each Tool's exact name, provider, description and
-   both schemas, plus a Skill **announcement** (owner, version, content digest, file
-   count, size — never the bundle bytes).
+   (`mcp_tool_manifest`) carrying each Tool's exact name, provider, description,
+   both schemas and its `routing` mode (`agent` by default, `resource_search` /
+   `resource_list` for the two read Tools), plus a Skill **announcement** (owner,
+   version, content digest, file count, size — never the bundle bytes).
+   The raw transcript Tool is not registered and cannot be resurrected by a
+   client: its name is absent from the catalog and an obsolete call is
+   `unknown tool`.
 4. The Server validates the manifest and merges it into its own catalog generation.
    A refused manifest leaves the **previous** generation live; the Agent still
    registers and serves its Sessions.
@@ -101,7 +105,7 @@ nession_agent_create_session    a durable tmux Session (agent_id, name, working_
 nession_claude_status           is Claude running there, doing what, in which conversation
 nession_claude_enter            start or select a conversation
 nession_claude_submit           one prompt line, to a verified idle conversation
-nession_claude_list_conversations / _get_conversation / _get_transcript
+nession_claude_list_conversations / _get_conversation
 ```
 
 - **Enter, nothing running.** The Agent first prepares Claude's own Workspace Trust
@@ -147,7 +151,8 @@ nession_claude_list_conversations / _get_conversation / _get_transcript
 ## Provenance and version scope
 
 Read in this repository: `crates/nession-claude-code/src/tools/mod.rs`,
-`crates/nession-claude-code/src/tools/nession_claude_{status,enter,submit,list_conversations,get_conversation,get_transcript}.rs`,
+`crates/nession-claude-code/src/tools/nession_claude_{status,enter,submit,list_conversations,get_conversation}.rs`,
+`crates/nession-claude-code/src/conversation_resource.rs`,
 `crates/nession-claude-code/src/control.rs`, `crates/nession-claude-code/src/plugin.rs`,
 `crates/nession-claude-code/src/skill_assets.rs`, `crates/nession-claude-code/src/workspace_trust.rs`,
 `crates/nession-mcp/src/{provider.rs,catalog.rs,skills.rs,registry.rs,backend.rs}`,

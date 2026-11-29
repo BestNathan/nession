@@ -567,6 +567,7 @@ mod tests {
                     "message": { "type": "string", "description": "The echoed message." }
                 }
             }),
+            routing: nession_protocol::contracts::mcp::v1::McpToolRouting::Agent,
         }
     }
 

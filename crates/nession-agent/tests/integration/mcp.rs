@@ -663,16 +663,17 @@ async fn agent_mcp_serves_local_tools_and_reports_a_missing_server() {
     let _ = handle.shutdown().await;
 }
 
-/// `#3779` SC-04: the three Conversation/Transcript read Tools are contributed
-/// through the Agent's own catalog and execute the **existing** Protocol Units
-/// against the same tmux Session truth the endpoint serves.
+/// `#3779` SC-04 / `#4767` SC-01: the two Conversation read Tools are
+/// contributed through the Agent's own catalog and execute the **existing**
+/// Protocol Units (and the resource-first resolver) against the same tmux
+/// Session truth the endpoint serves.
 ///
-/// The empty Session is the real reader's answer at this Session's strict cwd:
-/// `ready` with no conversations, then `not_found` for an id that names no
-/// conversation and no transcript. None of the three substitutes another
-/// conversation, and none carries a filesystem path.
+/// The raw Transcript Tool is deliberately absent after the #4767 owner
+/// decision: list discovery omits it and an obsolete call is refused as an
+/// unknown Tool. The internal raw Units remain available to the Web/App, but
+/// are not MCP capabilities.
 #[tokio::test]
-async fn agent_mcp_exposes_the_claude_conversation_and_transcript_readers() {
+async fn agent_mcp_exposes_the_claude_conversation_readers_without_a_raw_transcript() {
     let (addr, handle) = start_agent_with_provider_factory(
         nession_agent::execution::mutation_scheduler(),
         60,
@@ -704,10 +705,13 @@ async fn agent_mcp_exposes_the_claude_conversation_and_transcript_readers() {
         "nession_claude_submit",
         "nession_claude_list_conversations",
         "nession_claude_get_conversation",
-        "nession_claude_get_transcript",
     ] {
         assert!(names.contains(&name), "{name} is missing from {names:?}");
     }
+    assert!(
+        !names.contains(&"nession_claude_get_transcript"),
+        "the removed raw Transcript Tool is still advertised: {names:?}"
+    );
 
     let list_tool = tools
         .iter()
@@ -732,24 +736,29 @@ async fn agent_mcp_exposes_the_claude_conversation_and_transcript_readers() {
             "the conversation contract is missing {field}"
         );
     }
-    let transcript_tool = tools
-        .iter()
-        .find(|tool| tool["name"] == "nession_claude_get_transcript")
-        .expect("transcript Tool");
-    for field in ["page", "record"] {
-        assert!(
-            transcript_tool["outputSchema"]["properties"]
-                .get(field)
-                .is_some(),
-            "the transcript contract is missing {field}"
-        );
-    }
     assert!(
-        !transcript_tool["outputSchema"]
+        !conversation_tool["outputSchema"]
             .to_string()
             .contains("\"path\""),
-        "the transcript contract must not expose a file path"
+        "the conversation contract must not expose a file path"
     );
+    let obsolete = call_tool(
+        addr,
+        &session,
+        "nession_claude_get_transcript",
+        json!({
+            "agent_id": TEST_AGENT_ID,
+            "session_id": format!("{TEST_AGENT_ID}:whatever"),
+            "conversation_id": "550e8400-e29b-41d4-a716-446655440000"
+        }),
+    )
+    .await;
+    assert_eq!(
+        obsolete["isError"], true,
+        "the removed raw Transcript Tool is still callable: {obsolete}"
+    );
+    let text = obsolete["content"][0]["text"].as_str().expect("error text");
+    assert!(text.contains("unknown tool"), "{text}");
 
     let name = unique_session_name("claude-read");
     let created = call_tool(
@@ -798,35 +807,61 @@ async fn agent_mcp_exposes_the_claude_conversation_and_transcript_readers() {
         "an unknown id must not select another conversation: {unknown}"
     );
 
-    let transcript = call_tool(
+    // A direct resource read names only the conversation. It must not require
+    // a Session, a binding or a cwd — and the id is still not substituted.
+    let direct = call_tool(
         addr,
         &session,
-        "nession_claude_get_transcript",
+        "nession_claude_get_conversation",
         json!({
             "agent_id": TEST_AGENT_ID,
-            "session_id": target,
             "conversation_id": "550e8400-e29b-41d4-a716-446655440000"
         }),
     )
     .await;
-    assert_eq!(transcript["isError"], false, "{transcript}");
-    let transcript = text_of(&transcript);
-    assert_eq!(transcript["page"]["state"], "not_found", "{transcript}");
-    assert!(transcript.get("record").is_none(), "{transcript}");
+    assert_eq!(direct["isError"], false, "{direct}");
+    let direct = text_of(&direct);
+    assert_eq!(direct["state"], "not_found", "{direct}");
+    assert_eq!(direct["selector"], "conversation", "{direct}");
 
-    let record = call_tool(
+    // A Session-only selector asks for the Session's current conversation.
+    // With no Claude process in this fresh Session, that is unobservable and
+    // distinct from a missing conversation; it never falls back to a binding.
+    let session_only = call_tool(
         addr,
         &session,
-        "nession_claude_get_transcript",
+        "nession_claude_get_conversation",
+        json!({ "agent_id": TEST_AGENT_ID, "session_id": target }),
+    )
+    .await;
+    assert_eq!(session_only["isError"], false, "{session_only}");
+    let session_only = text_of(&session_only);
+    assert_eq!(session_only["state"], "unavailable", "{session_only}");
+    assert!(
+        session_only.get("conversation_id").is_none(),
+        "{session_only}"
+    );
+
+    // The resource listing has no mandatory Session. `cwd` is only a filter.
+    let resource_list = call_tool(
+        addr,
+        &session,
+        "nession_claude_list_conversations",
         json!({
             "agent_id": TEST_AGENT_ID,
-            "session_id": target,
-            "record_ref": "not-a-real-reference"
+            "cwd": "/definitely-not-a-real-cwd"
         }),
     )
     .await;
-    assert_eq!(record["isError"], false, "{record}");
-    assert_eq!(text_of(&record)["record"]["state"], "not_found", "{record}");
+    assert_eq!(resource_list["isError"], false, "{resource_list}");
+    let resource_list = text_of(&resource_list);
+    assert_eq!(resource_list["state"], "ready", "{resource_list}");
+    assert!(
+        resource_list["items"]
+            .as_array()
+            .is_none_or(std::vec::Vec::is_empty),
+        "the exact cwd filter selected something: {resource_list}"
+    );
 
     let foreign = call_tool(
         addr,
