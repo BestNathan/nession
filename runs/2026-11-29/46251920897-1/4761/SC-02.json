@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "bfa22081693b8c9bd08d14722735c4ee9f95af26b8aede6def3fbd634fd003b4",
+  "run_id": 46251920897,
+  "run_attempt": 1,
+  "issue": 4761,
+  "criterion": "SC-02",
+  "criterion_text": "Single Project create in isolated real Server/Agent/tmux fixture with metadata yields confirmed Project association and committed instance-bound metadata, matching immediate Get and Agent/Project list and restart readback; no follow-up mutation; without metadata existing behavior remains. Exercise supported Existing and Managed creation using existing safe fixture, no new privileged production access.",
+  "stage": "staging",
+  "target_sha": "8352f400c53f0de978f56bf4b15675d40f9aa1cd",
+  "contract_sha256": "22c225e3f20cb8ee2ac97f4e972b64f09c0f0669d8576c3e81442d749a26da3f",
+  "case_revision": "8352f400c53f0de978f56bf4b15675d40f9aa1cd",
+  "case_tree_sha": "04cc954d9fb314ee2c5828c64bb67a1b3c2a50aa",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-29T10:24:37.010Z",
+  "finished_at": "2026-11-29T10:28:35.914Z",
+  "duration_ms": 238904,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "A single Project create commits the requested metadata to the same confirmed incarnation, observed immediately and across a metadata-store restart",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA 8352f400c53f0de978f56bf4b15675d40f9aa1cd: one Project-context Existing create with title/description/tags in a real Server + Agent + tmux fixture returned the confirmed project_id, committed revision-1 metadata and authoritative instance_id; immediate Get (read twice), the Agent list summary and the Project-scoped list agreed; a fresh metadata store read the same record after the create, proving restart durability with no follow-up update call"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA 8352f400c53f0de978f56bf4b15675d40f9aa1cd: an omitted metadata object kept the previous Project create shape and a confirmed revision-0 record, so no metadata was fabricated from the input"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA 8352f400c53f0de978f56bf4b15675d40f9aa1cd: the supported Managed Project creation fixture received the normalized initial metadata on the canonical server.session.create -> agent.session.create payload and returned the Agent-committed metadata and instance identity; the Server-embedded MCP host returned the same committed context through the same route"
+        }
+      ],
+      "duration_ms": 223093,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46251920897,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "8259b0b9671e97cd6331ad83ff75f40296bd4859",
+      "head_branch": "main",
+      "workflow_id": 378275235,
+      "dispatch_binding": {
+        "target_sha": "8352f400c53f0de978f56bf4b15675d40f9aa1cd",
+        "stage": "staging",
+        "issue": 4761,
+        "criterion": "SC-02",
+        "job_id": 141311845098,
+        "step_number": 4
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46251920897",
+    "record_path": "runs/2026-11-29/46251920897-1/4761/SC-02.json",
+    "source_result_sha256": "da21372adf28cb28014a9452af7bc73d87ea65696f4b1eba37fcbbd4fd44a6b5"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46251920897-1",
+    "sha256": "da21372adf28cb28014a9452af7bc73d87ea65696f4b1eba37fcbbd4fd44a6b5",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46251920897",
+    "durability": "time-limited; object archival not configured"
+  }
+}
