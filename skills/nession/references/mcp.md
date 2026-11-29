@@ -117,14 +117,45 @@ point**. The endpoint publishes one product Skill per capability owner — the c
   the listing without a cursor" error, never silently reinterpreted
   (`protocol.rs:51-55`; `skills.rs:518-637`).
 - A withheld bundle is observable: `_meta["nession/skillExclusions"]` names the
-  contested root, its claimants and the reason `conflicting-claims`
-  (`service.rs:604-606`; `skills.rs:456-471,569-585`). There is no filesystem
-  fallback — `skills/get` on an unpublished URI is refused, and `resources/read`
-  answers "is not a published Nession knowledge file"
-  (`service.rs:632-645,700-706`).
+  contested root, its claimants and the reason `conflicting-claims`, and the
+  capability's Tools stay advertised. There is no filesystem fallback —
+  `skills/get` on an unpublished URI is refused, and `resources/read` answers
+  "is not a published Nession knowledge file".
 - The repository's development-time instruction assets, and the Skills belonging
   to the Agent you run inside, are a different surface and are not published here
   (`lib.rs:49-51`; `skill_assets.rs:9-15`).
+
+## Where a capability Skill comes from
+
+The endpoint publishes what it has **verified**, not what it was told. A
+capability owner (an Extension running on an Agent) keeps the immutable Markdown
+package and advertises only its identity in the contribution manifest: owner,
+root, version, `sha256:` content digest, file count and byte size.
+
+- A Server-hosted or standalone endpoint obtains those exact bytes over an
+  authenticated internal lane from the owner (`agent.mcp.skill.fetch`) or, for a
+  standalone host, from the Server's verified store (`server.mcp.skill.get`).
+  There is no capability-specific Server build, no filesystem or URL source and
+  no pre-installed bundle: nothing is published from a path you could point
+  somewhere else.
+- Before publishing, the receiver re-checks identity, the recomputed byte
+  digest, the file count and size, and re-runs the package validator (paths,
+  frontmatter, Markdown-only, reference closure). A digest is an integrity
+  claim, never trust on its own.
+- A capability whose package is not verified yet keeps its **Tools**: the Tool
+  routing is independent of Skill publication. An announced-but-unavailable
+  Skill simply does not appear, and a later refresh publishes it.
+- A running standalone host re-reads the Server's manifest on a bounded interval
+  (60 s by default; `[backend.server] skill_refresh_secs`, minimum 10 s, `0`
+  disables) and republishes only when the Server's advertised state changed. An
+  upgrade, uninstall or re-registration reaches it **without a restart**.
+- Several Agents advertising one identical package publish one Skill. Two
+  different versions of one root publish neither — the contested root is
+  withheld and reported as `conflicting-claims` — while every compatible Tool
+  from both Agents keeps working.
+- Removing the last registration that claims a package revokes it immediately,
+  even though its bytes were cached and verified. A transfer that completes after
+  that removal is discarded rather than republished.
 
 **When to read one.** Read `skill://nession/SKILL.md` before operating a capability
 you have not used, then the one reference that matches your task — not all of them

@@ -38,13 +38,14 @@ use std::time::Duration;
 
 use nession_protocol::contracts::mcp::v1::McpToolManifest;
 use serde::Deserialize;
-use tracing::warn;
+use tracing::{info, warn};
 
 use crate::backend::NodeBackend;
 use crate::catalog::McpCatalog;
 use crate::protocol;
 use crate::remote::{RemoteClusterBackend, RemoteNodeBackend, ServerRoutedNodeBackend};
 use crate::service::{allowed_hosts_for_bind, McpService, ServiceConfig};
+use crate::skills::{McpSkillContribution, McpSkillPackage, MAX_TRANSFER_BYTES};
 
 /// The standalone document.
 #[derive(Debug, Clone, Deserialize)]
@@ -131,6 +132,30 @@ pub struct ServerBackendConfig {
     /// Optional per-call request deadline.
     #[serde(default)]
     pub request_timeout_secs: Option<u64>,
+    /// How often this host re-reads the Server's capability manifest and
+    /// reconciles the published Skills (`#4768`).
+    ///
+    /// `60` seconds unless configured; `0` disables the refresh, which leaves the
+    /// host on the packages it verified at startup. A running host must pick up a
+    /// capability upgrade, uninstall or re-registration without a restart, and
+    /// this bounded refresh is that fallback — the Server keeps no push channel
+    /// for package bytes.
+    #[serde(default)]
+    pub skill_refresh_secs: Option<u64>,
+}
+
+impl ServerBackendConfig {
+    /// The refresh interval this document asks for, if any.
+    ///
+    /// Bounded below so a misconfiguration cannot turn into a request storm
+    /// against the Server.
+    fn skill_refresh_interval(&self) -> Option<Duration> {
+        match self.skill_refresh_secs {
+            Some(0) => None,
+            Some(seconds) => Some(Duration::from_secs(seconds.max(10))),
+            None => Some(Duration::from_secs(60)),
+        }
+    }
 }
 
 /// One Agent endpoint and its operator credential.
@@ -292,7 +317,12 @@ impl StandaloneConfig {
                 McpToolManifest::new(Vec::new())
             }
         };
-        let catalog = match McpCatalog::from_manifest(&manifest) {
+        // Publish exactly what the Server verified (`#4768`): the announced
+        // packages are fetched by identity and re-checked here, so this host
+        // needs neither a source checkout nor a pre-installed capability bundle.
+        let cluster = Arc::new(cluster);
+        let bundles = resolve_bundles(&cluster, &manifest).await;
+        let catalog = match McpCatalog::from_manifest_with_skill_bundles(&manifest, &bundles) {
             Ok(catalog) => catalog,
             Err(error) => {
                 warn!(
@@ -302,12 +332,11 @@ impl StandaloneConfig {
                 McpCatalog::baseline()?
             }
         };
-        let service = McpService::with_catalog(
-            self.service_config(),
-            Arc::new(cluster),
-            node,
-            Arc::new(catalog),
-        )?;
+        let catalog = Arc::new(catalog);
+        if let Some(interval) = server.skill_refresh_interval() {
+            spawn_skill_refresh(Arc::clone(&cluster), Arc::clone(&catalog), interval);
+        }
+        let service = McpService::with_catalog(self.service_config(), cluster, node, catalog)?;
         Ok(Arc::new(service))
     }
 
@@ -353,6 +382,138 @@ fn resolve_credential_value(
         anyhow::bail!("{field_name} is an unresolved placeholder: supply the fixed credential environment variable");
     }
     Ok(())
+}
+
+/// Fetch and re-verify every package the Server advertises (`#4768`).
+///
+/// A package that is missing, undecodable, structurally invalid or not the exact
+/// announced bytes is simply not published here; the announcement still travels
+/// so a later refresh can satisfy it.
+async fn resolve_bundles(
+    cluster: &RemoteClusterBackend,
+    manifest: &McpToolManifest,
+) -> Vec<McpSkillContribution> {
+    let mut bundles = Vec::with_capacity(manifest.skills.len());
+    for announcement in &manifest.skills {
+        // A package this large cannot arrive in one internal message; asking
+        // for it would fail in the transport instead of producing a diagnosis.
+        if announcement.byte_size > MAX_TRANSFER_BYTES {
+            warn!(
+                skill_root = %announcement.root_name,
+                bytes = announcement.byte_size,
+                bound = MAX_TRANSFER_BYTES,
+                "the advertised capability Skill package is above the internal transfer bound"
+            );
+            continue;
+        }
+        let payload = match cluster
+            .mcp_skill_package(
+                &announcement.owner_id,
+                &announcement.root_name,
+                &announcement.owner_version,
+                &announcement.content_digest,
+            )
+            .await
+        {
+            Ok(payload) => payload,
+            Err(error) => {
+                warn!(
+                    skill_root = %announcement.root_name,
+                    reason = %error.message,
+                    "the Server did not provide this capability Skill package"
+                );
+                continue;
+            }
+        };
+        let bundle = match McpSkillPackage::from_payload(&payload) {
+            Ok(bundle) => bundle,
+            Err(error) => {
+                warn!(
+                    skill_root = %announcement.root_name,
+                    reason = %error,
+                    "the Server's Skill package could not be decoded"
+                );
+                continue;
+            }
+        };
+        match bundle.validate() {
+            Ok(package) => match package.satisfies(announcement) {
+                Ok(()) => bundles.push(bundle),
+                Err(error) => warn!(
+                    skill_root = %announcement.root_name,
+                    reason = %error,
+                    "the Server's Skill package does not satisfy its announcement"
+                ),
+            },
+            Err(error) => warn!(
+                skill_root = %announcement.root_name,
+                reason = %error,
+                "the Server's Skill package is not publishable here"
+            ),
+        }
+    }
+    bundles
+}
+
+/// Reconcile the published Skills with the Server while this host runs.
+///
+/// The loop owns the last state it applied, so an unchanged Server catalog does
+/// not advance the local generation — ordinary traffic and unrelated Sessions
+/// must never churn it. A failed refresh keeps the previous verified state and
+/// retries on the next tick.
+fn spawn_skill_refresh(
+    cluster: Arc<RemoteClusterBackend>,
+    catalog: Arc<McpCatalog>,
+    interval: Duration,
+) {
+    tokio::spawn(async move {
+        let weak = Arc::downgrade(&catalog);
+        drop(catalog);
+        let mut applied: Option<(McpToolManifest, Vec<String>)> = None;
+        loop {
+            tokio::time::sleep(interval).await;
+            let Some(catalog) = weak.upgrade() else {
+                return;
+            };
+            let manifest = match cluster.mcp_tool_manifest().await {
+                Ok(manifest) => manifest,
+                Err(error) => {
+                    warn!(
+                        reason = %error.message,
+                        "could not re-read the Server's capability manifest"
+                    );
+                    continue;
+                }
+            };
+            let bundles = resolve_bundles(&cluster, &manifest).await;
+            let digests: Vec<String> = bundles
+                .iter()
+                .filter_map(|bundle| {
+                    bundle
+                        .validate()
+                        .ok()
+                        .map(|package| package.content_digest())
+                })
+                .collect();
+            let state = (manifest.clone(), digests);
+            if applied.as_ref() == Some(&state) {
+                continue;
+            }
+            match catalog.reconfigure_from_manifest(&manifest, &bundles) {
+                Ok(_) => {
+                    info!(
+                        skills = bundles.len(),
+                        "reconciled the published capability Skills with the Server"
+                    );
+                    applied = Some(state);
+                }
+                Err(error) => warn!(
+                    reason = %error,
+                    "could not publish the Server's capability Skills"
+                ),
+            }
+        }
+    });
 }
 
 #[cfg(test)]

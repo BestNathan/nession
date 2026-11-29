@@ -522,29 +522,86 @@ Every one of these handlers stays behind the endpoint's existing fail-closed
 bearer authentication, including direct get/read and every page; an unauthenticated
 caller never reaches the catalog.
 
-### Cross-host publication
+### Cross-host publication (`#4768`)
 
-A bundle is its owner's bytes, so it does not travel in a manifest. An Agent's
-`McpToolManifest` instead carries one `McpSkillAnnouncement` per published owner:
+A bundle is its owner's bytes, so it never rides in a manifest. An Agent's
+`McpToolManifest` carries one `McpSkillAnnouncement` per published owner —
 identity, owner version, `sha256:` content digest, file count and byte size, all
 derived from the packaged bytes. The field is absent from a pre-`#4579` manifest,
-which still routes its Tools unchanged.
+which still routes its Tools unchanged. Announcements are the *claim*; the bytes
+arrive over two explicit, authenticated Protocol Units:
 
-A host publishes a capability bundle only when it holds a **source-pinned package
-that proves byte-identical**: same identity, same owner version, same digest.
-Matching the digest is what lets a host publish a bundle it did not build without
-ever assuming a remote version equals a local one. An announcement it cannot prove
-publishes nothing, and says so in the log with the root, owner, version and both
-digests — the capability's Tools stay routed and the core bundle stays published.
+| Direction | Unit | Carries |
+|---|---|---|
+| Server → Agent | `agent.mcp.skill.fetch` | the exact announced package from the Agent that advertised it |
+| standalone → Server | `server.mcp.skill.get` | the same bytes from the Server's verified store |
+
+Both are internal capability-distribution lanes: they are not MCP Tools, add no
+public surface, and are only reachable by an authenticated registered peer. There
+is no capability-crate dependency, no filesystem registration, no Git or URL
+source, and no manually copied directory — a Server or standalone build needs no
+pre-installed capability bundle and no source checkout.
+
+**Acquisition.** When a manifest installs, the Server publishes the generation it
+can already satisfy (routed Tools, the core bundle, and every cached package) and
+then fetches each announced identity it does not hold in the background, so
+registration never blocks on network IO and the catalog lock is never held across
+a transfer. Concurrent updates deduplicate: one in-flight transfer per content
+identity, shared by every caller that wants it.
+
+**Verification.** A received package is publishable only when identity
+(`owner_id`, `root_name`, `owner_version`), declared digest, recomputed byte
+digest, file count and byte size all equal the announcement *and* the shared
+package validator accepts the bundle (paths, frontmatter, Markdown-only, nested
+roots, limits, reference closure). The digest alone is never trust: it is an
+integrity claim about bytes that arrived on an authenticated lane from the owner
+that announced them, and the structural validator runs regardless.
+
+**Bounds.** One transfer is bounded by the package limits (512 files / 16 MiB) and
+a 20-second deadline; the cache by 32 packages / 64 MiB; a background claim by
+three attempts with 2 s and 6 s backoff before it is abandoned with a diagnostic.
+An on-demand `server.mcp.skill.get` attempts once per contributor — retrying is the
+background task's job, not a request's. The lane carries the package
+base64-encoded inside one WebSocket text message, and the transport refuses an
+incoming frame above 16 MiB, so a package above 11 MiB of raw bytes cannot
+traverse: the owner, the Server and a standalone host all refuse it with a named
+diagnostic instead of emitting an oversized message.
+
+**Lifecycle.** A package stays published while any current registration claims its
+exact identity: identical announcements from several Agents deduplicate to one
+cached package, and an Agent going offline does not remove it. A *different*
+version of one root is a different identity; publishing both withholds only the
+contested root and records the exclusion, while every compatible Tool keeps
+working. Removing the last claim — uninstall, Agent deletion, a manifest without
+that announcement — revokes publication and read immediately, even though the
+bytes were cached and verified. A transfer that completes after its claim was
+revoked is discarded rather than republished. An invalid bundle is refused; an
+explicit uninstall is honored; the two are never conflated.
+
+**Standalone convergence.** A standalone host fetches each announced package at
+startup and re-reads the Server's manifest on a bounded interval (default 60 s;
+`[backend.server] skill_refresh_secs`, minimum 10 s, `0` disables). It
+reconfigures only when the Server's advertised state actually changed, so an
+unchanged catalog and ordinary traffic never churn the local generation. A
+capability upgrade, uninstall or re-registration therefore reaches a running
+standalone host without a restart, and a failed refresh keeps the previous
+verified state and retries on the next tick.
+
+**Diagnostics.** Every non-publication is observable: the log carries the Skill
+root, owner, version, digest, contributing Agents and the refusal reason; a
+contested root also appears as `_meta["nession/skillExclusions"]` on
+`skills/list`; a fetch refusal is a stable `not_found` / `unavailable` /
+`invalid_argument` / `backend` kind on the internal unit and on
+`server.mcp.skill.get`.
 
 | Host | Published Skills |
 |---|---|
 | Agent embedded | the core bundle, plus every bundle owned by an extension it composes |
-| Server embedded | the core bundle, plus any announcement a registered source-pinned bundle proves |
-| Standalone | the core bundle, plus any bundle its own build supplies through the same seam |
+| Server embedded | the core bundle, plus every announced package it has verified and cached |
+| Standalone | the core bundle, plus every package it fetched from its Server and verified itself |
 
 The Server therefore stays extension-agnostic: it validates announcements and
-proves bytes, and never depends on a concrete capability crate.
+bytes, and never depends on a concrete capability crate.
 
 The published digest is **integrity, not trust or authorization**. It lets a client
 prove the bytes it read are the bytes that were advertised; it says nothing about

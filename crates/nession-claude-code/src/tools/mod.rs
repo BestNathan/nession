@@ -134,3 +134,75 @@ impl McpToolProvider for ClaudeCodeToolProvider {
         ])
     }
 }
+
+#[cfg(test)]
+mod skill_consistency {
+    //! The shipped `nession-claude` knowledge must describe exactly the Tools
+    //! this capability advertises (`#4768` SC-04).
+    //!
+    //! The allowed inventory is derived from the Tool modules' own `NAME`
+    //! constants, so removing or renaming a Tool updates both `tools()` and this
+    //! check in one place — the file that must change anyway.
+
+    use super::*;
+
+    fn advertised_names() -> Vec<&'static str> {
+        vec![
+            nession_claude_status::NAME,
+            nession_claude_enter::NAME,
+            nession_claude_submit::NAME,
+            nession_claude_list_conversations::NAME,
+            nession_claude_get_conversation::NAME,
+            nession_claude_get_transcript::NAME,
+        ]
+    }
+
+    #[test]
+    fn the_shipped_skill_teaches_only_advertised_tools() {
+        let package = crate::skill_assets::claude_contribution()
+            .validate()
+            .expect("claude bundle");
+        // The bundle may explain how to reach this capability with Nession
+        // primitives, so the baseline inventory is allowed as well; what it must
+        // never do is teach a Tool that exists nowhere, or one that belongs to a
+        // different capability.
+        let mut allowed: Vec<&str> = nession_mcp::tools::TOOL_NAMES.to_vec();
+        allowed.extend(advertised_names());
+        for tool in package.tool_references() {
+            assert!(
+                allowed.contains(&tool.as_str()),
+                "the Claude Skill teaches `{tool}`, which is neither a baseline Tool nor advertised by this capability"
+            );
+        }
+        // The bundle exists to explain this capability: it must name its read
+        // and control surface, not only Nession baseline Tools.
+        let referenced = package.tool_references();
+        for required in ["nession_claude_status", "nession_claude_submit"] {
+            assert!(
+                referenced.iter().any(|tool| tool == required),
+                "the Claude Skill no longer mentions `{required}`"
+            );
+        }
+    }
+
+    #[test]
+    fn every_json_example_in_the_claude_skill_parses() {
+        let package = crate::skill_assets::claude_contribution()
+            .validate()
+            .expect("claude bundle");
+        for file in package.entries() {
+            let text = std::str::from_utf8(&file.bytes).expect("UTF-8");
+            let mut rest = text;
+            while let Some(open) = rest.find("```json") {
+                let after = &rest[open + "```json".len()..];
+                let Some(close) = after.find("```") else {
+                    break;
+                };
+                serde_json::from_str::<serde_json::Value>(&after[..close]).unwrap_or_else(
+                    |error| panic!("{}: a ```json example does not parse: {error}", file.path),
+                );
+                rest = &after[close + 3..];
+            }
+        }
+    }
+}

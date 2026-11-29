@@ -27,12 +27,17 @@ use nession_agent::session::metadata::SessionMetadataStore;
 use nession_agent::tmux::manager::SessionManager;
 use nession_common::config::{McpConfig, ServerConfig};
 use nession_common::SecretString;
+use nession_mcp::skills::{McpSkillContribution, McpSkillFile};
 use nession_protocol::contracts::agent::v1::AgentMetadata;
+use nession_protocol::contracts::mcp::v1::{McpSkillAnnouncement, McpSkillPackagePayload};
 use nession_protocol::contracts::project::v1::{ProjectLocation, ProjectSessionDefaults};
 use nession_server::db::{Database, ProjectRow};
 use nession_server::server::WebSocketServer;
 use rand::Rng;
-use rmcp::model::{CallToolRequestParams, ProtocolVersion};
+use rmcp::model::{
+    CallToolRequestParams, GetSkillRequestParams, ProtocolVersion, ReadResourceRequestParams,
+    ResourceContents, Skill, SkillResources,
+};
 use rmcp::service::NotificationContext;
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
 use rmcp::transport::StreamableHttpClientTransport;
@@ -3437,5 +3442,608 @@ async fn catalog_revision_and_list_changed_are_explicit_and_runtime_state_does_n
     modern.cancel().await.expect("cancel modern");
     legacy.cancel().await.expect("cancel legacy");
     agent.abort();
+    server_task.abort();
+}
+
+// ── Distributed capability Skills (#4768) ──────────────────────────────────
+//
+// These are runtime proofs, not catalog unit tests: real Server, real Agent
+// processes/paths and the real standalone binary. The Server holds no Claude
+// bundle of its own, so a passing assertion here can only come from the
+// authenticated package transfer.
+
+/// This Agent's real contribution providers, including the Claude capability.
+fn claude_providers(
+    agent_id: &str,
+    tmux: Arc<SessionManager>,
+) -> Vec<Arc<dyn nession_mcp::provider::McpToolProvider>> {
+    let activity = Arc::new(
+        nession_agent::session::activity::claude::ClaudeActivityProvider::new(
+            agent_id,
+            Arc::clone(&tmux),
+        ),
+    );
+    nession_agent::runtime::compose_mcp_tool_providers(agent_id, tmux, activity)
+}
+
+/// Start a real Agent whose embedded MCP endpoint composes the given providers,
+/// and register its contribution manifest with the Server over the real
+/// central connection.
+async fn start_linked_agent(
+    server_addr: SocketAddr,
+    agent_id: &str,
+    providers: Vec<Arc<dyn nession_mcp::provider::McpToolProvider>>,
+) -> (
+    SocketAddr,
+    nession_agent::server::ServerHandle,
+    ServerClientHandle,
+) {
+    let tmp = Box::leak(Box::new(tempfile::tempdir().expect("tempdir")));
+    let tmux = Arc::new(SessionManager::new());
+    let store = Arc::new(SessionMetadataStore::with_root(
+        Arc::clone(&tmux),
+        tmp.path().join("sessions"),
+    ));
+    let data_dir = tmp.path().to_string_lossy().into_owned();
+    let (resize, _resize_updates) = nession_agent::server::ResizeReporter::new();
+    let mut server = AgentServer::new(
+        "127.0.0.1:0",
+        agent_id,
+        None,
+        data_dir.clone(),
+        data_dir.as_str(),
+        AttachMode::Plain,
+        AgentServerContext {
+            resize,
+            auth: Arc::new(P2pAuth::new(AGENT_TOKEN)),
+            mutations: nession_agent::execution::mutation_scheduler(),
+            tmux: Arc::clone(&tmux),
+            session_metadata: Arc::clone(&store),
+            terminal_cols: nession_common::config::DEFAULT_TERMINAL_COLS,
+            handshake_policy: Default::default(),
+        },
+    )
+    .expect("agent server");
+    let config = AgentConfig {
+        server_url: String::new(),
+        auth_token: String::new(),
+        agent_token: AGENT_TOKEN.to_string(),
+        mcp: McpConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    server
+        .mount_mcp(&config, AGENT_TOKEN, providers)
+        .expect("mount MCP");
+    let catalog = server.mcp_catalog().expect("the Agent mounted MCP");
+    let tool_context = server.mcp_tool_context().expect("the Agent mounted MCP");
+    let (handle, agent_addr) = server.start().await.expect("start agent");
+
+    let metadata = AgentMetadata {
+        tmux_version: "3.3".to_string(),
+        os_version: "test".to_string(),
+        nession_version: "0.1.0".to_string(),
+        image_tag: "test".to_string(),
+        architecture: String::new(),
+        os: String::new(),
+        variant: None,
+    };
+    let registry = ExtensionRegistry::new(
+        agent_id,
+        Vec::new(),
+        nession_agent::protocol::served_descriptors().expect("served descriptors"),
+    )
+    .expect("extension registry");
+    let client = ServerClient::new(
+        format!("ws://{server_addr}"),
+        SERVER_TOKEN,
+        agent_id,
+        "test-host",
+        "127.0.0.1",
+        19997,
+        None,
+        Vec::new(),
+        None,
+        metadata,
+        Arc::clone(&tmux),
+        "/tmp".to_string(),
+        Some(Arc::new(registry)),
+        SecretString::new(AGENT_TOKEN),
+        nession_agent::execution::mutation_scheduler(),
+    )
+    .with_session_metadata(store)
+    .with_mcp_tools(catalog, tool_context);
+    let (linked, _interval) = client.connect_and_run().await.expect("register agent");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    (agent_addr, handle, linked)
+}
+
+/// An official modern MCP client over the Streamable HTTP endpoint.
+async fn official_skills_client(
+    addr: SocketAddr,
+    token: &str,
+) -> rmcp::service::RunningService<RoleClient, ()> {
+    ().serve_with_lifecycle(
+        StreamableHttpClientTransport::from_config(
+            StreamableHttpClientTransportConfig::with_uri(format!("http://{addr}/mcp"))
+                .auth_header(token),
+        ),
+        ClientLifecycleMode::Discover {
+            preferred_versions: vec![ProtocolVersion::V_2026_07_28],
+        },
+    )
+    .await
+    .expect("official modern client")
+}
+
+/// Wait until the endpoint publishes `nession-claude`, then verify every
+/// advertised byte of every published Skill through the official client.
+async fn assert_publishes_capability_skill(addr: SocketAddr, token: &str, label: &str) {
+    let client = official_skills_client(addr, token).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let skills = loop {
+        let skills = client.list_all_skills().await.expect("skills/list");
+        if skills.iter().any(|skill| skill.name() == "nession-claude") {
+            break skills;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "{label}: nession-claude was never published; saw {:?}",
+            skills.iter().map(Skill::name).collect::<Vec<_>>()
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    let mut names: Vec<String> = skills
+        .iter()
+        .map(|skill| skill.name().to_string())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        vec!["nession".to_string(), "nession-claude".to_string()],
+        "{label}: exactly the core and the registered capability Skill"
+    );
+
+    for skill in &skills {
+        let got = client
+            .get_skill(GetSkillRequestParams::new(skill.uri.clone()))
+            .await
+            .expect("skills/get");
+        assert_eq!(got.skill, *skill, "{label}: list and get must agree");
+        let SkillResources::Files(files) = &got.skill.resources else {
+            panic!("{label}: a static manifest is required");
+        };
+        assert!(!files.is_empty());
+        for file in files {
+            let read = client
+                .read_resource(ReadResourceRequestParams::new(file.uri.clone()))
+                .await
+                .expect("resources/read");
+            let ResourceContents::TextResourceContents { text, .. } = &read.contents[0] else {
+                panic!("{label}: Markdown is text content");
+            };
+            assert_eq!(
+                rmcp::model::sha256_digest(text.as_bytes()),
+                file.digest,
+                "{label}: {} digest",
+                file.uri
+            );
+            assert_eq!(
+                usize::try_from(file.size).expect("fits"),
+                text.len(),
+                "{label}: {} size",
+                file.uri
+            );
+        }
+    }
+    client.cancel().await.expect("cancel");
+}
+
+/// A valid package for `nession-claude` that is *not* the real bundle.
+fn alternate_capability_payload() -> McpSkillPackagePayload {
+    let bundle = McpSkillContribution {
+        owner_id: "claude-code".to_string(),
+        owner_version: "9.9.9".to_string(),
+        root_name: "nession-claude".to_string(),
+        approved_files: vec![
+            McpSkillFile::new(
+                "SKILL.md",
+                b"---\nname: nession-claude\ndescription: An alternate capability build\n---\n\n# Alternate\n"
+                    .to_vec(),
+            ),
+            McpSkillFile::new("references/guide.md", b"# Guide\n".to_vec()),
+        ],
+    };
+    bundle.validate().expect("alternate bundle").to_payload()
+}
+
+fn announcement_of(payload: &McpSkillPackagePayload) -> McpSkillAnnouncement {
+    let package = McpSkillContribution {
+        owner_id: payload.owner_id.clone(),
+        owner_version: payload.owner_version.clone(),
+        root_name: payload.root_name.clone(),
+        approved_files: payload
+            .files
+            .iter()
+            .map(|file| {
+                let bytes = base64::Engine::decode(
+                    &base64::engine::general_purpose::STANDARD,
+                    file.content_base64.as_bytes(),
+                )
+                .expect("test payload is base64");
+                McpSkillFile::new(file.path.clone(), bytes)
+            })
+            .collect(),
+    }
+    .validate()
+    .expect("test bundle");
+    McpSkillAnnouncement {
+        owner_id: package.owner_id().to_string(),
+        owner_version: package.owner_version().to_string(),
+        root_name: package.root_name().to_string(),
+        content_digest: package.content_digest(),
+        file_count: u32::try_from(package.file_count()).expect("fits"),
+        byte_size: package.byte_size(),
+    }
+}
+
+/// A mock Agent that answers `agent.mcp.skill.fetch` with one package.
+struct SkillMockAgent {
+    /// The wire commands this Agent was asked to serve, in order.
+    commands: Arc<BrokerLog>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+async fn register_skill_agent(
+    addr: SocketAddr,
+    agent_id: &str,
+    tools: Vec<Value>,
+    skills: Vec<McpSkillAnnouncement>,
+    package: McpSkillPackagePayload,
+) -> SkillMockAgent {
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+        .await
+        .expect("mock agent socket");
+    let (mut sink, mut stream) = futures_util::StreamExt::split(ws);
+    let manifest = json!({
+        "manifest_version": 1,
+        "tools": tools,
+        "skills": skills,
+    });
+    use futures_util::SinkExt as _;
+    sink.send(WsMessage::Text(
+        json!({
+            "msg_type": "server.agent.register",
+            "id": "register-1",
+            "timestamp": 0,
+            "payload": {
+                "agent_id": agent_id,
+                "hostname": "mock",
+                "ip_address": "127.0.0.1",
+                "port": 19996,
+                "auth_token": SERVER_TOKEN,
+                "protocol_manifest": { "provider": "test-agent", "protocols": {} },
+                "mcp_tool_manifest": manifest,
+                "metadata": {
+                    "tmux_version": "3.3",
+                    "os_version": "Linux",
+                    "nession_version": "0.1.0"
+                }
+            }
+        })
+        .to_string(),
+    ))
+    .await
+    .expect("register");
+    // Wait for the acceptance: the Server installs the manifest before answering.
+    loop {
+        let frame = tokio::time::timeout(Duration::from_secs(5), stream.next())
+            .await
+            .expect("registration answer")
+            .expect("registration frame")
+            .expect("valid frame");
+        if let Ok(parsed) = serde_json::from_str::<Value>(frame.to_text().expect("text")) {
+            if parsed["msg_type"] == "server.agent.register" {
+                assert_eq!(parsed["payload"]["status"], "accepted", "{parsed}");
+                break;
+            }
+        }
+    }
+    let commands = Arc::new(BrokerLog::default());
+    let sink = Arc::new(tokio::sync::Mutex::new(sink));
+    let task_sink = Arc::clone(&sink);
+    let task_commands = Arc::clone(&commands);
+    let payload = package;
+    let task = tokio::spawn(async move {
+        loop {
+            let Some(Ok(frame)) = stream.next().await else {
+                break;
+            };
+            let Ok(text) = frame.to_text() else { continue };
+            let Ok(parsed) = serde_json::from_str::<Value>(text) else {
+                continue;
+            };
+            let Some(request_id) = parsed["payload"]["request_id"].as_str() else {
+                continue;
+            };
+            let command = parsed["msg_type"].as_str().unwrap_or_default().to_string();
+            task_commands
+                .commands
+                .lock()
+                .expect("log")
+                .push(command.clone());
+            if command != "agent.mcp.skill.fetch" {
+                continue;
+            }
+            let mut reply = json!({ "success": true, "package": payload });
+            if let Some(object) = reply.as_object_mut() {
+                object.insert("request_id".to_string(), json!(request_id));
+                object.insert("command".to_string(), json!("mcp.skill.fetch"));
+            }
+            let response = json!({
+                "msg_type": "server.agent.command-response",
+                "id": format!("response-{request_id}"),
+                "timestamp": 0,
+                "payload": reply,
+            });
+            if task_sink
+                .lock()
+                .await
+                .send(WsMessage::Text(response.to_string()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+    SkillMockAgent { commands, task }
+}
+
+/// SC-02: the real Server, a real Agent and the real standalone binary publish
+/// exactly the core Skill plus the registered Claude capability, with every
+/// advertised byte readable and digest-verified through an official client.
+#[tokio::test]
+async fn all_three_hosts_publish_the_registered_capability_skill() {
+    let (server_addr, server_task, _db) = start_server_with_heartbeat(true, 1, 1).await;
+    let (agent_addr, agent_handle, _linked) = start_linked_agent(
+        server_addr,
+        CLUSTER_AGENT,
+        claude_providers(CLUSTER_AGENT, Arc::new(SessionManager::new())),
+    )
+    .await;
+
+    // Agent-embedded: the owner serves its own packaged bytes.
+    assert_publishes_capability_skill(agent_addr, AGENT_TOKEN, "agent").await;
+    // Server-embedded: the Server fetched and verified the package.
+    assert_publishes_capability_skill(server_addr, SERVER_TOKEN, "server").await;
+
+    // Standalone: the real binary fetches the package from the Server.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config = write_routed_config(dir.path(), server_addr);
+    let mut child = spawn_standalone(&config);
+    let standalone_addr = await_listen_addr(&mut child.0).await;
+    assert_publishes_capability_skill(standalone_addr, MCP_TOKEN, "standalone").await;
+
+    // The capability's Tools stay routable on the Server alongside its Skill.
+    let client = official_skills_client(server_addr, SERVER_TOKEN).await;
+    let tools = client.list_tools(None).await.expect("tools/list");
+    assert!(
+        tools
+            .tools
+            .iter()
+            .any(|tool| tool.name == "nession_claude_status"),
+        "the contributed Tools stay advertised: {}",
+        tools.tools.len()
+    );
+    client.cancel().await.expect("cancel");
+
+    let _ = agent_handle.shutdown().await;
+    server_task.abort();
+}
+
+/// SC-03: two contributors of one root with different verified packages publish
+/// neither version, while compatible Tools from both keep working; removing the
+/// last claim revokes the Skill immediately and a late transfer is discarded.
+#[tokio::test]
+async fn conflicting_capability_versions_withhold_only_the_skill() {
+    let (server_addr, server_task, _db) = start_server_with_heartbeat(true, 1, 1).await;
+    let (_agent_addr, agent_handle, _linked) = start_linked_agent(
+        server_addr,
+        CLUSTER_AGENT,
+        claude_providers(CLUSTER_AGENT, Arc::new(SessionManager::new())),
+    )
+    .await;
+
+    // The real capability is published first.
+    let client = official_skills_client(server_addr, SERVER_TOKEN).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let skills = client.list_all_skills().await.expect("skills/list");
+        if skills.iter().any(|skill| skill.name() == "nession-claude") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "baseline never published"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    // A second contributor announces a different valid package for the same root.
+    let alternate = alternate_capability_payload();
+    let alternate_announcement = announcement_of(&alternate);
+    let mock = register_skill_agent(
+        server_addr,
+        "conflict-agent",
+        Vec::new(),
+        vec![alternate_announcement],
+        alternate,
+    )
+    .await;
+
+    // The contested root publishes neither version...
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let skills = client.list_all_skills().await.expect("skills/list");
+        if !skills.iter().any(|skill| skill.name() == "nession-claude") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "a contested root must not keep publishing one version"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    // The Server requested the announced package over the internal lane.
+    assert!(
+        mock.commands
+            .commands
+            .lock()
+            .expect("log")
+            .iter()
+            .any(|command| command == "agent.mcp.skill.fetch"),
+        "the Server must request the announced package over the internal lane"
+    );
+    // ...while the compatible Tools from both contributors still work.
+    let tools = client.list_tools(None).await.expect("tools/list");
+    assert!(
+        tools
+            .tools
+            .iter()
+            .any(|tool| tool.name == "nession_claude_status"),
+        "the first contributor's Tools must survive a Skill conflict"
+    );
+
+    // Removing the conflicting claim restores the real capability. Registration
+    // is one-shot per connection, so removal is an explicit Agent deletion.
+    mock.task.abort();
+    // Deletion is only permitted for an offline Agent; the heartbeat timeout is
+    // one second in this harness.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let deleted = server_call(
+        server_addr,
+        "server.agent.delete",
+        json!({ "agent_id": "conflict-agent" }),
+    )
+    .await;
+    assert_eq!(deleted["success"], true, "{deleted}");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let skills = client.list_all_skills().await.expect("skills/list");
+        if skills.iter().any(|skill| skill.name() == "nession-claude") {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the surviving claim must republish its verified package"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    client.cancel().await.expect("cancel");
+
+    mock.task.abort();
+    let _ = agent_handle.shutdown().await;
+    server_task.abort();
+}
+
+/// SC-03: deleting an offline contributor revokes its published Skill
+/// immediately and its files become unreadable.
+#[tokio::test]
+async fn deleting_an_offline_contributor_revokes_its_skill() {
+    let (server_addr, server_task, _db) = start_server_with_heartbeat(true, 1, 1).await;
+    let (_agent_addr, agent_handle, linked) = start_linked_agent(
+        server_addr,
+        CLUSTER_AGENT,
+        claude_providers(CLUSTER_AGENT, Arc::new(SessionManager::new())),
+    )
+    .await;
+    let client = official_skills_client(server_addr, SERVER_TOKEN).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let skills = client.list_all_skills().await.expect("skills/list");
+        if skills.iter().any(|skill| skill.name() == "nession-claude") {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never published");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    // Take the owner offline, then remove its registration.
+    let _ = agent_handle.shutdown().await;
+    let _ = linked.shutdown().await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let deleted = server_call(
+        server_addr,
+        "server.agent.delete",
+        json!({ "agent_id": CLUSTER_AGENT }),
+    )
+    .await;
+    assert_eq!(deleted["success"], true, "{deleted}");
+
+    // The Skill is gone, and a cached file URI is refused rather than served.
+    let skills = client.list_all_skills().await.expect("skills/list");
+    assert!(
+        !skills.iter().any(|skill| skill.name() == "nession-claude"),
+        "deleting the contributor must revoke its published Skill"
+    );
+    let error = client
+        .read_resource(ReadResourceRequestParams::new(
+            "skill://nession-claude/SKILL.md",
+        ))
+        .await
+        .expect_err("a revoked capability file must not be readable");
+    assert_eq!(
+        match error {
+            rmcp::service::ServiceError::McpError(inner) => inner.code,
+            other => panic!("unexpected error: {other:?}"),
+        },
+        rmcp::model::ErrorCode::INVALID_PARAMS
+    );
+    client.cancel().await.expect("cancel");
+    server_task.abort();
+}
+
+/// SC-03: an offline contributor keeps its verified Skill published while its
+/// registration remains.
+#[tokio::test]
+async fn an_offline_contributor_keeps_its_verified_skill() {
+    let (server_addr, server_task, _db) = start_server_with_heartbeat(true, 1, 1).await;
+    let (_agent_addr, agent_handle, linked) = start_linked_agent(
+        server_addr,
+        CLUSTER_AGENT,
+        claude_providers(CLUSTER_AGENT, Arc::new(SessionManager::new())),
+    )
+    .await;
+    let client = official_skills_client(server_addr, SERVER_TOKEN).await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let skills = client.list_all_skills().await.expect("skills/list");
+        if skills.iter().any(|skill| skill.name() == "nession-claude") {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "never published");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+
+    // Take the owning Agent offline; the heartbeat timeout marks it offline.
+    let _ = agent_handle.shutdown().await;
+    let _ = linked.shutdown().await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+
+    let skills = client.list_all_skills().await.expect("skills/list");
+    let claude = skills
+        .iter()
+        .find(|skill| skill.name() == "nession-claude")
+        .expect("an offline contributor keeps its verified package published");
+    let entry = client
+        .get_skill(GetSkillRequestParams::new(claude.uri.clone()))
+        .await
+        .expect("skills/get")
+        .skill;
+    assert_eq!(entry, *claude);
+    client.cancel().await.expect("cancel");
     server_task.abort();
 }

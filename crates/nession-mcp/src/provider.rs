@@ -202,3 +202,34 @@ impl ToolProviderError {
         }
     }
 }
+
+/// A host-local, already-verified Skill bundle carried through the catalog seam.
+///
+/// A host that fetched and verified a package (or built one into itself) has no
+/// Tools to add for it: the routed Tool descriptors come from the manifest. This
+/// provider exists only to hand that immutable bundle to
+/// [`crate::catalog::McpCatalog`], bound to the owner identity that announced it.
+pub struct SkillBundleProvider {
+    contribution: McpSkillContribution,
+}
+
+impl SkillBundleProvider {
+    /// Carry one verified bundle.
+    pub fn new(contribution: McpSkillContribution) -> Self {
+        Self { contribution }
+    }
+}
+
+impl McpToolProvider for SkillBundleProvider {
+    fn provider_name(&self) -> &str {
+        &self.contribution.owner_id
+    }
+
+    fn tools(&self) -> Result<Vec<Arc<dyn ToolHandler>>, ToolProviderError> {
+        Ok(Vec::new())
+    }
+
+    fn skill(&self) -> Result<Option<McpSkillContribution>, SkillPackageError> {
+        Ok(Some(self.contribution.clone()))
+    }
+}

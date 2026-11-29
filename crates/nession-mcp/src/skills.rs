@@ -61,6 +61,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use nession_protocol::contracts::mcp::v1::{
+    McpSkillAnnouncement, McpSkillPackageFile, McpSkillPackagePayload,
+};
+
 use rmcp::model::{
     is_sha256_digest, sha256_digest, GetSkillResult, ListResourcesResult, ListSkillsResult,
     Resource, ResourceContents, Skill, SkillFrontmatter, SkillResource, SkillResources,
@@ -83,6 +87,17 @@ pub const MAX_SKILL_FILES: usize = 512;
 /// The SEP-2640 ceiling on the total packaged bytes of one Skill.
 pub const MAX_SKILL_BYTES: u64 = 16 * 1024 * 1024;
 
+/// The largest package the internal JSON transfer lanes can carry in one
+/// message (`#4768`).
+///
+/// [`MAX_SKILL_BYTES`] is the validator's structural ceiling, but a transferred
+/// package travels base64-encoded inside one WebSocket text message and the
+/// transport refuses an incoming frame above 16 MiB. Eleven MiB of raw bytes
+/// encode to ~14.7 MiB, leaving room for the envelope; a larger package is
+/// outside today's transfer contract and is refused with a named diagnostic
+/// instead of producing an oversized message that fails in the transport.
+pub const MAX_TRANSFER_BYTES: u64 = 11 * 1024 * 1024;
+
 /// The Agent Skills ceiling on a Skill name.
 const MAX_NAME_CHARS: usize = 64;
 
@@ -92,6 +107,23 @@ const MAX_DESCRIPTION_CHARS: usize = 1024;
 /// The `#4579` routing budget for one entry point, in lines. An entry is a map,
 /// not an encyclopedia: the detail belongs in the references it routes to.
 pub const MAX_ENTRY_LINES: usize = 500;
+
+/// Why a verified package does not satisfy the announcement that requested it.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AnnouncementMismatch {
+    /// The identity (owner, root or version) differs from the announcement.
+    #[error("package identity {actual} does not match the announced {expected}")]
+    Identity { expected: String, actual: String },
+    /// The bytes digest to something other than the announced value.
+    #[error("package digest {actual} does not match the announced {expected}")]
+    Digest { expected: String, actual: String },
+    /// The file count differs from the announcement.
+    #[error("package has {actual} files, the announcement says {announced}")]
+    FileCount { announced: u32, actual: usize },
+    /// The total byte size differs from the announcement.
+    #[error("package is {actual} bytes, the announcement says {announced}")]
+    ByteSize { announced: u64, actual: u64 },
+}
 
 /// Why a declared bundle could not become a publishable package.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -138,6 +170,16 @@ pub enum SkillPackageError {
     /// The entry point exceeds the routing budget.
     #[error("skill `{root}` entry point has {lines} lines, the limit is {MAX_ENTRY_LINES}")]
     EntryTooLong { root: String, lines: usize },
+    /// A reference points outside the package or at a file it does not contain.
+    #[error("skill `{root}` file {from:?} references {target:?}, which is not a packaged file")]
+    UnsafeReference {
+        root: String,
+        from: String,
+        target: String,
+    },
+    /// A transferred package could not be decoded into declared files.
+    #[error("skill `{root}` transfer is malformed: {reason}")]
+    MalformedTransfer { root: String, reason: String },
 }
 
 /// One approved file of a bundle, exactly as its owner packaged it.
@@ -307,6 +349,36 @@ impl McpSkillContribution {
             });
         }
 
+        // Reference closure: every local link and every backticked
+        // `references/…md` route must resolve to a packaged file. A published
+        // bundle that points at a file it does not contain would send a client
+        // to knowledge it can never read, and a link that escapes the root would
+        // make the package incomplete on its own.
+        let packaged: BTreeSet<&str> = files.keys().map(String::as_str).collect();
+        for (path, file) in &files {
+            let text =
+                std::str::from_utf8(&file.bytes).map_err(|_| SkillPackageError::NotText {
+                    root: root.to_string(),
+                    path: path.clone(),
+                })?;
+            for target in local_references(text) {
+                let resolved = resolve_reference(&target).ok_or_else(|| {
+                    SkillPackageError::UnsafeReference {
+                        root: root.to_string(),
+                        from: path.clone(),
+                        target: target.clone(),
+                    }
+                })?;
+                if !packaged.contains(resolved.as_str()) {
+                    return Err(SkillPackageError::UnsafeReference {
+                        root: root.to_string(),
+                        from: path.clone(),
+                        target,
+                    });
+                }
+            }
+        }
+
         Ok(McpSkillPackage {
             owner_id: self.owner_id.clone(),
             owner_version: self.owner_version.clone(),
@@ -436,6 +508,154 @@ impl McpSkillPackage {
         Some(vec![
             ResourceContents::text(text, file.uri.clone()).with_mime_type(SKILL_MIME_TYPE)
         ])
+    }
+
+    /// Every `nession_*` Tool name the packaged knowledge mentions.
+    ///
+    /// The owner asserts that this set is exactly its supported inventory; the
+    /// product Skill must never teach a Tool the capability does not serve.
+    /// A token that continues another identifier is not a Tool reference: tmux
+    /// options (`@nession_instance_id`), flags and namespaced words share the
+    /// prefix without naming a Tool.
+    pub fn tool_references(&self) -> Vec<String> {
+        let mut names: BTreeSet<String> = BTreeSet::new();
+        for file in self.files.values() {
+            let Ok(text) = std::str::from_utf8(&file.bytes) else {
+                continue;
+            };
+            let mut rest = text;
+            while let Some(open) = rest.find("nession_") {
+                let candidate = &rest[open..];
+                let end = candidate
+                    .find(|char: char| {
+                        !(char.is_ascii_lowercase() || char.is_ascii_digit() || char == '_')
+                    })
+                    .unwrap_or(candidate.len());
+                let name = &candidate[..end];
+                let starts_a_token = rest[..open].chars().next_back().is_none_or(|before| {
+                    !(before.is_alphanumeric() || matches!(before, '_' | '@' | '-' | '.'))
+                });
+                // A trailing underscore is a written wildcard (`nession_env_*`),
+                // not a Tool name; it must not be asserted against the inventory.
+                if starts_a_token && name.len() > "nession_".len() && !name.ends_with('_') {
+                    names.insert(name.to_string());
+                }
+                rest = &candidate[end..];
+            }
+        }
+        names.into_iter().collect()
+    }
+
+    /// Whether these bytes are exactly the package one announcement claims.
+    ///
+    /// Identity, byte digest, file count and total size must all agree. This is
+    /// the one owner of that comparison: a fetcher, a Server cache and a
+    /// standalone host all decide "is this the announced package?" here rather
+    /// than each comparing a slightly different subset.
+    pub fn satisfies(
+        &self,
+        announcement: &McpSkillAnnouncement,
+    ) -> Result<(), AnnouncementMismatch> {
+        if self.owner_id != announcement.owner_id
+            || self.root_name != announcement.root_name
+            || self.owner_version != announcement.owner_version
+        {
+            return Err(AnnouncementMismatch::Identity {
+                expected: format!(
+                    "{}@{} ({})",
+                    announcement.root_name, announcement.owner_version, announcement.owner_id
+                ),
+                actual: format!(
+                    "{}@{} ({})",
+                    self.root_name, self.owner_version, self.owner_id
+                ),
+            });
+        }
+        let digest = self.content_digest();
+        if digest != announcement.content_digest {
+            return Err(AnnouncementMismatch::Digest {
+                expected: announcement.content_digest.clone(),
+                actual: digest,
+            });
+        }
+        if u32::try_from(self.file_count()).unwrap_or(u32::MAX) != announcement.file_count {
+            return Err(AnnouncementMismatch::FileCount {
+                announced: announcement.file_count,
+                actual: self.file_count(),
+            });
+        }
+        if self.byte_size() != announcement.byte_size {
+            return Err(AnnouncementMismatch::ByteSize {
+                announced: announcement.byte_size,
+                actual: self.byte_size(),
+            });
+        }
+        Ok(())
+    }
+
+    /// This package as the declared bundle it came from.
+    ///
+    /// A host that already holds verified bytes carries them back through the
+    /// one registration seam instead of inventing a second provider shape.
+    pub fn to_contribution(&self) -> McpSkillContribution {
+        McpSkillContribution {
+            owner_id: self.owner_id.clone(),
+            owner_version: self.owner_version.clone(),
+            root_name: self.root_name.clone(),
+            approved_files: self
+                .files
+                .values()
+                .map(|entry| McpSkillFile::new(entry.path.clone(), entry.bytes.to_vec()))
+                .collect(),
+        }
+    }
+
+    /// The package as it travels between hosts (`#4768`).
+    pub fn to_payload(&self) -> McpSkillPackagePayload {
+        use base64::Engine as _;
+        McpSkillPackagePayload {
+            owner_id: self.owner_id.clone(),
+            root_name: self.root_name.clone(),
+            owner_version: self.owner_version.clone(),
+            content_digest: self.content_digest(),
+            files: self
+                .files
+                .values()
+                .map(|entry| McpSkillPackageFile {
+                    path: entry.path.clone(),
+                    content_base64: base64::engine::general_purpose::STANDARD
+                        .encode(entry.bytes.as_ref()),
+                })
+                .collect(),
+        }
+    }
+
+    /// Decode a received payload into a declared bundle.
+    ///
+    /// Decoding proves nothing about identity or integrity; the caller validates
+    /// the bundle and compares [`McpSkillPackage::content_digest`] with the
+    /// identity it announced before publishing anything.
+    pub fn from_payload(
+        payload: &McpSkillPackagePayload,
+    ) -> Result<McpSkillContribution, SkillPackageError> {
+        use base64::Engine as _;
+        let root = payload.root_name.clone();
+        let mut files = Vec::with_capacity(payload.files.len());
+        for file in &payload.files {
+            let bytes = base64::engine::general_purpose::STANDARD
+                .decode(file.content_base64.as_bytes())
+                .map_err(|error| SkillPackageError::MalformedTransfer {
+                    root: root.clone(),
+                    reason: format!("{}: {error}", file.path),
+                })?;
+            files.push(McpSkillFile::new(file.path.clone(), bytes));
+        }
+        Ok(McpSkillContribution {
+            owner_id: payload.owner_id.clone(),
+            owner_version: payload.owner_version.clone(),
+            root_name: root,
+            approved_files: files,
+        })
     }
 
     /// A digest over every packaged byte and path.
@@ -884,6 +1104,90 @@ fn unquote(value: &str) -> String {
     quoted.map_or_else(|| value.to_string(), str::to_string)
 }
 
+/// Every local reference a packaged Markdown file makes.
+///
+/// Two shapes are treated as references, because that is what this bundle
+/// family uses: an inline Markdown link `](target)`, and a backticked route such
+/// as ``references/upgrade.md``. Remote URLs and in-page anchors are not local
+/// references and are ignored here.
+fn local_references(text: &str) -> Vec<String> {
+    let mut out: BTreeSet<String> = BTreeSet::new();
+    let mut rest = text;
+    while let Some(open) = rest.find("](") {
+        let after = &rest[open + 2..];
+        let Some(close) = after.find(')') else { break };
+        out.insert(after[..close].trim().to_string());
+        rest = &after[close..];
+    }
+    let mut rest = text;
+    while let Some(open) = rest.find('`') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find('`') else { break };
+        let token = after[..close].trim();
+        // A concrete route, not prose about a set of routes: a glob or a
+        // sentence is not a file this package can contain.
+        if token.starts_with("references/")
+            && token.ends_with(".md")
+            && token
+                .chars()
+                .all(|char| char.is_ascii_alphanumeric() || matches!(char, '-' | '_' | '.' | '/'))
+        {
+            out.insert(token.to_string());
+        }
+        rest = &after[close..];
+    }
+    out.into_iter()
+        .filter(|target| !is_remote_reference(target))
+        .collect()
+}
+
+fn is_remote_reference(target: &str) -> bool {
+    let lowered = target.to_ascii_lowercase();
+    lowered.starts_with("http://")
+        || lowered.starts_with("https://")
+        || lowered.starts_with("mailto:")
+        || target.starts_with('#')
+}
+
+/// Resolve one local reference to a path relative to the Skill root.
+///
+/// The Agent Skills contract resolves a bundled reference from the **Skill
+/// directory** (the package root), not from the referring file, so
+/// `references/session.md` means the same thing in `SKILL.md` and inside another
+/// reference. `None` means the reference leaves the package or is spelled
+/// ambiguously; the caller reports both the same way, because a published
+/// package must have exactly one reading.
+fn resolve_reference(target: &str) -> Option<String> {
+    let without_suffix = target
+        .split('#')
+        .next()
+        .unwrap_or_default()
+        .split('?')
+        .next()
+        .unwrap_or_default();
+    if without_suffix.is_empty()
+        || without_suffix.starts_with('/')
+        || without_suffix.contains('\\')
+        || without_suffix.contains('%')
+        || without_suffix.contains(':')
+    {
+        return None;
+    }
+    let mut resolved: Vec<&str> = Vec::new();
+    for segment in without_suffix.split('/') {
+        match segment {
+            "" | "." => {}
+            // There is no parent of the package root.
+            ".." => return None,
+            other => resolved.push(other),
+        }
+    }
+    if resolved.is_empty() {
+        return None;
+    }
+    Some(resolved.join("/"))
+}
+
 /// Whether `digest` is the exact `sha256:<64 lowercase hex>` form SEP-2640 needs.
 pub fn is_valid_digest(digest: &str) -> bool {
     is_sha256_digest(digest)
@@ -1157,6 +1461,18 @@ mod tests {
     }
 
     #[test]
+    fn the_transfer_bound_fits_one_internal_message() {
+        // The lane carries base64 JSON in one WebSocket message, and the
+        // transport refuses an incoming frame above 16 MiB. Keep the raw-byte
+        // transfer bound inside that frame budget with room for the envelope.
+        let encoded = MAX_TRANSFER_BYTES.div_ceil(3) * 4;
+        assert!(
+            encoded + 1024 * 1024 < 16 * 1024 * 1024,
+            "the encoded package ({encoded} bytes) would not fit one frame"
+        );
+    }
+
+    #[test]
     fn the_entry_point_stays_within_the_routing_budget() {
         let mut bundle = contribution("nession");
         let filler = "line\n".repeat(MAX_ENTRY_LINES);
@@ -1383,6 +1699,90 @@ mod tests {
         assert_ne!(
             package.content_digest(),
             renamed.validate().expect("package").content_digest()
+        );
+    }
+
+    #[test]
+    fn a_reference_must_resolve_inside_the_package() {
+        // A local route to a file the package does not contain is a broken
+        // bundle, not a broken link a client can work around: the manifest is
+        // the complete set it may read.
+        let mut missing = contribution("nession");
+        missing.approved_files[1].bytes =
+            Arc::from(b"# Refunds\n\nSee `references/missing.md`.\n".to_vec());
+        assert_eq!(
+            missing.validate(),
+            Err(SkillPackageError::UnsafeReference {
+                root: "nession".to_string(),
+                from: "references/refund.md".to_string(),
+                target: "references/missing.md".to_string(),
+            })
+        );
+
+        // Escaping the package root is refused the same way.
+        let mut escape = contribution("nession");
+        escape.approved_files[1].bytes =
+            Arc::from(b"# Refunds\n\nSee [elsewhere](../outside.md).\n".to_vec());
+        assert!(matches!(
+            escape.validate(),
+            Err(SkillPackageError::UnsafeReference { .. })
+        ));
+
+        // A remote citation is not a local reference and is allowed.
+        let mut remote = contribution("nession");
+        remote.approved_files[1].bytes = Arc::from(
+            b"# Refunds\n\nSee [the spec](https://agentskills.io/specification).\n".to_vec(),
+        );
+        assert!(remote.validate().is_ok());
+
+        // A sibling route resolves from the Skill root, the way both the entry
+        // point and a reference spell it.
+        let mut sibling = contribution("nession");
+        sibling.approved_files[1].bytes = Arc::from(
+            b"# Refunds\n\nSee `references/refund.md` and [the entry](../../SKILL.md).\n".to_vec(),
+        );
+        let error = sibling
+            .validate()
+            .expect_err("the entry link escapes the root");
+        assert!(matches!(error, SkillPackageError::UnsafeReference { .. }));
+    }
+
+    #[test]
+    fn a_package_round_trips_through_its_transfer_payload() {
+        let package = contribution("nession").validate().expect("package");
+        let payload = package.to_payload();
+        assert_eq!(payload.content_digest, package.content_digest());
+        assert_eq!(payload.files.len(), package.file_count());
+        let rebuilt = McpSkillPackage::from_payload(&payload)
+            .expect("decoded")
+            .validate()
+            .expect("validated");
+        assert_eq!(rebuilt, package);
+    }
+
+    #[test]
+    fn a_transfer_with_broken_base64_is_refused() {
+        let package = contribution("nession").validate().expect("package");
+        let mut payload = package.to_payload();
+        payload.files[0].content_base64 = "not base64!!".to_string();
+        assert!(matches!(
+            McpSkillPackage::from_payload(&payload),
+            Err(SkillPackageError::MalformedTransfer { .. })
+        ));
+    }
+
+    #[test]
+    fn the_package_reports_the_tool_names_it_teaches() {
+        let mut bundle = contribution("nession");
+        bundle.approved_files[1].bytes = Arc::from(
+            b"# Refunds\n\nCall `nession_agent_list_sessions` first; the tmux option \
+              `@nession_instance_id` is not a Tool.\n"
+                .to_vec(),
+        );
+        let package = bundle.validate().expect("package");
+        assert_eq!(
+            package.tool_references(),
+            vec!["nession_agent_list_sessions".to_string()]
         );
     }
 

@@ -55,6 +55,7 @@ use crate::tools::nession_agent_list_sessions::SessionListOutput;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// A Server-backed cluster backend.
+#[derive(Clone)]
 pub struct RemoteClusterBackend {
     endpoint: String,
     auth_token: String,
@@ -83,6 +84,39 @@ impl RemoteClusterBackend {
 
     async fn close(connection: ClientConnection) {
         close_server(connection).await;
+    }
+
+    /// One exact verified Skill package from the Server's store (`#4768`).
+    ///
+    /// The standalone host publishes the capabilities its Server verified; the
+    /// bytes come from the Server's cache, never from this host's build or a
+    /// local filesystem.
+    pub async fn mcp_skill_package(
+        &self,
+        owner_id: &str,
+        root_name: &str,
+        owner_version: &str,
+        content_digest: &str,
+    ) -> Result<nession_protocol::contracts::mcp::v1::McpSkillPackagePayload, ToolError> {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .get_mcp_skill(owner_id, root_name, owner_version, content_digest)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        match (reply.success, reply.package, reply.error) {
+            (true, Some(package), _) => Ok(package),
+            (false, _, Some(error)) => Err(ToolError::new(
+                ToolErrorKind::from_wire(&error.kind),
+                error.message,
+            )),
+            (true, None, _) => Err(ToolError::backend(
+                "the Server reported success for a Skill package without one",
+            )),
+            (false, _, None) => Err(ToolError::backend(
+                "the Server refused a Skill package without a reason",
+            )),
+        }
     }
 
     /// The Server's validated Extension contribution manifest (`#3778`).
