@@ -39,7 +39,7 @@ on:
         default: all
         required: true
       action:
-        description: plan/verify/plan-delete read-only; apply/reconcile/delete mutate; issue-tls legacy Origin CA
+        description: plan/verify/plan-delete read-only; apply/reconcile/delete mutate DNS; ssl-apply host-scoped Full (strict); issue-tls legacy Origin CA
         type: choice
         options:
           - plan
@@ -48,6 +48,7 @@ on:
           - apply
           - reconcile
           - delete
+          - ssl-apply
           - issue-tls
         default: plan
         required: true
@@ -64,6 +65,8 @@ on:
       - 'scripts/ci/site-registry/**'
       - 'scripts/ci/cloudflare-ssl-readback.mjs'
       - 'scripts/ci/cloudflare-ssl-readback.test.mjs'
+      - 'scripts/ci/cloudflare-ssl-apply.mjs'
+      - 'scripts/ci/cloudflare-ssl-apply.test.mjs'
       - 'scripts/ci/configure-cloudflare-site.mjs'
       - 'scripts/ci/configure-adguard-dns.mjs'
       - 'scripts/ci/site-dns-tunnel.sh'
@@ -76,7 +79,7 @@ on:
 # Mutations serialize across ALL environments by the shared DNS authority;
 # read-only plans queue separately. In-flight runs are never cancelled.
 concurrency:
-  group: site-dns-${{ (inputs.action == 'apply' || inputs.action == 'reconcile' || inputs.action == 'delete' || inputs.action == 'issue-tls') && 'writer' || 'plan' }}
+  group: site-dns-${{ (inputs.action == 'apply' || inputs.action == 'reconcile' || inputs.action == 'delete' || inputs.action == 'ssl-apply' || inputs.action == 'issue-tls') && 'writer' || 'plan' }}
   cancel-in-progress: false
 
 permissions:
@@ -109,6 +112,7 @@ jobs:
             scripts/ci/site-registry/retire-origin-ca.test.mjs \
             scripts/ci/issue-cloudflare-origin-ca.test.mjs \
             scripts/ci/cloudflare-ssl-readback.test.mjs \
+            scripts/ci/cloudflare-ssl-apply.test.mjs \
             scripts/ci/site-workflow-contract.test.mjs
           node scripts/ci/site-registry/site-registry.mjs validate
           node scripts/ci/site-registry/edge-policy.mjs check-fixture
@@ -492,6 +496,70 @@ jobs:
         with:
           name: site-result-public-${{ inputs.environment || 'staging' }}
           path: ${{ runner.temp }}/site-result-receipt.json
+          retention-days: 90
+
+  public-ssl-apply:
+    if: >-
+      github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && inputs.action == 'ssl-apply'
+    needs: [verify, gitops-compare]
+    runs-on: ubuntu-24.04
+    environment:
+      name: ${{ inputs.environment || 'staging' }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: gitops
+          path: gitops
+          fetch-depth: 1
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Authenticate and download the reviewed SSL readback plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_RUN_ID: ${{ inputs.plan_run_id }}
+          TARGET_ENVIRONMENT: ${{ inputs.environment || 'staging' }}
+        run: |
+          set -euo pipefail
+          [[ "$PLAN_RUN_ID" =~ ^[1-9][0-9]*$ ]] || { echo "::error::plan_run_id must be a numeric Run ID"; exit 1; }
+          run_json="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$PLAN_RUN_ID")"
+          printf '%s' "$run_json" | node -e "
+            let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{
+              const r=JSON.parse(d);
+              const ok=r.path==='.github/workflows/deploy-configure-site.yml'
+                && r.head_branch==='main' && r.head_sha===process.env.GITHUB_SHA
+                && ['workflow_dispatch','push','schedule'].includes(r.event)
+                && r.status==='completed' && r.conclusion==='success';
+              if(!ok){console.error('::error::plan receipt producer run identity rejected');process.exit(1)}
+            })"
+          gh run download "$PLAN_RUN_ID" -R "$GITHUB_REPOSITORY" \
+            -n "site-ssl-readback-$TARGET_ENVIRONMENT" -D "$RUNNER_TEMP/plan"
+      - name: Apply the host-scoped Full (strict) Configuration Rule
+        env:
+          TARGET_ENVIRONMENT: ${{ inputs.environment || 'staging' }}
+          SOURCE_SHA: ${{ github.sha }}
+          CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          SITE_PLAN_RECEIPT: ${{ runner.temp }}/plan/site-ssl-readback.json
+          SITE_SSL_RESULT_OUT: ${{ runner.temp }}/site-ssl-result.json
+        run: |
+          set -euo pipefail
+          GITOPS_REVISION="$(git -C gitops rev-parse HEAD)"
+          export GITOPS_REVISION
+          node scripts/ci/cloudflare-ssl-apply.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: site-ssl-result-${{ inputs.environment || 'staging' }}
+          path: ${{ runner.temp }}/site-ssl-result.json
+          if-no-files-found: ignore
           retention-days: 90
 
   issue_tls:
