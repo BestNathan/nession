@@ -350,8 +350,8 @@ impl ExtensionToolCatalog {
     /// The providers for every announced Skill this build can prove, plus the
     /// explicit record of the ones it cannot (`#4579`).
     ///
-    /// Proof is byte equality on all three keys: owner identity, owner version and
-    /// content digest. An announcement whose bundle this Server does not carry is
+    /// Proof is byte equality on all four keys: root name, owner identity, owner
+    /// version and content digest. An announcement whose bundle this Server does not carry is
     /// left out of the generation — the capability keeps its routed Tools and the
     /// core Skill keeps working — and a mismatch is logged rather than papered over
     /// with a package that is merely similar.
