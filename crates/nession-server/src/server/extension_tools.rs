@@ -19,16 +19,36 @@
 //! advertising the capability and `tools/call` answers the truth for the named
 //! Agent. Removal is explicit (Agent deletion or a registration with no
 //! manifest), never inferred from a transient disconnect.
+//!
+//! ## Product Skills announced by a capability (`#4579`)
+//!
+//! A manifest may also announce that one of its owners publishes a product Skill.
+//! The Server **never receives the bundle bytes** — an announcement carries only
+//! the owner identity, version, digest, file count and size. So the Server
+//! publishes a capability Skill only when it holds a source-pinned package that
+//! proves to be the exact same bytes: same `owner_id`, same `owner_version`, same
+//! `content_digest`. Matching on the digest is what lets the Server publish a
+//! bundle it did not build without ever assuming a remote version equals a local
+//! one.
+//!
+//! An announcement the Server cannot prove is not an error: the capability's Tools
+//! stay routed and the core `nession` Skill stays published, and the refusal is
+//! logged with the root, owner, version and both digests. Nothing is served as a
+//! stale substitute.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use nession_mcp::provider::{McpToolContribution, McpToolProvider, ToolProviderError};
+use nession_mcp::skills::{McpSkillContribution, SkillPackageError};
 use nession_mcp::{CatalogError, McpCatalog, ToolError, ToolErrorKind};
-use nession_protocol::contracts::mcp::v1::{McpToolCallReply, McpToolDescriptor, McpToolManifest};
+use nession_protocol::contracts::mcp::v1::{
+    McpSkillAnnouncement, McpToolCallReply, McpToolDescriptor, McpToolManifest,
+};
 use serde_json::{Map, Value};
 use tokio::time::timeout;
+use tracing::{info, warn};
 
 use crate::registry::{AgentRegistry, AgentStatus};
 use crate::server::command_broker::CommandBroker;
@@ -57,6 +77,19 @@ pub enum ManifestError {
         /// The Agent already advertising a different contract.
         other: String,
     },
+    /// Two Agents announce one Skill root with different packages (`#4579`).
+    #[error(
+        "product Skill `{root}` is announced with different packages by Agent `{agent}` and Agent \
+         `{other}`; one Skill root must mean one package across the fleet"
+    )]
+    SkillConflict {
+        /// The contested Skill root.
+        root: String,
+        /// The Agent whose manifest was being installed.
+        agent: String,
+        /// The Agent already advertising a different package.
+        other: String,
+    },
     /// The composed catalog rejected the candidate.
     #[error(transparent)]
     Catalog(#[from] CatalogError),
@@ -69,6 +102,9 @@ pub struct ExtensionToolCatalog {
     broker: Arc<CommandBroker>,
     catalog: Arc<McpCatalog>,
     manifests: RwLock<BTreeMap<String, McpToolManifest>>,
+    /// The product Skill bundles this Server build carries, each with the digest
+    /// of the exact bytes it contains (`#4579`). Validated once, at construction.
+    skill_sources: Vec<ProvenSkillSource>,
     /// Serializes explicit updates so a candidate is built, validated and
     /// swapped as one transition.
     update: Mutex<()>,
@@ -84,11 +120,42 @@ impl ExtensionToolCatalog {
         agent_registry: Arc<AgentRegistry>,
         broker: Arc<CommandBroker>,
     ) -> Result<Self, CatalogError> {
+        Self::with_skill_sources(agent_registry, broker, Vec::new())
+    }
+
+    /// A catalog that may also publish these source-pinned capability Skills.
+    ///
+    /// Each bundle is validated here, once, at construction: a Server cannot boot
+    /// with a bundle it would later refuse to serve.
+    pub fn with_skill_sources(
+        agent_registry: Arc<AgentRegistry>,
+        broker: Arc<CommandBroker>,
+        skill_sources: Vec<McpSkillContribution>,
+    ) -> Result<Self, CatalogError> {
+        // Validate once, at construction: a Server must never boot holding a
+        // bundle it would later refuse to advertise.
+        let skill_sources: Vec<ProvenSkillSource> = skill_sources
+            .into_iter()
+            .map(|contribution| {
+                let digest = contribution
+                    .validate()
+                    .map(|package| package.content_digest())
+                    .map_err(|source_error| CatalogError::SkillProvider {
+                        provider: contribution.owner_id.clone(),
+                        source: source_error,
+                    })?;
+                Ok(ProvenSkillSource {
+                    contribution,
+                    digest,
+                })
+            })
+            .collect::<Result<_, CatalogError>>()?;
         Ok(Self {
             agent_registry,
             broker,
             catalog: Arc::new(McpCatalog::baseline()?),
             manifests: RwLock::new(BTreeMap::new()),
+            skill_sources,
             update: Mutex::new(()),
             notifier: Mutex::new(None),
         })
@@ -153,10 +220,15 @@ impl ExtensionToolCatalog {
             return Ok(());
         }
         validate_candidate(&candidate, agent_id)?;
+        // Announcements alone never become a published Skill. A root is added to
+        // this generation only when a bundled package proves byte-identical to
+        // what an Agent advertised; anything else is reported and skipped.
+        let mut providers: Vec<Arc<dyn McpToolProvider>> = vec![Arc::new(CandidateProvider {
+            manifests: candidate.clone(),
+        })];
+        providers.extend(self.provable_skill_providers(&candidate));
         self.catalog
-            .reconfigure(&[Arc::new(CandidateProvider {
-                manifests: candidate.clone(),
-            })])
+            .reconfigure(&providers)
             .map_err(ManifestError::Catalog)?;
         match self.manifests.write() {
             Ok(mut manifests) => *manifests = candidate,
@@ -274,12 +346,127 @@ fn agent_status(status: &AgentStatus) -> &'static str {
     }
 }
 
-/// Reject a name whose contract differs from another Agent's.
+impl ExtensionToolCatalog {
+    /// The providers for every announced Skill this build can prove, plus the
+    /// explicit record of the ones it cannot (`#4579`).
+    ///
+    /// Proof is byte equality on all three keys: owner identity, owner version and
+    /// content digest. An announcement whose bundle this Server does not carry is
+    /// left out of the generation — the capability keeps its routed Tools and the
+    /// core Skill keeps working — and a mismatch is logged rather than papered over
+    /// with a package that is merely similar.
+    fn provable_skill_providers(
+        &self,
+        candidate: &BTreeMap<String, McpToolManifest>,
+    ) -> Vec<Arc<dyn McpToolProvider>> {
+        let mut announced: BTreeMap<String, Vec<(&str, &McpSkillAnnouncement)>> = BTreeMap::new();
+        for (agent, manifest) in candidate {
+            for skill in &manifest.skills {
+                announced
+                    .entry(skill.root_name.clone())
+                    .or_default()
+                    .push((agent.as_str(), skill));
+            }
+        }
+        let mut providers: Vec<Arc<dyn McpToolProvider>> = Vec::new();
+        for (root, claims) in announced {
+            let proven: Vec<&ProvenSkillSource> = claims
+                .iter()
+                .filter_map(|(_, claim)| self.provable_source(claim))
+                .collect();
+            let Some((_, first)) = claims.first() else {
+                continue;
+            };
+            if proven.is_empty() {
+                warn!(
+                    skill_root = %root,
+                    owner_id = %first.owner_id,
+                    owner_version = %first.owner_version,
+                    advertised_digest = %first.content_digest,
+                    agents = ?claims.iter().map(|(agent, _)| *agent).collect::<Vec<_>>(),
+                    "MCP advertised no publishable Skill: this Server holds no package proving these bytes"
+                );
+                continue;
+            }
+            // Several Agents may advertise one root. Only a package proven
+            // identical by every advertising Agent is safe to publish once;
+            // `compose` is what refuses a genuinely conflicting pair.
+            for source in &proven {
+                providers.push(Arc::new(StaticSkillProvider::new(
+                    source.contribution.clone(),
+                )));
+            }
+            info!(
+                skill_root = %root,
+                owners = ?proven
+                    .iter()
+                    .map(|source| source.contribution.owner_id.clone())
+                    .collect::<Vec<_>>(),
+                agents = claims.len(),
+                "MCP published a capability product Skill from a proven source-pinned package"
+            );
+        }
+        providers
+    }
+
+    /// The bundled package that proves an announcement, if any.
+    ///
+    /// All four keys must agree. A bundle that differs only in its bytes is still
+    /// a different package, so it is not a substitute for the one advertised.
+    fn provable_source(&self, claim: &McpSkillAnnouncement) -> Option<&ProvenSkillSource> {
+        self.skill_sources.iter().find(|source| {
+            source.contribution.root_name == claim.root_name
+                && source.contribution.owner_id == claim.owner_id
+                && source.contribution.owner_version == claim.owner_version
+                && source.digest == claim.content_digest
+        })
+    }
+}
+
+/// One product Skill bundle this Server build carries, with the digest of its
+/// exact bytes (`#4579`).
+struct ProvenSkillSource {
+    contribution: McpSkillContribution,
+    digest: String,
+}
+
+/// A host-local product Skill bundle published for its proven owner (`#4579`).
+///
+/// It contributes no Tools: the routed descriptors already came from the manifest.
+/// Its whole job is to carry one immutable bundle through the shared catalog seam,
+/// bound to the owner identity that advertised it.
+struct StaticSkillProvider {
+    contribution: McpSkillContribution,
+}
+
+impl StaticSkillProvider {
+    fn new(contribution: McpSkillContribution) -> Self {
+        Self { contribution }
+    }
+}
+
+impl McpToolProvider for StaticSkillProvider {
+    fn provider_name(&self) -> &str {
+        &self.contribution.owner_id
+    }
+
+    fn tools(&self) -> Result<Vec<Arc<dyn nession_mcp::ToolHandler>>, ToolProviderError> {
+        Ok(Vec::new())
+    }
+
+    fn skill(&self) -> Result<Option<McpSkillContribution>, SkillPackageError> {
+        Ok(Some(self.contribution.clone()))
+    }
+}
+
+/// Reject a name whose contract differs from another Agent's, and a Skill root
+/// announced with a different package (`#4579`).
 fn validate_candidate(
     candidate: &BTreeMap<String, McpToolManifest>,
     installing: &str,
 ) -> Result<(), ManifestError> {
     let mut seen: BTreeMap<String, (String, McpToolDescriptor)> = BTreeMap::new();
+    let mut roots: BTreeMap<String, (String, McpSkillAnnouncement)> = BTreeMap::new();
     for (agent, manifest) in candidate {
         for tool in &manifest.tools {
             if let Some((other, existing)) = seen.get(&tool.name) {
@@ -292,6 +479,19 @@ fn validate_candidate(
                 }
             } else {
                 seen.insert(tool.name.clone(), (agent.clone(), tool.clone()));
+            }
+        }
+        for skill in &manifest.skills {
+            if let Some((other, existing)) = roots.get(&skill.root_name) {
+                if *existing != *skill {
+                    return Err(ManifestError::SkillConflict {
+                        root: skill.root_name.clone(),
+                        agent: installing.to_string(),
+                        other: other.clone(),
+                    });
+                }
+            } else {
+                roots.insert(skill.root_name.clone(), (agent.clone(), skill.clone()));
             }
         }
     }
@@ -344,6 +544,7 @@ impl McpToolProvider for CandidateProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use nession_mcp::skills::McpSkillFile;
     use serde_json::json;
 
     fn descriptor(name: &str, provider: &str, description: &str) -> McpToolDescriptor {
@@ -495,5 +696,289 @@ mod tests {
             .await
             .expect_err("no manifest");
         assert_eq!(error.kind, ToolErrorKind::NotFound);
+    }
+
+    // ── product Skill publication across the fleet (`#4579`, SC-04) ─────────
+
+    /// A small capability bundle, as its owner would publish it.
+    fn skill_bundle(root: &str, owner: &str, guide: &'static str) -> McpSkillContribution {
+        McpSkillContribution {
+            owner_id: owner.to_string(),
+            owner_version: "1.1.0".to_string(),
+            root_name: root.to_string(),
+            approved_files: vec![
+                McpSkillFile::new(
+                    "SKILL.md",
+                    format!("---\nname: {root}\ndescription: Use {root}\n---\n\n# {root}\n")
+                        .into_bytes(),
+                ),
+                McpSkillFile::new("references/guide.md", guide.as_bytes().to_vec()),
+            ],
+        }
+    }
+
+    /// The announcement an Agent derives from publishing `bundle`.
+    fn announcement(bundle: &McpSkillContribution) -> McpSkillAnnouncement {
+        let package = bundle.validate().expect("bundle");
+        McpSkillAnnouncement {
+            owner_id: package.owner_id().to_string(),
+            owner_version: package.owner_version().to_string(),
+            root_name: package.root_name().to_string(),
+            content_digest: package.content_digest(),
+            file_count: u32::try_from(package.file_count()).unwrap_or(u32::MAX),
+            byte_size: package.byte_size(),
+        }
+    }
+
+    fn manifest_with_skill(bundle: &McpSkillContribution) -> McpToolManifest {
+        McpToolManifest::with_skills(
+            vec![descriptor("fixture_echo", "claude-code", "echo")],
+            vec![announcement(bundle)],
+        )
+    }
+
+    fn published_roots(catalog: &ExtensionToolCatalog) -> Vec<String> {
+        catalog
+            .catalog()
+            .snapshot()
+            .skills()
+            .packages()
+            .iter()
+            .map(|package| package.root_name().to_string())
+            .collect()
+    }
+
+    async fn catalog_with_sources(sources: Vec<McpSkillContribution>) -> ExtensionToolCatalog {
+        let db = Arc::new(
+            crate::db::Database::new(":memory:")
+                .await
+                .expect("in-memory database"),
+        );
+        ExtensionToolCatalog::with_skill_sources(
+            Arc::new(AgentRegistry::new(60, db)),
+            Arc::new(CommandBroker::new()),
+            sources,
+        )
+        .expect("catalog")
+    }
+
+    #[tokio::test]
+    async fn an_announcement_alone_publishes_no_skill_and_keeps_the_tools() {
+        // The Server holds no bundle: it advertises the capability's Tools, keeps
+        // the core Skill, and publishes no Skill for the unproven root.
+        let catalog = catalog().await;
+        let bundle = skill_bundle("nession-claude", "claude-code", "# guide\n");
+        catalog
+            .set_manifest("agent-a", Some(manifest_with_skill(&bundle)))
+            .expect("manifest installed");
+        assert_eq!(published_roots(&catalog), vec!["nession".to_string()]);
+        assert_eq!(catalog.manifest().tools.len(), 1);
+        assert!(
+            catalog
+                .catalog()
+                .snapshot()
+                .skills()
+                .package("nession-claude")
+                .is_none(),
+            "an unproven root is never served as a substitute"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_proven_source_pinned_bundle_publishes_the_capability_skill() {
+        let bundle = skill_bundle("nession-claude", "claude-code", "# guide\n");
+        let catalog = catalog_with_sources(vec![bundle.clone()]).await;
+        catalog
+            .set_manifest("agent-a", Some(manifest_with_skill(&bundle)))
+            .expect("manifest installed");
+        assert_eq!(
+            published_roots(&catalog),
+            ["nession-claude", "nession"],
+            "ordered by entry URI"
+        );
+        let snapshot = catalog.catalog().snapshot();
+        let published = snapshot
+            .skills()
+            .package("nession-claude")
+            .expect("published");
+        assert_eq!(
+            published.content_digest(),
+            announcement(&bundle).content_digest
+        );
+        assert_eq!(published.owner_id(), "claude-code");
+        // The published bytes are readable, not just advertised.
+        assert!(published
+            .read_result("skill://nession-claude/references/guide.md")
+            .is_some());
+    }
+
+    #[tokio::test]
+    async fn a_different_version_or_digest_is_not_proof() {
+        let advertised = skill_bundle("nession-claude", "claude-code", "# guide\n");
+        let mut local = skill_bundle("nession-claude", "claude-code", "# guide\n");
+        local.owner_version = "1.0.0".to_string();
+        let catalog = catalog_with_sources(vec![local]).await;
+        catalog
+            .set_manifest("agent-a", Some(manifest_with_skill(&advertised)))
+            .expect("manifest installed");
+        assert_eq!(published_roots(&catalog), vec!["nession".to_string()]);
+
+        // Same identity and version, different bytes: also not proof.
+        let conflicting = skill_bundle("nession-claude", "claude-code", "# other bytes\n");
+        let catalog = catalog_with_sources(vec![skill_bundle(
+            "nession-claude",
+            "claude-code",
+            "# guide\n",
+        )])
+        .await;
+        catalog
+            .set_manifest("agent-a", Some(manifest_with_skill(&conflicting)))
+            .expect("manifest installed");
+        assert_eq!(published_roots(&catalog), vec!["nession".to_string()]);
+    }
+
+    #[tokio::test]
+    async fn a_manifest_without_skills_is_the_pre_4579_shape_and_still_routes_tools() {
+        // An old Agent advertises Tools only. Its capability keeps working, and no
+        // Skill is invented for it.
+        let catalog = catalog_with_sources(vec![skill_bundle(
+            "nession-claude",
+            "claude-code",
+            "# guide\n",
+        )])
+        .await;
+        catalog
+            .set_manifest(
+                "agent-a",
+                Some(manifest(descriptor("fixture_echo", "claude-code", "echo"))),
+            )
+            .expect("legacy manifest installed");
+        assert_eq!(catalog.manifest().skills, Vec::new());
+        assert_eq!(published_roots(&catalog), vec!["nession".to_string()]);
+        assert_eq!(catalog.manifest().tools.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn two_agents_advertising_one_bundle_publish_one_skill() {
+        let bundle = skill_bundle("nession-claude", "claude-code", "# guide\n");
+        let catalog = catalog_with_sources(vec![bundle.clone()]).await;
+        catalog
+            .set_manifest("agent-a", Some(manifest_with_skill(&bundle)))
+            .expect("first agent");
+        catalog
+            .set_manifest("agent-b", Some(manifest_with_skill(&bundle)))
+            .expect("second agent");
+        let snapshot = catalog.catalog().snapshot();
+        assert_eq!(snapshot.skills().len(), 2, "core plus one capability");
+        assert_eq!(
+            snapshot
+                .skills()
+                .packages()
+                .iter()
+                .filter(|package| package.root_name() == "nession-claude")
+                .count(),
+            1,
+            "one Skill per capability, not one per node"
+        );
+        // A reconnection advertising the same manifest is not a catalog event.
+        let revision = catalog.catalog().revision();
+        catalog
+            .set_manifest("agent-b", Some(manifest_with_skill(&bundle)))
+            .expect("unchanged manifest");
+        assert_eq!(catalog.catalog().revision(), revision);
+    }
+
+    #[tokio::test]
+    async fn two_agents_cannot_advertise_one_root_with_different_packages() {
+        let catalog = catalog_with_sources(vec![]).await;
+        let first = skill_bundle("nession-claude", "claude-code", "# one\n");
+        let second = skill_bundle("nession-claude", "claude-code", "# two\n");
+        catalog
+            .set_manifest("agent-a", Some(manifest_with_skill(&first)))
+            .expect("first announcement");
+        let revision = catalog.catalog().revision();
+        let error = match catalog.set_manifest("agent-b", Some(manifest_with_skill(&second))) {
+            Ok(_) => panic!("a contested root must be refused"),
+            Err(error) => error,
+        };
+        match error {
+            ManifestError::SkillConflict { root, agent, other } => {
+                assert_eq!(root, "nession-claude");
+                assert_eq!(agent, "agent-b");
+                assert_eq!(other, "agent-a");
+            }
+            other => panic!("unexpected error: {other}"),
+        }
+        // The refused update left the live generation exactly as it was.
+        assert_eq!(catalog.catalog().revision(), revision);
+        // This Server holds no bundle, so it publishes no capability Skill either
+        // way; what must be unchanged is the *stored* announcement set — the
+        // conflicting Agent was not recorded, so a later rebuild cannot leak it.
+        assert!(catalog.manifest().skills.is_empty());
+        let stored = catalog.manifests.read().expect("manifests readable");
+        assert_eq!(
+            stored.keys().cloned().collect::<Vec<_>>(),
+            vec!["agent-a".to_string()],
+            "the refused Agent's announcement was not stored"
+        );
+        assert_eq!(stored["agent-a"].skills, vec![announcement(&first)]);
+    }
+
+    #[tokio::test]
+    async fn an_authorized_uninstall_revokes_the_published_files_immediately() {
+        let bundle = skill_bundle("nession-claude", "claude-code", "# guide\n");
+        let catalog = catalog_with_sources(vec![bundle.clone()]).await;
+        catalog
+            .set_manifest("agent-a", Some(manifest_with_skill(&bundle)))
+            .expect("installed");
+        let published = catalog
+            .catalog()
+            .snapshot()
+            .skills()
+            .package("nession-claude")
+            .expect("published")
+            .entry_uri()
+            .to_string();
+        assert!(catalog
+            .catalog()
+            .snapshot()
+            .skills()
+            .package_for_uri(&published)
+            .is_some());
+
+        catalog.set_manifest("agent-a", None).expect("uninstalled");
+        let snapshot = catalog.catalog().snapshot();
+        assert_eq!(published_roots(&catalog), vec!["nession".to_string()]);
+        assert!(
+            snapshot.skills().package_for_uri(&published).is_none(),
+            "a revoked bundle is not retained as the last valid generation"
+        );
+
+        // Re-registration publishes it again, from the same proven bytes.
+        catalog
+            .set_manifest("agent-a", Some(manifest_with_skill(&bundle)))
+            .expect("reinstalled");
+        assert_eq!(published_roots(&catalog), ["nession-claude", "nession"]);
+    }
+
+    #[tokio::test]
+    async fn an_invalid_bundled_bundle_refuses_to_construct_the_catalog() {
+        // A Server must never boot holding something it would refuse to serve.
+        let db = Arc::new(
+            crate::db::Database::new(":memory:")
+                .await
+                .expect("in-memory database"),
+        );
+        let mut broken = skill_bundle("Not A Root", "claude-code", "# guide\n");
+        broken.root_name = "Not A Root".to_string();
+        let error = match ExtensionToolCatalog::with_skill_sources(
+            Arc::new(AgentRegistry::new(60, db)),
+            Arc::new(CommandBroker::new()),
+            vec![broken],
+        ) {
+            Ok(_) => panic!("a Server must not boot holding an unpublishable bundle"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, CatalogError::SkillProvider { .. }));
     }
 }

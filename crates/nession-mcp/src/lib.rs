@@ -36,9 +36,26 @@
 //!
 //! ## Three hosts, one contract
 //!
-//! [`ClusterBackend`] and [`NodeBackend`] are the only seams. The catalog,
-//! schemas, validation, result shape, error mapping and protocol behavior are
-//! defined once here and are identical in every hosting mode:
+//! ## Product Skills (`#4579`)
+//!
+//! Tools are operational interfaces; a **Skill is a capability's cognitive entry
+//! point**. The endpoint publishes one product Skill per capability owner — the
+//! core `nession` bundle from [`skill_assets`], plus at most one per registered
+//! capability Extension — and their references on demand. [`skills`] owns the
+//! package contract, its fail-closed validation and the SEP-2640 wire shapes;
+//! [`provider::McpToolProvider::skill`] is the only registration seam, so a Skill
+//! can never be registered apart from the owner that serves its Tools.
+//!
+//! This is *product* knowledge for an external AI. It is not the repository's
+//! development instruction assets (`.claude/skills`, `.agents/skills`) and not the
+//! Agent runtime's own Skills; none of those are published here.
+//!
+//! ## Three hosts, one contract
+//!
+//! [`ClusterBackend`] and [`NodeBackend`] are the only semantic seams. The
+//! catalog, the Skills it publishes, the schemas, validation, result shape, error
+//! mapping and protocol behavior are defined once here and are identical in every
+//! hosting mode:
 //!
 //! | Mode | Cluster backend | Node backend |
 //! |---|---|---|
@@ -67,6 +84,8 @@ pub mod protocol;
 pub mod provider;
 pub mod registry;
 pub mod service;
+pub mod skill_assets;
+pub mod skills;
 pub mod tool;
 pub mod tools;
 
@@ -82,4 +101,8 @@ pub use error::{ToolError, ToolErrorKind};
 pub use provider::{McpToolContribution, McpToolProvider, RoutedTool, ToolProviderError};
 pub use registry::{RegistryError, ToolRegistry};
 pub use service::{McpService, ServiceConfig, ServiceConfigError};
+pub use skills::{
+    McpSkillCatalog, McpSkillContribution, McpSkillEntry, McpSkillExclusion, McpSkillFile,
+    McpSkillPackage, SkillPackageError, MAX_SKILL_BYTES, MAX_SKILL_FILES,
+};
 pub use tool::{ToolContext, ToolHandler};

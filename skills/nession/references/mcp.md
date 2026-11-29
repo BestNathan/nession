@@ -1,0 +1,220 @@
+---
+name: nession
+description: How to connect to Nession's MCP endpoint and use it correctly — bearer authentication, protocol eras, Tool discovery, the published product Skills and when to read one, why Tool schemas are authoritative, the stable result and error shapes, extension-contributed Tools, catalog revisions, and why semantics are identical across all three hosting modes.
+---
+
+# MCP
+
+Nession's MCP surface exposes **business capabilities**, not a mirror of the
+internal Protocol endpoints (`docs/architecture/mcp.md:3-7`). What you can do is
+exactly what this endpoint advertises — nothing more is implied by the product.
+
+## Connect and authenticate
+
+- Transport: Streamable HTTP, `POST` to the MCP path, `/mcp` unless configured otherwise (`crates/nession-mcp/src/protocol.rs:22-23`).
+- Every request carries `Authorization: Bearer <token>`; auth is checked before
+  protocol handling, a wrong path is `404`, and a missing, malformed or wrong
+  credential is `401` with `WWW-Authenticate: Bearer` and **no diagnostic body**
+  (`crates/nession-mcp/src/service.rs:796-834`).
+- The token belongs to the endpoint you dial: a Server-embedded endpoint requires
+  the Server's token, an Agent-embedded endpoint requires that Agent's durable
+  token, and each refuses the other's credential. Your inbound token is **never**
+  forwarded to a backend, and no Tool mints or returns a credential
+  (`docs/architecture/mcp.md:580-601,447-448,650-651`).
+- A standalone host may be opted into `?token=…` for headerless clients
+  (`allow_query_token`, default off). `token` is case-sensitive and URL-form decoded
+  (`+` as `%2B`, `&` as `%26`); empty, malformed or repeated values fail, and a
+  supplied header must present the same credential — conflicting credentials are
+  refused, never fallen back through. Treat a URL credential as leaked into proxy
+  logs (`crates/nession-mcp/src/service.rs:70-72,856-878`).
+- A request carrying an `Origin` header is refused unless listed (default list
+  empty); ordinary MCP clients send no `Origin`. Enabling MCP with an empty token
+  refuses to start. Bounds: 4 MiB request bodies, a 60 s default per-call deadline,
+  at most 16 concurrent executions
+  (`crates/nession-mcp/src/service.rs:266-279,110-114`;
+  `docs/architecture/mcp.md:631-633`; `crates/nession-mcp/src/protocol.rs:28-32`).
+
+Two protocol eras are served and only these (`crates/nession-mcp/src/protocol.rs:9-20`):
+
+- **`2026-07-28`** (primary): stateless — no `initialize`, no session id; each request
+  declares `MCP-Protocol-Version`, `Mcp-Method`, and `Mcp-Name` on `tools/call`. A
+  mismatched header is `400`/`-32020`, an unsupported version `400`/`-32022`, and
+  GET/DELETE on the endpoint are `405`.
+- **`2025-03-26`** (legacy): the `initialize` handshake with `Mcp-Session-Id`. A
+  request omitting `MCP-Protocol-Version` is treated as this legacy era.
+
+The published-Skills surface exists only from `2026-07-28` up
+(`docs/architecture/mcp.md:450-488`; `crates/nession-mcp/src/service.rs:723-733`).
+
+## Discover Tools — the schema is the contract
+
+`tools/list` returns every Tool with both an `inputSchema` and an `outputSchema`.
+A **mandatory** `outputSchema` is Nession's own rule, derived from the same typed
+contract the backend returns; a Tool without a real output contract cannot register
+(`crates/nession-mcp/src/tool.rs:9-13`; `docs/architecture/mcp.md:113-150`).
+
+Treat the advertised schemas as authoritative. Argument objects are closed —
+`additionalProperties: false` comes from the same type that parses them, so an
+unlisted key is refused as `invalid_argument` (`crates/nession-mcp/src/tool.rs:102-123`).
+A Tool you did not see is a Tool you do not have: an unknown Tool is a tool-level
+argument error, not a transport failure (`docs/architecture/mcp.md:352-353`). A
+capability absent from `tools/list` is not available over MCP even if the product
+describes it (`references/architecture.md`).
+
+The seventeen baseline Tools in this build (`crates/nession-mcp/src/tools/mod.rs:71-89`):
+
+```text
+nession_server_list_agents
+nession_server_project_list          nession_server_project_get
+nession_server_project_session_list  nession_server_project_session_create
+nession_server_env_list              nession_server_env_get
+nession_server_env_write             nession_server_env_delete
+nession_server_session_env_binding_get
+nession_server_session_env_binding_set
+nession_server_session_env_binding_reapply
+nession_agent_list_sessions          nession_agent_create_session
+nession_agent_kill_session           nession_agent_get_session_metadata
+nession_agent_update_session_metadata
+```
+
+## Catalog revisions
+
+Tools and Skills live in **one immutable catalog generation**, revision 1 upward
+(`crates/nession-mcp/src/catalog.rs:1-30,154-210`):
+
+- `tools/list`, `skills/list` and `skills/get` carry
+  `_meta["nession/catalogRevision"]` (`crates/nession-mcp/src/service.rs:512-515,602-608,650-653`).
+- Only an explicit host reconfiguration — an Extension install/enable/disable or a
+  manifest change — advances it. A Session being created, an Agent reconnecting or
+  an Extension going idle is **not** a catalog event
+  (`crates/nession-mcp/src/catalog.rs:17-21`).
+- `tools/list` and the Skill listings carry `ttlMs` 300000 and a private cache
+  scope, so re-read rather than caching across a long task. A legacy session may
+  receive `notifications/tools/list_changed`; a stateless modern client simply
+  sees the new revision on its next `tools/list`
+  (`crates/nession-mcp/src/protocol.rs:34-49`; `service.rs:348-359,506-508,599-601`).
+
+## The published product Skills
+
+A Tool is an operational interface; a **Skill is a capability's cognitive entry
+point**. The endpoint publishes one product Skill per capability owner — the core
+`nession` bundle plus at most one per registered Extension (for example
+`nession-claude`) — never one per Tool, Agent, Session or project
+(`crates/nession-mcp/src/skills.rs:1-8`; `lib.rs:39-51`).
+
+- Capabilities advertise Tools, Resources and the Skills extension keyed
+  `io.modelcontextprotocol/skills`; directory reads are deliberately **not** declared,
+  because the manifest is static (`service.rs:440-473`).
+- `skills/list` and `skills/get` return the same entry shape: the entry `uri`, the
+  `name`/`description` frontmatter, and the file list with each `uri`, its
+  `sha256:…` digest and byte size (`skills.rs:398-429`). `resources/list` and
+  `resources/read` serve the packaged Markdown behind each URI as `text/markdown`
+  (`skills.rs:76-78,416-438`). URIs are `skill://nession/SKILL.md` and
+  `skill://nession/references/<name>.md`, readable through this endpoint with no
+  source checkout.
+- Listing is paginated (`page_size` default 32) with an opaque `{revision}:{offset}`
+  cursor; a cursor from an older generation is refused with an explicit "restart
+  the listing without a cursor" error, never silently reinterpreted
+  (`protocol.rs:51-55`; `skills.rs:518-637`).
+- A withheld bundle is observable: `_meta["nession/skillExclusions"]` names the
+  contested root, its claimants and the reason `conflicting-claims`
+  (`service.rs:604-606`; `skills.rs:456-471,569-585`). There is no filesystem
+  fallback — `skills/get` on an unpublished URI is refused, and `resources/read`
+  answers "is not a published Nession knowledge file"
+  (`service.rs:632-645,700-706`).
+- The repository's development-time instruction assets, and the Skills belonging
+  to the Agent you run inside, are a different surface and are not published here
+  (`lib.rs:49-51`; `skill_assets.rs:9-15`).
+
+**When to read one.** Read `skill://nession/SKILL.md` before operating a capability
+you have not used, then the one reference that matches your task — not all of them
+(`crates/nession-mcp/src/service.rs:460-466`). A `sha256:` digest proves
+**integrity** only: the bytes you read are the bytes that were advertised. It is
+not source trust and never authorizes executing what the content describes (`skills.rs:56-59`).
+
+## Result and error shapes
+
+One shape, in every hosting mode (`crates/nession-mcp/src/service.rs:753-784`):
+
+- **Success:** `isError: false`, one text content block holding the reply as
+  pretty JSON, and `structuredContent` carrying the same value conforming to that
+  Tool's `outputSchema`.
+- **A business refusal delivered as a reply** — `success: false`,
+  `status: "error"`, or a non-empty top-level `error` — sets `isError: true` and
+  carries **no** `structuredContent` (`crates/nession-mcp/src/tool.rs:136-153`).
+- **Tool failure:** `isError: true` and the text body is exactly
+  `{"error":{"kind":"…","message":"…"}}`; a tool-level failure is a `tools/call`
+  result, not a JSON-RPC transport error (`error.rs:1-7`).
+
+Stable `kind` spellings (`error.rs:26-37`): `invalid_argument`, `not_found`,
+`unavailable`, `timeout`, `conflict`, `backend`. `conflict` means a precondition you
+supplied is stale — a replaced Session incarnation or an old revision; re-read
+instead of blind-retrying (`tools/nession_agent_get_session_metadata.rs:68-87`).
+Executor limits: saturation returns `timeout` ("the MCP tool executor is saturated;
+retry later"), a shutting-down executor returns `unavailable` (`service.rs:528-541`).
+An execution timeout states the rule directly: a write may already have started or
+completed, so inspect the affected state before retrying, and the timeout does not
+imply rollback (`service.rs:747-751`).
+
+## Three hosting modes, identical semantics
+
+You cannot tell from a Tool result which host served it, by design
+(`crates/nession-mcp/src/lib.rs:55-65`):
+
+| Host | Cluster reads | Agent operations |
+|---|---|---|
+| Standalone | the configured Server | Server-routed by default, or one explicitly configured Agent in direct mode — never an implicit switch between them |
+| `nession-server` embedded | the Server's registry and Project store | brokered to the named Agent, which must be online |
+| `nession-agent` embedded | the Server this Agent reports to, else `unavailable` | this Agent only |
+
+A temporarily offline target keeps its Tools listed and answers a truthful
+`unavailable`; the endpoint never drops them or swaps in a weaker schema, and a
+Server-owned Tool on a Server-less Agent answers `unavailable` rather than
+substituting local state (`docs/architecture/mcp.md:353-356,603-605`).
+
+## Extension-contributed Tools
+
+An Extension's Tools are composed into the same catalog and advertised after the
+baseline under the same typed contract (`crates/nession-mcp/src/tools/mod.rs:33-38`).
+
+- A contributed Tool **always names its owning Agent**: the catalog refuses one
+  whose input schema lacks a required top-level `agent_id` string, and a routed
+  call with an empty `agent_id` is refused with "`agent_id` must name the Agent
+  that owns this Tool" (`catalog.rs:82-91,133-152`; `provider.rs:168-188`).
+- A routing host executes nothing itself; it forwards to the Agent you named
+  (`provider.rs:129-135`).
+- Contributions reach other hosts through a typed Tool manifest carrying the
+  provider identity and both schemas at manifest version 1
+  (`crates/nession-protocol/src/contracts/mcp/v1.rs:17,23-105`). A standalone host
+  adopts it at startup; a Server that cannot supply it leaves the baseline catalog
+  only — contributed Tools are never invented
+  (`crates/nession-mcp/src/standalone.rs:255-303`).
+- An offline owning Agent keeps its Tools listed and answers `unavailable`; an
+  unknown Agent or a Tool missing from that Agent's manifest is `not_found`; there
+  is never a cross-Agent fallback (`docs/architecture/mcp.md:384-390`).
+- Providers are never enumerated by `tools/list` or `tools/call`, and a rejected catalog
+  update keeps the previous generation (`lib.rs:27-35`).
+
+## Not provided
+
+No Resources beyond the published Skill files, and no Prompts, Tasks, subscriptions,
+terminal PTY streaming, previews or attach flow over MCP: attaching to a terminal is
+an interactive action, not a Tool (`docs/architecture/mcp.md:644-651`).
+
+## Provenance and version scope
+
+Read in this tree: `crates/nession-mcp/src/lib.rs`, `service.rs`, `catalog.rs`,
+`provider.rs`, `protocol.rs`, `tool.rs`, `error.rs`, `skills.rs`,
+`skill_assets.rs`, `standalone.rs`, `tools/mod.rs`,
+`crates/nession-protocol/src/contracts/mcp/v1.rs`,
+`crates/nession-agent/src/server/mcp.rs`, `crates/nession-claude-code/src/tools/mod.rs`,
+`docs/architecture/mcp.md`, `skills/nession/SKILL.md`, and the packaged
+`rmcp-3.9.0` model for the extension identifier.
+
+Verified against workspace version `1.1.0` (`Cargo.toml:23`), newest observed
+release tag `v1.1.0`; the endpoint reports that version in `initialize`
+(`crates/nession-mcp/src/service.rs:467-472`). The seventeen baseline Tools and the
+Skills wire surface (`skills/list`, `skills/get`, `resources/read`,
+`extensions["io.modelcontextprotocol/skills"]`) are this build's; any
+extension-contributed Tool you see is owned by one registered Agent and is
+versioned separately from this bundle.

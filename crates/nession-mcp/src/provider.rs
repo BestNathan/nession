@@ -24,6 +24,14 @@
 //! standalone host) does not execute the Tool; it advertises the owning Agent's
 //! already validated descriptor and forwards each call to the explicitly named
 //! Agent through [`crate::backend::NodeBackend::call_extension_tool`].
+//!
+//! ## A provider may also own a product Skill
+//!
+//! [`McpToolProvider::skill`] is the additive `#4579` seam: the same stable
+//! owner that contributes Tools may declare **at most one** product Skill, and
+//! there is no registration path that is independent of it. The default is
+//! `None`, so a provider that owns no Skill is unaffected. Skill semantics —
+//! validation, packaging and the wire shape — belong to [`crate::skills`].
 
 use std::sync::Arc;
 
@@ -32,6 +40,7 @@ use nession_protocol::contracts::mcp::v1::McpToolDescriptor;
 use serde_json::{Map, Value};
 
 use crate::error::ToolError;
+use crate::skills::{McpSkillContribution, SkillPackageError};
 use crate::tool::{ToolContext, ToolHandler};
 
 /// One contributed Tool: its advertised contract and the handler that serves
@@ -99,6 +108,21 @@ pub trait McpToolProvider: Send + Sync {
             .into_iter()
             .map(|handler| McpToolContribution::from_handler(handler, self.provider_name()))
             .collect())
+    }
+
+    /// The one product Skill this owner publishes (`#4579`).
+    ///
+    /// Called only when a host explicitly builds or reconfigures the catalog,
+    /// exactly like [`Self::contributions`], and never by a request handler. The
+    /// owner binds its identity and version to the bytes it approves;
+    /// [`crate::skills::compose`] validates them and derives the manifest, so an
+    /// advertised digest always comes from the packaged content.
+    ///
+    /// A provider that owns no Skill returns `Ok(None)` — the common case. An
+    /// `Err` rejects the whole candidate generation and the host keeps its
+    /// previous valid one.
+    fn skill(&self) -> Result<Option<McpSkillContribution>, SkillPackageError> {
+        Ok(None)
     }
 }
 

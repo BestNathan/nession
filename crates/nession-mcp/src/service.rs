@@ -31,8 +31,12 @@ use http_body_util::combinators::BoxBody;
 use http_body_util::{BodyExt, Empty};
 use nession_protocol::TokenVerifier;
 use rmcp::model::{
-    CacheScope, CallToolResponse, CallToolResult, ContentBlock, Implementation, ListToolsResult,
-    MetaObject, PaginatedRequestParams, ProtocolVersion, ServerCapabilities, ServerConfig,
+    CacheScope, CallToolResponse, CallToolResult, ContentBlock, GetSkillRequestMethod,
+    GetSkillRequestParams, GetSkillResult, Implementation, InitializeRequestParams,
+    InitializeResult, ListResourcesRequestMethod, ListResourcesResult, ListSkillsRequestMethod,
+    ListSkillsResult, ListToolsResult, MetaObject, PaginatedRequestParams, ProtocolVersion,
+    ReadResourceRequestMethod, ReadResourceRequestParams, ReadResourceResponse, ReadResourceResult,
+    ResourceContents, ServerCapabilities, ServerConfig,
 };
 use rmcp::service::{Peer, RequestContext};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
@@ -80,6 +84,12 @@ pub struct ServiceConfig {
     /// Empty disables Host validation; the host adapter derives a specific
     /// allowlist whenever the listener binds a concrete host.
     pub allowed_hosts: Vec<String>,
+    /// How many entries one `skills/list` or `resources/list` page carries.
+    ///
+    /// Pagination is a protocol obligation, not an optimization: a client must
+    /// be able to enumerate a bundle it never saw the size of. Listing is
+    /// bounded so no single response grows with the published knowledge.
+    pub page_size: usize,
 }
 
 impl ServiceConfig {
@@ -93,6 +103,7 @@ impl ServiceConfig {
             max_concurrent_calls: protocol::DEFAULT_MAX_CONCURRENT_CALLS,
             allowed_origins: Vec::new(),
             allowed_hosts: Vec::new(),
+            page_size: protocol::DEFAULT_PAGE_SIZE,
         }
     }
 
@@ -109,6 +120,9 @@ impl ServiceConfig {
         }
         if self.max_concurrent_calls == 0 {
             return Err(ServiceConfigError::InvalidConcurrency);
+        }
+        if self.page_size == 0 {
+            return Err(ServiceConfigError::InvalidPageSize);
         }
         Ok(())
     }
@@ -132,6 +146,9 @@ pub enum ServiceConfigError {
     /// The concurrency bound is zero.
     #[error("MCP max_concurrent_calls must be greater than zero")]
     InvalidConcurrency,
+    /// A list page would carry no entries, so it could never be advanced past.
+    #[error("MCP page_size must be greater than zero")]
+    InvalidPageSize,
     /// The composed Tool catalog did not satisfy the registry contract.
     #[error("MCP Tool registry is invalid: {0}")]
     InvalidRegistry(String),
@@ -236,6 +253,7 @@ impl McpService {
             context: Arc::clone(&context),
             calls: Arc::new(Semaphore::new(config.max_concurrent_calls)),
             tool_timeout: config.tool_timeout,
+            page_size: config.page_size,
             peer: Arc::new(std::sync::RwLock::new(None)),
         };
 
@@ -396,6 +414,8 @@ struct RegistryServer {
     context: Arc<ToolContext>,
     calls: Arc<Semaphore>,
     tool_timeout: Duration,
+    /// Entries per `skills/list` / `resources/list` page.
+    page_size: usize,
     /// The peer of the MCP session this handler serves, recorded on its first
     /// request so catalog-change notifications have a recipient. The factory
     /// installs a fresh slot per session; the template's is never written.
@@ -418,16 +438,67 @@ impl RegistryServer {
 
 impl ServerHandler for RegistryServer {
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        // The Skills extension is declared only when a bundle is actually
+        // published (`#4579`). The core bundle ships with this build, so in
+        // practice this is always on; a host that withheld every declared bundle
+        // would advertise Tools alone, exactly as before.
+        let published = !self.catalog.snapshot().skills().is_empty();
+        // The capability builder is type-state: each `enable_*` returns a distinct
+        // builder type, so the two shapes are built on their own branches.
+        //
+        // SEP-2640 builds on the base Resources primitive: a published Skill's
+        // files are served by `resources/read`, so declaring the extension without
+        // Resources would advertise an unservable promise.
+        // `resources/directory/read` is deliberately never declared: the manifests
+        // are static and `SKILL.md` routes its references directly.
+        let capabilities = if published {
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_skills()
+                .build()
+        } else {
+            ServerCapabilities::builder().enable_tools().build()
+        };
+        let mut instructions = String::from(
+            "Nession MCP: `nession_server_list_agents` answers from the Nession Server's cluster \
+             registry; `nession_agent_*` tools act on the explicitly named Agent node and never \
+             fall back to the host running MCP.",
+        );
+        if published {
+            instructions.push_str(
+                " This endpoint also publishes first-party product Skills: call `skills/list` \
+                 and read the entry for the capability you are about to operate before relying \
+                 on a Tool you have not used.",
+            );
+        }
+        ServerConfig::new(capabilities)
             .with_server_info(Implementation::new(
                 protocol::SERVER_NAME,
                 env!("CARGO_PKG_VERSION"),
             ))
-            .with_instructions(
-                "Nession MCP: `nession_server_list_agents` answers from the Nession Server's \
-                 cluster registry; `nession_agent_*` tools act on the explicitly named Agent \
-                 node and never fall back to the host running MCP.",
-            )
+            .with_instructions(instructions)
+    }
+
+    /// Answer an `initialize` with the capability set of the revision agreed.
+    ///
+    /// The Skills extension is a `2026-07-28` era contract, so a `2025-03-26` peer
+    /// must not be told this endpoint serves it: its response keeps exactly the
+    /// shape it has always had, Tools only. The version itself is still chosen by
+    /// the SDK's own `negotiate_initialize` — this only trims what is advertised
+    /// for the revision that came out of it.
+    async fn initialize(
+        &self,
+        request: InitializeRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<InitializeResult, McpError> {
+        context.peer.set_peer_info(request.clone());
+        let mut result = self.negotiate_initialize(&request)?;
+        if !serves_knowledge(Some(&result.protocol_version)) {
+            result.capabilities.resources = None;
+            result.capabilities.extensions = None;
+        }
+        Ok(result)
     }
 
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
@@ -508,6 +579,179 @@ impl ServerHandler for RegistryServer {
             }
         }))
     }
+
+    /// `skills/list`: one page of the published product Skills.
+    ///
+    /// Every entry is derived from the packaged bytes in this request's snapshot,
+    /// so the digests are the bytes `resources/read` will return. The result is
+    /// `CacheScope::Private`: the endpoint is authenticated and one principal's
+    /// registered capability set is another principal's information.
+    async fn list_skills(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListSkillsResult, McpError> {
+        self.remember_peer(&context);
+        if !serves_knowledge(context.protocol_version().as_ref()) {
+            // Advertised only for the revision that defines it.
+            return Err(McpError::method_not_found::<ListSkillsRequestMethod>());
+        }
+        // One generation per request: the revision, the page and the withheld
+        // roots all describe the same snapshot.
+        let snapshot = self.catalog.snapshot();
+        let revision = snapshot.revision();
+        let skills = snapshot.skills().clone();
+        let cursor = request.and_then(|params| params.cursor);
+        let mut result = skills
+            .skill_page(revision, cursor.as_deref(), self.page_size)
+            .map_err(|error| {
+                warn!(revision, reason = %error, "MCP skills/list refused a cursor");
+                McpError::invalid_params(error.to_string(), None)
+            })?;
+        result = result
+            .with_ttl_ms(protocol::KNOWLEDGE_TTL_MS)
+            .with_cache_scope(CacheScope::Private);
+        let mut meta = serde_json::Map::new();
+        meta.insert("nession/catalogRevision".to_string(), json!(revision));
+        if let Some(exclusions) = skills.exclusion_meta() {
+            // A withheld root is observable, never a silent omission.
+            meta.insert("nession/skillExclusions".to_string(), exclusions);
+        }
+        result.meta = Some(MetaObject(meta));
+        info!(
+            revision,
+            published = result.skills.len(),
+            withheld = skills.exclusions().len(),
+            "MCP product Skill listing served"
+        );
+        Ok(result)
+    }
+
+    /// `skills/get`: the entry for one published Skill root.
+    ///
+    /// The same shape `skills/list` returns for it, from the same snapshot.
+    async fn get_skill(
+        &self,
+        request: GetSkillRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<GetSkillResult, McpError> {
+        self.remember_peer(&context);
+        if !serves_knowledge(context.protocol_version().as_ref()) {
+            return Err(McpError::method_not_found::<GetSkillRequestMethod>());
+        }
+        let snapshot = self.catalog.snapshot();
+        let revision = snapshot.revision();
+        let Some(package) = snapshot
+            .skills()
+            .packages()
+            .iter()
+            .find(|package| package.entry_uri() == request.uri.as_str())
+        else {
+            // No filesystem or alternate-owner fallback: this generation either
+            // publishes a Skill at that URI or refuses.
+            warn!(uri = %request.uri, revision, "MCP skills/get refused: no published Skill");
+            return Err(McpError::invalid_params(
+                format!("no product Skill is published at {}", request.uri),
+                None,
+            ));
+        };
+        let mut result = package.get_result();
+        result = result
+            .with_ttl_ms(protocol::KNOWLEDGE_TTL_MS)
+            .with_cache_scope(CacheScope::Private);
+        result.meta = Some(MetaObject(serde_json::Map::from_iter([(
+            "nession/catalogRevision".to_string(),
+            json!(revision),
+        )])));
+        Ok(result)
+    }
+
+    /// `resources/list`: the base Resources obligation this endpoint took on
+    /// when it published Skills (`#4579`).
+    async fn list_resources(
+        &self,
+        request: Option<PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ListResourcesResult, McpError> {
+        self.remember_peer(&context);
+        if !serves_knowledge(context.protocol_version().as_ref()) {
+            return Err(McpError::method_not_found::<ListResourcesRequestMethod>());
+        }
+        // One generation per request, so a cursor can never mix two of them.
+        let snapshot = self.catalog.snapshot();
+        let revision = snapshot.revision();
+        let skills = snapshot.skills().clone();
+        let cursor = request.and_then(|params| params.cursor);
+        let mut result = skills
+            .resource_page(revision, cursor.as_deref(), self.page_size)
+            .map_err(|error| {
+                warn!(revision, reason = %error, "MCP resources/list refused a cursor");
+                McpError::invalid_params(error.to_string(), None)
+            })?;
+        result = result
+            .with_ttl_ms(protocol::KNOWLEDGE_TTL_MS)
+            .with_cache_scope(CacheScope::Private);
+        Ok(result)
+    }
+
+    /// `resources/read`: the exact packaged bytes behind one manifest entry.
+    ///
+    /// Reads come only from the immutable snapshot this request took, so a
+    /// reconfiguration that lands mid-flight cannot return different bytes than
+    /// the digest the client already verified.
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, McpError> {
+        self.remember_peer(&context);
+        if !serves_knowledge(context.protocol_version().as_ref()) {
+            return Err(McpError::method_not_found::<ReadResourceRequestMethod>());
+        }
+        let snapshot = self.catalog.snapshot();
+        let Some(package) = snapshot.skills().package_for_uri(&request.uri) else {
+            warn!(uri = %request.uri, "MCP resources/read refused: not a published file");
+            return Err(McpError::resource_not_found(
+                format!("{} is not a published Nession knowledge file", request.uri),
+                None,
+            ));
+        };
+        let Some(contents) = package.read_result(&request.uri) else {
+            // `validate` proved these bytes UTF-8 at packaging time.
+            warn!(uri = %request.uri, "MCP resources/read refused: packaged content unreadable");
+            return Err(McpError::internal_error(
+                "a published knowledge file could not be read as UTF-8 text".to_string(),
+                None,
+            ));
+        };
+        info!(uri = %request.uri, owner = package.owner_id(), bytes = contents_len(&contents), "MCP knowledge file served");
+        Ok(ReadResourceResult::new(contents)
+            .with_ttl_ms(protocol::KNOWLEDGE_TTL_MS)
+            .with_cache_scope(CacheScope::Private)
+            .into())
+    }
+}
+
+/// Whether this revision carries the published-knowledge surface (`#4579`).
+///
+/// ISO dates compare lexically the same as chronologically, which is how the
+/// SDK itself orders revisions. An unknown version is treated as legacy: a
+/// client that has not declared a revision gets the surface it was advertised,
+/// which is Tools alone.
+fn serves_knowledge(version: Option<&ProtocolVersion>) -> bool {
+    version.is_some_and(|version| version.as_str() >= ProtocolVersion::V_2026_07_28.as_str())
+}
+
+/// The byte count of one served knowledge file, for the access log only.
+fn contents_len(contents: &[ResourceContents]) -> usize {
+    contents
+        .iter()
+        .map(|content| match content {
+            ResourceContents::TextResourceContents { text, .. } => text.len(),
+            ResourceContents::BlobResourceContents { blob, .. } => blob.len(),
+            _ => 0,
+        })
+        .sum()
 }
 
 fn execution_timeout(name: &str) -> ToolError {

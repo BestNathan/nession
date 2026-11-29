@@ -1,0 +1,123 @@
+---
+name: nession-claude
+description: The exact capability boundary of Nession's Claude Tools — what the six nession_claude_* Tools support, what they refuse, and what Claude Code can do that Nession deliberately does not expose. Read this before assuming any operation exists.
+---
+
+# Capability boundaries
+
+An agent's most expensive mistake here is confidence about an operation nobody
+shipped. This file is the list. It is written as three columns: **supported**,
+**refused by design**, and **not exposed at all** (Claude Code may do it; Nession
+gives you no Tool for it).
+
+## Supported by the six Tools
+
+| Operation | How |
+|---|---|
+| Observe live state of one named Session | `nession_claude_status`: process, activity, `waiting_for`, verified `conversation_id`, how it was observed |
+| Start a fresh conversation in that Session | `nession_claude_enter` with `mode: "new"` and no `conversation_id` |
+| Resume one explicitly selected conversation | `nession_claude_enter` with `mode: "resume"` and that `conversation_id` |
+| Send exactly one prompt line | `nession_claude_submit` with the verified `conversation_id` |
+| Enumerate the conversations visible to that Session | `nession_claude_list_conversations`, with opaque cursor pagination |
+| Read one conversation's ordered timeline | `nession_claude_get_conversation` (messages, tool calls with paired results, bounded payloads) |
+| Read raw JSONL, including unknown record types | `nession_claude_get_transcript` in page mode |
+| Fetch a large record in bounded chunks | `nession_claude_get_transcript` in record mode, by the page's `record_ref` |
+
+Arguments are exactly what the advertised schema declares. Every Tool requires
+`agent_id` and `session_id`, rejects an unknown extra key
+(`additionalProperties: false`), and refuses a blank string.
+
+## Refused by design (the Tool exists and answers "no")
+
+These are answers, not bugs. A refusal means nothing was sent.
+
+- A target on another Agent: *"this Claude provider is Agent '…', not '…'"*.
+- A Session id that is not `agent_id:session_name`.
+- `mode: "new"` **with** a `conversation_id` — the Agent chooses a new identity.
+- `mode: "resume"` **without** a non-blank `conversation_id`.
+- A submit whose `conversation_id` is not the currently verified one —
+  re-read status, then address the actual conversation.
+- A multi-line or empty `prompt` — one call cannot submit multiple prompts.
+- Entering while Claude is running but not **verifiably idle**: Nession never
+  redirects a busy or waiting Claude and never creates a second transcript
+  writer.
+- Submitting when the process state, activity or observation is `unknown`.
+- Submitting when the input box is not verifiably ready, or already holds
+  unsubmitted text — the composer observation gates sending and refuses instead
+  of concatenating onto someone's draft.
+- Entering a Session whose Claude would run inside a managed Sandbox execution,
+  because Workspace Trust cannot be prepared against the in-sandbox root.
+- Launching when Workspace Trust could not be prepared first: the refusal
+  arrives as `status: "refused"` and no command is sent.
+- A read that cannot be scoped: `state: "unavailable"`, never an empty list and
+  never another conversation.
+- Reading an id you named that is not visible to that Session: `not_found`,
+  with **no** substitution of the binding or the newest transcript.
+
+## Not exposed by Nession at all
+
+Claude Code may support these in its own terminal. There is **no** Nession Claude
+Tool for them, so do not assume one, do not "try the obvious name", and do not
+describe them as available.
+
+| You might expect | Reality in this build |
+|---|---|
+| Interrupt or cancel a running turn | no Tool. Only reading and one-line submits exist; there is no key-level or interrupt surface |
+| Approve a permission, trust or provider dialog | no Tool. The composer gate refuses instead of guessing |
+| Send an arbitrary in-process command | no argument accepts one. `enter` is the only path that sends a command into a running Claude, and it composes that command itself (`/clear` for a fresh conversation, `/resume <id>` for the named one) |
+| Choose or change the model | not exposed |
+| Session create/kill, rename, resize, terminal attach | none of these belong to this capability. Create and kill exist as core Tools (`nession_agent_create_session`, `nession_agent_kill_session`) owned by the core `nession` Skill — see `references/lifecycle.md`; renaming, resizing and attach are not MCP Tools at all, and the Claude capability has no fallback for them |
+| Read or write files in the workspace | not this capability. File ownership lives with the Agent/Session surface |
+| Read Claude's Auto Memory, or the Configuration view | served to Nession's own Web workspace, not published as a Claude MCP Tool |
+| Add / update / remove an MCP server in Claude's config, or "Connect Nession" into Claude | the Claude Code Workspace owns that as a typed client integration; no MCP Tool performs the mutation |
+| Install, update or remove a Claude plugin or Skill | not exposed |
+| Rename, archive, fork, export or delete a conversation | not exposed. Identity and history are read-only |
+| List transcripts, or a subagent's transcript, without already naming it | the transcript Tool requires exactly one of `conversation_id` / `transcript_id`; there is no newest or implicit selection over MCP |
+| Machine-wide scan of every Claude conversation on the node | impossible: reads are always scoped to one named Session |
+| Wait/poll with a server-side long-poll, or a submit that returns Claude's answer | `submit` reports the **delivery phase only**. Reading the result is a separate read |
+| Force past a refusal (`force`, `ignore_state`, retry-until-accepted) | no such argument exists, by design |
+
+## The boundary between upstream and adapter
+
+Ask two different questions:
+
+1. **Can Claude Code do it?** Upstream's own documentation answers that. Nession
+   does not restate or override it.
+2. **Can I do it *through Nession*?** Only the advertised Tool schemas answer
+   that, and this build advertises six. Anything else is stated as unavailable,
+   never approximated by a cleverer call.
+
+Two consequences worth internalizing:
+
+- **Configured is not loaded.** The Claude Code Workspace can show what Claude's
+  configuration *declares*, but nothing proves a running Claude session loaded
+  it. Nession reports that as unknown rather than claiming it.
+- **Sent is not answered, and running is not delivered.** A successful
+  `enter` proves a conversation identity, not that any prompt was processed. A
+  `status` of `running` proves a process, not a delivery. Only read-back proves
+  a delivery, and only the conversation proves an answer.
+
+## Provenance and version scope
+
+Repository paths read for this reference:
+
+- `crates/nession-claude-code/src/tools/mod.rs` and each Tool module
+  (`nession_claude_status.rs`, `nession_claude_enter.rs`,
+  `nession_claude_submit.rs`, `nession_claude_list_conversations.rs`,
+  `nession_claude_get_conversation.rs`, `nession_claude_get_transcript.rs`) —
+  names, required arguments, `deny_unknown_fields`, refusal messages
+- `crates/nession-claude-code/src/{control,composer,workspace_trust,plugin,memory,resolution,process}.rs`
+- `crates/nession-agent/src/claude_control.rs` — the observed precondition gates
+  and their exact refusal details
+- `crates/nession-mcp/src/{catalog,provider,skills}.rs`,
+  `crates/nession-mcp/src/tools/mod.rs`
+- `docs/architecture/claude-code-mcp.md` (MCP client integration, "Not
+  provided"), `docs/architecture/mcp.md` (extension-contributed Tools)
+- `crates/nession-agent/tests/integration/mcp.rs` — the advertised Tool names
+
+Verified against the workspace at version `1.1.0` (latest release `v1.1.0`). The
+boundary above is this build's boundary: four read Units projected as Tools,
+three live-control Tools, and no path for interrupt, approval, arbitrary
+commands, or configuration mutation. An argument, Tool or state named here and
+not present in your client's `tools/list` is a version difference — re-read the
+catalog rather than assuming.
