@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "4caada5deaa4e8a29d87873c7b249028711d1e9c72c9d7fe96f5b7cdc4e29b65",
+  "run_id": 46253890785,
+  "run_attempt": 1,
+  "issue": 4761,
+  "criterion": "SC-03",
+  "criterion_text": "Duplicate, invalid input, unsupported peer, metadata failure, Project binding failure, timeout and same-name recreation do not silently succeed or mutate foreign incarnation; typed failure/partial recovery follows #4081/#3910; supported MCP hosting modes route through canonical Server and preserve metadata without direct fallback.",
+  "stage": "staging",
+  "target_sha": "8352f400c53f0de978f56bf4b15675d40f9aa1cd",
+  "contract_sha256": "22c225e3f20cb8ee2ac97f4e972b64f09c0f0669d8576c3e81442d749a26da3f",
+  "case_revision": "8352f400c53f0de978f56bf4b15675d40f9aa1cd",
+  "case_tree_sha": "1ca5946c53aff8c50cd1c555ea35623c70767a09",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-29T10:49:09.252Z",
+  "finished_at": "2026-11-29T10:55:06.673Z",
+  "duration_ms": 357420,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Duplicate, invalid, unsupported-peer and partial Project creates fail truthfully without mutating a foreign or live incarnation",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA 8352f400c53f0de978f56bf4b15675d40f9aa1cd: invalid/owner-written metadata was refused before the backend; an unsupported peer or unconfirmed/malformed/foreign committed record produced an explicit partial outcome naming the created Session and requiring readback, never a successful create with the field silently dropped"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA 8352f400c53f0de978f56bf4b15675d40f9aa1cd: the real Server + Agent duplicate-name Project create was refused and the live incarnation kept its instance identity and revision-1 metadata; the Agent owner tests prove metadata-write failure removes only the attempt's Session/binding and same-name recreation is fenced to its own incarnation"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA 8352f400c53f0de978f56bf4b15675d40f9aa1cd: a Managed create on an Agent without a Sandbox runtime was refused with no tmux Session created, and a Managed success that did not confirm the prepared workspace was a partial outcome with the context marked failed, closing the previous silent Native fallback for the relayed managed payload"
+        }
+      ],
+      "duration_ms": 345056,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46253890785,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "8259b0b9671e97cd6331ad83ff75f40296bd4859",
+      "head_branch": "main",
+      "workflow_id": 378275235,
+      "dispatch_binding": {
+        "target_sha": "8352f400c53f0de978f56bf4b15675d40f9aa1cd",
+        "stage": "staging",
+        "issue": 4761,
+        "criterion": "SC-03",
+        "job_id": 141318048705,
+        "step_number": 4
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46253890785",
+    "record_path": "runs/2026-11-29/46253890785-1/4761/SC-03.json",
+    "source_result_sha256": "1038c74675966a7f4c4c62ebc1ea270132fd36decdbc3bff4d084be915857e1b"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46253890785-1",
+    "sha256": "1038c74675966a7f4c4c62ebc1ea270132fd36decdbc3bff4d084be915857e1b",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46253890785",
+    "durability": "time-limited; object archival not configured"
+  }
+}
