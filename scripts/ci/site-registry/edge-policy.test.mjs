@@ -24,12 +24,17 @@ function request(extra = {}) {
 
 test('rendered policy matches the checked-in fixture and the reviewed allowlist', () => {
   assert.deepEqual(policy, loadFixturePolicy());
-  assert.deepEqual(policy.public.map(entry => entry.host), ['staging-mcp-nession.bestnathan.top']);
-  assert.equal(policy.public[0].path, '/mcp');
-  assert.equal(policy.public[0].pathType, 'Exact');
-  assert.equal(policy.public[0].originTls, 'full-strict');
-  assert.equal(policy.public[0].authentication, 'required');
-  assert.deepEqual(policy.public[0].backend, { service: 'nession-mcp-staging', port: 9090 });
+  assert.deepEqual(policy.public.map(entry => entry.host),
+    ['mcp-nession.bestnathan.top', 'staging-mcp-nession.bestnathan.top']);
+  const staging = policy.public.find(entry => entry.host === 'staging-mcp-nession.bestnathan.top');
+  assert.equal(staging.path, '/mcp');
+  assert.equal(staging.pathType, 'Exact');
+  assert.equal(staging.originTls, 'full-strict');
+  assert.equal(staging.authentication, 'required');
+  assert.deepEqual(staging.backend, { service: 'nession-mcp-staging', port: 9090 });
+  const production = policy.public.find(entry => entry.host === 'mcp-nession.bestnathan.top');
+  assert.deepEqual(production.backend, { service: 'nession-mcp-production', port: 9090 });
+  assert.equal(production.originTls, 'full-strict');
   for (const host of policy.privateHosts) {
     assert.ok(!host.endsWith('.nhome.local'), 'nhome.local is out of scope');
     assert.ok(!policy.public.some(entry => entry.host === host));
@@ -48,6 +53,11 @@ test('approved MCP request passes with exact host, SNI, path and Cloudflare sour
   const result = evaluateEdgeRequest(policy, request(), { cloudflareCidrs: cfCidrs });
   assert.equal(result.decision, 'allow');
   assert.deepEqual(result.backend, { service: 'nession-mcp-staging', port: 9090 });
+  const production = evaluateEdgeRequest(policy, request({
+    host: 'mcp-nession.bestnathan.top', sni: 'mcp-nession.bestnathan.top'
+  }), { cloudflareCidrs: cfCidrs });
+  assert.equal(production.decision, 'allow');
+  assert.deepEqual(production.backend, { service: 'nession-mcp-production', port: 9090 });
   const queryToken = evaluateEdgeRequest(policy, request({ path: '/mcp?token=x' }), { cloudflareCidrs: cfCidrs });
   assert.equal(queryToken.decision, 'allow');
   const upper = evaluateEdgeRequest(policy, request({
@@ -65,7 +75,7 @@ test('private and unknown Nession hosts are denied with no private-route fallbac
     'staging-nession.bestnathan.top', 'staging.nession.bestnathan.top',
     'nession.bestnathan.top', 'agent-nession.bestnathan.top',
     'ui.nession.bestnathan.top', 'preprod-agent-nession.bestnathan.top',
-    'mcp-nession.bestnathan.top', 'evil.bestnathan.top', 'nession.example.com'
+    'evil.bestnathan.top', 'nession.example.com'
   ]) {
     const result = evaluateEdgeRequest(policy, request({ host, sni: host }), { cloudflareCidrs: cfCidrs });
     assert.equal(result.decision, 'deny', host);

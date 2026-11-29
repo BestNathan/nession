@@ -4,6 +4,19 @@
   "zone": "bestnathan.top",
   "public": [
     {
+      "site": "production-mcp",
+      "host": "mcp-nession.bestnathan.top",
+      "path": "/mcp",
+      "pathType": "Exact",
+      "backend": {
+        "service": "nession-mcp-production",
+        "port": 9090
+      },
+      "originTls": "full-strict",
+      "authentication": "required"
+    },
+    {
+      "site": "staging-mcp",
       "host": "staging-mcp-nession.bestnathan.top",
       "path": "/mcp",
       "pathType": "Exact",
