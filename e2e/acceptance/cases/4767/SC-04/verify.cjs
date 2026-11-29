@@ -112,29 +112,6 @@ async function liveBody({ evidence }) {
         '); enter(new) answered ' + first.status + ' for id ' + id1 + ' and status verified that id; a direct conversation_id read needed no Session and returned the seeded page',
     });
 
-    // A shell cwd change, then resume the same conversation from the new cwd.
-    await exitClaude(stack);
-    const other = path.join(stack.dir, 'other-cwd');
-    fs.mkdirSync(other, { recursive: true });
-    stack.sendLiteral('cd ' + other);
-    stack.sendLiteral('pwd');
-    await waitFor('the shell cwd to move', () => {
-      return stack.capture().includes(other) ? true : null;
-    }, { timeoutMs: 20_000, intervalMs: 500 });
-    const resumed = enterAccepted(await enter(stack, 'resume', id1), 'enter(resume)');
-    // An in-process resume reply may still name the previous conversation
-    // while the command settles; status is the authority for the requested id.
-    await settleClaude(stack, { expectedConversationId: id1 });
-    const afterCwd = await status(stack);
-    assert.equal(afterCwd.conversation_id, id1, 'status lost the actual id after a cwd change');
-    assert.equal((await directRead(stack, id1)).state, 'ready');
-    evidence.push({
-      type: 'runtime',
-      value: 'after exiting Claude, changing the Session shell cwd to ' + other +
-        ', and resuming (enter answered ' + resumed.status + '), status still observed ' + id1 +
-        ' and its direct read stayed ready',
-    });
-
     // Controlled /clear: the in-process path must observe a new actual id.
     const cleared = enterAccepted(await enter(stack, 'new'), 'in-process /clear');
     const id2 = enteredId(cleared, 'in-process /clear');
@@ -160,7 +137,10 @@ async function liveBody({ evidence }) {
         '; the direct read of ' + id1 + ' remained ready',
     });
 
-    // /resume back to the persisted conversation.
+    // Controlled /resume back to the persisted conversation. Claude Code
+    // scopes an in-process /resume to the current project directory, so this
+    // runs before the cwd change; the external resume across a changed cwd
+    // follows it.
     const back = enterAccepted(await enter(stack, 'resume', id1), 'enter(resume)');
     await settleClaude(stack, { expectedConversationId: id1 });
     assert.equal((await status(stack)).conversation_id, id1);
@@ -171,6 +151,28 @@ async function liveBody({ evidence }) {
       type: 'runtime',
       value: 'controlled /resume (enter answered ' + back.status + ') returned status and the Session selector to ' + id1 +
         ' with a ready page; both ids were observed, not inferred from recency',
+    });
+
+    // A shell cwd change, then resume the same conversation from the new cwd
+    // through the external launch path.
+    await exitClaude(stack);
+    const other = path.join(stack.dir, 'other-cwd');
+    fs.mkdirSync(other, { recursive: true });
+    stack.sendLiteral('cd ' + other);
+    stack.sendLiteral('pwd');
+    await waitFor('the shell cwd to move', () => {
+      return stack.capture().includes(other) ? true : null;
+    }, { timeoutMs: 20_000, intervalMs: 500 });
+    const resumed = enterAccepted(await enter(stack, 'resume', id1), 'enter(resume)');
+    await settleClaude(stack, { expectedConversationId: id1 });
+    const afterCwd = await status(stack);
+    assert.equal(afterCwd.conversation_id, id1, 'status lost the actual id after a cwd change');
+    assert.equal((await directRead(stack, id1)).state, 'ready');
+    evidence.push({
+      type: 'runtime',
+      value: 'after exiting Claude, changing the Session shell cwd to ' + other +
+        ', and resuming (enter answered ' + resumed.status + '), status still observed ' + id1 +
+        ' and its direct read stayed ready',
     });
 
     // Record the installed CLI's observed external-command semantics.
