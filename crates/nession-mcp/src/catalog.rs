@@ -329,6 +329,55 @@ impl McpCatalog {
         Self::from_manifest_with_skills(manifest, &[])
     }
 
+    /// The same advertised catalog, plus these already-verified Skill bundles.
+    ///
+    /// This is what a hosted Mode B (standalone) uses after fetching and
+    /// verifying packages from its Server: the Tool descriptors are the routed
+    /// manifest, and each bundle is carried by a [`crate::provider::SkillBundleProvider`].
+    pub fn from_manifest_with_skill_bundles(
+        manifest: &McpToolManifest,
+        bundles: &[crate::skills::McpSkillContribution],
+    ) -> Result<Self, CatalogError> {
+        Self::with_providers(&Self::manifest_and_bundle_providers(manifest, bundles)?)
+    }
+
+    /// Swap in another host's manifest plus this host's verified Skill bundles.
+    ///
+    /// Ordered exactly like [`Self::from_manifest_with_skill_bundles`], so a
+    /// refresh publishes the same shape the host started with.
+    pub fn reconfigure_from_manifest(
+        &self,
+        manifest: &McpToolManifest,
+        bundles: &[crate::skills::McpSkillContribution],
+    ) -> Result<Arc<CatalogSnapshot>, CatalogError> {
+        self.reconfigure(&Self::manifest_and_bundle_providers(manifest, bundles)?)
+    }
+
+    /// The routed Tool descriptors of `manifest` plus one provider per verified
+    /// bundle, in the composition order both constructors above share.
+    fn manifest_and_bundle_providers(
+        manifest: &McpToolManifest,
+        bundles: &[crate::skills::McpSkillContribution],
+    ) -> Result<Vec<Arc<dyn McpToolProvider>>, CatalogError> {
+        if !manifest.is_supported() {
+            return Err(CatalogError::UnsupportedManifest(manifest.manifest_version));
+        }
+        let contributions = manifest
+            .tools
+            .iter()
+            .cloned()
+            .map(crate::provider::McpToolContribution::routed)
+            .collect();
+        let mut providers: Vec<Arc<dyn McpToolProvider>> = Vec::with_capacity(bundles.len() + 1);
+        for bundle in bundles {
+            providers.push(Arc::new(crate::provider::SkillBundleProvider::new(
+                bundle.clone(),
+            )));
+        }
+        providers.push(Arc::new(StaticProvider { contributions }));
+        Ok(providers)
+    }
+
     /// The same advertised catalog, plus the Skills this host owns locally.
     ///
     /// A host that routes another host's Tool manifest cannot receive a product
