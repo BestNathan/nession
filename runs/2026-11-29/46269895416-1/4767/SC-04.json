@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "5ec954dbcb01f56d6745820e23823ee8f3d39d3967cee51acc9c3c50c194beba",
+  "run_id": 46269895416,
+  "run_attempt": 1,
+  "issue": 4767,
+  "criterion": "SC-04",
+  "criterion_text": "With existing isolated real Claude control fixture and supported CLI, status observes actual conversation ID on start and external/manual or controlled /clear and /resume, across cwd change, with no transcript yet; session-selector reads select latest verified ID without falling back to previous transcript, direct old-ID reads remain valid; stale submit/instance/control refusal holds. Record installed version and observed /compact and supported fork semantics; use actual observed IDs, not guessed commands. No production credential exposure; if actual provider lane unavailable, keep real lifecycle acceptance pending and provision approved isolated lane before claiming pass.",
+  "stage": "staging",
+  "target_sha": "39f2f747f6087857dccef4fc7fba6f7c8b43f912",
+  "contract_sha256": "a72e3a94770b945fd15e68ab74245fa59110a6ead8425355fdb2fb0397b6784a",
+  "case_revision": "39f2f747f6087857dccef4fc7fba6f7c8b43f912",
+  "case_tree_sha": "dbf113ad1a7d49e6e17fcc44e71cb32a0962f423",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-29T14:01:11.239Z",
+  "finished_at": "2026-11-29T14:02:17.321Z",
+  "duration_ms": 66082,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "A real 2.1.312 (Claude Code) CLI was observed through status at start, after a shell cwd change + resume, and after controlled /clear and /resume: the Session selector followed the verified current id (pending for the fresh /clear, ready for the resumed transcript) and never fell back, direct reads of old ids stayed valid, and stale submit/instance writes were refused",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA 39f2f747f6087857dccef4fc7fba6f7c8b43f912: CLI 2.1.312 (resolved 2.1.312 (Claude Code)); enter(new) answered pending for id d44ceb28-53b6-46a8-b46a-00bb158cde70 and status verified that id; a direct conversation_id read needed no Session and returned the seeded page"
+        },
+        {
+          "type": "runtime",
+          "value": "controlled /clear moved status to 36bdd4a3-9ca1-452b-943d-cbd904cc4e47; the Session selector returned 36bdd4a3-9ca1-452b-943d-cbd904cc4e47 in state ready and never d44ceb28-53b6-46a8-b46a-00bb158cde70; the direct read of d44ceb28-53b6-46a8-b46a-00bb158cde70 remained ready"
+        },
+        {
+          "type": "runtime",
+          "value": "controlled /resume (enter answered entered) returned status and the Session selector to d44ceb28-53b6-46a8-b46a-00bb158cde70 with a ready page; both ids were observed, not inferred from recency"
+        },
+        {
+          "type": "runtime",
+          "value": "after exiting Claude, changing the Session shell cwd to /tmp/nession-3779-live-fssTOe/other-cwd, and resuming (enter answered entered), status still observed d44ceb28-53b6-46a8-b46a-00bb158cde70 and its direct read stayed ready"
+        },
+        {
+          "type": "runtime",
+          "value": "CLI 2.1.312 (Claude Code) external semantics: /compact=observed id d44ceb28-53b6-46a8-b46a-00bb158cde70 activity idle; fork=advertised via --fork-session; not driven by the interactive Session contract; evidence comes from the installed binary, not a version allowlist"
+        },
+        {
+          "type": "runtime",
+          "value": "a submit addressed to stale id 36bdd4a3-9ca1-452b-943d-cbd904cc4e47 while the verified current id was d44ceb28-53b6-46a8-b46a-00bb158cde70 was refused without sending"
+        },
+        {
+          "type": "runtime",
+          "value": "a kill naming a stale Session instance was refused as conflict and the live Claude process remained running"
+        }
+      ],
+      "duration_ms": 60169,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46269895416,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "39f2f747f6087857dccef4fc7fba6f7c8b43f912",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46269895416",
+    "record_path": "runs/2026-11-29/46269895416-1/4767/SC-04.json",
+    "source_result_sha256": "fa78a85adb36c881589a3e4e080211509029f5203f6b5750bb1467f4a6630d23"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46269895416-1",
+    "sha256": "fa78a85adb36c881589a3e4e080211509029f5203f6b5750bb1467f4a6630d23",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46269895416",
+    "durability": "time-limited; object archival not configured"
+  }
+}
