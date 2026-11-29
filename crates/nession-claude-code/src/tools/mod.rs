@@ -5,6 +5,11 @@
 //! [`crate::control::ClaudeControl`] for live control, and to the Agent's
 //! existing Conversation/Transcript Protocol Units through
 //! [`crate::conversation_reader::ClaudeConversationReader`] for reads.
+//!
+//! The same provider also declares the capability's **one product Skill**
+//! (`#4579`): the Claude owner publishes `nession-claude` from the bundle owned by
+//! [`crate::skill_assets`], bound to this same stable provider identity. Six
+//! Tools, one Skill — the number of Tools says nothing about the number of Skills.
 
 pub mod nession_claude_enter;
 pub mod nession_claude_get_conversation;
@@ -16,6 +21,7 @@ pub mod nession_claude_submit;
 use std::sync::Arc;
 
 use nession_mcp::provider::{McpToolProvider, ToolProviderError};
+use nession_mcp::skills::{McpSkillContribution, SkillPackageError};
 use nession_mcp::tool::non_empty;
 use nession_mcp::{ToolError, ToolHandler};
 
@@ -79,7 +85,17 @@ impl ClaudeCodeToolProvider {
 
 impl McpToolProvider for ClaudeCodeToolProvider {
     fn provider_name(&self) -> &str {
-        "claude-code"
+        crate::skill_assets::CLAUDE_SKILL_OWNER
+    }
+
+    /// The Claude capability's one product Skill (`#4579`).
+    ///
+    /// It is declared here, by the owner of the Tools, under the same identity —
+    /// there is no second registration path a host could forget to wire. The bytes
+    /// are this build's packaged bundle, so an Agent that carries this Extension
+    /// also carries the knowledge that explains how to use it correctly.
+    fn skill(&self) -> Result<Option<McpSkillContribution>, SkillPackageError> {
+        Ok(Some(crate::skill_assets::claude_contribution()))
     }
 
     fn tools(&self) -> Result<Vec<Arc<dyn ToolHandler>>, ToolProviderError> {
