@@ -3,15 +3,19 @@
 # #4719 parallel-gateway cutover: the public path is now Cloudflare Full (strict)
 # -> HK (TLS with the dedicated HK public certificate) -> private Higress HTTP
 # :31693. HK forwards HTTP for the exact /mcp path, so this Ingress must not
-# redirect HTTP to HTTPS; the redirect was removed for the cutover and the
-# legacy `tls` block + sealed-tls.json remain intact for rollback and the
-# separate #4588 Origin CA retirement. Do not remove the TLS block or
-# sealed-tls.json until a valid cross-repo retirement receipt exists.
+# redirect HTTP to HTTPS. The redirect annotation is explicitly "false": an
+# absent annotation is not equivalent because the Higress controller re-adds
+# `ssl-redirect: true` for a TLS Ingress (observed after #4742: ArgoCD synced
+# the annotation-less manifest but the live Ingress kept/regained true and the
+# public /mcp still returned 308). The legacy `tls` block + sealed-tls.json
+# remain intact for rollback and the separate #4588 Origin CA retirement. Do
+# not remove the TLS block or sealed-tls.json until a valid cross-repo
+# retirement receipt exists.
 #
 # The previous CF -> HK:80 -> Higress:32077 no-SNI path depended on both the
 # `tls` block and `ssl-redirect`; it is superseded for this host by the
-# Full (strict) HK:443 path. Re-adding the annotation or reverting the CF
-# Configuration Rule restores the legacy behavior during rollback.
+# Full (strict) HK:443 path. Setting the annotation back to "true" or reverting
+# the CF Configuration Rule restores the legacy behavior during rollback.
 # The backend accepts only authenticated /mcp requests; do not expose root.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -24,7 +28,9 @@ metadata:
   annotations:
     higress.io/domain: "staging-mcp-nession.bestnathan.top"
     # The public edge terminates TLS at HK; the private HK -> Higress hop is
-    # HTTP and must not redirect (#4719). Legacy TLS material stays below.
+    # HTTP and must not redirect (#4719). Explicit "false" is required:
+    # omitting the annotation lets Higress restore true for a TLS Ingress.
+    higress.io/ssl-redirect: "false"
     # Long-running MCP HTTP streaming may otherwise be cut by a short proxy
     # timeout. Keep the established Nession Higress timeout convention.
     higress.io/upstream-read-timeout: "86400"
