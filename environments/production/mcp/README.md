@@ -51,5 +51,11 @@ production Server/Agent/UI workload is touched.
 
 The backend credential references `nession-secret/auth-token` directly; the
 inbound credential is `nession-mcp-inbound-production/token`. No staging
-ciphertext or credential is reused. Bearer only until query-token log
-redaction is verified; do not enable query credentials.
+ciphertext or credential is reused.
+
+Owner decision (#4751, linked from #4529): the exact `?token=...` query
+credential is enabled in addition to Bearer. HK nginx logs `$uri` only and the
+MCP service strips the query after authentication without logging the request
+target. **Known and accepted:** the shared Higress gateway access log `path`
+field may include the query string until the owner replaces this mechanism;
+Higress logs must not be treated as credential-free, and never commit a token.

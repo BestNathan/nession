@@ -2,8 +2,17 @@
 [mcp]
 listen_address = "0.0.0.0:9090"
 path = "/mcp"
-# Begin with Bearer; enable query credentials only after log-redaction checks.
-allow_query_token = false
+# Owner decision (#4751, linked from #4529): enable an exact `?token=...`
+# credential for clients that cannot set Authorization. Bearer stays supported
+# and anonymous access remains denied.
+#
+# Verified before enabling: HK nginx logs `$uri` only (no query), and the MCP
+# service strips the credential-bearing query after authentication and never
+# logs the request target. KNOWN AND ACCEPTED by the owner: the shared Higress
+# gateway access-log `path` field may include the query string until the owner
+# replaces this mechanism; do not add a token to this file or to Git, and do
+# not treat Higress logs as a credential-free surface.
+allow_query_token = true
 allowed_hosts = [
   "mcp-nession.bestnathan.top",
   "nession-mcp-production",
