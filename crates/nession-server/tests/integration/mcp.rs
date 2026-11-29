@@ -296,6 +296,8 @@ async fn answer_command(
             "warnings": [],
             "sessions": payload.get("sessions").cloned().unwrap_or(json!([])),
             "stale_agents": [],
+            "instance_id": payload.get("instance_id").cloned().unwrap_or(Value::Null),
+            "metadata": payload.get("metadata").cloned().unwrap_or(Value::Null),
         }
     });
     let _ = sink.send(WsMessage::Text(response.to_string())).await;
@@ -698,7 +700,25 @@ async fn embedded_mcp_project_tools_use_server_ownership() {
                         .lock()
                         .expect("sessions")
                         .push(name.to_string());
-                    answer_command(&mut agent_sink, &frame, json!({ "session_name": name })).await;
+                    // The fake Agent echoes the normalized initial context it
+                    // received, so a successful MCP reply proves the field
+                    // crossed the Server-embedded host boundary (#4761).
+                    let initial = parsed["payload"]["initial_metadata"].clone();
+                    let mut answer = json!({
+                        "session_name": name,
+                        "instance_id": "instance-embedded"
+                    });
+                    if initial.is_object() {
+                        answer["metadata"] = json!({
+                            "revision": 1,
+                            "title": initial["title"].clone(),
+                            "description": initial["description"].clone(),
+                            "tags": initial["tags"].clone(),
+                            "created_at": 1,
+                            "updated_at": 1
+                        });
+                    }
+                    answer_command(&mut agent_sink, &frame, answer).await;
                 }
                 Some("agent.session.kill") => {
                     let name = parsed["payload"]["name"].as_str().unwrap_or_default();
@@ -752,12 +772,29 @@ async fn embedded_mcp_project_tools_use_server_ownership() {
             "project_id": project_id,
             "agent_id": "agent-1",
             "name": "project-dev",
-            "target": { "kind": "existing", "working_dir": "/srv/project" }
+            "target": { "kind": "existing", "working_dir": "/srv/project" },
+            "metadata": {
+                "title": "Fix #4760",
+                "description": "Repair probe routing",
+                "tags": ["bug", "probe"]
+            }
         }),
     )
     .await;
     assert_eq!(created["isError"], false, "{created}");
-    assert_eq!(text_of(&created)["project_id"], project_id);
+    let created_reply = text_of(&created);
+    assert_eq!(created_reply["project_id"], project_id);
+    assert_eq!(
+        created_reply["metadata"]["revision"], 1,
+        "the Server-embedded MCP host returns the Agent-committed record: {created_reply}"
+    );
+    assert_eq!(created_reply["metadata"]["title"], "Fix #4760");
+    assert_eq!(
+        created_reply["metadata"]["tags"],
+        json!(["bug", "probe"]),
+        "the normalized context crossed the canonical Server payload: {created_reply}"
+    );
+    assert_eq!(created_reply["instance_id"], "instance-embedded");
 
     let scoped = call_tool(
         addr,

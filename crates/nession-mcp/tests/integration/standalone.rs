@@ -246,29 +246,11 @@ async fn start_agent_with(
     (addr, handle)
 }
 
-/// Register a real tmux-backed Agent with the Server over its central
-/// connection.
+/// Register one Agent id using explicitly shared tmux/metadata owners.
 ///
 /// The Server's canonical `server.session.create`/list routes then reach this
 /// Agent's real `SessionManager`, which is what makes the Project-context
 /// proof a Server+Agent+tmux runtime Case rather than a projection test.
-async fn register_real_agent(server_addr: SocketAddr) -> (ServerClientHandle, Arc<SessionManager>) {
-    let tmux = Arc::new(SessionManager::new());
-    // The store's root must outlive the registration; this TempDir is bounded
-    // by the run root the test harness owns.
-    let root = Box::leak(Box::new(
-        tempfile::tempdir().expect("metadata fixture root"),
-    ));
-    let store = Arc::new(SessionMetadataStore::with_root(
-        Arc::clone(&tmux),
-        root.path().join("sessions"),
-    ));
-    let handle =
-        register_real_agent_with(server_addr, PROJECT_AGENT, Arc::clone(&tmux), store).await;
-    (handle, tmux)
-}
-
-/// Register one Agent id using explicitly shared tmux/metadata owners.
 async fn register_real_agent_with(
     server_addr: SocketAddr,
     agent_id: &str,
@@ -1008,7 +990,21 @@ async fn standalone_routes_agent_session_tools_through_the_server() {
 #[tokio::test]
 async fn project_context_sessions_use_server_association_and_real_agent_runtime() {
     let (server_addr, server_task, db) = start_server_with_mcp(true).await;
-    let (agent_handle, tmux) = register_real_agent(server_addr).await;
+    let metadata_root = Box::leak(Box::new(
+        tempfile::tempdir().expect("metadata fixture root"),
+    ));
+    let tmux = Arc::new(SessionManager::new());
+    let session_metadata = Arc::new(SessionMetadataStore::with_root(
+        Arc::clone(&tmux),
+        metadata_root.path().join("sessions"),
+    ));
+    let agent_handle = register_real_agent_with(
+        server_addr,
+        PROJECT_AGENT,
+        Arc::clone(&tmux),
+        session_metadata,
+    )
+    .await;
 
     let project_dir = tempfile::tempdir().expect("project directory");
     let project_path = project_dir.path().to_string_lossy().into_owned();
@@ -1080,8 +1076,9 @@ async fn project_context_sessions_use_server_association_and_real_agent_runtime(
     assert_eq!(project["isError"], false, "{project}");
     assert_eq!(text_of(&project)["locations"][0]["path"], project_path);
 
-    // SC-02/SC-03: create through the Project, inheriting its ENV defaults,
-    // and confirm the persisted association through both MCP projections.
+    // SC-02/SC-03: create through the Project with initial work context,
+    // inheriting its ENV defaults, and confirm the persisted association and
+    // the committed metadata through both MCP projections immediately.
     let name = unique_name("project");
     let created = call_tool(
         mcp_addr,
@@ -1092,7 +1089,12 @@ async fn project_context_sessions_use_server_association_and_real_agent_runtime(
             "project_id": PROJECT_ID,
             "agent_id": PROJECT_AGENT,
             "name": name,
-            "target": { "kind": "existing", "working_dir": project_path }
+            "target": { "kind": "existing", "working_dir": project_path },
+            "metadata": {
+                "title": "Fix #4760",
+                "description": "Repair probe routing",
+                "tags": ["bug", "probe"]
+            }
         }),
     )
     .await;
@@ -1100,6 +1102,85 @@ async fn project_context_sessions_use_server_association_and_real_agent_runtime(
     let created = text_of(&created);
     assert_eq!(created["project_id"], PROJECT_ID);
     assert_eq!(created["session_id"], format!("{PROJECT_AGENT}:{name}"));
+    assert_eq!(
+        created["metadata"]["revision"], 1,
+        "the create reply carries the committed revision, not a request echo: {created}"
+    );
+    assert_eq!(created["metadata"]["title"], "Fix #4760");
+    assert_eq!(
+        created["metadata"]["description"], "Repair probe routing",
+        "{created}"
+    );
+    assert_eq!(created["metadata"]["tags"], json!(["bug", "probe"]));
+    let instance = created["instance_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the create reports the durable instance: {created}"))
+        .to_string();
+
+    // Immediate Get observes the same incarnation-bound record; a second read
+    // proves no follow-up mutation was needed or happened.
+    for attempt in 0..2 {
+        let got = call_tool(
+            mcp_addr,
+            MCP_TOKEN,
+            &session,
+            "nession_agent_get_session_metadata",
+            json!({ "agent_id": PROJECT_AGENT, "name": name }),
+        )
+        .await;
+        assert_eq!(got["isError"], false, "read {attempt}: {got}");
+        let record = text_of(&got);
+        assert_eq!(record["instance_id"], instance, "read {attempt}: {record}");
+        assert_eq!(
+            record["metadata"]["revision"], 1,
+            "read {attempt}: {record}"
+        );
+        assert_eq!(record["metadata"]["title"], "Fix #4760", "{record}");
+        assert_eq!(
+            record["metadata"]["description"], "Repair probe routing",
+            "{record}"
+        );
+        assert_eq!(record["metadata"]["tags"], json!(["bug", "probe"]));
+    }
+
+    // SC-03: a same-name create is refused by the Agent and never mutates the
+    // live incarnation's committed context.
+    let duplicate = call_tool(
+        mcp_addr,
+        MCP_TOKEN,
+        &session,
+        "nession_server_project_session_create",
+        json!({
+            "project_id": PROJECT_ID,
+            "agent_id": PROJECT_AGENT,
+            "name": name,
+            "target": { "kind": "existing", "working_dir": project_path },
+            "metadata": {
+                "title": "A different title",
+                "tags": ["replacement"]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(duplicate["isError"], true, "{duplicate}");
+    let unchanged = call_tool(
+        mcp_addr,
+        MCP_TOKEN,
+        &session,
+        "nession_agent_get_session_metadata",
+        json!({ "agent_id": PROJECT_AGENT, "name": name }),
+    )
+    .await;
+    let unchanged = text_of(&unchanged);
+    assert_eq!(
+        unchanged["instance_id"], instance,
+        "the live incarnation must not be replaced by a refused duplicate"
+    );
+    assert_eq!(
+        unchanged["metadata"]["title"], "Fix #4760",
+        "a refused duplicate must not overwrite the live record: {unchanged}"
+    );
+    assert_eq!(unchanged["metadata"]["revision"], 1, "{unchanged}");
 
     let scoped = call_tool(
         mcp_addr,
@@ -1138,7 +1219,74 @@ async fn project_context_sessions_use_server_association_and_real_agent_runtime(
         .cloned()
         .expect("the Project Session is live on the Agent");
     assert_eq!(project_entry["project_id"], PROJECT_ID);
+    assert_eq!(
+        project_entry["instance_id"], instance,
+        "the list reports the incarnation the create committed"
+    );
+    assert_eq!(
+        project_entry["metadata"]["state"], "available",
+        "the list summary resolves the committed metadata: {project_entry}"
+    );
+    assert_eq!(project_entry["metadata"]["summary"]["revision"], 1);
+    assert_eq!(project_entry["metadata"]["summary"]["title"], "Fix #4760");
     let instance_before = project_entry["instance_id"].clone();
+
+    // A fresh metadata store over the same tmux Session is the Agent-restart
+    // readback: the committed record is durable, not an in-process cache.
+    let restarted =
+        SessionMetadataStore::with_root(Arc::clone(&tmux), metadata_root.path().join("sessions"));
+    let durable = restarted
+        .read_current(&name)
+        .await
+        .expect("restart readback");
+    assert_eq!(durable.instance_id, instance);
+    assert_eq!(durable.metadata.revision, 1);
+    assert_eq!(durable.metadata.title.as_deref(), Some("Fix #4760"));
+    assert_eq!(
+        durable.metadata.description.as_deref(),
+        Some("Repair probe routing")
+    );
+    assert_eq!(durable.metadata.tags, vec!["bug", "probe"]);
+
+    // SC-02: an omitted metadata object preserves the pre-#4761 Project create.
+    let plain_project = unique_name("project-plain");
+    let plain_project_created = call_tool(
+        mcp_addr,
+        MCP_TOKEN,
+        &session,
+        "nession_server_project_session_create",
+        json!({
+            "project_id": PROJECT_ID,
+            "agent_id": PROJECT_AGENT,
+            "name": plain_project,
+            "target": { "kind": "existing", "working_dir": project_path }
+        }),
+    )
+    .await;
+    assert_eq!(
+        plain_project_created["isError"], false,
+        "{plain_project_created}"
+    );
+    let plain_project_created = text_of(&plain_project_created);
+    assert_eq!(plain_project_created["project_id"], PROJECT_ID);
+    assert!(
+        plain_project_created.get("metadata").is_none(),
+        "no metadata is fabricated for an omitted input: {plain_project_created}"
+    );
+    let plain_metadata = call_tool(
+        mcp_addr,
+        MCP_TOKEN,
+        &session,
+        "nession_agent_get_session_metadata",
+        json!({ "agent_id": PROJECT_AGENT, "name": plain_project }),
+    )
+    .await;
+    assert_eq!(plain_metadata["isError"], false, "{plain_metadata}");
+    assert_eq!(
+        text_of(&plain_metadata)["metadata"]["revision"],
+        0,
+        "an omitted metadata object keeps the confirmed revision-0 record"
+    );
 
     // A Session created through the Agent seam is explicitly unassociated.
     let plain = unique_name("plain");
@@ -1354,7 +1502,7 @@ async fn project_context_sessions_use_server_association_and_real_agent_runtime(
     )
     .await;
     let live = text_of(&live);
-    for session_name in [&name, &plain] {
+    for session_name in [&name, &plain, &plain_project] {
         let instance = live["sessions"]
             .as_array()
             .expect("agent sessions")

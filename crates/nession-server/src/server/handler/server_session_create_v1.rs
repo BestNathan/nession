@@ -10,7 +10,8 @@ use nession_erofs::oci::descriptor::Platform;
 use nession_protocol::contracts::image::v1::{normalize_image_digest, ImageSource};
 use nession_protocol::contracts::session::v1::{
     validate_session_name, ClientManagedCreate, EnvSelectionMode, ManagedImageGrant,
-    ManagedImageObjectGrant, ManagedImageRole, ManagedSessionImages,
+    ManagedImageObjectGrant, ManagedImageRole, ManagedSessionImages, SessionInitialMetadata,
+    SessionMetadata,
 };
 
 use crate::image::{agent_platform, ImageResolution};
@@ -163,10 +164,16 @@ impl ConnectionHandler {
         // The one shared metadata contract validates the initial work context
         // before anything is staged or sent to an Agent (#4081). The Agent
         // validates again at its own boundary; this refusal is the earlier,
-        // cleaner answer for a Server client.
+        // cleaner answer for a Server client. The forwarded value is the
+        // normalized one, so the Server, the Agent and the success reply all
+        // describe the same context (#4761).
         let initial_metadata = match initial_metadata {
             Some(metadata) => match metadata.normalized() {
-                Ok(_) => Some(metadata),
+                Ok(normalized) => Some(SessionInitialMetadata {
+                    title: normalized.title,
+                    description: normalized.description,
+                    tags: normalized.tags,
+                }),
                 Err(error) => {
                     return Ok(session_create_reply(
                         &msg.id,
@@ -584,20 +591,57 @@ impl ConnectionHandler {
                 });
                 // The Agent's committed initial work context and the durable
                 // identity it belongs to (#4081). A successful create reports
-                // both; a refusal reports neither.
+                // both; a refusal reports neither. A malformed committed record
+                // is never silently projected as "no metadata" when the request
+                // asked for one (#4761).
                 let instance_id = response
                     .get("instance_id")
                     .and_then(serde_json::Value::as_str)
                     .map(str::to_string);
-                let metadata = response
-                    .get("metadata")
-                    .filter(|value| !value.is_null())
-                    .and_then(|value| {
-                        serde_json::from_value::<
-                            nession_protocol::contracts::session::v1::SessionMetadata,
-                        >(value.clone())
-                        .ok()
-                    });
+                let (metadata, metadata_error) = match response.get("metadata") {
+                    None | Some(serde_json::Value::Null) => (None, None),
+                    Some(value) => match serde_json::from_value::<SessionMetadata>(value.clone()) {
+                        Ok(metadata) => (Some(metadata), None),
+                        Err(error) => (None, Some(error.to_string())),
+                    },
+                };
+                // A requested initial context is part of this create's success
+                // boundary. A legacy/unaware Agent, a malformed reply or a
+                // different committed record is an explicit partial outcome:
+                // the Session exists, so the caller must read back instead of
+                // retrying blindly.
+                if success {
+                    if let Some(requested) = initial_metadata.as_ref() {
+                        let confirmed = metadata_error.is_none()
+                            && metadata.as_ref().is_some_and(|committed| {
+                                committed.revision > 0
+                                    && committed.title == requested.title
+                                    && committed.description == requested.description
+                                    && committed.tags == requested.tags
+                            });
+                        if !confirmed {
+                            let sid = session_id
+                                .as_deref()
+                                .unwrap_or(session_id_for_binding.as_str())
+                                .to_string();
+                            return Ok(session_create_reply(
+                                &msg.id,
+                                ClientSessionCreateResponsePayload {
+                                    success: false,
+                                    error: Some(format!(
+                                        "Session '{sid}' was created, but the requested initial metadata could not be confirmed as its committed work context. Read the Session's metadata and the Project's Sessions before retrying; do not create the Session again."
+                                    )),
+                                    session_id: Some(sid),
+                                    warnings,
+                                    project_id,
+                                    sandbox: sandbox_report,
+                                    instance_id,
+                                    metadata: None,
+                                },
+                            ));
+                        }
+                    }
+                }
 
                 Ok(session_create_reply(
                     &msg.id,

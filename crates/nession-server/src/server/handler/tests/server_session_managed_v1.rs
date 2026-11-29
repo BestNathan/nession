@@ -72,19 +72,30 @@ async fn create_with_agent_managed(
     managed: serde_json::Value,
     agent_response: serde_json::Value,
 ) -> (serde_json::Value, serde_json::Value) {
+    create_with_agent_managed_and_metadata(h, name, managed, agent_response, None).await
+}
+
+async fn create_with_agent_managed_and_metadata(
+    h: &mut ConnectionHandler,
+    name: &str,
+    managed: serde_json::Value,
+    agent_response: serde_json::Value,
+    initial_metadata: Option<serde_json::Value>,
+) -> (serde_json::Value, serde_json::Value) {
     let (sender, mut rx) = WsMessageSender::new();
     let generation = h.command_broker.new_connection_generation();
     h.command_broker.claim_agent("a1", generation, sender).await;
     let broker = Arc::clone(&h.command_broker);
-    let create = h.handle_message(proto_msg(
-        "server.session.create",
-        json!({
-            "agent_id": "a1",
-            "name": name,
-            "project_id": PROJECT,
-            "managed": managed
-        }),
-    ));
+    let mut payload = json!({
+        "agent_id": "a1",
+        "name": name,
+        "project_id": PROJECT,
+        "managed": managed
+    });
+    if let Some(initial_metadata) = initial_metadata {
+        payload["initial_metadata"] = initial_metadata;
+    }
+    let create = h.handle_message(proto_msg("server.session.create", payload));
     let agent = async move {
         let wire = rx.recv().await.expect("Agent receives the managed create");
         let request: serde_json::Value =
@@ -778,4 +789,119 @@ async fn a_manifest_create_mints_reachable_object_grants_and_records_the_binding
         );
         assert_eq!(binding.layer_digest, published.layer_digest);
     }
+}
+
+/// #4761: a Managed Project create forwards the normalized initial work
+/// context on the canonical Agent payload and reports the committed record and
+/// instance identity. The Managed transport itself is unchanged.
+#[tokio::test]
+async fn managed_create_forwards_and_confirms_initial_metadata() {
+    let deps = managed_deps(Some(WORKSPACE_DIGEST)).await;
+    deps.db
+        .insert_image(&image_row(
+            "image-w",
+            WORKSPACE_DIGEST,
+            "ready",
+            Some(SOURCE_SHA),
+        ))
+        .await
+        .unwrap();
+    deps.db
+        .insert_image(&image_row("image-b", BASE_DIGEST, "ready", None))
+        .await
+        .unwrap();
+    let mut h = deps.handler("");
+    h.authenticated_client = true;
+    register_agent_id(&h, "a1", None).await;
+
+    let (reply, request) = create_with_agent_managed_and_metadata(
+        &mut h,
+        "managed-metadata",
+        json!({ "base_digest": BASE_DIGEST }),
+        json!({
+            "success": true,
+            "workspace": "/state/managed/m/workspace",
+            "instance_id": "instance-managed",
+            "metadata": {
+                "revision": 1,
+                "title": "Fix #4760",
+                "description": "Repair probe routing",
+                "tags": ["bug", "probe"],
+                "created_at": 1,
+                "updated_at": 1
+            }
+        }),
+        Some(json!({
+            "title": "  Fix #4760  ",
+            "description": "  Repair probe routing  ",
+            "tags": ["bug", " probe "]
+        })),
+    )
+    .await;
+
+    assert_eq!(reply["payload"]["success"], json!(true));
+    assert_eq!(reply["payload"]["project_id"], json!(PROJECT));
+    assert_eq!(request["payload"]["initial_metadata"]["title"], "Fix #4760");
+    assert_eq!(
+        request["payload"]["initial_metadata"]["description"],
+        "Repair probe routing"
+    );
+    assert_eq!(
+        request["payload"]["initial_metadata"]["tags"],
+        json!(["bug", "probe"])
+    );
+    assert_eq!(
+        reply["payload"]["instance_id"],
+        json!("instance-managed"),
+        "the reply carries the Agent's authoritative instance, never one derived from input"
+    );
+    assert_eq!(reply["payload"]["metadata"]["revision"], json!(1));
+    assert_eq!(reply["payload"]["metadata"]["title"], json!("Fix #4760"));
+}
+
+/// #4761: a Managed create whose Agent does not confirm the requested metadata
+/// is an explicit partial outcome, not a successful create with the field
+/// silently dropped.
+#[tokio::test]
+async fn managed_create_with_unconfirmed_metadata_is_a_partial_outcome() {
+    let deps = managed_deps(Some(WORKSPACE_DIGEST)).await;
+    deps.db
+        .insert_image(&image_row(
+            "image-w",
+            WORKSPACE_DIGEST,
+            "ready",
+            Some(SOURCE_SHA),
+        ))
+        .await
+        .unwrap();
+    deps.db
+        .insert_image(&image_row("image-b", BASE_DIGEST, "ready", None))
+        .await
+        .unwrap();
+    let mut h = deps.handler("");
+    h.authenticated_client = true;
+    register_agent_id(&h, "a1", None).await;
+
+    let (reply, _request) = create_with_agent_managed_and_metadata(
+        &mut h,
+        "managed-unconfirmed",
+        json!({ "base_digest": BASE_DIGEST }),
+        json!({
+            "success": true,
+            "workspace": "/state/managed/m/workspace",
+            "instance_id": "instance-managed"
+        }),
+        Some(json!({ "title": "Fix #4760" })),
+    )
+    .await;
+
+    assert_eq!(reply["payload"]["success"], json!(false));
+    assert_eq!(
+        reply["payload"]["session_id"],
+        json!("a1:managed-unconfirmed"),
+        "the partial outcome names the Session that exists"
+    );
+    let error = reply["payload"]["error"].as_str().unwrap();
+    assert!(error.contains("could not be confirmed"), "{error}");
+    assert!(error.contains("do not create the Session again"), "{error}");
 }

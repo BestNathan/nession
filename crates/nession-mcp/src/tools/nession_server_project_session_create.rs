@@ -22,6 +22,7 @@ use nession_protocol::contracts::env::v1::EnvFileRef;
 use nession_protocol::contracts::project::v1::{is_valid_project_id, ProjectValidationError};
 use nession_protocol::contracts::session::v1::{
     ClientManagedCreate, ClientSessionCreatePayload, EnvSelectionMode, ManagedToolchainRequest,
+    SessionInitialMetadata, SessionMetadata,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -46,6 +47,13 @@ struct Arguments {
     /// Create-time ENV intent. Absent means `inherit`.
     #[serde(default)]
     environment: Option<Environment>,
+    /// Optional initial work context committed with the create (#4761).
+    ///
+    /// Input only: `revision`, timestamps and the instance identity are
+    /// Agent-owned and rejected as unknown fields. The same normalization and
+    /// bounds as the metadata update Tools apply.
+    #[serde(default)]
+    metadata: Option<SessionInitialMetadata>,
 }
 
 /// A Project-context create target, discriminated by `kind`.
@@ -117,7 +125,7 @@ enum EnvironmentMode {
 }
 
 /// The success reply of `nession_server_project_session_create`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ProjectSessionCreatedOutput {
     /// Canonical Session identity (`<agent_id>:<session_name>`).
     pub session_id: String,
@@ -128,6 +136,15 @@ pub struct ProjectSessionCreatedOutput {
     /// Non-fatal warnings produced while materializing the Session.
     #[serde(default)]
     pub warnings: Vec<String>,
+    /// The durable tmux instance identity of the created Session (#4761).
+    /// Absent only for a legacy route that cannot report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    /// The initial work context committed with this create (#4761). Present
+    /// when the request supplied `metadata`; never synthesized from the
+    /// request. An unconfirmed commit is a failure, not an omitted field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<SessionMetadata>,
 }
 
 #[async_trait]
@@ -142,7 +159,10 @@ impl ToolHandler for NessionServerProjectSessionCreate {
          (or Managed artifacts), resolves Project ENV defaults, delegates the actual create to \
          the Agent through the canonical Server route, and confirms the persisted project_id. \
          `target.kind=existing` needs a declared working_dir; `target.kind=managed` uses the \
-         existing Managed contract with the Project image. There is no direct-Agent fallback."
+         existing Managed contract with the Project image. An optional `metadata` object supplies \
+         the Session's initial work context (title, description, tags); it is validated and \
+         committed with the create, so a readback needs no separate update call. There is no \
+         direct-Agent fallback."
     }
 
     fn input_schema(&self) -> Map<String, Value> {
@@ -167,6 +187,23 @@ impl ToolHandler for NessionServerProjectSessionCreate {
         }
         non_empty(&arguments.agent_id, "agent_id")?;
         non_empty(&arguments.name, "name")?;
+        // The published schema fixes the shape; the shared contract validator
+        // owns the bounds and normalization (#4761). Running it here refuses an
+        // invalid request before the Server/Agent is asked to create anything,
+        // exactly as the direct-Agent create does (#4081).
+        let requested_metadata = match arguments.metadata.as_ref() {
+            Some(metadata) => {
+                let normalized = metadata
+                    .normalized()
+                    .map_err(|error| ToolError::invalid_argument(error.to_string()))?;
+                Some(SessionInitialMetadata {
+                    title: normalized.title,
+                    description: normalized.description,
+                    tags: normalized.tags,
+                })
+            }
+            None => None,
+        };
 
         let project_id = arguments.project_id;
         let agent_id = arguments.agent_id;
@@ -226,7 +263,7 @@ impl ToolHandler for NessionServerProjectSessionCreate {
             sandbox: None,
             project_id: Some(project_id.clone()),
             managed,
-            initial_metadata: None,
+            initial_metadata: requested_metadata.clone(),
         };
         let reply = context.cluster.create_project_session(payload).await?;
         if !reply.success {
@@ -246,13 +283,48 @@ impl ToolHandler for NessionServerProjectSessionCreate {
                 "Session '{session_id}' was created, but Project '{project_id}' association could not be confirmed. Read the Project's Sessions before retrying; do not create the Session again."
             )));
         }
+        // A requested initial context is part of the create's success
+        // boundary, not a best-effort detail. A peer that cannot report the
+        // committed record — a legacy Agent, a malformed reply or a different
+        // incarnation — is an explicit partial outcome, never an omitted field
+        // or a value synthesized from the request (#4761).
+        let metadata = match requested_metadata.as_ref() {
+            Some(requested) => {
+                let Some(committed) = reply.metadata else {
+                    return Err(metadata_unconfirmed(&session_id, &project_id));
+                };
+                if committed.revision == 0
+                    || committed.title != requested.title
+                    || committed.description != requested.description
+                    || committed.tags != requested.tags
+                {
+                    return Err(metadata_unconfirmed(&session_id, &project_id));
+                }
+                Some(committed)
+            }
+            // A create that supplied no initial context reports none: the
+            // output field states the requested-and-committed record, never an
+            // unrelated peer value (#4081 semantics).
+            None => None,
+        };
         reply_value(&ProjectSessionCreatedOutput {
             session_id,
             name,
             project_id,
             warnings: reply.warnings,
+            instance_id: reply.instance_id,
+            metadata,
         })
     }
+}
+
+/// A create whose Session exists but whose requested metadata is not the
+/// committed record. Readback is the only safe next step: a blind retry would
+/// either duplicate work or mutate the wrong incarnation.
+fn metadata_unconfirmed(session_id: &str, project_id: &str) -> ToolError {
+    ToolError::backend(format!(
+        "Session '{session_id}' was created with Project '{project_id}', but the requested initial metadata could not be confirmed as its committed work context. Read the Session's metadata and the Project's Sessions before retrying; do not create the Session again."
+    ))
 }
 
 /// A refusal that may hide a completed Agent create is never presented as a
@@ -285,6 +357,12 @@ mod tests {
         })
     }
 
+    fn existing_arguments_with_metadata() -> Value {
+        let mut arguments = existing_arguments();
+        arguments["metadata"] = json!({ "title": "Fix #4760" });
+        arguments
+    }
+
     fn created_payload(recorder: &Recording) -> Value {
         recorder
             .calls()
@@ -294,6 +372,28 @@ mod tests {
                 _ => None,
             })
             .expect("the create reached the backend")
+    }
+
+    fn metadata_reply(metadata: Value) -> Value {
+        json!({
+            "success": true,
+            "session_id": "agent-1:dev",
+            "project_id": PROJECT_ID,
+            "warnings": [],
+            "instance_id": "instance-4761",
+            "metadata": metadata
+        })
+    }
+
+    fn committed_metadata(title: &str) -> Value {
+        json!({
+            "revision": 1,
+            "title": title,
+            "description": "Repair probe routing",
+            "tags": ["bug", "probe"],
+            "created_at": 1,
+            "updated_at": 1
+        })
     }
 
     #[tokio::test]
@@ -377,6 +477,191 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn initial_metadata_is_normalized_forwarded_and_reported() {
+        let recorder = Arc::new(Recording::default());
+        recorder.set_create_project_session_reply(metadata_reply(committed_metadata("Fix #4760")));
+        let mut input = existing_arguments();
+        input["metadata"] = json!({
+            "title": "  Fix #4760  ",
+            "description": "  Repair probe routing  ",
+            "tags": ["bug", " probe ", "BUG"]
+        });
+        let error = NessionServerProjectSessionCreate
+            .call(&context(&recorder), arguments(input.clone()))
+            .await
+            .expect_err("case-insensitive duplicate tag");
+        assert_eq!(error.kind, crate::error::ToolErrorKind::InvalidArgument);
+
+        // A valid request forwards the canonical normalized values, not the
+        // caller's whitespace.
+        input["metadata"] = json!({
+            "title": "  Fix #4760  ",
+            "description": "  Repair probe routing  ",
+            "tags": ["bug", " probe "]
+        });
+        let reply = NessionServerProjectSessionCreate
+            .call(&context(&recorder), arguments(input))
+            .await
+            .expect("reply");
+        let payload = created_payload(&recorder);
+        assert_eq!(payload["initial_metadata"]["title"], "Fix #4760");
+        assert_eq!(
+            payload["initial_metadata"]["description"],
+            "Repair probe routing"
+        );
+        assert_eq!(payload["initial_metadata"]["tags"], json!(["bug", "probe"]));
+
+        assert_eq!(reply["session_id"], "agent-1:dev");
+        assert_eq!(reply["project_id"], PROJECT_ID);
+        assert_eq!(reply["instance_id"], "instance-4761");
+        assert_eq!(reply["metadata"]["revision"], 1);
+        assert_eq!(reply["metadata"]["title"], "Fix #4760");
+        assert_eq!(reply["metadata"]["tags"], json!(["bug", "probe"]));
+    }
+
+    #[tokio::test]
+    async fn omitted_metadata_preserves_the_existing_create() {
+        let recorder = Arc::new(Recording::default());
+        let reply = NessionServerProjectSessionCreate
+            .call(&context(&recorder), arguments(existing_arguments()))
+            .await
+            .expect("reply");
+        let payload = created_payload(&recorder);
+        assert!(
+            payload.get("initial_metadata").is_none(),
+            "an omitted metadata object is absent on the wire: {payload}"
+        );
+        assert!(
+            reply.get("metadata").is_none(),
+            "no metadata is fabricated for a request that supplied none: {reply}"
+        );
+        assert!(
+            reply.get("instance_id").is_none(),
+            "the fixture peer reported no instance identity, and none is invented: {reply}"
+        );
+
+        // Explicit JSON null has the same meaning as omission, matching the
+        // direct-Agent create (#4081).
+        let recorder = Arc::new(Recording::default());
+        let mut input = existing_arguments();
+        input["metadata"] = Value::Null;
+        let reply = NessionServerProjectSessionCreate
+            .call(&context(&recorder), arguments(input))
+            .await
+            .expect("null metadata reply");
+        let payload = created_payload(&recorder);
+        assert!(
+            payload.get("initial_metadata").is_none(),
+            "an explicit null is absent on the wire: {payload}"
+        );
+        assert!(reply.get("metadata").is_none(), "{reply}");
+    }
+
+    #[tokio::test]
+    async fn invalid_initial_metadata_is_refused_before_the_backend() {
+        let recorder = Arc::new(Recording::default());
+        for metadata in [
+            json!({ "title": "x".repeat(121) }),
+            json!({ "description": "x".repeat(2001) }),
+            json!({ "tags": ["same", "SAME"] }),
+            json!({ "tags": ["  "] }),
+            json!({ "tags": (0..13).map(|i| format!("tag-{i}")).collect::<Vec<_>>() }),
+            json!({ "tags": ["123456789012345678901234567890123"] }),
+        ] {
+            let mut input = existing_arguments();
+            input["metadata"] = metadata;
+            let error = NessionServerProjectSessionCreate
+                .call(&context(&recorder), arguments(input))
+                .await
+                .expect_err("invalid metadata");
+            assert_eq!(error.kind, crate::error::ToolErrorKind::InvalidArgument);
+        }
+        assert!(recorder.calls().is_empty(), "no Session backend call");
+    }
+
+    #[tokio::test]
+    async fn owner_written_or_unknown_metadata_fields_are_refused() {
+        let recorder = Arc::new(Recording::default());
+        for metadata in [
+            json!({ "revision": 3 }),
+            json!({ "instance_id": "instance-a" }),
+            json!({ "created_at": 1 }),
+            json!({ "updated_at": 1 }),
+            json!({ "title": 7 }),
+            json!({ "tags": "bug" }),
+        ] {
+            let mut input = existing_arguments();
+            input["metadata"] = metadata;
+            let error = NessionServerProjectSessionCreate
+                .call(&context(&recorder), arguments(input))
+                .await
+                .expect_err("owner-written/unknown metadata field");
+            assert_eq!(error.kind, crate::error::ToolErrorKind::InvalidArgument);
+        }
+        assert!(recorder.calls().is_empty(), "no Session backend call");
+    }
+
+    #[tokio::test]
+    async fn a_requested_metadata_that_the_peer_does_not_confirm_is_a_partial_outcome() {
+        let recorder = Arc::new(Recording::default());
+        // The peer answers success but omits the committed record: a legacy
+        // Agent or a dropped forwarding field must not look like success.
+        recorder.set_create_project_session_reply(json!({
+            "success": true,
+            "session_id": "agent-1:dev",
+            "project_id": PROJECT_ID,
+            "warnings": [],
+            "instance_id": "instance-4761"
+        }));
+        let mut input = existing_arguments();
+        input["metadata"] = json!({ "title": "Fix #4760" });
+        let error = NessionServerProjectSessionCreate
+            .call(&context(&recorder), arguments(input))
+            .await
+            .expect_err("unconfirmed metadata");
+        assert_eq!(error.kind, crate::error::ToolErrorKind::Backend);
+        assert!(error.message.contains("could not be confirmed"));
+        assert!(error.message.contains("do not create the Session again"));
+    }
+
+    #[tokio::test]
+    async fn a_different_committed_metadata_is_not_reported_as_the_requested_context() {
+        let recorder = Arc::new(Recording::default());
+        recorder.set_create_project_session_reply(metadata_reply(committed_metadata("Other work")));
+        let mut input = existing_arguments();
+        input["metadata"] = json!({
+            "title": "Fix #4760",
+            "description": "Repair probe routing",
+            "tags": ["bug", "probe"]
+        });
+        let error = NessionServerProjectSessionCreate
+            .call(&context(&recorder), arguments(input))
+            .await
+            .expect_err("foreign committed metadata");
+        assert_eq!(error.kind, crate::error::ToolErrorKind::Backend);
+        assert!(error.message.contains("could not be confirmed"));
+
+        // A revision-0 record is not a committed create-time context either.
+        recorder.set_create_project_session_reply(metadata_reply(json!({
+            "revision": 0,
+            "title": "Fix #4760",
+            "description": "Repair probe routing",
+            "tags": ["bug", "probe"]
+        })));
+        let mut input = existing_arguments();
+        input["metadata"] = json!({
+            "title": "Fix #4760",
+            "description": "Repair probe routing",
+            "tags": ["bug", "probe"]
+        });
+        let error = NessionServerProjectSessionCreate
+            .call(&context(&recorder), arguments(input))
+            .await
+            .expect_err("revision-0 metadata");
+        assert_eq!(error.kind, crate::error::ToolErrorKind::Backend);
+    }
+
+    #[tokio::test]
     async fn managed_target_reuses_the_canonical_managed_contract() {
         let recorder = Arc::new(Recording::default());
         let digest = format!("sha256:{}", "a".repeat(64));
@@ -410,7 +695,10 @@ mod tests {
             "warnings": []
         }));
         let error = NessionServerProjectSessionCreate
-            .call(&context(&recorder), arguments(existing_arguments()))
+            .call(
+                &context(&recorder),
+                arguments(existing_arguments_with_metadata()),
+            )
             .await
             .expect_err("unconfirmed association");
         assert_eq!(error.kind, crate::error::ToolErrorKind::Backend);
@@ -419,21 +707,26 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_ambiguous_create_requires_readback_before_retry() {
+    async fn an_ambiguous_create_with_metadata_requires_readback_before_retry() {
         let recorder = Arc::new(Recording::default());
         recorder.set_create_project_session_reply(json!({
             "success": false,
-            "error": "Agent disconnected",
+            "error": "Timeout waiting for agent response",
             "warnings": []
         }));
+        let mut input = existing_arguments();
+        input["metadata"] = json!({ "title": "Fix #4760" });
         let error = NessionServerProjectSessionCreate
-            .call(&context(&recorder), arguments(existing_arguments()))
+            .call(&context(&recorder), arguments(input))
             .await
             .expect_err("ambiguous create");
         assert_eq!(error.kind, crate::error::ToolErrorKind::Backend);
         assert!(error
             .message
             .contains("read the Project's Sessions before retrying"));
+        assert!(error
+            .message
+            .contains("do not create the Session again blindly"));
     }
 
     #[tokio::test]
@@ -458,6 +751,38 @@ mod tests {
             json!(["project_id", "agent_id", "name", "target"])
         );
         assert!(schema["properties"]["target"].is_object());
+        assert!(
+            schema["properties"]["metadata"].is_object(),
+            "the optional metadata object is published: {schema:?}"
+        );
+        let definition = &schema["$defs"]["SessionInitialMetadata"];
+        assert_eq!(
+            definition["additionalProperties"], false,
+            "the initial metadata object is closed: {definition}"
+        );
+        for field in ["title", "description", "tags"] {
+            assert!(
+                definition["properties"][field].is_object(),
+                "metadata.{field} must be published: {definition}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_success_schema_publishes_the_committed_identity_and_context() {
+        let schema = NessionServerProjectSessionCreate.output_schema();
+        for field in [
+            "session_id",
+            "name",
+            "project_id",
+            "instance_id",
+            "metadata",
+        ] {
+            assert!(
+                schema["properties"][field].is_object(),
+                "the success reply publishes {field}: {schema:?}"
+            );
+        }
     }
 
     #[test]
@@ -471,6 +796,47 @@ mod tests {
             !rendered.contains("_kind"),
             "the serde rename must reach the emitted schema: {rendered}"
         );
+    }
+
+    #[tokio::test]
+    async fn metadata_coexists_with_explicit_env_and_a_managed_target() {
+        let recorder = Arc::new(Recording::default());
+        let digest = format!("sha256:{}", "b".repeat(64));
+        recorder
+            .set_create_project_session_reply(metadata_reply(committed_metadata("Managed work")));
+        let input = json!({
+            "project_id": PROJECT_ID,
+            "agent_id": "agent-1",
+            "name": "managed-metadata",
+            "target": {
+                "kind": "managed",
+                "base_digest": digest.clone(),
+                "toolchains": [{ "digest": digest.clone(), "target": "/opt/rust" }]
+            },
+            "environment": {
+                "mode": "replace",
+                "env_files": [{ "name": "prod.env", "source": "server" }]
+            },
+            "metadata": {
+                "title": "Managed work",
+                "description": "Repair probe routing",
+                "tags": ["bug", "probe"]
+            }
+        });
+        NessionServerProjectSessionCreate
+            .call(&context(&recorder), arguments(input))
+            .await
+            .expect("reply");
+        let payload = created_payload(&recorder);
+        // The three orthogonal create dimensions survive together: ENV intent,
+        // the Project Managed contract, and the initial work context.
+        assert_eq!(payload["project_id"], PROJECT_ID);
+        assert_eq!(payload["env_selection_mode"], "replace");
+        assert_eq!(payload["env_files"][0]["name"], "prod.env");
+        assert_eq!(payload["managed"]["base_digest"], digest);
+        assert_eq!(payload["managed"]["toolchains"][0]["target"], "/opt/rust");
+        assert_eq!(payload["initial_metadata"]["title"], "Managed work");
+        assert_eq!(payload["initial_metadata"]["tags"], json!(["bug", "probe"]));
     }
 
     #[tokio::test]
