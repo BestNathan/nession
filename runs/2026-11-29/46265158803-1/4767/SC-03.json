@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "b710a2e8147c260f85d10062dc9e627befd6516e64fd5d947df30912bda38352",
+  "run_id": 46265158803,
+  "run_attempt": 1,
+  "issue": 4767,
+  "criterion": "SC-03",
+  "criterion_text": "In isolated Server+multiple Agent runtime, agent-qualified and distributed ID/Session lookup and list handle unique, duplicate, offline, timeout, incomplete, unauthorized and no-match outcomes; explicit Agent never falls back, bounded concurrent search and stable source-scoped pagination verified; supported hosting modes preserve semantic routing and the reduced Tool inventory.",
+  "stage": "staging",
+  "target_sha": "c7bbcd1c370df0eb3631b29e4e34820e178c3af1",
+  "contract_sha256": "a72e3a94770b945fd15e68ab74245fa59110a6ead8425355fdb2fb0397b6784a",
+  "case_revision": "c7bbcd1c370df0eb3631b29e4e34820e178c3af1",
+  "case_tree_sha": "e5051ffd13c0302d13b1c502f7652bee1d22606a",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-29T13:04:01.815Z",
+  "finished_at": "2026-11-29T13:09:07.354Z",
+  "duration_ms": 305539,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Server-coordinated resource lookup/listing is bounded and explicit across real Agent protocol connections: explicit Agents never fall back, duplicates are ambiguous, unavailable candidates are incomplete rather than absent, merge order and source-scoped pagination hold, and the Agent-embedded endpoint advertises the reduced five-Tool inventory",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "c7bbcd1c370df0eb3631b29e4e34820e178c3af1: a real Server MCP endpoint + two registered Agent WebSocket protocol connections resolved a unique id on both Agents, reported a duplicate as ambiguous with two candidates, kept an explicit agent-a read of a resource only agent-b held as not_found, turned an unavailable agent into an incomplete search rather than not_found, merged a stable newest-first listing across Agents, scoped an explicit listing to agent-b, and kept the Agent-embedded catalog at five Claude Tools with no raw transcript Tool"
+        }
+      ],
+      "duration_ms": 294479,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46265158803,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "c7bbcd1c370df0eb3631b29e4e34820e178c3af1",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46265158803",
+    "record_path": "runs/2026-11-29/46265158803-1/4767/SC-03.json",
+    "source_result_sha256": "35a319e015642b26797f45e990a0aeb18428d1cd1418ecea923e3ff8e6039924"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46265158803-1",
+    "sha256": "35a319e015642b26797f45e990a0aeb18428d1cd1418ecea923e3ff8e6039924",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46265158803",
+    "durability": "time-limited; object archival not configured"
+  }
+}
