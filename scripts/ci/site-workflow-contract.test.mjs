@@ -91,6 +91,14 @@ test('Cloudflare credentials never reach LAN jobs; VPN/AdGuard credentials never
   assert.equal(jobSection('gitops-compare').includes('CLOUDFLARE_API_TOKEN'), false);
 });
 
+test('public-only site dispatch skips the LAN lane', () => {
+  for (const id of ['lan-plan', 'lan-apply']) {
+    const section = jobSection(id);
+    assert.ok(section.includes("inputs.site != 'staging-mcp'"), id);
+    assert.ok(section.includes("inputs.site != 'production-mcp'"), id);
+  }
+});
+
 test('LAN jobs start the AdGuard-only tunnel and clean up on always()', () => {
   for (const id of ['lan-plan', 'lan-apply']) {
     const section = jobSection(id);

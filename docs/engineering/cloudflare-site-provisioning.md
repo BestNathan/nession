@@ -202,6 +202,11 @@ Modes (fixed dispatch choices; no arbitrary hostname/IP/URL/shell/branch input):
 - `issue-tls` — legacy Origin CA issuance, retained until the retirement gate
   permits removal (below).
 
+Public-only dispatches (`site=staging-mcp` / `site=production-mcp`) skip the
+LAN plan/apply lane, so a public MCP-only plan/apply does not require AdGuard
+credentials. The public provider lane still runs with its own protected
+variables.
+
 Triggers: trusted main site-contract path changes → read-only plan; hourly
 scheduled read-only inventory/drift plan (staging); manual dispatch for all
 modes. Ordinary source/release builds never trigger DNS work, and nothing
