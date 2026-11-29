@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "issue-audit",
+    "github_workflow": "Agent / Issue Audit",
+    "github_run_id": 46229259779,
+    "github_run_attempt": 1,
+    "job": "agent",
+    "repository": "BestNathan/nession",
+    "event": "issues",
+    "unique_run_name": "46229259779-1-issue-4761"
+  },
+  "task": {
+    "id": "issue-4761",
+    "type": "issue-audit",
+    "issue": 4761
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "audit-qwen-01",
+    "role": "auditor",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus",
+      "backend_mapping": "qwen-configured-gateway"
+    },
+    "run_id": "73cd9fbd-f4ff-4c67-a470-ed6764990b70",
+    "request_id": null,
+    "status": "finished",
+    "prompt": {
+      "id": "issue-audit",
+      "version": "v1",
+      "sha256": "ab44b4d88bca3c8fea6c034215a8a21533b1a3958d31f982a6a4d937f8c77f1a"
+    }
+  },
+  "execution": {
+    "turns": 6,
+    "model_requests": 2,
+    "tools": {
+      "observed": false,
+      "total": null,
+      "unique": null,
+      "by_name": null
+    }
+  },
+  "tokens": {
+    "input": 24,
+    "output": 9568,
+    "cache_read": 23948,
+    "cache_write": 14682,
+    "reasoning": null,
+    "total": 48222
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-11-29T05:28:37.547Z",
+    "finished_at": "2026-11-29T05:31:25.448Z",
+    "agent_duration_ms": 115451,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "needs-review",
+    "preflight_validation": {
+      "observed": true,
+      "calls": 2,
+      "passed": 2,
+      "final_candidate_checked": false,
+      "codes": [
+        "VALID_CANDIDATE",
+        "VALID_CANDIDATE"
+      ],
+      "evidence_kind": "local-readonly-mcp-proposal-checks"
+    },
+    "rejection_code": "ISSUE_AUDIT_FIELD_CONTRACT"
+  }
+}
