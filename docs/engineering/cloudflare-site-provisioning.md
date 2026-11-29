@@ -13,6 +13,11 @@ Ownership boundaries:
   workflow/script removal plus this documentation.
 - **#4588** owns the GitOps ingress host migration to the canonical names and
   cert-manager TLS consumption, including legacy GitOps TLS object retirement.
+- **#4719** coordinates the parallel public/private gateway topology, the
+  cross-repository policy artifact and the rollout/retirement evidence
+  contract. Its canonical engineering owner is
+  [parallel-gateway-contract.md](parallel-gateway-contract.md); it does not own
+  hosts, the cluster, DNS providers or certificates.
 - **nitops#2** owns cert-manager, the DNS-01 issuer and actual edge/router
   enforcement. The edge-policy fixture here is a reviewed contract artifact,
   not a live router configuration.
@@ -39,9 +44,14 @@ GitOps manifest that declares its hosts.
 
 - All Server/Agent/UI sites are **private**, including staging-01/preprod.
 - Only `staging-mcp` and `production-mcp` are in the public allowlist.
-  `production-mcp` is declared but **not enabled**: its ingress is not enrolled
-  (#4529 pilot); activation requires a reviewed registry change, ingress
-  enrollment and an explicit approval.
+  `production-mcp` is enabled by the separately approved public activation
+  #4751 (linked from the internal-only pilot #4529 and the gateway parent
+  #4719), with a `public-activate` approval bound to the exact registry content
+  hash. Enabling the registry entry does not itself publish DNS: the protected
+  `Deploy / Configure Site` production plan/apply/`ssl-apply` runs, the distinct
+  nitops HK certificate delivery and the nsible HK vhost are separate
+  owner-gated operational steps, and every live item stays Pending until its
+  receipt exists.
 - `nhome.local` and unrelated `bestnathan.top` services are entirely out of
   scope and preserved.
 
@@ -52,6 +62,38 @@ registration requires the canonical host** (`lan-readiness`), so a rewrite is
 never created for a name the gateway cannot yet route. Editable desired hosts
 live only on the gitops branch; the registry never writes a second desired
 state.
+
+## Parallel public/private gateways (#4719)
+
+Owner-approved 2026-11-28: HK is the unified public entrance and the SLB is the
+unified LAN/VPN entrance. They are **parallel**, never chained:
+
+```text
+Public:  Client -> Cloudflare -> HK (TLS + public ACL) -> WireGuard/gost
+         -> Higress HTTP -> Service
+Private: LAN/VPN Client -> AdGuard DNS -> SLB (TLS) -> Higress HTTP -> Service
+Cluster: Service -> Service
+```
+
+The registry remains the single hostname/visibility/enabled/path authority.
+[gateway-policy.mjs](../../scripts/ci/site-registry/gateway-policy.mjs) renders
+and validates the cross-repository policy artifact: explicit ownership per hop,
+the public eligible/active split (both MCP sites eligible; activation follows
+the reviewed `enabled` flag plus approval), exact `/mcp` public paths,
+private-host and wildcard denial, no HK→SLB chain, no Higress business TLS and
+no public NodePort. Consumers pin the exact reviewed
+Nession SHA; the checked-in fixture is a contract template, not a pinned
+artifact. Route fixtures for private/disabled exposure, wildcard authorization,
+HK→SLB chaining or Higress TLS dependency fail deterministically.
+
+Rollout/retirement evidence is owned by
+[gateway-rollout.mjs](../../scripts/ci/site-registry/gateway-rollout.mjs) and
+the canonical
+[parallel gateway contract](parallel-gateway-contract.md): an independently
+attested receipt must pin the exact Nession/nsible/nitops/GitOps revisions and
+record the actual path, both certificate lifecycles and positive/negative
+protocol evidence before any legacy direct-TLS or Origin CA retirement. All live
+items remain Pending under authorized operator execution.
 
 ## cert-manager TLS consumption (#4588)
 
@@ -80,6 +122,33 @@ backends, preserved nhome.local, dormant MCP) and `scripts/gitops-tls-contract.m
 and TLS contract are also in the `gitops` branch README. Live LAN/public probes
 and certificate readback are the separate SCN-07 operational gate (#1616 identity
 lane); a green PR is not a rollout.
+
+### Measured origin topology (2026-11-28)
+
+A cutover attempt was executed and reverted the same day; the measurements are the
+reason, and they contradict two earlier assumptions:
+
+- The Cloudflare origin for `staging-mcp-nession.bestnathan.top` is **not** the
+  nitops router. The router (`192.168.2.106`) logged no requests for that host, and
+  the Higress gateway access log shows the public hop arriving on its `:443`
+  listener with **no SNI** (`requested_server_name "-"`, `response_flags NR`,
+  `route_not_found` once the Ingress `tls` block is gone). The no-SNI chain exists
+  only while the Ingress carries **both** `tls:` and `higress.io/ssl-redirect`, so
+  the Origin CA material is still a live consumer and cannot be retired yet.
+- While the SLB forwards the bestnathan vhost to Higress `:443` (the
+  BestNathan/nitops#2 #13 workaround for the redirect loop), LAN WebSocket upgrades
+  to hosts that have no `tls` block return 404 (plain HTTP requests still succeed;
+  the same upgrade through the `:80` hop returns 101). So the #13 topology is not a
+  valid end state either.
+
+The retirement therefore requires, in order: (1) Higress trusts exactly one
+forwarded hop, (2) the Cloudflare record for this host is repointed to the nitops
+router, which already terminates TLS with the cert-manager wildcard and proxies to
+the SLB with `proxy_ssl_verify on`, (3) the SLB bestnathan hop becomes plaintext
+`:80` with `X-Forwarded-Proto https`, and only then (4) the Ingress `tls:` +
+`ssl-redirect` are removed and `sealed-tls.json` retired. Steps 1–3 are nitops and
+#4589 owner actions; the cutover readback receipt must not be recorded before step
+4 is actually verified.
 
 ## GitHub Environment configuration
 
@@ -139,6 +208,11 @@ Modes (fixed dispatch choices; no arbitrary hostname/IP/URL/shell/branch input):
 - `issue-tls` — legacy Origin CA issuance, retained until the retirement gate
   permits removal (below).
 
+Public-only dispatches (`site=staging-mcp` / `site=production-mcp`) skip the
+LAN plan/apply lane, so a public MCP-only plan/apply does not require AdGuard
+credentials. The public provider lane still runs with its own protected
+variables.
+
 Triggers: trusted main site-contract path changes → read-only plan; hourly
 scheduled read-only inventory/drift plan (staging); manual dispatch for all
 modes. Ordinary source/release builds never trigger DNS work, and nothing
@@ -158,6 +232,29 @@ referenced plan run's receipt only after authenticating the producer run
 completion). A stale plan fails closed. Partial provider failure is observable
 per site; successful independent changes are never automatically undone, and
 AdGuard failure is not hidden by Cloudflare success.
+
+### Read-only SSL/ruleset readback (#4719)
+
+The read-only `public-plan` job also runs
+[cloudflare-ssl-readback.mjs](../../scripts/ci/cloudflare-ssl-readback.mjs) with
+the same protected public-provider token and uploads
+`site-ssl-readback-<environment>`. It only GETs the zone SSL setting, the
+Universal SSL setting, the `http_config_settings` (Configuration Rules) and
+`http_request_origin` (Origin Rules) entrypoints, Page Rules and the reviewed
+site's DNS record. A missing permission is recorded as `denied` with
+the Cloudflare error code instead of failing the plan; the artifact is the
+evidence used to decide whether a host-scoped Full (strict) configuration rule
+can be applied. This readback never mutates Cloudflare; the scoped apply is a
+separate owner-approved action.
+
+### Host-scoped Full (strict) apply (#4719)
+
+`ssl-apply` is the only mutation in this group. It requires a reviewed
+`site-ssl-readback` plan run and creates or updates the `http_config_settings`
+(Configuration Rules) entrypoint with one exact-host rule
+(`set_config { ssl: "strict" }`), preserving unrelated rules. It never changes
+the zone-wide SSL setting, DNS or Page Rules. The `site-ssl-result-<environment>`
+artifact records the before/after ruleset version for rollback.
 
 ## Approvals
 
@@ -208,14 +305,19 @@ Full (strict) effective, never a blind zone-wide change.
 ## Legacy Origin CA retirement
 
 [retire-origin-ca.mjs](../../scripts/ci/site-registry/retire-origin-ca.mjs) gates
-removal of the `issue-tls` action and Origin CA implementation on **both**:
+removal of the `issue-tls` action and Origin CA implementation on **all** of:
 
 1. a recorded #4588 cutover readiness
    ([origin-ca-cutover-readiness.json](../../scripts/ci/site-registry/origin-ca-cutover-readiness.json):
    `status=recorded`, `cutoverVerified=true`, exact GitOps revision,
-   authenticated edge TLS readback Run identity, approver and date), and
+   authenticated edge TLS readback Run identity, approver and date),
 2. zero remaining consumers in source and GitOps (deterministic identifier
-   scan; the gate itself and docs are allowlisted).
+   scan; the gate itself and docs are allowlisted), and
+3. an independently attested cross-repository receipt
+   ([gateway-rollout.mjs](../../scripts/ci/site-registry/gateway-rollout.mjs);
+   exact Nession/nsible/nitops/GitOps revisions, actual path/TLS and
+   positive/negative protocol evidence, no remaining consumer). Missing, stale
+   or mismatched receipts block retirement; #4588 remains the retirement owner.
 
 Until then the mechanism remains available and the source invariant passes as
 `mechanism-present`. Retirement removes only TLS issuance: public DNS and the

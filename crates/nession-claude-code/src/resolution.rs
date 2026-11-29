@@ -81,7 +81,11 @@ impl ResolvedSession {
                 }
             }
         }
-        found.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        found.sort_by(|a, b| {
+            b.updated_at
+                .cmp(&a.updated_at)
+                .then_with(|| a.claude_session_id.cmp(&b.claude_session_id))
+        });
         found
     }
 }
@@ -151,7 +155,14 @@ pub async fn resolve(context: &dyn SessionContext, session_id: &str) -> Option<R
     if let Some(resolved) = current.clone() {
         push_reported(resolved, &mut conversations);
     }
-    conversations.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    // The tie-break is the same identity key the distributed listing merge
+    // uses, so a page from this provider can be resumed positionally without
+    // duplicating or losing rows with equal timestamps.
+    conversations.sort_by(|a, b| {
+        b.updated_at
+            .cmp(&a.updated_at)
+            .then_with(|| a.claude_session_id.cmp(&b.claude_session_id))
+    });
 
     Some(ResolvedSession {
         cwd,

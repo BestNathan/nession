@@ -16,6 +16,35 @@ use serde::{Deserialize, Serialize};
 /// The manifest shape this build can validate.
 pub const MCP_TOOL_MANIFEST_VERSION: u32 = 1;
 
+/// How a contributed Tool may be routed when the caller names no Agent.
+///
+/// The default is [`Self::Agent`] — the pre-#4767 contract: every call names
+/// exactly one `agent_id`, and a routing host forwards the whole call there.
+/// The two resource modes are the owner's explicit statement that the same
+/// Tool can answer for a resource whose owning Agent is not yet known:
+///
+/// * [`Self::ResourceSearch`] resolves one resource identity (a conversation
+///   id or a session name) across a bounded set of Agents;
+/// * [`Self::ResourceList`] merges bounded per-Agent pages into one stable,
+///   source-scoped listing.
+///
+/// A routing host may only omit `agent_id` for these modes. The owning Agent
+/// still validates the Tool's arguments and enforces its own access boundary;
+/// the mode changes discovery/routing, never authorization.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum McpToolRouting {
+    /// Exactly one explicitly named Agent; no fallback.
+    #[default]
+    Agent,
+    /// One resource identity may be searched across Agents.
+    ResourceSearch,
+    /// A bounded merged listing across Agents.
+    ResourceList,
+}
+
 /// One Extension-contributed MCP Tool.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -33,6 +62,167 @@ pub struct McpToolDescriptor {
     /// The Tool's typed success-output schema, verbatim.
     #[cfg_attr(feature = "codegen", ts(type = "unknown"))]
     pub output_schema: serde_json::Value,
+    /// How the Tool can be routed when the caller omits `agent_id` (#4767).
+    ///
+    /// Absent in a manifest written before #4767, which deserializes to
+    /// [`McpToolRouting::Agent`] — an old Tool keeps requiring its explicit
+    /// Agent and a host cannot invent a distributed mode for it.
+    #[serde(default, skip_serializing_if = "McpToolRouting::is_agent")]
+    pub routing: McpToolRouting,
+}
+
+impl McpToolRouting {
+    /// Whether this is the pre-#4767 per-Agent contract.
+    ///
+    /// Used only to keep the wire manifest byte-compatible for Tools that do
+    /// not opt into distributed resource routing.
+    pub fn is_agent(&self) -> bool {
+        matches!(self, Self::Agent)
+    }
+}
+
+/// Where a resource was addressed during a distributed read (#4767).
+///
+/// `resource_id` is the owning provider's own identity string (for Claude, the
+/// conversation id or the Session name). It is never a filesystem path.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct McpResourceLocation {
+    /// The Agent that can answer for this resource.
+    pub agent_id: String,
+    /// The provider's resource identity.
+    pub resource_id: String,
+}
+
+impl McpResourceLocation {
+    /// One location.
+    pub fn new(agent_id: impl Into<String>, resource_id: impl Into<String>) -> Self {
+        Self {
+            agent_id: agent_id.into(),
+            resource_id: resource_id.into(),
+        }
+    }
+}
+
+/// How complete a distributed search was (#4767).
+///
+/// `complete` is false when any candidate Agent could not answer. A search
+/// that found nothing while `complete` is false is **not** an authoritative
+/// `not_found`: the missing Agents may hold the resource.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct McpSearchCoverage {
+    /// Agents that answered this search.
+    #[serde(default)]
+    pub searched_agents: Vec<String>,
+    /// Agents that could not answer (offline, timeout, unauthorized, error).
+    #[serde(default)]
+    pub unavailable_agents: Vec<String>,
+    /// Whether every candidate Agent answered.
+    pub complete: bool,
+}
+
+impl McpSearchCoverage {
+    /// Coverage over the Agents that answered and those that did not.
+    pub fn new(searched: Vec<String>, unavailable: Vec<String>) -> Self {
+        let complete = unavailable.is_empty();
+        Self {
+            searched_agents: searched,
+            unavailable_agents: unavailable,
+            complete,
+        }
+    }
+
+    /// Coverage of a local, single-Agent read: the host answered for itself.
+    pub fn local(agent_id: impl Into<String>) -> Self {
+        Self {
+            searched_agents: vec![agent_id.into()],
+            unavailable_agents: Vec::new(),
+            complete: true,
+        }
+    }
+}
+
+/// The standard state of one resource read (#4767).
+///
+/// The values are deliberately provider-neutral so a routing host can merge
+/// replies without knowing a provider's semantic reply type. `Pending` is a
+/// **current** resource whose content is not materialized yet; it is never a
+/// reason to substitute an older resource.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum McpResourceReadState {
+    /// The resource was found and its reply is complete for this page.
+    Ready,
+    /// The resource is not present at this Agent.
+    NotFound,
+    /// The resource identity is current but its content is not available yet.
+    Pending,
+    /// The Agent could not answer (unobservable roots/scope, or discovery
+    /// unavailable). Distinct from `not_found`.
+    Unavailable,
+    /// More than one location answers this identity; the caller must choose.
+    Ambiguous,
+    /// The read failed.
+    Error,
+}
+
+/// One row of a distributed resource listing (#4767).
+///
+/// The routing layer needs only the stable identity and ordering metadata; a
+/// provider's display fields are carried verbatim. `agent_id` is always the
+/// Agent that owns the row, so a caller can follow up with an explicit read.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct McpResourceListItem {
+    /// The Agent that owns this resource.
+    pub agent_id: String,
+    /// The provider's resource identity.
+    pub resource_id: String,
+    /// The cwd the resource recorded (display/filter metadata).
+    #[serde(default)]
+    pub cwd: String,
+    /// Newest timestamp the resource carried, when it carried one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    /// Provider display title, when it wrote one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Provider preview, when it wrote one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+/// The product Skill one capability owner publishes (`#4579`).
+///
+/// This is an **announcement, not content**: the bundle's bytes stay with its
+/// owner and never travel in a manifest. A receiver that can prove it holds the
+/// exact same package — same owner identity, same owner version, same content
+/// digest — may publish the Skill on that owner's behalf; one that cannot
+/// advertises nothing for that root and says why. The fields are all derived
+/// from the packaged bytes at the owner's catalog, so an Agent cannot advertise a
+/// package that disagrees with what it serves.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct McpSkillAnnouncement {
+    /// The stable capability owner, identical to its Tool `provider` identity.
+    pub owner_id: String,
+    /// The owner build version that packaged the bytes.
+    pub owner_version: String,
+    /// The Skill root directory name, e.g. `nession-claude`.
+    pub root_name: String,
+    /// `sha256:<64 lowercase hex>` over every packaged path and byte.
+    pub content_digest: String,
+    /// The packaged file count, including `SKILL.md`.
+    pub file_count: u32,
+    /// The total packaged bytes.
+    pub byte_size: u64,
 }
 
 /// What one Agent's Extensions contribute to the shared MCP endpoint.
@@ -44,6 +234,14 @@ pub struct McpToolManifest {
     pub manifest_version: u32,
     /// Contributed Tools in composition order.
     pub tools: Vec<McpToolDescriptor>,
+    /// Product Skills the same owners publish, in composition order.
+    ///
+    /// Absent from a manifest written before `#4579`, which deserializes to an
+    /// empty list: an Agent with no Skill contribution still contributes its
+    /// Tools exactly as before, and a Server that cannot prove a bundle publishes
+    /// no Skill for it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skills: Vec<McpSkillAnnouncement>,
 }
 
 impl McpToolManifest {
@@ -52,6 +250,16 @@ impl McpToolManifest {
         Self {
             manifest_version: MCP_TOOL_MANIFEST_VERSION,
             tools,
+            skills: Vec::new(),
+        }
+    }
+
+    /// A version-1 manifest over the given Tools and Skill announcements.
+    pub fn with_skills(tools: Vec<McpToolDescriptor>, skills: Vec<McpSkillAnnouncement>) -> Self {
+        Self {
+            manifest_version: MCP_TOOL_MANIFEST_VERSION,
+            tools,
+            skills,
         }
     }
 
@@ -151,4 +359,120 @@ pub struct McpToolCallError {
     pub kind: String,
     /// The owner's message; never contains a credential.
     pub message: String,
+}
+
+/// One approved file of a product Skill package in transit (`#4768`).
+///
+/// The bytes are the owner's packaged bytes, base64-encoded so the JSON wire
+/// carries them unchanged. `path` is already validated by the owner's packaging
+/// site; the receiver validates it again before publishing anything.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct McpSkillPackageFile {
+    /// Path relative to the Skill root, e.g. `references/upgrade.md`.
+    pub path: String,
+    /// The exact packaged bytes, base64-encoded.
+    pub content_base64: String,
+}
+
+/// The complete approved package one capability owner serves (`#4768`).
+///
+/// Identity and content travel together: a receiver must prove that these bytes
+/// digest to `content_digest` and that identity/version match the announcement it
+/// is satisfying, before it may publish the package.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct McpSkillPackagePayload {
+    /// The stable capability owner.
+    pub owner_id: String,
+    /// The Skill root directory name.
+    pub root_name: String,
+    /// The owner build version that packaged these bytes.
+    pub owner_version: String,
+    /// `sha256:<64 lowercase hex>` over every packaged path and byte.
+    pub content_digest: String,
+    /// Every packaged file, including `SKILL.md`.
+    pub files: Vec<McpSkillPackageFile>,
+}
+
+/// `agent.mcp.skill.fetch`: ask one Agent for the exact package it announced.
+///
+/// The caller names the Agent explicitly, exactly like a contributed Tool call;
+/// there is no fallback to "the Agent that happens to answer".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct McpSkillFetchPayload {
+    /// The owning Agent the caller explicitly names.
+    pub agent_id: String,
+    /// The announced owner identity.
+    pub owner_id: String,
+    /// The announced Skill root.
+    pub root_name: String,
+    /// The announced owner version.
+    pub owner_version: String,
+    /// The announced content digest the reply must reproduce.
+    pub content_digest: String,
+}
+
+/// `server.mcp.skill.get`: ask the Server for an exact package from its verified
+/// store (`#4768`).
+///
+/// A standalone host uses this to publish the capabilities its Server already
+/// validated, without a capability-crate dependency and without a source
+/// checkout. The Server answers only with bytes it verified against this exact
+/// identity, or refuses.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct McpSkillGetPayload {
+    /// The announced owner identity.
+    pub owner_id: String,
+    /// The announced Skill root.
+    pub root_name: String,
+    /// The announced owner version.
+    pub owner_version: String,
+    /// The announced content digest the reply must reproduce.
+    pub content_digest: String,
+}
+
+/// The answer to a package fetch: the complete package, or a stable refusal.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct McpSkillPackageReply {
+    /// Whether the exact requested package is present in the reply.
+    pub success: bool,
+    /// The complete package, when `success`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<McpSkillPackagePayload>,
+    /// A stable refusal, when not `success`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<McpToolCallError>,
+}
+
+impl McpSkillPackageReply {
+    /// A reply carrying the exact requested package.
+    pub fn delivered(package: McpSkillPackagePayload) -> Self {
+        Self {
+            success: true,
+            package: Some(package),
+            error: None,
+        }
+    }
+
+    /// A refusal with a stable kind (`not_found`, `unavailable`,
+    /// `invalid_argument`, `backend`).
+    pub fn failure(kind: impl Into<String>, message: impl Into<String>) -> Self {
+        Self {
+            success: false,
+            package: None,
+            error: Some(McpToolCallError {
+                kind: kind.into(),
+                message: message.into(),
+            }),
+        }
+    }
 }

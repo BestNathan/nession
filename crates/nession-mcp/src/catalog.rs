@@ -18,17 +18,32 @@
 //! disable/reconfigure or a capability-manifest update. Live runtime state —
 //! a Session being created, an Extension switching between idle and busy, a
 //! temporary disconnect — is not a catalog event.
+//!
+//! ## Product Skills in the same generation (`#4579`)
+//!
+//! A generation carries the published product Skills alongside its Tools, so one
+//! snapshot answers `tools/list`, `skills/list` and `resources/read` from the same
+//! immutable state and a revision never mixes two generations. The core bundle is
+//! part of the baseline — every host always publishes `nession` — and each
+//! provider may declare at most one more. An invalid bundle rejects the whole
+//! candidate exactly like an invalid Tool does; a contested root publishes nothing
+//! and is recorded as an exclusion rather than silently dropped.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
-use nession_protocol::contracts::mcp::v1::{McpToolDescriptor, McpToolManifest};
+use nession_protocol::contracts::mcp::v1::{
+    McpSkillAnnouncement, McpToolDescriptor, McpToolManifest, McpToolRouting,
+};
 use rmcp::model::Tool;
 use serde_json::{Map, Value};
+use tracing::warn;
 
 use crate::error::ToolError;
 use crate::provider::McpToolProvider;
 use crate::registry::{RegistryError, ToolRegistry};
+use crate::skill_assets;
+use crate::skills::{compose, McpSkillCatalog};
 use crate::tool::{ToolContext, ToolHandler};
 
 /// The owner label for the Tools every host advertises.
@@ -67,14 +82,32 @@ pub enum CatalogError {
     Registry(#[from] RegistryError),
     /// A contributed Tool cannot be routed to its owning Agent.
     #[error(
-        "MCP Tool `{name}` from provider `{provider}` must declare a required top-level \
-         `agent_id` string argument; a contributed call always names its owning Agent"
+        "MCP Tool `{name}` from provider `{provider}` must declare a top-level `agent_id` \
+         string argument (required for a per-Agent Tool, optional for a resource read); a \
+         contributed call always names the Agent it executes on"
     )]
     MissingRoutingField {
         /// The contributed Tool name.
         name: String,
         /// The provider that contributes it.
         provider: String,
+    },
+    /// A resource-routed Tool's output contract cannot carry the routing
+    /// envelope (state/candidates/coverage or the list fields).
+    #[error(
+        "MCP Tool `{name}` from provider `{provider}` declares routing {routing:?} but its \
+         output schema cannot carry the routing envelope field `{field}`; the routing host \
+         would emit a value outside the advertised contract"
+    )]
+    MissingRoutingEnvelope {
+        /// The contributed Tool name.
+        name: String,
+        /// The provider that contributes it.
+        provider: String,
+        /// The routing mode that requires the field.
+        routing: McpToolRouting,
+        /// The missing envelope field.
+        field: &'static str,
     },
     /// A contribution's advertised contract and its handler disagree.
     #[error(
@@ -93,27 +126,91 @@ pub enum CatalogError {
     /// A received manifest uses a contract version this build cannot validate.
     #[error("MCP Tool manifest version {0} is not supported by this host")]
     UnsupportedManifest(u32),
+    /// A provider could not declare its product Skill (`#4579`).
+    #[error("MCP provider `{provider}` could not contribute its product Skill: {source}")]
+    SkillProvider {
+        /// The provider's stable identity.
+        provider: String,
+        /// Why its bundle is not publishable.
+        source: crate::skills::SkillPackageError,
+    },
+    /// The baseline core Skill bundle is not publishable in this build.
+    #[error("the core product Skill is not publishable: {0}")]
+    CoreSkill(crate::skills::SkillPackageError),
+    /// A Skill is declared under an owner that is not the declaring provider.
+    #[error(
+        "MCP provider `{provider}` declares a Skill owned by `{owner_id}`; a Skill is bound to the \
+         same stable owner as its Tools"
+    )]
+    SkillOwnerMismatch {
+        /// The declaring provider.
+        provider: String,
+        /// The owner the bundle claims.
+        owner_id: String,
+    },
 }
 
-/// Whether a contributed Tool's argument schema names its owning Agent.
+/// Whether a contributed Tool's argument schema can carry an owning Agent.
 ///
-/// The Server and every standalone host route a contributed call by the
-/// explicit `agent_id` the caller supplies; a Tool whose schema cannot carry
-/// one could be advertised but never routed, so it cannot enter the catalog.
-fn declares_agent_id(schema: &Value) -> bool {
+/// The Server and every standalone host route a contributed call by an
+/// explicit `agent_id`; a Tool whose schema has no such field could be
+/// advertised but never routed. A per-Agent Tool (#4767 default) additionally
+/// requires it, because omitting it has no defined meaning; a resource-search
+/// or resource-list Tool declares it optionally, and the routing host injects
+/// one candidate Agent per call.
+fn declares_agent_id(schema: &Value, required: bool) -> bool {
     let typed = schema
         .get("properties")
         .and_then(Value::as_object)
         .and_then(|properties| properties.get("agent_id"))
         .and_then(Value::as_object)
         .and_then(|property| property.get("type"))
-        .and_then(Value::as_str)
-        == Some("string");
-    let required = schema
+        .is_some_and(|ty| match ty {
+            Value::String(name) => name == "string",
+            // `Option<String>` is emitted as a nullable type union by the
+            // schema generator; it still carries a string argument when set.
+            Value::Array(names) => names.iter().any(|name| name.as_str() == Some("string")),
+            _ => false,
+        });
+    if !typed {
+        return false;
+    }
+    if !required {
+        return true;
+    }
+    schema
         .get("required")
         .and_then(Value::as_array)
-        .is_some_and(|required| required.iter().any(|field| field == "agent_id"));
-    typed && required
+        .is_some_and(|required| required.iter().any(|field| field == "agent_id"))
+}
+
+/// The first routing-envelope field a resource-routed descriptor cannot carry.
+///
+/// The routing merge constructs/embeds these provider-neutral fields; an
+/// output schema that closes `additionalProperties` without declaring them
+/// would make the merge violate the Tool's own advertised contract.
+fn missing_routing_envelope(schema: &Value, routing: McpToolRouting) -> Option<&'static str> {
+    if routing == McpToolRouting::Agent {
+        return None;
+    }
+    let properties = schema.get("properties").and_then(Value::as_object);
+    let closed = schema.get("additionalProperties").and_then(Value::as_bool) == Some(false);
+    let declares =
+        |field: &str| properties.is_some_and(|properties| properties.get(field).is_some());
+    if !declares("state") {
+        return Some("state");
+    }
+    if !closed {
+        // Open output schemas may carry the merge fields even when they are
+        // not declared; the state field above is the only universal one.
+        return None;
+    }
+    let required: &[&'static str] = match routing {
+        McpToolRouting::Agent => return None,
+        McpToolRouting::ResourceSearch => &["candidates", "coverage"],
+        McpToolRouting::ResourceList => &["items", "next_cursor", "has_more", "coverage"],
+    };
+    required.iter().copied().find(|field| !declares(field))
 }
 
 /// One immutable generation of the advertised Tool catalog.
@@ -124,6 +221,9 @@ pub struct CatalogSnapshot {
     /// order. Baseline Tools are not contributions: the Server already owns
     /// them.
     contributions: Vec<McpToolDescriptor>,
+    /// The product Skills this generation publishes (`#4579`), already bound to
+    /// the exact bytes they advertise.
+    skills: McpSkillCatalog,
 }
 
 impl CatalogSnapshot {
@@ -145,8 +245,37 @@ impl CatalogSnapshot {
     }
 
     /// The manifest an owning Agent advertises for this generation.
+    ///
+    /// The Skill announcements are derived from the same packaged bytes this
+    /// generation serves, so an Agent cannot advertise a package that disagrees
+    /// with what its own endpoint returns (`#4579`).
     pub fn manifest(&self) -> McpToolManifest {
-        McpToolManifest::new(self.contributions.clone())
+        let skills = self
+            .skills
+            .packages()
+            .iter()
+            .filter(|package| package.owner_id() != crate::skill_assets::CORE_SKILL_OWNER)
+            .map(|package| McpSkillAnnouncement {
+                owner_id: package.owner_id().to_string(),
+                owner_version: package.owner_version().to_string(),
+                root_name: package.root_name().to_string(),
+                content_digest: package.content_digest(),
+                file_count: u32::try_from(package.file_count()).unwrap_or(u32::MAX),
+                byte_size: package.byte_size(),
+            })
+            .collect();
+        McpToolManifest::with_skills(self.contributions.clone(), skills)
+    }
+
+    /// The product Skills this generation publishes, and any declared root it
+    /// withheld (`#4579`).
+    ///
+    /// This is the only Skill read path. The service takes one snapshot per
+    /// request, so `skills/list`, `skills/get` and `resources/read` all answer
+    /// from the same immutable bytes and a later reconfiguration cannot swap the
+    /// content under a digest the client already saw.
+    pub fn skills(&self) -> &McpSkillCatalog {
+        &self.skills
     }
 
     /// Invoke one Tool from this generation.
@@ -197,6 +326,39 @@ impl McpCatalog {
     /// `server.mcp.tools.list`. The descriptors are kept verbatim so the Tool
     /// name and schemas are identical to the owning Agent's.
     pub fn from_manifest(manifest: &McpToolManifest) -> Result<Self, CatalogError> {
+        Self::from_manifest_with_skills(manifest, &[])
+    }
+
+    /// The same advertised catalog, plus these already-verified Skill bundles.
+    ///
+    /// This is what a hosted Mode B (standalone) uses after fetching and
+    /// verifying packages from its Server: the Tool descriptors are the routed
+    /// manifest, and each bundle is carried by a [`crate::provider::SkillBundleProvider`].
+    pub fn from_manifest_with_skill_bundles(
+        manifest: &McpToolManifest,
+        bundles: &[crate::skills::McpSkillContribution],
+    ) -> Result<Self, CatalogError> {
+        Self::with_providers(&Self::manifest_and_bundle_providers(manifest, bundles)?)
+    }
+
+    /// Swap in another host's manifest plus this host's verified Skill bundles.
+    ///
+    /// Ordered exactly like [`Self::from_manifest_with_skill_bundles`], so a
+    /// refresh publishes the same shape the host started with.
+    pub fn reconfigure_from_manifest(
+        &self,
+        manifest: &McpToolManifest,
+        bundles: &[crate::skills::McpSkillContribution],
+    ) -> Result<Arc<CatalogSnapshot>, CatalogError> {
+        self.reconfigure(&Self::manifest_and_bundle_providers(manifest, bundles)?)
+    }
+
+    /// The routed Tool descriptors of `manifest` plus one provider per verified
+    /// bundle, in the composition order both constructors above share.
+    fn manifest_and_bundle_providers(
+        manifest: &McpToolManifest,
+        bundles: &[crate::skills::McpSkillContribution],
+    ) -> Result<Vec<Arc<dyn McpToolProvider>>, CatalogError> {
         if !manifest.is_supported() {
             return Err(CatalogError::UnsupportedManifest(manifest.manifest_version));
         }
@@ -206,7 +368,42 @@ impl McpCatalog {
             .cloned()
             .map(crate::provider::McpToolContribution::routed)
             .collect();
-        Self::with_providers(&[Arc::new(StaticProvider { contributions })])
+        let mut providers: Vec<Arc<dyn McpToolProvider>> = Vec::with_capacity(bundles.len() + 1);
+        for bundle in bundles {
+            providers.push(Arc::new(crate::provider::SkillBundleProvider::new(
+                bundle.clone(),
+            )));
+        }
+        providers.push(Arc::new(StaticProvider { contributions }));
+        Ok(providers)
+    }
+
+    /// The same advertised catalog, plus the Skills this host owns locally.
+    ///
+    /// A host that routes another host's Tool manifest cannot receive a product
+    /// Skill over the wire: the bundle is the owner's bytes, not a descriptor. It
+    /// composes the same validated contribution from its **own** build instead,
+    /// keyed by the registered owner identity and version, and declares it here.
+    /// The providers in `skill_providers` contribute Skills only — their Tools
+    /// are already in `manifest`.
+    pub fn from_manifest_with_skills(
+        manifest: &McpToolManifest,
+        skill_providers: &[Arc<dyn McpToolProvider>],
+    ) -> Result<Self, CatalogError> {
+        if !manifest.is_supported() {
+            return Err(CatalogError::UnsupportedManifest(manifest.manifest_version));
+        }
+        let contributions = manifest
+            .tools
+            .iter()
+            .cloned()
+            .map(crate::provider::McpToolContribution::routed)
+            .collect();
+        let mut providers: Vec<Arc<dyn McpToolProvider>> =
+            Vec::with_capacity(skill_providers.len() + 1);
+        providers.extend(skill_providers.iter().cloned());
+        providers.push(Arc::new(StaticProvider { contributions }));
+        Self::with_providers(&providers)
     }
 
     /// The current generation.
@@ -260,11 +457,58 @@ fn build_snapshot(
 ) -> Result<CatalogSnapshot, CatalogError> {
     let (handlers, contributions) = collect_handlers(baseline, providers)?;
     let registry = ToolRegistry::build(handlers)?;
+    let skills = collect_skills(providers)?;
     Ok(CatalogSnapshot {
         revision,
         registry,
         contributions,
+        skills,
     })
+}
+
+/// Bind this generation's product Skills (`#4579`).
+///
+/// The core bundle is always declared — it belongs to the baseline, not to a
+/// provider — and each provider may declare at most one more, under its own
+/// stable identity. Every bundle is validated before anything is published, so a
+/// malformed bundle rejects the candidate generation rather than half-publishing
+/// one. A contested root is an outcome, not an error: it is recorded so the
+/// endpoint keeps the core bundle and every Tool and stays observable.
+fn collect_skills(providers: &[Arc<dyn McpToolProvider>]) -> Result<McpSkillCatalog, CatalogError> {
+    let mut declared = vec![skill_assets::core_contribution()];
+    for provider in providers {
+        let provider_name = provider.provider_name();
+        let Some(contribution) =
+            provider
+                .skill()
+                .map_err(|source| CatalogError::SkillProvider {
+                    provider: provider_name.to_string(),
+                    source,
+                })?
+        else {
+            continue;
+        };
+        if contribution.owner_id != provider_name {
+            return Err(CatalogError::SkillOwnerMismatch {
+                provider: provider_name.to_string(),
+                owner_id: contribution.owner_id,
+            });
+        }
+        declared.push(contribution);
+    }
+    let catalog = compose(&declared).map_err(|source| CatalogError::SkillProvider {
+        provider: "composed catalog".to_string(),
+        source,
+    })?;
+    for exclusion in catalog.exclusions() {
+        warn!(
+            skill_root = %exclusion.root_name,
+            owners = ?exclusion.owners,
+            reason = exclusion.reason,
+            "MCP withheld a conflicting product Skill from this generation"
+        );
+    }
+    Ok(catalog)
 }
 
 /// A fixed set of already-validated contributions, used when a host adopts
@@ -344,10 +588,23 @@ fn collect_handlers(
                     field,
                 });
             }
-            if !declares_agent_id(&descriptor.input_schema) {
+            if !declares_agent_id(
+                &descriptor.input_schema,
+                descriptor.routing == McpToolRouting::Agent,
+            ) {
                 return Err(CatalogError::MissingRoutingField {
                     name,
                     provider: provider_name.to_string(),
+                });
+            }
+            if let Some(field) =
+                missing_routing_envelope(&descriptor.output_schema, descriptor.routing)
+            {
+                return Err(CatalogError::MissingRoutingEnvelope {
+                    name,
+                    provider: provider_name.to_string(),
+                    routing: descriptor.routing,
+                    field,
                 });
             }
             owners.insert(name, format!("provider `{provider_name}`"));
@@ -361,6 +618,7 @@ fn collect_handlers(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::error::ToolErrorKind;
     use crate::provider::ToolProviderError;
     use crate::tool::{non_empty, parse_arguments, reply_value, schema_for};
     use async_trait::async_trait;
@@ -892,5 +1150,394 @@ mod tests {
             .reconfigure(&[provider.clone() as Arc<dyn McpToolProvider>])
             .expect("explicit reconfiguration");
         assert_eq!(provider.enumerations(), 2);
+    }
+
+    // ── product Skills in one generation (`#4579`) ──────────────────────────
+
+    use crate::skills::{McpSkillContribution, McpSkillFile};
+
+    fn bundle(root: &str, owner: &str, reference: &'static str) -> McpSkillContribution {
+        McpSkillContribution {
+            owner_id: owner.to_string(),
+            owner_version: "9.9.9".to_string(),
+            root_name: root.to_string(),
+            approved_files: vec![
+                McpSkillFile::new(
+                    "SKILL.md",
+                    format!("---\nname: {root}\ndescription: Use {root}\n---\n\n# {root}\nsee references/guide.md\n")
+                        .into_bytes(),
+                ),
+                McpSkillFile::new("references/guide.md", reference.as_bytes().to_vec()),
+            ],
+        }
+    }
+
+    struct SkillProvider {
+        name: &'static str,
+        tools: Vec<Arc<dyn ToolHandler>>,
+        skill: Option<McpSkillContribution>,
+    }
+
+    impl SkillProvider {
+        fn new(
+            name: &'static str,
+            tools: Vec<Arc<dyn ToolHandler>>,
+            skill: Option<McpSkillContribution>,
+        ) -> Arc<Self> {
+            Arc::new(Self { name, tools, skill })
+        }
+    }
+
+    impl McpToolProvider for SkillProvider {
+        fn provider_name(&self) -> &str {
+            self.name
+        }
+
+        fn tools(&self) -> Result<Vec<Arc<dyn ToolHandler>>, ToolProviderError> {
+            Ok(self.tools.clone())
+        }
+
+        fn skill(&self) -> Result<Option<McpSkillContribution>, crate::skills::SkillPackageError> {
+            Ok(self.skill.clone())
+        }
+    }
+
+    fn skill_roots(snapshot: &CatalogSnapshot) -> Vec<String> {
+        snapshot
+            .skills()
+            .packages()
+            .iter()
+            .map(|package| package.root_name().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn the_baseline_generation_publishes_the_core_skill_only() {
+        let catalog = McpCatalog::baseline().expect("baseline catalog");
+        let snapshot = catalog.snapshot();
+        assert_eq!(
+            skill_roots(&snapshot),
+            vec!["nession".to_string()],
+            "the core bundle is baseline, so every host publishes exactly it"
+        );
+        let core = snapshot.skills().package("nession").expect("core bundle");
+        assert_eq!(core.owner_id(), crate::skill_assets::CORE_SKILL_OWNER);
+        assert_eq!(core.entry_uri(), "skill://nession/SKILL.md");
+        assert_eq!(
+            core.file_count(),
+            crate::skill_assets::CORE_SKILL_FILES.len()
+        );
+        // The published bytes are the packaged bytes, not a hand-written summary.
+        for entry in core.entries() {
+            assert!(crate::skills::is_valid_digest(&entry.digest));
+            assert!(snapshot
+                .skills()
+                .package_for_uri(&entry.uri)
+                .is_some_and(|package| package.root_name() == "nession"));
+        }
+    }
+
+    #[test]
+    fn a_mismatched_skill_owner_rejects_the_candidate_generation() {
+        let live = McpCatalog::with_providers(&[provider_of_one("fixtures", "fixture_echo")])
+            .expect("catalog");
+        let before = live.snapshot();
+        let error = match live.reconfigure(&[SkillProvider::new(
+            "claude-code",
+            Vec::new(),
+            Some(bundle("nession-claude", "another-owner", "# x\n")),
+        )]) {
+            Ok(_) => panic!("a Skill must be bound to the provider that declares it"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, CatalogError::SkillOwnerMismatch { .. }));
+        assert!(
+            Arc::ptr_eq(&before, &live.snapshot()),
+            "the refused candidate left the live generation untouched"
+        );
+        assert_eq!(skill_roots(&before), vec!["nession".to_string()]);
+    }
+
+    #[test]
+    fn an_invalid_bundle_rejects_the_candidate_and_keeps_the_live_generation() {
+        let live = McpCatalog::baseline().expect("baseline catalog");
+        let before = live.snapshot();
+        let mut malformed = bundle("nession-claude", "claude-code", "# guide\n");
+        malformed.approved_files[0].bytes = b"# no frontmatter at all\n".to_vec().into();
+        let error = match live.reconfigure(&[SkillProvider::new(
+            "claude-code",
+            Vec::new(),
+            Some(malformed),
+        )]) {
+            Ok(_) => panic!("a malformed bundle is an invalid candidate"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, CatalogError::SkillProvider { .. }));
+        assert!(Arc::ptr_eq(&before, &live.snapshot()));
+        assert_eq!(live.revision(), before.revision());
+    }
+
+    #[test]
+    fn identical_bundles_from_two_providers_publish_one_skill() {
+        let first = SkillProvider::new(
+            "claude-code",
+            vec![echo("fixture_echo")],
+            Some(bundle("nession-claude", "claude-code", "# guide\n")),
+        );
+        // Two providers may carry one capability bundle — the shape a Server sees
+        // when several Agents advertise the same owner at the same version. They
+        // cannot both own one Tool name, so only the first contributes Tools; the
+        // point under test is that the Skill still publishes exactly once.
+        let second = SkillProvider::new(
+            "claude-code",
+            Vec::new(),
+            Some(bundle("nession-claude", "claude-code", "# guide\n")),
+        );
+        let catalog = McpCatalog::with_providers(&[first, second]).expect("catalog");
+        let snapshot = catalog.snapshot();
+        // Order is by entry URI, so `nession-claude/` sorts before `nession/`.
+        assert_eq!(skill_roots(&snapshot), ["nession-claude", "nession"]);
+        assert_eq!(
+            snapshot.skills().len(),
+            2,
+            "one Skill per owner, not per node"
+        );
+    }
+
+    #[test]
+    fn a_conflicting_root_is_withheld_and_the_core_and_tools_survive() {
+        let conflicting = SkillProvider::new(
+            "claude-code",
+            vec![echo("fixture_echo")],
+            Some(bundle("nession-claude", "claude-code", "# other bytes\n")),
+        );
+        let claimed = SkillProvider::new(
+            "claude-code",
+            vec![echo("fixture_echo_other")],
+            Some(bundle("nession-claude", "claude-code", "# one bytes\n")),
+        );
+        let catalog = McpCatalog::with_providers(&[conflicting, claimed]).expect("catalog");
+        let snapshot = catalog.snapshot();
+        assert_eq!(skill_roots(&snapshot), vec!["nession".to_string()]);
+        let exclusions = snapshot.skills().exclusions();
+        assert_eq!(exclusions.len(), 1);
+        assert_eq!(exclusions[0].root_name, "nession-claude");
+        let meta = snapshot
+            .skills()
+            .exclusion_meta()
+            .expect("a withheld root is observable");
+        assert_eq!(meta[0]["reason"], "conflicting-claims");
+        // Existing Tool routing is unaffected by the withheld bundle.
+        assert_eq!(names(&snapshot), {
+            let mut expected = crate::tools::registry()
+                .expect("registry")
+                .list()
+                .iter()
+                .map(|tool| tool.name.to_string())
+                .collect::<Vec<_>>();
+            expected.push("fixture_echo".to_string());
+            expected.push("fixture_echo_other".to_string());
+            expected
+        });
+    }
+
+    #[test]
+    fn a_multi_tool_provider_without_a_skill_publishes_only_its_tools() {
+        let provider = SkillProvider::new(
+            "many-tools",
+            vec![
+                echo("fixture_one"),
+                echo("fixture_two"),
+                echo("fixture_three"),
+            ],
+            None,
+        );
+        let catalog = McpCatalog::with_providers(&[provider]).expect("catalog");
+        let snapshot = catalog.snapshot();
+        assert_eq!(
+            skill_roots(&snapshot),
+            vec!["nession".to_string()],
+            "the number of Tools says nothing about the number of Skills"
+        );
+        for tool in ["fixture_one", "fixture_two", "fixture_three"] {
+            assert!(names(&snapshot).iter().any(|name| name == tool), "{tool}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_routed_resource_search_accepts_an_absent_agent_and_reports_cluster_unavailable() {
+        // The standalone host adopts the Server's manifest. A resource-search
+        // descriptor must not fall back to the per-Agent RoutedTool's
+        // "`agent_id` is required" argument error; without cluster discovery it
+        // reports unavailable (#4767).
+        let manifest = McpToolManifest::new(vec![McpToolDescriptor {
+            name: "fixture_resource_read".to_string(),
+            provider: "fixture".to_string(),
+            description: "read one resource".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "agent_id": { "type": ["string", "null"] },
+                    "conversation_id": { "type": "string" }
+                }
+            }),
+            output_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "state": { "type": "string" },
+                    "candidates": { "type": "array", "items": { "type": "object" } },
+                    "coverage": { "type": "object" }
+                }
+            }),
+            routing: McpToolRouting::ResourceSearch,
+        }]);
+        let catalog = McpCatalog::from_manifest(&manifest).expect("routed catalog");
+        let context = ToolContext::new(
+            Arc::new(crate::backend::UnavailableClusterBackend::new("no server")),
+            Arc::new(crate::backend::UnavailableNodeBackend::new("no agent")),
+        );
+        let error = catalog
+            .snapshot()
+            .call(
+                &context,
+                "fixture_resource_read",
+                Some(
+                    json!({ "conversation_id": "c1" })
+                        .as_object()
+                        .cloned()
+                        .expect("object"),
+                ),
+            )
+            .await
+            .expect_err("no cluster discovery");
+        assert_eq!(error.kind, ToolErrorKind::Unavailable);
+        assert!(
+            error.message.contains("cluster discovery"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn a_resource_routed_descriptor_must_declare_the_merge_envelope() {
+        let manifest = McpToolManifest::new(vec![McpToolDescriptor {
+            name: "fixture_resource_read".to_string(),
+            provider: "fixture".to_string(),
+            description: "read one resource".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                    "agent_id": { "type": ["string", "null"] },
+                    "conversation_id": { "type": "string" }
+                }
+            }),
+            output_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "properties": { "state": { "type": "string" } }
+            }),
+            routing: McpToolRouting::ResourceSearch,
+        }]);
+        match McpCatalog::from_manifest(&manifest) {
+            Err(CatalogError::MissingRoutingEnvelope { field, .. }) => {
+                assert_eq!(field, "candidates")
+            }
+            Err(other) => panic!("expected a routing-envelope refusal, got {other:?}"),
+            Ok(_) => panic!("expected a routing-envelope refusal, got a catalog"),
+        }
+    }
+
+    #[test]
+    fn a_host_routing_another_manifest_publishes_the_core_and_its_own_bundles() {
+        // The standalone and Server-routed hosts never receive a bundle over the
+        // wire; they compose it from their own build, keyed by the registered
+        // owner identity, version and digest.
+        let manifest = McpToolManifest::new(vec![McpToolDescriptor {
+            name: "fixture_echo".to_string(),
+            provider: "claude-code".to_string(),
+            description: "echo".to_string(),
+            input_schema: json!({
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["agent_id"],
+                "properties": { "agent_id": { "type": "string" } }
+            }),
+            output_schema: json!({
+                "type": "object",
+                "properties": { "message": { "type": "string" } }
+            }),
+            routing: McpToolRouting::Agent,
+        }]);
+        let bundle = bundle("nession-claude", "claude-code", "# guide\n");
+        let provider: Arc<dyn McpToolProvider> =
+            SkillProvider::new("claude-code", Vec::new(), Some(bundle.clone()));
+        let catalog =
+            McpCatalog::from_manifest_with_skills(&manifest, &[provider]).expect("catalog");
+        let snapshot = catalog.snapshot();
+        assert_eq!(
+            snapshot
+                .skills()
+                .packages()
+                .iter()
+                .map(|package| package.root_name().to_string())
+                .collect::<Vec<_>>(),
+            ["nession-claude", "nession"],
+            "the routed host publishes its own proven bundles beside the core one"
+        );
+        // The Tools stay the routed descriptors, not the bundle provider's.
+        assert!(names(&snapshot).iter().any(|name| name == "fixture_echo"));
+        assert_eq!(
+            snapshot
+                .skills()
+                .package("nession-claude")
+                .expect("published")
+                .content_digest(),
+            bundle.validate().expect("bundle").content_digest()
+        );
+    }
+
+    #[test]
+    fn a_host_routing_a_manifest_without_bundles_still_publishes_the_core_skill() {
+        let manifest = McpToolManifest::new(Vec::new());
+        let catalog = McpCatalog::from_manifest(&manifest).expect("catalog");
+        assert_eq!(
+            skill_roots(&catalog.snapshot()),
+            vec!["nession".to_string()],
+            "an old Agent manifest never removes the core bundle"
+        );
+    }
+
+    #[test]
+    fn the_manifest_announces_only_a_non_core_skill_from_the_packaged_bytes() {
+        let provider = SkillProvider::new(
+            "claude-code",
+            vec![echo("fixture_echo")],
+            Some(bundle("nession-claude", "claude-code", "# guide\n")),
+        );
+        let catalog = McpCatalog::with_providers(&[provider]).expect("catalog");
+        let manifest = catalog.manifest();
+        assert_eq!(manifest.tools.len(), 1);
+        assert_eq!(
+            manifest.skills.len(),
+            1,
+            "the core bundle is not advertised"
+        );
+        let announced = &manifest.skills[0];
+        assert_eq!(announced.owner_id, "claude-code");
+        assert_eq!(announced.root_name, "nession-claude");
+        let snapshot = catalog.snapshot();
+        let package = snapshot
+            .skills()
+            .package("nession-claude")
+            .expect("published");
+        assert_eq!(announced.content_digest, package.content_digest());
+        assert_eq!(
+            announced.file_count,
+            u32::try_from(package.file_count()).expect("fits u32")
+        );
+        assert_eq!(announced.byte_size, package.byte_size());
     }
 }

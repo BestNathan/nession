@@ -35,7 +35,16 @@ manifest_version: number,
 /**
  * Contributed Tools in composition order.
  */
-tools: Array<McpToolDescriptor>, };
+tools: Array<McpToolDescriptor>, 
+/**
+ * Product Skills the same owners publish, in composition order.
+ *
+ * Absent from a manifest written before `#4579`, which deserializes to an
+ * empty list: an Agent with no Skill contribution still contributes its
+ * Tools exactly as before, and a Server that cannot prove a bundle publishes
+ * no Skill for it.
+ */
+skills?: Array<McpSkillAnnouncement>, };
 export type McpToolDescriptor = { 
 /**
  * The exact MCP Tool name, unique across the whole advertised catalog.
@@ -56,7 +65,41 @@ input_schema: unknown,
 /**
  * The Tool's typed success-output schema, verbatim.
  */
-output_schema: unknown, };
+output_schema: unknown, 
+/**
+ * How the Tool can be routed when the caller omits `agent_id` (#4767).
+ *
+ * Absent in a manifest written before #4767, which deserializes to
+ * [`McpToolRouting::Agent`] — an old Tool keeps requiring its explicit
+ * Agent and a host cannot invent a distributed mode for it.
+ */
+routing?: McpToolRouting, };
+export type McpToolRouting = "agent" | "resource_search" | "resource_list";
+export type McpSkillAnnouncement = { 
+/**
+ * The stable capability owner, identical to its Tool `provider` identity.
+ */
+owner_id: string, 
+/**
+ * The owner build version that packaged the bytes.
+ */
+owner_version: string, 
+/**
+ * The Skill root directory name, e.g. `nession-claude`.
+ */
+root_name: string, 
+/**
+ * `sha256:<64 lowercase hex>` over every packaged path and byte.
+ */
+content_digest: string, 
+/**
+ * The packaged file count, including `SKILL.md`.
+ */
+file_count: number, 
+/**
+ * The total packaged bytes.
+ */
+byte_size: number, };
 
 // ── Operations ──
 

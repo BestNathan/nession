@@ -20,6 +20,7 @@ use serde_json::{Map, Value};
 
 use crate::backend::{ClusterBackend, NodeBackend};
 use crate::error::ToolError;
+use nession_protocol::contracts::mcp::v1::McpToolRouting;
 
 /// The semantic backends a Tool may use.
 ///
@@ -59,6 +60,17 @@ pub trait ToolHandler: Send + Sync {
     /// register (`#3735`). The schema must describe an object with named
     /// fields; the registry rejects an empty placeholder at startup.
     fn output_schema(&self) -> Map<String, Value>;
+
+    /// How a routing host may address this Tool when the caller omits
+    /// `agent_id` (#4767).
+    ///
+    /// The default keeps the pre-#4767 contract: exactly one explicitly named
+    /// Agent, no fallback. A resource read that deliberately supports a
+    /// bounded Agent search or merged listing overrides this; the Agent still
+    /// owns validation and access enforcement in every hosting mode.
+    fn routing(&self) -> McpToolRouting {
+        McpToolRouting::Agent
+    }
 
     /// Validate the arguments, execute the business operation and return the
     /// owner's reply.

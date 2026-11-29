@@ -22,7 +22,8 @@ use nession_protocol::contracts::env::v1::{
     ClientEnvWritePayload, ClientEnvWriteResponsePayload,
 };
 use nession_protocol::contracts::mcp::v1::{
-    McpToolCallPayload, McpToolCallReply, McpToolsListRequest, McpToolsListResponse,
+    McpSkillFetchPayload, McpSkillGetPayload, McpSkillPackageReply, McpToolCallPayload,
+    McpToolCallReply, McpToolsListRequest, McpToolsListResponse,
 };
 use nession_protocol::contracts::project::v1::{
     ProjectGetPayload, ProjectGetResponsePayload, ProjectListPayload, ProjectListResponsePayload,
@@ -129,6 +130,14 @@ impl UnitRequest for McpToolsListRequest {
 
 impl UnitRequest for McpToolCallPayload {
     type Reply = McpToolCallReply;
+}
+
+impl UnitRequest for McpSkillFetchPayload {
+    type Reply = McpSkillPackageReply;
+}
+
+impl UnitRequest for McpSkillGetPayload {
+    type Reply = McpSkillPackageReply;
 }
 
 /// Capture preview's replies are a union the contract does not declare: the
@@ -705,6 +714,51 @@ impl ClientConnection {
         self.request(proto_msg(
             wire::SERVER_MCP_TOOLS_LIST,
             McpToolsListRequest {},
+        ))
+        .await
+    }
+
+    /// `server.mcp.skill.get` — one exact verified Skill package from the
+    /// Server's store, identified by its announced identity and digest
+    /// (`#4768`).
+    pub async fn get_mcp_skill(
+        &mut self,
+        owner_id: &str,
+        root_name: &str,
+        owner_version: &str,
+        content_digest: &str,
+    ) -> Result<McpSkillPackageReply, ClientError> {
+        self.request(proto_msg(
+            wire::SERVER_MCP_SKILL_GET,
+            McpSkillGetPayload {
+                owner_id: owner_id.to_string(),
+                root_name: root_name.to_string(),
+                owner_version: owner_version.to_string(),
+                content_digest: content_digest.to_string(),
+            },
+        ))
+        .await
+    }
+
+    /// `agent.mcp.skill.fetch` — the same package requested from its owning
+    /// Agent over a direct Agent connection (`#4768`).
+    pub async fn fetch_mcp_skill(
+        &mut self,
+        agent_id: &str,
+        owner_id: &str,
+        root_name: &str,
+        owner_version: &str,
+        content_digest: &str,
+    ) -> Result<McpSkillPackageReply, ClientError> {
+        self.request(proto_msg(
+            wire::AGENT_MCP_SKILL_FETCH,
+            McpSkillFetchPayload {
+                agent_id: agent_id.to_string(),
+                owner_id: owner_id.to_string(),
+                root_name: root_name.to_string(),
+                owner_version: owner_version.to_string(),
+                content_digest: content_digest.to_string(),
+            },
         ))
         .await
     }

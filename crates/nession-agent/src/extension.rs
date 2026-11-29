@@ -1173,9 +1173,14 @@ mod tests {
         // Up by one for #4007: `session.metadata.patch` is the partial-update
         // sibling of the two metadata units, served on both sockets because
         // the Agent resolves the patch at the one owner either way.
+        // Up by one for #4768: `agent.mcp.skill.fetch` lets the Server ask the
+        // owning Agent for the exact approved product-Skill package it
+        // announced. The bytes belong to the capability owner that executes
+        // here, so the owner is asked directly; the Server verifies identity,
+        // digest and shape before it publishes on that owner's behalf.
         assert_eq!(
             manifest.protocols.len(),
-            43,
+            44,
             "the surface is {:?}",
             manifest.protocols.keys().collect::<Vec<_>>()
         );

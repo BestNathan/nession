@@ -30,9 +30,9 @@ export const SITES = Object.freeze(Object.fromEntries(
     })])
 ));
 
-export function getSite(siteId) {
+export function getSite(siteId, registry = loaded.registry) {
   const site = typeof siteId === 'string'
-    ? loaded.registry.sites.find(entry => entry.id === siteId)
+    ? registry.sites.find(entry => entry.id === siteId)
     : null;
   if (!site) throw new Error('Unregistered site; only reviewed site names are allowed');
   if (site.visibility !== 'public') {
@@ -213,12 +213,13 @@ export async function configureSite({
   mode, siteId, environment, apiToken, zoneId, originIpv4,
   fetchImpl = globalThis.fetch, logger = () => {},
   planReceipt = null, sourceSha = null, gitopsRevision = null,
-  approvals = loaded.approvals, registryHash = loaded.registryHash
+  approvals = loaded.approvals, registryHash = loaded.registryHash,
+  registry = loaded.registry
 }) {
   if (!['plan', 'plan-delete', 'apply', 'reconcile', 'delete'].includes(mode)) {
     throw new Error('Unsupported site operation: expected plan, plan-delete, apply, reconcile or delete');
   }
-  const site = getSite(siteId);
+  const site = getSite(siteId, registry);
   if (environment !== site.environment) {
     throw new Error('Site and GitHub Environment identity mismatch');
   }

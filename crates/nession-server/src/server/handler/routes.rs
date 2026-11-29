@@ -191,6 +191,10 @@ server_routes!(handler, msg, payload;
     // management plane: the Agent remains the execution authority.
     "server.mcp.tools.list" => "server.mcp.tools.list" => 1 => Query => handler.handle_client_mcp_tools_list(msg).await,
     "server.mcp.tool.call" => "server.mcp.tool.call" => 1 => Query => handler.handle_client_mcp_tool_call(msg).await,
+    // One exact verified capability Skill package for a standalone host (#4768).
+    // The Server answers from bytes it verified against the caller's identity, or
+    // fetches them from an advertising Agent and verifies before answering.
+    "server.mcp.skill.get" => "server.mcp.skill.get" => 1 => Query => handler.handle_client_mcp_skill_get(msg).await,
     "server.agent.rename" => "server.agent.rename" => 1 => Inline => handler.handle_client_agent_rename(msg).await,
     "server.agent.delete" => "server.agent.delete" => 1 => Inline => handler.handle_client_agent_delete(msg).await,
     "server.commands.list" => "server.commands.list" => 1 => Query => handler.handle_client_commands_list(msg).await,
