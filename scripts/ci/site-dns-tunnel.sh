@@ -185,7 +185,22 @@ self_test() {
   ADGUARD_API_URL='https://192.168.2.53:8443'
   resolve_endpoint
   exe="$(readlink -f "$(command -v sleep)")"
+  # A just-forked background child can still show the parent shell's exe until
+  # it reaches execve. Wait for the fixture identity before asserting ownership;
+  # otherwise a loaded runner intermittently fails this self-test silently.
+  wait_exec() {
+    local pid="$1" expected="$2" i
+    for i in {1..100}; do
+      [[ -e "/proc/$pid/exe" ]] &&
+        [[ "$(readlink -f "/proc/$pid/exe" 2>/dev/null || true)" == "$expected" ]] &&
+        return 0
+      sleep 0.02
+    done
+    return 1
+  }
   sleep 20 & owned=$!
+  wait_exec "$owned" "$exe" ||
+    { fail 'owned fixture process did not reach exec'; return 1; }
   sleep 20 & unrelated=$!
   born="$(ticks "$owned")"
   printf '%s %s\n' "$owned" "$born" > "$temp/gost-site.pid"
@@ -200,7 +215,8 @@ self_test() {
   kill -0 "$unrelated" # never touch unowned processes
   # Simulate a timed-out child ignoring TERM; enforce bounded KILL fallback.
   bash -c 'trap "" TERM; exec sleep 20' & stubborn=$!
-  sleep 0.1
+  wait_exec "$stubborn" "$exe" ||
+    { fail 'stubborn fixture process did not reach exec'; return 1; }
   printf '%s %s\n' "$stubborn" "$(ticks "$stubborn")" > "$temp/stubborn.pid"
   stop_owned_pid "$temp/stubborn.pid" "$exe" 'sleep 20'
   ! owned_process "$stubborn" "$(ticks "$stubborn" || echo 0)" "$exe" 'sleep 20'
