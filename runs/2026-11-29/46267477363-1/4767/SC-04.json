@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "9233044e25cfdc34866f5646021f8fd1fd1ca7139c3909b8a5ffd02e2a8116c6",
+  "run_id": 46267477363,
+  "run_attempt": 1,
+  "issue": 4767,
+  "criterion": "SC-04",
+  "criterion_text": "With existing isolated real Claude control fixture and supported CLI, status observes actual conversation ID on start and external/manual or controlled /clear and /resume, across cwd change, with no transcript yet; session-selector reads select latest verified ID without falling back to previous transcript, direct old-ID reads remain valid; stale submit/instance/control refusal holds. Record installed version and observed /compact and supported fork semantics; use actual observed IDs, not guessed commands. No production credential exposure; if actual provider lane unavailable, keep real lifecycle acceptance pending and provision approved isolated lane before claiming pass.",
+  "stage": "staging",
+  "target_sha": "f329f836493349b87281d55344f7375d9e2e6e0d",
+  "contract_sha256": "a72e3a94770b945fd15e68ab74245fa59110a6ead8425355fdb2fb0397b6784a",
+  "case_revision": "f329f836493349b87281d55344f7375d9e2e6e0d",
+  "case_tree_sha": "2c65b984740a987d2ab454cd9854e9bc699d4dfe",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Fail",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-29T13:35:43.717Z",
+  "finished_at": "2026-11-29T13:37:59.057Z",
+  "duration_ms": 135340,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Fail",
+      "summary": "the live Claude conversation to become verified and idle did not happen within 90000ms; pane: ▝▜██████▀ qwen3.7-plus · API Usage Billing ▝▝ ▝▝ /tmp/nession-3779-live-lVxmX7/other-cwd ⚠ Model \"qwen3.7-plus\" isn't recognized · context assumed to be 200k tokens · update Claude Code, or see the docs ❯ /clear ❯ /resume 0c60737c-5a04-4479-aec5-554df8ea692f ⎿ Session 0c60737c-5a04-4479-aec5-554df8ea692f was not found. ──────────────────────────────────────────────────────────────────────────────────────────────── ❯ ──────────────────────────────────────────────────────────────────────────────────────────────── ⏵⏵ auto mode on (shift+tab to cycle)",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA f329f836493349b87281d55344f7375d9e2e6e0d: CLI 2.1.312 (resolved 2.1.312 (Claude Code)); enter(new) answered pending for id 0c60737c-5a04-4479-aec5-554df8ea692f and status verified that id; a direct conversation_id read needed no Session and returned the seeded page"
+        },
+        {
+          "type": "runtime",
+          "value": "after exiting Claude, changing the Session shell cwd to /tmp/nession-3779-live-lVxmX7/other-cwd, and resuming (enter answered entered), status still observed 0c60737c-5a04-4479-aec5-554df8ea692f and its direct read stayed ready"
+        },
+        {
+          "type": "runtime",
+          "value": "controlled /clear moved status to efe475df-3a97-4275-b8dd-f01bb1801de9; the Session selector returned efe475df-3a97-4275-b8dd-f01bb1801de9 in state ready and never 0c60737c-5a04-4479-aec5-554df8ea692f; the direct read of 0c60737c-5a04-4479-aec5-554df8ea692f remained ready"
+        },
+        {
+          "type": "runtime",
+          "value": "the live external-CLI path did not establish the criterion"
+        }
+      ],
+      "duration_ms": 129355,
+      "exit_code": 1
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46267477363,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "f329f836493349b87281d55344f7375d9e2e6e0d",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46267477363",
+    "record_path": "runs/2026-11-29/46267477363-1/4767/SC-04.json",
+    "source_result_sha256": "4782a6228e13964add86f63e2071877f940a8e44a4fb4b49db8c860abe42abea"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46267477363-1",
+    "sha256": "4782a6228e13964add86f63e2071877f940a8e44a4fb4b49db8c860abe42abea",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46267477363",
+    "durability": "time-limited; object archival not configured"
+  }
+}
