@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "84d4b63b6e77098a5b7b6190402afda8b93d65c6364a0e896fec50869205e52a",
+  "run_id": 46233946099,
+  "run_attempt": 1,
+  "issue": 4579,
+  "criterion": "SC-04",
+  "criterion_text": "Isolated multi-Agent integration proves Claude registered/online, offline, unconfigured, old manifest without Skill, duplicate identical contributors, conflicting versions, invalid candidate, authorized uninstall and re-registration produce exactly the documented catalog outcomes; revoked files become inaccessible, no cross-Agent fallback, no half-published generation, no churn from ordinary Session activity, and existing Tool routing remains operational.",
+  "stage": "staging",
+  "target_sha": "5f2ce2888310a174ae815f7be36cad86b4a82aa4",
+  "contract_sha256": "ca6daa55ba45e8bacbac0d6b29dc8c58acb449a678e70ad204224e842d8c1004",
+  "case_revision": "5f2ce2888310a174ae815f7be36cad86b4a82aa4",
+  "case_tree_sha": "4b77fc8c28da1dcf3c0bdaf447ae8a85128ce708",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-29T06:36:00.080Z",
+  "finished_at": "2026-11-29T06:39:43.165Z",
+  "duration_ms": 223085,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Every documented multi-Agent catalog outcome held, with no half-published generation, no cross-owner substitution and no Tool routing regression.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA 5f2ce2888310a174ae815f7be36cad86b4a82aa4: a capability that advertised a Skill this host could not prove published its routed Tools and no Skill; one that proved identity, owner version and content digest published it with readable bytes"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA 5f2ce2888310a174ae815f7be36cad86b4a82aa4: a different owner version or different bytes for the same root was not accepted as proof; a manifest without Skill announcements kept routing its Tools exactly as before"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA 5f2ce2888310a174ae815f7be36cad86b4a82aa4: two Agents advertising one identical bundle published exactly one Skill; two Agents claiming one root with different packages were refused and the live generation and stored announcement set were left unchanged"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA 5f2ce2888310a174ae815f7be36cad86b4a82aa4: an authorized uninstall removed the published Skill and its files immediately (no retained last-valid package) and re-registration published it again; an invalid bundle refused construction instead of half-publishing"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA 5f2ce2888310a174ae815f7be36cad86b4a82aa4: a conflicting root was withheld while the core bundle and every Tool kept working, and a pagination cursor from a retired generation was refused deterministically and recovered by restarting the listing"
+        }
+      ],
+      "duration_ms": 206161,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46233946099,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "17d2f10e4642c3acf2e8b99f324cf8192514b704",
+      "head_branch": "main",
+      "workflow_id": 378275235,
+      "dispatch_binding": {
+        "target_sha": "5f2ce2888310a174ae815f7be36cad86b4a82aa4",
+        "stage": "staging",
+        "issue": 4579,
+        "criterion": "SC-04",
+        "job_id": 141255674936,
+        "step_number": 4
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46233946099",
+    "record_path": "runs/2026-11-29/46233946099-1/4579/SC-04.json",
+    "source_result_sha256": "eb78c24680fd8f8f5f3878f028353941daaffc7c5959fd59d0221069090ff83b"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46233946099-1",
+    "sha256": "eb78c24680fd8f8f5f3878f028353941daaffc7c5959fd59d0221069090ff83b",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46233946099",
+    "durability": "time-limited; object archival not configured"
+  }
+}
