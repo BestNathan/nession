@@ -54,9 +54,21 @@ function cliHelp(stack) {
 }
 
 /**
- * `enter` may answer `pending`: the launch line was sent, but the resulting
- * conversation is not verified yet, and the contract says to read status
- * rather than enter again. The id in that reply is the id to settle on.
+ * `enter` may answer `pending`: the launch or in-process command was sent but
+ * the resulting conversation is not verified yet. A refused reply can still
+ * carry the previous conversation id, so the status is checked before any id
+ * is trusted.
+ */
+function enterAccepted(reply, label) {
+  if (!reply || (reply.status !== 'entered' && reply.status !== 'pending')) {
+    throw new Error(label + ' was not accepted: ' + oneLine(JSON.stringify(reply)));
+  }
+  return reply;
+}
+
+/**
+ * `new` mints the conversation id before launching, so its reply names the id
+ * to settle on even while pending.
  */
 function enteredId(reply, label) {
   if (!reply || !reply.conversation_id) {
@@ -83,7 +95,7 @@ async function liveBody({ evidence }) {
     const version = stack.cli.resolved;
     const help = cliHelp(stack);
 
-    const first = await enter(stack, 'new');
+    const first = enterAccepted(await enter(stack, 'new'), 'enter(new)');
     const id1 = enteredId(first, 'enter(new)');
     // A pending launch is truthful, not a failure: settle the returned id.
     const started = await settleClaude(stack, { expectedConversationId: id1 });
@@ -109,9 +121,9 @@ async function liveBody({ evidence }) {
     await waitFor('the shell cwd to move', () => {
       return stack.capture().includes(other) ? true : null;
     }, { timeoutMs: 20_000, intervalMs: 500 });
-    const resumed = await enter(stack, 'resume', id1);
-    assert.equal(enteredId(resumed, 'enter(resume)'), id1,
-      'resume after cwd drift did not address the requested conversation');
+    const resumed = enterAccepted(await enter(stack, 'resume', id1), 'enter(resume)');
+    // An in-process resume reply may still name the previous conversation
+    // while the command settles; status is the authority for the requested id.
     await settleClaude(stack, { expectedConversationId: id1 });
     const afterCwd = await status(stack);
     assert.equal(afterCwd.conversation_id, id1, 'status lost the actual id after a cwd change');
@@ -119,11 +131,12 @@ async function liveBody({ evidence }) {
     evidence.push({
       type: 'runtime',
       value: 'after exiting Claude, changing the Session shell cwd to ' + other +
-        ', and resuming, status still observed ' + id1 + ' and its direct read stayed ready',
+        ', and resuming (enter answered ' + resumed.status + '), status still observed ' + id1 +
+        ' and its direct read stayed ready',
     });
 
     // Controlled /clear: the in-process path must observe a new actual id.
-    const cleared = await enter(stack, 'new');
+    const cleared = enterAccepted(await enter(stack, 'new'), 'in-process /clear');
     const id2 = enteredId(cleared, 'in-process /clear');
     assert.ok(id2 !== id1, 'the cleared conversation did not change identity');
     await settleClaude(stack, { expectedConversationId: id2 });
@@ -148,9 +161,7 @@ async function liveBody({ evidence }) {
     });
 
     // /resume back to the persisted conversation.
-    const back = await enter(stack, 'resume', id1);
-    assert.equal(enteredId(back, 'enter(resume)'), id1,
-      '/resume did not address the requested conversation');
+    const back = enterAccepted(await enter(stack, 'resume', id1), 'enter(resume)');
     await settleClaude(stack, { expectedConversationId: id1 });
     assert.equal((await status(stack)).conversation_id, id1);
     const sessionNow = await sessionRead(stack);
@@ -158,7 +169,7 @@ async function liveBody({ evidence }) {
     assert.equal(sessionNow.state, 'ready');
     evidence.push({
       type: 'runtime',
-      value: 'controlled /resume returned status and the Session selector to ' + id1 +
+      value: 'controlled /resume (enter answered ' + back.status + ') returned status and the Session selector to ' + id1 +
         ' with a ready page; both ids were observed, not inferred from recency',
     });
 
