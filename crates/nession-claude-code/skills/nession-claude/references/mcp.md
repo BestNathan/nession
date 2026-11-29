@@ -1,6 +1,6 @@
 ---
 name: nession-claude
-description: How the Claude capability reaches an MCP client — extension-contributed Tools that always name their owning Agent, how to discover them, why Tool schemas are authoritative, the stable success and error shape, and how to read this Skill bundle over skills/list, skills/get and resources/read.
+description: How the Claude capability reaches an MCP client — extension-contributed Tools, optional Agent location and bounded resource search/listing, how to discover them, why Tool schemas are authoritative, the stable success and error shape, and how to read this Skill bundle over skills/list, skills/get and resources/read.
 ---
 
 # MCP surface
@@ -14,8 +14,8 @@ same protocol, authentication, deadlines and result shape.
 
 | Mode | What happens to a `nession_claude_*` call |
 |---|---|
-| Agent-embedded | the Agent executes it in its own catalog and refuses any other `agent_id` |
-| Server-embedded | the Server brokers it over `agent.mcp.tool.call` to exactly the named Agent |
+| Agent-embedded | a named Agent must be this Agent (control always; a foreign read is routed through the configured Server when one exists). Without `agent_id`, reads use the Server connection to search the cluster; a standalone Agent reports that cluster discovery is unavailable rather than pretending it is the cluster |
+| Server-embedded | a named Agent is brokered over `agent.mcp.tool.call` to exactly that Agent; an Agent-less read is a bounded Server fan-out and merge |
 | Standalone, Server routing (default) | same, after the Server registry confirms that Agent is online |
 | Standalone, explicit direct-Agent | the one configured Agent's P2P endpoint; another `agent_id` is refused, never redirected |
 
@@ -32,22 +32,37 @@ version, client identity and capabilities in `_meta`) and `2025-03-26` (legacy
 ## Tools are contributed, and they name their owner
 
 The provider is `claude-code` (`crates/nession-claude-code/src/tools/mod.rs`). It
-contributes exactly six Tools, each one flat file named after the Tool:
+contributes exactly five Tools, each one flat file named after the Tool:
 
 | Tool | Argument fields it accepts |
 |---|---|
 | `nession_claude_status` | `agent_id`, `session_id` |
 | `nession_claude_enter` | `agent_id`, `session_id`, `mode`, `conversation_id` |
 | `nession_claude_submit` | `agent_id`, `session_id`, `conversation_id`, `prompt` |
-| `nession_claude_list_conversations` | `agent_id`, `session_id`, `cursor`, `limit` |
-| `nession_claude_get_conversation` | `agent_id`, `session_id`, `conversation_id`, `cursor`, `limit` |
-| `nession_claude_get_transcript` | `agent_id`, `session_id`, `conversation_id`, `transcript_id`, `cursor`, `limit`, `record_ref`, `offset`, `chunk_limit` |
+| `nession_claude_list_conversations` | optional `agent_id`, optional `session_id`, optional `cwd`, `cursor`, `limit` |
+| `nession_claude_get_conversation` | optional `agent_id`, one of `conversation_id` / `session_id` (legacy both allowed), `cursor`, `limit` |
 
-**Every one of them names its owning Agent**, and that is what makes a contributed
-Tool routable at all: a Tool whose argument schema cannot carry `agent_id` is refused
-by the catalog. On a routing host the first check is exactly that — an empty or
-missing value is refused with `` `agent_id` must name the Agent that owns this Tool``.
-There is no implicit "the host running MCP" fallback anywhere on this surface.
+The raw transcript Tool is gone. Do not look for `nession_claude_get_transcript`;
+an obsolete call is the ordinary ``unknown tool `nession_claude_get_transcript` ``.
+
+### Selectors and Agent location
+
+- `get_conversation` requires exactly one selector (the legacy both-ids form is
+  accepted for existing clients): `conversation_id` reads that persisted
+  conversation with no Session/cwd/binding; `session_id` reads the Session's
+  current conversation as verified live status reports it. On a legacy both-ids
+  call, `conversation_id` selects and `session_id` is only a deprecated hint.
+- `list_conversations` has no mandatory selector. Without `session_id` it lists
+  authorized provider conversations; `cwd` is only a filter. With `session_id`
+  it is the documented Session-filtered compatibility view.
+- `agent_id` is optional on the read Tools. A named Agent is the only Agent the
+  call may use. Without one, a routing host fans out to at most 32 Agents (online
+  first; offline/degraded Agents count as unavailable coverage, not absence),
+  with 8 concurrent calls, 5 s each and a 15 s total, and reports `coverage`. A canonical
+  `agent_id:session_name` routes directly without redundant `agent_id`; a bare
+  Session name is searched across Agents.
+- There is no implicit "the host running MCP" fallback. A host that cannot
+  discover the cluster says so.
 
 ## Discovering them
 
@@ -130,7 +145,8 @@ installs or activates anything in your client as a side effect of a read.
 
 ## Provenance and version scope
 
-Read in this repository: `crates/nession-mcp/src/{service.rs,protocol.rs,provider.rs,registry.rs,error.rs,skills.rs,catalog.rs,skill_assets.rs,lib.rs}`,
+Read in this repository: `crates/nession-mcp/src/{service.rs,protocol.rs,provider.rs,distributed.rs,registry.rs,error.rs,skills.rs,catalog.rs,skill_assets.rs,lib.rs}`,
+`crates/nession-protocol/src/contracts/mcp/v1.rs`,
 `crates/nession-claude-code/src/tools/mod.rs` and each `crates/nession-claude-code/src/tools/nession_claude_*.rs`,
 `crates/nession-claude-code/src/skill_assets.rs`, `crates/nession-server/src/server/extension_tools.rs`,
 `docs/architecture/mcp.md`, `docs/architecture/claude-code-mcp.md`.

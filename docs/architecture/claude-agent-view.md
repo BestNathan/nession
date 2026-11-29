@@ -81,44 +81,47 @@ is a **delivery** phase, not an execution result: there is no operation id, no
 result object and no `get_result`. An unconfirmed send is `unknown` and must be
 read back through the conversation readers before retrying.
 
-## Reading conversations and transcripts
+## Reading conversations (resource-first, `#4767`)
 
-Three read Tools expose the **existing** Protocol Units; they add no second
-discovery, selection, pagination or raw-record parser:
+Two read Tools expose semantic conversations. A conversation is a persisted
+Claude resource, not a property of a Nession Session:
 
-| Tool | Unit |
-|---|---|
-| `nession_claude_list_conversations` | `claude-code.conversations` |
-| `nession_claude_get_conversation` | `claude-code.messages` |
-| `nession_claude_get_transcript` | `claude-code.transcript-records` / `claude-code.transcript-record` |
+| Tool | Resource selector | Session selector |
+|---|---|---|
+| `nession_claude_get_conversation` | `conversation_id`, readable with no Session/cwd/binding | `session_id` → verified live current id → the same resource reader |
+| `nession_claude_list_conversations` | authorized provider roots, optional `cwd` filter | `session_id` → the documented `claude-code.conversations` filtered view |
 
-`crates/nession-claude-code/src/conversation_reader.rs` is the seam: it sends a
-typed request to the same `ClaudeCodeAgentExtension::handle_command` the
-Agent's Protocol routing uses and deserializes the Unit's typed reply. Each Tool
-advertises the Unit's own response type as its `outputSchema`, so the MCP
-surface cannot drift from the conversation UI's contract.
+`crates/nession-claude-code/src/conversation_reader.rs` is the seam: it calls
+the same `ClaudeCodeAgentExtension` the Agent's Protocol routing uses.
+`conversation_resource.rs` owns authorized root discovery and exact-id
+resolution; `messages.rs`/`canonical` remain the one message parser and cursor
+owner.
 
-* **Explicit identity only.** The list is the answer; nothing is auto-opened.
-  `get_conversation` reads exactly its `conversation_id` and answers
-  `not_found` for an unknown one rather than substituting the binding or the
-  newest transcript.
-* **Canonical paging.** `next_cursor` and `limit` are the Unit's opaque/bounded
-  values, passed through unchanged. Without a cursor the newest page is
-  returned — the bounded latest observation. Continued progress observation is
-  the same read again; there is no Tool-owned forward cursor and no result
-  object.
-* **Raw records as recorded.** A transcript page carries one record per
-  physical JSONL line, including unknown and non-JSON types, with
-  `partial_tail` for an unfinished line. A record too large for a page is a
-  `record_ref` placeholder, resolvable through the same Tool for a bounded
-  chunk; it is never truncated or dropped.
-* **No path exposure.** Transcript and record identity are opaque Unit strings;
-  the output contracts contain no transcript path. `cwd` is the Unit's own
-  Session-scoped display fact, not a transcript location.
-* **Same Agent truth.** The Agent composes the reader over the same tmux
-  Session manager the MCP endpoint serves. Every Tool refuses a foreign
-  `agent_id` or a `session_id` that is not `agent_id:session_name` before any
-  read.
+* **No binding/cwd gate.** `conversation_resource::ProviderRoots::effective`
+  derives roots from the process's effective user config and, when a Session is
+  named, that Session's observed `HOME`/`CLAUDE_CONFIG_DIR`. A caller cannot
+  pass a filesystem root. Exact-id lookup scans each root's project directories
+  for `<id>.jsonl`, verifies the transcript's own `sessionId`, canonicalizes
+  and requires containment; a symlink that leaves the root is refused. The same
+  id in two roots is `ambiguous`, never first-match.
+* **Session selector is live status, not a binding guess.** The Tool calls the
+  same verified `claude agents --json` observation the status Tool uses. No
+  current id → `unavailable`; a current id whose transcript is not materialized
+  → `pending` for that id, never the older conversation. The Activity cache is
+  display metadata, not resource visibility.
+* **Optional Agent.** `agent_id` is optional for reads. A named Agent is the
+  only target; a canonical `agent_id:session_name` routes directly. Without
+  one, the routing host performs a bounded fan-out (≤32 Agents, 8 concurrent,
+  5 s per Agent, 15 s total) and reports coverage; duplicates are `ambiguous`
+  and unavailable Agents make the answer incomplete rather than `not_found`.
+* **Legacy both ids.** `conversation_id` selects; `session_id` is a deprecated
+  context hint only, never a gate or fallback.
+* **No path exposure.** Conversation identity is opaque; the output contracts
+  contain no transcript path. `cwd` is the transcript's recorded display fact.
+* **Raw records stay internal.** `claude-code.transcript-records` /
+  `claude-code.transcript-record` remain the Web/App raw inspector's Units and
+  are not projected as MCP Tools. An obsolete `nession_claude_get_transcript`
+  call is the normal unknown-Tool error.
 
 ## Not this module
 

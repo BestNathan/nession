@@ -11,33 +11,39 @@ someone else's conversation.
 
 ## Identity spelling
 
-A Nession Session is named, in every Claude Tool argument, as:
+A Nession Session is named canonically as:
 
 ```text
 session_id = "<agent_id>:<session_name>"      e.g. "agent-a:dev"
 ```
 
-- `agent_id` is the owning Agent. The Tool compares it against the Agent that
-  serves the provider and refuses any other value **before** any tmux or CLI
-  observation: a foreign target is an invalid argument, never a local guess.
-- `session_id` must start with exactly that Agent's `agent_id:` prefix and carry
-  a non-empty name after it. `"agent-a"`, `"agent-a:"` and `"agent-b:dev"` are
-  all refused.
+- `agent_id` is the owning Agent. Control and status Tools require it, compare
+  it against the Agent that serves the provider, and refuse any other value
+  **before** any tmux or CLI observation. Read Tools may omit it (bounded
+  cluster search) or name a foreign Agent explicitly (the host routes to that
+  Agent through its configured Server, or reports that it cannot).
+- A canonical `session_id` must start with exactly that Agent's `agent_id:`
+  prefix and carry a non-empty name after it. `"agent-a"`, `"agent-a:"` and
+  `"agent-b:dev"` are all refused when addressed to one Agent. A bare Session
+  name is only meaningful during a distributed search, where each candidate
+  Agent's prefix is supplied by the search.
 - The Agent strips its own prefix to address the tmux Session, using the same
   normalization the Git capability uses, so a Claude request and a Git request
   carrying the same id can never address different Sessions.
 
 Claude's own identity is a different string entirely: a conversation id Claude
-reports for itself, used unchanged as `conversation_id` in `enter`, `submit`,
-`get_conversation` and `get_transcript`. It is never derived from a title, a cwd,
-a timestamp or a Nession Session name.
+persists, used unchanged as `conversation_id` in `enter`, `submit` and
+`get_conversation`. It is never derived from a title, a cwd, a timestamp or a
+Nession Session name. `get_conversation` accepts it **without** any Session:
+the conversation is a provider resource, and a Session is only one way to ask
+which of those resources is current.
 
 ## The three lifetimes
 
 ```text
 Nession Session     durable tmux surface; outlives attachment and outlives Claude
 Claude process      starts and exits; may be absent for days
-Claude conversation transcript on disk; outlives the process, resumable into a new one
+Claude conversation persisted transcript; outlives the process, the Session and cwd drift
 ```
 
 Consequences that have actually caused wrong answers:

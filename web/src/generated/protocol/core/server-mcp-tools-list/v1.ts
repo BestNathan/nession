@@ -65,7 +65,16 @@ input_schema: unknown,
 /**
  * The Tool's typed success-output schema, verbatim.
  */
-output_schema: unknown, };
+output_schema: unknown, 
+/**
+ * How the Tool can be routed when the caller omits `agent_id` (#4767).
+ *
+ * Absent in a manifest written before #4767, which deserializes to
+ * [`McpToolRouting::Agent`] — an old Tool keeps requiring its explicit
+ * Agent and a host cannot invent a distributed mode for it.
+ */
+routing?: McpToolRouting, };
+export type McpToolRouting = "agent" | "resource_search" | "resource_list";
 export type McpSkillAnnouncement = { 
 /**
  * The stable capability owner, identical to its Tool `provider` identity.

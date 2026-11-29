@@ -85,21 +85,20 @@ Read, in this order:
 1. `nession_claude_get_conversation` with the same `conversation_id`. Without a
    `cursor` you get the **newest** bounded page (the latest-observation read);
    passing a previous `next_cursor` continues to older pages. Both cursors are
-   opaque and owned by the Protocol Unit. `state` is `ready`, `not_found`
-   (nothing is substituted), `unavailable` (scope out of reach) or `error`.
+   opaque and owned by the Unit/resolver. `state` is `ready`, `not_found`
+   (nothing is substituted), `pending` (the current id exists but its
+   transcript is not materialized), `ambiguous` (more than one authorized
+   location answered), `unavailable` (scope out of reach) or `error`.
    Watch `partial_tail` and `skipped` rather than assuming you saw everything.
 2. `nession_claude_status` for `activity`: `busy` means it is still working;
    `waiting` with a `waiting_for` usually means it needs a person — Nession has
    no Tool that answers a permission or selection dialog.
-3. `nession_claude_get_transcript` when you need the raw record stream,
-   including record types the projection does not model. A page returns whole
-   source lines in file order; a record that is too large to inline arrives as a
-   placeholder carrying its `record_ref` and no `raw` — it is never truncated and
-   never dropped. Resolve it with `record_ref` alone (omit the page arguments),
-   then continue with `offset` while `has_more`.
+3. Reading raw records is **not** an MCP capability after #4767. If you need
+   record types the semantic projection does not model, say so; the Web/App raw
+   inspector is the surface for that, not a hidden MCP call.
 
-`stale_cursor` (page) and `stale_generation` (record) mean your continuation no
-longer vouches for those bytes: restart from the newest page. They are never
+`listing_changed` means your continuation no longer vouches for that page
+snapshot: restart from the newest page. It is never
 answered by serving old bytes under a new identity.
 
 ## What a send actually is
@@ -176,7 +175,7 @@ Verified against this repository (worktree `feat-4579-mcp-product-skills`):
   `crates/nession-claude-code/src/tools/nession_claude_status.rs`,
   `nession_claude_enter.rs`, `nession_claude_submit.rs`,
   `nession_claude_list_conversations.rs`, `nession_claude_get_conversation.rs`,
-  `nession_claude_get_transcript.rs`, plus `crates/nession-claude-code/src/tools/mod.rs`
+  plus `crates/nession-claude-code/src/tools/mod.rs`
 - `crates/nession-claude-code/src/control.rs` — `SubmitStatus`,
   `EnterStatus`, `ClaudeActivityState`, `ClaudeObservation` and the "process,
   activity and identity stay separate" doctrine
