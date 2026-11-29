@@ -407,6 +407,132 @@ Origin policy, body size, concurrency and deadlines. A handler only validates
 arguments and executes the business operation through the injected
 `ToolContext`.
 
+## Published product Skills (`#4579`)
+
+A Tool is an operational interface. A **Skill is the capability's cognitive entry
+point**: what it is for, where its boundary is, and what to read before operating
+it. The endpoint therefore publishes one product Skill per capability owner —
+the core `nession` bundle, plus at most one per registered capability Extension
+(today `nession-claude`) — and the entry point routes to ordinary Markdown
+references that carry the task knowledge. There is deliberately **no relation
+between the number of Tools a provider contributes and the number of Skills it
+owns**: a provider may contribute many Tools and no Skill, or one Skill with no
+Tool for every task it documents.
+
+This is product knowledge for an external AI. It is *not* the repository's
+development instruction assets (`.claude/skills`, `.agents/skills`, task Skills),
+and *not* the Agent runtime's own Skills management. None of those are published
+here, and no route can reach them: a bundle is an explicit allowlist of
+`include_bytes!` paths owned by the crate that owns the capability, so a file that
+is not named cannot be served.
+
+### Ownership and packaging
+
+`crates/nession-mcp/src/skills.rs` owns the package contract: the immutable byte
+map of one bundle, its validation, and the derived manifest. Every advertised
+field — frontmatter, URI set, `sha256:` digest, byte size — is derived from the
+packaged bytes at packaging time, so there is no hand-maintained manifest that
+could disagree with the content, and a release container serves the same bytes
+with no repository checkout, no mounted volume and no runtime fetch.
+
+The only registration seam is `McpToolProvider::skill` (`src/provider.rs`): an
+additive, defaulted method returning at most one bundle, bound to the **same
+stable provider identity** the owner uses for its Tools. A bundle declared under a
+different identity is a rejected candidate, because a host must be able to reason
+about one owner, one Skill, one set of Tools. `src/skill_assets.rs` (core) and
+`nession-claude-code/src/skill_assets.rs` (Claude capability) are the two
+packaging sites; each owns its own source under `skills/<root>/`.
+
+Validation is fail-closed and runs once per catalog generation, never per request:
+name equals root, frontmatter parses and carries `name`/`description`, one entry
+point and no nested `SKILL.md`, Markdown only, no unsafe or ambiguous path
+(absolute, `..`, `.`, `\`, `%`, empty segment), no duplicate path, ≤512 files,
+≤16 MiB, ≤500-line entry point. Runtime reads come exclusively from the registered
+immutable byte map — no caller-supplied path, no directory scan, no filesystem
+fallback.
+
+### Catalog policy
+
+Published Skills ride in the same immutable generation as the Tools
+(`catalog.rs`), so one snapshot answers `tools/list`, `skills/list` and
+`resources/read` and a revision never mixes two generations:
+
+- an **invalid bundle** rejects the whole candidate; the host keeps its previous
+  valid generation and never half-publishes;
+- **identical bundles** from several contributors (same owner, version and bytes)
+  deduplicate to one Skill, because a Skill describes a capability, not a node;
+- a **contested root** (two different packages, or two owners for one root)
+  publishes neither and records an `McpSkillExclusion`, surfaced as
+  `_meta["nession/skillExclusions"]` and logged. The core bundle and every Tool
+  keep working. There is no last-writer-wins and no serving a stale package as
+  current.
+
+Ordinary runtime state never churns this. A Skill generation changes only for the
+same explicit reasons a Tool generation does.
+
+### Wire and eras
+
+The modern `2026-07-28` surface declares the base Resources capability plus
+`extensions["io.modelcontextprotocol/skills"]`, and serves `skills/list`,
+`skills/get`, `resources/list` and `resources/read`. `resources/directory/read`
+is deliberately **not** advertised: static manifests and direct relative
+references from `SKILL.md` are sufficient, so the optional capability stays
+unimplemented rather than claimed.
+
+Canonical URIs are `skill://<root>/SKILL.md` and
+`skill://<root>/references/<name>.md`. `skills/list` and `skills/get` answer with
+the *same* derived entry, so the two shapes cannot disagree, and every listed file
+is readable by its advertised URI with bytes matching its advertised size and
+digest. An unknown, unlisted or unsafe URI is a protocol-defined refusal
+(`-32602`; `rmcp` maps a resource-not-found to invalid-params for modern peers and
+keeps `-32002` for older ones) with no filesystem or alternate-owner fallback.
+
+Pagination is deterministic and generation-bound. The cursor is
+`{revision}:{offset}`, so a cursor issued by a retired generation fails
+deterministically and the client restarts the listing — a page can never mix two
+revisions. Listing is `CacheScope::Private` with a bounded TTL, because the
+endpoint is authenticated and one principal's registered capability set is another
+principal's information; no result is marked publicly cacheable.
+
+A `2025-03-26` peer is **never** told this endpoint serves the extension: the
+`initialize` response keeps exactly the capability set it has always had (Tools
+only), and `skills/*` and `resources/*` answer method-not-found for that revision.
+Legacy Tool discovery and calls, schemas and error shapes are unchanged.
+
+Every one of these handlers stays behind the endpoint's existing fail-closed
+bearer authentication, including direct get/read and every page; an unauthenticated
+caller never reaches the catalog.
+
+### Cross-host publication
+
+A bundle is its owner's bytes, so it does not travel in a manifest. An Agent's
+`McpToolManifest` instead carries one `McpSkillAnnouncement` per published owner:
+identity, owner version, `sha256:` content digest, file count and byte size, all
+derived from the packaged bytes. The field is absent from a pre-`#4579` manifest,
+which still routes its Tools unchanged.
+
+A host publishes a capability bundle only when it holds a **source-pinned package
+that proves byte-identical**: same identity, same owner version, same digest.
+Matching the digest is what lets a host publish a bundle it did not build without
+ever assuming a remote version equals a local one. An announcement it cannot prove
+publishes nothing, and says so in the log with the root, owner, version and both
+digests — the capability's Tools stay routed and the core bundle stays published.
+
+| Host | Published Skills |
+|---|---|
+| Agent embedded | the core bundle, plus every bundle owned by an extension it composes |
+| Server embedded | the core bundle, plus any announcement a registered source-pinned bundle proves |
+| Standalone | the core bundle, plus any bundle its own build supplies through the same seam |
+
+The Server therefore stays extension-agnostic: it validates announcements and
+proves bytes, and never depends on a concrete capability crate.
+
+The published digest is **integrity, not trust or authorization**. It lets a client
+prove the bytes it read are the bytes that were advertised; it says nothing about
+whether the content is good, and it grants no permission. The host/client owns
+activation, consent, content verification and Tool permissions. Nession ships
+Markdown-only first-party bundles and executes nothing on a client's behalf.
+
 ## Backend and routing contract
 
 | Hosting mode | Server-owned discovery, Project, ENV and binding tools | `nession_agent_*` |
@@ -643,12 +769,19 @@ and the TLS fields are standalone-only and ignored by an embedding host.
 
 ## Not provided
 
-The service does not advertise or implement Nession Resources, Prompts, Tasks,
-MRTR-driven tool interactions, subscriptions, terminal PTY streaming, env
-management, quick commands, terminal previews or attach flows. It claims only
-the base semantics of the two protocol versions above and does not advertise
-optional capabilities it does not implement. No MCP Tool mints or returns a P2P
-credential.
+The service does not advertise or implement Prompts, Tasks, MRTR-driven tool
+interactions, subscriptions, terminal PTY streaming, quick commands, terminal
+previews or attach flows. Resources are advertised **only** as the carrier for the
+published product Skills described above — a static, first-party, read-only file
+set — and there is no resource template, no dynamic or user-supplied resource, and
+no `resources/directory/read`. It claims only the base semantics of the two
+protocol versions above and does not advertise optional capabilities it does not
+implement. No MCP Tool mints or returns a P2P credential.
+
+There is no generic Skill source: no filesystem registration an operator can
+point anywhere, no arbitrary mount, no Git provider, no marketplace, no runtime
+Skill installer and no third-party Skill aggregation. `skills/execute` does not
+exist and no `skills/*` method runs anything.
 
 ### OCI image defaults (#3705)
 

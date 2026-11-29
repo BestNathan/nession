@@ -116,6 +116,7 @@ pub(crate) fn build(
         max_concurrent_calls: config.mcp.max_concurrent_calls,
         allowed_origins: config.mcp.allowed_origins.clone(),
         allowed_hosts,
+        page_size: nession_mcp::protocol::DEFAULT_PAGE_SIZE,
     };
     let service = Arc::new(McpService::with_catalog(
         service_config,

@@ -1,0 +1,170 @@
+---
+name: nession-claude
+description: The real failure modes of the Claude capability in Nession with their verbatim refusal strings, which boundary each one names, and the correct next inspection step instead of a guess — target validation, offline and unconfigured Agents, absent or unsupported CLIs, enter and submit refusals, stale identities and Skill read errors.
+---
+
+# Troubleshooting
+
+A refusal here is a statement about a boundary, not a bug to force past. Every string
+below is quoted from `crates/nession-claude-code` and `crates/nession-mcp` at version
+1.1.0; where a value is interpolated it is shown as `<…>`.
+
+First classify the shape:
+
+- `isError: true` with `{"error":{"kind":…,"message":…}}` — the call did not produce a
+  reply. `kind` is `invalid_argument`, `not_found`, `unavailable`, `timeout`,
+  `conflict` or `backend`.
+- a **successful** reply whose typed fields say `refused`, `unknown`, `not_found`,
+  `absent` — the Tool answered truthfully that it did not act, and the `detail` names
+  the boundary. This is the common case, and the next step is always a read.
+
+## 1. The Tool is not reachable
+
+| Message | `kind` | Which boundary failed | Next inspection |
+|---|---|---|---|
+| `unknown tool \`<name>\`` | `invalid_argument` | this endpoint's catalog does not hold that name | `tools/list`; never assume a Tool from documentation |
+| `` `agent_id` must name the Agent that owns this Tool`` | `invalid_argument` | a routing host cannot select an owner | re-send with a non-empty `agent_id` |
+| `Agent '<agent_id>' is not in the registry` | `not_found` | Server discovery: no such Agent | `nession_server_list_agents` |
+| `Agent '<agent_id>' advertises no validated MCP Tool manifest` | `not_found` | that Agent never contributed a Claude catalog | pick the Agent that runs Claude, or have it register |
+| ``Agent '<agent_id>' does not advertise contributed Tool `<name>` `` | `not_found` | the Tool is absent from that Agent's validated manifest | `tools/list`, then re-read that Agent's manifest |
+| `Agent '<agent_id>' is offline` / `is degraded` | `unavailable` | registered, not currently answering | check the node; do not switch Agent ids silently |
+| `this MCP host cannot execute Extension-contributed Tools for the named Agent` | `unavailable` | this host has no routing seam | use a Server-routed or Agent-embedded endpoint |
+| ``this MCP host is configured for Agent '<a>', not '<b>'`` | `invalid_argument` | direct-Agent standalone mode names exactly one Agent | target the configured Agent |
+
+## 2. The target is refused before anything is observed
+
+All from `crates/nession-claude-code/src/tools/mod.rs`, and always `invalid_argument`.
+Nothing was read, nothing was sent:
+
+```text
+this Claude provider is Agent '<local_agent_id>', not '<agent_id>'
+```
+
+```text
+`session_id` must name a Session on the named Agent as `agent_id:session_name`
+```
+
+A malformed `session_id` is what this catches: a bare name (`dev`), the empty suffix
+(`agent-a:`), a foreign prefix (`agent-b:dev`) or the whole Session id repeated. Take
+`session_id` from `nession_agent_list_sessions` output, which already spells it
+`<agent_id>:<session_name>`.
+
+Empty arguments answer `` `<field>` must be a non-empty string``, and an unexpected key
+answers as a deserialization `invalid_argument` — every input type is
+`deny_unknown_fields`, so `additionalProperties` is `false`.
+
+## 3. Claude is not installed, not usable, or not observable
+
+These arrive as a **successful** `nession_claude_status` reply with `process: unknown`
+and a `detail`. Read `observation` first: it tells you which claim is being made.
+
+| `observation` | `detail` | What it means | Next step |
+|---|---|---|---|
+| `unknown` | `Nession Session '<session_name>' is not observable: <error>` | the Session itself cannot be inspected | list Sessions on that Agent; the name may be gone |
+| `unknown` | `process membership is unavailable: <error>` | process discovery failed | a transient node problem; re-read, do not infer "not running" |
+| `unknown` | `Claude is running in this Session but Agent view did not report a process belonging to it; activity is unknown` | membership and the CLI's answer do not join | treat activity as unknown; never render it as `idle` |
+| `absent` | ``a Claude process is in this Session, but no `claude` executable was found in its environment`` | not installed, or not on the **Session's** `PATH` | the Session environment is the boundary — check it, not the daemon's |
+| `unsupported` | ``this Claude CLI does not offer `agents --json` `` | the CLI predates the command this build reads | upgrade Claude; compatibility is observed, never version-allowlisted |
+| `cannot_observe` | `` `claude agents --json` failed: timed out after <n>s``, or `` `claude agents --json` exited unsuccessfully: <stderr> `` | the CLI exists but its answer could not be read truthfully | retry the read; still unknown, never `idle` |
+
+`not_running` with `observation: verified` is not an error — it is the observed fact
+that the Session holds no Claude process. Earlier conversations remain readable and
+resumable; see `references/recovery.md`.
+
+## 4. Enter refused or stayed pending
+
+| Detail | Status | Meaning and next step |
+|---|---|---|
+| `Claude Workspace Trust could not be prepared before launch: <error>` | `refused` | the fail-closed trust preflight did not pass; the prefixes are `session context unavailable:`, `session context invalid:`, `refused:`, `malformed Claude state file:`, `unreadable Claude state file:`, `write failed:`. Fix the Session context; nothing was launched |
+| `Claude runs inside a Nession Sandbox execution in this Session; its in-sandbox working directory and Claude configuration cannot be verified from the Agent, so Workspace Trust is not prepared` | `refused` | a deliberate boundary: the host cannot see the in-sandbox root | enter from the native side, or attach and answer the dialog yourself |
+| `the Session's Sandbox context could not be verified before launch: <error>` | `refused` | the preflight itself failed | re-read the Session's Sandbox state |
+| `Claude is not verifiably idle; refusing to redirect it or create a concurrent transcript writer` | `refused` | busy/waiting/unknown Claude is never redirected | read `waiting_for`; if Claude needs input or approval, only a person can give it |
+| `the Claude process state is unknown; refusing to send input` | `refused` | no send happens on an unknown process | re-read status |
+| `` `conversation_id` is required for `mode: resume` `` | `invalid_argument` | resume is explicit and never means "the newest" | list conversations and name one |
+| `` `conversation_id` must be omitted for `mode: new`; the Agent chooses the new conversation id before launch `` | `invalid_argument` | the Agent mints the UUID | omit it |
+| `the launch was sent but the resulting conversation is not yet verified; read status before relying on it` | `pending` | **a send already happened** | call status; do **not** enter again |
+| `the launch command was not confirmed; inspect the Session before retrying: <error>` | `pending` | the launch line's delivery is unproven | inspect the Session, then status |
+| `the in-process command was sent but the resulting exact conversation id is not yet verified` | `pending` | `/clear` or `/resume` may still be settling | status, then re-read the id |
+
+## 5. Submit refused or came back unknown
+
+| Detail | Status | Next step |
+|---|---|---|
+| `Claude is not verifiably running in this Session; refusing to submit` | `refused` | nothing was sent; check `process`/`observation` |
+| `Claude is not idle (busy, waiting or unknown); refusing to submit` | `refused` | wait for a verified `idle`, or attach |
+| ``the verified conversation does not match `conversation_id`; re-read status and retry against the actual conversation`` | `refused` | re-read status and address the live id |
+| ``the addressed conversation could not be read back before sending; refusing to submit without a verifiable delivery baseline — read the conversation and retry`` | `refused` | the read path failed; nothing was sent |
+| `the Claude composer holds unsubmitted input (<evidence>); refusing to append — inspect the Session and reconcile the composer before retrying` | `refused` | `<evidence>` is one of: `unsubmitted text in the input box`, `an unsent paste placeholder`, `an input overflow indicator`, `multi-line or wrapped input in the input box`. A second send would concatenate prompts |
+| `the Claude input box is not verifiably ready (startup or a provider dialog may be on screen); read status and inspect the Session before retrying` | `refused` | the TUI may still be starting, or showing a dialog |
+| `the Claude input box could not be read; refusing to submit blind: <error>` | `refused` | the pane capture failed; re-read status |
+| `the input was sent but its submission was not confirmed by read-back within the verification window; read the conversation back before retrying` | `unknown` | **read the conversation first.** If the prompt is there, do not resend it |
+| `the input may or may not have reached Claude; read the conversation back before retrying: <error>` | `unknown` | same: confirm before any retry |
+
+Argument refusals are separate: `` `conversation_id` must be the verified conversation the caller expects``,
+`` `prompt` must not be empty``, and `` `prompt` must be one line; newlines are refused so one call cannot submit multiple prompts``.
+
+`input_sent` means submission was confirmed by read-back. It is a **delivery phase**,
+not an execution result: there is no operation id, no result object and no
+get-result Tool. Progress is the same conversation read again later.
+
+## 6. Reads: empty, missing or stale
+
+From the existing Protocol Units, surfaced unchanged by the three read Tools.
+
+| Reply | Meaning | Next step |
+|---|---|---|
+| `state: ready`, `items: []` | a successful answer: this scope holds no conversations | not a failure — do not create one to "fix" it |
+| `state: unavailable` | the Session's cwd cannot be established, so the scope is unknown | re-read the Session; this is not "no conversations" |
+| `state: not_found` | the named `conversation_id` / `transcript_id` / `record_ref` is not visible to this Session | re-list and name a real id; nothing is substituted |
+| `state: stale_cursor` | the cursor's page was rewritten, or it belongs to another transcript | reload from the newest page (no `cursor`) |
+| `state: stale_generation` | the `record_ref`'s own line changed | re-read the page for a fresh reference |
+| `state: error` | the read was attempted and failed; `error` says why | report it; do not retry blindly |
+
+Selection refusals (all `invalid_argument`): ``select exactly one transcript: pass conversation_id for the Session's own transcript, or transcript_id for any listed transcript``,
+`a transcript page needs exactly one of conversation_id or transcript_id; there is no implicit or newest selection`,
+``a `record_ref` read names one record: omit conversation_id, transcript_id, cursor and limit``,
+`` `offset` and `chunk_limit` are only valid together with `record_ref` ``.
+No reply carries a filesystem path; a page whose record is too large carries a
+`record_ref` and no `raw` — it is neither truncated nor dropped.
+
+## 7. Endpoint, Skill and timeout refusals
+
+| Message | Meaning |
+|---|---|
+| `401` with `WWW-Authenticate: Bearer`, no body | missing, malformed or wrong inbound credential |
+| `no product Skill is published at <uri>` | `skills/get` on a URI this generation does not publish — no filesystem or alternate-owner fallback |
+| `<uri> is not a published Nession knowledge file` | `resources/read` on a path outside the allowlist |
+| `a published knowledge file could not be read as UTF-8 text` | an internal packaging fault; report it |
+| `pagination cursor is from catalog revision <issued>, the current revision is <current>; restart the listing without a cursor` | the catalog changed mid-enumeration |
+| `malformed pagination cursor "<value>"` | a cursor was fabricated rather than taken from a listing |
+| `the MCP tool executor is saturated; retry later` | concurrency bound reached (`kind: timeout`) |
+| `the MCP tool executor is shutting down` | host is draining (`kind: unavailable`) |
+| ``tool `<name>` timed out before returning a result. A write may already have started or completed; inspect the affected state before retrying. The timeout does not imply rollback`` | the call outlived its budget — see `references/recovery.md` |
+
+`skills/list`, `skills/get`, `resources/list` and `resources/read` answer
+*method not found* to a `2025-03-26` peer: the Skills surface belongs to the
+`2026-07-28` era, and a legacy session is served Tools only.
+
+## Read next
+
+- `references/recovery.md` for what is safe to retry after any of the above.
+- `references/lifecycle.md` for which layer owns the state you are chasing.
+- `references/capability-boundaries.md` for behaviour that is by design, not a defect.
+- `references/mcp.md` for the discovery and result shapes.
+
+## Provenance and version scope
+
+Read in this repository: `crates/nession-claude-code/src/tools/{mod.rs,nession_claude_status.rs,nession_claude_enter.rs,nession_claude_submit.rs,nession_claude_get_transcript.rs,nession_claude_list_conversations.rs,nession_claude_get_conversation.rs}`,
+`crates/nession-claude-code/src/{control.rs,composer.rs,plugin.rs,workspace_trust.rs,conversation_reader.rs}`,
+`crates/nession-claude-code/src/mcp/{cli.rs,config.rs}`,
+`crates/nession-claude-code/src/protocol/{conversations,messages,transcript_records,transcript_record}/v1.rs`,
+`crates/nession-agent/src/claude_control.rs`, `crates/nession-agent/src/claude_workspace_trust.rs`,
+`crates/nession-mcp/src/{service.rs,error.rs,registry.rs,tool.rs,backend.rs,skills.rs,provider.rs,protocol.rs}`,
+`crates/nession-mcp/src/remote.rs`, `crates/nession-server/src/server/{extension_tools.rs,mcp.rs}`,
+`crates/nession-agent/tests/integration/mcp.rs`,
+`docs/architecture/{mcp.md,claude-agent-view.md,claude-workspace-trust.md}`.
+
+Workspace version 1.1.0 (`Cargo.toml`); latest release tag `v1.1.0`. Strings are
+verbatim from that build; the stable contract is the `kind` and the typed state
+fields, so treat a worded difference as informational and the classification as the
+promise.

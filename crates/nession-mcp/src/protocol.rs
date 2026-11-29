@@ -38,6 +38,22 @@ pub const DEFAULT_MAX_CONCURRENT_CALLS: usize = 16;
 /// principal.
 pub const TOOLS_LIST_TTL_MS: u64 = 300_000;
 
+/// Default cache lifetime advertised for the published Skills and their files
+/// (`#4579`).
+///
+/// The same bound as `tools/list`, because they change for the same reason: an
+/// explicit catalog reconfiguration. Nothing published here varies per principal,
+/// yet the endpoint is authenticated, so every one of these results is still
+/// marked `CacheScope::Private` — a shared intermediary must not serve one
+/// principal's authenticated catalog to another.
+pub const KNOWLEDGE_TTL_MS: u64 = 300_000;
+
+/// Default entries per `skills/list` or `resources/list` page (`#4579`).
+///
+/// Generous enough that a normal client finishes in one request, bounded so the
+/// response cannot grow with the published knowledge.
+pub const DEFAULT_PAGE_SIZE: usize = 32;
+
 /// Whether `version` is one this service claims.
 pub fn supports_protocol_version(version: &str) -> bool {
     SUPPORTED_PROTOCOL_VERSIONS.contains(&version)

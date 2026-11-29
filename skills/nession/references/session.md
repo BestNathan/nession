@@ -1,0 +1,199 @@
+---
+name: nession
+description: How Nession Sessions work over MCP — what a Session is, why it survives disconnecting, the agent_id:session_name identity spelling, incarnation and recovery semantics, the five Session Tools with their exact arguments, durable work-context metadata, and reading real tmux state before you create, update or kill anything.
+---
+
+# Session
+
+A Session is Nession's primary durable work surface: "the primary active work
+object users create, return to, and switch between", "normally backed by tmux"
+(`docs/design/product-model.md:71-75`). One Session belongs to exactly one Agent,
+and that Agent is its authority.
+
+**Durability is the point.** A Session outlives your connection: closing an
+attachment or losing the client does not stop it. Only an explicit termination
+does — "TmuxSession::close terminates the **attachment client**, not the tmux
+Session; `SessionManager::kill_session` is the Session-termination authority"
+(`docs/architecture/session-tmux-sdk-ownership.md:203-206`). An Agent being
+unreachable is likewise not proof the Session is gone
+(`docs/design/product-model.md:160`). A Session may run any terminal workload:
+shells, TUIs, coding agents, editors (`docs/design/product-model.md:77`).
+
+## Identity: `agent_id:session_name`
+
+The canonical Session identity is the owning Agent's id, a colon, and the tmux
+Session name. The MCP projection builds it exactly this way
+(`crates/nession-mcp/src/tools/nession_agent_list_sessions.rs:94-96`,
+`…/nession_agent_get_session_metadata.rs:60-62`) and callers that take a
+`session_id` validate that shape, splitting on the **first** colon: an empty
+either side "must name both an Agent and a Session"
+(`crates/nession-mcp/src/tools/env_target.rs:38-56`). An extension Tool enforces
+the same spelling (`crates/nession-claude-code/src/tools/mod.rs:44-51`).
+
+So `agent-a:dev` is a Session identity; `dev` alone is only a name, valid only
+together with the `agent_id` argument you pass beside it.
+
+## Session vs Workspace vs Project
+
+| Concept | What it is | On this MCP surface |
+|---|---|---|
+| Session | one durable, tmux-backed work surface owned by one Agent | created, listed, inspected, killed, annotated |
+| Agent | the node that owns and executes Sessions | named explicitly in every Agent Tool |
+| Project | a Server-owned **declaration** of resources and Session presets | an optional durable tag on a Session, plus two read/create views (`references/project.md`) |
+| Workspace | the product-level contextual surface around a Session | **no Tool, no field** — a 1.x design concept (`docs/design/product-model.md:44-63`) |
+
+A Session is valid with no Project association. A Project is not a Session type
+and not a parent registry.
+
+## The five Session Tools
+
+All five require an explicit, non-empty `agent_id` and never fall back to the MCP
+host (`references/agent.md`).
+
+| Tool | Arguments | Returns |
+|---|---|---|
+| `nession_agent_list_sessions` | `agent_id` | `sessions`, `stale_agents` |
+| `nession_agent_create_session` | `agent_id`, `name`, optional `working_dir`, optional `metadata` | `name`, `warnings`, `instance_id`, `metadata` |
+| `nession_agent_get_session_metadata` | `agent_id`, `name` | `session_id`, `instance_id`, `metadata` |
+| `nession_agent_update_session_metadata` | `agent_id`, `name`, `expected_instance_id`, `expected_revision`, `patch` | `session_id`, `instance_id`, `metadata` |
+| `nession_agent_kill_session` | `agent_id`, `name`, `expected_instance_id` | `name` |
+
+(`crates/nession-mcp/src/tools/nession_agent_list_sessions.rs:39-44,137-144`,
+`…/nession_agent_create_session.rs:24-59`,
+`…/nession_agent_get_session_metadata.rs:23-42`,
+`…/nession_agent_update_session_metadata.rs:25-38`,
+`…/nession_agent_kill_session.rs:25-34`.)
+
+`nession_agent_list_sessions` has **no** `force` argument — passing one is
+refused (`…/nession_agent_list_sessions.rs:314-324`). A forced live refresh
+exists only on `nession_server_project_session_list` (`references/project.md`).
+
+### What the list actually reports
+
+Each entry is one live tmux Session: `session_id`, `name`, `window_count`,
+`attached_clients`, and when reported `foreground_command`, `working_dir`,
+`instance_id`, `project_id`, plus a bounded `metadata` summary
+(`…/nession_agent_list_sessions.rs:46-83`). It is "Agent truth, not the Server
+registry view" (`…/nession_agent_list_sessions.rs:207-216`).
+
+Deliberately absent: there is no `status`, `activity` or `attention` field in
+this projection — those belong to other contracts. Read `attached_clients`,
+`window_count`, `foreground_command` and `working_dir` instead of inventing a
+lifecycle state.
+
+Two tri-state fields you must read carefully:
+
+- `project_id`: a string is a confirmed association, explicit `null` is a
+  confirmed **non**-association, and an **omitted** field means the Server could
+  not be asked — never "unassociated"
+  (`…/nession_agent_list_sessions.rs:68-74,179-198`).
+- `metadata`: `state: available` with `revision: 0` is a confirmed empty record;
+  `state: unavailable` is a failed lookup and must never be rendered as an empty
+  task. The summary carries `title` and `tags` but never `description` — use
+  `nession_agent_get_session_metadata` for that
+  (`…/nession_agent_list_sessions.rs:76-83,207-215`).
+
+`stale_agents` names Agents that did not answer a refresh, so the list may be
+incomplete rather than complete-and-empty (`…/nession_agent_list_sessions.rs:140-143`).
+
+## Read actual state before you mutate
+
+Every guard below is enforced by the owner, so guessing costs you a `conflict`
+at best and the wrong target at worst:
+
+1. `nession_agent_list_sessions` on the `agent_id` you intend to use.
+2. Read the returned `instance_id` — do not carry one over from an earlier run.
+3. Create or mutate with that observed identity.
+4. Re-list to confirm the outcome.
+
+Session names for a **new** Session follow a creation-time policy: they "must
+start with a lowercase letter or digit and contain only lowercase letters,
+digits, '.', '_' and '-'"
+(`crates/nession-protocol/src/contracts/session/v1.rs:2321,2354-2369`). The MCP
+Tool only requires a non-empty `name`; the policy is enforced where the Session
+is created (`crates/nession-agent/src/tmux/manager.rs:991`,
+`crates/nession-server/src/server/handler/server_session_create_v1.rs:157`), so
+an invalid name surfaces as a create failure.
+
+## Incarnation and recovery
+
+Each tmux Session has a durable instance identity, stored as the
+`@nession_instance_id` option on the tmux Session itself, so it survives an Agent
+restart and dies with the Session (`crates/nession-agent/src/tmux/manager.rs:183,700`).
+
+A name can be reused: kill `dev`, create `dev` again, and you have a **new
+incarnation** with a different `instance_id`. That is why the guarded writes exist:
+
+- `nession_agent_kill_session` requires `expected_instance_id` and the Agent
+  checks it against the name's current instance **before** terminating
+  (`crates/nession-agent/src/tmux/manager.rs:1697-1710`,
+  `crates/nession-agent/src/session/metadata.rs:447`).
+- A stale caller is refused as `conflict` and **the successor keeps running**,
+  with its identity, binding and resources
+  (`crates/nession-mcp/src/tools/nession_agent_kill_session.rs:7-12`).
+- The same fence guards metadata writes (`references/mcp.md`).
+
+## Creating and annotating
+
+`nession_agent_create_session` creates on the named Agent; optional
+`working_dir` sets the initial directory. An optional `metadata` object
+(`title`, `description`, `tags`) is validated and committed **with** the create,
+so you get the record and the `instance_id` back in one call — no separate
+update round trip (`crates/nession-mcp/src/tools/nession_agent_create_session.rs:34-59,67-72`).
+It is input only: sending `revision`, `created_at`, `updated_at` or
+`instance_id` inside `metadata` is refused as an unknown field
+(`…/nession_agent_create_session.rs:36-40,205-229`).
+
+Bounds and normalization belong to the shared contract: title at most 120
+characters, description at most 2000, at most 12 tags of at most 32 characters
+each; values are trimmed, an all-whitespace title or description becomes absent,
+empty tags are rejected, and tags are case-insensitively unique in first-seen
+order (`crates/nession-protocol/src/contracts/session/v1.rs:1850-1856,2384-2449`).
+
+`nession_agent_update_session_metadata` sends a **patch** under two
+preconditions, `expected_instance_id` and `expected_revision`. Per field:
+omitted preserves, explicit `null` clears title or description, a supplied value
+replaces, `tags: []` clears tags, and an empty patch is refused
+(`crates/nession-mcp/src/tools/nession_agent_update_session_metadata.rs:9-12,72-76`).
+A stale revision or a replaced incarnation is a `conflict` and leaves the current
+record intact (`…/nession_agent_update_session_metadata.rs:46-53`).
+
+## Killing a Session
+
+`nession_agent_kill_session` terminates the tmux Session on that Agent: its
+windows, panes and the processes in them go with it, and attached clients lose
+it. The Agent also clears the Session's local environment-binding record so a
+later same-name Session cannot inherit a stale baseline, and releases the
+Agent-owned sandbox resources for it
+(`crates/nession-agent/src/tmux/manager.rs:1712-1731`). A name that no longer
+settles to a live Session is `not_found` (`docs/architecture/mcp.md:76-80`).
+
+Killing is destructive and irreversible from MCP: do it only with the operator's
+explicit approval, and report what you killed.
+
+**A timeout is not an undo.** Once execution has started, a later MCP timeout
+cannot retract it; a mutation still queued when the request is abandoned is
+skipped (`crates/nession-mcp/src/pending_mutation.rs:1-6,38-55`). A timed-out
+create, kill or metadata update may therefore already have happened — inspect
+the Session list and metadata before retrying, and never retry blindly
+(`docs/architecture/mcp.md:506-508`).
+
+## Provenance and version scope
+
+Read in this tree: `crates/nession-mcp/src/tools/nession_agent_list_sessions.rs`,
+`nession_agent_create_session.rs`, `nession_agent_get_session_metadata.rs`,
+`nession_agent_update_session_metadata.rs`, `nession_agent_kill_session.rs`,
+`env_target.rs`, `crates/nession-mcp/src/pending_mutation.rs`,
+`crates/nession-protocol/src/contracts/session/v1.rs`,
+`crates/nession-agent/src/tmux/manager.rs`,
+`crates/nession-agent/src/session/metadata.rs`,
+`crates/nession-server/src/server/handler/server_session_create_v1.rs`,
+`crates/nession-claude-code/src/tools/mod.rs`,
+`docs/architecture/mcp.md`, `docs/architecture/session-tmux-sdk-ownership.md`,
+`docs/design/product-model.md`.
+
+Verified against workspace version `1.1.0` (`Cargo.toml:23`), newest observed
+release tag `v1.1.0`. The fields listed as absent (`status`, `activity`,
+`attention`) are absent from the MCP Session projection in this build; the Web
+contracts carry more, and `docs/design/product-model.md:130-164` describes the
+broader target model.
