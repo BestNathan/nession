@@ -1,20 +1,17 @@
-# Staging-only MCP endpoint (#3902, #3945, #4588). Enrolled and active.
+# Staging-only MCP endpoint (#3902, #3945, #4588, #4719). Enrolled and active.
 #
-# Measured 2026-11-28 (#4588 cutover attempt, reverted by this file): the Cloudflare
-# origin for this host reaches the Higress gateway TLS listener WITHOUT SNI
-# (gateway access log: requested_server_name "-", response_flags NR,
-# route_not_found). The no-SNI filter chain that used to answer it is only created
-# while BOTH this `tls` block and `higress.io/ssl-redirect` are present, so removing
-# either broke the public path with 404. The ingress-level redirect also cannot be
-# dropped while the nitops SLB proxies a plaintext hop, because Higress runs
-# `use_remote_address` with zero trusted hops and ignores `X-Forwarded-Proto`.
+# #4719 parallel-gateway cutover: the public path is now Cloudflare Full (strict)
+# -> HK (TLS with the dedicated HK public certificate) -> private Higress HTTP
+# :31693. HK forwards HTTP for the exact /mcp path, so this Ingress must not
+# redirect HTTP to HTTPS; the redirect was removed for the cutover and the
+# legacy `tls` block + sealed-tls.json remain intact for rollback and the
+# separate #4588 Origin CA retirement. Do not remove the TLS block or
+# sealed-tls.json until a valid cross-repo retirement receipt exists.
 #
-# Retirement of the Cloudflare Origin CA material therefore requires, in order:
-# (1) Higress trusts exactly one forwarded hop; (2) the SLB bestnathan hop is
-# plaintext with `X-Forwarded-Proto https`; (3) the Cloudflare record is repointed
-# to the nitops router (192.168.2.106) which already serves the cert-manager
-# wildcard and proxies to the SLB with verification; (4) only then remove the
-# `tls` block + `ssl-redirect` and retire sealed-tls.json.
+# The previous CF -> HK:80 -> Higress:32077 no-SNI path depended on both the
+# `tls` block and `ssl-redirect`; it is superseded for this host by the
+# Full (strict) HK:443 path. Re-adding the annotation or reverting the CF
+# Configuration Rule restores the legacy behavior during rollback.
 # The backend accepts only authenticated /mcp requests; do not expose root.
 apiVersion: networking.k8s.io/v1
 kind: Ingress
@@ -26,9 +23,8 @@ metadata:
     env: staging
   annotations:
     higress.io/domain: "staging-mcp-nession.bestnathan.top"
-    # Higress supports SSL redirects; public bearer tokens must never flow
-    # over cleartext HTTP, including requests for MCP initialize/tools.
-    higress.io/ssl-redirect: "true"
+    # The public edge terminates TLS at HK; the private HK -> Higress hop is
+    # HTTP and must not redirect (#4719). Legacy TLS material stays below.
     # Long-running MCP HTTP streaming may otherwise be cut by a short proxy
     # timeout. Keep the established Nession Higress timeout convention.
     higress.io/upstream-read-timeout: "86400"
