@@ -242,7 +242,7 @@
       },
       {
         "title": "Project declaration and Workspace location ownership",
-        "description": "First-class server-owned Project declaration of Git source, Existing Locations, Session defaults and an image digest reference, plus the Project maintenance UI, Project-aware Existing Session creation with Session-owned ENV bindings, durable Session→Project membership and the context-sensed Project capability",
+        "description": "First-class server-owned Project declaration of Git source, Existing Locations, Session defaults and an image digest reference, plus the Project maintenance UI, Project-aware Existing Session creation with Session-owned ENV bindings and initial metadata, durable Session→Project membership and the context-sensed Project capability",
         "path": "topics/engineering/project-declaration-and-workspace-location-ownership.md",
         "status": "verified",
         "categories": [
@@ -254,7 +254,7 @@
           "server",
           "protocol"
         ],
-        "updated_at": "2026-11-09T12:54:48Z"
+        "updated_at": "2026-11-29T10:01:40Z"
       },
       {
         "title": "Session Activity ownership",
@@ -272,7 +272,7 @@
       },
       {
         "title": "Session metadata and display identity ownership",
-        "description": "Session-owned title, description and tags with an Agent store fenced by tmux instance identity; the display title aliases navigation without renaming tmux",
+        "description": "Session-owned title, description and tags with an Agent store fenced by tmux instance identity; creation commits the first revision through both MCP create paths; the display title aliases navigation without renaming tmux",
         "path": "topics/engineering/session-metadata-and-display-identity-ownership.md",
         "status": "verified",
         "categories": [
@@ -284,7 +284,7 @@
           "web",
           "app"
         ],
-        "updated_at": "2026-11-18T04:51:45Z"
+        "updated_at": "2026-11-29T10:01:40Z"
       },
       {
         "title": "WebSocket execution budgets and backpressure",

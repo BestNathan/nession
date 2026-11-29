@@ -1115,3 +1115,17 @@
 - Categories: architecture, websocket, runtime, protocol, server, agent
 - Reason: Cross-link the new reachability probe and packaged front-door article
 - Source: https://github.com/BestNathan/nession/pull/4762
+
+## 2026-11-29T10:01:40Z | update | Session metadata and display identity ownership
+- Path: topics/engineering/session-metadata-and-display-identity-ownership.md
+- Topic: engineering
+- Categories: architecture, session, metadata, identity, ownership, web, app
+- Reason: Record creation-time metadata as a committed first revision on both MCP create paths, including Project-context parity, the committed metadata/instance reply and the readback-before-retry partial-outcome boundary after #4081/#4761
+- Source: https://github.com/BestNathan/nession/pull/4764
+
+## 2026-11-29T10:01:40Z | update | Project declaration and Workspace location ownership
+- Path: topics/engineering/project-declaration-and-workspace-location-ownership.md
+- Topic: engineering
+- Categories: architecture, project, workspace, session, ownership, server, protocol
+- Reason: Record the optional initial metadata on Project-context Session creation, its normalized forwarding with Project association/ENV/target, and the confirmed-metadata success boundary
+- Source: https://github.com/BestNathan/nession/pull/4764

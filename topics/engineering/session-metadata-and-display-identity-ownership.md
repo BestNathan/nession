@@ -1,12 +1,12 @@
 ---
 title: "Session metadata and display identity ownership"
-description: "Session-owned title, description and tags with an Agent store fenced by tmux instance identity; the display title aliases navigation without renaming tmux"
+description: "Session-owned title, description and tags with an Agent store fenced by tmux instance identity; creation commits the first revision through both MCP create paths; the display title aliases navigation without renaming tmux"
 topic: engineering
 categories: ["architecture", "session", "metadata", "identity", "ownership", "web", "app"]
 status: verified
 created_at: 2026-11-05T18:11:33Z
-updated_at: 2026-11-18T04:51:45Z
-sources: ["https://github.com/BestNathan/nession/issues/2789", "https://github.com/BestNathan/nession/pull/2795", "https://github.com/BestNathan/nession/blob/615da2bf5a40791f91754712fc9cd1ece8b6cb4c/docs/architecture/session-tmux-sdk-ownership.md", "https://github.com/BestNathan/nession/blob/615da2bf5a40791f91754712fc9cd1ece8b6cb4c/crates/nession-agent/src/session/metadata.rs", "https://github.com/BestNathan/nession/blob/615da2bf5a40791f91754712fc9cd1ece8b6cb4c/web/src/product/session/components/SessionMetadataSection.tsx", "https://github.com/BestNathan/nession/blob/615da2bf5a40791f91754712fc9cd1ece8b6cb4c/docs/design/design-system/patterns/session-item.md"]
+updated_at: 2026-11-29T10:01:40Z
+sources: ["https://github.com/BestNathan/nession/issues/2789", "https://github.com/BestNathan/nession/pull/2795", "https://github.com/BestNathan/nession/blob/615da2bf5a40791f91754712fc9cd1ece8b6cb4c/docs/architecture/session-tmux-sdk-ownership.md", "https://github.com/BestNathan/nession/blob/615da2bf5a40791f91754712fc9cd1ece8b6cb4c/crates/nession-agent/src/session/metadata.rs", "https://github.com/BestNathan/nession/blob/615da2bf5a40791f91754712fc9cd1ece8b6cb4c/web/src/product/session/components/SessionMetadataSection.tsx", "https://github.com/BestNathan/nession/blob/615da2bf5a40791f91754712fc9cd1ece8b6cb4c/docs/design/design-system/patterns/session-item.md", "https://github.com/BestNathan/nession/issues/4081", "https://github.com/BestNathan/nession/issues/4761", "https://github.com/BestNathan/nession/pull/4764", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/crates/nession-agent/src/session/metadata.rs", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/crates/nession-mcp/src/tools/nession_server_project_session_create.rs", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/crates/nession-server/src/server/handler/server_session_create_v1.rs", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/docs/architecture/mcp.md"]
 ---
 
 # Session metadata and display identity ownership
@@ -27,6 +27,20 @@ string[]` and `revision`/timestamps.
   survives. Killing and recreating the same `agent_id:session_name` creates a
   new fence and therefore no inherited metadata. Absent metadata is revision 0,
   so a legacy Session needs no migration step.
+- **Creation commits the first revision; it is not a create/get/update
+  sequence.** Both MCP create paths accept the same optional `metadata`
+  input: `nession_agent_create_session` and
+  `nession_server_project_session_create` (#4081, #4761). The MCP Tool and the
+  Server normalize it through the shared `validate_session_metadata` contract
+  and forward it as `initial_metadata` on the canonical create payload. The
+  Agent commits it as revision 1 for the new incarnation after the tmux
+  Session/instance fence exists and before the create reports success. The
+  reply carries the committed record and the authoritative `instance_id`; a
+  requested record that a legacy/unaware peer cannot confirm is a
+  readback-before-retry partial failure, never a successful create with the
+  field silently omitted. The Project path also confirms its `project_id` from
+  the same create, so Project association, ENV selection and initial metadata
+  describe one Session.
 - **Writes are validated, atomic and revision-guarded.** The Protocol Kernel's
   `validate_session_metadata` trims and bounds title/description/tags (Unicode
   scalar values; title 120, description 2,000, 12 tags of 32), rejects
@@ -62,6 +76,17 @@ The contract landed with #2789. Sources at commit `615da2bf5`:
 `docs/design/design-system/patterns/session-item.md`. The verified prototype is
 recorded in the product repository at
 `docs/design/design-system/patterns/session-metadata-2789-prototype.md`.
+
+Creation-time initialization was added by #4081 for the direct Agent-create
+Tool and extended by #4761/PR #4764 to the Project-context create path. Sources
+at merged commit `8259b0b`:
+`crates/nession-mcp/src/tools/nession_server_project_session_create.rs`,
+`crates/nession-server/src/server/handler/server_session_create_v1.rs`,
+`crates/nession-agent/src/connection/server_client.rs` and
+`docs/architecture/mcp.md`. The staging Cases for the Project path are
+`e2e/acceptance/cases/4761/SC-02` and `SC-03`; they exercise a real
+Server+Agent+tmux fixture for the Existing target and the supported Managed
+fixture, including immediate Get/list and a fresh-store restart readback.
 
 ## Limits and when to revisit
 

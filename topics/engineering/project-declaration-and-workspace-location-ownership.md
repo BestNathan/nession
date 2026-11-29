@@ -1,12 +1,12 @@
 ---
 title: "Project declaration and Workspace location ownership"
-description: "First-class server-owned Project declaration of Git source, Existing Locations, Session defaults and an image digest reference, plus the Project maintenance UI, Project-aware Existing Session creation with Session-owned ENV bindings, durable Session→Project membership and the context-sensed Project capability"
+description: "First-class server-owned Project declaration of Git source, Existing Locations, Session defaults and an image digest reference, plus the Project maintenance UI, Project-aware Existing Session creation with Session-owned ENV bindings and initial metadata, durable Session→Project membership and the context-sensed Project capability"
 topic: engineering
 categories: ["architecture", "project", "workspace", "session", "ownership", "server", "protocol"]
 status: verified
 created_at: 2026-11-09T01:09:24Z
-updated_at: 2026-11-09T12:54:48Z
-sources: ["https://github.com/BestNathan/nession/issues/3021", "https://github.com/BestNathan/nession/pull/3046", "https://github.com/BestNathan/nession/blob/54e3044acd9641eb9990af8a6d638869654e4425/docs/design/project.md", "https://github.com/BestNathan/nession/blob/54e3044acd9641eb9990af8a6d638869654e4425/crates/nession-protocol/src/contracts/project/v1.rs", "https://github.com/BestNathan/nession/blob/54e3044acd9641eb9990af8a6d638869654e4425/crates/nession-server/src/db/migration/m005_projects.rs", "https://github.com/BestNathan/nession/issues/3025", "https://github.com/BestNathan/nession/pull/3064", "https://github.com/BestNathan/nession/blob/0929326e13c4349a5798064e931789b27d84597a/crates/nession-protocol/src/contracts/session/v1.rs", "https://github.com/BestNathan/nession/blob/0929326e13c4349a5798064e931789b27d84597a/crates/nession-server/src/server/handler/server_session_create_v1.rs", "https://github.com/BestNathan/nession/blob/0929326e13c4349a5798064e931789b27d84597a/web/src/app/patterns/ProjectsSection.tsx", "https://github.com/BestNathan/nession/blob/0929326e13c4349a5798064e931789b27d84597a/web/src/product/project/components/ProjectDetail.tsx", "https://github.com/BestNathan/nession/issues/3082", "https://github.com/BestNathan/nession/pull/3102", "https://github.com/BestNathan/nession/pull/3120", "https://github.com/BestNathan/nession/blob/5e9a2d82118a8ea4da2b2418af6b161d86bf3841/docs/architecture/erofs-image-manager.md", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/crates/nession-protocol/src/contracts/session/v1.rs", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/crates/nession-server/src/db/migration/m006_session_project_bindings.rs", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/crates/nession-server/src/server/handler/server_session_project_set_v1.rs", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/crates/nession-server/src/registry/session.rs", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/web/src/capabilities/project/model.ts", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/web/src/app/workspace/ProjectWorkspaceView.tsx", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/e2e/acceptance/cases/3082/SC-07/verify.cjs"]
+updated_at: 2026-11-29T10:01:40Z
+sources: ["https://github.com/BestNathan/nession/issues/3021", "https://github.com/BestNathan/nession/pull/3046", "https://github.com/BestNathan/nession/blob/54e3044acd9641eb9990af8a6d638869654e4425/docs/design/project.md", "https://github.com/BestNathan/nession/blob/54e3044acd9641eb9990af8a6d638869654e4425/crates/nession-protocol/src/contracts/project/v1.rs", "https://github.com/BestNathan/nession/blob/54e3044acd9641eb9990af8a6d638869654e4425/crates/nession-server/src/db/migration/m005_projects.rs", "https://github.com/BestNathan/nession/issues/3025", "https://github.com/BestNathan/nession/pull/3064", "https://github.com/BestNathan/nession/blob/0929326e13c4349a5798064e931789b27d84597a/crates/nession-protocol/src/contracts/session/v1.rs", "https://github.com/BestNathan/nession/blob/0929326e13c4349a5798064e931789b27d84597a/crates/nession-server/src/server/handler/server_session_create_v1.rs", "https://github.com/BestNathan/nession/blob/0929326e13c4349a5798064e931789b27d84597a/web/src/app/patterns/ProjectsSection.tsx", "https://github.com/BestNathan/nession/blob/0929326e13c4349a5798064e931789b27d84597a/web/src/product/project/components/ProjectDetail.tsx", "https://github.com/BestNathan/nession/issues/3082", "https://github.com/BestNathan/nession/pull/3102", "https://github.com/BestNathan/nession/pull/3120", "https://github.com/BestNathan/nession/blob/5e9a2d82118a8ea4da2b2418af6b161d86bf3841/docs/architecture/erofs-image-manager.md", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/crates/nession-protocol/src/contracts/session/v1.rs", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/crates/nession-server/src/db/migration/m006_session_project_bindings.rs", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/crates/nession-server/src/server/handler/server_session_project_set_v1.rs", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/crates/nession-server/src/registry/session.rs", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/web/src/capabilities/project/model.ts", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/web/src/app/workspace/ProjectWorkspaceView.tsx", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/e2e/acceptance/cases/3082/SC-07/verify.cjs", "https://github.com/BestNathan/nession/issues/4761", "https://github.com/BestNathan/nession/pull/4764", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/crates/nession-mcp/src/tools/nession_server_project_session_create.rs", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/crates/nession-server/src/server/handler/server_session_create_v1.rs", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/docs/architecture/mcp.md"]
 ---
 
 # Project declaration and Workspace location ownership
@@ -55,6 +55,16 @@ image, a Workspace, or a persistent `ProjectEnvironment`.
   declared Existing Location, and the Project never reaches the Agent. Missing
   or offline Agents are explicit refusals that preserve the declaration; legacy
   and no-Project creates are unchanged.
+- **Initial metadata rides the same Project create.** The MCP Tool
+  `nession_server_project_session_create` accepts the same optional
+  `metadata: { title?, description?, tags? }` as the direct Agent-create Tool.
+  It is normalized by the shared Session contract and forwarded as
+  `initial_metadata` alongside `project_id`, the target and the resolved ENV
+  selection; the Agent commits it as the new incarnation's revision 1. A
+  successful reply carries the committed metadata and authoritative
+  `instance_id`, and both the Project association and the committed record must
+  be confirmed — an unconfirmed metadata record or membership is a
+  readback-before-retry partial outcome, never an unqualified success (#4761).
 - **Defaults are create-time suggestions; the binding is Session-owned.**
   Precedence is explicit request ENV selection over the Project's ordered
   `env_profile_ids`. The resolved ENV binding belongs to the Session, so a later
@@ -162,6 +172,17 @@ Issue's seven source-aligned Cases passed pre-merge (Case Smoke run
 same head, and SC-07's readback Case verified the reviewed prototype revision
 `3e6d994677a9c10405e862e40abb80154b22995f`, the live Pages manifest/gallery and
 the archived 32/32 Chromium record. #3062 still owns Managed EROFS creation.
+
+#4761 (PR #4764, merged to main at
+`8259b0b9671e97cd6331ad83ff75f40296bd4859`) added the optional initial
+`metadata` input to `nession_server_project_session_create`. The Tool and the
+Server normalize it through the same Session contract and forward it on the
+canonical create; the Agent commits it with the Project membership. The
+source-aligned staging Cases
+`e2e/acceptance/cases/4761/SC-02`/`SC-03` cover the real Server+Agent+tmux
+Existing target, the supported Managed fixture, immediate Get/list, a
+fresh-store restart readback and the duplicate/unsupported-peer partial
+outcomes.
 
 ## Limits and when to revisit
 
