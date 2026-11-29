@@ -27,13 +27,13 @@ resources:
 images:
 - name: ghcr.io/bestnathan/nession-agent
   newName: ghcr.io/bestnathan/nession
-  newTag: agent-39f2f74
+  newTag: agent-c6fd6ac
 - name: ghcr.io/bestnathan/nession-server
   newName: ghcr.io/bestnathan/nession
-  newTag: server-39f2f74
+  newTag: server-c6fd6ac
 - name: ghcr.io/bestnathan/nession-ui
   newName: ghcr.io/bestnathan/nession
-  newTag: ui-39f2f74
+  newTag: ui-c6fd6ac
 
 patchesStrategicMerge:
 - patch-imagepullsecrets.yaml
