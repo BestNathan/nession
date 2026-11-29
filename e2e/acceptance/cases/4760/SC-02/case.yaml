@@ -1,0 +1,11 @@
+schema_version: 1
+issue: 4760
+criterion: SC-02
+stage: pr
+runtime: full-stack-local
+verifiers:
+  - type: browser
+    entry: verify.spec.js
+  - type: runtime
+    entry: verify-policy.cjs
+result_policy: all-pass

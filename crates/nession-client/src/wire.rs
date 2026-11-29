@@ -90,6 +90,14 @@ pub const SERVER_MCP_TOOL_CALL: &str = "server.mcp.tool.call";
 /// `agent.mcp.tool.call` — the same call on a direct Agent connection.
 pub const AGENT_MCP_TOOL_CALL: &str = "agent.mcp.tool.call";
 
+/// `server.mcp.skill.get` — one exact verified Skill package from the Server's
+/// store, for a standalone host that must publish it locally (`#4768`).
+pub const SERVER_MCP_SKILL_GET: &str = "server.mcp.skill.get";
+
+/// `agent.mcp.skill.fetch` — the same package requested from its owning Agent
+/// over a direct Agent connection (`#4768`).
+pub const AGENT_MCP_SKILL_FETCH: &str = "agent.mcp.skill.fetch";
+
 /// `server.session.capture-preview` — read-only scrollback capture.
 pub const SERVER_SESSION_CAPTURE_PREVIEW: &str = "server.session.capture-preview";
 

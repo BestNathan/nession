@@ -28,6 +28,10 @@ const protocolCrate=p=>/^crates\/nession-protocol(?:-codegen)?\//.test(p);
 const webInput=p=>p.startsWith('web/') || p.startsWith('design/') || p.startsWith('docs/design/');
 const ordinaryDocs=p=>p.startsWith('docs/') || /^(?:README|VISION|PRINCIPLE|PRODUCT|THIRD_PARTY_NOTICES)\.md$/.test(p);
 const deploymentInput=p=>p.startsWith('deploy/') || /^Dockerfile(?:\..+)?$/.test(p);
+// Product Skill bundles (`skills/**`) are not documentation: `include_bytes!`
+// compiles every published file into the Rust binary, so a Skill-only diff is a
+// Rust *and* native build input even though it lives outside a crate directory.
+const productSkillAsset=p=>p.startsWith('skills/');
 const hookInput=p=>p.startsWith('.githooks/') || p.startsWith('.claude/hooks/');
 const nativeCrate=p=>/^crates\/nession-(?:agent|cli|server|common|runtime|tmux|sandbox|protocol|erofs|claude-code|git|github|mcp|client)\//.test(p);
 
@@ -79,6 +83,10 @@ export function explainQualityFamilies(paths) {
     if(p.startsWith('web/src/generated/protocol/'))hit('rust','rust-codegen-output');
     // CLI integration tests read the root README as a real parser/schema fixture.
     if(p==='README.md')hit('rust','cli-documentation-contract-input');
+    if(productSkillAsset(p)){
+      hit('rust','embedded-skill-asset');
+      hit('native','embedded-skill-asset');
+    }
     if(webInput(p)){
       hit('web','web-design-input');
       hit('tooling','web-design-input');

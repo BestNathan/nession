@@ -128,11 +128,17 @@ test('private and unknown sites fail before any Cloudflare request', async () =>
     await assert.rejects(() => configureSite(params(fake, { siteId: id })), pattern);
     assert.equal(fake.state.requests.length, 0, id);
   }
+  // The checked-in registry activates production-mcp (#4751); prove the
+  // disabled guard with an explicit dormant registry projection.
+  const dormant = structuredClone(loaded.registry);
+  dormant.sites.find(entry => entry.id === 'production-mcp').enabled = false;
   const disabled = fakeCloudflare();
   await assert.rejects(() => configureSite(params(disabled, {
-    siteId: 'production-mcp', environment: 'production'
+    siteId: 'production-mcp', environment: 'production', registry: dormant
   })), /not activated/);
   assert.equal(disabled.state.requests.length, 0);
+  assert.equal(getSite('production-mcp').enabled, true);
+  assert.equal(getSite('production-mcp').hostname, 'mcp-nession.bestnathan.top');
 });
 
 test('strict provider input and public origin IPv4 validation', () => {

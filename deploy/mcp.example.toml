@@ -58,6 +58,13 @@ allowed_origins = []
 # route for Server-owned Tools and, by default, for Agent-owned Session Tools.
 endpoint = "wss://nession.example.com/ws"
 
+# Optional (default 60): how often this host re-reads the Server's capability
+# manifest and reconciles the published product Skills. A capability upgrade,
+# uninstall or re-registration reaches a running host without a restart. Values
+# below 10 are raised to 10; `0` disables the refresh, which leaves the host on
+# the packages it verified at startup.
+# skill_refresh_secs = 60
+
 # REQUIRED: the outbound Server credential. It is not the inbound MCP token.
 auth_token = ""
 

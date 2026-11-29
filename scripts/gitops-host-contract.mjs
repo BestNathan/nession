@@ -30,6 +30,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseYamlDocuments } from './gitops-storage-contract.mjs';
+import { loadRegistry, findApproval, PUBLIC_ORIGIN_REF } from './ci/site-registry/site-registry.mjs';
 
 const ZONE = 'bestnathan.top';
 const LAN_ZONE = 'nhome.local';
@@ -114,6 +115,23 @@ function siteRegistryHosts() {
     if (typeof site?.legacyFqdn === 'string') hosts.add(site.legacyFqdn);
   }
   return hosts;
+}
+
+// Public activation authorization is owned by the reviewed Site Registry and
+// its approval ledger (#4751), not by a hard-coded dormancy flag. The CLI
+// derives it from the same owner the protected site workflow consumes; tests
+// pass an explicit state so every branch is provable without live providers.
+function productionMcpActivation() {
+  const { registry, approvals, registryHash } = loadRegistry();
+  const site = registry.sites.find((candidate) => candidate.id === 'production-mcp');
+  if (!site) fail('production-mcp site missing from the Site Registry');
+  const approval = findApproval(approvals, {
+    site: 'production-mcp',
+    operation: 'public-activate',
+    registryHash,
+    scope: { fqdn: site.fqdn, visibility: site.visibility, originRef: PUBLIC_ORIGIN_REF }
+  });
+  return { enabled: site.enabled === true, approved: Boolean(approval) };
 }
 
 function documents(text, relative) {
@@ -300,7 +318,26 @@ function configContract(root, environment, errors) {
   }
 }
 
-function mcpContract(root, errors, lines, registryHosts) {
+function checkProductionMcpHttpShape(ingress, errors) {
+  const where = 'production/mcp';
+  const tls = ingress.spec?.tls;
+  if (Array.isArray(tls) ? tls.length > 0 : tls !== undefined) {
+    errors.push(`${where}: must not declare a TLS block (HK terminates the public TLS hop)`);
+  }
+  const annotations = ingress.metadata?.annotations ?? {};
+  if (String(annotations['higress.io/ssl-redirect'] ?? '') !== 'false') {
+    errors.push(`${where}: higress.io/ssl-redirect must be explicit "false" (HK forwards HTTP)`);
+  }
+  if (String(annotations['higress.io/upstream-read-timeout'] ?? '') !== '86400') {
+    errors.push(`${where}: higress.io/upstream-read-timeout must be "86400"`);
+  }
+  const domain = splitList(String(annotations['higress.io/domain'] ?? '').replace(/ /g, ','));
+  if (domain.length !== 1 || domain[0] !== 'mcp-nession.bestnathan.top') {
+    errors.push(`${where}: higress.io/domain ${JSON.stringify(domain)} != [mcp-nession.bestnathan.top]`);
+  }
+}
+
+function mcpContract(root, errors, lines, registryHosts, activation) {
   // staging MCP: enrolled, canonical host, exact /mcp, correct backend.
   const stagingDir = 'environments/staging/mcp';
   const stagingKustomization = `${stagingDir}/kustomization.yaml`;
@@ -313,16 +350,33 @@ function mcpContract(root, errors, lines, registryHosts) {
   checkMcpIngress(stagingIngress, 'staging-mcp-nession.bestnathan.top', 'nession-mcp-staging', 'staging/mcp', errors);
   canaryContract(root, stagingResources, stagingIngress, errors, lines, registryHosts);
 
-  // production MCP: manifest present with the canonical host, but DORMANT —
-  // not enrolled until #4529 prerequisites and the operational gate are met.
+  // production MCP: the manifest and its canonical host/path/backend are always
+  // pinned. Enrollment is authorized only by a Site Registry entry that is both
+  // enabled and covered by a reviewed public-activate approval at the current
+  // registry hash (#4751, linked from #4529/#4719). An approved activation may
+  // be enrolled (live path) or still pending enrollment during the coordinated
+  // GitOps merge window; a disabled site must stay unenrolled.
   const prodDir = 'environments/production/mcp';
   const prodKustomization = `${prodDir}/kustomization.yaml`;
   const [prodOverlay] = documents(readTreeFile(root, prodKustomization), prodKustomization);
   const prodResources = (prodOverlay.resources ?? []).map(String);
   const [prodIngress] = documents(readTreeFile(root, `${prodDir}/ingress.yaml`), `${prodDir}/ingress.yaml`);
   checkMcpIngress(prodIngress, 'mcp-nession.bestnathan.top', 'nession-mcp-production', 'production/mcp', errors);
-  if (prodResources.includes('ingress.yaml')) {
-    errors.push('production/mcp: ingress.yaml is enrolled — dormant pilot must not activate here');
+  const prodEnrolled = prodResources.includes('ingress.yaml');
+  if (activation.enabled && !activation.approved) {
+    errors.push('production/mcp: registry enables public activation without a reviewed public-activate approval');
+  }
+  if (prodEnrolled && !activation.enabled) {
+    errors.push('production/mcp: ingress.yaml is enrolled while the registry site is disabled');
+  }
+  if (prodEnrolled) {
+    checkProductionMcpHttpShape(prodIngress, errors);
+  }
+  if (prodEnrolled && activation.enabled && activation.approved) {
+    lines.push('production/mcp: enrolled with registry activation approval and exact HTTP /mcp shape');
+  } else if (!prodEnrolled) {
+    lines.push('production/mcp: present, not enrolled' +
+      (activation.enabled && activation.approved ? ' (activation approved; enrollment pending)' : ' (dormant)'));
   }
 
   // Dormant lanes must not gain an MCP service.
@@ -436,9 +490,12 @@ function checkMcpIngress(ingress, host, service, where, errors) {
   }
 }
 
-export function checkGitOpsHosts(root, { registryHosts = null } = {}) {
+export function checkGitOpsHosts(root, { registryHosts = null, productionMcp = null } = {}) {
   const errors = [];
   const lines = [];
+  // Default to the dormant state for library callers and self-tests; the CLI
+  // passes the reviewed registry/approval state explicitly.
+  const activation = productionMcp ?? { enabled: false, approved: false };
   for (const environment of MANAGED) {
     const dir = path.join(root, 'environments', environment, 'nession');
     if (!fs.existsSync(dir)) fail('missing managed environment: ' + environment);
@@ -448,7 +505,7 @@ export function checkGitOpsHosts(root, { registryHosts = null } = {}) {
     }
     configContract(root, environment, errors);
   }
-  mcpContract(root, errors, lines, registryHosts);
+  mcpContract(root, errors, lines, registryHosts, activation);
   return { environments: MANAGED, lines, errors };
 }
 
@@ -555,6 +612,33 @@ spec:
             backend:
               service:
                 name: ${service}
+                port:
+                  number: 9090
+`;
+}
+
+// Reviewed production MCP HTTP shape: no TLS block, explicit redirect false,
+// long read timeout and the exact canonical host (#4751).
+function productionMcpIngressYaml() {
+  return `apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: nession-mcp-production
+  annotations:
+    higress.io/domain: "mcp-nession.bestnathan.top"
+    higress.io/ssl-redirect: "false"
+    higress.io/upstream-read-timeout: "86400"
+spec:
+  ingressClassName: higress
+  rules:
+    - host: mcp-nession.bestnathan.top
+      http:
+        paths:
+          - path: /mcp
+            pathType: Exact
+            backend:
+              service:
+                name: nession-mcp-production
                 port:
                   number: 9090
 `;
@@ -728,6 +812,35 @@ export function selfTest() {
     tree['environments/production/mcp/kustomization.yaml'] =
       tree['environments/production/mcp/kustomization.yaml'].replace('- service.yaml', '- service.yaml\n- ingress.yaml');
   }, true);
+  const authorized = { productionMcp: { enabled: true, approved: true } };
+  const enrollment = (tree) => {
+    tree['environments/production/mcp/kustomization.yaml'] =
+      tree['environments/production/mcp/kustomization.yaml'].replace('- service.yaml', '- service.yaml\n- ingress.yaml');
+    tree['environments/production/mcp/ingress.yaml'] = productionMcpIngressYaml();
+  };
+  run('production-mcp-approved-dormant', null, false, authorized);
+  run('production-mcp-approved-enrolled', enrollment, false, authorized);
+  run('production-mcp-enabled-unapproved', null, true,
+    { productionMcp: { enabled: true, approved: false } });
+  run('production-mcp-approved-enrolled-tls', (tree) => {
+    enrollment(tree);
+    tree['environments/production/mcp/ingress.yaml'] =
+      tree['environments/production/mcp/ingress.yaml'].replace(
+        'spec:\n  ingressClassName',
+        'spec:\n  tls:\n    - hosts:\n        - mcp-nession.bestnathan.top\n      secretName: legacy-tls\n  ingressClassName');
+  }, true, authorized);
+  run('production-mcp-approved-enrolled-redirect', (tree) => {
+    enrollment(tree);
+    tree['environments/production/mcp/ingress.yaml'] =
+      tree['environments/production/mcp/ingress.yaml']
+        .replace('    higress.io/ssl-redirect: "false"\n', '');
+  }, true, authorized);
+  run('production-mcp-approved-enrolled-timeout', (tree) => {
+    enrollment(tree);
+    tree['environments/production/mcp/ingress.yaml'] =
+      tree['environments/production/mcp/ingress.yaml']
+        .replace('higress.io/upstream-read-timeout: "86400"', 'higress.io/upstream-read-timeout: "60"');
+  }, true, authorized);
   run('dormant-lane-mcp-created', (tree) => {
     tree['environments/preprod/mcp/kustomization.yaml'] = 'kind: Kustomization\n';
   }, true);
@@ -832,7 +945,7 @@ function main() {
     }
   }
   if (!root) fail('usage: gitops-host-contract.mjs --root <gitops-checkout> | --self-test');
-  const result = checkGitOpsHosts(root);
+  const result = checkGitOpsHosts(root, { productionMcp: productionMcpActivation() });
   for (const line of result.lines) console.log(line);
   if (result.errors.length) {
     for (const error of result.errors) console.error('gitops-host-contract: ' + error);
@@ -840,7 +953,8 @@ function main() {
     return;
   }
   console.log('gitops-host-contract: ' + result.environments.length +
-    ' environments render canonical single-label hosts, preserved nhome.local, dormant MCP inactive, ' +
+    ' environments render canonical single-label hosts, preserved nhome.local, ' +
+    'MCP activation matches the reviewed registry/approval state, ' +
     'and any MCP HTTP canary inert');
 }
 

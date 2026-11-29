@@ -116,7 +116,7 @@ function legacyGitopsFiles() {
       { path: '/mcp', pathType: 'Exact' })]
   });
   files['environments/production/mcp/kustomization.yaml'] =
-    kustomization(['deployment.yaml', 'service.yaml']);
+    kustomization(['deployment.yaml', 'service.yaml', 'ingress.yaml']);
   return files;
 }
 
@@ -141,7 +141,7 @@ test('checked-in registry validates and freezes the reviewed contract', () => {
     assert.equal(site.fqdn, expectedHostLabel(site.environment, site.service) + '.' + ZONE);
     assert.equal(site.visibility === 'public', site.service === 'mcp');
   }
-  assert.equal(registry.sites.find(site => site.id === 'production-mcp').enabled, false);
+  assert.equal(registry.sites.find(site => site.id === 'production-mcp').enabled, true);
   assert.equal(registry.sites.find(site => site.id === 'staging-mcp').enabled, true);
 });
 
@@ -201,7 +201,7 @@ test('LAN plan renders exactly one canonical host per enabled site with the fixe
   assert.deepEqual(plan.map(entry => entry.domain),
     enabled.map(site => site.fqdn).sort());
   assert.ok(plan.every(entry => entry.answer === gateway && entry.answerRef === 'LAN_GATEWAY_IP'));
-  assert.ok(!plan.some(entry => entry.domain === 'mcp-nession.bestnathan.top'));
+  assert.ok(plan.some(entry => entry.domain === 'mcp-nession.bestnathan.top'));
   assert.ok(plan.some(entry => entry.domain === 'staging-mcp-nession.bestnathan.top'));
   assert.ok(!plan.some(entry => entry.domain.includes('.nession.bestnathan.top')));
   for (const invalid of ['', '8.8.4.4', '127.0.0.1', '169.254.1.1', '100.64.0.1', '2001:db8::1', '172.32.0.1']) {
@@ -214,14 +214,17 @@ test('LAN plan renders exactly one canonical host per enabled site with the fixe
 
 test('public plan maps only approved enabled MCP sites', () => {
   const plan = renderPublicPlan(registry);
-  assert.deepEqual(plan.map(entry => entry.site), ['staging-mcp']);
-  assert.equal(plan[0].hostname, 'staging-mcp-nession.bestnathan.top');
-  assert.equal(plan[0].proxied, true);
-  assert.equal(plan[0].comment, 'managed-by:nession:site=staging-mcp:issue=3963');
-  const activated = clone(registry);
-  activated.sites.find(site => site.id === 'production-mcp').enabled = true;
-  assert.deepEqual(renderPublicPlan(activated).map(entry => entry.site),
-    ['production-mcp', 'staging-mcp']);
+  assert.deepEqual(plan.map(entry => entry.site), ['production-mcp', 'staging-mcp']);
+  const staging = plan.find(entry => entry.site === 'staging-mcp');
+  assert.equal(staging.hostname, 'staging-mcp-nession.bestnathan.top');
+  assert.equal(staging.proxied, true);
+  assert.equal(staging.comment, 'managed-by:nession:site=staging-mcp:issue=3963');
+  const production = plan.find(entry => entry.site === 'production-mcp');
+  assert.equal(production.hostname, 'mcp-nession.bestnathan.top');
+  assert.equal(production.comment, 'managed-by:nession:site=production-mcp:issue=4589');
+  const dormant = clone(registry);
+  dormant.sites.find(site => site.id === 'production-mcp').enabled = false;
+  assert.deepEqual(renderPublicPlan(dormant).map(entry => entry.site), ['staging-mcp']);
 });
 
 test('render comparison accepts reviewed legacy hosts during migration and preserves nhome.local', () => {
@@ -306,8 +309,12 @@ test('approvals require reviewed identity, scope and registry binding', () => {
   assert.equal(lineage.id, 'lineage-staging-mcp-public-3963');
   assert.equal(findApproval(approvals, {
     site: 'production-mcp', operation: 'public-activate', registryHash: loaded.registryHash,
+    scope: { fqdn: 'mcp-nession.bestnathan.top', visibility: 'public', originRef: 'CLOUDFLARE_ORIGIN_IPV4' }
+  }).id, 'production-mcp-public-activate-4751');
+  assert.equal(findApproval(approvals, {
+    site: 'production-mcp', operation: 'public-activate', registryHash: 'f'.repeat(64),
     scope: { fqdn: 'mcp-nession.bestnathan.top' }
-  }), null);
+  }), null, 'a registry change must invalidate the production activation approval');
   assert.equal(findApproval(approvals, {
     site: 'staging-mcp', operation: 'delete', registryHash: loaded.registryHash,
     scope: { fqdn: 'staging-mcp-nession.bestnathan.top' }

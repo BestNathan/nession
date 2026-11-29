@@ -25,7 +25,7 @@ test('uses the Configuration Rules phase and an exact-host strict rule', () => {
   assert.deepEqual(buildRule(host), {
     action: 'set_config',
     expression: 'http.host eq "' + host + '"',
-    description: 'Nession #4719 staging MCP Full (strict)',
+    description: 'Nession #4719 MCP Full (strict)',
     action_parameters: { ssl: 'strict' },
     enabled: true
   });

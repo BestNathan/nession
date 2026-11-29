@@ -1064,9 +1064,9 @@ mod tests {
                 "nession_claude_enter",
                 "nession_claude_submit",
                 "nession_claude_list_conversations",
-                "nession_claude_get_conversation",
-                "nession_claude_get_transcript"
-            ]
+                "nession_claude_get_conversation"
+            ],
+            "the exposed conversation surface is five Tools; raw transcript access is internal"
         );
     }
 }

@@ -1,8 +1,8 @@
 'use strict';
-// #3779 SC-05 (2/4): the Agent's own shared catalog advertises all six Tools
-// with their typed schemas, the three read Tools execute the existing Units
-// against the same real Session truth the endpoint serves, and the direct P2P
-// surface executes only its own contribution.
+// #3779 SC-05 (2/4): the Agent's own shared catalog advertises the five Tools
+// with their typed schemas, the two read Tools execute the same Session/resource
+// truth the endpoint serves, and the direct P2P surface executes only its own
+// contribution. #4767 removed the raw Transcript Tool from this surface.
 const {
   run, targetSha, crateTests, assertRan, isolatedTmuxEnv,
 } = require('../../../shared/mcp-cases.cjs');
@@ -13,12 +13,12 @@ run(({ evidence }) => {
   const agent = crateTests(
     'nession-agent',
     ['--test', 'integration',
-      'mcp::agent_mcp_exposes_the_claude_conversation_and_transcript_readers'],
+      'mcp::agent_mcp_exposes_the_claude_conversation_readers_without_a_raw_transcript'],
     900000,
     env,
   );
   assertRan(agent, [
-    'mcp::agent_mcp_exposes_the_claude_conversation_and_transcript_readers',
+    'mcp::agent_mcp_exposes_the_claude_conversation_readers_without_a_raw_transcript',
   ]);
   const p2p = crateTests(
     'nession-agent',
@@ -32,7 +32,7 @@ run(({ evidence }) => {
   ]);
   evidence.push({
     type: 'runtime',
-    value: 'exact SHA ' + sha + ': the Agent catalog advertised all six Tools and the three read Tools executed the existing conversation/transcript Units against a real Session (empty ready list, exact-id not_found, no substituted conversation, no transcript path)',
+    value: 'exact SHA ' + sha + ': the Agent catalog advertised the five Tools and the two read Tools executed the existing conversation/resource readers against a real Session (empty ready list, exact-id not_found, no substituted conversation, no path), while the removed raw Transcript Tool stayed absent',
   });
   evidence.push({
     type: 'runtime',

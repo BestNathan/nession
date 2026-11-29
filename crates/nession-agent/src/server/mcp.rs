@@ -94,6 +94,16 @@ pub(crate) fn build(
         ))
     };
 
+    // #4767: an Agent-embedded read that names another Agent (or omits the
+    // Agent and asks the host to search) reuses the Server's canonical routing
+    // credentials rather than inventing a direct peer route. A standalone
+    // Agent has no such route; the call reports that truthfully.
+    let remote = (!config.server_url.trim().is_empty()).then(|| {
+        Arc::new(nession_mcp::remote::ServerRoutedNodeBackend::new(
+            config.server_url.clone(),
+            config.auth_token.clone(),
+        ))
+    });
     let node = Arc::new(AgentNodeBackend {
         agent_id: agent_id.to_string(),
         tmux,
@@ -103,6 +113,7 @@ pub(crate) fn build(
         mutations,
         session_metadata,
         session_created,
+        remote,
     });
 
     let allowed_hosts =
@@ -117,6 +128,7 @@ pub(crate) fn build(
         max_concurrent_calls: config.mcp.max_concurrent_calls,
         allowed_origins: config.mcp.allowed_origins.clone(),
         allowed_hosts,
+        page_size: nession_mcp::protocol::DEFAULT_PAGE_SIZE,
     };
     let service = McpService::with_providers(service_config, cluster, node, tool_providers)?;
     Ok(Some(Arc::new(service)))
@@ -139,6 +151,9 @@ struct AgentNodeBackend {
     /// Capability preparation for a Session that now exists (#4073). Composed
     /// only by the runtime; `None` in direct constructions.
     session_created: Option<crate::session_created::SharedSessionCreatedHook>,
+    /// Canonical Server-routed access to another Agent's contributed Tools
+    /// (#4767). `None` for a standalone Agent.
+    remote: Option<Arc<nession_mcp::remote::ServerRoutedNodeBackend>>,
 }
 
 impl AgentNodeBackend {
@@ -359,6 +374,26 @@ impl NodeBackend for AgentNodeBackend {
                 .await,
         ))
     }
+
+    async fn call_extension_tool(
+        &self,
+        agent_id: &str,
+        tool: &str,
+        arguments: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<serde_json::Value, ToolError> {
+        if agent_id == self.agent_id {
+            return Err(ToolError::invalid_argument(
+                "the local Agent's own contributed Tool executes through its owning handler; \
+                 this routed entry never re-enters it",
+            ));
+        }
+        match &self.remote {
+            Some(remote) => remote.call_extension_tool(agent_id, tool, arguments).await,
+            None => Err(ToolError::unavailable(format!(
+                "this standalone Agent has no Server route to Agent '{agent_id}'"
+            ))),
+        }
+    }
 }
 
 /// Turn the owner's result into the shared typed answer.
@@ -451,5 +486,40 @@ mod mcp_cancellation_tests {
         release_sender.send(()).expect("release running work");
         lane.drain().await;
         assert!(executed.load(Ordering::SeqCst));
+    }
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+
+    fn backend() -> AgentNodeBackend {
+        let tmux = Arc::new(SessionManager::new());
+        AgentNodeBackend {
+            agent_id: "agent-a".to_string(),
+            tmux: Arc::clone(&tmux),
+            sessions: Arc::new(SessionRegistry::new()),
+            default_working_dir: "/tmp".to_string(),
+            terminal_cols: 80,
+            mutations: crate::execution::mutation_scheduler(),
+            session_metadata: Arc::new(SessionMetadataStore::new(tmux)),
+            session_created: None,
+            remote: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_local_agent_is_never_reentered_and_a_standalone_has_no_remote_route() {
+        let local = backend()
+            .call_extension_tool("agent-a", "fixture", serde_json::Map::new())
+            .await
+            .expect_err("the local Agent executes through its owning handler");
+        assert_eq!(local.kind, ToolErrorKind::InvalidArgument);
+
+        let remote = backend()
+            .call_extension_tool("agent-b", "fixture", serde_json::Map::new())
+            .await
+            .expect_err("a standalone Agent has no Server route");
+        assert_eq!(remote.kind, ToolErrorKind::Unavailable);
     }
 }

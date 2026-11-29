@@ -264,6 +264,49 @@ async fn register_agent(
     (sink, stream)
 }
 
+/// Register one Agent advertising a validated contribution manifest (#3778).
+async fn register_agent_with_manifest(
+    addr: SocketAddr,
+    agent_id: &str,
+    manifest: Value,
+) -> (
+    futures_util::stream::SplitSink<
+        tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
+        WsMessage,
+    >,
+    futures_util::stream::SplitStream<
+        tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
+    >,
+) {
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
+        .await
+        .expect("agent socket");
+    let (mut sink, stream) = ws.split();
+    let register = json!({
+        "msg_type": "server.agent.register",
+        "id": "register-1",
+        "timestamp": 0,
+        "payload": {
+            "agent_id": agent_id,
+            "hostname": "test-host",
+            "ip_address": "127.0.0.1",
+            "port": 19999,
+            "auth_token": "server-test-token",
+            "protocol_manifest": { "provider": "test-agent", "protocols": {} },
+            "mcp_tool_manifest": manifest,
+            "metadata": {
+                "tmux_version": "3.3",
+                "os_version": "Linux",
+                "nession_version": "0.1.0"
+            }
+        }
+    });
+    sink.send(WsMessage::Text(register.to_string()))
+        .await
+        .expect("register");
+    (sink, stream)
+}
+
 /// Answer one command from the Server's command broker.
 async fn answer_command(
     sink: &mut futures_util::stream::SplitSink<
@@ -296,6 +339,8 @@ async fn answer_command(
             "warnings": [],
             "sessions": payload.get("sessions").cloned().unwrap_or(json!([])),
             "stale_agents": [],
+            "instance_id": payload.get("instance_id").cloned().unwrap_or(Value::Null),
+            "metadata": payload.get("metadata").cloned().unwrap_or(Value::Null),
         }
     });
     let _ = sink.send(WsMessage::Text(response.to_string())).await;
@@ -698,7 +743,25 @@ async fn embedded_mcp_project_tools_use_server_ownership() {
                         .lock()
                         .expect("sessions")
                         .push(name.to_string());
-                    answer_command(&mut agent_sink, &frame, json!({ "session_name": name })).await;
+                    // The fake Agent echoes the normalized initial context it
+                    // received, so a successful MCP reply proves the field
+                    // crossed the Server-embedded host boundary (#4761).
+                    let initial = parsed["payload"]["initial_metadata"].clone();
+                    let mut answer = json!({
+                        "session_name": name,
+                        "instance_id": "instance-embedded"
+                    });
+                    if initial.is_object() {
+                        answer["metadata"] = json!({
+                            "revision": 1,
+                            "title": initial["title"].clone(),
+                            "description": initial["description"].clone(),
+                            "tags": initial["tags"].clone(),
+                            "created_at": 1,
+                            "updated_at": 1
+                        });
+                    }
+                    answer_command(&mut agent_sink, &frame, answer).await;
                 }
                 Some("agent.session.kill") => {
                     let name = parsed["payload"]["name"].as_str().unwrap_or_default();
@@ -752,12 +815,29 @@ async fn embedded_mcp_project_tools_use_server_ownership() {
             "project_id": project_id,
             "agent_id": "agent-1",
             "name": "project-dev",
-            "target": { "kind": "existing", "working_dir": "/srv/project" }
+            "target": { "kind": "existing", "working_dir": "/srv/project" },
+            "metadata": {
+                "title": "Fix #4760",
+                "description": "Repair probe routing",
+                "tags": ["bug", "probe"]
+            }
         }),
     )
     .await;
     assert_eq!(created["isError"], false, "{created}");
-    assert_eq!(text_of(&created)["project_id"], project_id);
+    let created_reply = text_of(&created);
+    assert_eq!(created_reply["project_id"], project_id);
+    assert_eq!(
+        created_reply["metadata"]["revision"], 1,
+        "the Server-embedded MCP host returns the Agent-committed record: {created_reply}"
+    );
+    assert_eq!(created_reply["metadata"]["title"], "Fix #4760");
+    assert_eq!(
+        created_reply["metadata"]["tags"],
+        json!(["bug", "probe"]),
+        "the normalized context crossed the canonical Server payload: {created_reply}"
+    );
+    assert_eq!(created_reply["instance_id"], "instance-embedded");
 
     let scoped = call_tool(
         addr,
@@ -809,6 +889,29 @@ async fn embedded_mcp_project_tools_use_server_ownership() {
     server_task.abort();
 }
 
+/// `#4767` SC-01: the Server-hosted endpoint rejects the removed raw
+/// Transcript Tool as an unknown Tool. There is no hidden alias and no
+/// replacement raw capability.
+#[tokio::test]
+async fn embedded_mcp_rejects_the_removed_claude_transcript_tool() {
+    let (addr, _server, _db) = start_server(enabled_mcp()).await;
+    let session = initialize(addr).await;
+    let result = call_tool(
+        addr,
+        &session,
+        "nession_claude_get_transcript",
+        json!({
+            "agent_id": "agent-1",
+            "session_id": "agent-1:dev",
+            "conversation_id": "550e8400-e29b-41d4-a716-446655440000"
+        }),
+    )
+    .await;
+    assert_eq!(result["isError"], true, "{result}");
+    let text = result["content"][0]["text"].as_str().expect("error text");
+    assert!(text.contains("unknown tool"), "{text}");
+}
+
 #[tokio::test]
 async fn embedded_mcp_refuses_an_unknown_session() {
     let (addr, _server, _db) = start_server(enabled_mcp()).await;
@@ -833,4 +936,393 @@ async fn embedded_mcp_terminates_a_session_and_then_refuses_it() {
         .await
         .expect("HTTP answer");
     assert_eq!(reused.status, 404);
+}
+
+/// `#4767`: a registered Agent is an authenticated control-plane peer and may
+/// reuse the Server's tool routing for a bounded cross-Agent read. The target
+/// checks still decide; this is not an unauthenticated path.
+#[tokio::test]
+async fn a_registered_agent_can_route_a_tool_call_through_the_server() {
+    let (addr, _server, _db) = start_server(enabled_mcp()).await;
+    let manifest = json!({
+        "manifest_version": 1,
+        "tools": [{
+            "name": "fixture_echo",
+            "provider": "fixture",
+            "description": "echo",
+            "input_schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["agent_id", "message"],
+                "properties": {
+                    "agent_id": { "type": "string" },
+                    "message": { "type": "string" }
+                }
+            },
+            "output_schema": {
+                "type": "object",
+                "properties": { "message": { "type": "string" } }
+            }
+        }]
+    });
+    let (mut target_sink, mut target_stream) =
+        register_agent_with_manifest(addr, "agent-target", manifest).await;
+    let _ = target_stream.next().await;
+    let target = tokio::spawn(async move {
+        while let Some(Ok(frame)) = target_stream.next().await {
+            let Ok(text) = frame.to_text() else {
+                continue;
+            };
+            let Ok(parsed) = serde_json::from_str::<Value>(text) else {
+                continue;
+            };
+            if parsed["msg_type"] != "agent.mcp.tool.call" {
+                continue;
+            }
+            let request_id = parsed["payload"]["request_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let response = json!({
+                "msg_type": "server.agent.command-response",
+                "id": format!("response-{request_id}"),
+                "timestamp": 0,
+                "payload": {
+                    "request_id": request_id,
+                    "command": "mcp.tool.call",
+                    "success": true,
+                    "result": { "message": "routed" },
+                }
+            });
+            let _ = target_sink
+                .send(WsMessage::Text(response.to_string()))
+                .await;
+        }
+    });
+
+    let (mut caller_sink, mut caller_stream) =
+        register_agent(addr, "agent-caller", "127.0.0.1", 19998).await;
+    let _ = caller_stream.next().await;
+    caller_sink
+        .send(WsMessage::Text(
+            json!({
+                "msg_type": "server.mcp.tool.call",
+                "id": "call-1",
+                "timestamp": 0,
+                "payload": {
+                    "agent_id": "agent-target",
+                    "tool": "fixture_echo",
+                    "arguments": { "agent_id": "agent-target", "message": "hi" }
+                }
+            })
+            .to_string(),
+        ))
+        .await
+        .expect("caller request");
+
+    let reply = loop {
+        let frame = tokio::time::timeout(Duration::from_secs(5), caller_stream.next())
+            .await
+            .expect("the Server answered within the bound")
+            .expect("connection is open")
+            .expect("frame");
+        let Ok(text) = frame.to_text() else {
+            continue;
+        };
+        let Ok(parsed) = serde_json::from_str::<Value>(text) else {
+            continue;
+        };
+        if parsed["msg_type"] == "server.mcp.tool.call" && parsed["id"] == "call-1" {
+            break parsed;
+        }
+    };
+    assert_eq!(reply["payload"]["success"], true, "{reply}");
+    assert_eq!(reply["payload"]["result"]["message"], "routed", "{reply}");
+    target.abort();
+}
+
+/// `#4767` SC-03: with two registered Agents advertising the same resource
+/// Tools, an `agent_id`-less call performs the bounded Server-coordinated
+/// search/listing; an explicit Agent never falls back, and duplicate,
+/// incomplete and no-match outcomes stay distinct.
+#[tokio::test]
+async fn embedded_mcp_coordinates_resource_reads_across_agents() {
+    #[derive(Clone)]
+    struct FakeAgent {
+        ready: &'static [&'static str],
+        unavailable: &'static [&'static str],
+        list: &'static [(&'static str, &'static str)],
+    }
+
+    type AgentSink = futures_util::stream::SplitSink<
+        tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
+        WsMessage,
+    >;
+    type AgentStream = futures_util::stream::SplitStream<
+        tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
+    >;
+
+    async fn serve(
+        agent_id: &'static str,
+        fake: FakeAgent,
+        mut sink: AgentSink,
+        mut stream: AgentStream,
+    ) {
+        while let Some(Ok(frame)) = stream.next().await {
+            let Ok(text) = frame.to_text() else {
+                continue;
+            };
+            let Ok(parsed) = serde_json::from_str::<Value>(text) else {
+                continue;
+            };
+            if parsed["msg_type"] != "agent.mcp.tool.call" {
+                continue;
+            }
+            let request_id = parsed["payload"]["request_id"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string();
+            let tool = parsed["payload"]["tool"].as_str().unwrap_or_default();
+            let arguments = &parsed["payload"]["arguments"];
+            let mut result = None;
+            let mut error = None;
+            if tool == "fixture_resource_read" {
+                let conversation = arguments["conversation_id"].as_str().unwrap_or_default();
+                if fake.unavailable.contains(&conversation) {
+                    error = Some(json!({
+                        "kind": "unavailable",
+                        "message": format!("{agent_id} injected-unavailable"),
+                    }));
+                } else if fake.ready.contains(&conversation) {
+                    result = Some(json!({
+                        "state": "ready",
+                        "agent_id": agent_id,
+                        "conversation_id": conversation,
+                        "items": [],
+                        "has_more": false,
+                    }));
+                } else {
+                    result = Some(json!({"state": "not_found"}));
+                }
+            } else if tool == "fixture_resource_list" {
+                let items: Vec<Value> = fake
+                    .list
+                    .iter()
+                    .map(|(id, updated)| {
+                        json!({
+                            "agent_id": agent_id,
+                            "resource_id": id,
+                            "cwd": "/w",
+                            "updated_at": updated,
+                        })
+                    })
+                    .collect();
+                result = Some(json!({
+                    "state": "ready",
+                    "items": items,
+                    "has_more": false,
+                    "revision": format!("revision-{agent_id}"),
+                }));
+            }
+            let response = json!({
+                "msg_type": "server.agent.command-response",
+                "id": format!("response-{request_id}"),
+                "timestamp": 0,
+                "payload": {
+                    "request_id": request_id,
+                    "command": "mcp.tool.call",
+                    "success": error.is_none(),
+                    "result": result,
+                    "error": error,
+                }
+            });
+            let _ = sink.send(WsMessage::Text(response.to_string())).await;
+        }
+    }
+
+    fn manifest() -> Value {
+        json!({
+            "manifest_version": 1,
+            "tools": [
+                {
+                    "name": "fixture_resource_read",
+                    "provider": "test-agent",
+                    "description": "Read one resource by identity across Agents.",
+                    "input_schema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "agent_id": { "type": ["string", "null"] },
+                            "conversation_id": { "type": "string" },
+                            "session_id": { "type": ["string", "null"] },
+                            "cursor": { "type": ["string", "null"] },
+                            "limit": { "type": ["integer", "null"] }
+                        }
+                    },
+                    "output_schema": {
+                        "type": "object",
+                        "properties": {
+                            "state": { "type": "string" },
+                            "agent_id": { "type": ["string", "null"] },
+                            "conversation_id": { "type": ["string", "null"] },
+                            "items": { "type": "array", "items": { "type": "object" } },
+                            "candidates": { "type": "array", "items": { "type": "object" } },
+                            "coverage": { "type": "object" }
+                        }
+                    },
+                    "routing": "resource_search"
+                },
+                {
+                    "name": "fixture_resource_list",
+                    "provider": "test-agent",
+                    "description": "List resources across Agents.",
+                    "input_schema": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "agent_id": { "type": ["string", "null"] },
+                            "cwd": { "type": ["string", "null"] },
+                            "cursor": { "type": ["string", "null"] },
+                            "limit": { "type": ["integer", "null"] }
+                        }
+                    },
+                    "output_schema": {
+                        "type": "object",
+                        "properties": {
+                            "state": { "type": "string" },
+                            "items": { "type": "array", "items": { "type": "object" } },
+                            "next_cursor": { "type": ["string", "null"] },
+                            "has_more": { "type": "boolean" },
+                            "coverage": { "type": "object" }
+                        }
+                    },
+                    "routing": "resource_list"
+                }
+            ]
+        })
+    }
+
+    let (addr, _server, _db) = start_server(enabled_mcp()).await;
+    let world = |agent_id: &'static str| FakeAgent {
+        ready: match agent_id {
+            "agent-a" => &["conv-1", "conv-dup"],
+            _ => &["conv-2", "conv-dup"],
+        },
+        unavailable: match agent_id {
+            "agent-a" => &[],
+            _ => &["conv-3"],
+        },
+        list: match agent_id {
+            "agent-a" => &[
+                ("a1", "2026-01-01T00:00:03Z"),
+                ("a2", "2026-01-01T00:00:01Z"),
+            ],
+            _ => &[("b1", "2026-01-01T00:00:02Z")],
+        },
+    };
+
+    let mut tasks = Vec::new();
+    for agent_id in ["agent-a", "agent-b"] {
+        let (sink, mut stream) = register_agent_with_manifest(addr, agent_id, manifest()).await;
+        // The registration reply (if any) precedes any routed call.
+        let _ = tokio::time::timeout(Duration::from_millis(300), stream.next()).await;
+        tasks.push(tokio::spawn(serve(agent_id, world(agent_id), sink, stream)));
+    }
+    let session = initialize(addr).await;
+
+    let unique = call_tool(
+        addr,
+        &session,
+        "fixture_resource_read",
+        json!({ "conversation_id": "conv-1" }),
+    )
+    .await;
+    assert_eq!(unique["isError"], false, "{unique}");
+    let unique = text_of(&unique);
+    assert_eq!(unique["state"], "ready", "{unique}");
+    assert_eq!(unique["coverage"]["complete"], true, "{unique}");
+    assert_eq!(
+        unique["coverage"]["searched_agents"]
+            .as_array()
+            .expect("searched")
+            .len(),
+        2,
+        "{unique}"
+    );
+
+    let ambiguous = call_tool(
+        addr,
+        &session,
+        "fixture_resource_read",
+        json!({ "conversation_id": "conv-dup" }),
+    )
+    .await;
+    assert_eq!(ambiguous["isError"], false, "{ambiguous}");
+    let ambiguous = text_of(&ambiguous);
+    assert_eq!(ambiguous["state"], "ambiguous", "{ambiguous}");
+    assert_eq!(
+        ambiguous["candidates"]
+            .as_array()
+            .expect("candidates")
+            .len(),
+        2,
+        "{ambiguous}"
+    );
+
+    // agent-a does not have conv-2; naming it must not fall back to agent-b.
+    let explicit = call_tool(
+        addr,
+        &session,
+        "fixture_resource_read",
+        json!({ "agent_id": "agent-a", "conversation_id": "conv-2" }),
+    )
+    .await;
+    assert_eq!(explicit["isError"], false, "{explicit}");
+    assert_eq!(text_of(&explicit)["state"], "not_found", "{explicit}");
+
+    let incomplete = call_tool(
+        addr,
+        &session,
+        "fixture_resource_read",
+        json!({ "conversation_id": "conv-3" }),
+    )
+    .await;
+    assert_eq!(incomplete["isError"], true, "{incomplete}");
+    let incomplete_text = incomplete["content"][0]["text"].as_str().expect("text");
+    assert!(
+        incomplete_text.contains("incomplete"),
+        "an unavailable Agent must not become not_found: {incomplete_text}"
+    );
+
+    let listed = call_tool(
+        addr,
+        &session,
+        "fixture_resource_list",
+        json!({ "limit": 2 }),
+    )
+    .await;
+    assert_eq!(listed["isError"], false, "{listed}");
+    let listed = text_of(&listed);
+    assert_eq!(listed["state"], "ready", "{listed}");
+    let items = listed["items"].as_array().expect("items");
+    assert_eq!(items.len(), 2, "{listed}");
+    assert_eq!(items[0]["resource_id"], "a1", "stable newest-first merge");
+    assert_eq!(items[1]["resource_id"], "b1", "{listed}");
+
+    let scoped = call_tool(
+        addr,
+        &session,
+        "fixture_resource_list",
+        json!({ "agent_id": "agent-b", "limit": 5 }),
+    )
+    .await;
+    assert_eq!(scoped["isError"], false, "{scoped}");
+    let scoped = text_of(&scoped);
+    let items = scoped["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "{scoped}");
+    assert_eq!(items[0]["agent_id"], "agent-b", "{scoped}");
+
+    for task in tasks {
+        task.abort();
+    }
 }

@@ -110,6 +110,63 @@ routes and Web/CLI behavior are unchanged**; only the MCP names are gone.
 No MCP Tool mints or returns a P2P credential, and no removed Tool added a
 second management control plane.
 
+The Claude raw Transcript Tool (`nession_claude_get_transcript`) was removed by
+the `#4767` owner decision. Its registration, schemas, routing and product
+Skill references are gone in every hosting mode; an obsolete call is the normal
+`unknown tool` error. The underlying `claude-code.transcript-records` /
+`claude-code.transcript-record` Units and the Web/App raw inspector remain
+unchanged. The Claude conversation surface is five Tools: status, enter,
+submit, list and get.
+
+### Resource-first extension reads (`#4767`)
+
+An Extension-contributed Tool is per-Agent by default: its input schema must
+require `agent_id`, and a routing host forwards the call to exactly that Agent.
+A read Tool may instead declare `routing: resource_search` or
+`routing: resource_list` and an **optional** `agent_id`:
+
+* a named `agent_id` still targets exactly that Agent (no fallback);
+* a canonical `agent_id:session_name` routes directly to the prefix Agent;
+* without an `agent_id`, the hosting routing layer owns a bounded fan-out —
+  at most 32 Agents (online first; offline/degraded Agents are still candidates
+  so their silence is unavailable coverage, not absence), 8 concurrent calls, a
+  5 s per-Agent timeout and a 15 s global deadline. Duplicate answers are an
+  explicit `ambiguous` result; Agents that cannot answer make the search
+  incomplete, never an authoritative `not_found`;
+* a listing cursor is opaque, bound to its query (`tool` + filter + page size)
+  and pins its Agent scope plus per-Agent revisions. A changed provider
+  revision returns `listing_changed` instead of duplicating or losing rows;
+* the owning Agent still validates every argument and enforces its own
+  authorized-root/containment boundary. The routing layer never parses a
+  semantic reply body beyond the provider-neutral `state`/`coverage` fields.
+* a resource-search owner must express **resource absence** as a successful
+  `state: not_found`, not as an MCP `not_found` error: at the routing boundary
+  that error means "this Agent does not advertise the Tool". A listing page
+  that sets `has_more` must carry `next_cursor`; a page that cannot be
+  continued is reported as unavailable rather than silently treated as the
+  end.
+* the current routing envelope recognizes the Nession `session_id`
+  (`agent_id:session_name`) locator and labels ambiguity candidates from
+  `conversation_id`/`session_id`. A future provider whose resource Tool uses
+  different selector argument names needs an explicit descriptor declaration
+  before opting into these modes; it must not silently inherit Claude's field
+  names.
+* the catalog refuses a resource-routed descriptor whose closed output schema
+  cannot carry the envelope fields it will receive (`state`, plus
+  `candidates`/`coverage` for search or the list fields for listing), so the
+  routing host cannot emit `structuredContent` outside the advertised contract.
+
+The Agent-embedded endpoint executes its own Agent through the owning handler
+and reaches other Agents only through its configured Server; a standalone Agent
+reports cluster discovery as unavailable rather than treating itself as the
+cluster. A registered Agent is an authenticated control-plane peer
+(`is_authenticated`, not only a browser-style `server.auth`) for the
+`server.mcp.tool.call` query route; the route's target and manifest checks still
+decide every call. That Agent endpoint must therefore be exposed only to callers
+trusted with the Agent's configured Server routing: the caller authenticates with
+the Agent token, and the Agent supplies the Server credential for the bounded
+read. A standalone Agent without a Server has no cross-Agent route and says so.
+
 ## Tool contract: mandatory input and output schemas
 
 Every Nession-owned Tool declares **both** a typed `inputSchema` and a typed
@@ -167,7 +224,7 @@ types**:
 | Path | Tool | Ownership |
 |---|---|---|
 | Agent-owned creation | `nession_agent_create_session` | no `project_id` argument and no implicit Project lookup; an optional initial `metadata` object is committed with the create (#4081) |
-| Project-context creation | `nession_server_project_session_create` | Server validates the Project and target, resolves Project defaults, delegates the create to the Agent through `server.session.create`, and persists the association |
+| Project-context creation | `nession_server_project_session_create` | Server validates the Project and target, resolves Project defaults, delegates the create to the Agent through `server.session.create`, and persists the association; the same optional top-level `metadata` is committed with the create (#4761) |
 
 There is no `session_type`, `is_project_session`, creation-source flag or
 Project-owned tmux/SessionManager. The only Session state Project adds is an
@@ -194,12 +251,26 @@ resolve the Project's ordered Server ENV references at **create time**;
 `[]` to bind no environment. The resolved set becomes the Session's own
 binding; a later Project edit never rebinds an existing Session.
 
-The reply is not a request echo: it carries `session_id`, `name`, the
-**confirmed** `project_id`, and warnings. If the Agent created the Session but
-the Server could not persist the association, the Tool returns a recoverable
+An optional top-level `metadata: { title?, description?, tags? }` supplies the
+Session's initial work context. It is the same input-only
+`SessionInitialMetadata` contract, normalization and bounds as
+`nession_agent_create_session` (#4081/#4761); unknown/owner-written fields are
+refused before the Server or Agent is asked to create anything. The Tool
+forwards the normalized object as `initial_metadata` on the canonical
+`server.session.create` payload, so Existing, Managed, Project ENV and Project
+binding all describe one create. The Agent commits it as the new incarnation's
+revision 1 before reporting success.
+
+The success reply is not a request echo: it carries `session_id`, `name`, the
+**confirmed** `project_id`, the committed `metadata` and the authoritative
+`instance_id`, plus warnings. If the Agent created the Session but the Server
+could not persist the association or the committed metadata is absent,
+malformed or belongs to a different record, the Tool returns a recoverable
 partial/ambiguous error naming the created Session and requiring readback
-before retry; it never reports an unconfirmed association as successful and
-never performs a destructive rollback or duplicate create.
+before retry; it never reports an unconfirmed association or an unconfirmed
+initial context as successful, never synthesizes metadata from the request,
+and never performs a destructive rollback or duplicate create. An omitted
+`metadata` preserves the previous Project create exactly.
 
 `nession_server_project_session_list` is a filtered Server query view over the
 same `server.session.list` registry. It returns Sessions whose **current
@@ -265,15 +336,18 @@ already-reported instance identity; the Server projects it into
 `server.session.list` and refreshes it when the MCP list forces live Agent
 state. Listing never creates or writes metadata.
 
-### Creation-time initial metadata (#4081)
+### Creation-time initial metadata (#4081, #4761)
 
-`nession_agent_create_session` accepts an optional
-`metadata: { title?, description?, tags? }`. It is **initial input**, not the
-persisted read model: `revision`, timestamps and the tmux instance identity are
-owner-written and rejected as unknown fields. The same
-`validate_session_metadata` normalization and bounds as Get/Update apply, and
-are checked before the Session backend is called and again by the Agent at its
-own boundary.
+Both creation paths accept the same optional
+`metadata: { title?, description?, tags? }` — top-level on
+`nession_agent_create_session` and on `nession_server_project_session_create`.
+It is **initial input**, not the persisted read model: `revision`, timestamps
+and the tmux instance identity are owner-written and rejected as unknown
+fields. The same `validate_session_metadata` normalization and bounds as
+Get/Update apply, and are checked before the Session backend is called and
+again by the Agent at its own boundary. The MCP Tool and the Server forward the
+**normalized** object; no adapter forwards caller whitespace or emulates a
+create/get/update sequence.
 
 Every hosting route — Agent-embedded, Server-embedded, Server-routed standalone
 and direct-Agent standalone — carries the object as `initial_metadata` on the
@@ -289,7 +363,9 @@ The success reply carries the committed `metadata` and the authoritative
 `instance_id`, and both Get and the list summary observe them immediately; there
 is no `create → get → update` round trip and no separate metadata store. An
 omitted `metadata` preserves the pre-#4081 create and a confirmed revision-0
-record.
+record. A success from a peer that cannot report the requested context is an
+explicit partial failure with readback guidance, never a successful create
+with the field silently dropped.
 
 ## Flat Tool structure
 
@@ -406,6 +482,203 @@ that publication verifies.
 Origin policy, body size, concurrency and deadlines. A handler only validates
 arguments and executes the business operation through the injected
 `ToolContext`.
+
+## Published product Skills (`#4579`)
+
+A Tool is an operational interface. A **Skill is the capability's cognitive entry
+point**: what it is for, where its boundary is, and what to read before operating
+it. The endpoint therefore publishes one product Skill per capability owner —
+the core `nession` bundle, plus at most one per registered capability Extension
+(today `nession-claude`) — and the entry point routes to ordinary Markdown
+references that carry the task knowledge. There is deliberately **no relation
+between the number of Tools a provider contributes and the number of Skills it
+owns**: a provider may contribute many Tools and no Skill, or one Skill with no
+Tool for every task it documents.
+
+This is product knowledge for an external AI. It is *not* the repository's
+development instruction assets (`.claude/skills`, `.agents/skills`, task Skills),
+and *not* the Agent runtime's own Skills management. None of those are published
+here, and no route can reach them: a bundle is an explicit allowlist of
+`include_bytes!` paths owned by the crate that owns the capability, so a file that
+is not named cannot be served.
+
+### Ownership and packaging
+
+`crates/nession-mcp/src/skills.rs` owns the package contract: the immutable byte
+map of one bundle, its validation, and the derived manifest. Every advertised
+field — frontmatter, URI set, `sha256:` digest, byte size — is derived from the
+packaged bytes at packaging time, so there is no hand-maintained manifest that
+could disagree with the content, and a release container serves the same bytes
+with no repository checkout, no mounted volume and no runtime fetch.
+
+The only registration seam is `McpToolProvider::skill` (`src/provider.rs`): an
+additive, defaulted method returning at most one bundle, bound to the **same
+stable provider identity** the owner uses for its Tools. A bundle declared under a
+different identity is a rejected candidate, because a host must be able to reason
+about one owner, one Skill, one set of Tools. `src/skill_assets.rs` (core) and
+`nession-claude-code/src/skill_assets.rs` (Claude capability) are the two
+packaging sites; each owns its own source under `skills/<root>/`.
+
+Validation is fail-closed and runs once per catalog generation, never per request:
+name equals root, frontmatter parses and carries `name`/`description`, one entry
+point and no nested `SKILL.md`, Markdown only, no unsafe or ambiguous path
+(absolute, `..`, `.`, `\`, `%`, empty segment), no duplicate path, ≤512 files,
+≤16 MiB, ≤500-line entry point. Runtime reads come exclusively from the registered
+immutable byte map — no caller-supplied path, no directory scan, no filesystem
+fallback.
+
+### Catalog policy
+
+Published Skills ride in the same immutable generation as the Tools
+(`catalog.rs`), so one snapshot answers `tools/list`, `skills/list` and
+`resources/read` and a revision never mixes two generations:
+
+- an **invalid bundle** rejects the whole candidate; the host keeps its previous
+  valid generation and never half-publishes;
+- **identical bundles** from several contributors (same owner, version and bytes)
+  deduplicate to one Skill, because a Skill describes a capability, not a node;
+- a **contested root** (two different packages, or two owners for one root)
+  publishes neither and records an `McpSkillExclusion`, surfaced as
+  `_meta["nession/skillExclusions"]` and logged. The core bundle and every Tool
+  keep working. There is no last-writer-wins and no serving a stale package as
+  current.
+
+Ordinary runtime state never churns this. A Skill generation changes only for the
+same explicit reasons a Tool generation does.
+
+### Wire and eras
+
+The modern `2026-07-28` surface declares the base Resources capability plus
+`extensions["io.modelcontextprotocol/skills"]`, and serves `skills/list`,
+`skills/get`, `resources/list` and `resources/read`. `resources/directory/read`
+is deliberately **not** advertised: static manifests and direct relative
+references from `SKILL.md` are sufficient, so the optional capability stays
+unimplemented rather than claimed.
+
+Canonical URIs are `skill://<root>/SKILL.md` and
+`skill://<root>/references/<name>.md`. `skills/list` and `skills/get` answer with
+the *same* derived entry, so the two shapes cannot disagree, and every listed file
+is readable by its advertised URI with bytes matching its advertised size and
+digest. An unknown, unlisted or unsafe URI is a protocol-defined refusal
+(`-32602`; `rmcp` maps a resource-not-found to invalid-params for modern peers and
+keeps `-32002` for older ones) with no filesystem or alternate-owner fallback.
+
+Pagination is deterministic and generation-bound. The cursor is
+`{revision}:{offset}`, so a cursor issued by a retired generation fails
+deterministically and the client restarts the listing — a page can never mix two
+revisions. Listing is `CacheScope::Private` with a bounded TTL, because the
+endpoint is authenticated and one principal's registered capability set is another
+principal's information; no result is marked publicly cacheable.
+
+A `2025-03-26` peer is **never** told this endpoint serves the extension: the
+`initialize` response keeps exactly the capability set it has always had (Tools
+only), and `skills/*` and `resources/*` answer method-not-found for that revision.
+Legacy Tool discovery and calls, schemas and error shapes are unchanged.
+
+Every one of these handlers stays behind the endpoint's existing fail-closed
+bearer authentication, including direct get/read and every page; an unauthenticated
+caller never reaches the catalog.
+
+### Cross-host publication (`#4768`)
+
+A bundle is its owner's bytes, so it never rides in a manifest. An Agent's
+`McpToolManifest` carries one `McpSkillAnnouncement` per published owner —
+identity, owner version, `sha256:` content digest, file count and byte size, all
+derived from the packaged bytes. The field is absent from a pre-`#4579` manifest,
+which still routes its Tools unchanged. Announcements are the *claim*; the bytes
+arrive over two explicit, authenticated Protocol Units:
+
+| Direction | Unit | Carries |
+|---|---|---|
+| Server → Agent | `agent.mcp.skill.fetch` | the exact announced package from the Agent that advertised it |
+| standalone → Server | `server.mcp.skill.get` | the same bytes from the Server's verified store |
+
+Both are internal capability-distribution lanes: they are not MCP Tools, add no
+public surface, and are only reachable by an authenticated registered peer. There
+is no capability-crate dependency, no filesystem registration, no Git or URL
+source, and no manually copied directory — a Server or standalone build needs no
+pre-installed capability bundle and no source checkout.
+
+**Acquisition.** When a manifest installs, the Server publishes the generation it
+can already satisfy (routed Tools, the core bundle, and every cached package) and
+then fetches each announced identity it does not hold in the background, so
+registration never blocks on network IO and the catalog lock is never held across
+a transfer. Concurrent updates deduplicate: one in-flight transfer per content
+identity, and a registration that arrives while it runs joins it, so its
+contributor is tried too. The transfer claim is owned by the task that holds it,
+so a cancelled request (a closed connection, a request deadline) releases it
+rather than blocking the identity forever.
+
+**Announcements are untrusted.** Before an announcement becomes a claim, its root
+name, owner identity, version, digest and declared shape are validated; an
+unusable claim is logged and ignored, and its Tool routing is unaffected. The core
+`nession` bundle is baseline knowledge: no Agent can claim it, so it can never be
+contested or withheld by a manifest.
+
+**Verification.** A received package is publishable only when identity
+(`owner_id`, `root_name`, `owner_version`), declared digest, recomputed byte
+digest, file count and byte size all equal the announcement *and* the shared
+package validator accepts the bundle (paths, frontmatter, Markdown-only, nested
+roots, limits, reference closure). The digest alone is never trust: it is an
+integrity claim about bytes that arrived on an authenticated lane from the owner
+that announced them, and the structural validator runs regardless.
+
+**Bounds.** One transfer is bounded by the package limits (512 files / 16 MiB) and
+a 20-second deadline; the cache by 32 packages / 64 MiB; a background claim by
+three attempts with 2 s and 6 s backoff before it is abandoned with a diagnostic.
+An on-demand `server.mcp.skill.get` attempts once per contributor — retrying is the
+background task's job, not a request's. The lane carries the package
+base64-encoded inside one WebSocket text message, and the transport refuses an
+incoming frame above 16 MiB, so a package above 11 MiB of raw bytes cannot
+traverse: the owner, the Server and a standalone host all refuse it with a named
+diagnostic instead of emitting an oversized message.
+
+**Lifecycle.** A package stays published while any current registration claims its
+exact identity: identical announcements from several Agents deduplicate to one
+cached package, and an Agent going offline does not remove it. A *different*
+version of one root is a different identity; publishing both withholds only the
+contested root and records the exclusion, while every compatible Tool keeps
+working. Removing the last claim — uninstall, Agent deletion, a manifest without
+that announcement — revokes publication and read immediately, even though the
+bytes were cached and verified. A transfer that completes after its claim was
+revoked is discarded rather than republished, on the background and on the
+on-demand lane alike; the cache is never served for an identity no registration
+claims. An invalid bundle is refused; an explicit uninstall is honored; the two
+are never conflated. A refused manifest update leaves both the previous generation
+and the verified cache exactly as they were.
+
+**Standalone convergence.** A standalone host fetches each announced package at
+startup and re-reads the Server's manifest on a bounded interval (default 60 s;
+`[backend.server] skill_refresh_secs`, minimum 10 s, `0` disables). The loop is
+seeded with the state this host actually applied, so it reconfigures only when
+the Server's advertised state actually changed — an unchanged catalog, ordinary
+traffic and the first tick after startup never churn the local generation. A
+capability upgrade, uninstall or re-registration therefore reaches a running
+standalone host without a restart. A per-package fetch failure keeps the bundle
+this host already verified for the same announcement and retries on the next
+tick; only an announcement that disappeared is a removal.
+
+**Diagnostics.** Every non-publication is observable: the log carries the Skill
+root, owner, version, digest, contributing Agents and the refusal reason; a
+contested root also appears as `_meta["nession/skillExclusions"]` on
+`skills/list`; a fetch refusal is a stable `not_found` / `unavailable` /
+`invalid_argument` / `backend` kind on the internal unit and on
+`server.mcp.skill.get`.
+
+| Host | Published Skills |
+|---|---|
+| Agent embedded | the core bundle, plus every bundle owned by an extension it composes |
+| Server embedded | the core bundle, plus every announced package it has verified and cached |
+| Standalone | the core bundle, plus every package it fetched from its Server and verified itself |
+
+The Server therefore stays extension-agnostic: it validates announcements and
+bytes, and never depends on a concrete capability crate.
+
+The published digest is **integrity, not trust or authorization**. It lets a client
+prove the bytes it read are the bytes that were advertised; it says nothing about
+whether the content is good, and it grants no permission. The host/client owns
+activation, consent, content verification and Tool permissions. Nession ships
+Markdown-only first-party bundles and executes nothing on a client's behalf.
 
 ## Backend and routing contract
 
@@ -643,12 +916,19 @@ and the TLS fields are standalone-only and ignored by an embedding host.
 
 ## Not provided
 
-The service does not advertise or implement Nession Resources, Prompts, Tasks,
-MRTR-driven tool interactions, subscriptions, terminal PTY streaming, env
-management, quick commands, terminal previews or attach flows. It claims only
-the base semantics of the two protocol versions above and does not advertise
-optional capabilities it does not implement. No MCP Tool mints or returns a P2P
-credential.
+The service does not advertise or implement Prompts, Tasks, MRTR-driven tool
+interactions, subscriptions, terminal PTY streaming, quick commands, terminal
+previews or attach flows. Resources are advertised **only** as the carrier for the
+published product Skills described above — a static, first-party, read-only file
+set — and there is no resource template, no dynamic or user-supplied resource, and
+no `resources/directory/read`. It claims only the base semantics of the two
+protocol versions above and does not advertise optional capabilities it does not
+implement. No MCP Tool mints or returns a P2P credential.
+
+There is no generic Skill source: no filesystem registration an operator can
+point anywhere, no arbitrary mount, no Git provider, no marketplace, no runtime
+Skill installer and no third-party Skill aggregation. `skills/execute` does not
+exist and no `skills/*` method runs anything.
 
 ### OCI image defaults (#3705)
 
