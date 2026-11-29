@@ -296,6 +296,7 @@ impl ToolHandler for DistributedResourceTool {
         }
         match self.descriptor.routing {
             McpToolRouting::ResourceSearch => {
+                validate_resource_search_arguments(&arguments)?;
                 distributed::search(context, &self.descriptor.name, arguments, None, None).await
             }
             McpToolRouting::ResourceList => {
@@ -330,6 +331,56 @@ fn session_agent_for_routing(arguments: &Map<String, Value>) -> Option<&str> {
         .filter(|agent_id| !agent_id.is_empty())
 }
 
+/// Reject malformed arguments before the bounded fan-out.
+///
+/// The owning Tool remains the authority; this only refuses the shapes the
+/// current routing envelope can already prove invalid (wrong types, an empty
+/// Agent id, no resource selector), so a caller error does not become up to 32
+/// cross-Agent calls. The exact selector grammar beyond "one non-empty string"
+/// stays with the owner.
+fn validate_resource_search_arguments(arguments: &Map<String, Value>) -> Result<(), ToolError> {
+    if let Some(agent_id) = arguments.get("agent_id") {
+        match agent_id {
+            Value::Null => {}
+            Value::String(agent_id) if !agent_id.trim().is_empty() => {}
+            Value::String(_) => {
+                return Err(ToolError::invalid_argument(
+                    "`agent_id` must be a non-empty string",
+                ))
+            }
+            _ => return Err(ToolError::invalid_argument("`agent_id` must be a string")),
+        }
+    }
+    let selector = |key: &str| {
+        arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .is_some_and(|value| !value.trim().is_empty())
+    };
+    if !selector("conversation_id") && !selector("session_id") {
+        return Err(ToolError::invalid_argument(
+            "exactly one of `conversation_id` and `session_id` is required",
+        ));
+    }
+    for key in ["conversation_id", "session_id", "cursor", "cwd"] {
+        if let Some(value) = arguments.get(key) {
+            if !value.is_null() && !value.is_string() {
+                return Err(ToolError::invalid_argument(format!(
+                    "`{key}` must be a string"
+                )));
+            }
+        }
+    }
+    if let Some(limit) = arguments.get("limit") {
+        if !limit.is_null() && limit.as_u64().is_none() {
+            return Err(ToolError::invalid_argument(
+                "`limit` must be a non-negative integer",
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -337,6 +388,32 @@ mod tests {
 
     fn map(value: Value) -> Map<String, Value> {
         value.as_object().cloned().expect("object")
+    }
+
+    #[test]
+    fn malformed_resource_search_arguments_are_refused_before_any_fanout() {
+        for value in [
+            json!({}),
+            json!({"conversation_id": " "}),
+            json!({"session_id": 7}),
+            json!({"agent_id": 7, "conversation_id": "c1"}),
+            json!({"agent_id": " ", "conversation_id": "c1"}),
+            json!({"conversation_id": "c1", "cursor": 3}),
+            json!({"conversation_id": "c1", "limit": -1}),
+        ] {
+            let error = validate_resource_search_arguments(&map(value.clone()))
+                .expect_err("malformed arguments must be refused");
+            assert_eq!(error.kind, crate::ToolErrorKind::InvalidArgument, "{value}");
+        }
+        for value in [
+            json!({"conversation_id": "c1"}),
+            json!({"session_id": "agent-a:dev"}),
+            json!({"conversation_id": "c1", "session_id": "agent-a:dev"}),
+            json!({"agent_id": "agent-a", "session_id": "dev"}),
+        ] {
+            validate_resource_search_arguments(&map(value.clone()))
+                .expect("valid arguments must pass");
+        }
     }
 
     #[test]

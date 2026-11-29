@@ -73,6 +73,15 @@ run(({ evidence }) => {
     'provider::tests::a_legacy_both_id_call_is_not_routed_by_the_session_hint',
   ]);
 
+  const malformed = crateTests(
+    'nession-mcp',
+    ['--lib', 'provider::tests::malformed_resource_search_arguments_are_refused_before_any_fanout'],
+    600_000,
+  );
+  assertRan(malformed, [
+    'provider::tests::malformed_resource_search_arguments_are_refused_before_any_fanout',
+  ]);
+
   const agent = crateTests(
     'nession-agent',
     ['--test', 'integration', 'agent_mcp_exposes_the_claude_conversation_readers_without_a_raw_transcript'],

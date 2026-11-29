@@ -1753,7 +1753,7 @@
       "file": "crates/nession-mcp/src/provider.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 333
+      "line": 384
     },
     {
       "file": "crates/nession-mcp/src/registry.rs",
