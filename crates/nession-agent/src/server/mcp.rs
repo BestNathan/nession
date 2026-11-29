@@ -488,3 +488,38 @@ mod mcp_cancellation_tests {
         assert!(executed.load(Ordering::SeqCst));
     }
 }
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+
+    fn backend() -> AgentNodeBackend {
+        let tmux = Arc::new(SessionManager::new());
+        AgentNodeBackend {
+            agent_id: "agent-a".to_string(),
+            tmux: Arc::clone(&tmux),
+            sessions: Arc::new(SessionRegistry::new()),
+            default_working_dir: "/tmp".to_string(),
+            terminal_cols: 80,
+            mutations: crate::execution::mutation_scheduler(),
+            session_metadata: Arc::new(SessionMetadataStore::new(tmux)),
+            session_created: None,
+            remote: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn the_local_agent_is_never_reentered_and_a_standalone_has_no_remote_route() {
+        let local = backend()
+            .call_extension_tool("agent-a", "fixture", serde_json::Map::new())
+            .await
+            .expect_err("the local Agent executes through its owning handler");
+        assert_eq!(local.kind, ToolErrorKind::InvalidArgument);
+
+        let remote = backend()
+            .call_extension_tool("agent-b", "fixture", serde_json::Map::new())
+            .await
+            .expect_err("a standalone Agent has no Server route");
+        assert_eq!(remote.kind, ToolErrorKind::Unavailable);
+    }
+}

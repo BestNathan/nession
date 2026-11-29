@@ -5,7 +5,7 @@
   "summary": {
     "crates": 16,
     "entries": 1944,
-    "references": 1057,
+    "references": 1058,
     "unresolved": 0
   },
   "crates": [
@@ -10620,6 +10620,15 @@
       "effect": "delete",
       "disposition": "test-runtime-root",
       "reference": "std::fs::remove_dir_all(&workspace_dir).unwrap();",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/src/server/mcp.rs",
+      "line": 505,
+      "kind": "session-metadata",
+      "effect": "resolve/read",
+      "disposition": "test-runtime-root",
+      "reference": "session_metadata: Arc::new(SessionMetadataStore::new(tmux)),",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {

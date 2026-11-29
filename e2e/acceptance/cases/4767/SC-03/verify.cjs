@@ -92,6 +92,16 @@ run(({ evidence }) => {
     'mcp::agent_mcp_exposes_the_claude_conversation_readers_without_a_raw_transcript',
   ]);
 
+  const embedded = crateTests(
+    'nession-agent',
+    ['--lib', 'routing_tests::the_local_agent_is_never_reentered_and_a_standalone_has_no_remote_route'],
+    600_000,
+    isolatedTmuxEnv('nession-4767-sc03-routing'),
+  );
+  assertRan(embedded, [
+    'server::mcp::routing_tests::the_local_agent_is_never_reentered_and_a_standalone_has_no_remote_route',
+  ]);
+
   evidence.push({
     type: 'runtime',
     value:
