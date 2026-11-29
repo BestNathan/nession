@@ -86,6 +86,21 @@ server {
         proxy_send_timeout 90s;
     }
 
+    # Browser reachability probe (#4760): the same exact-path contract as the
+    # plain HTTP front door. The Rust owner behind the TLS upstream still owns
+    # the status, marker and CORS policy; nginx only forwards the request.
+    location = /probe {
+        proxy_pass https://${SERVER_BACKEND};
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host \$host;
+        proxy_set_header Origin \$http_origin;
+        proxy_set_header Access-Control-Request-Method \$http_access_control_request_method;
+        proxy_set_header Access-Control-Request-Headers \$http_access_control_request_headers;
+        proxy_set_header Access-Control-Request-Private-Network \$http_access_control_request_private_network;
+        proxy_redirect off;
+    }
+
     location / { root /usr/share/nginx/html; index index.html; try_files \$uri \$uri/ /index.html; }
 }
 NGINX
