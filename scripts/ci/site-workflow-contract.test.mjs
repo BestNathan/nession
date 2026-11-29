@@ -25,7 +25,7 @@ function jobSection(id) {
   return body.join('\n');
 }
 
-const jobs = ['verify', 'gitops-compare', 'lan-plan', 'public-plan', 'lan-apply', 'public-apply', 'issue_tls'];
+const jobs = ['verify', 'gitops-compare', 'lan-plan', 'public-plan', 'lan-apply', 'public-apply', 'public-ssl-apply', 'issue_tls'];
 
 test('workflow keeps the reviewed delivery identity and runner pin', () => {
   assert.ok(text.startsWith('name: Deploy / Configure Site\n'));
@@ -79,7 +79,7 @@ test('Cloudflare credentials never reach LAN jobs; VPN/AdGuard credentials never
     assert.ok(section.includes('ADGUARD_PASSWORD'), id);
     assert.ok(section.includes('GOST_RELAY_URL'), id);
   }
-  for (const id of ['public-plan', 'public-apply']) {
+  for (const id of ['public-plan', 'public-apply', 'public-ssl-apply']) {
     const section = jobSection(id);
     for (const secret of ['ADGUARD_PASSWORD', 'ADGUARD_USERNAME', 'GOST_RELAY_URL', 'LAN_GATEWAY_IP']) {
       assert.equal(section.includes(secret), false, id + ' must not hold ' + secret);
@@ -108,6 +108,7 @@ test('mutations serialize by shared DNS authority and never cancel in-flight run
   assert.ok(concurrency.includes("inputs.action == 'apply'"));
   assert.ok(concurrency.includes("inputs.action == 'reconcile'"));
   assert.ok(concurrency.includes("inputs.action == 'delete'"));
+  assert.ok(concurrency.includes("inputs.action == 'ssl-apply'"));
   const issueTls = jobSection('issue_tls');
   assert.ok(issueTls.includes('group: gitops-writer'));
   assert.ok(issueTls.includes('cancel-in-progress: false'));
@@ -121,7 +122,7 @@ test('plan jobs are read-only; apply jobs require an authenticated reviewed plan
     assert.ok(section.includes('SITE_PLAN_OUT'), id);
     assert.ok(section.includes('actions/upload-artifact@v4'), id);
   }
-  for (const id of ['lan-apply', 'public-apply']) {
+  for (const id of ['lan-apply', 'public-apply', 'public-ssl-apply']) {
     const section = jobSection(id);
     assert.ok(section.includes('[[ "$PLAN_RUN_ID" =~ ^[1-9][0-9]*$ ]]'), id);
     assert.ok(section.includes("r.path==='.github/workflows/deploy-configure-site.yml'"), id);
@@ -133,6 +134,16 @@ test('plan jobs are read-only; apply jobs require an authenticated reviewed plan
   }
   assert.ok(jobSection('lan-apply').includes('site-registry.mjs lan-readiness'));
   assert.ok(jobSection('lan-apply').includes('SITE_READY_SITES'));
+});
+
+test('SSL apply is plan-receipt-bound and scoped to the readback host', () => {
+  const section = jobSection('public-ssl-apply');
+  assert.ok(section.includes("inputs.action == 'ssl-apply'"));
+  assert.ok(section.includes('site-ssl-readback-'));
+  assert.ok(section.includes('SITE_PLAN_RECEIPT'));
+  assert.ok(section.includes('scripts/ci/cloudflare-ssl-apply.mjs'));
+  assert.ok(section.includes('site-ssl-result-'));
+  assert.equal(section.includes('CLOUDFLARE_ORIGIN_IPV4'), false);
 });
 
 test('public plan includes a read-only SSL/ruleset readback artifact', () => {
@@ -155,6 +166,7 @@ test('verify job executes the full deterministic site contract suite', () => {
     'scripts/ci/site-registry/retire-origin-ca.test.mjs',
     'scripts/ci/issue-cloudflare-origin-ca.test.mjs',
     'scripts/ci/cloudflare-ssl-readback.test.mjs',
+    'scripts/ci/cloudflare-ssl-apply.test.mjs',
     'scripts/ci/site-workflow-contract.test.mjs'
   ]) {
     assert.ok(section.includes(file), file);
