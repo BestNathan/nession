@@ -1,6 +1,8 @@
 export { EnvPlugin } from './EnvPlugin';
+export { ENV_CAPABILITY_ID, envProjection } from './contribution';
 export type {
   ActiveEnvFile,
+  EnvChangedEvent,
   EnvDeleteResponse,
   EnvFileInfo,
   EnvFileRef,
@@ -12,6 +14,12 @@ export type {
   SessionEnvBindingProfileState,
   SessionEnvBindingResponse,
   SessionEnvBindingState,
+  SessionEnvChangedEvent,
+  SessionEnvEffectiveKey,
+  SessionEnvEffectiveKeyAvailability,
+  SessionEnvEffectiveKeyProvenance,
+  SessionEnvEffectiveObservation,
+  SessionEnvEffectiveResponse,
   SessionEnvObservedState,
   SessionEnvQueryResponse,
   SessionEnvResponse,
@@ -37,6 +45,8 @@ export { EnvironmentNavigator } from './components/EnvironmentNavigator';
 export { EnvProfileDetail } from './components/EnvProfileDetail';
 export { EnvProfileEditor, type EnvProfileSaveInput } from './components/EnvProfileEditor';
 export { BindingDraftView } from './components/BindingDraftView';
+export { EnvironmentPeek } from './components/EnvironmentPeek';
+export { EffectiveVariablesView } from './components/EffectiveVariablesView';
 export { SessionEnvironmentView } from './components/SessionEnvironmentView';
 export { SessionEnvironmentSummary } from './components/SessionEnvironmentSummary';
 export { EnvImportDialog } from './components/EnvImportDialog';
@@ -53,6 +63,14 @@ export {
   useSessionEnvBinding,
   type SessionEnvBinding,
 } from './hooks/useSessionEnvBinding';
+export {
+  useSessionEnvironment,
+  type SessionEnvironment,
+} from './hooks/useSessionEnvironment';
+export {
+  summarizeEnvironment,
+  type EnvironmentSummary,
+} from './model/environmentSummary';
 export {
   editorTargetKey,
   type EditorTarget,

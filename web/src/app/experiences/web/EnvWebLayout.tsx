@@ -1,3 +1,4 @@
+import { useEffect, useRef } from 'react';
 import {
   BindingDraftView,
   editorTargetKey,
@@ -10,11 +11,50 @@ import {
   SessionEnvironmentView,
   bindingStatus,
   useEnvironmentWorkspace,
+  type EnvironmentWorkspace,
 } from '@/capabilities/env';
 import type { WorkspaceContext } from '@/app/workspace/workspaceContext';
 import { WorkspaceMasterDetail } from '@/app/workspace/layout/workspaceLayout';
 import { cn } from '@/shared/lib/utils';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
+
+
+/**
+ * Apply the Terminal Peek's destination once (#826, #4711).
+ *
+ * The Session itself is already the shell's focused Session; this hook only
+ * selects the Environment depth the Peek named. A handled focus is remembered
+ * so the parent's asynchronous clear cannot replay a mutation.
+ */
+function useEnvironmentWorkspaceFocus(
+  focus: WorkspaceContext['focus'],
+  onFocusConsumed: WorkspaceContext['onFocusConsumed'],
+  env: EnvironmentWorkspace,
+  sessionId: string | null,
+) {
+  const handled = useRef<string | null>(null);
+  useEffect(() => {
+    if (focus?.capabilityId !== 'env' || !focus.resourceId) {
+      handled.current = null;
+      return;
+    }
+    const key = `${focus.capabilityId}:${focus.resourceId}`;
+    if (handled.current === key) {
+      return;
+    }
+    handled.current = key;
+    if (sessionId !== null) {
+      if (focus.resourceId === 'binding') {
+        env.startBindingDraft();
+      } else {
+        // `effective` (the full variable list) and `session` both land on the
+        // Session Environment screen, which owns the applied-variable section.
+        env.showSession();
+      }
+    }
+    onFocusConsumed?.();
+  }, [env, focus, onFocusConsumed, sessionId]);
+}
 
 /**
  * Web layout (#1202, Session-first in #2654): a bounded Profile navigator and
@@ -28,6 +68,8 @@ export function EnvWebLayout({ ctx }: { ctx: WorkspaceContext }) {
   const sessionId = ctx.session?.session_id ?? null;
   const sessionName = ctx.session?.session_name ?? null;
   const status = bindingStatus(binding.binding, binding.error);
+
+  useEnvironmentWorkspaceFocus(ctx.focus, ctx.onFocusConsumed, env, sessionId);
 
   const main = () => {
     if (screen.editor) {
@@ -52,6 +94,7 @@ export function EnvWebLayout({ ctx }: { ctx: WorkspaceContext }) {
           agents={ctx.agents}
           dirty={screen.dirty}
           pending={binding.pending}
+          conflict={binding.conflict}
           error={binding.error}
           onChange={screen.setDraftRefs}
           onCancel={screen.cancelBindingDraft}
@@ -79,9 +122,12 @@ export function EnvWebLayout({ ctx }: { ctx: WorkspaceContext }) {
           sessionId={sessionId}
           sessionName={sessionName}
           binding={binding}
+          effective={binding.effective}
+          effectiveError={binding.effectiveError}
           profiles={profiles.profiles}
           agents={ctx.agents}
           pending={binding.pending}
+          canMutate={binding.canMutate}
           onManage={env.startBindingDraft}
           onReapply={env.reapplyBinding}
           onRetry={() => void binding.refresh()}

@@ -12,7 +12,11 @@ import type {
 import type { DomainState } from '@/product/session/model/domainState';
 import type { FileOps } from '@/capabilities/files';
 import type { Agent, Session } from '@/types';
-import { CAPSULE_PROJECTION_IDS, projectionIconFor } from '@/app/capsuleProjections';
+import {
+  CAPSULE_PROJECTION_IDS,
+  projectionBindingFor,
+  projectionIconFor,
+} from '@/app/capsuleProjections';
 import { resolveWorkspaceCapabilities } from '@/app/workspace/capabilities';
 import type { Experience } from '@/app/workspace/workspaceContext';
 import type { FocusedProject, SessionProjectContext } from '@/product/project/types';
@@ -117,6 +121,12 @@ export function resolveCapsuleCapabilities(
   // here rather than the entry being taught to hide things.
   const entries: CapsuleCapabilityEntry[] = disclosure.discoverable.flatMap((presence) => {
     if (!CAPSULE_PROJECTION_IDS.includes(presence.capabilityId)) {
+      return [];
+    }
+    const binding = projectionBindingFor(presence.capabilityId);
+    // A projection may require a focused Session (#4711). The declaration
+    // lives with the capability; the host only reads it generically.
+    if (!binding || (binding.requiresSession === true && input.session === null)) {
       return [];
     }
     const snapshot = snapshots.find((candidate) => candidate.id === presence.capabilityId);

@@ -47,14 +47,17 @@ interface ScreenState {
   editor: EditorTarget | null;
   draft: EnvFileRef[] | null;
   draftBaseline: EnvFileRef[] | null;
+  /** The desired revision the draft was pinned to when it opened. */
+  draftRevision: number | null;
   dirty: boolean;
   pending: (() => void) | null;
 }
 
 type Action =
   | { type: 'navigate'; view: 'root' | 'profile' | 'session'; key?: string | null }
-  | { type: 'start-draft'; refs: EnvFileRef[] }
+  | { type: 'start-draft'; refs: EnvFileRef[]; revision: number | null }
   | { type: 'set-draft'; refs: EnvFileRef[]; dirty: boolean }
+  | { type: 'rebase-draft'; baseline: EnvFileRef[]; revision: number | null }
   | { type: 'close-draft' }
   | { type: 'open-editor'; target: EditorTarget; clearSelection?: boolean }
   | { type: 'close-editor' }
@@ -71,6 +74,7 @@ const INITIAL: ScreenState = {
   editor: null,
   draft: null,
   draftBaseline: null,
+  draftRevision: null,
   dirty: false,
   pending: null,
 };
@@ -100,6 +104,7 @@ function reducer(state: ScreenState, action: Action): ScreenState {
         editor: null,
         draft: null,
         draftBaseline: null,
+        draftRevision: null,
         dirty: false,
       };
     case 'start-draft':
@@ -110,16 +115,27 @@ function reducer(state: ScreenState, action: Action): ScreenState {
         editor: null,
         draft: action.refs,
         draftBaseline: action.refs,
+        draftRevision: action.revision,
         dirty: false,
       };
     case 'set-draft':
       return { ...state, draft: action.refs, dirty: action.dirty };
+    case 'rebase-draft':
+      // A conflict re-read never replaces the user's draft: only the base it
+      // will be compared against and the revision the next Apply will pin.
+      return {
+        ...state,
+        draftBaseline: action.baseline,
+        draftRevision: action.revision,
+        dirty: !sameRefs(state.draft ?? [], action.baseline),
+      };
     case 'close-draft':
       return {
         ...state,
         view: 'session',
         draft: null,
         draftBaseline: null,
+        draftRevision: null,
         dirty: false,
       };
     case 'open-editor':
@@ -211,10 +227,10 @@ function useDraftActions(
   draftBaseline: EnvFileRef[] | null,
 ) {
   const startBindingDraft = useCallback(
-    (refs: EnvFileRef[]) => {
+    (refs: EnvFileRef[], revision: number | null) => {
       guarded(() => {
         dirtyRef.current = false;
-        dispatch({ type: 'start-draft', refs });
+        dispatch({ type: 'start-draft', refs, revision });
       });
     },
     [dispatch, guarded, dirtyRef],
@@ -239,7 +255,27 @@ function useDraftActions(
     dispatch({ type: 'close-draft' });
   }, [dispatch, dirtyRef]);
 
-  return { startBindingDraft, setDraftRefs, cancelBindingDraft, finishBindingDraft };
+  /**
+   * Re-point an open draft at the live selection after a revision conflict.
+   *
+   * The draft itself is untouched. Its comparison base and pinned revision move
+   * to what the re-read proved, so the next Apply is an explicit review of the
+   * new state rather than an unconditional overwrite.
+   */
+  const rebaseDraft = useCallback(
+    (baseline: EnvFileRef[], revision: number | null) => {
+      dispatch({ type: 'rebase-draft', baseline, revision });
+    },
+    [dispatch],
+  );
+
+  return {
+    startBindingDraft,
+    setDraftRefs,
+    cancelBindingDraft,
+    finishBindingDraft,
+    rebaseDraft,
+  };
 }
 
 export interface EnvironmentScreen {
@@ -248,12 +284,15 @@ export interface EnvironmentScreen {
   editor: EditorTarget | null;
   draft: EnvFileRef[] | null;
   draftBaseline: EnvFileRef[] | null;
+  /** The desired revision this draft was pinned to when it opened. */
+  draftRevision: number | null;
   dirty: boolean;
   guardOpen: boolean;
   selectProfile: (profile: EnvFileInfo | null) => void;
   showSession: () => void;
-  startBindingDraft: (refs: EnvFileRef[]) => void;
+  startBindingDraft: (refs: EnvFileRef[], revision: number | null) => void;
   setDraftRefs: (refs: EnvFileRef[]) => void;
+  rebaseDraft: (baseline: EnvFileRef[], revision: number | null) => void;
   cancelBindingDraft: () => void;
   finishBindingDraft: () => void;
   startEdit: () => void;
@@ -358,6 +397,7 @@ export function useEnvironmentScreen(): EnvironmentScreen {
     editor: state.editor,
     draft: state.draft,
     draftBaseline: state.draftBaseline,
+    draftRevision: state.draftRevision,
     dirty: state.dirty,
     guardOpen: state.pending !== null,
     selectProfile,

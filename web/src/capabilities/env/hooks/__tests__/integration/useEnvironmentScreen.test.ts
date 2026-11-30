@@ -138,10 +138,11 @@ describe('useEnvironmentScreen — Session-first draft', () => {
 
   it('opens a draft with the live selection as its baseline', () => {
     const { result } = renderHook(() => useEnvironmentScreen());
-    act(() => result.current.startBindingDraft([staging]));
+    act(() => result.current.startBindingDraft([staging], 4));
     expect(result.current.view).toBe('draft');
     expect(result.current.draft).toEqual([staging]);
     expect(result.current.draftBaseline).toEqual([staging]);
+    expect(result.current.draftRevision).toBe(4);
     expect(result.current.dirty).toBe(false);
 
     act(() => result.current.setDraftRefs([staging, prod]));
@@ -150,9 +151,27 @@ describe('useEnvironmentScreen — Session-first draft', () => {
     expect(result.current.dirty).toBe(false);
   });
 
+  it('a conflict re-read keeps the draft and moves its pinned revision', () => {
+    const { result } = renderHook(() => useEnvironmentScreen());
+    act(() => result.current.startBindingDraft([staging], 4));
+    act(() => result.current.setDraftRefs([staging, prod]));
+    expect(result.current.dirty).toBe(true);
+
+    act(() => result.current.rebaseDraft([staging], 5));
+    expect(result.current.draft).toEqual([staging, prod]);
+    expect(result.current.draftBaseline).toEqual([staging]);
+    expect(result.current.draftRevision).toBe(5);
+    expect(result.current.dirty).toBe(true);
+
+    act(() => result.current.rebaseDraft([staging, prod], 6));
+    expect(result.current.draft).toEqual([staging, prod]);
+    expect(result.current.draftRevision).toBe(6);
+    expect(result.current.dirty).toBe(false);
+  });
+
   it('Cancel discards the draft without a guard and returns to the Session view', () => {
     const { result } = renderHook(() => useEnvironmentScreen());
-    act(() => result.current.startBindingDraft([staging]));
+    act(() => result.current.startBindingDraft([staging], 4));
     act(() => result.current.setDraftRefs([prod]));
     act(() => result.current.cancelBindingDraft());
     expect(result.current.view).toBe('session');
@@ -163,7 +182,7 @@ describe('useEnvironmentScreen — Session-first draft', () => {
 
   it('a dirty draft guards Back; confirming returns to the Session view', () => {
     const { result } = renderHook(() => useEnvironmentScreen());
-    act(() => result.current.startBindingDraft([staging]));
+    act(() => result.current.startBindingDraft([staging], 4));
     act(() => result.current.setDraftRefs([prod]));
     act(() => result.current.leaveDepth());
     expect(result.current.guardOpen).toBe(true);
@@ -177,7 +196,7 @@ describe('useEnvironmentScreen — Session-first draft', () => {
 
   it('a clean draft Back pops without the guard', () => {
     const { result } = renderHook(() => useEnvironmentScreen());
-    act(() => result.current.startBindingDraft([staging]));
+    act(() => result.current.startBindingDraft([staging], 4));
     act(() => result.current.leaveDepth());
     expect(result.current.guardOpen).toBe(false);
     expect(result.current.view).toBe('session');

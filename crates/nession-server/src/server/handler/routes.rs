@@ -179,6 +179,9 @@ server_routes!(handler, msg, payload;
     "server.session.env.binding.get" => "server.session.env.binding.get" => 1 => Query => handler.handle_client_session_env_binding_get(msg).await,
     "server.session.env.binding.set" => "server.session.env.binding.set" => 1 => Key(session_by_id(payload)) => handler.handle_client_session_env_binding_set(msg).await,
     "server.session.env.binding.reapply" => "server.session.env.binding.reapply" => 1 => Key(session_by_id(payload)) => handler.handle_client_session_env_binding_reapply(msg).await,
+    // The value-free effective-environment observation (#4711). A query: it
+    // reads what the owning Agent last materialized and never mutates.
+    "server.session.env.effective.get" => "server.session.env.effective.get" => 1 => Query => handler.handle_client_session_env_effective_get(msg).await,
     "server.info" => "server.info" => 1 => Query => handler.handle_client_server_info(msg).await,
     // The Server's own MCP endpoint metadata (#3600). A query: it reports the
     // configuration mounted at startup and mutates nothing. It exists because

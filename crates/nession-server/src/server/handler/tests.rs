@@ -1895,6 +1895,7 @@ mod server_session_create_v1;
 mod server_session_env_active_v1;
 mod server_session_env_apply_v1;
 mod server_session_env_binding_v1;
+mod server_session_env_effective_get_v1;
 mod server_session_env_query_v1;
 mod server_session_env_unset_v1;
 mod server_session_kill_v1;

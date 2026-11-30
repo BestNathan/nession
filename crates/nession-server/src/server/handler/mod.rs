@@ -37,7 +37,8 @@ use nession_protocol::contracts::session::v1::{
     ClientSessionCreatePayload, ClientSessionCreateResponsePayload, ClientSessionEnvActivePayload,
     ClientSessionEnvApplyPayload, ClientSessionEnvBindingGetPayload,
     ClientSessionEnvBindingReapplyPayload, ClientSessionEnvBindingResponsePayload,
-    ClientSessionEnvBindingSetPayload, ClientSessionEnvQueryPayload,
+    ClientSessionEnvBindingSetPayload, ClientSessionEnvEffectiveGetPayload,
+    ClientSessionEnvEffectiveResponsePayload, ClientSessionEnvQueryPayload,
     ClientSessionEnvResponsePayload, ClientSessionEnvUnsetPayload, ClientSessionKillPayload,
     ClientSessionProcessesPayload, ClientSessionSandboxContextPayload,
     ClientSessionSandboxEnterPayload, ClientSessionSandboxFocusPayload,
@@ -1283,6 +1284,18 @@ fn session_env_binding_reply(
     )
 }
 
+/// Serialize a `server.session.env.effective.get` reply.
+fn session_env_effective_reply(
+    id: &str,
+    payload: ClientSessionEnvEffectiveResponsePayload,
+) -> HandlerAction {
+    reply_json(
+        id,
+        "server.session.env.effective.get",
+        serde_json::to_value(&payload).unwrap_or(json!({ "success": false })),
+    )
+}
+
 /// Serialize a session env reply — `apply` and `unset` share one response type
 /// and differ only in the wire, so the caller names it.
 fn session_env_reply(
@@ -1616,6 +1629,7 @@ mod server_session_env_apply_v1;
 mod server_session_env_binding_get_v1;
 mod server_session_env_binding_reapply_v1;
 mod server_session_env_binding_set_v1;
+mod server_session_env_effective_get_v1;
 mod server_session_env_query_v1;
 mod server_session_env_unset_v1;
 mod server_session_kill_v1;

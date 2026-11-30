@@ -46,7 +46,8 @@ use nession_protocol::contracts::agent::v1::{
 };
 use nession_protocol::contracts::env::v1::{
     AgentSessionEnvBindingReportEntry, AgentSessionEnvBindingReportPayload,
-    ServerSessionEnvBindingGetPayload, ServerSessionEnvBindingSetPayload,
+    AgentSessionEnvEffectiveGetResponsePayload, ServerSessionEnvBindingGetPayload,
+    ServerSessionEnvBindingSetPayload, ServerSessionEnvEffectiveGetPayload,
 };
 use nession_protocol::contracts::mcp::v1::{
     McpSkillFetchPayload, McpSkillPackageFile, McpSkillPackagePayload, McpSkillPackageReply,
@@ -5541,6 +5542,39 @@ core_routes!(agent, msg, responses;
                             "success": true,
                             "error": null,
                             "observed": observed,
+                        }
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    "agent.session.env.effective.get" => "agent.session.env.effective.get" => 1 => Query => {
+                    let payload: ServerSessionEnvEffectiveGetPayload =
+                        match serde_json::from_value(msg.payload.clone()) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                warn!("Invalid server.session.env.effective.get payload: {e}");
+                                return Ok(());
+                            }
+                        };
+                    let effective = agent
+                        .tmux
+                        .env()
+                        .observe_effective(&payload.name, payload.include_values)
+                        .await;
+                    let response = AgentSessionEnvEffectiveGetResponsePayload {
+                        request_id: payload.request_id,
+                        effective: Some(effective),
+                        error: None,
+                    };
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": {
+                            "request_id": response.request_id,
+                            "command": "session.env.effective.get",
+                            "success": true,
+                            "error": null,
+                            "effective": response.effective,
                         }
                     });
                     responses.send(WsMessage::Text(response.to_string())).await?;

@@ -1,10 +1,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import type { EnvFileRef } from '@/types';
 import type { EnvGetResponse } from '@/capabilities/env/types';
 
 const envApi = vi.hoisted(() => ({
   getEnvFile: vi.fn(),
+  subscribeProfileChanges: vi.fn(() => () => {}),
 }));
 
 vi.mock('@/capabilities/env/envApi', () => ({ envApi }));
@@ -65,6 +66,31 @@ describe('useBindingPreview', () => {
     expect(result.current.unavailable).toEqual([
       { ref: gone, error: 'gone' },
     ]);
+  });
+
+  it('invalidates a cached preview body when the same profile identity changes (#4711)', async () => {
+    let content = 'A=1\n';
+    envApi.getEnvFile.mockImplementation(async () => ({
+      success: true,
+      content,
+      in_use_by: [],
+    }));
+
+    const { result } = renderHook(() => useBindingPreview([], [A], true));
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.draft?.keyCount).toBe(1);
+
+    // Same ref identity, new content revision (another client's write).
+    content = 'A=2\nB=1\n';
+    const calls = envApi.subscribeProfileChanges.mock.calls as unknown as Array<
+      [(event: { name: string; source: 'server' }) => void]
+    >;
+    const notify = calls[calls.length - 1]?.[0];
+    expect(notify).toBeTypeOf('function');
+    act(() => notify?.({ name: 'a.env', source: 'server' }));
+
+    await waitFor(() => expect(result.current.draft?.keyCount).toBe(2));
+    expect(result.current.changed).toContain('B');
   });
 
   it('fetches nothing while disabled', () => {

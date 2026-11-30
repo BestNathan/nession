@@ -132,11 +132,18 @@ impl ProfileEntry {
     }
 
     /// A masked, secret-free description for `profile list`/`show`.
+    ///
+    /// This reports the **configured reference and backend only**. `list`,
+    /// `show` and `current` are offline and never read the credential store,
+    /// so they must not claim the bytes are present: resolution (and
+    /// `profile test`) is what verifies actual presence.
     pub fn credential_display(&self) -> String {
         match self.credential_state() {
             CredentialState::Unset => "unset (setup required)".to_string(),
             CredentialState::NoAuth => "no-auth".to_string(),
-            CredentialState::Bound(kind) => format!("stored ({})", kind.label()),
+            CredentialState::Bound(kind) => {
+                format!("configured ({}; unverified)", kind.label())
+            }
         }
     }
 }
@@ -474,6 +481,11 @@ mod tests {
         assert_eq!(
             e.credential_state(),
             CredentialState::Bound(CredentialBackendKind::File)
+        );
+        assert_eq!(
+            e.credential_display(),
+            "configured (file; unverified)",
+            "offline inspection must not claim stored bytes"
         );
     }
 

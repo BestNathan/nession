@@ -112,6 +112,31 @@ Open Workspace
   -> full Git surface: diff, staging, commit history, branches, worktrees
 ```
 
+### Example: Environment (#4711)
+
+```text
+Environment available (focused Session)
+  -> resting capsule unchanged
+
+user opens + and selects Environment
+  -> Peek: observed status · ordered profile count · source-changed markers
+           applied revision and managed-key count · a bounded applied-key summary
+           Reapply (outdated or recoverable apply error) · View all variables
+           Manage binding · Retry (unavailable)
+
+Manage binding -> this Session's existing ordered binding editor
+View all variables -> this Session's applied-variable list
+```
+
+The Peek reports the **applied** environment; a changed Profile source is
+`update available`, not a claim that the running Session changed. It never
+shows a value unless the Agent's explicit allowlist covers that exact key, and
+a present-but-hidden value is labeled as such. A Session without a binding is
+still listed so it can be configured; no Session means no Environment
+projection. The projection is declared by the capability beside its Peek body
+(a generic `requiresSession` binding), not by a capability branch in the
+capsule host.
+
 The same model must remain generic enough for Claude Code, Codex, OpenCode, debugging, databases, Kubernetes, and other contextual capabilities.
 
 ## Progressive disclosure

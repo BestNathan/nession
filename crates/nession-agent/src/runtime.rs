@@ -225,6 +225,9 @@ pub async fn run(
                 mgr = mgr.with_env_state_dir(state_dir);
             }
         }
+        // The effective-environment observation never reveals a value unless
+        // the operator named that exact key here (#4711).
+        mgr = mgr.with_env_value_allowlist(config.session_env.value_allowlist.clone());
         mgr.with_memory_threshold(Some(config.memory_threshold_percent));
         // Sandbox host configuration and the execution reaper (#2681). The
         // runtime is always present; `sandbox.enabled = false` makes every

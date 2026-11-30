@@ -168,14 +168,19 @@ fn an_external_endpoint_rebind_refuses_the_stale_credential() {
 fn an_unavailable_recorded_backend_is_a_hard_error_not_a_downgrade() {
     let home = Home::new();
     let endpoint = Endpoint::start(Auth::Accept);
-    add_profile(&home, "home", &endpoint.url());
+    // A synthetic account name that cannot collide with a real installation's
+    // profile: the read-only lookup must never touch a user's keychain entry.
+    let profile = "keychain-unavailable-4791";
+    add_profile(&home, profile, &endpoint.url());
     // Record a keychain-bound reference with no keychain entry: resolution
     // must fail closed (unavailable backend or missing entry), never silently
     // read the file fallback or dial with an empty credential.
     let store = home.store_text().unwrap();
     let edited = store.replace(
         "server_url = ",
-        "credential_ref = \"home\"\ncredential_backend = \"keychain\"\nserver_url = ",
+        &format!(
+            "credential_ref = \"{profile}\"\ncredential_backend = \"keychain\"\nserver_url = "
+        ),
     );
     std::fs::write(home.store_path(), edited).unwrap();
 
@@ -187,7 +192,136 @@ fn an_unavailable_recorded_backend_is_a_hard_error_not_a_downgrade() {
         "{text}"
     );
     assert!(endpoint.was_not_dialled(), "no silent fallback dial");
-    assert!(!home.credential_path("home").exists(), "no file created");
+    assert!(!home.credential_path(profile).exists(), "no file created");
+}
+
+#[test]
+fn offline_show_and_list_label_a_configured_reference_as_unverified() {
+    let home = Home::new();
+    add_profile(&home, "home", "ws://127.0.0.1:9/ws");
+    set_credential(&home, "home", "offline-canary");
+
+    for args in [
+        vec!["profile", "show", "home"],
+        vec!["profile", "list"],
+        vec!["profile", "current"],
+    ] {
+        let output = run(home.nession().args(&args));
+        assert!(output.status.success(), "{}", combined(&output));
+        let text = combined(&output);
+        assert!(text.contains("configured (file; unverified)"), "{text}");
+        assert!(!text.contains("stored ("), "{text}");
+        assert!(!text.contains("offline-canary"), "{text}");
+    }
+}
+
+#[test]
+fn offline_show_and_list_do_not_resolve_a_keychain_reference() {
+    let home = Home::new();
+    add_profile(&home, "home", "ws://127.0.0.1:9/ws");
+    // Record a keychain reference without creating any OS-store entry. These
+    // commands must stay offline: they report the configured reference and
+    // never query (or prompt for) the backend.
+    let store = home.store_text().unwrap();
+    let edited = store.replace(
+        "server_url = ",
+        "credential_ref = \"home\"\ncredential_backend = \"keychain\"\nserver_url = ",
+    );
+    std::fs::write(home.store_path(), edited).unwrap();
+
+    for args in [
+        vec!["profile", "show", "home"],
+        vec!["profile", "list"],
+        vec!["profile", "current"],
+    ] {
+        let output = run(home.nession().args(&args));
+        assert!(output.status.success(), "{}", combined(&output));
+        let text = combined(&output);
+        assert!(text.contains("configured (keychain; unverified)"), "{text}");
+    }
+}
+
+#[test]
+fn a_missing_stored_file_credential_fails_before_dial() {
+    let home = Home::new();
+    let endpoint = Endpoint::start(Auth::Accept);
+    add_profile(&home, "home", &endpoint.url());
+    set_credential(&home, "home", "missing-canary");
+    std::fs::remove_file(home.credential_path("home")).unwrap();
+
+    let output = run(home.nession().args(["profile", "test", "home"]));
+    assert!(!output.status.success());
+    let text = combined(&output);
+    assert!(
+        text.contains("references a credential that is not stored"),
+        "{text}"
+    );
+    assert!(text.contains("profile credential set home"), "{text}");
+    assert!(!text.contains("missing-canary"), "{text}");
+    assert!(endpoint.was_not_dialled(), "missing bytes never dial");
+}
+
+#[test]
+fn a_malformed_stored_file_credential_fails_closed_with_guidance() {
+    let home = Home::new();
+    let endpoint = Endpoint::start(Auth::Accept);
+    add_profile(&home, "home", &endpoint.url());
+    set_credential(&home, "home", "malformed-canary");
+    std::fs::write(home.credential_path("home"), "not = valid toml [[[").unwrap();
+
+    let output = run(home.nession().args(["profile", "test", "home"]));
+    assert!(!output.status.success());
+    let text = combined(&output);
+    assert!(text.contains("malformed"), "{text}");
+    assert!(text.contains("profile credential set"), "{text}");
+    assert!(!text.contains("malformed-canary"), "{text}");
+    assert!(endpoint.was_not_dialled(), "malformed bytes never dial");
+}
+
+#[test]
+fn credential_rotation_and_clear_keep_other_profiles_intact() {
+    let home = Home::new();
+    let home_endpoint = Endpoint::start(Auth::Accept);
+    let work_endpoint = Endpoint::start(Auth::Accept);
+    add_profile(&home, "home", &home_endpoint.url());
+    add_profile(&home, "work", &work_endpoint.url());
+    set_credential(&home, "home", "home-canary-1");
+    set_credential(&home, "work", "work-canary");
+
+    set_credential(&home, "home", "home-canary-2");
+    let output = run(home.nession().args(["profile", "test", "home"]));
+    assert!(output.status.success(), "{}", combined(&output));
+    assert_eq!(
+        home_endpoint.presented_token().as_deref(),
+        Some("home-canary-2")
+    );
+    let output = run(home.nession().args(["profile", "test", "work"]));
+    assert!(output.status.success(), "{}", combined(&output));
+    assert_eq!(
+        work_endpoint.presented_token().as_deref(),
+        Some("work-canary")
+    );
+
+    let output = run(home
+        .nession()
+        .args(["profile", "credential", "clear", "home"]));
+    assert!(output.status.success(), "{}", combined(&output));
+    let store = home.store_text().unwrap();
+    assert!(store.contains("credential_ref = \"work\""), "{store}");
+    assert!(!store.contains("credential_ref = \"home\""), "{store}");
+    assert!(!home.credential_path("home").exists());
+    assert!(home.credential_path("work").exists());
+
+    let output = run(home.nession().args(["profile", "test", "home"]));
+    assert!(!output.status.success());
+    assert!(combined(&output).contains("no client credential configured"));
+    assert!(home_endpoint.was_not_dialled(), "cleared home never dials");
+    let output = run(home.nession().args(["profile", "test", "work"]));
+    assert!(output.status.success(), "{}", combined(&output));
+    assert_eq!(
+        work_endpoint.presented_token().as_deref(),
+        Some("work-canary")
+    );
 }
 
 #[test]

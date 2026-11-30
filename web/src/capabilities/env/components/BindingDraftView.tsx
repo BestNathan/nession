@@ -21,6 +21,8 @@ export interface BindingDraftViewProps {
   agents: Agent[];
   dirty: boolean;
   pending: boolean;
+  /** The last Apply lost a revision race; the draft was preserved. */
+  conflict: boolean;
   error: string | null;
   onChange: (refs: EnvFileRef[]) => void;
   onCancel: () => void;
@@ -80,9 +82,9 @@ function BindingOrder({
         <li
           key={refKey(ref)}
           data-testid={`env-draft-profile-${refKey(ref)}`}
-          className="flex items-center gap-2 px-2 py-1.5"
+          className="flex items-center gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-2)] py-[var(--nession-rhythm-field-stack)]"
         >
-          <span className={cn('w-5 shrink-0 text-muted-foreground', chromeSansRole('metadata'))}>
+          <span className={cn('w-[length:var(--nession-icon-md)] shrink-0 text-muted-foreground', chromeSansRole('metadata'))}>
             {index + 1}
           </span>
           <span className="min-w-0 flex-1">
@@ -104,7 +106,7 @@ function BindingOrder({
             disabled={index === 0 || pending}
             onClick={() => move(index, -1)}
           >
-            <ArrowUp className="size-3.5" />
+            <ArrowUp className="size-[length:var(--nession-icon-sm)]" />
           </Button>
           <Button
             size="icon-sm"
@@ -114,7 +116,7 @@ function BindingOrder({
             disabled={index === draft.length - 1 || pending}
             onClick={() => move(index, 1)}
           >
-            <ArrowDown className="size-3.5" />
+            <ArrowDown className="size-[length:var(--nession-icon-sm)]" />
           </Button>
           <Button
             size="icon-sm"
@@ -124,7 +126,7 @@ function BindingOrder({
             disabled={pending}
             onClick={() => onChange(draft.filter((_, i) => i !== index))}
           >
-            <X className="size-3.5" />
+            <X className="size-[length:var(--nession-icon-sm)]" />
           </Button>
         </li>
       ))}
@@ -163,24 +165,24 @@ function ProfilePicker({
   return (
     <div>
       <div className="relative">
-        <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+        <Search className="pointer-events-none absolute left-[calc(var(--nession-shell-space-2)+var(--nession-rhythm-fact-stack))] top-1/2 size-[length:var(--nession-icon-sm)] -translate-y-1/2 text-muted-foreground" />
         <Input
           data-testid="env-draft-search"
           placeholder="Search profiles…"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
-          className="pl-8"
+          className="pl-[calc(var(--nession-shell-space-4)*2)]"
         />
       </div>
-      <div className="mt-2 max-h-64 overflow-y-auto rounded-[var(--nession-radius-surface)] border">
+      <div className="mt-[var(--nession-shell-space-2)] max-h-[calc(var(--nession-shell-space-4)*16)] overflow-y-auto rounded-[var(--nession-radius-surface)] border">
         {available.length === 0 ? (
-          <p className={cn('px-3 py-4 text-center text-muted-foreground', chromeSansRole('metadata'))}>
+          <p className={cn('px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-4)] text-center text-muted-foreground', chromeSansRole('metadata'))}>
             {profiles.length === 0 ? 'No profiles are available.' : 'No more profiles match.'}
           </p>
         ) : (
           <ul className="divide-y divide-border">
             {available.map((profile) => (
-              <li key={refKey(profile)} className="flex items-center gap-2 px-2 py-1.5">
+              <li key={refKey(profile)} className="flex items-center gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-2)] py-[var(--nession-rhythm-field-stack)]">
                 <span className="min-w-0 flex-1">
                   <span
                     className={cn('block truncate', chromeSansRole('primary'))}
@@ -200,7 +202,7 @@ function ProfilePicker({
                   disabled={pending}
                   onClick={() => onAdd(profile)}
                 >
-                  <Plus className="size-3.5" />
+                  <Plus className="size-[length:var(--nession-icon-sm)]" />
                   Add
                 </Button>
               </li>
@@ -216,7 +218,7 @@ function PreviewPanel({ preview }: { preview: BindingPreview }) {
   return (
     <div
       data-testid="env-draft-preview"
-      className={cn('rounded-[var(--nession-radius-surface)] border px-3 py-2', chromeSansRole('metadata'))}
+      className={cn('rounded-[var(--nession-radius-surface)] border px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)]', chromeSansRole('metadata'))}
     >
       {preview.loading ? (
         <p className="text-muted-foreground">Calculating effective keys…</p>
@@ -231,13 +233,17 @@ function PreviewPanel({ preview }: { preview: BindingPreview }) {
                   preview.draft.overlaps.length === 1 ? '' : 's'
                 }: ${preview.draft.overlaps.join(', ')}`}
           </p>
-          <p className="mt-1 text-muted-foreground">
+          <p className="mt-[var(--nession-shell-space-1)] text-muted-foreground">
             {preview.changed.length === 0
-              ? 'No effective value changes against the current binding.'
-              : `Changed keys: ${preview.changed.join(', ')}`}
+              ? 'No source-content changes against the current selection.'
+              : `Latest-source changed keys: ${preview.changed.join(', ')}`}
+          </p>
+          <p data-testid="env-draft-preview-source" className="mt-[var(--nession-shell-space-1)] text-muted-foreground">
+            Preview of the latest profile content. The Session keeps its applied
+            revision until an explicit Reapply.
           </p>
           {preview.unavailable.length > 0 ? (
-            <p data-testid="env-draft-unavailable" className="mt-1 text-warning">
+            <p data-testid="env-draft-unavailable" className="mt-[var(--nession-shell-space-1)] text-warning">
               {preview.unavailable.length} profile
               {preview.unavailable.length === 1 ? '' : 's'} could not be read;
               the preview may be incomplete.
@@ -266,6 +272,7 @@ export function BindingDraftView({
   agents,
   dirty,
   pending,
+  conflict,
   error,
   onChange,
   onCancel,
@@ -283,9 +290,9 @@ export function BindingDraftView({
     <WorkspaceBoundedScrollport
       data-testid="env-binding-draft"
       viewportClassName="h-full flex flex-col"
-      className="flex min-h-full flex-col p-4"
+      className="flex min-h-full flex-col p-[var(--nession-shell-space-4)]"
     >
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="flex flex-wrap items-start justify-between gap-[var(--nession-shell-space-3)]">
         <div className="min-w-0">
           <p className={cn('text-muted-foreground', chromeSansRole('metadata'))}>
             Session environment
@@ -296,7 +303,7 @@ export function BindingDraftView({
             profiles win. Cancel changes nothing.
           </p>
         </div>
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="flex shrink-0 items-center gap-[var(--nession-shell-space-2)]">
           <Button
             size="sm"
             variant="outline"
@@ -317,17 +324,28 @@ export function BindingDraftView({
         </div>
       </div>
 
+      {conflict ? (
+        <p
+          data-testid="env-draft-conflict"
+          className={cn('mt-[var(--nession-shell-space-3)] rounded-[var(--nession-radius-surface)] bg-warning/10 px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)] text-warning', chromeSansRole('metadata'))}
+        >
+          Another client changed this Session&rsquo;s binding. Your ordered
+          selection is preserved; review the updated state and Apply again to
+          pin the current revision.
+        </p>
+      ) : null}
+
       {error ? (
         <p
           data-testid="env-draft-error"
-          className={cn('mt-3 rounded-[var(--nession-radius-surface)] bg-destructive/10 px-3 py-2 text-destructive', chromeSansRole('metadata'))}
+          className={cn('mt-[var(--nession-shell-space-3)] rounded-[var(--nession-radius-surface)] bg-destructive/10 px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)] text-destructive', chromeSansRole('metadata'))}
         >
           {error}
         </p>
       ) : null}
 
-      <section className="mt-5">
-        <h3 className={cn('mb-2', chromeSansRole('primary'))}>
+      <section className="mt-[var(--nession-rhythm-section-stack)]">
+        <h3 className={cn('mb-[var(--nession-shell-space-2)]', chromeSansRole('primary'))}>
           Binding order <span className="text-muted-foreground">· later wins</span>
         </h3>
         <BindingOrder
@@ -339,8 +357,8 @@ export function BindingDraftView({
         />
       </section>
 
-      <section className="mt-5">
-        <h3 className={cn('mb-2', chromeSansRole('primary'))}>Add a profile</h3>
+      <section className="mt-[var(--nession-rhythm-section-stack)]">
+        <h3 className={cn('mb-[var(--nession-shell-space-2)]', chromeSansRole('primary'))}>Add a profile</h3>
         <ProfilePicker
           profiles={profiles}
           agents={agents}
@@ -350,8 +368,8 @@ export function BindingDraftView({
         />
       </section>
 
-      <section className="mt-5">
-        <h3 className={cn('mb-2', chromeSansRole('primary'))}>Change preview</h3>
+      <section className="mt-[var(--nession-rhythm-section-stack)]">
+        <h3 className={cn('mb-[var(--nession-shell-space-2)]', chromeSansRole('primary'))}>Change preview</h3>
         <PreviewPanel preview={preview} />
       </section>
     </WorkspaceBoundedScrollport>

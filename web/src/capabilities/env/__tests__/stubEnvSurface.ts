@@ -1,5 +1,5 @@
 import { ProtocolDirectory } from '@/platform/protocol';
-import type { PluginSurface } from '@/platform/socket/types';
+import type { ConnectionState, PluginSurface, SocketMessage } from '@/platform/socket/types';
 import { WIRE as ENV_LIST_WIRE } from '@/generated/protocol/core/server-env-list/v1';
 import { WIRE as ENV_GET_WIRE } from '@/generated/protocol/core/server-env-get/v1';
 import { WIRE as ENV_WRITE_WIRE } from '@/generated/protocol/core/server-env-write/v1';
@@ -10,15 +10,19 @@ import { WIRE as SESSION_ENV_UNSET_WIRE } from '@/generated/protocol/core/server
 import { WIRE as SESSION_ENV_BINDING_GET_WIRE } from '@/generated/protocol/core/server-session-env-binding-get/v1';
 import { WIRE as SESSION_ENV_BINDING_SET_WIRE } from '@/generated/protocol/core/server-session-env-binding-set/v1';
 import { WIRE as SESSION_ENV_BINDING_REAPPLY_WIRE } from '@/generated/protocol/core/server-session-env-binding-reapply/v1';
+import { WIRE as SESSION_ENV_EFFECTIVE_GET_WIRE } from '@/generated/protocol/core/server-session-env-effective-get/v1';
 import {
   envApi,
   type ActiveEnvFile,
+  type EnvChangedEvent,
   type EnvFileInfo,
   type EnvFileRef,
   type EnvGetResponse,
   type EnvWriteResponse,
   type SessionEnvBindingResponse,
   type SessionEnvBindingState,
+  type SessionEnvChangedEvent,
+  type SessionEnvEffectiveResponse,
 } from '@/capabilities/env';
 
 /**
@@ -55,6 +59,13 @@ export interface EnvStub {
   setWrite(response: EnvWriteResponse): void;
   setActiveSessionFiles(active: ActiveEnvFile[]): void;
   setBinding(response: SessionEnvBindingResponse): void;
+  setEffective(response: SessionEnvEffectiveResponse): void;
+  /** Deliver an identity-only profile invalidation like the Server would. */
+  emitProfileChanged(event: EnvChangedEvent): void;
+  /** Deliver a convergence invalidation for one Session. */
+  emitSessionChanged(event: SessionEnvChangedEvent): void;
+  /** Change the physical connection state reported to the capability. */
+  setConnectionState(state: ConnectionState): void;
   /** Detach the stub — call in `afterEach` so the singleton goes back to unbound. */
   teardown(): void;
 }
@@ -74,6 +85,20 @@ export function stubEnvApi(): EnvStub {
     },
     warnings: [],
   };
+  let effectiveResponse: SessionEnvEffectiveResponse = {
+    session_id: 's1',
+    success: true,
+    effective: {
+      bound: true,
+      applied_revision: 0,
+      observed_at: 0,
+      status: 'in_sync',
+      keys: [],
+    },
+  };
+  let connectionState: ConnectionState = 'connected';
+  const subscriptions = new Map<string, Set<(payload: unknown, raw: SocketMessage) => void>>();
+  const connectionListeners = new Set<(state: ConnectionState) => void>();
 
   const simulate = (
     refs: EnvFileRef[],
@@ -99,7 +124,9 @@ export function stubEnvApi(): EnvStub {
   });
 
   const surface: PluginSurface = {
-    connectionState: 'connected',
+    get connectionState() {
+      return connectionState;
+    },
     protocols: new ProtocolDirectory(),
     request<T>(type: string, payload: Record<string, unknown>): Promise<T> {
       requests.push({ type, payload });
@@ -120,6 +147,15 @@ export function stubEnvApi(): EnvStub {
       }
       if (type === SESSION_ENV_BINDING_GET_WIRE) {
         return Promise.resolve(bindingResponse as T);
+      }
+      if (type === SESSION_ENV_EFFECTIVE_GET_WIRE) {
+        return Promise.resolve({
+          ...effectiveResponse,
+          session_id:
+            typeof payload.session_id === 'string'
+              ? payload.session_id
+              : effectiveResponse.session_id,
+        } as T);
       }
       if (type === SESSION_ENV_BINDING_SET_WIRE) {
         const refs = (payload.profiles as EnvFileRef[] | undefined) ?? [];
@@ -152,8 +188,13 @@ export function stubEnvApi(): EnvStub {
       return Promise.reject(new Error(`env stub does not answer ${type}`));
     },
     send(): void {},
-    subscribe(): () => void {
-      return () => {};
+    subscribe(type: string, handler: (payload: unknown, raw: SocketMessage) => void): () => void {
+      const handlers = subscriptions.get(type) ?? new Set();
+      handlers.add(handler);
+      subscriptions.set(type, handlers);
+      return () => {
+        handlers.delete(handler);
+      };
     },
     onBinary(): () => void {
       return () => {};
@@ -161,8 +202,11 @@ export function stubEnvApi(): EnvStub {
     waitForConnection(): Promise<void> {
       return Promise.resolve();
     },
-    onConnectionStateChange(): () => void {
-      return () => {};
+    onConnectionStateChange(handler: (state: ConnectionState) => void): () => void {
+      connectionListeners.add(handler);
+      return () => {
+        connectionListeners.delete(handler);
+      };
     },
   };
 
@@ -183,6 +227,35 @@ export function stubEnvApi(): EnvStub {
     },
     setBinding(next) {
       bindingResponse = next;
+    },
+    setEffective(next) {
+      effectiveResponse = next;
+    },
+    emitProfileChanged(event) {
+      for (const handler of subscriptions.get('server.env.changed') ?? []) {
+        handler(event, {
+          msg_type: 'server.env.changed',
+          id: '',
+          timestamp: Date.now(),
+          payload: event,
+        });
+      }
+    },
+    emitSessionChanged(event) {
+      for (const handler of subscriptions.get('server.session.env.changed') ?? []) {
+        handler(event, {
+          msg_type: 'server.session.env.changed',
+          id: '',
+          timestamp: Date.now(),
+          payload: event,
+        });
+      }
+    },
+    setConnectionState(state) {
+      connectionState = state;
+      for (const handler of connectionListeners) {
+        handler(state);
+      }
     },
     teardown: release,
   };

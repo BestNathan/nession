@@ -77,6 +77,7 @@ function DraftDepth({ env, ctx }: { env: EnvWorkspace; ctx: AppContext }) {
       agents={ctx.agents}
       dirty={screen.dirty}
       pending={binding.pending}
+      conflict={binding.conflict}
       error={binding.error}
       onChange={screen.setDraftRefs}
       onCancel={screen.cancelBindingDraft}
@@ -115,9 +116,12 @@ function SessionDepth({ env, ctx }: { env: EnvWorkspace; ctx: AppContext }) {
       sessionId={sessionId}
       sessionName={ctx.session?.session_name ?? null}
       binding={binding}
+      effective={binding.effective}
+      effectiveError={binding.effectiveError}
       profiles={profiles.profiles}
       agents={ctx.agents}
       pending={binding.pending}
+      canMutate={binding.canMutate}
       onManage={env.startBindingDraft}
       onReapply={env.reapplyBinding}
       onRetry={() => void binding.refresh()}
@@ -201,6 +205,32 @@ export function EnvAppLayout({ ctx, depth }: WorkspaceAppViewProps) {
   const env = useEnvironmentWorkspace(ctx.session?.session_id ?? null);
   const { screen, selectedProfile } = env;
   const listScrollTop = useRef(0);
+  const sessionId = ctx.session?.session_id ?? null;
+  const { focus, onFocusConsumed } = ctx;
+
+  // Terminal → Workspace deepening from the Environment Peek (#826, #4711).
+  // The App shell already owns the page header, Back and the Session; this
+  // only selects the Environment depth the Peek named.
+  const handledFocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (focus?.capabilityId !== 'env' || !focus.resourceId) {
+      handledFocus.current = null;
+      return;
+    }
+    const key = `${focus.capabilityId}:${focus.resourceId}`;
+    if (handledFocus.current === key) {
+      return;
+    }
+    handledFocus.current = key;
+    if (sessionId !== null) {
+      if (focus.resourceId === 'binding') {
+        env.startBindingDraft();
+      } else {
+        env.showSession();
+      }
+    }
+    onFocusConsumed?.();
+  }, [env, focus, onFocusConsumed, sessionId]);
 
   const title = pushedTitle(screen.editor, screen.view, selectedProfile?.name ?? null);
   const setPush = depth.setPush;

@@ -53,7 +53,14 @@ describe('capsule capability presence', () => {
     const ids = entryIds();
 
     expect(ids).not.toContain('files');
-    expect(ids).not.toContain('env');
+  });
+
+  it('lists Environment for a Session and omits it without one (#4711)', () => {
+    // Environment is a Session projection: a Session with an empty binding is
+    // still configurable here, while no Session has nothing to project. The
+    // capability remains available in Workspace for the profile library.
+    expect(entryIds()).toContain('env');
+    expect(entryIds({ session: null })).not.toContain('env');
   });
 
   it('lists Claude Code now that it contributes a real Peek (#1120)', () => {

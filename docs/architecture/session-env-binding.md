@@ -63,7 +63,13 @@ Sessions only, and an existing Session changes only through its own binding
 | `server.session.env.binding.reapply` | Server | re-resolve desired profiles at a new revision; `expected_revision` is a durable compare-and-swap |
 | `agent.session.env.binding.set` | Agent | materialize one revision (profiles + snapshots) |
 | `agent.session.env.binding.get` | Agent | observed state for one Session |
+| `server.session.env.effective.get` | Server | value-free applied-variable observation for one Session |
+| `agent.session.env.effective.get` | Agent | authoritative observation of managed keys, provenance and availability |
 | `server.agent.session-env-binding` | Agent → Server | one-way reconnect report of observed state |
+
+The two effective-observation units are reads. They never mutate the binding,
+never read the latest Profile content in place of the materialized record, and
+never enumerate the Agent's inherited or global environment.
 
 `server.session.env.apply|unset` remain as compatibility adapters for the
 shipped Web client. They translate to a whole-binding replacement in
@@ -112,6 +118,66 @@ Three layers, deliberately not conflated:
 The tmux Session environment is shared by the Session and is the initial
 environment for processes created later. It is never presented as evidence
 that an already-running process changed.
+
+## Effective environment observation (#4711)
+
+The binding wire is deliberately value-free. A user who needs to know what the
+Session is actually running asks the **effective observation**, which is owned by
+the same Agent materialization record and tmux Session:
+
+- **Scope.** Only keys the binding manages are eligible. A key the Session
+  merely inherited from the Agent is not a Session override and is never listed.
+  There is no API to enumerate the Agent's process environment.
+- **Revision consistency.** The answer carries the applied revision, the shell
+  revision the Agent actually observed, an observation timestamp, the observed
+  status and the shell when one exists. It is derived from the durable record
+  plus `tmux show-environment`; the latest Profile content is not a substitute
+  for a missing observation.
+- **Availability.** Each key reports `available`, `empty` (an explicitly empty
+  value), `redacted`, `absent` (the binding manages it but tmux no longer holds
+  it) or `error`. A present-but-hidden value is `redacted`, never omitted.
+- **Provenance.** The materialization record stores which Profile last set each
+  managed key at that revision. A record written before this field existed
+  reports `unknown`; the Agent never guesses provenance from current content.
+- **Deny by default.** `include_values` asks the Agent to consider returning
+  display values; it does not grant them. A value is emitted only for an exact
+  key named by the Agent's operator-configured
+  `[session_env] value_allowlist`, and only after the Agent's own tmux read. The
+  allowlist is exact-name only: there is no prefix match, wildcard or key-name
+  heuristic, and redaction happens at the Agent before the Server relay. The
+  Browser cannot widen the allowlist, and the Server does not synthesize values.
+- **Unbound vs untrusted.** No durable record is a verified `unbound` answer
+  (`bound: false`, status `unbound`). A record that exists but cannot be read or
+  parsed is also `bound: false` but carries an explicit error and status
+  `error`; it is never presented as an empty binding or as a new first use.
+- **Access.** The Server answers only an authenticated caller and only for a
+  Session in its registry, addressed by the canonical `agent:session` identity.
+  The request does not let a browser select an Agent by hint.
+
+Freshness and convergence are two axes, and neither is derived from the other.
+A Profile whose current content hash differs from the content hash materialized
+at the applied revision makes the binding `outdated` (source freshness). The
+observed revision/shell revision and status describe runtime convergence. “In
+sync with an update available” is a coherent state; only an explicit Reapply
+advances the materialized revision.
+
+### Client invalidation
+
+The Server pushes two identity-only notifications; neither is a content or
+secret channel:
+
+| Wire | Payload | Meaning |
+|---|---|---|
+| `server.env.changed` | profile name/source/agent id | a Profile was written or deleted; previews and binding freshness may be stale |
+| `server.session.env.changed` | Session id, desired/observed revision, coarse status | a binding revision or Agent observation moved; re-read the Session units |
+
+The first-party Web keeps **one Session-keyed Environment state controller**
+(`capabilities/env/state/sessionEnvironmentStore.ts`) shared by the Context
+Capsule disclosure, the Peek and the Workspace. It runs one canonical
+`PullController` per Session (no per-view poll), coalesces invalidations,
+fences a retired Session's late answer, and gates mutations while the binding
+is unread or the connection is offline. Profile previews are keyed to a content
+generation so an identity-stable file rewrite cannot leave a stale preview.
 
 ## Session-addressed operations (#4080)
 
@@ -234,11 +300,18 @@ Each Session has a directory under `<agent>/env-bindings/<session>/`
 (mode `0700`; files mode `0600`):
 
 ```text
-binding.json       observed revision, materialized profiles, managed baseline
+binding.json       observed revision, materialized profiles, managed baseline,
+                   key→Profile provenance (names only, never values)
 env-runtime.sh     the shell overlay (exports/unsets for managed keys only)
 revision           the revision the overlay represents
 shell-revision     the revision the interactive shell last reported applying
 ```
+
+The provenance map is value-free: it records which Profile ref last set each
+managed key at the applied revision, so an effective observation can report
+`profile` or `unknown` without inferring from current Profile content. The
+baseline and overlay retain the secret-bearing role described above; no new
+durable copy of profile content is introduced for observation.
 
 The directory name is the Session name, and that name is also the tmux identity.
 On a case-insensitive filesystem (macOS APFS folds case and normalization), two
@@ -413,6 +486,22 @@ convergence status is synthesized from the desired revision alone.
   removed file, Session-scoped query, reconnect report filtering, and the
   revision compare-and-swap (a stale writer is refused with no durable change
   and no Agent dispatch; concurrent store writers have exactly one winner).
+- `crates/nession-agent/src/tmux/env.rs` `effective_observation_*` and
+  `a_legacy_record_without_provenance_*`: default redaction (synthetic canaries
+  never on the wire), exact-name allowlist reveal, absent/empty distinction,
+  unbound vs untrusted records, and `unknown` provenance for a pre-#4711 record.
+- `crates/nession-server/src/server/handler/tests/server_session_env_effective_v1.rs`:
+  unauthenticated/unknown-Session refusal, Agent relay, value request forwarded
+  without a Server-side grant, and an Agent answer without an observation.
+- `crates/nession-server/src/server/web_client_registry.rs` tests: the two
+  invalidation wires carry identities/versions only and never content.
+- `web/src/capabilities/env/__tests__/integration/sessionEnvironmentShared.test.tsx`
+  and `useSessionEnvBinding.test.ts`: one Session-keyed read for two surfaces,
+  profile/Session invalidation refresh, and a retired Session's late answer not
+  publishing under the new Session.
+- `web/src/capabilities/env/components/__tests__/integration/EnvironmentPeek.test.tsx`:
+  Peek summary/destinations, empty binding, unavailable refusal and offline
+  mutation gating.
 - `crates/nession-agent/src/extension.rs` and the protocol Gates: the manifest
   advertises the units it serves and the generated bindings do not drift.
 

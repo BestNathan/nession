@@ -100,6 +100,13 @@ impl ConnectionHandler {
                 // `server.session.env.binding.reapply` is what advances one.
                 // The response keeps the old fields for the shipped Web client,
                 // always empty because nothing was re-sourced.
+                //
+                // Other clients (another tab, MCP) still need to learn that the
+                // source changed. The notification carries the file identity
+                // only, so freshness/preview invalidation does not create a
+                // second content channel (#4711).
+                self.web_client_registry
+                    .broadcast_env_changed(&name, source, agent_id.as_deref());
                 Ok(env_write_reply(
                     &msg.id,
                     ClientEnvWriteResponsePayload {

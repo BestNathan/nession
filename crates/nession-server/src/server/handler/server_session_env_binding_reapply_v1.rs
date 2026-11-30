@@ -70,6 +70,18 @@ impl ConnectionHandler {
                     }
                 }
                 let binding = self.session_binding_state(&session_id).await;
+                self.web_client_registry.broadcast_session_env_changed(
+                    &session_id,
+                    Some(binding.desired_revision),
+                    binding
+                        .observed
+                        .as_ref()
+                        .map(|observed| observed.applied_revision),
+                    binding
+                        .observed
+                        .as_ref()
+                        .map(|observed| observed.status.as_str()),
+                );
                 return Ok(session_env_binding_reply(
                     &msg.id,
                     "server.session.env.binding.reapply",
@@ -94,17 +106,31 @@ impl ConnectionHandler {
             .set_session_binding(&session_id, &refs, "reapply", expected_revision)
             .await
         {
-            Ok((warnings, error, binding)) => Ok(session_env_binding_reply(
-                &msg.id,
-                "server.session.env.binding.reapply",
-                ClientSessionEnvBindingResponsePayload {
-                    success: error.is_none(),
-                    binding: Some(binding),
-                    warnings,
-                    error,
-                    refusal: None,
-                },
-            )),
+            Ok((warnings, error, binding)) => {
+                self.web_client_registry.broadcast_session_env_changed(
+                    &session_id,
+                    Some(binding.desired_revision),
+                    binding
+                        .observed
+                        .as_ref()
+                        .map(|observed| observed.applied_revision),
+                    binding
+                        .observed
+                        .as_ref()
+                        .map(|observed| observed.status.as_str()),
+                );
+                Ok(session_env_binding_reply(
+                    &msg.id,
+                    "server.session.env.binding.reapply",
+                    ClientSessionEnvBindingResponsePayload {
+                        success: error.is_none(),
+                        binding: Some(binding),
+                        warnings,
+                        error,
+                        refusal: None,
+                    },
+                ))
+            }
             Err(error) => Ok(session_env_binding_reply(
                 &msg.id,
                 "server.session.env.binding.reapply",

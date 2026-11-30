@@ -7,10 +7,16 @@ import { WIRE as SESSION_ENV_APPLY_WIRE } from '@/generated/protocol/core/server
 import { WIRE as SESSION_ENV_BINDING_GET_WIRE } from '@/generated/protocol/core/server-session-env-binding-get/v1';
 import { WIRE as SESSION_ENV_BINDING_REAPPLY_WIRE } from '@/generated/protocol/core/server-session-env-binding-reapply/v1';
 import { WIRE as SESSION_ENV_BINDING_SET_WIRE } from '@/generated/protocol/core/server-session-env-binding-set/v1';
+import { WIRE as SESSION_ENV_EFFECTIVE_GET_WIRE } from '@/generated/protocol/core/server-session-env-effective-get/v1';
 import { WIRE as SESSION_ENV_QUERY_WIRE } from '@/generated/protocol/core/server-session-env-query/v1';
 import { WIRE as SESSION_ENV_UNSET_WIRE } from '@/generated/protocol/core/server-session-env-unset/v1';
-import type { TransportPlugin, PluginSurface } from '@/platform/socket/types';
 import type {
+  ConnectionState,
+  TransportPlugin,
+  PluginSurface,
+} from '@/platform/socket/types';
+import type {
+  EnvChangedEvent,
   EnvDeleteResponse,
   EnvFileRef,
   EnvGetResponse,
@@ -18,9 +24,16 @@ import type {
   EnvWriteResponse,
   SessionEnvActiveResponse,
   SessionEnvBindingResponse,
+  SessionEnvChangedEvent,
+  SessionEnvEffectiveResponse,
   SessionEnvQueryResponse,
   SessionEnvResponse,
 } from './types';
+
+/** Notification wires this plugin consumes (#4711). Declared beside the
+ *  generated operation wires it sends; neither carries content. */
+const ENV_CHANGED_WIRE = 'server.env.changed';
+const SESSION_ENV_CHANGED_WIRE = 'server.session.env.changed';
 
 /**
  * env capability — `server.env.list|get|write|delete` plus the per-session
@@ -34,21 +47,128 @@ export class EnvPlugin implements TransportPlugin {
 
   private connection: PluginSurface | null = null;
   private generation = 0;
+  private profileListeners = new Set<(event: EnvChangedEvent) => void>();
+  private sessionListeners = new Set<(event: SessionEnvChangedEvent) => void>();
+  private connectionListeners = new Set<(state: ConnectionState) => void>();
+  /** Bumped on every profile identity change; preview caches key on it. */
+  private contentVersionValue = 0;
 
   /**
    * Bind the plugin to a connection. A later install replaces an earlier
    * binding (same instance, new surface — StrictMode remount); the returned
    * teardown is generation-guarded so a stale release can never detach the
    * newer binding.
+   *
+   * The two invalidation notifications are subscribed here, once per physical
+   * install: they carry identities/versions only, so a client learns that a
+   * re-read is due without the Server opening a second content channel.
    */
   install(connection: PluginSurface): () => void {
     const generation = ++this.generation;
     this.connection = connection;
+    const unsubscribers = [
+      connection.subscribe(ENV_CHANGED_WIRE, (payload) => {
+        if (this.generation !== generation) {
+          return;
+        }
+        const event = parseEnvChanged(payload);
+        if (!event) {
+          return;
+        }
+        this.publishProfileChange(event);
+      }),
+      connection.subscribe(SESSION_ENV_CHANGED_WIRE, (payload) => {
+        if (this.generation !== generation) {
+          return;
+        }
+        const event = parseSessionEnvChanged(payload);
+        if (event) {
+          this.emitSessionChange(event);
+        }
+      }),
+      connection.onConnectionStateChange((state) => {
+        if (this.generation !== generation) {
+          return;
+        }
+        this.emitConnection(state);
+      }),
+    ];
+    // A surface can be installed after a capability surface mounted (the
+    // fixture route installs it in the shell, while a child hook may attach
+    // first). Announce the now-known state so a controller that started
+    // disabled re-enables and reads; the event is idempotent.
+    this.emitConnection(connection.connectionState);
     return () => {
       if (this.generation === generation && this.connection === connection) {
         this.connection = null;
+        this.emitConnection('disconnected');
+        for (const unsubscribe of unsubscribers) {
+          unsubscribe();
+        }
       }
     };
+  }
+
+  /** Physical connection state, for surfaces that disable mutations offline. */
+  get connectionState(): ConnectionState {
+    return this.connection?.connectionState ?? 'disconnected';
+  }
+
+  /** A monotonically increasing profile-content generation. */
+  get contentVersion(): number {
+    return this.contentVersionValue;
+  }
+
+  subscribeProfileChanges(listener: (event: EnvChangedEvent) => void): () => void {
+    this.profileListeners.add(listener);
+    return () => {
+      this.profileListeners.delete(listener);
+    };
+  }
+
+  subscribeSessionChanges(listener: (event: SessionEnvChangedEvent) => void): () => void {
+    this.sessionListeners.add(listener);
+    return () => {
+      this.sessionListeners.delete(listener);
+    };
+  }
+
+  subscribeConnection(listener: (state: ConnectionState) => void): () => void {
+    this.connectionListeners.add(listener);
+    return () => {
+      this.connectionListeners.delete(listener);
+    };
+  }
+
+  /**
+   * Report a profile change made by this client.
+   *
+   * The Server broadcasts the same identity to every authenticated client, so
+   * this is a local fast path for surfaces whose mutation response returned
+   * before the push (and for fixtures that do not run a Server). It carries no
+   * content, and duplicate invalidations coalesce.
+   */
+  markProfileChanged(event: EnvChangedEvent): void {
+    this.publishProfileChange(event);
+  }
+
+  private publishProfileChange(event: EnvChangedEvent): void {
+    this.contentVersionValue += 1;
+    for (const listener of this.profileListeners) {
+      listener(event);
+    }
+  }
+
+  private emitSessionChange(event: SessionEnvChangedEvent): void {
+    for (const listener of this.sessionListeners) {
+      listener(event);
+    }
+  }
+
+  private emitConnection(state: ConnectionState): void {
+    for (const listener of this.connectionListeners) {
+      listener(state);
+    }
   }
 
   /** List all environment-variable files visible to the server. */
@@ -149,6 +269,23 @@ export class EnvPlugin implements TransportPlugin {
   }
 
   /**
+   * Read what the Agent has actually applied to one Session (#4711).
+   *
+   * `includeValues` defaults to false. Even when true, the Agent returns a
+   * value only for a key its operator explicitly allowlisted; the browser is
+   * not the security boundary.
+   */
+  async getSessionEnvEffective(
+    sessionId: string,
+    includeValues = false,
+  ): Promise<SessionEnvEffectiveResponse> {
+    return this.requireConnection().request<SessionEnvEffectiveResponse>(
+      SESSION_ENV_EFFECTIVE_GET_WIRE,
+      { session_id: sessionId, include_values: includeValues },
+    );
+  }
+
+  /**
    * Re-resolve the currently desired profiles at a new revision. This is the
    * only ordinary path that applies a profile edit to an existing Session.
    * `expectedRevision` has the same compare-and-swap meaning as `set`.
@@ -188,4 +325,41 @@ export class EnvPlugin implements TransportPlugin {
     }
     return this.connection;
   }
+}
+
+function recordOf(payload: unknown): Record<string, unknown> | null {
+  return typeof payload === 'object' && payload !== null
+    ? (payload as Record<string, unknown>)
+    : null;
+}
+
+function parseEnvChanged(payload: unknown): EnvChangedEvent | null {
+  const record = recordOf(payload);
+  const name = record?.name;
+  const source = record?.source;
+  if (typeof name !== 'string' || name === '' || (source !== 'server' && source !== 'agent')) {
+    return null;
+  }
+  const agentId = record?.agent_id;
+  return {
+    name,
+    source,
+    agent_id: typeof agentId === 'string' ? agentId : null,
+  };
+}
+
+function parseSessionEnvChanged(payload: unknown): SessionEnvChangedEvent | null {
+  const record = recordOf(payload);
+  const sessionId = record?.session_id;
+  if (typeof sessionId !== 'string' || sessionId === '') {
+    return null;
+  }
+  const version = (value: unknown) => (typeof value === 'number' ? value : null);
+  const status = record?.status;
+  return {
+    session_id: sessionId,
+    desired_revision: version(record?.desired_revision),
+    observed_revision: version(record?.observed_revision),
+    status: typeof status === 'string' ? status : null,
+  };
 }

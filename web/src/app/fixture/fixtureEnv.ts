@@ -1,5 +1,5 @@
 import { manifestsOf, ProtocolDirectory } from '@/platform/protocol';
-import type { PluginSurface } from '@/platform/socket/types';
+import type { PluginSurface, SocketMessage } from '@/platform/socket/types';
 import type {
   ActiveEnvFile,
   EnvFileInfo,
@@ -10,6 +10,7 @@ import type {
   EnvWriteResponse,
   SessionEnvActiveResponse,
   SessionEnvBindingResponse,
+  SessionEnvEffectiveObservation,
 } from '@/capabilities/env';
 import { WIRE as ENV_LIST_WIRE } from '@/generated/protocol/core/server-env-list/v1';
 import { WIRE as ENV_GET_WIRE } from '@/generated/protocol/core/server-env-get/v1';
@@ -18,6 +19,7 @@ import { WIRE as SESSION_ENV_ACTIVE_WIRE } from '@/generated/protocol/core/serve
 import { WIRE as SESSION_ENV_BINDING_GET_WIRE } from '@/generated/protocol/core/server-session-env-binding-get/v1';
 import { WIRE as SESSION_ENV_BINDING_SET_WIRE } from '@/generated/protocol/core/server-session-env-binding-set/v1';
 import { WIRE as SESSION_ENV_BINDING_REAPPLY_WIRE } from '@/generated/protocol/core/server-session-env-binding-reapply/v1';
+import { WIRE as SESSION_ENV_EFFECTIVE_GET_WIRE } from '@/generated/protocol/core/server-session-env-effective-get/v1';
 import { FIXTURE_AGENTS, FIXTURE_SELECTED_ID } from './fixtureData';
 
 /**
@@ -427,12 +429,61 @@ export interface FixtureEnvControl {
   releaseList: () => void;
   /** True while the held first list is waiting to be released. */
   isHeld: () => boolean;
+  /**
+   * Simulate another client committing a binding revision (#4711 SC-05). The
+   * next `server.session.env.changed` invalidation makes the open surface
+   * re-read without a remount.
+   */
+  applyExternalBinding: (
+    refs: EnvFileRef[],
+    revision: number,
+    status: string,
+  ) => void;
+  /** Simulate another client's profile write/delete invalidation. */
+  emitProfileChanged: (event: {
+    name: string;
+    source: EnvSource;
+    agent_id?: string | null;
+  }) => void;
 }
 
 /** #3444: deferred Session A binding reply, controlled from Playwright. */
 export interface FixtureDeferredBindingControl {
   releaseBinding: () => void;
   isHeld: () => boolean;
+}
+
+/**
+ * The Environment capability's applied observation for the fixture binding
+ * (#4711). It is derived from the observed half only — this fixture has no
+ * deeper Agent record — so provenance is honestly `unknown` and every value is
+ * redacted. Nothing here invents a value from the current Profile content.
+ */
+function effectiveFor(binding: SessionEnvBindingResponse): SessionEnvEffectiveObservation {
+  const current = binding.binding;
+  const observed = current?.observed;
+  if (!current || !observed) {
+    return {
+      bound: false,
+      applied_revision: 0,
+      observed_at: 1756425600,
+      status: 'unbound',
+      keys: [],
+    };
+  }
+  return {
+    bound: true,
+    applied_revision: observed.applied_revision,
+    observed_at: 1756425600,
+    status: observed.status,
+    shell: observed.shell ?? null,
+    shell_revision: observed.shell_revision ?? null,
+    keys: observed.managed_keys.map((key) => ({
+      key,
+      availability: 'redacted',
+      provenance: 'unknown',
+    })),
+  };
 }
 
 /** Read one mutable `env=race` profile, including a just-imported one. */
@@ -496,10 +547,134 @@ function raceEnvWrite(
   return { success: true };
 }
 
+interface FixtureEnvState {
+  scenario: string;
+  race: boolean;
+  deferredBinding: boolean;
+  files: EnvFileInfo[];
+  contents: Map<string, string>;
+  binding: SessionEnvBindingResponse;
+  holdNextList: boolean;
+  releaseHeldList: (() => void) | null;
+  releaseHeldBinding: (() => void) | null;
+}
+
+/** One fixture request, answered from the mutable scenario state. */
+function requestFixtureEnv<T>(
+  state: FixtureEnvState,
+  type: string,
+  payload: Record<string, unknown>,
+): Promise<T> {
+  if (type === ENV_LIST_WIRE) {
+    if (state.holdNextList) {
+      state.holdNextList = false;
+      const snapshot: EnvListResponse = { files: [...state.files] };
+      return new Promise<EnvListResponse>((resolve) => {
+        state.releaseHeldList = () => resolve(snapshot);
+      }) as Promise<T>;
+    }
+    return Promise.resolve({ files: [...state.files] } as T);
+  }
+  if (type === ENV_GET_WIRE) {
+    return Promise.resolve(
+      (state.race
+        ? raceEnvContent(state.contents, payload)
+        : contentFor(payload)) as T,
+    );
+  }
+  if (type === ENV_WRITE_WIRE && state.race) {
+    return Promise.resolve(raceEnvWrite(state.files, state.contents, payload) as T);
+  }
+  if (type === SESSION_ENV_ACTIVE_WIRE) {
+    return Promise.resolve(activeFor(payload.session_id) as T);
+  }
+  if (type === SESSION_ENV_BINDING_GET_WIRE) {
+    if (state.scenario === 'unavailable') {
+      return Promise.reject(new Error('Agent did not report the Session environment'));
+    }
+    return Promise.resolve(state.binding as T);
+  }
+  if (type === SESSION_ENV_EFFECTIVE_GET_WIRE) {
+    if (state.scenario === 'unavailable') {
+      return Promise.reject(
+        new Error('Agent did not report the effective Session environment'),
+      );
+    }
+    return Promise.resolve({
+      session_id: String(payload.session_id ?? FIXTURE_SELECTED_ID),
+      success: true,
+      effective: effectiveFor(state.binding),
+    } as T);
+  }
+  if (type === SESSION_ENV_BINDING_SET_WIRE) {
+    const refs = Array.isArray(payload.profiles)
+      ? (payload.profiles as EnvFileRef[])
+      : [];
+    const next = afterSet(state.binding, refs);
+    if (state.deferredBinding && payload.session_id === FIXTURE_SELECTED_ID) {
+      // The response is held while the user changes the active Session; the
+      // original Server mutation still belongs exclusively to A.
+      return new Promise<T>((resolve) => {
+        state.releaseHeldBinding = () => {
+          state.binding = next;
+          resolve({ ...next, warnings: ['A-only late warning'] } as T);
+        };
+      });
+    }
+    state.binding = next;
+    return Promise.resolve(state.binding as T);
+  }
+  if (type === SESSION_ENV_BINDING_REAPPLY_WIRE) {
+    state.binding = afterReapply(state.binding);
+    return Promise.resolve(state.binding as T);
+  }
+  return Promise.reject(new Error(`fixture env surface does not answer ${type}`));
+}
+
+/** Install the route's review controls; they are outside the product. */
+function installFixtureEnvControls(
+  state: FixtureEnvState,
+  emit: (type: string, payload: unknown) => void,
+): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  if (state.deferredBinding) {
+    (window as Window & { fixtureEnvBinding?: FixtureDeferredBindingControl }).fixtureEnvBinding = {
+      releaseBinding: () => {
+        state.releaseHeldBinding?.();
+        state.releaseHeldBinding = null;
+      },
+      isHeld: () => state.releaseHeldBinding !== null,
+    };
+  }
+  (window as Window & { fixtureEnv?: FixtureEnvControl }).fixtureEnv = {
+    releaseList: () => {
+      state.releaseHeldList?.();
+      state.releaseHeldList = null;
+    },
+    isHeld: () => state.releaseHeldList !== null,
+    applyExternalBinding: (refs, revision, status) => {
+      state.binding = bindingState(refs, revision, revision, {
+        status,
+        shell: 'bash',
+        shellRevision: status === 'pending_shell' ? null : revision,
+        lastError: null,
+        outdated: false,
+      });
+      emit('server.session.env.changed', {
+        session_id: FIXTURE_SELECTED_ID,
+        desired_revision: revision,
+        observed_revision: revision,
+        status,
+      });
+    },
+    emitProfileChanged: (event) => emit('server.env.changed', event),
+  };
+}
+
 export function fixtureEnvSurface(search: string): PluginSurface {
   const scenario = new URLSearchParams(search).get('env') ?? 'profiles';
-  const race = scenario === 'race';
-  const deferredBinding = scenario === 'deferred-binding';
   const files: EnvFileInfo[] = scenario === 'empty'
     ? []
     : scenario === 'warnings'
@@ -517,41 +692,44 @@ export function fixtureEnvSurface(search: string): PluginSurface {
       var_count: 1,
     });
   }
-  // The binding is the one mutable piece: SET and REAPPLY change the revision
-  // this surface answers from then on.
-  let binding = bindingFor(scenario);
-  // Only `env=race` mutates the list and accepts writes: the Case needs an
-  // import that really adds a Profile and a first list answer that can settle
-  // after it. Every other scenario keeps the stateless read-only answers.
-  const contents = new Map<string, string>([
-    ['server::staging.env', STAGING_CONTENT],
-    ['server::shared.env', SHARED_CONTENT],
-    ['agent:devbox-01:prod.env', PROD_CONTENT],
-    ['agent:devbox-01:local.env', LOCAL_CONTENT],
-  ]);
-  let holdNextList = race;
-  let releaseHeldList: (() => void) | null = null;
-  let releaseHeldBinding: (() => void) | null = null;
+  const state: FixtureEnvState = {
+    scenario,
+    race: scenario === 'race',
+    deferredBinding: scenario === 'deferred-binding',
+    files,
+    // Only `env=race` mutates the list and accepts writes: the Case needs an
+    // import that really adds a Profile and a first list answer that can settle
+    // after it. Every other scenario keeps the stateless read-only answers.
+    contents: new Map<string, string>([
+      ['server::staging.env', STAGING_CONTENT],
+      ['server::shared.env', SHARED_CONTENT],
+      ['agent:devbox-01:prod.env', PROD_CONTENT],
+      ['agent:devbox-01:local.env', LOCAL_CONTENT],
+    ]),
+    binding: bindingFor(scenario),
+    holdNextList: scenario === 'race',
+    releaseHeldList: null,
+    releaseHeldBinding: null,
+  };
 
-  if (deferredBinding && typeof window !== 'undefined') {
-    (window as Window & { fixtureEnvBinding?: FixtureDeferredBindingControl }).fixtureEnvBinding = {
-      releaseBinding: () => {
-        releaseHeldBinding?.();
-        releaseHeldBinding = null;
-      },
-      isHeld: () => releaseHeldBinding !== null,
-    };
-  }
-
-  if (race && typeof window !== 'undefined') {
-    (window as Window & { fixtureEnv?: FixtureEnvControl }).fixtureEnv = {
-      releaseList: () => {
-        releaseHeldList?.();
-        releaseHeldList = null;
-      },
-      isHeld: () => releaseHeldList !== null,
-    };
-  }
+  // The fixture's own notification channel (#4711): another client's mutation
+  // reaches the open surface exactly as the Server's identity-only invalidation
+  // would, and the capability re-reads through the same controller.
+  const subscriptions = new Map<
+    string,
+    Set<(payload: unknown, raw: SocketMessage) => void>
+  >();
+  const emit = (type: string, payload: unknown): void => {
+    for (const handler of subscriptions.get(type) ?? []) {
+      handler(payload, {
+        msg_type: type,
+        id: '',
+        timestamp: Date.now(),
+        payload,
+      });
+    }
+  };
+  installFixtureEnvControls(state, emit);
 
   // The real directory is filled from the agent list; the fixture fills the
   // same directory from the same FIXTURE_AGENTS the rest of the route renders
@@ -563,60 +741,16 @@ export function fixtureEnvSurface(search: string): PluginSurface {
     connectionState: 'connected',
     protocols,
     request<T>(type: string, payload: Record<string, unknown>): Promise<T> {
-      if (type === ENV_LIST_WIRE) {
-        if (holdNextList) {
-          holdNextList = false;
-          const snapshot: EnvListResponse = { files: [...files] };
-          return new Promise<EnvListResponse>((resolve) => {
-            releaseHeldList = () => resolve(snapshot);
-          }) as Promise<T>;
-        }
-        return Promise.resolve({ files: [...files] } as T);
-      }
-      if (type === ENV_GET_WIRE) {
-        return Promise.resolve(
-          (race ? raceEnvContent(contents, payload) : contentFor(payload)) as T,
-        );
-      }
-      if (type === ENV_WRITE_WIRE && race) {
-        return Promise.resolve(raceEnvWrite(files, contents, payload) as T);
-      }
-      if (type === SESSION_ENV_ACTIVE_WIRE) {
-        return Promise.resolve(activeFor(payload.session_id) as T);
-      }
-      if (type === SESSION_ENV_BINDING_GET_WIRE) {
-        if (scenario === 'unavailable') {
-          return Promise.reject(new Error('Agent did not report the Session environment'));
-        }
-        return Promise.resolve(binding as T);
-      }
-      if (type === SESSION_ENV_BINDING_SET_WIRE) {
-        const refs = Array.isArray(payload.profiles)
-          ? (payload.profiles as EnvFileRef[])
-          : [];
-        const next = afterSet(binding, refs);
-        if (deferredBinding && payload.session_id === FIXTURE_SELECTED_ID) {
-          // The response is held while the user changes the active Session;
-          // the original Server mutation still belongs exclusively to A.
-          return new Promise<T>((resolve) => {
-            releaseHeldBinding = () => {
-              binding = next;
-              resolve({ ...next, warnings: ['A-only late warning'] } as T);
-            };
-          });
-        }
-        binding = next;
-        return Promise.resolve(binding as T);
-      }
-      if (type === SESSION_ENV_BINDING_REAPPLY_WIRE) {
-        binding = afterReapply(binding);
-        return Promise.resolve(binding as T);
-      }
-      return Promise.reject(new Error(`fixture env surface does not answer ${type}`));
+      return requestFixtureEnv<T>(state, type, payload);
     },
     send(): void {},
-    subscribe(): () => void {
-      return () => {};
+    subscribe(type: string, handler: (payload: unknown, raw: SocketMessage) => void): () => void {
+      const handlers = subscriptions.get(type) ?? new Set();
+      handlers.add(handler);
+      subscriptions.set(type, handlers);
+      return () => {
+        handlers.delete(handler);
+      };
     },
     onBinary(): () => void {
       return () => {};
