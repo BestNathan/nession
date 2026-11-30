@@ -388,7 +388,10 @@ async fn integration_session_update_message_format() {
             5,
             2,
             Some("claude"),
-            Some("instance-1"),
+            nession_agent::connection::SessionUpdateIdentity {
+                instance_id: Some("instance-1"),
+                ..nession_agent::connection::SessionUpdateIdentity::default()
+            },
         )
         .expect("session update failed");
 

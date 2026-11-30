@@ -28,6 +28,12 @@ export type AgentSessionActivityPayload = { agent_id: string, session_name: stri
  */
 instance_id: string, 
 /**
+ * Verified tmux server instance hosting the Session (#4601). Absent for a
+ * primary-only Agent; an Activity report for another server scope is
+ * refused by the Server once scoped inventory is enabled.
+ */
+server_instance_id?: string | null, 
+/**
  * Agent-process epoch. A restarted Agent has a new epoch and its
  * generation counter may restart at 1 without being read as stale.
  */
@@ -54,6 +60,12 @@ export type AgentSessionActivityCall = { agent_id: string, session_name: string,
  * refused; a same-name recreation never inherits Activity.
  */
 instance_id: string, 
+/**
+ * Verified tmux server instance hosting the Session (#4601). Absent for a
+ * primary-only Agent; an Activity report for another server scope is
+ * refused by the Server once scoped inventory is enabled.
+ */
+server_instance_id?: string | null, 
 /**
  * Agent-process epoch. A restarted Agent has a new epoch and its
  * generation counter may restart at 1 without being read as stale.

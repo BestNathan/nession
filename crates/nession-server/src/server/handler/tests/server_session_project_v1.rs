@@ -43,6 +43,8 @@ async fn seed_session(h: &mut ConnectionHandler, name: &str) -> SessionInfo {
         created_at: chrono::Utc::now(),
         last_activity: chrono::Utc::now(),
         instance_id: Some("instance-1".to_string()),
+        server_instance_id: None,
+        native_session_id: None,
         metadata: None,
         activity: None,
         activity_epoch: None,

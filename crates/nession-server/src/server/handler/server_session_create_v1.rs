@@ -501,6 +501,11 @@ impl ConnectionHandler {
                             created_at: chrono::Utc::now(),
                             last_activity: chrono::Utc::now(),
                             instance_id: None,
+                            // Scoped identity is reported by the Agent's first
+                            // scoped inventory; this create placeholder has no
+                            // verified server evidence (#4601).
+                            server_instance_id: None,
+                            native_session_id: None,
                             // The Agent's first inventory reports the summary.
                             metadata: None,
                             activity: None,

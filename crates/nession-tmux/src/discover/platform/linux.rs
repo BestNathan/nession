@@ -65,15 +65,36 @@ pub(crate) fn verify_listener(pid: u32, socket: &Path) -> Result<VerifiedFacts, 
     // filesystem inode of the socket file; `stat(2).st_ino` is a different
     // number on Linux. The path row supplies the socket inode, and the
     // process's descriptor table must then hold that exact inode.
-    let inode = socket_inode_for_path(socket)?.ok_or_else(|| {
-        VerifyError::NoListenerAssociation(format!(
+    //
+    // The path can map to more than one kernel inode: a bound socket keeps its
+    // `sun_path` after an unlink and a re-bind, and both rows then carry the
+    // same spelling. The listener association is proven by the *answering*
+    // process holding one of them, so require exactly one held inode rather
+    // than treating a stale unheld row as ambiguity. A process holding two is
+    // genuinely ambiguous and stays refused.
+    let inodes = socket_inodes_for_path(socket)?;
+    if inodes.is_empty() {
+        return Err(VerifyError::NoListenerAssociation(format!(
             "{} is not a registered unix socket path in /proc/net/unix",
             socket.display()
-        ))
-    })?;
-    if !process_holds_socket_inode(pid, inode)? {
+        )));
+    }
+    let mut held: Option<u64> = None;
+    for inode in inodes {
+        if process_holds_socket_inode(pid, inode)? {
+            if held.is_some() {
+                return Err(VerifyError::NoListenerAssociation(format!(
+                    "process {pid} holds more than one socket inode bound to {}",
+                    socket.display()
+                )));
+            }
+            held = Some(inode);
+        }
+    }
+    if held.is_none() {
         return Err(VerifyError::NoListenerAssociation(format!(
-            "process {pid} does not hold socket inode {inode}"
+            "process {pid} holds no socket inode bound to {}",
+            socket.display()
         )));
     }
 
@@ -140,9 +161,9 @@ fn read_boot_token() -> Result<String, VerifyError> {
 ///
 /// More than one listening row for the same path is ambiguous evidence and is
 /// refused rather than resolved by taking one of them.
-fn socket_inode_for_path(socket: &Path) -> Result<Option<u64>, VerifyError> {
+fn socket_inodes_for_path(socket: &Path) -> Result<Vec<u64>, VerifyError> {
     let table = read_proc_string("/proc/net/unix")?;
-    let mut matched: Option<u64> = None;
+    let mut matched = Vec::new();
     for line in table.lines().skip(1) {
         let mut fields = line.split_whitespace();
         // Num RefCount Protocol Flags Type St Inode Path
@@ -162,13 +183,9 @@ fn socket_inode_for_path(socket: &Path) -> Result<Option<u64>, VerifyError> {
         if entry_path != socket {
             continue;
         }
-        if matched.is_some_and(|previous| previous != entry_inode) {
-            return Err(VerifyError::NoListenerAssociation(format!(
-                "{} has more than one kernel socket inode",
-                socket.display()
-            )));
+        if !matched.contains(&entry_inode) {
+            matched.push(entry_inode);
         }
-        matched = Some(entry_inode);
     }
     Ok(matched)
 }

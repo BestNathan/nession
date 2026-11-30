@@ -371,13 +371,20 @@ fn now_timestamp() -> u64 {
     chrono::Utc::now().timestamp().unsigned_abs()
 }
 
-/// Extract the tmux session name from a web UI session_id.
-/// Web UI uses "agent_id:session_name" format; strip the prefix if present.
+/// Extract the tmux session name from a legacy web UI session_id.
+///
+/// The canonical codec (#4601) splits on the first colon only and preserves a
+/// name containing colons. A scoped opaque id is **not** a name and is refused
+/// (empty), so the legacy handler answers "not found" instead of guessing a
+/// target; a scoped id is routed only by the per-server slice. A bare value is
+/// the pre-existing tolerance for internal callers that already hold a tmux
+/// name, and is returned unchanged.
 pub(crate) fn extract_session_name(session_id: &str) -> String {
-    session_id
-        .split_once(':')
-        .map(|(_, name)| name.to_string())
-        .unwrap_or_else(|| session_id.to_string())
+    if nession_protocol::contracts::session::v1::is_scoped_session_id(session_id) {
+        return String::new();
+    }
+    crate::session::identity::legacy_session_name(session_id)
+        .unwrap_or_else(|_| session_id.to_string())
 }
 
 /// The wire frame for a `terminal.resize`, carrying the stream position it was
@@ -3271,6 +3278,11 @@ p2p_routes! { ctx, msg_type, payload_value;
                                 foreground_command: None,
                                 working_dir: None,
                                 instance_id: s.instance_id,
+                                // Scoped identity is a later per-server
+                                // inventory projection (#4601); this direct
+                                // legacy view is primary-only.
+                                server_instance_id: None,
+                                native_session_id: None,
                                 // The Agent owns the metadata summary (#4007);
                                 // a direct Agent list answer is the truth here.
                                 metadata: s.metadata,
@@ -7448,8 +7460,28 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_session_name_without_prefix() {
+    fn test_extract_session_name_without_prefix_is_tolerated() {
+        // Internal callers may already hold a tmux name; the scoped-id refusal
+        // is what closes the opaque-id-as-name path.
         assert_eq!(extract_session_name("mysession"), "mysession");
+    }
+
+    #[test]
+    fn test_extract_session_name_refuses_a_scoped_id() {
+        let route = nession_protocol::contracts::session::v1::SessionRoute::scoped(
+            "agent-a",
+            "work",
+            "srv_0123456789abcdef0123456789abcdef",
+            "$42",
+            Some("0f14a5f7-6f2e-4f4b-9a4c-2d3f6c1b8e90".to_string()),
+        );
+        let id =
+            nession_protocol::contracts::session::v1::encode_session_id(&route).expect("encode");
+        assert_eq!(
+            extract_session_name(&id),
+            "",
+            "a scoped id is not a legacy name"
+        );
     }
 
     #[test]

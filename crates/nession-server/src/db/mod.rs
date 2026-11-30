@@ -89,6 +89,8 @@ pub struct SessionRow {
     pub attached_clients: u32,
     pub metadata: String,
     pub instance_id: Option<String>,
+    pub server_instance_id: Option<String>,
+    pub native_session_id: Option<String>,
 }
 
 /// A server-managed env file row (issue #95, part 2).
@@ -1891,6 +1893,8 @@ fn session_active_model(
         attached_clients: Set(i32::try_from(session.attached_clients).unwrap_or(0)),
         metadata: Set(Some(String::new())),
         instance_id: Set(session.instance_id.clone()),
+        server_instance_id: Set(session.server_instance_id.clone()),
+        native_session_id: Set(session.native_session_id.clone()),
     }
 }
 
@@ -1907,6 +1911,8 @@ fn session_upsert_columns() -> OnConflict {
             sessions::Column::AttachedClients,
             sessions::Column::Metadata,
             sessions::Column::InstanceId,
+            sessions::Column::ServerInstanceId,
+            sessions::Column::NativeSessionId,
         ])
         .to_owned()
 }
@@ -1923,6 +1929,8 @@ fn session_row_from_model(m: sessions::Model) -> SessionRow {
         attached_clients: u32::try_from(m.attached_clients).unwrap_or(0),
         metadata: m.metadata.unwrap_or_default(),
         instance_id: m.instance_id,
+        server_instance_id: m.server_instance_id,
+        native_session_id: m.native_session_id,
     }
 }
 
@@ -2085,6 +2093,8 @@ mod tests {
             created_at: chrono::Utc::now(),
             last_activity: chrono::Utc::now(),
             instance_id: None,
+            server_instance_id: None,
+            native_session_id: None,
             metadata: None,
             activity: None,
             activity_epoch: None,

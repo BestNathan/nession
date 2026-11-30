@@ -501,6 +501,14 @@ already tolerate. For example, `AgentAddress.probe_url` (#4618) is an additive
 a peer that omits it is probed through the legacy WS-upgrade compatibility path,
 so mixed-version clients/servers/agents stay compatible without a version bump.
 
+The same rule covers the scoped Session identity (#4601): `server_instance_id`
+and `native_session_id` are additive `Option<String>` fields on the existing
+session contracts, and a peer that omits them keeps the legacy
+`agent_id:session_name` meaning. The canonical route shape, codec and
+name-key migration status are owned by
+[session-identity.md](session-identity.md); do not add a second id codec or a
+private wire convention for it.
+
 The only in-place field rename is the owner-approved **pre-release**
 normalization documented in [Transport field names](#transport-field-names);
 it applies to unpublished contracts only and does not weaken this rule once a
