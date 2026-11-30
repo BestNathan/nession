@@ -100,6 +100,16 @@ impl ConnectionHandler {
                 .and_then(serde_json::Value::as_str)
                 .filter(|id| !id.is_empty())
                 .map(std::string::ToString::to_string),
+            server_instance_id: payload
+                .get("server_instance_id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(std::string::ToString::to_string),
+            native_session_id: payload
+                .get("native_session_id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map(std::string::ToString::to_string),
             // An incremental state report carries no metadata summary; the
             // registry preserves the last one for the same incarnation.
             metadata: None,

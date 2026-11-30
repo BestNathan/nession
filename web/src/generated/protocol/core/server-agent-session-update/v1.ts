@@ -43,7 +43,16 @@ foreground_command?: string | null,
 /**
  * Durable tmux Session instance identity. See `SessionInfo::instance_id`.
  */
-instance_id?: string | null, };
+instance_id?: string | null, 
+/**
+ * Verified tmux server instance hosting this Session (#4601). Opaque
+ * `srv_…` id; absent from an Agent that predates scoped inventory.
+ */
+server_instance_id?: string | null, 
+/**
+ * Native tmux session id (`$N`) scoped to `server_instance_id` (#4601).
+ */
+native_session_id?: string | null, };
 
 // ── Operations ──
 
@@ -70,7 +79,16 @@ foreground_command?: string | null,
 /**
  * Durable tmux Session instance identity. See `SessionInfo::instance_id`.
  */
-instance_id?: string | null, };
+instance_id?: string | null, 
+/**
+ * Verified tmux server instance hosting this Session (#4601). Opaque
+ * `srv_…` id; absent from an Agent that predates scoped inventory.
+ */
+server_instance_id?: string | null, 
+/**
+ * Native tmux session id (`$N`) scoped to `server_instance_id` (#4601).
+ */
+native_session_id?: string | null, };
 
 /**
  * No response alias: the catalog declares no response shape for this unit.

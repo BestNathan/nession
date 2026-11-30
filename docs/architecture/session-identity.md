@@ -1,0 +1,145 @@
+# Scoped Session identity (#4601)
+
+> Requirement: [GitHub #4601](https://github.com/BestNathan/nession/issues/4601).
+> Related owners: [protocol.md](protocol.md) (Protocol Kernel evolution),
+> [session-tmux-sdk-ownership.md](session-tmux-sdk-ownership.md) (Session/tmux
+> owner chain), [agent-tmux-test-isolation.md](agent-tmux-test-isolation.md)
+> (the canonical Test Runtime exclusion this identity must never cross).
+
+This document is the canonical owner of the **typed Session route** and its
+wire/database compatibility rules. It does not own the tmux server probe (that
+is the Agent `TmuxServerRegistry` and the SDK's read-only discovery) or the
+per-server runtime routing (a later slice of #4601).
+
+Status: slice B implemented — typed route, canonical codec, Agent/Server
+resolver use, additive protocol fields and additive database columns. An
+external discovered Session is **not published or routable** in this slice; the
+existing primary `agent_id:session_name` projection is unchanged.
+
+## The route
+
+`nession-protocol` `contracts::session::v1` owns one shape:
+
+```text
+SessionRoute {
+    agent_id: String,
+    session_name: String,                 // display label, not identity
+    server_instance_id: Option<String>,   // opaque srv_…, verified by the probe
+    native_session_id: Option<String>,    // tmux $N, scoped to the server
+    session_instance_id: Option<String>,  // @nession_instance_id UUID
+}
+```
+
+Two forms, exactly:
+
+| Form | server/native scope | Meaning |
+|---|---|---|
+| **Legacy** | both absent | the primary Nession Session addressed by `agent_id:session_name` |
+| **Scoped** | both present | one Session on one verified tmux server instance |
+
+A half-scope is invalid. The server instance id must be the opaque
+`srv_` + 32 lowercase-hex form the Agent probe derives; it is never a socket
+path, PID or process-start value. The native id must be tmux's `$<digits>`.
+The incarnation id, when present, must be a lowercase hyphenated UUID. Agent
+ids and display names are bounded and must not contain control characters.
+
+The display name is not identity. Two servers may hold the same name and even
+overlapping native ids; only the route separates them.
+
+## The codec
+
+`encode_session_id` / `decode_session_id` are the only wire-id codec. Consumers
+must not `split(':')` for routing.
+
+- **Legacy** encodes exactly `agent_id:session_name`, preserving existing
+  persistent ids and associations across upgrade. Decoding splits on the
+  **first** colon only, so a Session name may contain colons.
+- **Scoped** encodes a versioned compact JSON object in URL-safe base64 without
+  padding, prefixed `s1_`. It is opaque to clients, deterministic for the same
+  route, and distinct for equal display/native ids on different servers.
+- A value with the `s1_` prefix must decode completely. Bad base64, malformed
+  JSON, an unknown field (including any path-like key), an unsupported version,
+  an invalid scope or a missing scope is a **typed refusal** — never a fallback
+  to the legacy split and never a silent rebinding.
+- A legacy id without a colon is refused. A scoped id is never accepted by the
+  legacy-only parser.
+- The legacy alias resolves only the primary scope (`is_primary_alias_for`);
+  it never falls back to a same-name foreign server.
+
+The Agent adapter (`nession-agent` `session::identity`) resolves legacy ids and
+refuses scoped ids until the per-server runtime can route them; the Agent's
+`extract_session_name` compatibility adapter leaves a refused id untouched
+rather than inventing a name. The Server's `session_agent_and_name` uses the
+same codec and refuses scoped ids until the routing slice lands.
+
+## Protocol compatibility
+
+The additions are **optional fields** on existing v1 contracts, so the unit
+version does not change (see [protocol.md](protocol.md) *Publish a new Contract
+Version*):
+
+| Contract | Added |
+|---|---|
+| `SessionInfo` (P2P list) | `server_instance_id?`, `native_session_id?` |
+| `WebSessionInfo` (Server projection) | `server_instance_id?`, `native_session_id?` |
+| `AgentSessionUpdatePayload` | `server_instance_id?`, `native_session_id?` |
+| `AgentSessionActivityPayload` | `server_instance_id?` |
+
+Older peers ignore unknown optional fields; older Agents omit them. Generated
+Web bindings are regenerated from the Rust contracts (`just codegen`), not
+edited by hand. The Server preserves a known scope on a same-incarnation
+inventory frame that omits it and inherits nothing across a replacement
+incarnation. An Activity level that names a server scope is applied only to
+that exact scope; a legacy/primary level keeps the existing incarnation fence.
+
+## Database compatibility
+
+Migration `m012` adds two nullable columns to the Server's `sessions` recovery
+cache: `server_instance_id` and `native_session_id`. No backfill is attempted:
+a server instance id is only meaningful with the verified live process evidence
+that produced it, and inventing one would turn a cache row into an identity
+claim. Legacy rows and primary-only inventory stay `NULL`. The existing
+`session_id` primary key (the legacy alias) is unchanged, so persisted
+memberships, desired Environment Bindings and history keep resolving.
+
+Reopening an already-migrated database is a no-op and preserves the columns;
+the migration is additive and its `down` only drops the two columns. A rollback
+that disables scoped admission therefore keeps legacy rows and running servers
+intact.
+
+## Name-derived key inventory
+
+This slice centralizes the wire identity codec; it does not yet migrate every
+runtime key. That migration is the consumer slice of #4601. Audit baseline:
+
+| Owner | Key today | Status |
+|---|---|---|
+| Agent `SessionRegistry` map, attach/input/resize | Session name | later slice: typed route key |
+| Agent `SessionWatcher` previous/activity/generation maps | Session name | later slice |
+| Agent `EnvManager` state directories | sanitized Session name | later slice; ambiguous legacy dirs stay read-only |
+| Session metadata store | `@nession_instance_id` UUID | already instance-fenced |
+| Claude binding/history files | Session name + instance UUID | already instance-fenced |
+| Server `SessionRegistry` / DB primary key | `agent_id:session_name` | preserved for primary; scope columns additive |
+| Server Activity commit/pending | `(session_id, instance_id)` + optional scope fence | scope fence added |
+| Web metadata/cache/runtime registry | `session_id` + `instance_id` | primary safe; scoped ids use the codec in the consumer slice |
+| CLI/MCP attach/kill/status | legacy `agent:name` parsing | consumer slice |
+| Terminal stream/relay/P2P payloads | bare Session name | consumer slice |
+
+No code in this slice treats a client-supplied filesystem path as a target.
+The scoped id contains no path field, and unknown fields are refused.
+
+## Verification owners
+
+- `crates/nession-protocol/src/contracts/session/tests.rs` — legacy round
+  trip and name colons, stable/distinct scoped ids, malformed scoped ids with
+  no fallback, unknown-field refusal, incomplete/invalid routes, no
+  path/PID/socket field in the route JSON.
+- `crates/nession-agent/src/session/identity.rs` — Agent legacy adapter,
+  scoped refusal, primary alias.
+- `crates/nession-server/tests/integration/db.rs` — scope round trip, legacy
+  `NULL`, migration reopen idempotence.
+- `crates/nession-server/tests/integration/session_registry.rs` —
+  same-incarnation scope preservation, replacement inheritance refusal,
+  Activity scope fence.
+- `crates/nession-server/src/server/handler/mod.rs` — one canonical
+  `session_agent_and_name` resolver over the protocol codec.

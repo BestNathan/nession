@@ -66,6 +66,20 @@ export interface Session {
    * been asked yet — absence is not an incarnation change.
    */
   instance_id?: string | null;
+  /**
+   * Verified tmux server instance hosting this Session (#4601).
+   *
+   * An opaque `srv_…` id, never a socket path or PID. Absent from a legacy
+   * Agent or a primary-only inventory; when present, `session_id` is still the
+   * legacy primary alias for this release. Scoped ids are decoded by the
+   * canonical protocol codec, never by splitting on `:`.
+   */
+  server_instance_id?: string | null;
+  /**
+   * Native tmux session id (`$N`) scoped to `server_instance_id` (#4601).
+   * It is not a display name and is never used without the server scope.
+   */
+  native_session_id?: string | null;
   /** Server-owned explicit Project membership (#3082); absent when unbound. */
   project_id?: string | null;
   /**

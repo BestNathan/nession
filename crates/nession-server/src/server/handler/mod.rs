@@ -771,10 +771,17 @@ impl ConnectionHandler {
 
     /// Split a wire session id into the Agent and the bare tmux name.
     fn session_agent_and_name(session_id: &str) -> Result<(String, String), String> {
-        let Some((agent_id, session_name)) = session_id.split_once(':') else {
-            return Err("Invalid session_id".to_string());
-        };
-        Ok((agent_id.to_string(), session_name.to_string()))
+        // One canonical codec (#4601). A legacy `agent_id:session_name` splits
+        // on the first colon only; a scoped opaque id is decoded by its owner
+        // and is not routable on this Server until the per-server slice lands.
+        use nession_protocol::contracts::session::v1::{decode_session_id, DecodedSessionId};
+        match decode_session_id(session_id) {
+            Ok(DecodedSessionId::Legacy(route)) => Ok((route.agent_id, route.session_name)),
+            Ok(DecodedSessionId::Scoped(_)) => {
+                Err("scoped Session routes are not routable yet".to_string())
+            }
+            Err(error) => Err(format!("Invalid session_id: {error}")),
+        }
     }
 
     /// Replace a Session's whole Environment Binding (#170).
@@ -1445,6 +1452,8 @@ pub(crate) fn session_to_info(
         foreground_command: s.foreground_command.clone(),
         working_dir: s.working_dir.clone(),
         instance_id: s.instance_id.clone(),
+        server_instance_id: s.server_instance_id.clone(),
+        native_session_id: s.native_session_id.clone(),
         // The Agent's last reported work-context summary (#4007); omitted when
         // no current Agent has reported one.
         metadata: s.metadata.clone(),
@@ -1529,6 +1538,16 @@ fn parse_agent_sessions(
                         last_activity: now,
                         instance_id: s
                             .get("instance_id")
+                            .and_then(serde_json::Value::as_str)
+                            .filter(|id| !id.is_empty())
+                            .map(std::string::ToString::to_string),
+                        server_instance_id: s
+                            .get("server_instance_id")
+                            .and_then(serde_json::Value::as_str)
+                            .filter(|id| !id.is_empty())
+                            .map(std::string::ToString::to_string),
+                        native_session_id: s
+                            .get("native_session_id")
                             .and_then(serde_json::Value::as_str)
                             .filter(|id| !id.is_empty())
                             .map(std::string::ToString::to_string),

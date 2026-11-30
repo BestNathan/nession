@@ -23,6 +23,13 @@ pub struct SessionInfo {
     /// Durable tmux Session instance identity. `None` for a legacy Session or
     /// before the Agent's first report.
     pub instance_id: Option<String>,
+    /// Verified tmux server instance hosting this Session (#4601). Opaque
+    /// `srv_…` id; in memory and persisted additively. `None` for a legacy or
+    /// primary-only Agent report.
+    pub server_instance_id: Option<String>,
+    /// Native tmux session id (`$N`) scoped to `server_instance_id` (#4601).
+    /// `None` until an Agent reports scoped inventory.
+    pub native_session_id: Option<String>,
     /// Bounded work-context summary the owning Agent reported with the current
     /// incarnation (#4007). In memory only, like `foreground_command`: the
     /// Agent re-reports it on the next inventory, and `unavailable` is a
@@ -42,6 +49,17 @@ pub struct SessionInfo {
     pub activity_epoch: Option<String>,
     /// Monotonic generation of `activity` within `activity_epoch`.
     pub activity_generation: u64,
+}
+
+/// The identity fence one Activity level must match (#4601).
+///
+/// `instance_id` is the durable tmux incarnation; `server_instance_id` is the
+/// optional verified server scope. A level naming a scope applies only to that
+/// exact scope; a legacy/primary level keeps the incarnation-only fence.
+#[derive(Debug, Clone, Copy)]
+pub struct ActivityFence<'a> {
+    pub instance_id: &'a str,
+    pub server_instance_id: Option<&'a str>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -323,6 +341,10 @@ impl SessionRegistry {
                 // does not report it) must not erase the last answer for the
                 // same incarnation.
                 preserve_metadata(previous, &mut session);
+                // Scoped identity is additive (#4601): a frame that omits it
+                // must not erase a known same-incarnation scope. A different
+                // incarnation inherits nothing.
+                preserve_identity_scope(previous, &mut session);
             }
             // This is the authoritative admission of the row: apply an Activity
             // level that arrived before it (#4291), under the same fences, so
@@ -375,11 +397,15 @@ impl SessionRegistry {
         &self,
         agent_id: &str,
         session_name: &str,
-        instance_id: &str,
+        fence: ActivityFence<'_>,
         epoch: &str,
         generation: u64,
         activity: SessionActivityView,
     ) -> bool {
+        let ActivityFence {
+            instance_id,
+            server_instance_id,
+        } = fence;
         let session_id = format!("{agent_id}:{session_name}");
         // Serialized with the inventory replacement for this Agent and this
         // Session, so a force-refresh cannot interleave with the commit.
@@ -399,6 +425,14 @@ impl SessionRegistry {
         };
         if session.instance_id.as_deref() != Some(instance_id) {
             return false;
+        }
+        // A level that names a server scope is only for that exact scope. A
+        // legacy/primary report (no scope) keeps the existing incarnation
+        // fence; it never claims a scoped Session (#4601).
+        if let Some(scope) = server_instance_id {
+            if session.server_instance_id.as_deref() != Some(scope) {
+                return false;
+            }
         }
         if session.activity_epoch.as_deref() == Some(epoch)
             && generation <= session.activity_generation
@@ -864,6 +898,8 @@ fn session_info_from_row(row: crate::db::SessionRow) -> SessionInfo {
         foreground_command: None,
         working_dir: None,
         instance_id: row.instance_id,
+        server_instance_id: row.server_instance_id,
+        native_session_id: row.native_session_id,
         // Summaries are live Agent answers and are re-reported; a recovered
         // row is unknown rather than a guessed empty task (#4007).
         metadata: None,
@@ -881,6 +917,22 @@ fn session_info_from_row(row: crate::db::SessionRow) -> SessionInfo {
 ///
 /// A different incarnation is a different Session and must inherit nothing; a
 /// missing previous instance id is a legacy row and cannot be proven the same.
+/// Carry a verified server scope onto a same-incarnation inventory row.
+///
+/// A frame that omits the scope (a legacy Agent, or one that has not observed
+/// it yet) must not erase a known answer for the same incarnation; a different
+/// incarnation inherits nothing (#4601).
+fn preserve_identity_scope(previous: &SessionInfo, next: &mut SessionInfo) {
+    if previous.instance_id.is_some() && previous.instance_id == next.instance_id {
+        if next.server_instance_id.is_none() {
+            next.server_instance_id = previous.server_instance_id.clone();
+        }
+        if next.native_session_id.is_none() {
+            next.native_session_id = previous.native_session_id.clone();
+        }
+    }
+}
+
 fn preserve_activity(previous: &SessionInfo, next: &mut SessionInfo) {
     if previous.instance_id.is_some() && previous.instance_id == next.instance_id {
         next.activity = previous.activity.clone();
@@ -935,6 +987,8 @@ mod tests {
             foreground_command: None,
             working_dir: None,
             instance_id: None,
+            server_instance_id: None,
+            native_session_id: None,
             metadata: None,
             activity: None,
             activity_epoch: None,
@@ -967,35 +1021,105 @@ mod tests {
         let before = reg.get("a1:dev").await.unwrap().last_activity;
 
         assert!(
-            reg.update_activity("a1", "dev", "inc-1", "epoch-1", 1, activity("working"))
-                .await
+            reg.update_activity(
+                "a1",
+                "dev",
+                ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: None,
+                },
+                "epoch-1",
+                1,
+                activity("working")
+            )
+            .await
         );
         // A duplicate level and an older generation are refused in the same
         // epoch; a new Agent process epoch may restart the counter.
         assert!(
-            !reg.update_activity("a1", "dev", "inc-1", "epoch-1", 1, activity("idle"))
-                .await
+            !reg.update_activity(
+                "a1",
+                "dev",
+                ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: None
+                },
+                "epoch-1",
+                1,
+                activity("idle")
+            )
+            .await
         );
         assert!(
-            !reg.update_activity("a1", "dev", "inc-1", "epoch-1", 0, activity("idle"))
-                .await
+            !reg.update_activity(
+                "a1",
+                "dev",
+                ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: None
+                },
+                "epoch-1",
+                0,
+                activity("idle")
+            )
+            .await
         );
         assert!(
-            reg.update_activity("a1", "dev", "inc-1", "epoch-1", 2, activity("idle"))
-                .await
+            reg.update_activity(
+                "a1",
+                "dev",
+                ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: None
+                },
+                "epoch-1",
+                2,
+                activity("idle")
+            )
+            .await
         );
         assert!(
-            !reg.update_activity("a1", "dev", "inc-1", "epoch-1", 2, activity("working"))
-                .await
+            !reg.update_activity(
+                "a1",
+                "dev",
+                ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: None,
+                },
+                "epoch-1",
+                2,
+                activity("working")
+            )
+            .await
         );
         assert!(
-            reg.update_activity("a1", "dev", "inc-1", "epoch-2", 1, activity("working"))
-                .await
+            reg.update_activity(
+                "a1",
+                "dev",
+                ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: None,
+                },
+                "epoch-2",
+                1,
+                activity("working")
+            )
+            .await
         );
         // Another incarnation of the same name inherits nothing.
         assert!(
-            !reg.update_activity("a1", "dev", "inc-2", "epoch-2", 9, activity("idle"))
-                .await
+            !reg.update_activity(
+                "a1",
+                "dev",
+                ActivityFence {
+                    instance_id: "inc-2",
+                    server_instance_id: None
+                },
+                "epoch-2",
+                9,
+                activity("idle")
+            )
+            .await
         );
 
         let stored = reg.get("a1:dev").await.unwrap();
@@ -1012,8 +1136,18 @@ mod tests {
         let reg = new_registry().await;
         let first = session_with_instance(&reg, "inc-1").await;
         assert!(
-            reg.update_activity("a1", "dev", "inc-1", "epoch-1", 1, activity("working"))
-                .await
+            reg.update_activity(
+                "a1",
+                "dev",
+                ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: None,
+                },
+                "epoch-1",
+                1,
+                activity("working")
+            )
+            .await
         );
 
         // A normal inventory update (which never carries activity).
@@ -1118,8 +1252,18 @@ mod tests {
         // Activity first: the row does not exist. The level is held, not yet
         // the projection, so no broadcast-worthy change is reported.
         assert!(
-            !reg.update_activity("a1", "dev", "inc-1", "epoch-1", 1, activity("working"))
-                .await
+            !reg.update_activity(
+                "a1",
+                "dev",
+                ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: None,
+                },
+                "epoch-1",
+                1,
+                activity("working")
+            )
+            .await
         );
         assert!(reg.get("a1:dev").await.is_none());
 
@@ -1151,8 +1295,18 @@ mod tests {
             "working"
         );
         assert!(
-            !reg.update_activity("a1", "dev", "inc-1", "epoch-1", 1, activity("idle"))
-                .await
+            !reg.update_activity(
+                "a1",
+                "dev",
+                ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: None
+                },
+                "epoch-1",
+                1,
+                activity("idle")
+            )
+            .await
         );
     }
 
@@ -1165,26 +1319,76 @@ mod tests {
         // Same epoch: only a newer generation supersedes the hold; duplicates
         // and older generations are refused.
         assert!(
-            !reg.update_activity("a1", "dev", "inc-1", "epoch-1", 2, activity("idle"))
-                .await
+            !reg.update_activity(
+                "a1",
+                "dev",
+                ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: None
+                },
+                "epoch-1",
+                2,
+                activity("idle")
+            )
+            .await
         );
         assert!(
-            !reg.update_activity("a1", "dev", "inc-1", "epoch-1", 1, activity("working"))
-                .await
+            !reg.update_activity(
+                "a1",
+                "dev",
+                ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: None,
+                },
+                "epoch-1",
+                1,
+                activity("working")
+            )
+            .await
         );
         assert!(
-            !reg.update_activity("a1", "dev", "inc-1", "epoch-1", 2, activity("working"))
-                .await
+            !reg.update_activity(
+                "a1",
+                "dev",
+                ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: None,
+                },
+                "epoch-1",
+                2,
+                activity("working")
+            )
+            .await
         );
         // A new Agent epoch may restart the counter at 1.
         assert!(
-            !reg.update_activity("a1", "dev", "inc-1", "epoch-2", 1, activity("working"))
-                .await
+            !reg.update_activity(
+                "a1",
+                "dev",
+                ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: None,
+                },
+                "epoch-2",
+                1,
+                activity("working")
+            )
+            .await
         );
         // Another incarnation holds its own slot; it cannot supersede inc-1's.
         assert!(
-            !reg.update_activity("a1", "dev", "inc-2", "epoch-2", 9, activity("idle"))
-                .await
+            !reg.update_activity(
+                "a1",
+                "dev",
+                ActivityFence {
+                    instance_id: "inc-2",
+                    server_instance_id: None
+                },
+                "epoch-2",
+                9,
+                activity("idle")
+            )
+            .await
         );
 
         let mut row = make_session("a1", "dev");
@@ -1199,8 +1403,18 @@ mod tests {
         // later inc-2 frame is refused by the live fence, and an authoritative
         // inc-2 replacement inherits nothing.
         assert!(
-            !reg.update_activity("a1", "dev", "inc-2", "epoch-2", 10, activity("idle"))
-                .await
+            !reg.update_activity(
+                "a1",
+                "dev",
+                ActivityFence {
+                    instance_id: "inc-2",
+                    server_instance_id: None
+                },
+                "epoch-2",
+                10,
+                activity("idle")
+            )
+            .await
         );
         let mut replacement = make_session("a1", "dev");
         replacement.instance_id = Some("inc-2".to_string());
@@ -1219,7 +1433,10 @@ mod tests {
                 !reg.update_activity(
                     "a1",
                     &format!("s{n}"),
-                    "inc-1",
+                    ActivityFence {
+                        instance_id: "inc-1",
+                        server_instance_id: None,
+                    },
                     "epoch-1",
                     1,
                     activity("working")
@@ -1232,7 +1449,10 @@ mod tests {
             !reg.update_activity(
                 "a1",
                 "one-too-many",
-                "inc-1",
+                ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: None,
+                },
                 "epoch-1",
                 1,
                 activity("working")
@@ -1249,8 +1469,18 @@ mod tests {
         // ...while a held key keeps its slot and is still a level: a newer
         // generation supersedes it even at the bound.
         assert!(
-            !reg.update_activity("a1", "s0", "inc-1", "epoch-1", 2, activity("idle"))
-                .await
+            !reg.update_activity(
+                "a1",
+                "s0",
+                ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: None
+                },
+                "epoch-1",
+                2,
+                activity("idle")
+            )
+            .await
         );
         let mut first = make_session("a1", "s0");
         first.instance_id = Some("inc-1".to_string());
@@ -1268,8 +1498,18 @@ mod tests {
         let reg = new_registry().await;
         for (agent, name) in [("a1", "dev"), ("a1", "api"), ("a2", "other")] {
             assert!(
-                !reg.update_activity(agent, name, "inc-1", "epoch-1", 1, activity("working"))
-                    .await
+                !reg.update_activity(
+                    agent,
+                    name,
+                    ActivityFence {
+                        instance_id: "inc-1",
+                        server_instance_id: None,
+                    },
+                    "epoch-1",
+                    1,
+                    activity("working")
+                )
+                .await
             );
         }
 
@@ -1302,12 +1542,32 @@ mod tests {
     async fn a_force_refresh_applies_holds_for_incoming_sessions_and_drops_absent_ones() {
         let reg = new_registry().await;
         assert!(
-            !reg.update_activity("a1", "keep", "inc-1", "epoch-1", 1, activity("working"))
-                .await
+            !reg.update_activity(
+                "a1",
+                "keep",
+                ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: None,
+                },
+                "epoch-1",
+                1,
+                activity("working")
+            )
+            .await
         );
         assert!(
-            !reg.update_activity("a1", "absent", "inc-1", "epoch-1", 1, activity("working"))
-                .await
+            !reg.update_activity(
+                "a1",
+                "absent",
+                ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: None,
+                },
+                "epoch-1",
+                1,
+                activity("working")
+            )
+            .await
         );
 
         let mut keep = make_session("a1", "keep");
@@ -1334,8 +1594,18 @@ mod tests {
     async fn a_create_placeholder_does_not_decide_a_held_level() {
         let reg = new_registry().await;
         assert!(
-            !reg.update_activity("a1", "dev", "inc-1", "epoch-1", 1, activity("working"))
-                .await
+            !reg.update_activity(
+                "a1",
+                "dev",
+                ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: None,
+                },
+                "epoch-1",
+                1,
+                activity("working")
+            )
+            .await
         );
         assert!(
             reg.insert_session_if_absent(make_session("a1", "dev"))
@@ -1359,8 +1629,18 @@ mod tests {
     async fn a_legacy_admission_cannot_prove_a_held_level_and_drops_it() {
         let reg = new_registry().await;
         assert!(
-            !reg.update_activity("a1", "dev", "inc-1", "epoch-1", 1, activity("working"))
-                .await
+            !reg.update_activity(
+                "a1",
+                "dev",
+                ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: None,
+                },
+                "epoch-1",
+                1,
+                activity("working")
+            )
+            .await
         );
         reg.update_session(make_session("a1", "dev")).await;
         assert!(reg.get("a1:dev").await.unwrap().activity.is_none());

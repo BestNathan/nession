@@ -3271,6 +3271,11 @@ p2p_routes! { ctx, msg_type, payload_value;
                                 foreground_command: None,
                                 working_dir: None,
                                 instance_id: s.instance_id,
+                                // Scoped identity is a later per-server
+                                // inventory projection (#4601); this direct
+                                // legacy view is primary-only.
+                                server_instance_id: None,
+                                native_session_id: None,
                                 // The Agent owns the metadata summary (#4007);
                                 // a direct Agent list answer is the truth here.
                                 metadata: s.metadata,

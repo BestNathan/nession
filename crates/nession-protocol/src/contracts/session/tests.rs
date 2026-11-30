@@ -524,6 +524,7 @@ fn agent_session_activity_payload_round_trips_with_its_identity_fence() {
         agent_id: "a1".to_string(),
         session_name: "s1".to_string(),
         instance_id: "inc-1".to_string(),
+        server_instance_id: None,
         epoch: "epoch-1".to_string(),
         generation: 7,
         state: "idle".to_string(),
@@ -1397,4 +1398,198 @@ fn mixed_case_and_path_like_session_names_are_rejected() {
         Err(SessionNameValidationError::Empty),
         "an absent name is its own refusal"
     );
+}
+
+// ── Session route identity (#4601) ──────────────────────────────────────────
+
+fn scoped_route() -> SessionRoute {
+    SessionRoute::scoped(
+        "agent-a",
+        "work",
+        "srv_0123456789abcdef0123456789abcdef",
+        "$42",
+        Some("0f14a5f7-6f2e-4f4b-9a4c-2d3f6c1b8e90".to_string()),
+    )
+}
+
+#[test]
+fn a_legacy_session_id_round_trips_and_preserves_name_colons() {
+    let route = SessionRoute::primary("agent-a", "work:logs", None);
+    let id = encode_session_id(&route).expect("encode legacy");
+    assert_eq!(id, "agent-a:work:logs");
+    let decoded = decode_session_id(&id).expect("decode legacy");
+    assert_eq!(decoded, DecodedSessionId::Legacy(route));
+    assert!(!decoded.route().is_scoped());
+    assert!(decoded.route().is_primary_alias_for("agent-a", "work:logs"));
+    assert!(!decoded.route().is_primary_alias_for("agent-b", "work:logs"));
+}
+
+#[test]
+fn a_scoped_session_id_is_stable_opaque_and_reversible() {
+    let route = scoped_route();
+    let id = encode_session_id(&route).expect("encode scoped");
+    assert!(id.starts_with(SCOPED_SESSION_ID_PREFIX));
+    assert!(!id.contains("agent-a"), "the id is opaque on the wire");
+    assert!(!id.contains("srv_"), "the id is opaque on the wire");
+    assert_eq!(id, encode_session_id(&route).expect("stable encode"));
+    let decoded = decode_session_id(&id).expect("decode scoped");
+    assert_eq!(decoded, DecodedSessionId::Scoped(route));
+    assert!(decoded.route().is_scoped());
+    assert!(!decoded.route().is_primary_alias_for("agent-a", "work"));
+}
+
+#[test]
+fn equal_names_and_native_ids_on_different_servers_get_distinct_ids() {
+    let first = scoped_route();
+    let mut second = first.clone();
+    second.server_instance_id = Some("srv_ffffffffffffffffffffffffffffffff".to_string());
+    let first_id = encode_session_id(&first).expect("first");
+    let second_id = encode_session_id(&second).expect("second");
+    assert_ne!(first_id, second_id);
+
+    let mut same_server_other_native = first;
+    same_server_other_native.native_session_id = Some("$43".to_string());
+    assert_ne!(
+        first_id,
+        encode_session_id(&same_server_other_native).expect("native difference")
+    );
+}
+
+#[test]
+fn a_malformed_scoped_id_is_refused_without_legacy_fallback() {
+    for value in [
+        "s1_",
+        "s1_!!!!",
+        "s1_not-base64",
+        "s1_YWdlbnQtYTp3b3Jr", // base64 of "agent-a:work", not the wire object
+    ] {
+        let error = decode_session_id(value).expect_err("must refuse");
+        assert!(
+            matches!(
+                error,
+                SessionRouteError::InvalidScopedSessionId(_)
+                    | SessionRouteError::UnsupportedScopedSessionIdVersion(_)
+            ),
+            "{value}: {error}"
+        );
+    }
+}
+
+#[test]
+fn a_scoped_id_for_another_wire_version_is_refused() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
+    let json = br#"{"v":2,"agent_id":"agent-a","session_name":"work","server_instance_id":"srv_0123456789abcdef0123456789abcdef","native_session_id":"$42"}"#;
+    let value = format!("s1_{}", URL_SAFE_NO_PAD.encode(json));
+    assert_eq!(
+        decode_session_id(&value),
+        Err(SessionRouteError::UnsupportedScopedSessionIdVersion(2))
+    );
+}
+
+#[test]
+fn a_scoped_id_with_an_unknown_field_is_refused() {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine as _;
+    let json = br#"{"v":1,"agent_id":"agent-a","session_name":"work","server_instance_id":"srv_0123456789abcdef0123456789abcdef","native_session_id":"$42","socket_path":"/tmp/x"}"#;
+    let value = format!("s1_{}", URL_SAFE_NO_PAD.encode(json));
+    assert!(matches!(
+        decode_session_id(&value),
+        Err(SessionRouteError::InvalidScopedSessionId(_))
+    ));
+}
+
+#[test]
+fn an_incomplete_or_invalid_route_is_refused() {
+    let mut route = SessionRoute::primary("agent-a", "work", None);
+    route.server_instance_id = Some("srv_0123456789abcdef0123456789abcdef".to_string());
+    assert_eq!(route.validate(), Err(SessionRouteError::IncompleteScope));
+
+    let mut route = SessionRoute::primary("agent-a", "work", None);
+    route.native_session_id = Some("$1".to_string());
+    assert_eq!(route.validate(), Err(SessionRouteError::IncompleteScope));
+
+    let mut route = scoped_route();
+    route.server_instance_id = Some("/tmp/tmux.sock".to_string());
+    assert!(matches!(
+        route.validate(),
+        Err(SessionRouteError::InvalidServerInstanceId(_))
+    ));
+
+    let mut route = scoped_route();
+    route.native_session_id = Some("../escape".to_string());
+    assert!(matches!(
+        route.validate(),
+        Err(SessionRouteError::InvalidNativeSessionId(_))
+    ));
+
+    let mut route = scoped_route();
+    route.session_instance_id = Some("not-a-uuid".to_string());
+    assert!(matches!(
+        route.validate(),
+        Err(SessionRouteError::InvalidSessionInstanceId(_))
+    ));
+}
+
+#[test]
+fn empty_control_or_overlong_names_are_refused() {
+    for agent in ["", "agent\nname", &"a".repeat(1025)] {
+        let route = SessionRoute::primary(agent, "work", None);
+        assert!(matches!(
+            route.validate(),
+            Err(SessionRouteError::InvalidAgentId(_))
+        ));
+    }
+    for name in ["", "work\tname", &"n".repeat(1025)] {
+        let route = SessionRoute::primary("agent-a", name, None);
+        assert!(matches!(
+            route.validate(),
+            Err(SessionRouteError::InvalidSessionName(_))
+        ));
+    }
+}
+
+#[test]
+fn a_legacy_id_without_a_colon_is_refused() {
+    assert_eq!(
+        decode_session_id("just-a-name"),
+        Err(SessionRouteError::MalformedLegacySessionId(
+            "just-a-name".to_string()
+        ))
+    );
+    assert!(matches!(
+        decode_session_id(":name"),
+        Err(SessionRouteError::InvalidAgentId(_))
+    ));
+    assert!(matches!(
+        decode_session_id("agent-a:"),
+        Err(SessionRouteError::InvalidSessionName(_))
+    ));
+}
+
+#[test]
+fn parse_legacy_session_id_never_splits_a_scoped_id() {
+    let id = encode_session_id(&scoped_route()).expect("encode");
+    assert!(matches!(
+        parse_legacy_session_id(&id),
+        Err(SessionRouteError::InvalidScopedSessionId(_))
+    ));
+}
+
+#[test]
+fn the_route_json_carries_no_filesystem_or_process_identity() {
+    let json = serde_json::to_value(scoped_route()).expect("serialize route");
+    let object = json.as_object().expect("route object");
+    for key in [
+        "agent_id",
+        "session_name",
+        "server_instance_id",
+        "native_session_id",
+        "session_instance_id",
+    ] {
+        assert!(object.contains_key(key), "missing {key}");
+    }
+    assert!(!object.keys().any(|key| key.contains("path")));
+    assert!(!object.keys().any(|key| key.contains("pid")));
+    assert!(!object.keys().any(|key| key.contains("socket")));
 }
