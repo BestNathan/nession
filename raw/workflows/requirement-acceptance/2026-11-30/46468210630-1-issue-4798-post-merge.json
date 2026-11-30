@@ -1,0 +1,96 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "requirement-acceptance",
+    "github_workflow": "Acceptance / Orchestrator",
+    "github_run_id": 46468210630,
+    "github_run_attempt": 1,
+    "job": "execute",
+    "repository": "BestNathan/nession",
+    "event": "push",
+    "unique_run_name": "46468210630-1-issue-4798-post-merge"
+  },
+  "task": {
+    "id": "issue-4798-post-merge",
+    "type": "acceptance",
+    "issue": 4798,
+    "stage": "post-merge",
+    "target_ref": "509cd9144c05a50386aae9e41f55a72a05b75a92",
+    "deployment": null
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "legacy-acceptance-claude-code",
+    "role": "acceptor",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus",
+      "backend_mapping": "qwen-configured-gateway"
+    },
+    "run_id": "e628131d-6cae-4838-be20-a35f59bacf6d",
+    "request_id": null,
+    "status": "finished",
+    "prompt": {
+      "id": "acceptance",
+      "version": "v5",
+      "sha256": "9da8575e30bf05998f02d18cc1461f6a00535da3ab1880a73fa32ca5411d9e4e"
+    }
+  },
+  "execution": {
+    "turns": 1,
+    "model_requests": null,
+    "tools": {
+      "observed": false,
+      "total": null,
+      "unique": null,
+      "by_name": null
+    }
+  },
+  "tokens": {
+    "input": 6,
+    "output": 942,
+    "cache_read": 47268,
+    "cache_write": 3546,
+    "reasoning": null,
+    "total": 51762
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-11-30T17:00:56.774Z",
+    "finished_at": "2026-11-30T17:08:40.260Z",
+    "agent_duration_ms": 18513,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "completed",
+    "pass": 0,
+    "pending": 1,
+    "fail": 0,
+    "na": 0
+  },
+  "attempts": [
+    {
+      "attempt": 1,
+      "status": "valid",
+      "error": null,
+      "started_at": "2026-11-30T17:00:56.773Z",
+      "finished_at": "2026-11-30T17:08:40.261Z",
+      "turns": 1,
+      "tokens": {
+        "input": 6,
+        "output": 942,
+        "cache_read": 47268,
+        "cache_write": 3546,
+        "reasoning": null,
+        "total": null
+      }
+    }
+  ]
+}
