@@ -11,7 +11,7 @@ run(({ evidence }) => {
     'nession-agent',
     ['--lib', 'parent_create_tests'],
     300000,
-    isolatedTmuxEnv('nession-4729-sc02-agent'),
+    isolatedTmuxEnv('n4729a'),
   );
   assertRan(out, [
     'tmux::manager::parent_create_tests::a_create_commits_and_exposes_the_declared_parent',

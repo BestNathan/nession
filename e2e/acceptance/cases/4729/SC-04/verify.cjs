@@ -11,7 +11,7 @@ run(({ evidence }) => {
     'nession-agent',
     ['--lib', 'create_recovery_tests'],
     300000,
-    isolatedTmuxEnv('nession-4729-sc04-recovery'),
+    isolatedTmuxEnv('n4729r'),
   );
   assertRan(recovery, [
     'tmux::manager::create_recovery_tests::a_pre_existing_same_named_session_is_not_touched',
@@ -23,7 +23,7 @@ run(({ evidence }) => {
     'nession-server',
     ['--lib', 'parent_association_is_preserved'],
     300000,
-    isolatedTmuxEnv('nession-4729-sc04-registry'),
+    isolatedTmuxEnv('n4729g'),
   );
   assertRan(registry, [
     'registry::session::tests::parent_association_is_preserved_for_same_incarnation_and_never_inherited',
@@ -32,14 +32,14 @@ run(({ evidence }) => {
     'nession-server',
     ['--lib', 'session_parent_is_cached'],
     300000,
-    isolatedTmuxEnv('nession-4729-sc04-db'),
+    isolatedTmuxEnv('n4729d'),
   );
   assertRan(database, ['db::tests::session_parent_is_cached_with_its_incarnation']);
   const partial = crateTests(
     'nession-server',
     ['--lib', 'server_session_create_v1'],
     300000,
-    isolatedTmuxEnv('nession-4729-sc04-partial'),
+    isolatedTmuxEnv('n4729p'),
   );
   assertRan(partial, [
     'server::handler::tests::server_session_create_v1::a_requested_parent_the_agent_does_not_confirm_is_a_partial_failure',

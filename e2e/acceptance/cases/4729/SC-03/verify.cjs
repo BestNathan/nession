@@ -11,7 +11,7 @@ run(({ evidence }) => {
     'nession-agent',
     ['--lib', 'parent_create_tests'],
     300000,
-    isolatedTmuxEnv('nession-4729-sc03-create'),
+    isolatedTmuxEnv('n4729c'),
   );
   assertRan(created, [
     'tmux::manager::parent_create_tests::a_create_commits_and_exposes_the_declared_parent',
@@ -22,7 +22,7 @@ run(({ evidence }) => {
     'nession-agent',
     ['--lib', 'tmux::env::tests'],
     300000,
-    isolatedTmuxEnv('nession-4729-sc03-reserved'),
+    isolatedTmuxEnv('n4729r'),
   );
   assertRan(reserved, [
     'tmux::env::tests::mcp_token_is_bindable_while_internal_identity_is_protected',

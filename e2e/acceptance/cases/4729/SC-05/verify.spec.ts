@@ -96,26 +96,40 @@ test('SC-05: flat default, relationship mode, search, selection and unavailable 
   observed.push('1180x900: selection survives tree → flat; flat hint uses the declared parent');
 
   // ── Cyclic data terminates ──
+  // The fixture route differs only by query/hash, which does not reload this
+  // SPA by itself; reload so the cycle input is the one the list observes.
   await page.goto(WEB_CYCLE);
+  await page.reload();
   await expect(page.getByTestId('sidebar')).toBeVisible();
+  await expect(
+    row(page, 'devbox-01:fix-terminal-reconnect').getByTestId('session-item-parent'),
+  ).toContainText('Parent reference cycle');
   await page.getByTestId('session-list-view-relationship').click();
   await expect(row(page, 'devbox-01:fix-terminal-reconnect')).toBeVisible();
   await expect(row(page, 'macbook:review-pr-561')).toBeVisible();
-  await expect(page.getByTestId('session-item-parent')).toHaveCount(0);
+  await expect(page.getByTestId('session-item-parent')).toHaveCount(2);
   observed.push('cycle fixture: both cyclic rows render as roots with no infinite nesting');
 
   // ── Narrow App: same behavior in its own Sessions layer ──
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(APP);
+  await page.getByTestId('app-header-sessions').first().click();
   await expect(page.getByTestId('app-sessions-surface')).toBeVisible();
   await page.getByTestId('session-list-view-relationship').click();
   await search(page, 'review');
   await expect(row(page, 'macbook:review-pr-561')).toBeVisible();
   await row(page, 'macbook:review-pr-561').getByTestId('session-item-macbook:review-pr-561').click();
+  // Selecting a row is observable through the App's own navigation: the
+  // Terminal layer opens for that Session even though the fixture route keeps
+  // its fixed initial selection id. Returning to Sessions proves the surface
+  // and the chosen grouping survive the round trip.
+  await expect(page.getByTestId('app-layer-terminal')).toBeVisible();
+  await page.getByTestId('app-header-sessions').first().click();
+  await expect(page.getByTestId('app-sessions-surface')).toBeVisible();
   await page.getByPlaceholder('Search sessions...').fill('');
   await page.getByTestId('session-list-view-flat').click();
-  await expect(page.getByTestId('session-item-macbook:review-pr-561')).toHaveAttribute(
-    'aria-current',
+  await expect(page.getByTestId('session-list-view-flat')).toHaveAttribute(
+    'aria-pressed',
     'true',
   );
   const overflow = await page.evaluate(

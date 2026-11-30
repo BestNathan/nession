@@ -12,7 +12,7 @@ run(({ evidence }) => {
     'nession-mcp',
     ['--lib', 'nession_agent_create_session'],
     300000,
-    isolatedTmuxEnv('nession-4729-sc02-tools'),
+    isolatedTmuxEnv('n4729t'),
   );
   assertRan(tools, [
     'tools::nession_agent_create_session::tests::it_forwards_and_confirms_a_declared_parent',
@@ -23,7 +23,7 @@ run(({ evidence }) => {
     'nession-mcp',
     ['--lib', 'nession_server_project_session'],
     300000,
-    isolatedTmuxEnv('nession-4729-sc02-project'),
+    isolatedTmuxEnv('n4729p'),
   );
   assertRan(project, [
     'tools::nession_server_project_session_create::tests::it_forwards_and_confirms_a_declared_parent',
@@ -34,7 +34,7 @@ run(({ evidence }) => {
     'nession-mcp',
     ['--lib', 'it_projects_the_declared_parent'],
     300000,
-    isolatedTmuxEnv('nession-4729-sc02-lists'),
+    isolatedTmuxEnv('n4729l'),
   );
   assertRan(lists, [
     'tools::nession_agent_list_sessions::tests::it_projects_the_declared_parent_with_the_incarnation',
@@ -44,7 +44,7 @@ run(({ evidence }) => {
     'nession-server',
     ['--lib', 'server_session_create_v1'],
     300000,
-    isolatedTmuxEnv('nession-4729-sc02-server'),
+    isolatedTmuxEnv('n4729s'),
   );
   assertRan(server, [
     'server::handler::tests::server_session_create_v1::session_create_forwards_and_confirms_a_declared_parent',
