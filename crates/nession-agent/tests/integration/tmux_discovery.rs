@@ -32,7 +32,7 @@ impl FixtureServer {
     fn start_in(dir: tempfile::TempDir, name: &str) -> Self {
         let socket = dir.path().join("tmux.sock");
         let output = TmuxCommand::new("tmux", &socket)
-            .output_blocking(&["new-session", "-d", "-s", name, "sleep 30"])
+            .output_blocking(&["new-session", "-d", "-s", name, "sleep 300"])
             .expect("spawn tmux fixture");
         assert!(
             output.status.success(),
@@ -220,7 +220,7 @@ async fn identities_are_stable_across_scans_and_replacement_is_a_new_instance() 
         std::thread::sleep(Duration::from_millis(20));
     }
     let output = TmuxCommand::new("tmux", &first.socket)
-        .output_blocking(&["new-session", "-d", "-s", "discovery-stable", "sleep 30"])
+        .output_blocking(&["new-session", "-d", "-s", "discovery-stable", "sleep 300"])
         .expect("restart fixture");
     assert!(output.status.success());
 
@@ -401,7 +401,7 @@ async fn admitted_external_sessions_get_stable_name_free_ids_and_a_guarded_kill(
     // Session is killed, and that would be a new server instance.
     tmux_output(
         &external.socket,
-        &["new-session", "-d", "-s", "keeper", "sleep 30"],
+        &["new-session", "-d", "-s", "keeper", "sleep 300"],
     );
     let namespace = namespace_dir.path().canonicalize().expect("canonical");
     let registry = TmuxServerRegistry::new(admitted_policy(
@@ -485,7 +485,7 @@ async fn admitted_external_sessions_get_stable_name_free_ids_and_a_guarded_kill(
     tmux_output(&external.socket, &["kill-session", "-t", &native_id]);
     tmux_output(
         &external.socket,
-        &["new-session", "-d", "-s", "shared-name", "sleep 30"],
+        &["new-session", "-d", "-s", "shared-name", "sleep 300"],
     );
     let recreated = external::list(&registry, agent_id, &server_id)
         .await

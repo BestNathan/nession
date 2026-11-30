@@ -5699,7 +5699,7 @@ impl ScopedFixture {
             "-d",
             "-s",
             name,
-            "sleep 30",
+            "sleep 300",
         ]) {
             Ok(output) => output,
             Err(error) => panic!("start fixture tmux: {error}"),
@@ -5775,7 +5775,7 @@ async fn integration_scoped_attach_targets_only_the_admitted_external_server() {
     // proves the operation is Session-scoped, not server-scoped.
     let external_second = unique_session_name("scoped-keeper");
     let output = nession_tmux::TmuxCommand::new("tmux", &external.socket)
-        .output_blocking(&["new-session", "-d", "-s", &external_second, "sleep 30"])
+        .output_blocking(&["new-session", "-d", "-s", &external_second, "sleep 300"])
         .expect("second external session");
     assert!(output.status.success());
 
