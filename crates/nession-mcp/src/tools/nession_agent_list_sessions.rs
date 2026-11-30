@@ -549,6 +549,8 @@ mod tests {
             working_dir: None,
             instance_id: Some("22222222-2222-4222-8222-222222222222".to_string()),
             metadata: None,
+            server_instance_id: None,
+            native_session_id: None,
             parent: Some(parent.clone()),
         };
         let summary = SessionSummary::from_agent_session("a1", &info);
@@ -564,6 +566,8 @@ mod tests {
             working_dir: None,
             instance_id: info.instance_id,
             metadata: None,
+            server_instance_id: None,
+            native_session_id: None,
             project_id: None,
             project_revision: Some(0),
             activity: None,

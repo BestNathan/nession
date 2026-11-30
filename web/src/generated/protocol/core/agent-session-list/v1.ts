@@ -64,6 +64,22 @@ instance_id?: string | null,
  */
 metadata?: SessionMetadataAvailability | null, 
 /**
+ * Verified tmux server instance hosting this Session (#4601).
+ *
+ * Absent for a legacy Agent that does not report scoped identity and for
+ * the primary-only inventory this release produces. When present it is an
+ * opaque `srv_…` id, not a socket path or PID.
+ */
+server_instance_id?: string | null, 
+/**
+ * Native tmux session id (`$N`) scoped to `server_instance_id` (#4601).
+ *
+ * The display `name` is a label, not identity: two servers can hold the
+ * same name and overlapping native ids. Absent when the Agent has not
+ * observed the native id.
+ */
+native_session_id?: string | null, 
+/**
  * The explicit parent association committed with this incarnation
  * (#4729). Absent when the create declared no parent.
  *

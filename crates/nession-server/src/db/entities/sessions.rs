@@ -21,6 +21,11 @@ pub struct Model {
     pub metadata: Option<String>,
     /// Durable tmux Session instance identity (`@nession_instance_id`).
     pub instance_id: Option<String>,
+    /// Verified tmux server instance hosting this Session (#4601). Opaque
+    /// `srv_…` id; `NULL` for a legacy/primary-only report.
+    pub server_instance_id: Option<String>,
+    /// Native tmux session id (`$N`) scoped to `server_instance_id` (#4601).
+    pub native_session_id: Option<String>,
     /// The declared parent address cached for this incarnation (#4729).
     pub parent_session_id: Option<String>,
     /// The declared parent incarnation cached for this incarnation (#4729).

@@ -45,6 +45,15 @@ foreground_command?: string | null,
  */
 instance_id?: string | null, 
 /**
+ * Verified tmux server instance hosting this Session (#4601). Opaque
+ * `srv_…` id; absent from an Agent that predates scoped inventory.
+ */
+server_instance_id?: string | null, 
+/**
+ * Native tmux session id (`$N`) scoped to `server_instance_id` (#4601).
+ */
+native_session_id?: string | null, 
+/**
  * The explicit parent association of the reported incarnation (#4729).
  *
  * Absent is not affirmative knowledge of "no parent" for a legacy Agent;
@@ -88,6 +97,15 @@ foreground_command?: string | null,
  * Durable tmux Session instance identity. See `SessionInfo::instance_id`.
  */
 instance_id?: string | null, 
+/**
+ * Verified tmux server instance hosting this Session (#4601). Opaque
+ * `srv_…` id; absent from an Agent that predates scoped inventory.
+ */
+server_instance_id?: string | null, 
+/**
+ * Native tmux session id (`$N`) scoped to `server_instance_id` (#4601).
+ */
+native_session_id?: string | null, 
 /**
  * The explicit parent association of the reported incarnation (#4729).
  *

@@ -57,8 +57,13 @@ pub async fn publish_session_snapshot(
             session.window_count,
             session.attached_clients,
             session.foreground_command.as_deref(),
-            session.instance_id.as_deref(),
-            session.parent.as_ref(),
+            crate::connection::SessionUpdateIdentity {
+                instance_id: session.instance_id.as_deref(),
+                // The primary watcher reports no server scope until the
+                // per-server inventory slice lands (#4601).
+                parent: session.parent.as_ref(),
+                ..crate::connection::SessionUpdateIdentity::default()
+            },
         )?;
 
         if has_command {
@@ -263,6 +268,7 @@ impl SessionWatcher {
                 agent_id: self.handle.agent_id().to_string(),
                 session_name: snapshot.session_name.clone(),
                 instance_id: snapshot.session_instance_id.clone(),
+                server_instance_id: None,
                 epoch: self.activity_epoch.clone(),
                 generation,
                 state: snapshot.state.as_str().to_string(),
@@ -475,8 +481,14 @@ impl SessionWatcher {
             if !current_map.contains_key(name) {
                 debug!("Session removed: {}", name);
                 // Send a "removed" update with status "gone".
-                self.handle
-                    .send_session_update(name, "gone", 0, 0, None, None, None)?;
+                self.handle.send_session_update(
+                    name,
+                    "gone",
+                    0,
+                    0,
+                    None,
+                    crate::connection::SessionUpdateIdentity::default(),
+                )?;
             }
         }
 
@@ -512,8 +524,13 @@ impl SessionWatcher {
             session.window_count,
             session.attached_clients,
             session.foreground_command.as_deref(),
-            session.instance_id.as_deref(),
-            session.parent.as_ref(),
+            crate::connection::SessionUpdateIdentity {
+                instance_id: session.instance_id.as_deref(),
+                // The primary watcher reports no server scope until the
+                // per-server inventory slice lands (#4601).
+                parent: session.parent.as_ref(),
+                ..crate::connection::SessionUpdateIdentity::default()
+            },
         )?;
 
         Ok(())
@@ -521,8 +538,14 @@ impl SessionWatcher {
 
     /// Report a Session that no longer exists in tmux as gone.
     fn send_gone(&self, name: &str) -> Result<()> {
-        self.handle
-            .send_session_update(name, "gone", 0, 0, None, None, None)
+        self.handle.send_session_update(
+            name,
+            "gone",
+            0,
+            0,
+            None,
+            crate::connection::SessionUpdateIdentity::default(),
+        )
     }
 
     /// Get a snapshot of the currently tracked sessions (for testing).
@@ -586,6 +609,8 @@ mod tests {
             foreground_command: None,
             working_dir: None,
             instance_id: None,
+            server_instance_id: None,
+            native_session_id: None,
             metadata: None,
             parent: None,
         }
@@ -1106,6 +1131,8 @@ esac\n";
                     foreground_command: payload["foreground_command"].as_str().map(str::to_string),
                     working_dir: None,
                     instance_id: payload["instance_id"].as_str().map(str::to_string),
+                    server_instance_id: None,
+                    native_session_id: None,
                     // The state wire carries the parent when the Agent knows
                     // it; this fixture only needs a complete row.
                     parent: None,
@@ -1131,9 +1158,12 @@ esac\n";
                 reg.update_activity(
                     agent_id,
                     session_name,
-                    payload["instance_id"]
-                        .as_str()
-                        .expect("level names its incarnation"),
+                    nession_server::registry::session::ActivityFence {
+                        instance_id: payload["instance_id"]
+                            .as_str()
+                            .expect("level names its incarnation"),
+                        server_instance_id: None,
+                    },
                     payload["epoch"].as_str().expect("level names its epoch"),
                     payload["generation"]
                         .as_u64()

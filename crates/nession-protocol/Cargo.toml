@@ -16,6 +16,7 @@ description = "The Nession Protocol Kernel: identity, envelope, descriptors, man
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+base64.workspace = true
 # Codegen only, and optional. `ts-rs` is not a Nession crate, so it does not
 # touch the rule above — but it is still kept off the default dependency list,
 # because a list whose comment says "this is the ownership rule" should not grow

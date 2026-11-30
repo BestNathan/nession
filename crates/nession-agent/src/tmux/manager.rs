@@ -751,6 +751,10 @@ impl SessionManager {
                 foreground_command: session.foreground_command,
                 working_dir: session.working_dir,
                 instance_id: session.instance_id,
+                // Scoped identity is added by the per-server inventory slice
+                // (#4601); a primary-only snapshot states no scope.
+                server_instance_id: None,
+                native_session_id: None,
                 // #4729: the durable parent pair is projected only when both
                 // halves exist; a half-record is not a reference.
                 parent: match (

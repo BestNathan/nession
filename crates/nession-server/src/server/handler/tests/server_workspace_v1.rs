@@ -18,6 +18,8 @@ async fn register_session(h: &ConnectionHandler, session_id: &str) {
             foreground_command: None,
             working_dir: None,
             instance_id: None,
+            server_instance_id: None,
+            native_session_id: None,
             metadata: None,
             activity: None,
             activity_epoch: None,

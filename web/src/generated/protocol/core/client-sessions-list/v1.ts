@@ -57,6 +57,17 @@ instance_id?: string | null,
  */
 metadata?: SessionMetadataAvailability | null, 
 /**
+ * Verified tmux server instance hosting this Session (#4601). Absent for
+ * a legacy Agent or a primary-only inventory; an opaque `srv_…` id, never
+ * a socket path.
+ */
+server_instance_id?: string | null, 
+/**
+ * Native tmux session id (`$N`) scoped to `server_instance_id` (#4601).
+ * Never a display name and never used without the server scope.
+ */
+native_session_id?: string | null, 
+/**
  * The focused Session's Server-owned Project membership (#3082).
  *
  * Absent for a Session with no Project. This is durable membership, not an

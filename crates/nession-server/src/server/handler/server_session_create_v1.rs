@@ -9,9 +9,9 @@ use super::{
 use nession_erofs::oci::descriptor::Platform;
 use nession_protocol::contracts::image::v1::{normalize_image_digest, ImageSource};
 use nession_protocol::contracts::session::v1::{
-    validate_session_name, validate_session_ref, ClientManagedCreate, EnvSelectionMode,
-    ManagedImageGrant, ManagedImageObjectGrant, ManagedImageRole, ManagedSessionImages,
-    SessionInitialMetadata, SessionMetadata, SessionRef,
+    is_scoped_session_id, validate_session_name, validate_session_ref, ClientManagedCreate,
+    EnvSelectionMode, ManagedImageGrant, ManagedImageObjectGrant, ManagedImageRole,
+    ManagedSessionImages, SessionInitialMetadata, SessionMetadata, SessionRef,
 };
 
 use crate::image::{agent_platform, ImageResolution};
@@ -237,16 +237,23 @@ impl ConnectionHandler {
                         refusal("a Session cannot declare itself as its parent"),
                     ));
                 }
-                if let Some(known) = self.session_registry.get(&parent.session_id).await {
-                    if let Some(known_instance) = known.instance_id.as_deref() {
-                        if known_instance != parent.instance_id {
-                            return Ok(session_create_reply(
-                                &msg.id,
-                                refusal(&format!(
-                                    "parent Session '{}' is now incarnation {known_instance}, not the requested {}; a same-name replacement is never substituted",
-                                    parent.session_id, parent.instance_id
-                                )),
-                            ));
+                // A scoped id is self-contained (agent/server/native/instance)
+                // and this legacy registry key cannot resolve it yet (#4601);
+                // `validate_session_ref` already proved its embedded
+                // incarnation agrees with `instance_id`. Only a legacy address
+                // names a primary row that could have been replaced.
+                if !is_scoped_session_id(&parent.session_id) {
+                    if let Some(known) = self.session_registry.get(&parent.session_id).await {
+                        if let Some(known_instance) = known.instance_id.as_deref() {
+                            if known_instance != parent.instance_id {
+                                return Ok(session_create_reply(
+                                    &msg.id,
+                                    refusal(&format!(
+                                        "parent Session '{}' is now incarnation {known_instance}, not the requested {}; a same-name replacement is never substituted",
+                                        parent.session_id, parent.instance_id
+                                    )),
+                                ));
+                            }
                         }
                     }
                 }
@@ -565,6 +572,11 @@ impl ConnectionHandler {
                                 .get("instance_id")
                                 .and_then(serde_json::Value::as_str)
                                 .map(std::string::ToString::to_string),
+                            // Scoped identity is reported by the Agent's first
+                            // scoped inventory; this create placeholder has no
+                            // verified server evidence (#4601).
+                            server_instance_id: None,
+                            native_session_id: None,
                             // The Agent's reply is the first report; a later
                             // inventory restates it authoritatively.
                             parent: response

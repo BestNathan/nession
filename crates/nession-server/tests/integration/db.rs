@@ -59,6 +59,8 @@ fn make_session_info(id: &str, agent: &str, name: &str) -> SessionInfo {
         foreground_command: None,
         working_dir: None,
         instance_id: None,
+        server_instance_id: None,
+        native_session_id: None,
         metadata: None,
         activity: None,
         activity_epoch: None,
@@ -203,4 +205,105 @@ async fn test_delete_nonexistent_session_is_noop() {
     let db = Database::new(":memory:").await.unwrap();
     // Should not error
     db.delete_session("nonexistent").await.unwrap();
+}
+
+// ── Scoped Session identity (#4601) ─────────────────────────────────────────
+
+#[tokio::test]
+async fn scoped_session_identity_round_trips_and_legacy_stays_null() {
+    let db = Database::new(":memory:").await.unwrap();
+
+    let mut scoped = make_session_info("agent1:a:work:logs", "agent1", "work:logs");
+    scoped.instance_id = Some("0f14a5f7-6f2e-4f4b-9a4c-2d3f6c1b8e90".to_string());
+    scoped.server_instance_id = Some("srv_0123456789abcdef0123456789abcdef".to_string());
+    scoped.native_session_id = Some("$42".to_string());
+    db.insert_session(&scoped, "active").await.unwrap();
+
+    let stored = db
+        .get_session("agent1:a:work:logs")
+        .await
+        .unwrap()
+        .expect("scoped session row");
+    assert_eq!(stored.session_name, "work:logs");
+    assert_eq!(
+        stored.server_instance_id.as_deref(),
+        Some("srv_0123456789abcdef0123456789abcdef")
+    );
+    assert_eq!(stored.native_session_id.as_deref(), Some("$42"));
+    assert_eq!(
+        stored.instance_id.as_deref(),
+        Some("0f14a5f7-6f2e-4f4b-9a4c-2d3f6c1b8e90")
+    );
+
+    let legacy = make_session_info("agent1:legacy", "agent1", "legacy");
+    db.insert_session(&legacy, "detached").await.unwrap();
+    let stored = db
+        .get_session("agent1:legacy")
+        .await
+        .unwrap()
+        .expect("legacy session row");
+    assert!(stored.server_instance_id.is_none());
+    assert!(stored.native_session_id.is_none());
+
+    // Reinserting the same legacy row cannot invent a scope.
+    db.insert_session(&legacy, "active").await.unwrap();
+    let stored = db.get_session("agent1:legacy").await.unwrap().unwrap();
+    assert!(stored.server_instance_id.is_none());
+    assert!(stored.native_session_id.is_none());
+}
+
+#[tokio::test]
+async fn reopening_a_migrated_database_keeps_the_scope_columns() {
+    let temp_file = NamedTempFile::new().unwrap();
+    let db_path = temp_file.path().to_str().unwrap().to_string();
+
+    {
+        let db = Database::new(&db_path).await.unwrap();
+        let mut session = make_session_info("agent1:dev", "agent1", "dev");
+        session.server_instance_id = Some("srv_ffffffffffffffffffffffffffffffff".to_string());
+        session.native_session_id = Some("$7".to_string());
+        db.insert_session(&session, "active").await.unwrap();
+    }
+
+    // A second open re-runs the migrator against the same file. It must be a
+    // no-op and the additive columns must survive.
+    let db = Database::new(&db_path).await.unwrap();
+    let stored = db.get_session("agent1:dev").await.unwrap().unwrap();
+    assert_eq!(
+        stored.server_instance_id.as_deref(),
+        Some("srv_ffffffffffffffffffffffffffffffff")
+    );
+    assert_eq!(stored.native_session_id.as_deref(), Some("$7"));
+}
+
+#[tokio::test]
+async fn the_identity_migration_is_explicitly_idempotent() {
+    use nession_server::db::migration::Migrator;
+    use sea_orm_migration::MigratorTrait;
+
+    let db = Database::new(":memory:").await.unwrap();
+    // `Database::new` already ran every pending migration. Running the
+    // migrator again (as a second process/open would) must be a no-op and the
+    // additive columns must still be present and usable.
+    Migrator::up(db.connection(), None)
+        .await
+        .expect("first explicit up");
+    Migrator::up(db.connection(), None)
+        .await
+        .expect("second explicit up");
+
+    let mut session = make_session_info("agent1:idempotent", "agent1", "idempotent");
+    session.server_instance_id = Some("srv_0123456789abcdef0123456789abcdef".to_string());
+    session.native_session_id = Some("$1".to_string());
+    db.insert_session(&session, "active").await.unwrap();
+    let stored = db
+        .get_session("agent1:idempotent")
+        .await
+        .unwrap()
+        .expect("row survives");
+    assert_eq!(
+        stored.server_instance_id.as_deref(),
+        Some("srv_0123456789abcdef0123456789abcdef")
+    );
+    assert_eq!(stored.native_session_id.as_deref(), Some("$1"));
 }

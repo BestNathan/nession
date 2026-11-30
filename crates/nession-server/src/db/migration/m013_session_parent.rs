@@ -1,4 +1,4 @@
-//! Migration m012 — carry the declared Session parent in the recovery cache
+//! Migration m013 — carry the declared Session parent in the recovery cache
 //! (#4729).
 //!
 //! The Agent owns the association, stored on the child incarnation's tmux

@@ -17,7 +17,7 @@ edited, moved, queried as a graph, or used as an authorization decision.
 
 ```text
 SessionRef {
-    session_id: String,   // canonical existing address (agent:name; scoped id later)
+    session_id: String,   // canonical Session id: agent_id:session_name or #4601 s1_… scoped id
     instance_id: String,  // durable tmux incarnation (@nession_instance_id)
 }
 ```
@@ -29,11 +29,13 @@ SessionRef {
 `WebSessionCreateResponse`), and by the existing list projections
 (`SessionInfo`, `WebSessionInfo`, `AgentSessionUpdatePayload`).
 
-Both identifiers are required. The address is opaque to the protocol — it does
-not split on `:` and does not parse a scoped route — while the instance id is
-the canonical lowercase hyphenated UUID the Agent stores. Unknown keys in the
-parent object are refused. No root/children field, dispatch id, generic graph,
-reverse index or second metadata store exists.
+Both identifiers are required. The address uses the canonical Session id owned
+by #4601: the legacy `agent_id:session_name` form or a scoped `s1_…` id.
+Validation reuses that owner's `decode_session_id` rather than maintaining a
+second route parser; a scoped id's embedded incarnation must equal the sibling
+`instance_id`, which is the canonical lowercase hyphenated UUID the Agent
+stores. Unknown keys in the parent object are refused. No root/children field,
+dispatch id, generic graph, reverse index or second metadata store exists.
 
 ## Trust boundary
 

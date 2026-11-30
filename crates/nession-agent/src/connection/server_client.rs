@@ -361,6 +361,21 @@ pub struct ServerClient {
     session_created: Option<crate::session_created::SharedSessionCreatedHook>,
 }
 
+/// The Session identity fields carried by an inventory update (#4601).
+///
+/// Grouped rather than passed as three more positional arguments: the scope is
+/// one identity, and a caller cannot accidentally supply a native id without
+/// its server.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SessionUpdateIdentity<'a> {
+    pub instance_id: Option<&'a str>,
+    pub server_instance_id: Option<&'a str>,
+    pub native_session_id: Option<&'a str>,
+    /// The declared parent association of this incarnation (#4729). `None`
+    /// means no declared parent (or a legacy Agent that cannot report one).
+    pub parent: Option<&'a SessionRef>,
+}
+
 /// Handle to a running [`ServerClient`] for sending messages and shutdown.
 ///
 /// Messages are queued on a channel and delivered by the supervisor task to
@@ -480,8 +495,7 @@ impl ServerClientHandle {
         window_count: u32,
         attached_clients: u32,
         foreground_command: Option<&str>,
-        instance_id: Option<&str>,
-        parent: Option<&SessionRef>,
+        identity: SessionUpdateIdentity<'_>,
     ) -> Result<()> {
         let payload = AgentSessionUpdatePayload {
             agent_id: self.agent_id.clone(),
@@ -490,8 +504,14 @@ impl ServerClientHandle {
             window_count,
             attached_clients,
             foreground_command: foreground_command.map(std::string::ToString::to_string),
-            instance_id: instance_id.map(std::string::ToString::to_string),
-            parent: parent.cloned(),
+            instance_id: identity.instance_id.map(std::string::ToString::to_string),
+            server_instance_id: identity
+                .server_instance_id
+                .map(std::string::ToString::to_string),
+            native_session_id: identity
+                .native_session_id
+                .map(std::string::ToString::to_string),
+            parent: identity.parent.cloned(),
         };
         let msg = new_message(msg_types::AGENT_SESSION_UPDATE, payload);
         #[cfg(test)]
@@ -1911,8 +1931,10 @@ mod tests {
                 3,
                 1,
                 Some("claude"),
-                Some("instance-1"),
-                None,
+                SessionUpdateIdentity {
+                    instance_id: Some("instance-1"),
+                    ..SessionUpdateIdentity::default()
+                },
             )
             .expect("session update failed");
 
@@ -3850,6 +3872,8 @@ mod tests {
             attached_clients: 1,
             foreground_command: Some("claude".to_string()),
             instance_id: Some("instance-1".to_string()),
+            server_instance_id: None,
+            native_session_id: None,
             parent: None,
         };
         let json = serde_json::to_value(&payload).unwrap();
