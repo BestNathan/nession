@@ -42,6 +42,15 @@ export interface Agent {
   protocols?: ProtocolManifest | null;
 }
 
+/**
+ * One Session incarnation: a canonical address plus its durable identity
+ * (#4729). Declared creation-time context, never authority.
+ */
+export interface SessionRef {
+  session_id: string;
+  instance_id: string;
+}
+
 export interface Session {
   session_id: string; // Format: "agent_id:session_name"
   agent_id: string;
@@ -80,6 +89,12 @@ export interface Session {
    * It is not a display name and is never used without the server scope.
    */
   native_session_id?: string | null;
+  /**
+   * The explicit parent association this incarnation declared at creation
+   * (#4729). Absent means independent, or a legacy peer that does not report
+   * associations — never an inferred link.
+   */
+  parent?: SessionRef | null;
   /** Server-owned explicit Project membership (#3082); absent when unbound. */
   project_id?: string | null;
   /**

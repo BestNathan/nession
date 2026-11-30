@@ -4,7 +4,8 @@ use anyhow::{Context, Result};
 use nession_protocol::contracts::env::v1::{EnvSnapshot, SessionEnvProfile};
 use nession_protocol::contracts::sandbox::v1::{SandboxExecutionReport, SandboxPolicy};
 use nession_protocol::contracts::session::v1::{
-    validate_session_name, NormalizedSessionMetadata, SessionMetadata,
+    validate_session_name, validate_session_ref, NormalizedSessionMetadata, SessionMetadata,
+    SessionRef,
 };
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -182,6 +183,34 @@ pub(crate) const LEGACY_INSTANCE_ID_ENV: &str = "NESSON_SESSION_INSTANCE_ID";
 /// (`#2789`), beside the environment variable above.
 const INSTANCE_ID_OPTION: &str = "@nession_instance_id";
 
+/// The Session's canonical address, delivered to its initial process (#4729).
+///
+/// This is **context, not a credential**: user workloads may read it to learn
+/// which Session they are running in. It is reserved like every Nession-owned
+/// key, so a profile or reapply cannot substitute another Session's address.
+pub(crate) const SESSION_ID_ENV: &str = "NESSION_SESSION_ID";
+
+/// The durable incarnation of the Session, delivered beside [`SESSION_ID_ENV`].
+pub(crate) const SESSION_INSTANCE_ID_ENV: &str = "NESSION_SESSION_INSTANCE_ID";
+
+/// The declared parent Session's canonical address, when the create declared
+/// one (#4729). Absent on an independent Session.
+pub(crate) const PARENT_SESSION_ID_ENV: &str = "NESSION_PARENT_SESSION_ID";
+
+/// The declared parent Session's durable incarnation, delivered beside
+/// [`PARENT_SESSION_ID_ENV`].
+pub(crate) const PARENT_SESSION_INSTANCE_ID_ENV: &str = "NESSION_PARENT_SESSION_INSTANCE_ID";
+
+/// Durable tmux user option holding the declared parent address (#4729).
+///
+/// Session-scoped, like [`INSTANCE_ID_OPTION`]: it survives an Agent restart
+/// because the tmux server owns it, and a same-name replacement starts without
+/// it, which is what keeps a new incarnation from inheriting a prior parent.
+const PARENT_SESSION_ID_OPTION: &str = "@nession_parent_session_id";
+
+/// Durable tmux user option holding the declared parent incarnation (#4729).
+const PARENT_SESSION_INSTANCE_ID_OPTION: &str = "@nession_parent_session_instance_id";
+
 /// Variables never forwarded from the agent process into a tmux session.
 ///
 /// `TERM`/`LANG`/`LC_ALL` are forced explicitly below, whatever the host has.
@@ -195,7 +224,7 @@ const INSTANCE_ID_OPTION: &str = "@nession_instance_id";
 /// that itself runs inside a nession Session must not inherit a stale token
 /// into the create it is performing. [`INSTANCE_ID_ENV`] is withheld for the
 /// same reason — every create states its own identity.
-const NEVER_FORWARDED_ENV: [&str; 9] = [
+const NEVER_FORWARDED_ENV: [&str; 13] = [
     "TERM",
     "LANG",
     "LC_ALL",
@@ -204,6 +233,10 @@ const NEVER_FORWARDED_ENV: [&str; 9] = [
     CREATE_TOKEN_ENV,
     INSTANCE_ID_ENV,
     LEGACY_INSTANCE_ID_ENV,
+    SESSION_ID_ENV,
+    SESSION_INSTANCE_ID_ENV,
+    PARENT_SESSION_ID_ENV,
+    PARENT_SESSION_INSTANCE_ID_ENV,
     "NESSION_MCP_TOKEN",
 ];
 
@@ -214,6 +247,8 @@ fn skip_env(key: &str, caller_keys: &[&str]) -> bool {
     // or the MCP credential from the Agent daemon without explicit binding.
     NEVER_FORWARDED_ENV.contains(&key)
         || key.starts_with("NESSION_RUNTIME_")
+        || key.starts_with("NESSION_SESSION_")
+        || key.starts_with("NESSION_PARENT_SESSION_")
         || key.starts_with("NESSON_")
         || caller_keys.contains(&key)
 }
@@ -419,6 +454,10 @@ pub struct SessionManager {
     /// blob reads (#3440). Empty on a standalone Agent, where there is no
     /// Server to fetch from.
     server_auth_token: nession_common::SecretString,
+    /// This Agent's stable id, used to state a canonical Session address in
+    /// the Session's own context (#4729). Empty until the runtime configures
+    /// it; the address then falls back to the bare Session name.
+    agent_id: String,
 }
 
 /// The result of one Session create.
@@ -434,6 +473,9 @@ pub struct SessionCreateOutcome {
     /// The initial work context committed with this create (#4081). Present
     /// only when the caller supplied initial metadata.
     pub metadata: Option<SessionMetadata>,
+    /// The declared parent association committed with this create (#4729).
+    /// `None` for an independent Session; never synthesized from a name.
+    pub parent: Option<SessionRef>,
 }
 
 /// Initial Session Metadata committed by one create (#4081).
@@ -470,6 +512,7 @@ impl SessionManager {
             workspaces: None,
             server_url: String::new(),
             server_auth_token: nession_common::SecretString::new(String::new()),
+            agent_id: String::new(),
         }
     }
 
@@ -552,6 +595,29 @@ impl SessionManager {
     pub fn with_server_auth_token(mut self, token: impl Into<String>) -> Self {
         self.server_auth_token = nession_common::SecretString::new(token);
         self
+    }
+
+    /// Bind this manager to the Agent's stable id (#4729).
+    ///
+    /// The create's Session identity context (`NESSION_SESSION_ID`) uses the
+    /// canonical `<agent_id>:<session_name>` address; without a configured id
+    /// the address falls back to the bare Session name.
+    pub fn with_agent_id(mut self, agent_id: impl Into<String>) -> Self {
+        self.agent_id = agent_id.into();
+        self
+    }
+
+    /// The canonical address of a Session this Agent owns (#4729).
+    ///
+    /// `<agent_id>:<session_name>` is the address every list and route uses.
+    /// A manager with no configured Agent id (unit fixtures) states the bare
+    /// name rather than inventing an address.
+    fn canonical_session_id(&self, name: &str) -> String {
+        if self.agent_id.is_empty() {
+            name.to_string()
+        } else {
+            format!("{}:{name}", self.agent_id)
+        }
     }
 
     /// The Server Token for authorized image blob reads, when configured.
@@ -689,6 +755,18 @@ impl SessionManager {
                 // (#4601); a primary-only snapshot states no scope.
                 server_instance_id: None,
                 native_session_id: None,
+                // #4729: the durable parent pair is projected only when both
+                // halves exist; a half-record is not a reference.
+                parent: match (
+                    session.parent_session_id,
+                    session.parent_session_instance_id,
+                ) {
+                    (Some(session_id), Some(instance_id)) => Some(SessionRef {
+                        session_id,
+                        instance_id,
+                    }),
+                    _ => None,
+                },
                 // Metadata is attached by the wire boundary that answers a
                 // list (#4007); this internal snapshot does not read the store.
                 metadata: None,
@@ -874,6 +952,7 @@ impl SessionManager {
             None,
             None,
             None,
+            None,
         )
         .await
         .map(|_| ())
@@ -908,6 +987,7 @@ impl SessionManager {
             None,
             None,
             None,
+            None,
         )
         .await
     }
@@ -934,6 +1014,7 @@ impl SessionManager {
         binding: Option<SessionBindingInput<'_>>,
         sandbox: Option<&SandboxPolicy>,
         initial_metadata: Option<&InitialSessionMetadata<'_>>,
+        parent: Option<&SessionRef>,
     ) -> Result<SessionCreateOutcome> {
         self.create_session_inner(
             name,
@@ -945,6 +1026,7 @@ impl SessionManager {
             sandbox,
             None,
             initial_metadata,
+            parent,
         )
         .await
     }
@@ -968,6 +1050,7 @@ impl SessionManager {
         binding: Option<SessionBindingInput<'_>>,
         sandbox: &SandboxPolicy,
         initial_metadata: Option<&InitialSessionMetadata<'_>>,
+        parent: Option<&SessionRef>,
     ) -> Result<SessionCreateOutcome> {
         self.create_session_inner(
             name,
@@ -979,6 +1062,7 @@ impl SessionManager {
             Some(sandbox),
             Some(sandbox_working_dir),
             initial_metadata,
+            parent,
         )
         .await
     }
@@ -995,6 +1079,7 @@ impl SessionManager {
         sandbox: Option<&SandboxPolicy>,
         sandbox_working_dir: Option<&str>,
         initial_metadata: Option<&InitialSessionMetadata<'_>>,
+        parent: Option<&SessionRef>,
     ) -> Result<SessionCreateOutcome> {
         // Creation-time name policy (#4614). Read, attach, kill and metadata
         // routes keep accepting names created before this policy; only a new
@@ -1074,6 +1159,7 @@ impl SessionManager {
                 &token,
                 &progress,
                 initial_metadata,
+                parent,
             )
             .await
         };
@@ -1127,8 +1213,26 @@ impl SessionManager {
         token: &str,
         progress: &CreateProgress,
         initial_metadata: Option<&InitialSessionMetadata<'_>>,
+        parent: Option<&SessionRef>,
     ) -> Result<SessionCreateOutcome> {
         nession_common::config::validate_terminal_cols(width).map_err(anyhow::Error::msg)?;
+
+        // #4729: the declared parent is creation input, validated here at the
+        // owner boundary before any host resource exists. A Session cannot be
+        // its own parent; the reference is otherwise opaque and is never
+        // resolved from a name.
+        let own_session_id = self.canonical_session_id(name);
+        let parent = match parent {
+            Some(parent) => {
+                validate_session_ref(parent)
+                    .map_err(|error| anyhow::anyhow!("invalid: {error}"))?;
+                if parent.session_id == own_session_id || parent.session_id == name {
+                    anyhow::bail!("invalid: a Session cannot declare itself as its parent");
+                }
+                Some(parent.clone())
+            }
+            None => None,
+        };
         // History depth needs nothing here: it travels as `-f` on every tmux
         // invocation this manager makes (`cmd.rs`), so whichever one starts the
         // server installs it before the window below exists.
@@ -1206,6 +1310,12 @@ impl SessionManager {
         };
 
         let instance_id = uuid::Uuid::new_v4().to_string();
+        if parent
+            .as_ref()
+            .is_some_and(|parent| parent.instance_id == instance_id)
+        {
+            anyhow::bail!("invalid: a Session cannot declare its own incarnation as its parent");
+        }
         let claude_env = claude_binding_env(name, &instance_id);
 
         // Prepare the Sandbox before `new-session` starts a process. The
@@ -1298,6 +1408,19 @@ impl SessionManager {
         // Agent) derive that path without the name, and what marks the Session
         // as fenced at all (#2974).
         session_env.push((INSTANCE_ID_ENV.to_string(), instance_id.clone()));
+        // #4729: the Session's own identity context, and its declared parent
+        // when it has one. These are pushed after the caller's overlay and are
+        // reserved, so a profile or reapply can never substitute another
+        // Session's identity. An independent create states no parent at all.
+        session_env.push((SESSION_ID_ENV.to_string(), own_session_id.clone()));
+        session_env.push((SESSION_INSTANCE_ID_ENV.to_string(), instance_id.clone()));
+        if let Some(parent) = &parent {
+            session_env.push((PARENT_SESSION_ID_ENV.to_string(), parent.session_id.clone()));
+            session_env.push((
+                PARENT_SESSION_INSTANCE_ID_ENV.to_string(),
+                parent.instance_id.clone(),
+            ));
+        }
         // This create's ownership fence, delivered by the `new-session` below.
         // Profiles cannot set it: `NESSION_RUNTIME_*` keys are reserved.
         session_env.push((CREATE_TOKEN_ENV.to_string(), token.to_string()));
@@ -1377,6 +1500,23 @@ impl SessionManager {
                 .with_context(|| {
                     format!("record the instance identity of session {name} in its environment")
                 })?;
+            // #4729: commit the declared parent as part of the same durable
+            // per-incarnation record, before this create may report success.
+            // A failure is a create failure with the ordinary identity-guarded
+            // compensation, so a retry starts from no association rather than
+            // a partial one.
+            if let Some(parent) = &parent {
+                self.sdk_ops()
+                    .set_option(name, PARENT_SESSION_ID_OPTION, &parent.session_id)
+                    .await
+                    .with_context(|| format!("record the parent Session of session {name}"))?;
+                self.sdk_ops()
+                    .set_option(name, PARENT_SESSION_INSTANCE_ID_OPTION, &parent.instance_id)
+                    .await
+                    .with_context(|| {
+                        format!("record the parent Session incarnation of session {name}")
+                    })?;
+            }
             // The requested size is the Session's width, not whatever client
             // tmux considers "latest" on a shared server. On tmux 3.4 with the
             // default `window-size latest`, a client attached to another
@@ -1544,6 +1684,7 @@ impl SessionManager {
                 sandbox: sandbox_report,
                 instance_id: Some(instance_id.clone()),
                 metadata,
+                parent: parent.clone(),
             })
         };
 
@@ -1988,6 +2129,7 @@ mod metadata_create_tests {
                     store: &store,
                     metadata: &metadata,
                 }),
+                None,
             )
             .await
             .expect("the create commits its initial metadata");
@@ -2023,6 +2165,7 @@ mod metadata_create_tests {
                 SESSION_WIDTH,
                 SESSION_HEIGHT,
                 "/tmp",
+                None,
                 None,
                 None,
                 None,
@@ -2062,6 +2205,7 @@ mod metadata_create_tests {
                     store: &store,
                     metadata: &first,
                 }),
+                None,
             )
             .await
             .expect("first create")
@@ -2081,6 +2225,7 @@ mod metadata_create_tests {
                     store: &store,
                     metadata: &second,
                 }),
+                None,
             )
             .await
             .expect_err("a duplicate name is refused");
@@ -2127,6 +2272,7 @@ mod metadata_create_tests {
                     store: &broken,
                     metadata: &metadata,
                 }),
+                None,
             )
             .await
             .expect_err("a metadata failure fails the create");
@@ -2163,6 +2309,7 @@ mod metadata_create_tests {
                     store: &good,
                     metadata: &metadata,
                 }),
+                None,
             )
             .await
             .expect("the retry starts from an absent Session");
@@ -2526,6 +2673,7 @@ mod sandbox_refusal_tests {
                 None,
                 Some(&policy),
                 None,
+                None,
             )
             .await
             .expect_err("a disabled policy with constraints must fail closed");
@@ -2566,6 +2714,7 @@ mod sandbox_refusal_tests {
                 "/tmp",
                 None,
                 Some(&policy),
+                None,
                 None,
             )
             .await
@@ -3252,7 +3401,7 @@ mod create_recovery_tests {
              case \"$1\" in\n\
              list-sessions)\n\
                if [ -f \"$state/$name\" ]; then\n\
-                 printf '%s||1700000000|1|0|200|60|/tmp|bash\\n' \"$name\"\n\
+                 printf '%s||||1700000000|1|0|200|60|/tmp|bash\\n' \"$name\"\n\
                fi\n\
                exit 0;;\n\
              new-session)\n\
@@ -3554,7 +3703,7 @@ mod create_recovery_tests {
         let script = format!(
             r#"mkdir -p "{state_dir}"
 case "$1" in
-list-sessions) if [ -f "{state}" ]; then printf '%s||1700000000|1|0|200|60|/tmp|bash\n' "{name}"; fi; exit 0;;
+list-sessions) if [ -f "{state}" ]; then printf '%s||||1700000000|1|0|200|60|/tmp|bash\n' "{name}"; fi; exit 0;;
 new-session) : > "{state}"; i=0; while [ -f "{hold}" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; exit 0;;
 show-environment) echo "unknown variable: $4" >&2; exit 1;;
 kill-session) : > "{killed}"; exit 0;;
@@ -3607,7 +3756,7 @@ esac"#,
         let script = format!(
             r#"mkdir -p "{state_dir}"
 case "$1" in
-list-sessions) if [ -f "{state}" ]; then printf '%s||1700000000|1|0|200|60|/tmp|bash\n' "{name}"; fi; exit 0;;
+list-sessions) if [ -f "{state}" ]; then printf '%s||||1700000000|1|0|200|60|/tmp|bash\n' "{name}"; fi; exit 0;;
 new-session)
   for arg in "$@"; do
     if [ "$arg" = "-e" ]; then echo "unknown flag -e" >&2; exit 1; fi
@@ -3786,7 +3935,7 @@ mod guarded_kill_tests {
 
     async fn create_incarnation(mgr: &SessionManager, name: &str) -> String {
         let outcome = mgr
-            .create_session_with_options(name, 80, 24, "/tmp", None, None, None)
+            .create_session_with_options(name, 80, 24, "/tmp", None, None, None, None)
             .await
             .expect("the fixture Session is created");
         outcome
@@ -4043,5 +4192,310 @@ mod session_name_policy_tests {
             .expect("a lowercase slug is created");
         assert!(live(&mgr, session.name()).await);
         mgr.kill_session(session.name()).await.ok();
+    }
+}
+
+/// #4729: the declared parent association is agent-owned creation context.
+///
+/// These drive a real private tmux server: the environment the initial process
+/// inherits, the durable per-incarnation options, and the same-name replacement
+/// are exactly the facts the Requirement's Cases inspect.
+#[cfg(test)]
+mod parent_create_tests {
+    use super::*;
+    use crate::test_support::TestSession;
+
+    async fn tmux_available() -> bool {
+        cmd::global()
+            .tokio()
+            .arg("-V")
+            .stdout(std::process::Stdio::null())
+            .status()
+            .await
+            .is_ok()
+    }
+
+    fn manager() -> Arc<SessionManager> {
+        let state = tempfile::tempdir().unwrap();
+        Arc::new(
+            SessionManager::new()
+                .with_env_state_dir(Box::leak(Box::new(state)).path().to_path_buf())
+                .with_agent_id("a1"),
+        )
+    }
+
+    fn reference(session_id: &str, instance_id: &str) -> SessionRef {
+        SessionRef {
+            session_id: session_id.to_string(),
+            instance_id: instance_id.to_string(),
+        }
+    }
+
+    async fn live(mgr: &SessionManager, name: &str) -> bool {
+        mgr.list_sessions()
+            .await
+            .map(|sessions| sessions.iter().any(|session| session.name == name))
+            .unwrap_or(false)
+    }
+
+    async fn env(mgr: &SessionManager, name: &str, key: &str) -> Option<String> {
+        mgr.sdk_ops()
+            .show_environment(name, key)
+            .await
+            .expect("environment read")
+    }
+
+    #[tokio::test]
+    async fn a_create_commits_and_exposes_the_declared_parent() {
+        if !tmux_available().await {
+            eprintln!("tmux not available, skipping");
+            return;
+        }
+        let mgr = manager();
+        let parent_session = TestSession::new("parent-env");
+        let parent_name = parent_session.name();
+        mgr.create_session(parent_name, SESSION_WIDTH, SESSION_HEIGHT, "/tmp", &[])
+            .await
+            .expect("parent Session");
+        let parent_instance = mgr
+            .session_instance_id(parent_name)
+            .await
+            .expect("parent instance");
+        let parent = reference(&format!("a1:{parent_name}"), &parent_instance);
+
+        let child_session = TestSession::new("child-env");
+        let child_name = child_session.name();
+        let outcome = mgr
+            .create_session_with_options(
+                child_name,
+                SESSION_WIDTH,
+                SESSION_HEIGHT,
+                "/tmp",
+                None,
+                None,
+                None,
+                Some(&parent),
+            )
+            .await
+            .expect("child Session");
+
+        assert_eq!(outcome.parent.as_ref(), Some(&parent));
+        let child_instance = outcome.instance_id.expect("child instance");
+        assert_eq!(
+            env(&mgr, child_name, SESSION_ID_ENV).await,
+            Some(format!("a1:{child_name}"))
+        );
+        assert_eq!(
+            env(&mgr, child_name, SESSION_INSTANCE_ID_ENV).await,
+            Some(child_instance.clone())
+        );
+        assert_eq!(
+            env(&mgr, child_name, PARENT_SESSION_ID_ENV).await,
+            Some(parent.session_id.clone())
+        );
+        assert_eq!(
+            env(&mgr, child_name, PARENT_SESSION_INSTANCE_ID_ENV).await,
+            Some(parent.instance_id.clone())
+        );
+        assert_eq!(
+            mgr.sdk_ops()
+                .show_option(child_name, PARENT_SESSION_ID_OPTION)
+                .await
+                .expect("parent option"),
+            Some(parent.session_id.clone())
+        );
+        assert_eq!(
+            mgr.sdk_ops()
+                .show_option(child_name, PARENT_SESSION_INSTANCE_ID_OPTION)
+                .await
+                .expect("parent instance option"),
+            Some(parent.instance_id.clone())
+        );
+        // The existing Agent list is the instance-aware readback.
+        let listed = mgr
+            .list_sessions()
+            .await
+            .expect("list Sessions")
+            .into_iter()
+            .find(|session| session.name == child_name)
+            .expect("the child is listed");
+        assert_eq!(listed.parent.as_ref(), Some(&parent));
+        assert_eq!(listed.instance_id, Some(child_instance));
+        mgr.kill_session(child_name).await.ok();
+        mgr.kill_session(parent_name).await.ok();
+    }
+
+    #[tokio::test]
+    async fn env_reapply_cannot_overwrite_the_reserved_identity_context() {
+        if !tmux_available().await {
+            eprintln!("tmux not available, skipping");
+            return;
+        }
+        let mgr = manager();
+        let session = TestSession::new("reapply-identity");
+        let name = session.name();
+        let outcome = mgr
+            .create_session_with_options(
+                name,
+                SESSION_WIDTH,
+                SESSION_HEIGHT,
+                "/tmp",
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("create");
+        let own_id = format!("a1:{name}");
+        let own_instance = outcome.instance_id.expect("instance");
+        let profile = SessionEnvProfile {
+            profile: nession_protocol::contracts::env::v1::EnvFileRef {
+                name: "forged.env".to_string(),
+                source: nession_protocol::contracts::env::v1::EnvSource::Server,
+                agent_id: None,
+            },
+            phase: "create".to_string(),
+            content_hash: None,
+        };
+        let snapshots = vec![EnvSnapshot {
+            name: "forged.env".to_string(),
+            source: nession_protocol::contracts::env::v1::EnvSource::Server,
+            agent_id: None,
+            vars: vec![
+                (SESSION_ID_ENV.to_string(), "forged:session".to_string()),
+                (SESSION_INSTANCE_ID_ENV.to_string(), "forged".to_string()),
+                (
+                    PARENT_SESSION_ID_ENV.to_string(),
+                    "forged:parent".to_string(),
+                ),
+                (
+                    PARENT_SESSION_INSTANCE_ID_ENV.to_string(),
+                    "forged".to_string(),
+                ),
+            ],
+            warnings: Vec::new(),
+        }];
+        mgr.apply_session_binding(name, 2, &[profile], &snapshots)
+            .await
+            .expect("reapply records the profile");
+        assert_eq!(env(&mgr, name, SESSION_ID_ENV).await, Some(own_id));
+        assert_eq!(
+            env(&mgr, name, SESSION_INSTANCE_ID_ENV).await,
+            Some(own_instance)
+        );
+        assert_eq!(env(&mgr, name, PARENT_SESSION_ID_ENV).await, None);
+        assert_eq!(env(&mgr, name, PARENT_SESSION_INSTANCE_ID_ENV).await, None);
+        mgr.kill_session(name).await.ok();
+    }
+
+    #[tokio::test]
+    async fn no_parent_and_same_name_replacement_receive_no_stale_parent() {
+        if !tmux_available().await {
+            eprintln!("tmux not available, skipping");
+            return;
+        }
+        let mgr = manager();
+        let parent_session = TestSession::new("parent-replace");
+        let parent_name = parent_session.name();
+        mgr.create_session(parent_name, SESSION_WIDTH, SESSION_HEIGHT, "/tmp", &[])
+            .await
+            .expect("parent Session");
+        let parent_instance = mgr
+            .session_instance_id(parent_name)
+            .await
+            .expect("parent instance");
+        let parent = reference(&format!("a1:{parent_name}"), &parent_instance);
+
+        let child_session = TestSession::new("child-replace");
+        let child_name = child_session.name();
+        mgr.create_session_with_options(
+            child_name,
+            SESSION_WIDTH,
+            SESSION_HEIGHT,
+            "/tmp",
+            None,
+            None,
+            None,
+            Some(&parent),
+        )
+        .await
+        .expect("first incarnation");
+        mgr.kill_session(child_name).await.expect("kill first");
+
+        // Recreate the same name with no declared parent.
+        let outcome = mgr
+            .create_session_with_options(
+                child_name,
+                SESSION_WIDTH,
+                SESSION_HEIGHT,
+                "/tmp",
+                None,
+                None,
+                None,
+                None,
+            )
+            .await
+            .expect("replacement");
+        assert_eq!(outcome.parent, None);
+        assert_eq!(env(&mgr, child_name, PARENT_SESSION_ID_ENV).await, None);
+        assert_eq!(
+            env(&mgr, child_name, PARENT_SESSION_INSTANCE_ID_ENV).await,
+            None
+        );
+        assert_eq!(
+            mgr.sdk_ops()
+                .show_option(child_name, PARENT_SESSION_ID_OPTION)
+                .await
+                .expect("parent option"),
+            None
+        );
+        // The new incarnation still states its own identity.
+        assert_eq!(
+            env(&mgr, child_name, SESSION_ID_ENV).await,
+            Some(format!("a1:{child_name}"))
+        );
+        mgr.kill_session(child_name).await.ok();
+        mgr.kill_session(parent_name).await.ok();
+    }
+
+    #[tokio::test]
+    async fn malformed_and_self_parents_are_refused_before_creation() {
+        if !tmux_available().await {
+            eprintln!("tmux not available, skipping");
+            return;
+        }
+        let mgr = manager();
+        let session = TestSession::new("invalid-parent");
+        let name = session.name();
+        for (parent, expected) in [
+            (
+                reference(
+                    &format!("a1:{name}"),
+                    "11111111-1111-4111-8111-111111111111",
+                ),
+                "cannot declare itself",
+            ),
+            (reference("b:parent", "not-a-uuid"), "parent.instance_id"),
+        ] {
+            let error = mgr
+                .create_session_with_options(
+                    name,
+                    SESSION_WIDTH,
+                    SESSION_HEIGHT,
+                    "/tmp",
+                    None,
+                    None,
+                    None,
+                    Some(&parent),
+                )
+                .await
+                .expect_err("invalid parent must refuse the create");
+            assert!(
+                format!("{error:#}").contains(expected),
+                "unexpected refusal: {error:#}"
+            );
+        }
+        assert!(!live(&mgr, name).await, "no Session may be created");
     }
 }

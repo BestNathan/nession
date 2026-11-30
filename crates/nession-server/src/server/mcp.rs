@@ -37,7 +37,7 @@ use nession_protocol::contracts::session::v1::{
     ClientSessionEnvBindingGetPayload, ClientSessionEnvBindingReapplyPayload,
     ClientSessionEnvBindingResponsePayload, ClientSessionEnvBindingSetPayload,
     ServerSessionListReply, SessionInitialMetadata, SessionKillResponse, SessionMetadata,
-    SessionMetadataPatchPayload, SessionMetadataResponse, SessionRefusal,
+    SessionMetadataPatchPayload, SessionMetadataResponse, SessionRef, SessionRefusal,
     WebSessionMetadataGetPayload, WebSessionMetadataPatchPayload, WebSessionsListResponse,
 };
 use nession_protocol::Message;
@@ -429,6 +429,7 @@ impl NodeBackend for ServerNodeBackend {
         name: &str,
         working_dir: Option<&str>,
         initial_metadata: Option<&SessionInitialMetadata>,
+        parent: Option<&SessionRef>,
     ) -> Result<SessionCreatedOutput, ToolError> {
         self.require_online(agent_id).await?;
         let handler = self.handler.clone();
@@ -436,6 +437,8 @@ impl NodeBackend for ServerNodeBackend {
         let session_name = name.to_string();
         let working_dir = working_dir.map(str::to_owned);
         let initial_metadata = initial_metadata.cloned();
+        let requested_parent = parent.cloned();
+        let parent = parent.cloned();
         let response = self
             .run_keyed(
                 ResourceKey::Session(format!("{agent_id}:{name}")),
@@ -457,6 +460,8 @@ impl NodeBackend for ServerNodeBackend {
                                 // Initial work context committed with the
                                 // create by the Agent (#4081).
                                 "initial_metadata": initial_metadata,
+                                // Declared parent association (#4729).
+                                "parent": parent,
                             }),
                             std::time::Duration::from_secs(35),
                         )
@@ -483,6 +488,25 @@ impl NodeBackend for ServerNodeBackend {
             .get("instance_id")
             .and_then(Value::as_str)
             .map(str::to_string);
+        let committed_parent: Option<SessionRef> = response
+            .get("parent")
+            .filter(|value| !value.is_null())
+            .cloned()
+            .map(|value| {
+                serde_json::from_value(value).map_err(|error| {
+                    ToolError::backend(format!(
+                        "the Agent's committed parent does not match its typed contract: {error}"
+                    ))
+                })
+            })
+            .transpose()?;
+        if let Some(requested) = requested_parent.as_ref() {
+            if committed_parent.as_ref() != Some(requested) {
+                return Err(ToolError::backend(format!(
+                    "Session '{agent_id}:{name}' was created, but the requested parent association could not be confirmed. Read the Agent's Sessions before retrying; do not create the Session again."
+                )));
+            }
+        }
         let metadata: Option<SessionMetadata> = response
             .get("metadata")
             .filter(|value| !value.is_null())
@@ -504,6 +528,7 @@ impl NodeBackend for ServerNodeBackend {
             warnings,
             instance_id,
             metadata,
+            parent: committed_parent,
         })
     }
 

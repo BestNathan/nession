@@ -59,7 +59,7 @@ use nession_protocol::contracts::session::v1::{
     ServerSessionSandboxContextPayload, ServerSessionSandboxEnterPayload,
     ServerSessionSandboxFocusPayload, ServerSessionSandboxImagePreparePayload,
     ServerSessionSandboxPreflightPayload, ServerSessionSandboxReturnPayload,
-    SessionMetadataPatchPayload, SessionMetadataUpdatePayload,
+    SessionMetadataPatchPayload, SessionMetadataUpdatePayload, SessionRef,
 };
 use nession_protocol::contracts::workspace::v1::{
     AgentWorkspaceDescriptor, AgentWorkspaceKind, AgentWorkspaceStatus,
@@ -371,6 +371,9 @@ pub struct SessionUpdateIdentity<'a> {
     pub instance_id: Option<&'a str>,
     pub server_instance_id: Option<&'a str>,
     pub native_session_id: Option<&'a str>,
+    /// The declared parent association of this incarnation (#4729). `None`
+    /// means no declared parent (or a legacy Agent that cannot report one).
+    pub parent: Option<&'a SessionRef>,
 }
 
 /// Handle to a running [`ServerClient`] for sending messages and shutdown.
@@ -484,6 +487,7 @@ impl ServerClientHandle {
     /// update per session is pending at a time, and a newer one supersedes the
     /// older — the Server upserts by session id, so an intermediate state that
     /// was never sent is not a fact anybody lost.
+    #[allow(clippy::too_many_arguments)] // one wire snapshot: state plus its identity fences
     pub fn send_session_update(
         &self,
         session_name: &str,
@@ -507,6 +511,7 @@ impl ServerClientHandle {
             native_session_id: identity
                 .native_session_id
                 .map(std::string::ToString::to_string),
+            parent: identity.parent.cloned(),
         };
         let msg = new_message(msg_types::AGENT_SESSION_UPDATE, payload);
         #[cfg(test)]
@@ -3869,6 +3874,7 @@ mod tests {
             instance_id: Some("instance-1".to_string()),
             server_instance_id: None,
             native_session_id: None,
+            parent: None,
         };
         let json = serde_json::to_value(&payload).unwrap();
         assert_eq!(json["agent_id"], "a1");
@@ -5052,6 +5058,35 @@ core_routes!(agent, msg, responses;
                                 store: agent.session_metadata.as_ref(),
                                 metadata,
                             });
+                    // #4729: the declared parent is this create's immutable
+                    // context. Validate shape and self reference before any
+                    // Session side effect; the reference stays opaque and is
+                    // never resolved against a name.
+                    let declared_parent = match crate::session::parent::validate_declared_parent(
+                        payload.parent.as_ref(),
+                        &agent.agent_id,
+                        &name,
+                    ) {
+                        Ok(parent) => parent,
+                        Err(error) => {
+                            let response = serde_json::json!({
+                                "msg_type": "server.agent.command-response",
+                                "id": uuid::Uuid::new_v4().to_string(),
+                                "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                                "payload": {
+                                    "request_id": request_id,
+                                    "command": "session.create",
+                                    "success": false,
+                                    "error": format!("invalid: {error}"),
+                                    "session_name": null,
+                                    "warnings": [],
+                                    "parent": null,
+                                }
+                            });
+                            responses.send(WsMessage::Text(response.to_string())).await?;
+                            return Ok(());
+                        }
+                    };
                     // A caller that only knows resolved snapshots still gets
                     // the one binding model: the refs are read from the
                     // snapshots, not invented.
@@ -5239,6 +5274,7 @@ core_routes!(agent, msg, responses;
                                 }),
                                 &prepared.policy,
                                 initial.as_ref(),
+                                declared_parent.as_ref(),
                             )
                             .await
                     } else {
@@ -5256,6 +5292,7 @@ core_routes!(agent, msg, responses;
                                 }),
                                 payload.sandbox.as_ref(),
                                 initial.as_ref(),
+                                declared_parent.as_ref(),
                             )
                             .await
                     };
@@ -5267,6 +5304,7 @@ core_routes!(agent, msg, responses;
                         sandbox_report,
                         instance_id,
                         metadata,
+                        parent,
                         workspace,
                     ) = match outcome {
                         Ok(outcome) => {
@@ -5291,6 +5329,7 @@ core_routes!(agent, msg, responses;
                                 outcome.sandbox,
                                 outcome.instance_id,
                                 outcome.metadata,
+                                outcome.parent,
                                 managed
                                     .as_ref()
                                     .map(|prepared| prepared.workspace.display().to_string()),
@@ -5308,6 +5347,7 @@ core_routes!(agent, msg, responses;
                                 Some(format!("{e:#}")),
                                 None,
                                 Vec::new(),
+                                None,
                                 None,
                                 None,
                                 None,
@@ -5348,6 +5388,7 @@ core_routes!(agent, msg, responses;
                             "workspace": workspace,
                             "instance_id": instance_id,
                             "metadata": metadata,
+                            "parent": parent,
                         }
                     });
                     responses.send(WsMessage::Text(response.to_string())).await?;

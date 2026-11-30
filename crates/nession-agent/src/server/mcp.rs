@@ -23,7 +23,7 @@ use nession_mcp::tools::nession_agent_list_sessions::SessionListOutput;
 use nession_mcp::{McpService, ServiceConfig};
 use nession_protocol::contracts::session::v1::{
     SessionInitialMetadata, SessionKillResponse, SessionListResponse, SessionMetadataPatchPayload,
-    SessionMetadataResponse,
+    SessionMetadataResponse, SessionRef,
 };
 
 use crate::config::AgentConfig;
@@ -243,6 +243,7 @@ impl NodeBackend for AgentNodeBackend {
         name: &str,
         working_dir: Option<&str>,
         initial_metadata: Option<&SessionInitialMetadata>,
+        parent: Option<&SessionRef>,
     ) -> Result<SessionCreatedOutput, ToolError> {
         self.ensure_target(agent_id)?;
         let working_dir = match working_dir {
@@ -256,6 +257,10 @@ impl NodeBackend for AgentNodeBackend {
             .map(SessionInitialMetadata::normalized)
             .transpose()
             .map_err(|error| ToolError::invalid_argument(error.to_string()))?;
+        // The MCP seam may be reached in-process by a host that bypassed the
+        // Tool's own validation; the Agent owner re-validates (#4729).
+        let parent = crate::session::parent::validate_declared_parent(parent, &self.agent_id, name)
+            .map_err(ToolError::invalid_argument)?;
         let tmux = Arc::clone(&self.tmux);
         let store = Arc::clone(&self.session_metadata);
         let terminal_cols = self.terminal_cols;
@@ -282,6 +287,7 @@ impl NodeBackend for AgentNodeBackend {
                         }),
                         None,
                         initial.as_ref(),
+                        parent.as_ref(),
                     )
                     .await
                     .map_err(|error| ToolError::backend(format!("{error:#}")))?;
@@ -300,6 +306,7 @@ impl NodeBackend for AgentNodeBackend {
                     warnings,
                     instance_id: outcome.instance_id,
                     metadata: outcome.metadata,
+                    parent: outcome.parent,
                 })
             })
             .await?;

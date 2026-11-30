@@ -49,6 +49,7 @@ async fn seed_session(h: &mut ConnectionHandler, name: &str) -> SessionInfo {
         activity: None,
         activity_epoch: None,
         activity_generation: 0,
+        parent: None,
     };
     h.session_registry.update_session(session.clone()).await;
     session

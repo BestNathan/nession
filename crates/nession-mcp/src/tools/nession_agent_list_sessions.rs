@@ -25,7 +25,7 @@ use std::collections::HashMap;
 
 use async_trait::async_trait;
 use nession_protocol::contracts::session::v1::{
-    SessionInfo, SessionMetadataAvailability, WebSessionInfo, WebSessionsListResponse,
+    SessionInfo, SessionMetadataAvailability, SessionRef, WebSessionInfo, WebSessionsListResponse,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -65,6 +65,11 @@ pub struct SessionSummary {
     /// has not reported an identity for yet.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
+    /// The explicit parent association this incarnation declared at creation
+    /// (#4729). Absent means independent, or a legacy Agent that does not
+    /// report associations — never an inferred link.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionRef>,
     /// The Server-owned Project association for this Session incarnation.
     ///
     /// A string is the Server's current authoritative association; explicit
@@ -100,6 +105,7 @@ impl SessionSummary {
             foreground_command: session.foreground_command.clone(),
             working_dir: session.working_dir.clone(),
             instance_id: session.instance_id.clone(),
+            parent: session.parent.clone(),
             project_id: None,
             metadata: session
                 .metadata
@@ -123,6 +129,7 @@ impl SessionSummary {
             foreground_command: session.foreground_command.clone(),
             working_dir: session.working_dir.clone(),
             instance_id: session.instance_id.clone(),
+            parent: session.parent.clone(),
             project_id: Some(session.project_id.clone()),
             metadata: session
                 .metadata
@@ -523,5 +530,51 @@ mod tests {
         let rendered = serde_json::to_string(&schema).expect("schema json");
         assert!(rendered.contains("\"session_id\""), "{rendered}");
         assert!(rendered.contains("\"project_id\""), "{rendered}");
+    }
+
+    #[test]
+    fn it_projects_the_declared_parent_with_the_incarnation() {
+        let parent = nession_protocol::contracts::session::v1::SessionRef {
+            session_id: "b:parent".to_string(),
+            instance_id: "11111111-1111-4111-8111-111111111111".to_string(),
+        };
+        let info = SessionInfo {
+            name: "child".to_string(),
+            created_at: 1,
+            window_count: 1,
+            attached_clients: 0,
+            width: 80,
+            height: 24,
+            foreground_command: None,
+            working_dir: None,
+            instance_id: Some("22222222-2222-4222-8222-222222222222".to_string()),
+            metadata: None,
+            server_instance_id: None,
+            native_session_id: None,
+            parent: Some(parent.clone()),
+        };
+        let summary = SessionSummary::from_agent_session("a1", &info);
+        assert_eq!(summary.parent, Some(parent.clone()));
+        let web = WebSessionInfo {
+            session_id: "a1:child".to_string(),
+            agent_id: "a1".to_string(),
+            session_name: "child".to_string(),
+            status: "detached".to_string(),
+            window_count: 1,
+            attached_clients: 0,
+            foreground_command: None,
+            working_dir: None,
+            instance_id: info.instance_id,
+            metadata: None,
+            server_instance_id: None,
+            native_session_id: None,
+            project_id: None,
+            project_revision: Some(0),
+            activity: None,
+            parent: Some(parent.clone()),
+            last_activity: "2026-01-01T00:00:00Z".to_string(),
+        };
+        let from_server = SessionSummary::from_web_session(&web);
+        assert_eq!(from_server.parent, Some(parent));
     }
 }

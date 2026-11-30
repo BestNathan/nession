@@ -2184,6 +2184,18 @@ p2p_routes! { ctx, msg_type, payload_value;
                     },
                     None => None,
                 };
+                // #4729: the declared parent is validated at this owner
+                // boundary before any Session side effect. The Agent cannot
+                // verify a remote parent's incarnation; it preserves the
+                // opaque reference as declared and never resolves a name.
+                let parent = match crate::session::parent::validate_declared_parent(
+                    payload.parent.as_ref(),
+                    ctx.agent_id,
+                    &payload.name,
+                ) {
+                    Ok(parent) => parent,
+                    Err(error) => return ctx.err("invalid_parent", &error),
+                };
                 let initial = initial_metadata.as_ref().map(|metadata| InitialSessionMetadata {
                     store: ctx.session_metadata.as_ref(),
                     metadata,
@@ -2275,6 +2287,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                             binding,
                             &prepared.policy,
                             initial.as_ref(),
+                            parent.as_ref(),
                         )
                         .await
                 } else {
@@ -2287,6 +2300,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                             binding,
                             payload.sandbox.as_ref(),
                             initial.as_ref(),
+                            parent.as_ref(),
                         )
                         .await
                 };
@@ -2313,6 +2327,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                                 .map(|prepared| prepared.workspace.display().to_string()),
                             instance_id: outcome.instance_id,
                             metadata: outcome.metadata,
+                            parent: outcome.parent,
                         };
                         serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
                             .unwrap_or_default()
@@ -3283,6 +3298,10 @@ p2p_routes! { ctx, msg_type, payload_value;
                                 // legacy view is primary-only.
                                 server_instance_id: None,
                                 native_session_id: None,
+                                // The explicit parent association is Agent-owned
+                                // and already part of the durable list answer
+                                // (#4729).
+                                parent: s.parent,
                                 // The Agent owns the metadata summary (#4007);
                                 // a direct Agent list answer is the truth here.
                                 metadata: s.metadata,
@@ -3336,6 +3355,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                             sandbox: None,
                             instance_id: None,
                             metadata: None,
+                            parent: None,
                         };
                         return serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
                             .unwrap_or_default();
@@ -3354,6 +3374,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                                 sandbox: None,
                                 instance_id: None,
                                 metadata: None,
+                                parent: None,
                             };
                             return serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
                                 .unwrap_or_default();
@@ -3365,6 +3386,28 @@ p2p_routes! { ctx, msg_type, payload_value;
                     store: ctx.session_metadata.as_ref(),
                     metadata,
                 });
+                // #4729: same owner-boundary validation as the Agent P2P
+                // create; this compatibility route is still a canonical create.
+                let parent = match crate::session::parent::validate_declared_parent(
+                    payload.parent.as_ref(),
+                    ctx.agent_id,
+                    &payload.name,
+                ) {
+                    Ok(parent) => parent,
+                    Err(error) => {
+                        let resp = WebSessionCreateResponse {
+                            success: false,
+                            session_id: None,
+                            error: Some(error),
+                            sandbox: None,
+                            instance_id: None,
+                            metadata: None,
+                            parent: None,
+                        };
+                        return serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
+                            .unwrap_or_default();
+                    }
+                };
                 let working_dir = match payload.working_dir.as_deref() {
                     Some(wd) => match SessionManager::validate_initial_working_dir(wd) {
                         Ok(path) => path,
@@ -3376,6 +3419,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                                 sandbox: None,
                                 instance_id: None,
                                 metadata: None,
+                                parent: None,
                             };
                             return serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
                                 .unwrap_or_default();
@@ -3398,6 +3442,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                         None,
                         payload.sandbox.as_ref(),
                         initial.as_ref(),
+                        parent.as_ref(),
                     )
                     .await
                 {
@@ -3422,6 +3467,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                             sandbox: outcome.sandbox,
                             instance_id: outcome.instance_id,
                             metadata: outcome.metadata,
+                            parent: outcome.parent,
                         };
                         serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
                             .unwrap_or_default()
@@ -3434,6 +3480,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                             sandbox: None,
                             instance_id: None,
                             metadata: None,
+                            parent: None,
                         };
                         serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
                             .unwrap_or_default()
@@ -6653,6 +6700,7 @@ mod tests {
             sandbox: None,
             managed: None,
             initial_metadata: None,
+            parent: None,
         };
         let create_req = new_message(msg_types::SESSION_CREATE, create_payload);
         let create_resp: Message<SessionCreateResponse> =
@@ -7755,6 +7803,7 @@ mod tests {
             terminal_cols: None,
             sandbox: None,
             initial_metadata: None,
+            parent: None,
         };
         let create_req = new_message(msg_types::CLIENT_SESSION_CREATE, create_payload);
         let create_resp: Message<WebSessionCreateResponse> =

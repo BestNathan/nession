@@ -76,6 +76,15 @@ Today a Session is normally backed by tmux and executes on one Workspace Locatio
 
 A Session may run any terminal workload: shells, TUIs, Claude Code, Codex, OpenCode, editors, operational tools, and others.
 
+A Session may **declare one parent Session** when it is created. The
+association is optional, immutable for that incarnation, and caller-declared:
+it is context about how the work started, never an authority, permission or
+ownership transfer. It does not make the parent a navigation taxonomy or an
+Agent-level hierarchy; the ordinary Session list stays flat and work-first.
+A declared reference is an exact `(session_id, instance_id)` pair, so a
+same-name replacement is never mistaken for the original parent. See
+[../architecture/session-parent.md](../architecture/session-parent.md).
+
 ### Terminal
 
 Terminal is the primary live interaction surface for the current Session implementation.

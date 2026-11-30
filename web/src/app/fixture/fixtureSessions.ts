@@ -117,6 +117,110 @@ export function applySessionProjectBindings(
  * has (`useDashboard.filterSessions`) and which the fixture already expresses
  * through `statusFilter` and the search field.
  */
+export type FixtureSessionParentScenario = 'none' | 'relations' | 'cycle';
+
+/**
+ * The declared-parent input a fixture route advertises (#4729).
+ *
+ * Canonical routes stay `none`, so existing goldens and the ordinary flat list
+ * do not move. `relations` gives every fixture Session an incarnation and sets
+ * a two-level cross-Agent chain plus an unavailable reference; `cycle` makes
+ * two rows reference each other so the cycle guard is reachable in a browser.
+ */
+export function fixtureSessionParentScenario(
+  search: string,
+): FixtureSessionParentScenario {
+  const value = new URLSearchParams(search).get('sessionParent');
+  return value === 'relations' || value === 'cycle' ? value : 'none';
+}
+
+const FIXTURE_INSTANCES: Record<string, string> = {
+  'devbox-01:fix-terminal-reconnect': '11111111-1111-4111-8111-111111111111',
+  'devbox-01:design-system': '22222222-2222-4222-8222-222222222222',
+  'devbox-01:staging-deploy': '33333333-3333-4333-8333-333333333333',
+  'macbook:review-pr-561': '44444444-4444-4444-8444-444444444444',
+  'macbook:dotfiles': '55555555-5555-4555-8555-555555555555',
+  'sg-prod:prod-shell': '66666666-6666-4666-8666-666666666666',
+};
+
+/** Synthetic instances and declared parents for the relationship fixtures. */
+export function applySessionParents(
+  sessions: Session[],
+  scenario: FixtureSessionParentScenario,
+): Session[] {
+  if (scenario === 'none') {
+    return sessions;
+  }
+  const fixed = sessions.map((session) => ({
+    ...session,
+    instance_id: FIXTURE_INSTANCES[session.session_id] ?? null,
+  }));
+  if (scenario === 'cycle') {
+    return fixed.map((session) => {
+      if (session.session_id === 'devbox-01:fix-terminal-reconnect') {
+        return {
+          ...session,
+          parent: {
+            session_id: 'macbook:review-pr-561',
+            instance_id: FIXTURE_INSTANCES['macbook:review-pr-561'],
+          },
+        };
+      }
+      if (session.session_id === 'macbook:review-pr-561') {
+        return {
+          ...session,
+          parent: {
+            session_id: 'devbox-01:fix-terminal-reconnect',
+            instance_id: FIXTURE_INSTANCES['devbox-01:fix-terminal-reconnect'],
+          },
+        };
+      }
+      return session;
+    });
+  }
+  return fixed.map((session) => {
+    if (session.session_id === 'devbox-01:design-system') {
+      return {
+        ...session,
+        parent: {
+          session_id: 'devbox-01:fix-terminal-reconnect',
+          instance_id: FIXTURE_INSTANCES['devbox-01:fix-terminal-reconnect'],
+        },
+      };
+    }
+    if (session.session_id === 'macbook:review-pr-561') {
+      return {
+        ...session,
+        parent: {
+          session_id: 'devbox-01:design-system',
+          instance_id: FIXTURE_INSTANCES['devbox-01:design-system'],
+        },
+      };
+    }
+    if (session.session_id === 'devbox-01:staging-deploy') {
+      return {
+        ...session,
+        parent: {
+          session_id: 'retired-agent:old-coordinator',
+          instance_id: '99999999-9999-4999-8999-999999999999',
+        },
+      };
+    }
+    if (session.session_id === 'sg-prod:prod-shell') {
+      // Same address as a visible row, different incarnation: the replacement
+      // must render as unavailable, never as that row's child.
+      return {
+        ...session,
+        parent: {
+          session_id: 'macbook:dotfiles',
+          instance_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        },
+      };
+    }
+    return session;
+  });
+}
+
 export function fixtureSessions(search: string): Session[] {
   return new URLSearchParams(search).get('sessions') === 'none'
     ? []

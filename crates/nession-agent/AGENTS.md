@@ -36,6 +36,24 @@ Nession never relies on the user's default tmux server.
   servers are not routable without an explicit enrollment policy, and no
   discovery path may write server config, kill a server or install a hook.
 
+## Session parent association (#4729)
+
+- A caller may declare one optional parent `SessionRef { session_id,
+  instance_id }` at creation. The Agent is its only writer: validate shape and
+  self reference before any host resource, then commit the pair as the child
+  incarnation's `@nession_parent_session_id` /
+  `@nession_parent_session_instance_id` tmux options inside the create's
+  required post-create phase. Never resolve a remote parent by name, never
+  create a reverse index, and never grant the child access to the parent.
+- Inject the reserved context `NESSION_SESSION_ID`,
+  `NESSION_SESSION_INSTANCE_ID` and, only with a declared parent,
+  `NESSION_PARENT_SESSION_ID` / `NESSION_PARENT_SESSION_INSTANCE_ID` through
+  the existing launch environment composition. They are context, not
+  credentials; the Environment profile policy reserves them and reapply cannot
+  overwrite them. Inherited values are withheld from every new incarnation.
+- The existing Session list projects the pair only when both options exist.
+  See [../../docs/architecture/session-parent.md](../../docs/architecture/session-parent.md).
+
 ## Sandbox execution (#2681)
 
 Execution isolation belongs to `nession-sandbox`, not to this Agent:

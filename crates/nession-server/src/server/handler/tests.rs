@@ -1845,6 +1845,7 @@ pub(super) async fn bind_for_test(
             instance_id: None,
             server_instance_id: None,
             native_session_id: None,
+            parent: None,
             metadata: None,
             activity: None,
             activity_epoch: None,

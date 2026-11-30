@@ -100,6 +100,7 @@ async fn session_create_success_preserves_agent_report_that_arrived_first() {
                 activity_generation: 0,
                 created_at: now,
                 last_activity: now,
+                parent: None,
             })
             .await;
         broker
@@ -878,6 +879,7 @@ async fn authoritative_refusal_preserves_the_ambiguous_new_create_binding() {
             instance_id: None,
             server_instance_id: None,
             native_session_id: None,
+            parent: None,
             metadata: None,
             activity: None,
             activity_epoch: None,
@@ -1727,4 +1729,249 @@ async fn create_reply(h: &mut ConnectionHandler, payload: serde_json::Value) -> 
             .await
             .unwrap(),
     )
+}
+
+// ---- #4729: explicit Session parent association ----
+
+const PARENT_REF: (&str, &str) = ("b:parent", "11111111-1111-4111-8111-111111111111");
+
+fn parent_json() -> serde_json::Value {
+    json!({ "session_id": PARENT_REF.0, "instance_id": PARENT_REF.1 })
+}
+
+async fn command_request(rx: &mut crate::server::outbound::OutboundReceiver) -> serde_json::Value {
+    let wire = rx.recv().await.expect("Agent received the create command");
+    let parsed: serde_json::Value =
+        serde_json::from_str(wire.message.to_text().unwrap()).expect("command JSON");
+    parsed
+}
+
+#[tokio::test]
+async fn session_create_forwards_and_confirms_a_declared_parent() {
+    let mut h = handler_with_online_agent().await;
+    let (sender, mut rx) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+
+    let broker = Arc::clone(&h.command_broker);
+    let request = parent_json();
+    let create = h.handle_message(proto_msg(
+        "server.session.create",
+        json!({ "agent_id": "a1", "name": "child", "parent": request }),
+    ));
+    let agent = async move {
+        let command = command_request(&mut rx).await;
+        assert_eq!(command["payload"]["parent"], parent_json());
+        let request_id = command["payload"]["request_id"].as_str().unwrap();
+        broker
+            .resolve_command(
+                "a1",
+                request_id,
+                json!({
+                    "success": true,
+                    "session_name": "child",
+                    "instance_id": "22222222-2222-4222-8222-222222222222",
+                    "parent": parent_json(),
+                }),
+            )
+            .await;
+    };
+    let (action, ()) = tokio::join!(create, agent);
+    let reply = parse_reply(action.unwrap());
+    assert_eq!(reply["payload"]["success"], true);
+    assert_eq!(reply["payload"]["parent"], parent_json());
+    assert_eq!(reply["payload"]["session_id"], "a1:child");
+
+    // The committed association is visible in the existing list projection.
+    let listed = h.session_registry.get("a1:child").await.expect("row");
+    assert_eq!(
+        listed
+            .parent
+            .as_ref()
+            .map(|parent| parent.session_id.as_str()),
+        Some(PARENT_REF.0)
+    );
+}
+
+#[tokio::test]
+async fn project_create_commits_the_parent_and_the_existing_list_projects_it() {
+    let mut h = handler_with_online_agent().await;
+    seed_project(&h, PROJECT_ID, vec![location("a1", "/srv/project")]).await;
+    let (sender, mut rx) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+
+    let broker = Arc::clone(&h.command_broker);
+    let create = h.handle_message(proto_msg(
+        "server.session.create",
+        json!({
+            "agent_id": "a1",
+            "name": "project-child",
+            "working_dir": "/srv/project",
+            "project_id": PROJECT_ID,
+            "parent": parent_json(),
+        }),
+    ));
+    let agent = async move {
+        let command = command_request(&mut rx).await;
+        assert_eq!(command["payload"]["parent"], parent_json());
+        let request_id = command["payload"]["request_id"].as_str().unwrap();
+        broker
+            .resolve_command(
+                "a1",
+                request_id,
+                json!({
+                    "success": true,
+                    "session_name": "project-child",
+                    "instance_id": "22222222-2222-4222-8222-222222222222",
+                    "parent": parent_json(),
+                }),
+            )
+            .await;
+    };
+    let (action, ()) = tokio::join!(create, agent);
+    let reply = parse_reply(action.unwrap());
+    assert_eq!(reply["payload"]["success"], true);
+    assert_eq!(reply["payload"]["project_id"], PROJECT_ID);
+    assert_eq!(reply["payload"]["parent"], parent_json());
+
+    // The existing Server list is the readback: same incarnation, same
+    // declared association, same Project membership.
+    let listed = parse_reply(
+        h.handle_message(proto_msg("server.session.list", json!({})))
+            .await
+            .unwrap(),
+    );
+    let child = listed["payload"]["sessions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|session| session["session_id"] == "a1:project-child")
+        .expect("created Session is listed");
+    assert_eq!(child["parent"], parent_json());
+    assert_eq!(child["project_id"], PROJECT_ID);
+    assert_eq!(child["instance_id"], "22222222-2222-4222-8222-222222222222");
+}
+
+#[tokio::test]
+async fn a_requested_parent_the_agent_does_not_confirm_is_a_partial_failure() {
+    let mut h = handler_with_online_agent().await;
+    let (sender, mut rx) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+
+    let broker = Arc::clone(&h.command_broker);
+    let create = h.handle_message(proto_msg(
+        "server.session.create",
+        json!({ "agent_id": "a1", "name": "child", "parent": parent_json() }),
+    ));
+    // A legacy Agent ignores the field and reports success for the Session.
+    let agent = async move {
+        let command = command_request(&mut rx).await;
+        let request_id = command["payload"]["request_id"].as_str().unwrap();
+        broker
+            .resolve_command(
+                "a1",
+                request_id,
+                json!({ "success": true, "session_name": "child" }),
+            )
+            .await;
+    };
+    let (action, ()) = tokio::join!(create, agent);
+    let reply = parse_reply(action.unwrap());
+    assert_eq!(reply["payload"]["success"], false);
+    assert_eq!(reply["payload"]["session_id"], "a1:child");
+    assert!(
+        reply["payload"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("parent association could not be confirmed"),
+        "{}",
+        reply["payload"]["error"]
+    );
+    assert!(reply["payload"]["parent"].is_null());
+}
+
+#[tokio::test]
+async fn session_create_refuses_malformed_and_self_parents_before_side_effects() {
+    let mut h = handler_with_online_agent().await;
+    for (payload, expected) in [
+        (
+            json!({ "session_id": "b:parent", "instance_id": "not-a-uuid" }),
+            "invalid parent",
+        ),
+        (
+            json!({ "session_id": "b:parent", "instance_id": PARENT_REF.1, "kind": "x" }),
+            "invalid parent",
+        ),
+        (
+            json!({ "session_id": "a1:child", "instance_id": PARENT_REF.1 }),
+            "cannot declare itself",
+        ),
+    ] {
+        let action = h
+            .handle_message(proto_msg(
+                "server.session.create",
+                json!({ "agent_id": "a1", "name": "child", "parent": payload }),
+            ))
+            .await
+            .unwrap();
+        let reply = parse_reply(action);
+        assert_eq!(reply["payload"]["success"], false);
+        assert!(
+            reply["payload"]["error"]
+                .as_str()
+                .unwrap()
+                .contains(expected),
+            "{}",
+            reply["payload"]["error"]
+        );
+    }
+}
+
+#[tokio::test]
+async fn session_create_refuses_a_known_parent_incarnation_mismatch() {
+    use crate::registry::session::{SessionInfo, SessionStatus};
+    let mut h = handler_with_online_agent().await;
+    let now = chrono::Utc::now();
+    h.session_registry
+        .update_session(SessionInfo {
+            session_id: PARENT_REF.0.to_string(),
+            agent_id: "b".to_string(),
+            session_name: "parent".to_string(),
+            status: SessionStatus::Detached,
+            window_count: 1,
+            attached_clients: 0,
+            foreground_command: None,
+            working_dir: None,
+            instance_id: Some("33333333-3333-4333-8333-333333333333".to_string()),
+            server_instance_id: None,
+            native_session_id: None,
+            parent: None,
+            metadata: None,
+            activity: None,
+            activity_epoch: None,
+            activity_generation: 0,
+            created_at: now,
+            last_activity: now,
+        })
+        .await;
+
+    let action = h
+        .handle_message(proto_msg(
+            "server.session.create",
+            json!({ "agent_id": "a1", "name": "child", "parent": parent_json() }),
+        ))
+        .await
+        .unwrap();
+    let reply = parse_reply(action);
+    assert_eq!(reply["payload"]["success"], false);
+    assert!(
+        reply["payload"]["error"]
+            .as_str()
+            .unwrap()
+            .contains("same-name replacement is never substituted"),
+        "{}",
+        reply["payload"]["error"]
+    );
 }

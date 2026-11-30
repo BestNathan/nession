@@ -26,6 +26,10 @@ pub struct Model {
     pub server_instance_id: Option<String>,
     /// Native tmux session id (`$N`) scoped to `server_instance_id` (#4601).
     pub native_session_id: Option<String>,
+    /// The declared parent address cached for this incarnation (#4729).
+    pub parent_session_id: Option<String>,
+    /// The declared parent incarnation cached for this incarnation (#4729).
+    pub parent_session_instance_id: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

@@ -96,7 +96,17 @@ terminal_cols?: number | null,
  * hosting route reaches the Agent with one create payload. Absent
  * preserves the pre-#4081 create exactly.
  */
-initial_metadata?: SessionInitialMetadata | null, };
+initial_metadata?: SessionInitialMetadata | null, 
+/**
+ * Optional caller-declared parent association (#4729).
+ *
+ * This is creation-time context, not metadata: it is immutable for the
+ * incarnation, never authorized or rewritten from a name lookup, and
+ * grants no permission. Absent means an independent Session. A peer that
+ * cannot persist a supplied value refuses or reports an explicit partial
+ * outcome; it never drops it silently.
+ */
+parent?: SessionRef | null, };
 export type SessionCreateResponse = { name: string, 
 /**
  * Non-fatal warnings from materializing the initial Environment Binding.
@@ -111,7 +121,23 @@ instance_id?: string | null,
  * The initial work context committed with this create (#4081). Present
  * only when the request supplied `initial_metadata`.
  */
-metadata?: SessionMetadata | null, };
+metadata?: SessionMetadata | null, 
+/**
+ * The parent association committed with this create (#4729). Present only
+ * when the request supplied `parent`; the Agent writes it before reporting
+ * success, so a requested parent missing here is a partial outcome the
+ * caller must not treat as committed.
+ */
+parent?: SessionRef | null, };
+export type SessionRef = { 
+/**
+ * The canonical Session address.
+ */
+session_id: string, 
+/**
+ * The durable tmux Session incarnation (`@nession_instance_id`).
+ */
+instance_id: string, };
 export type SessionInitialMetadata = { 
 /**
  * Display alias for the Session. Absent or `null` means unset.
@@ -196,7 +222,17 @@ terminal_cols?: number | null,
  * hosting route reaches the Agent with one create payload. Absent
  * preserves the pre-#4081 create exactly.
  */
-initial_metadata?: SessionInitialMetadata | null, };
+initial_metadata?: SessionInitialMetadata | null, 
+/**
+ * Optional caller-declared parent association (#4729).
+ *
+ * This is creation-time context, not metadata: it is immutable for the
+ * incarnation, never authorized or rewritten from a name lookup, and
+ * grants no permission. Absent means an independent Session. A peer that
+ * cannot persist a supplied value refuses or reports an explicit partial
+ * outcome; it never drops it silently.
+ */
+parent?: SessionRef | null, };
 
 /** The payload the provider answers with. */
 export type SessionCreateReply = { name: string, 
@@ -213,5 +249,12 @@ instance_id?: string | null,
  * The initial work context committed with this create (#4081). Present
  * only when the request supplied `initial_metadata`.
  */
-metadata?: SessionMetadata | null, };
+metadata?: SessionMetadata | null, 
+/**
+ * The parent association committed with this create (#4729). Present only
+ * when the request supplied `parent`; the Agent writes it before reporting
+ * success, so a requested parent missing here is a partial outcome the
+ * caller must not treat as committed.
+ */
+parent?: SessionRef | null, };
 
