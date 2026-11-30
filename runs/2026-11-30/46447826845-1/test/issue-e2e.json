@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "7c0849738df6cf2469667176bc6dce018dfb3142",
+  "run_id": 46447826845,
+  "run_attempt": 1,
+  "plan_digest": "9c129998330ba77602479d37b7ee2c2a027c12aa15bd5bda645f7af5270ad5cc",
+  "artifact_digest": "sha256:ac63538db0d963102ee59f1bd3de80c527861fd18986b823627cca7a9ac857f1",
+  "results": [
+    {
+      "id": "fixture-env",
+      "result": "Error",
+      "discovered": 0,
+      "passed": 0,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 0
+    },
+    {
+      "id": "fixture-workspace",
+      "result": "Error",
+      "discovered": 0,
+      "passed": 0,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 0
+    }
+  ]
+}
