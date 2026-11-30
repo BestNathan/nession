@@ -1,0 +1,57 @@
+/*
+ * Local snapshot of the Nession design vocabulary used by this mock.
+ *
+ * Source: design/generated/web.css on main (light theme), plus the experience
+ * control/type metrics. Values are copied, not re-derived; this file is the
+ * prototype's pinned approximation of the canonical tokens, not a second token
+ * source. The mock deliberately implements only the roles it uses.
+ */
+:root {
+  --nession-background: oklch(1 0 0);
+  --nession-foreground: oklch(0.2636 0.0063 258.359);
+  --nession-card: oklch(1 0 0);
+  --nession-primary: oklch(0.2636 0.0063 258.359);
+  --nession-primary-foreground: oklch(1 0 0);
+  --nession-muted: oklch(0.9519 0.0013 106.424);
+  --nession-muted-foreground: oklch(0.553 0.0118 261.773);
+  --nession-border: oklch(0.9274 0.0027 106.451);
+  --nession-destructive: oklch(0.572 0.189 25);
+  --nession-warning: oklch(0.553 0.115 80);
+  --nession-sidebar: oklch(0.9782 0.0034 247.858);
+  --nession-sidebar-accent: oklch(0.9519 0.0013 106.424);
+  --nession-radius: 0.625rem;
+  --nession-radius-control: 0.625rem;
+  --nession-radius-surface: calc(var(--nession-radius) * 1.6);
+  --nession-radius-capsule: calc(var(--nession-radius) * 2.2);
+  --nession-shell-space-1: 0.25rem;
+  --nession-shell-space-2: 0.5rem;
+  --nession-shell-space-3: 0.75rem;
+  --nession-shell-space-4: 1rem;
+  --nession-shell-space-5: 1.5rem;
+  --nession-rhythm-section-stack: 20px;
+  --nession-rhythm-section-content: 8px;
+  --nession-rhythm-text-stack: 4px;
+  --nession-rhythm-inline: 8px;
+  --nession-rhythm-field-stack: 6px;
+  --nession-rhythm-fact-stack: 2px;
+  --nession-icon-sm: 14px;
+  --nession-icon-md: 16px;
+  --nession-control-sm: 28px;
+  --nession-control-md: 32px;
+  --nession-control-lg: 36px;
+  --nession-typography-title-size: 16px;
+  --nession-typography-title-weight: 600;
+  --nession-typography-primary-size: 14px;
+  --nession-typography-primary-weight: 550;
+  --nession-typography-body-size: 13px;
+  --nession-typography-body-weight: 450;
+  --nession-typography-secondary-size: 12.5px;
+  --nession-typography-secondary-weight: 500;
+  --nession-typography-metadata-size: 11.5px;
+  --nession-typography-metadata-weight: 475;
+  --nession-typography-caption-size: 11px;
+  --nession-typography-caption-weight: 500;
+  --nession-typography-code-size: 12.5px;
+  --nession-typography-code-weight: 475;
+  --nession-terminal-capsule-surface: oklch(1 0 0 / 96%);
+}

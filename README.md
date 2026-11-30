@@ -15,6 +15,8 @@
 
 ## Catalog
 
+| Session Environment Capsule · + → Peek → applied variables / Reapply / ordered binding; source freshness vs runtime convergence · Web/App | [#4711](https://github.com/BestNathan/nession/issues/4711) | [Interactive HTML](session-env-capsule-4711/index.html) · [Scenario & fidelity](session-env-capsule-4711/README.md) |
+
 | App Workspace · reviewer presets / unified Header / Rhythm / content surfaces / actions / inner swipe · App | [#3971](https://github.com/BestNathan/nession/issues/3971) | [Interactive HTML](app-workspace-3971/index.html) · [Scenario](app-workspace-3971/README.md) |
 
 

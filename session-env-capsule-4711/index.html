@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<link rel="icon" href="data:,">
+<title>Nession · Session Environment Capsule · #4711</title>
+<link rel="stylesheet" href="../prototype-frame-2758/frame.css">
+<link rel="stylesheet" href="./tokens.css">
+<link rel="stylesheet" href="./styles.css">
+<link rel="stylesheet" href="./review.css">
+</head>
+<body data-nession-prototype-frame="v1">
+<div class="np-page" data-np-root id="review">
+  <header class="np-overview">
+    <nav class="np-breadcrumb" aria-label="Review navigation">
+      <a data-nession-gallery-link href="../../#/prototypes">Nession / Prototypes</a>
+      <span>·</span><span>Session Environment Capsule</span>
+    </nav>
+    <span class="np-eyebrow">REQUIREMENT #4711 · CAPSULE · ENVIRONMENT · WEB / APP</span>
+    <div class="np-header-main">
+      <div>
+        <h1 class="np-title">Environment, where the work is.</h1>
+        <p class="np-subtitle">
+          A focused Session offers Environment through <strong>+</strong>. The Peek
+          reports the applied revision and managed keys; the Workspace keeps the
+          ordered binding editor and the applied-variable list. Source freshness
+          (“update available”) never impersonates runtime convergence.
+        </p>
+      </div>
+      <div class="np-links">
+        <a href="https://github.com/BestNathan/nession/issues/4711" target="_blank" rel="noopener noreferrer">Issue #4711</a>
+        <a href="./README.md">Scenario &amp; fidelity</a>
+        <a data-nession-source-link href="https://github.com/BestNathan/nession/tree/prototype/session-env-capsule-4711" target="_blank" rel="noopener noreferrer">View source</a>
+      </div>
+    </div>
+    <div class="np-meta">
+      <span>Surface <strong>Terminal Capsule → Peek → Workspace</strong></span>
+      <span>Data <strong>synthetic fixtures</strong></span>
+      <span>Scope <strong>interaction candidate, desktop + mobile</strong></span>
+    </div>
+  </header>
+
+  <main>
+    <section class="np-preview" aria-label="Interactive Environment Capsule preview">
+      <div class="np-section-heading">
+        <div>
+          <h2>Interactive product preview</h2>
+          <p>+ → Environment → Peek; Reapply converges through applying and the next shell prompt; Manage binding opens the ordered editor; View all variables opens the applied list. The Session and its Terminal stay the same throughout.</p>
+        </div>
+      </div>
+
+      <div class="env4711-scenarios" role="group" aria-label="Jump to an Environment Capsule scenario">
+        <button type="button" data-scenario="in-sync" aria-pressed="true"><strong>In sync</strong><span>applied = desired</span></button>
+        <button type="button" data-scenario="outdated" aria-pressed="false"><strong>Update available</strong><span>source changed, applied stays old</span></button>
+        <button type="button" data-scenario="pending" aria-pressed="false"><strong>Pending shell</strong><span>tmux applied, prompt not yet</span></button>
+        <button type="button" data-scenario="empty" aria-pressed="false"><strong>Empty binding</strong><span>configure this Session</span></button>
+        <button type="button" data-scenario="error" aria-pressed="false"><strong>Apply error</strong><span>recoverable failure</span></button>
+        <button type="button" data-scenario="unavailable" aria-pressed="false"><strong>Unavailable</strong><span>Agent did not report</span></button>
+        <button type="button" data-scenario="conflict" aria-pressed="false"><strong>Revision conflict</strong><span>two clients</span></button>
+      </div>
+      <p class="env4711-scenario-note">Review entry points live outside the product canvas. Inside, every control is the product's own path; no scenario selector, debug label or source link appears in the Terminal, Peek or Workspace.</p>
+
+      <div class="np-preview-toolbar" aria-label="Review viewport tools">
+        <strong>Viewport</strong>
+        <button data-np-size="1180" aria-pressed="true">Web 1180</button>
+        <button data-np-size="1024">Web 1024</button>
+        <button data-np-size="390">App 390</button>
+        <button data-np-size="375">App 375</button>
+        <span data-np-current-size></span>
+        <button type="button" data-np-reset>Reset</button>
+      </div>
+
+      <div class="np-stage">
+        <div class="np-device" data-np-device style="--np-device-height:760px">
+          <div id="product" data-mode="web" data-surface="terminal" aria-label="Nession Session Environment simulated UI"></div>
+        </div>
+      </div>
+      <p class="np-stage-label">True CSS pixel viewport · no zoom or scaling · the product layout follows the selected device width</p>
+
+      <div class="env4711-harness" aria-label="Review fixtures outside the product">
+        <span class="env4711-harness-label">Reviewer fixtures</span>
+        <button type="button" data-fixture="external">Another client commits a revision</button>
+        <button type="button" data-fixture="offline">Toggle Agent offline</button>
+        <button type="button" data-fixture="switch-session">Switch Session mid-flight</button>
+        <button type="button" data-fixture="reset">Reset</button>
+      </div>
+    </section>
+
+    <section class="np-details" aria-label="Prototype decisions and verification">
+      <h2>What this mock settles</h2>
+      <p class="np-details-lede">The following is review documentation, not product UI. All identities, revisions and values are synthetic; no live Server, Agent, tmux or profile is contacted.</p>
+
+      <div class="np-detail-grid">
+        <article class="np-detail">
+          <h3>01 · Capability owns the body</h3>
+          <p>Environment is registered as a Terminal projection. The capsule host still owns the upper slot, its dismissal and the generic Workspace destination; the capability supplies the Peek body and the Session-keyed state behind it.</p>
+        </article>
+        <article class="np-detail">
+          <h3>02 · Two independent axes</h3>
+          <p><strong>Source freshness</strong> says a selected profile changed. <strong>Runtime convergence</strong> says what the Agent applied and whether the shell reached its next prompt. “In sync · update available” is a real, simultaneous state; only Reapply materializes the new content.</p>
+        </article>
+        <article class="np-detail">
+          <h3>03 · Values stay denied by default</h3>
+          <p>The Peek lists key names and marks a present value as <em>hidden</em>. A value is never inferred from the current profile; an allowlisted synthetic value is the only one visible. No reveal or copy affordance is added.</p>
+        </article>
+        <article class="np-detail">
+          <h3>04 · One deepening path</h3>
+          <p>View all variables lands on the Session's applied list. Manage binding lands on the existing ordered editor for this Session, not a second editor or the profile library. Cancel sends nothing; a conflict keeps the draft and asks for explicit review.</p>
+        </article>
+      </div>
+
+      <div class="np-detail">
+        <h3>Critical walkthrough</h3>
+        <ol class="np-steps">
+          <li>Choose <strong>+</strong>; the Context Capsule lists Environment for the focused Session (also when its binding is empty).</li>
+          <li>Choose Environment: the Peek shows ordered profiles, applied revision, managed-key count, source-changed markers and applied-key names.</li>
+          <li>In <strong>Update available</strong>, the applied summary still shows <code>MODE=old</code>. Reapply → applying → pending shell → in sync; only then does the applied summary move to <code>new</code>.</li>
+          <li>Manage binding: reorder profiles, Cancel (no change), Apply (one pinned revision), then Reapply. In <strong>Revision conflict</strong>, the draft is preserved and a second Apply is required.</li>
+          <li>View all variables: the Workspace distinguishes “Applied variables” from the editor's “latest source preview”. Return to the same Terminal and Session.</li>
+        </ol>
+      </div>
+
+      <div class="np-detail-grid">
+        <article class="np-detail">
+          <h3>Web vs App ownership</h3>
+          <p>Web keeps the Sidebar and the Terminal well; Peek is the upper slot above the conversation composer. App hides the desktop Sidebar, uses its own layer and one page header/Back for the Workspace depth, and leaves via the same Terminal destination. The capability adds no second header or navigation.</p>
+        </article>
+        <article class="np-detail">
+          <h3>Fidelity and limits</h3>
+          <p>The Terminal is plain text, not xterm/tmux/PTY; column fitting, TUI alternate-screen behavior, IME and real touch keyboard are not proven. The fixture store is local, so latency and apply timing are simulated. This is not Acceptance evidence and does not prove the protocol, Agent redaction or Browser Cases.</p>
+        </article>
+        <article class="np-detail">
+          <h3>Checked in a real browser</h3>
+          <p>Desktop Web and 390/375 App walkthroughs cover the primary flow, empty/error/offline states, external invalidation and session switching. The selected width is the product's width input; Web → App → Web is verified without a reload. The README records the measured viewport and edge-reachability evidence.</p>
+        </article>
+        <article class="np-detail">
+          <h3>Design decisions for production</h3>
+          <p>Keep the resting capsule unchanged. The Environment row is admitted only with a Session. The Peek's Reapply is disabled when unavailable, pending or offline. The Workspace shows no second revision counter on the standing Session view; revision telemetry remains behind Details.</p>
+        </article>
+      </div>
+
+      <details class="np-inspector">
+        <summary>Interaction state inspector (not product UI)</summary>
+        <pre id="inspector">Loading local simulation…</pre>
+      </details>
+      <p class="np-details-lede">Evidence classification: mock smoke and real-browser interaction are prototype evidence only. Production Acceptance remains with the exact-SHA PR Gates and staging Cases.</p>
+    </section>
+  </main>
+
+  <footer class="np-footer">Nession interactive design exploration · Issue #4711 · synthetic data only</footer>
+</div>
+<script src="../prototype-frame-2758/frame.js"></script>
+<script src="./app.js"></script>
+</body>
+</html>
