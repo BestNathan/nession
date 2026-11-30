@@ -69,9 +69,10 @@ must not `split(':')` for routing.
 
 The Agent adapter (`nession-agent` `session::identity`) resolves legacy ids and
 refuses scoped ids until the per-server runtime can route them. The legacy
-`extract_session_name` handler adapter uses it and returns the empty name for a
-bare/scoped value, so the handler answers "not found" instead of inventing a
-target. The Server's `session_agent_and_name` uses the same codec and refuses
+`extract_session_name` handler adapter uses it, refuses a scoped id as the
+empty name (the handler answers "not found" instead of inventing a target), and
+keeps the pre-existing bare-name tolerance for internal callers that already
+hold a tmux name. The Server's `session_agent_and_name` uses the same codec and refuses
 scoped ids until the routing slice lands.
 
 ## Protocol compatibility

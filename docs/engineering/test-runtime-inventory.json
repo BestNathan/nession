@@ -223,7 +223,7 @@
       "file": "crates/nession-agent/src/server/websocket.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 4592
+      "line": 4597
     },
     {
       "file": "crates/nession-agent/src/session_env.rs",
@@ -10809,7 +10809,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 5725,
+      "line": 5730,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -10818,7 +10818,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 5856,
+      "line": 5861,
       "kind": "session-metadata",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -10827,7 +10827,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 6188,
+      "line": 6193,
       "kind": "session-metadata",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -10836,7 +10836,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 6425,
+      "line": 6430,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -10845,7 +10845,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 7980,
+      "line": 7985,
       "kind": "session-metadata",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -10854,7 +10854,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 7998,
+      "line": 8003,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -10863,7 +10863,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 8716,
+      "line": 8721,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

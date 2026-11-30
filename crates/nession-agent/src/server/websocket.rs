@@ -374,12 +374,17 @@ fn now_timestamp() -> u64 {
 /// Extract the tmux session name from a legacy web UI session_id.
 ///
 /// The canonical codec (#4601) splits on the first colon only and preserves a
-/// name containing colons. A bare name is the P2P `session_name` field, not a
-/// client wire id, and a scoped opaque id is not a name: both are refused
-/// (empty) so the legacy handler answers "not found" instead of guessing a
-/// target. A scoped id is routed only by the per-server slice.
+/// name containing colons. A scoped opaque id is **not** a name and is refused
+/// (empty), so the legacy handler answers "not found" instead of guessing a
+/// target; a scoped id is routed only by the per-server slice. A bare value is
+/// the pre-existing tolerance for internal callers that already hold a tmux
+/// name, and is returned unchanged.
 pub(crate) fn extract_session_name(session_id: &str) -> String {
-    crate::session::identity::legacy_session_name(session_id).unwrap_or_default()
+    if nession_protocol::contracts::session::v1::is_scoped_session_id(session_id) {
+        return String::new();
+    }
+    crate::session::identity::legacy_session_name(session_id)
+        .unwrap_or_else(|_| session_id.to_string())
 }
 
 /// The wire frame for a `terminal.resize`, carrying the stream position it was
@@ -7455,10 +7460,10 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_session_name_without_prefix_is_refused() {
-        // A bare name is the P2P `session_name` field, not a client wire id.
-        // Refusing it prevents a scoped/bare string from becoming a target.
-        assert_eq!(extract_session_name("mysession"), "");
+    fn test_extract_session_name_without_prefix_is_tolerated() {
+        // Internal callers may already hold a tmux name; the scoped-id refusal
+        // is what closes the opaque-id-as-name path.
+        assert_eq!(extract_session_name("mysession"), "mysession");
     }
 
     #[test]
