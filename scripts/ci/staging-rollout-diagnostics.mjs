@@ -4,9 +4,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
-const ROLES = ['server', 'agent', 'ui'];
-const NAME = /^nession-(server|agent|ui)-staging$/;
-const POD_OWNER = /^nession-(server|agent|ui)-staging-[a-z0-9]+$/;
+const ROLES = ['server', 'agent', 'ui', 'mcp'];
+const NAME = /^nession-(server|agent|ui|mcp)-staging$/;
+const POD_OWNER = /^nession-(server|agent|ui|mcp)-staging-[a-z0-9]+$/;
 const DIGEST = /@(?<digest>sha256:[a-f0-9]{64})$/;
 const SAFE_REASONS = new Set([
   'BackOff', 'CrashLoopBackOff', 'ContainerCannotRun', 'ContainersNotReady',

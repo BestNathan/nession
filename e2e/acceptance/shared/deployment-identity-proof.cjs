@@ -21,6 +21,16 @@ function checkRoles(items, label, expected = ROLES) {
   assert.deepEqual(items.map(x => x.role).sort(), [...expected].sort(),
     label + ' must have exactly the expected distinct roles');
 }
+function recordRoles(record) {
+  if (record?.schema_version === 2) {
+    const roles = record.role_contract?.roles;
+    assert.ok(Array.isArray(roles) && roles.length === 4 &&
+      ROLES.every(role => roles.includes(role)) && roles.includes('mcp'),
+    'versioned staging attestation requires the four-role contract');
+    return [...roles];
+  }
+  return [...ROLES];
+}
 function safeString(v) {
   return String(v ?? '').replace(/[\r\n\t]+/g,' ').slice(0,180);
 }
@@ -51,7 +61,13 @@ function validateIndexAndRecord(index, record, sha) {
   assert.equal(index.environment_id, ENV);
   assert.match(index.gitops_revision, SHA);
   assert.match(index.execution_id, /^[a-f0-9]{64}$/);
-  assert.equal(record.schema_version, 1);
+  assert.ok([1, 2].includes(record.schema_version),
+    'unsupported deployment attestation schema');
+  const roles = recordRoles(record);
+  if (record.schema_version === 2) {
+    assert.equal(record.build?.kind, 'nession_staging_build_source');
+    assert.equal(record.build?.head_sha, sha);
+  }
   assert.equal(record.kind, 'nession_deployment_attestation');
   assert.equal(record.status, 'Attested');
   assert.equal(record.environment_id, ENV);
@@ -70,8 +86,8 @@ function validateIndexAndRecord(index, record, sha) {
   assert.equal(source?.event, 'workflow_run');
   assert.ok(Number.isSafeInteger(source.run_id) && source.run_id > 0);
   assert.ok(Number.isSafeInteger(source.run_attempt) && source.run_attempt > 0);
-  checkRoles(record.images, 'attested images');
-  checkRoles(record.workloads, 'attested workloads');
+  checkRoles(record.images, 'attested images', roles);
+  checkRoles(record.workloads, 'attested workloads', roles);
   const sourceKind = deploymentSourceKind(record.images);
   deploymentWitnessDecision(sourceKind); // unknown registries fail closed
   const digestByRole = new Map();
@@ -102,7 +118,7 @@ function validateIndexAndRecord(index, record, sha) {
   assert.ok(Array.isArray(remote.samples) && remote.samples.length >= 1,
     'missing read-only Kubernetes readiness samples');
   for (const sample of remote.samples) {
-    checkRoles(sample.workloads, 'remote sample workloads');
+    checkRoles(sample.workloads, 'remote sample workloads', roles);
     for (const w of sample.workloads) {
       assert.equal(w.ready, true);
       assert.equal(w.generation, w.observed_generation);

@@ -16,12 +16,38 @@ const DIGEST = /^sha256:[0-9a-f]{64}$/;
 const ENVIRONMENT = /^[a-z][a-z0-9-]{0,62}$/;
 const TAG = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const REPOSITORY = /^[a-z0-9.-]+(\/[a-z0-9._-]+)+$/;
-// Workloads in the existing Nession deployment overlay are independent of
-// the complete image family published by the trusted GHCR/ACR release.
-// In particular, a published standalone MCP image is not an implicit Pod.
-export const ROLES = Object.freeze(['agent', 'server', 'ui']);
-export const PUBLISHED_ROLES = Object.freeze([...ROLES, 'mcp']);
+// The historical core overlay owns Server/Agent/UI. Staging additionally
+// deploys a separately registered MCP overlay (see LANE_CONTRACTS), so a
+// published four-image family is not by itself proof of four live workloads.
+export const CORE_ROLES = Object.freeze(['agent', 'server', 'ui']);
+export const STAGING_ROLES = Object.freeze([...CORE_ROLES, 'mcp']);
+// Legacy name retained for historical three-role consumers.
+export const ROLES = CORE_ROLES;
+export const PUBLISHED_ROLES = STAGING_ROLES;
+export const ROLE_CONTRACT_VERSION = 1;
+// Reviewed environment -> required workload roles and trusted GitOps overlay
+// paths. A lane that is not registered here cannot mint a versioned role
+// contract; missing/additional roles fail closed instead of being guessed.
+export const LANE_CONTRACTS = Object.freeze({
+  staging: Object.freeze({
+    required_roles: STAGING_ROLES,
+    core_overlay: 'environments/staging/nession/kustomization.yaml',
+    supplemental: Object.freeze([Object.freeze({
+      role: 'mcp',
+      kustomization: 'environments/staging/mcp/kustomization.yaml',
+      deployment: 'environments/staging/mcp/deployment.yaml',
+    })]),
+  }),
+  'staging-01': Object.freeze({
+    required_roles: CORE_ROLES,
+    core_overlay: 'environments/staging-01/nession/kustomization.yaml',
+    supplemental: Object.freeze([]),
+  }),
+});
 export const OVERLAY_PATH = /^environments\/([a-z][a-z0-9-]{0,62})\/nession\/kustomization\.yaml$/;
+const MCP_OVERLAY_PATH = /^environments\/([a-z][a-z0-9-]{0,62})\/mcp\/kustomization\.yaml$/;
+const MCP_DEPLOYMENT_PATH = /^environments\/([a-z][a-z0-9-]{0,62})\/mcp\/deployment\.yaml$/;
+const WORKLOAD_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 function fail(message) {
   throw new Error(message);
@@ -35,8 +61,31 @@ function singleLine(value, label) {
 
 function role(value, label) {
   const text = String(value ?? '');
-  if (!ROLES.includes(text)) fail(label + ' is not an approved workload role');
+  if (!PUBLISHED_ROLES.includes(text)) fail(label + ' is not an approved workload role');
   return text;
+}
+
+// The registered lane contract is the only source of a lane's required roles
+// and supplemental overlay paths. Callers cannot widen a lane by supplying an
+// extra workload role.
+export function laneContract(environmentId) {
+  const id = String(environmentId ?? '');
+  if (!ENVIRONMENT.test(id)) fail('environment id is invalid');
+  const contract = LANE_CONTRACTS[id];
+  if (!contract) fail('environment ' + id + ' has no registered deployment identity role contract');
+  return contract;
+}
+
+export function requiredRolesForEnvironment(environmentId) {
+  return [...laneContract(environmentId).required_roles];
+}
+
+export function environmentOverlayPaths(environmentId) {
+  const contract = laneContract(environmentId);
+  return [
+    contract.core_overlay,
+    ...contract.supplemental.flatMap((entry) => [entry.kustomization, entry.deployment]),
+  ];
 }
 
 // Caller-nominated environment names are never authority. The trusted GitOps
@@ -139,6 +188,201 @@ export function parseEnvironmentOverlay(path, text) {
     env_label: envLabel,
     images: Object.fromEntries(ROLES.map((roleName) => [roleName, byRole.get(roleName)])),
     expected_workloads: expectedWorkloads,
+    core_overlay_path: path,
+  };
+}
+
+function parseDeploymentIdentity(path, text) {
+  if (!MCP_DEPLOYMENT_PATH.test(String(path ?? ''))) {
+    fail('deployment path is not a trusted MCP role deployment');
+  }
+  const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
+  let inMetadata = false;
+  let inLabels = false;
+  let name = null;
+  let namespace = null;
+  let envLabel = null;
+  for (const raw of lines) {
+    if (!raw.trim() || raw.trim().startsWith('#')) continue;
+    if (raw.includes('\t')) fail('MCP deployment uses unsupported tab indentation');
+    const top = raw.match(/^([A-Za-z][A-Za-z0-9]*):(?:\s*(.*))?$/);
+    if (top) {
+      inMetadata = top[1] === 'metadata';
+      inLabels = false;
+      continue;
+    }
+    if (!inMetadata) continue;
+    const field = raw.match(/^  ([A-Za-z][A-Za-z0-9]*):(?:\s*(.*))?$/);
+    if (field) {
+      inLabels = field[1] === 'labels';
+      if (field[1] === 'name') name = (field[2] ?? '').trim();
+      else if (field[1] === 'namespace') namespace = (field[2] ?? '').trim();
+      continue;
+    }
+    if (inLabels) {
+      const label = raw.match(/^    ([A-Za-z][A-Za-z0-9/._-]*):\s*(.*)$/);
+      if (label && label[1] === 'env') envLabel = label[2].trim();
+    }
+  }
+  const workloadName = singleLine(name, 'MCP workload name');
+  if (!WORKLOAD_NAME.test(workloadName)) fail('MCP workload name is invalid');
+  if (namespace !== null && !singleLine(namespace, 'MCP deployment namespace')) {
+    fail('MCP deployment namespace is invalid');
+  }
+  return { name: workloadName, namespace, env_label: envLabel };
+}
+
+// The MCP workload is a separately declared GitOps overlay. Its Kustomization
+// owns the image tag and namespace; its Deployment owns the workload name.
+// Both files must come from the same pinned GitOps revision.
+export function parseMcpOverlay({
+  kustomizationPath, kustomizationText, deploymentPath, deploymentText,
+}) {
+  const kustomizationMatch = String(kustomizationPath ?? '').match(MCP_OVERLAY_PATH);
+  if (!kustomizationMatch) fail('MCP overlay path is not a trusted environment kustomization');
+  const deploymentMatch = String(deploymentPath ?? '').match(MCP_DEPLOYMENT_PATH);
+  if (!deploymentMatch) fail('MCP deployment path is not a trusted environment deployment');
+  const environmentId = kustomizationMatch[1];
+  if (deploymentMatch[1] !== environmentId) {
+    fail('MCP overlay and deployment disagree on environment');
+  }
+  const lines = String(kustomizationText ?? '').replace(/\r\n?/g, '\n').split('\n');
+  let namespace = null;
+  let envLabel = null;
+  let section = null;
+  let current = null;
+  const images = [];
+  for (const raw of lines) {
+    if (!raw.trim() || raw.trim().startsWith('#')) continue;
+    if (raw.includes('\t')) fail('MCP overlay uses unsupported tab indentation');
+    const top = raw.match(/^([A-Za-z][A-Za-z0-9]*):(?:\s*(.*))?$/);
+    if (top) {
+      section = top[1];
+      current = null;
+      if (section === 'namespace') namespace = (top[2] ?? '').trim();
+      continue;
+    }
+    if (section === 'commonLabels') {
+      const label = raw.match(/^\s+([A-Za-z][A-Za-z0-9/._-]*):\s*(.*)$/);
+      if (label && label[1] === 'env') envLabel = label[2].trim();
+      continue;
+    }
+    if (section === 'images') {
+      const item = raw.match(/^\s*-\s+([A-Za-z][A-Za-z0-9]*):\s*(.*)$/);
+      if (item) {
+        current = { [item[1]]: item[2].trim() };
+        images.push(current);
+        continue;
+      }
+      const field = raw.match(/^\s+([A-Za-z][A-Za-z0-9]*):\s*(.*)$/);
+      if (field && current && ['name', 'newName', 'newTag'].includes(field[1])) {
+        current[field[1]] = field[2].trim();
+      }
+    }
+  }
+  if (!singleLine(namespace, 'MCP overlay namespace')) fail('MCP overlay must declare a namespace');
+  const byRole = new Map();
+  for (const image of images) {
+    const base = String(image.name ?? '');
+    if (base.slice(base.lastIndexOf('/') + 1) !== 'nession-mcp') continue;
+    if (byRole.has('mcp')) fail('MCP overlay declares duplicate mcp image');
+    const repository = singleLine(image.newName, 'mcp overlay repository');
+    if (!REPOSITORY.test(repository)) fail('mcp overlay repository is invalid');
+    const tag = singleLine(image.newTag, 'mcp overlay tag');
+    if (!TAG.test(tag)) fail('mcp overlay tag is invalid');
+    if (!tag.startsWith('mcp-')) fail('mcp overlay tag is not role-scoped');
+    byRole.set('mcp', { repository, tag });
+  }
+  if (!byRole.has('mcp')) fail('MCP overlay is missing the mcp image');
+  const deployment = parseDeploymentIdentity(deploymentPath, deploymentText);
+  if (deployment.namespace !== null && deployment.namespace !== namespace) {
+    fail('MCP deployment namespace disagrees with the trusted overlay');
+  }
+  if (deployment.env_label !== null && envLabel !== null &&
+      deployment.env_label !== envLabel) {
+    fail('MCP deployment env label disagrees with the trusted overlay');
+  }
+  return {
+    environment_id: environmentId,
+    namespace,
+    env_label: envLabel,
+    images: { mcp: byRole.get('mcp') },
+    expected_workloads: { mcp: deployment.name },
+    overlay_paths: [kustomizationPath, deploymentPath],
+  };
+}
+
+// Resolve the complete, reviewed role contract for one lane from the trusted
+// core overlay and its separately declared supplemental overlays. The order
+// and paths must match LANE_CONTRACTS exactly; a missing or extra overlay is a
+// fail-closed contract violation, not a guessed workload inventory.
+export function parseEnvironmentContract({
+  coreOverlayPath, coreOverlayText, supplementalOverlays = [],
+}) {
+  const core = parseEnvironmentOverlay(coreOverlayPath, coreOverlayText);
+  const contract = laneContract(core.environment_id);
+  if (coreOverlayPath !== contract.core_overlay) {
+    fail('core overlay path is not the registered overlay for ' + core.environment_id);
+  }
+  if (!Array.isArray(supplementalOverlays)) fail('supplemental overlays must be an array');
+  if (supplementalOverlays.length !== contract.supplemental.length) {
+    fail('environment ' + core.environment_id + ' requires exactly ' +
+      contract.supplemental.length + ' supplemental deployment overlay(s)');
+  }
+  const images = { ...core.images };
+  const expectedWorkloads = { ...core.expected_workloads };
+  const overlayPaths = [coreOverlayPath];
+  const declared = new Map(contract.supplemental.map((entry) => [entry.role, entry]));
+  const seen = new Set();
+  for (const supplemental of supplementalOverlays) {
+    if (!supplemental || typeof supplemental !== 'object' || Array.isArray(supplemental)) {
+      fail('supplemental overlay must be an object');
+    }
+    const roleName = String(supplemental.role ?? '');
+    const expected = declared.get(roleName);
+    if (!expected) {
+      fail('supplemental role ' + roleName + ' is not declared by environment ' + core.environment_id);
+    }
+    if (seen.has(roleName)) fail('duplicate supplemental role ' + roleName);
+    seen.add(roleName);
+    if (supplemental.kustomizationPath !== expected.kustomization ||
+        supplemental.deploymentPath !== expected.deployment) {
+      fail(roleName + ' supplemental overlay path is not the registered contract path');
+    }
+    const parsed = parseMcpOverlay({
+      kustomizationPath: supplemental.kustomizationPath,
+      kustomizationText: supplemental.kustomizationText,
+      deploymentPath: supplemental.deploymentPath,
+      deploymentText: supplemental.deploymentText,
+    });
+    if (parsed.environment_id !== core.environment_id) {
+      fail(roleName + ' supplemental overlay environment disagrees with the core overlay');
+    }
+    if (parsed.namespace !== core.namespace) {
+      fail(roleName + ' supplemental overlay namespace disagrees with the core overlay');
+    }
+    if (core.env_label && parsed.env_label !== core.env_label) {
+      fail(roleName + ' supplemental overlay env label disagrees with the core overlay');
+    }
+    images[roleName] = parsed.images[roleName];
+    expectedWorkloads[roleName] = parsed.expected_workloads[roleName];
+    overlayPaths.push(supplemental.kustomizationPath, supplemental.deploymentPath);
+  }
+  for (const roleName of contract.required_roles) {
+    if (!images[roleName]) fail('role contract is missing the ' + roleName + ' image');
+  }
+  return {
+    ...core,
+    roles: [...contract.required_roles],
+    images: Object.fromEntries(
+      contract.required_roles.map((roleName) => [roleName, images[roleName]])),
+    expected_workloads: Object.fromEntries(
+      contract.required_roles.map((roleName) => [roleName, expectedWorkloads[roleName]])),
+    role_contract: {
+      schema_version: ROLE_CONTRACT_VERSION,
+      roles: [...contract.required_roles],
+      overlays: overlayPaths,
+    },
   };
 }
 
@@ -214,18 +458,138 @@ export function validateProvenance(provenance) {
   return { source_sha: sourceSha, images: result };
 }
 
-export function attestDeployment({ overlay, provenance, gitopsRevision, observation }) {
+export function validateRoleContract(contract, environmentId) {
+  if (!contract || typeof contract !== 'object' || Array.isArray(contract)) {
+    fail('role contract must be an object');
+  }
+  if (Number(contract.schema_version) !== ROLE_CONTRACT_VERSION) {
+    fail('unsupported role contract schema');
+  }
+  const id = String(environmentId ?? '');
+  const lane = laneContract(id);
+  if (!Array.isArray(contract.roles) || contract.roles.length === 0) {
+    fail('role contract roles must be a non-empty array');
+  }
+  const roles = contract.roles.map((entry) => role(entry, 'role contract role'));
+  if (new Set(roles).size !== roles.length) fail('role contract contains duplicate roles');
+  for (const coreRole of CORE_ROLES) {
+    if (!roles.includes(coreRole)) fail('role contract is missing the core ' + coreRole + ' role');
+  }
+  if (roles.length !== lane.required_roles.length ||
+      !lane.required_roles.every((entry) => roles.includes(entry))) {
+    fail('role contract does not match the registered ' + id + ' role inventory');
+  }
+  const expectedPaths = environmentOverlayPaths(id);
+  if (!Array.isArray(contract.overlays) || contract.overlays.length !== expectedPaths.length) {
+    fail('role contract overlays do not match the registered environment paths');
+  }
+  expectedPaths.forEach((path, index) => {
+    if (contract.overlays[index] !== path) {
+      fail('role contract overlay path is not the registered path');
+    }
+  });
+  return {
+    schema_version: ROLE_CONTRACT_VERSION,
+    roles: [...lane.required_roles],
+    overlays: [...expectedPaths],
+  };
+}
+
+const BUILD_PATH = '.github/workflows/release-staging.yml';
+const BUILD_ARTIFACT = 'nession-build-provenance';
+const HEX64 = /^[0-9a-f]{64}$/;
+function positiveInt(value, label) {
+  if (!Number.isSafeInteger(value) || value < 1) fail(label + ' must be a positive integer');
+  return value;
+}
+
+// The build artifact is produced by the trusted staging release workflow. The
+// receipt binds the exact source run/attempt/path and the artifact digest, so
+// a later run or a manually copied provenance file cannot substitute.
+export function validateBuildSource(build, sourceSha, provenanceSha256) {
+  if (!build || typeof build !== 'object' || Array.isArray(build)) {
+    fail('build source must be an object');
+  }
+  if (build.schema_version !== 1 || build.kind !== 'nession_staging_build_source') {
+    fail('unsupported build source schema');
+  }
+  if (build.repository !== 'BestNathan/nession') fail('build source repository is invalid');
+  if (build.path !== BUILD_PATH) {
+    fail('build source workflow path is not the trusted staging release');
+  }
+  if (!['push', 'workflow_dispatch'].includes(build.event)) {
+    fail('build source event is not trusted');
+  }
+  if (build.head_branch !== 'staging') fail('build source branch must be staging');
+  if (!SHA.test(String(build.head_sha ?? '')) || build.head_sha !== sourceSha) {
+    fail('build source SHA disagrees with the attested source');
+  }
+  for (const key of ['run_id', 'run_attempt', 'workflow_id', 'artifact_id']) {
+    positiveInt(build[key], 'build source ' + key);
+  }
+  if (build.artifact_name !== BUILD_ARTIFACT) {
+    fail('build source artifact is not the trusted provenance artifact');
+  }
+  if (!DIGEST.test(String(build.artifact_digest ?? ''))) {
+    fail('build source artifact digest is not an immutable sha256 digest');
+  }
+  if (!HEX64.test(String(provenanceSha256 ?? ''))) {
+    fail('build provenance digest is invalid');
+  }
+  return {
+    schema_version: 1,
+    kind: 'nession_staging_build_source',
+    repository: build.repository,
+    run_id: build.run_id,
+    run_attempt: build.run_attempt,
+    workflow_id: build.workflow_id,
+    event: build.event,
+    head_branch: build.head_branch,
+    head_sha: build.head_sha,
+    path: build.path,
+    artifact_id: build.artifact_id,
+    artifact_name: build.artifact_name,
+    artifact_digest: build.artifact_digest,
+    provenance_sha256: provenanceSha256,
+  };
+}
+
+export function attestDeployment({
+  overlay, provenance, gitopsRevision, observation, buildSource = null, provenanceSha256 = null,
+}) {
   if (!overlay || typeof overlay !== 'object') fail('trusted GitOps overlay is required');
-  if (!ROLES.every((roleName) => overlay.images?.[roleName])) fail('trusted GitOps overlay is incomplete');
+  const roles = Array.isArray(overlay.roles) ? [...overlay.roles] : [...CORE_ROLES];
+  if (roles.length === 0 || new Set(roles).size !== roles.length ||
+      !CORE_ROLES.every((entry) => roles.includes(entry))) {
+    fail('trusted GitOps overlay role inventory is invalid');
+  }
+  if (!roles.every((roleName) => overlay.images?.[roleName])) {
+    fail('trusted GitOps overlay is incomplete');
+  }
+  const roleContract = overlay.role_contract === undefined
+    ? null : validateRoleContract(overlay.role_contract, overlay.environment_id);
+  if (roleContract && (roleContract.roles.length !== roles.length ||
+      !roleContract.roles.every((entry) => roles.includes(entry)))) {
+    fail('trusted GitOps overlay roles disagree with its role contract');
+  }
+  if (!roleContract && roles.length !== CORE_ROLES.length) {
+    fail('a multi-workload attestation requires a versioned role contract');
+  }
   const gitopsSha = String(gitopsRevision ?? '');
   if (!SHA.test(gitopsSha)) fail('GitOps revision must be a 40-character hex SHA');
   const binding = validateProvenance(provenance);
-  for (const roleName of ROLES) {
+  for (const roleName of roles) {
+    if (!binding.images[roleName]) {
+      fail('build provenance is missing the ' + roleName + ' image');
+    }
     const declared = overlay.images[roleName];
     if (declared.tag !== binding.images[roleName].tag) {
       fail(roleName + ' deployed tag disagrees with build provenance');
     }
   }
+  const build = buildSource === null
+    ? null : validateBuildSource(buildSource, binding.source_sha, provenanceSha256);
+  if (roleContract && !build) fail('a versioned deployment identity requires trusted build provenance');
   if (!observation || typeof observation !== 'object' || Array.isArray(observation)) {
     fail('cluster observation must be an object');
   }
@@ -244,6 +608,9 @@ export function attestDeployment({ overlay, provenance, gitopsRevision, observat
   for (const workload of observation.workloads) {
     if (!workload || typeof workload !== 'object') fail('cluster observation workload must be an object');
     const roleName = role(workload.role, 'cluster observation workload role');
+    if (!roles.includes(roleName)) {
+      fail(roleName + ' workload is not part of the registered role contract');
+    }
     if (workloads.has(roleName)) fail('cluster observation contains duplicate ' + roleName + ' workload');
     if (workload.namespace !== overlay.namespace) {
       fail(roleName + ' workload namespace does not match the trusted overlay');
@@ -292,11 +659,11 @@ export function attestDeployment({ overlay, provenance, gitopsRevision, observat
       digest: observedImageId[2],
     });
   }
-  for (const roleName of ROLES) {
+  for (const roleName of roles) {
     if (!workloads.has(roleName)) fail('cluster observation is missing the ' + roleName + ' workload');
   }
   return {
-    schema_version: 1,
+    schema_version: roleContract ? 2 : 1,
     kind: 'nession_deployment_attestation',
     status: 'Attested',
     environment_id: overlay.environment_id,
@@ -305,14 +672,16 @@ export function attestDeployment({ overlay, provenance, gitopsRevision, observat
     gitops_revision: gitopsSha,
     observed_at: new Date(Date.parse(observedAt)).toISOString(),
     source_sha: binding.source_sha,
-    images: ROLES.map((roleName) => ({
+    ...(roleContract ? { role_contract: roleContract } : {}),
+    ...(build ? { build } : {}),
+    images: roles.map((roleName) => ({
       role: roleName,
       tag: overlay.images[roleName].tag,
       declared_repository: overlay.images[roleName].repository,
       repository: workloads.get(roleName).repository,
       digest: workloads.get(roleName).digest,
     })),
-    workloads: ROLES.map((roleName) => workloads.get(roleName)),
+    workloads: roles.map((roleName) => workloads.get(roleName)),
   };
 }
 
@@ -349,6 +718,7 @@ export function validateRemoteStagingObservation(raw, attestation) {
   if (!Array.isArray(raw.samples) || raw.samples.length !== 2) {
     fail('remote-staging observation requires exactly two bounded samples');
   }
+  const roles = attestation.role_contract?.roles ?? CORE_ROLES;
   const baseline = new Map(attestation.workloads.map((workload) => [workload.role, workload]));
   let lastOffset = -1;
   let lastAt = Date.parse(attestation.observed_at);
@@ -368,14 +738,15 @@ export function validateRemoteStagingObservation(raw, attestation) {
       fail('remote-staging sample offset must be bounded and strictly monotonic');
     }
     lastOffset = sample.offset_ms;
-    if (!Array.isArray(sample.workloads) || sample.workloads.length !== ROLES.length) {
-      fail('remote-staging sample must contain three workload identities');
+    if (!Array.isArray(sample.workloads) || sample.workloads.length !== roles.length) {
+      fail('remote-staging sample must contain every registered workload identity');
     }
     const seen = new Set();
     const workloads = sample.workloads.map((workload) => {
       reject(workload, ['role', 'uid', 'generation', 'observed_generation', 'digest', 'ready'],
         'remote-staging sampled workload');
       const roleName = role(workload.role, 'remote-staging role');
+      if (!roles.includes(roleName)) fail('remote-staging role is not part of the deployment contract');
       if (seen.has(roleName)) fail('remote-staging sample contains duplicate workload role');
       seen.add(roleName);
       const expected = baseline.get(roleName);
@@ -391,6 +762,9 @@ export function validateRemoteStagingObservation(raw, attestation) {
         ready: true,
       };
     });
+    for (const roleName of roles) {
+      if (!seen.has(roleName)) fail('remote-staging sample is missing the ' + roleName + ' workload');
+    }
     return { at: sample.at, offset_ms: sample.offset_ms, workloads };
   });
   return {
@@ -410,18 +784,30 @@ export function validateAttestation(receipt) {
   if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) {
     fail('attestation receipt must be an object');
   }
-  if (Number(receipt.schema_version) !== 1 || receipt.kind !== 'nession_deployment_attestation') {
+  const schemaVersion = Number(receipt.schema_version);
+  if ((schemaVersion !== 1 && schemaVersion !== 2) ||
+      receipt.kind !== 'nession_deployment_attestation') {
     fail('unsupported deployment attestation schema');
   }
   if (receipt.status !== 'Attested') fail('deployment attestation is not Attested');
   const environmentId = String(receipt.environment_id ?? '');
   if (!ENVIRONMENT.test(environmentId)) fail('attestation environment id is invalid');
+  let roleContract = null;
+  if (schemaVersion === 2) {
+    roleContract = validateRoleContract(receipt.role_contract, environmentId);
+  } else if (receipt.role_contract !== undefined) {
+    fail('legacy deployment attestation must not declare a role contract');
+  }
+  const roles = roleContract ? [...roleContract.roles] : [...CORE_ROLES];
   const namespace = singleLine(receipt.namespace, 'attestation namespace');
   const clusterContext = singleLine(receipt.cluster_context, 'attestation cluster context');
   const gitopsRevision = String(receipt.gitops_revision ?? '');
   if (!SHA.test(gitopsRevision)) fail('attestation GitOps revision is invalid');
   const sourceSha = String(receipt.source_sha ?? '');
   if (!SHA.test(sourceSha)) fail('attestation source SHA is invalid');
+  const build = schemaVersion === 2
+    ? validateBuildSource(receipt.build, sourceSha, receipt.build?.provenance_sha256)
+    : null;
   const observedAt = singleLine(receipt.observed_at, 'attestation observation timestamp');
   if (!Number.isFinite(Date.parse(observedAt))) fail('attestation observation timestamp is not ISO-8601');
   if (!Array.isArray(receipt.images)) fail('attestation images must be an array');
@@ -429,6 +815,7 @@ export function validateAttestation(receipt) {
   const images = new Map();
   for (const image of receipt.images) {
     const roleName = role(image?.role, 'attestation image role');
+    if (!roles.includes(roleName)) fail(roleName + ' attestation image is not part of the role contract');
     if (images.has(roleName)) fail('attestation contains duplicate ' + roleName + ' image');
     const repository = singleLine(image.repository, roleName + ' attestation repository');
     if (!REPOSITORY.test(repository)) fail(roleName + ' attestation repository is invalid');
@@ -440,12 +827,16 @@ export function validateAttestation(receipt) {
     if (!DIGEST.test(digest)) fail(roleName + ' attestation digest is invalid');
     images.set(roleName, { repository, declared_repository: declaredRepository, tag, digest });
   }
-  for (const roleName of ROLES) {
+  for (const roleName of roles) {
     if (!images.has(roleName)) fail('attestation is missing the ' + roleName + ' image');
+  }
+  if (images.size !== roles.length) {
+    fail('attestation contains an image outside the role contract');
   }
   const workloads = new Map();
   for (const workload of receipt.workloads) {
     const roleName = role(workload?.role, 'attestation workload role');
+    if (!roles.includes(roleName)) fail(roleName + ' attestation workload is not part of the role contract');
     if (workloads.has(roleName)) fail('attestation contains duplicate ' + roleName + ' workload');
     if (workload.namespace !== namespace) fail(roleName + ' workload namespace disagrees with attestation');
     const name = singleLine(workload.name, roleName + ' workload name');
@@ -484,11 +875,14 @@ export function validateAttestation(receipt) {
       digest: image.digest,
     });
   }
-  for (const roleName of ROLES) {
+  for (const roleName of roles) {
     if (!workloads.has(roleName)) fail('attestation is missing the ' + roleName + ' workload');
   }
+  if (workloads.size !== roles.length) {
+    fail('attestation contains a workload outside the role contract');
+  }
   return {
-    schema_version: 1,
+    schema_version: schemaVersion,
     kind: 'nession_deployment_attestation',
     status: 'Attested',
     environment_id: environmentId,
@@ -497,15 +891,18 @@ export function validateAttestation(receipt) {
     gitops_revision: gitopsRevision,
     observed_at: new Date(Date.parse(observedAt)).toISOString(),
     source_sha: sourceSha,
-    images: ROLES.map((roleName) => ({ role: roleName, ...images.get(roleName) })),
-    workloads: ROLES.map((roleName) => workloads.get(roleName)),
+    ...(roleContract ? { role_contract: roleContract } : {}),
+    ...(build ? { build } : {}),
+    images: roles.map((roleName) => ({ role: roleName, ...images.get(roleName) })),
+    workloads: roles.map((roleName) => workloads.get(roleName)),
     ...(receipt.remote_observation === undefined ? {} : {
       remote_observation: validateRemoteStagingObservation(receipt.remote_observation, {
         environment_id: environmentId,
         source_sha: sourceSha,
         gitops_revision: gitopsRevision,
         observed_at: new Date(Date.parse(observedAt)).toISOString(),
-        workloads: ROLES.map((roleName) => workloads.get(roleName)),
+        role_contract: roleContract,
+        workloads: roles.map((roleName) => workloads.get(roleName)),
       }),
     }),
   };
@@ -554,12 +951,13 @@ function provenanceFixture(sourceSha, tags) {
 }
 
 function observationFixture(overlay, provenance, { environmentId = 'staging', mutate } = {}) {
+  const roles = overlay.roles ?? ROLES;
   const observation = {
     environment_id: environmentId,
     namespace: overlay.namespace,
     cluster_context: 'home-k8s',
     observed_at: '2026-10-24T16:00:00Z',
-    workloads: ROLES.map((roleName) => ({
+    workloads: roles.map((roleName) => ({
       role: roleName,
       name: overlay.expected_workloads[roleName],
       namespace: overlay.namespace,
@@ -574,6 +972,84 @@ function observationFixture(overlay, provenance, { environmentId = 'staging', mu
   };
   if (mutate) mutate(observation);
   return observation;
+}
+
+function mcpOverlayFixture({
+  environmentId = 'staging', namespace = 'nession', tag = 'mcp-abcdef1',
+  workload = 'nession-mcp-staging', envLabel = environmentId,
+} = {}) {
+  return {
+    kustomizationPath: 'environments/' + environmentId + '/mcp/kustomization.yaml',
+    deploymentPath: 'environments/' + environmentId + '/mcp/deployment.yaml',
+    kustomizationText: [
+      'apiVersion: kustomize.config.k8s.io/v1beta1',
+      'kind: Kustomization',
+      'namespace: ' + namespace,
+      'commonLabels:',
+      '  app: nession',
+      '  env: ' + envLabel,
+      'resources:',
+      '- deployment.yaml',
+      'images:',
+      '- name: ghcr.io/bestnathan/nession-mcp',
+      '  newName: ghcr.io/bestnathan/nession',
+      '  newTag: ' + tag,
+    ].join('\n'),
+    deploymentText: [
+      'apiVersion: apps/v1',
+      'kind: Deployment',
+      'metadata:',
+      '  name: ' + workload,
+      '  namespace: ' + namespace,
+      '  labels:',
+      '    app: nession',
+      '    component: mcp',
+      '    env: ' + envLabel,
+      'spec:',
+      '  replicas: 1',
+    ].join('\n'),
+  };
+}
+
+function stagingContractFixture(overrides = {}) {
+  const mcp = mcpOverlayFixture(overrides);
+  return parseEnvironmentContract({
+    coreOverlayPath: 'environments/staging/nession/kustomization.yaml',
+    coreOverlayText: overlayFixture().text,
+    supplementalOverlays: [{
+      role: 'mcp',
+      kustomizationPath: mcp.kustomizationPath,
+      kustomizationText: mcp.kustomizationText,
+      deploymentPath: mcp.deploymentPath,
+      deploymentText: mcp.deploymentText,
+    }],
+  });
+}
+
+function fourRoleProvenanceFixture(sourceSha) {
+  const provenance = provenanceFixture(sourceSha);
+  provenance.images.mcp = {
+    tag: 'mcp-' + sourceSha.slice(0, 7), digest: 'sha256:' + '4'.repeat(64),
+  };
+  return provenance;
+}
+
+function buildSourceFixture(sourceSha) {
+  return {
+    schema_version: 1,
+    kind: 'nession_staging_build_source',
+    repository: 'BestNathan/nession',
+    run_id: 46442568175,
+    run_attempt: 1,
+    workflow_id: 42,
+    event: 'push',
+    head_branch: 'staging',
+    head_sha: sourceSha,
+    path: '.github/workflows/release-staging.yml',
+    artifact_id: 123456,
+    artifact_name: 'nession-build-provenance',
+    artifact_digest: 'sha256:' + 'e'.repeat(64),
+  };
 }
 
 function selfTest() {
@@ -763,6 +1239,166 @@ function selfTest() {
   assert.throws(() => attestDeployment({
     overlay, provenance, gitopsRevision: 'not-a-sha', observation,
   }), /GitOps revision/);
+
+  // #4798: Staging is a separately registered core + MCP role contract. A
+  // versioned receipt binds both overlays at one GitOps revision and all four
+  // live workloads; legacy three-role receipts remain readable but cannot
+  // satisfy this contract.
+  const stagingContract = stagingContractFixture();
+  assert.deepEqual(stagingContract.roles, ['agent', 'server', 'ui', 'mcp']);
+  assert.equal(stagingContract.expected_workloads.mcp, 'nession-mcp-staging');
+  assert.deepEqual(stagingContract.role_contract.overlays, [
+    'environments/staging/nession/kustomization.yaml',
+    'environments/staging/mcp/kustomization.yaml',
+    'environments/staging/mcp/deployment.yaml',
+  ]);
+  const fourProvenance = fourRoleProvenanceFixture(sourceSha);
+  const fourObservation = observationFixture(stagingContract, fourProvenance);
+  const fourReceipt = attestDeployment({
+    overlay: stagingContract,
+    provenance: fourProvenance,
+    gitopsRevision: 'b'.repeat(40),
+    observation: fourObservation,
+    buildSource: buildSourceFixture(sourceSha),
+    provenanceSha256: 'f'.repeat(64),
+  });
+  assert.equal(fourReceipt.schema_version, 2);
+  assert.deepEqual(fourReceipt.role_contract.roles, ['agent', 'server', 'ui', 'mcp']);
+  assert.equal(fourReceipt.images.length, 4);
+  assert.equal(fourReceipt.workloads.length, 4);
+  assert.equal(fourReceipt.build.artifact_name, 'nession-build-provenance');
+  assert.equal(fourReceipt.build.provenance_sha256, 'f'.repeat(64));
+  const validatedFour = validateAttestation(fourReceipt);
+  assert.deepEqual(validatedFour.role_contract.roles, ['agent', 'server', 'ui', 'mcp']);
+  assert.equal(validatedFour.images.length, 4);
+  assert.equal(validatedFour.workloads.length, 4);
+  assert.equal(validatedFour.build.artifact_digest, fourReceipt.build.artifact_digest);
+  assert.equal(validateAttestation(receipt).role_contract, undefined,
+    'legacy three-role receipts stay readable without a four-role contract');
+
+  const fourReject = (mutate, pattern) => {
+    const nextOverlay = structuredClone(stagingContract);
+    const nextProvenance = structuredClone(fourProvenance);
+    const nextObservation = structuredClone(fourObservation);
+    const nextBuild = structuredClone(buildSourceFixture(sourceSha));
+    mutate({
+      overlay: nextOverlay, provenance: nextProvenance,
+      observation: nextObservation, build: nextBuild,
+    });
+    assert.throws(() => attestDeployment({
+      overlay: nextOverlay, provenance: nextProvenance,
+      gitopsRevision: 'b'.repeat(40), observation: nextObservation,
+      buildSource: nextBuild, provenanceSha256: 'f'.repeat(64),
+    }), pattern);
+  };
+  fourReject(({ provenance: next }) => { delete next.images.mcp; },
+    /build provenance is missing the mcp image/);
+  fourReject(({ overlay: next }) => { next.images.mcp.tag = 'mcp-abcdef2'; },
+    /mcp deployed tag disagrees with build provenance/);
+  fourReject(({ observation: next }) => { next.workloads.pop(); },
+    /missing the mcp workload/);
+  fourReject(({ observation: next }) => { next.workloads[3].name = 'nession-mcp'; },
+    /mcp workload name does not match/);
+  fourReject(({ observation: next }) => {
+    next.workloads.push(structuredClone(next.workloads[3]));
+  }, /duplicate mcp workload/);
+  fourReject(({ observation: next }) => {
+    next.workloads[3].image_id = 'ghcr.io/bestnathan/nession@sha256:' + '9'.repeat(64);
+  }, /mcp workload imageID does not match/);
+  fourReject(({ observation: next }) => { next.workloads[3].ready = false; },
+    /mcp workload is not ready/);
+  fourReject(({ observation: next }) => {
+    next.workloads[3].role = 'worker';
+  }, /not an approved workload role/);
+  fourReject(({ build: next }) => { next.head_sha = 'a'.repeat(40); },
+    /build source SHA disagrees/);
+  fourReject(({ build: next }) => { next.path = '.github/workflows/other.yml'; },
+    /build source workflow path/);
+  fourReject(({ build: next }) => { next.artifact_name = 'other'; },
+    /build source artifact/);
+  fourReject(({ build: next }) => { next.artifact_digest = 'sha256:short'; },
+    /artifact digest/);
+  fourReject(({ build: next }) => { next.run_id = 0; }, /build source run_id/);
+  assert.throws(() => attestDeployment({
+    overlay: stagingContract, provenance: fourProvenance,
+    gitopsRevision: 'b'.repeat(40), observation: fourObservation,
+  }), /requires trusted build provenance/);
+  assert.throws(() => attestDeployment({
+    overlay: stagingContract, provenance: fourProvenance,
+    gitopsRevision: 'b'.repeat(40), observation: fourObservation,
+    buildSource: buildSourceFixture(sourceSha), provenanceSha256: 'short',
+  }), /build provenance digest is invalid/);
+
+  // A staging contract cannot be resolved from the core overlay alone, and a
+  // supplemental overlay cannot widen a lane whose contract has no MCP role.
+  assert.throws(() => parseEnvironmentContract({
+    coreOverlayPath: overlayFixture().path,
+    coreOverlayText: overlayFixture().text,
+  }), /requires exactly 1 supplemental/);
+  const staging01 = overlayFixture({
+    environmentId: 'staging-01', namespace: 'nession', suffix: '-staging-01',
+  });
+  const staging01Contract = parseEnvironmentContract({
+    coreOverlayPath: staging01.path, coreOverlayText: staging01.text,
+  });
+  assert.deepEqual(staging01Contract.roles, ['agent', 'server', 'ui']);
+  assert.equal(staging01Contract.role_contract.roles.length, 3);
+  const mcpFixture = mcpOverlayFixture();
+  assert.throws(() => parseEnvironmentContract({
+    coreOverlayPath: staging01.path,
+    coreOverlayText: staging01.text,
+    supplementalOverlays: [{
+      role: 'mcp',
+      kustomizationPath: mcpFixture.kustomizationPath,
+      kustomizationText: mcpFixture.kustomizationText,
+      deploymentPath: mcpFixture.deploymentPath,
+      deploymentText: mcpFixture.deploymentText,
+    }],
+  }), /requires exactly 0 supplemental/);
+  assert.throws(() => parseEnvironmentContract({
+    coreOverlayPath: overlayFixture().path,
+    coreOverlayText: overlayFixture().text,
+    supplementalOverlays: [{
+      role: 'mcp',
+      kustomizationPath: 'environments/staging/mcp/other.yaml',
+      kustomizationText: mcpFixture.kustomizationText,
+      deploymentPath: mcpFixture.deploymentPath,
+      deploymentText: mcpFixture.deploymentText,
+    }],
+  }), /registered contract path/);
+  const badMcpNamespace = mcpOverlayFixture({ namespace: 'nession-staging-01' });
+  assert.throws(() => parseEnvironmentContract({
+    coreOverlayPath: overlayFixture().path,
+    coreOverlayText: overlayFixture().text,
+    supplementalOverlays: [{
+      role: 'mcp',
+      kustomizationPath: badMcpNamespace.kustomizationPath,
+      kustomizationText: badMcpNamespace.kustomizationText,
+      deploymentPath: badMcpNamespace.deploymentPath,
+      deploymentText: badMcpNamespace.deploymentText,
+    }],
+  }), /namespace disagrees with the core overlay/);
+  assert.throws(() => parseMcpOverlay({
+    kustomizationPath: mcpOverlayFixture({ tag: 'agent-abcdef1' }).kustomizationPath,
+    kustomizationText: mcpOverlayFixture({ tag: 'agent-abcdef1' }).kustomizationText,
+    deploymentPath: mcpOverlayFixture({ tag: 'agent-abcdef1' }).deploymentPath,
+    deploymentText: mcpOverlayFixture({ tag: 'agent-abcdef1' }).deploymentText,
+  }), /not role-scoped/);
+  assert.throws(() => validateRoleContract(
+    { ...fourReceipt.role_contract, roles: ['agent', 'server', 'ui'] }, 'staging'),
+  /does not match the registered staging role inventory/);
+  assert.throws(() => validateRoleContract(fourReceipt.role_contract, 'staging-01'),
+  /does not match the registered staging-01 role inventory/);
+  const threeRoleV2 = structuredClone(fourReceipt);
+  threeRoleV2.role_contract.roles = ['agent', 'server', 'ui'];
+  threeRoleV2.images = threeRoleV2.images.slice(0, 3);
+  threeRoleV2.workloads = threeRoleV2.workloads.slice(0, 3);
+  assert.throws(() => validateAttestation(threeRoleV2),
+    /does not match the registered staging role inventory/);
+  const legacyWithContract = structuredClone(receipt);
+  legacyWithContract.role_contract = stagingContract.role_contract;
+  assert.throws(() => validateAttestation(legacyWithContract),
+    /legacy deployment attestation must not declare a role contract/);
 
   console.log('deployment-identity-policy: overlay, provenance and observed-workload scenarios passed');
 }
