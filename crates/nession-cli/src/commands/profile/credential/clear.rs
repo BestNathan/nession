@@ -3,13 +3,10 @@
 
 use anyhow::{bail, Result};
 
-use crate::profile::store;
-
 pub async fn run(name: &str) -> Result<()> {
     let loc = super::super::location()?;
     super::super::ensure_writable(&loc)?;
-    let mut deletions = Vec::new();
-    store::mutate(&loc, |file| {
+    super::super::mutate_with_deletions(&loc, |file, deletions| {
         let Some(entry) = file.profiles.get(name) else {
             bail!(
                 "unknown profile {name:?}; run `nession profile list` to see the stored profiles"
@@ -18,10 +15,10 @@ pub async fn run(name: &str) -> Result<()> {
         if entry.credential_ref.is_none() {
             bail!("profile {name:?} has no stored credential to clear");
         }
-        super::super::take_credential_reference(file, name, &mut deletions);
+        super::super::take_credential_reference(file, name, deletions);
         Ok(())
-    })?;
-    super::super::apply_deletions(&loc, deletions).await?;
+    })
+    .await?;
 
     println!("Deleted the credential for profile '{name}'; the profile is now unset.");
     println!(

@@ -580,6 +580,17 @@ pub enum CredentialAction {
         /// Profile name whose credential to delete
         name: String,
     },
+    /// Inspect or delete the reserved legacy availability-probe entry. The
+    /// entry is never used as a credential, is never migrated to a profile,
+    /// and no profile metadata or other credential account is touched.
+    /// Without --yes this only reports; re-enter affected tokens with
+    /// `profile credential set <name>` first.
+    CleanupLegacyProbe {
+        /// Confirm deleting the reserved probe entry (profile credentials are
+        /// never deleted)
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 /// `nession config …`
@@ -751,6 +762,10 @@ mod tests {
             ("profile test".to_string(), strings(&[])),
             ("profile credential set".to_string(), strings(&["--stdin"])),
             ("profile credential clear".to_string(), strings(&[])),
+            (
+                "profile credential cleanup-legacy-probe".to_string(),
+                strings(&["--yes"]),
+            ),
             ("sessions list".to_string(), strings(&["--agent-id"])),
             (
                 "sessions attach".to_string(),
