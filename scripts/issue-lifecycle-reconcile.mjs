@@ -17,6 +17,8 @@ import {collectPrRequiredQualityAsync, validPrRequiredQualityReceipt}
   from './acceptance-pr-web-quality-receipt.mjs';
 import { parseCommand } from './github-comment-command.mjs';
 import {collectToolchain4241} from './acceptance-toolchain-4241-evidence.mjs';
+import {invalidatedConvergenceWriter4059Row,collectConvergenceWriter4059,
+  validConvergenceWriterReceipt} from './acceptance-convergence-writer-4137.mjs';
 
 const SHA = /^[0-9a-f]{40}$/i;
 const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
@@ -54,6 +56,21 @@ export function decideIssueClosure(issue, associatedPrs, options = {}) {
   if (accepted.kind !== 'accepted') {
     return { action: 'pending', reason: 'canonical closure validation: ' +
       (accepted.result?.errors || []).join('; ') };
+  }
+  // #4137: the historically disproven #4059 SC-02 Pass (green Waker + BLOCKED
+  // converge, skipped writer) is immutable history, not acceptance. Refuse
+  // closure until a real authenticated convergence-writer receipt replaces it;
+  // the original row is never hand-edited. The independent operation-level
+  // re-attestation lives in qualifyConvergenceWriter4059Closure below.
+  if (issue.number === 4059) {
+    const row = parseAcceptanceReport(extractSection(issue.body, 'Acceptance Report'))
+      .rows.get('SC-02');
+    if (row && String(row.result).toLowerCase() === 'pass' &&
+        invalidatedConvergenceWriter4059Row(4059, 'SC-02', row.evidence)) {
+      return { action: 'pending', reason:
+        '#4059 SC-02 historical Pass is disproven; closure requires an authenticated ' +
+        'convergence-writer operation receipt (#4137)' };
+    }
   }
   if (!Array.isArray(associatedPrs) || associatedPrs.length === 0) {
     return { action: 'pending', reason: 'no verified implementation PR association' };
@@ -132,7 +149,12 @@ export function selectManualAgentRuns(issue, prs, {
   for (const [id, entry] of parsed.plan.entries()) {
     const row = report.rows.get(id);
     if (!row || entry.method !== 'agent') continue;
-    if (['pass', 'n/a'].includes(row.result.toLowerCase()) && success.criteria.get(id)?.checked) continue;
+    // #4137: a checked Pass row normally locks its source, but the historically
+    // disproven #4059 SC-02 must stay selectable so an explicit /accept can
+    // dispatch a trusted replay at the original negative main SHA. The
+    // invalidation is deterministic and source-bound, never prose-driven.
+    if (['pass', 'n/a'].includes(row.result.toLowerCase()) && success.criteria.get(id)?.checked &&
+        !invalidatedConvergenceWriter4059Row(issue.number, id, row.evidence)) continue;
     const stage = planStage(entry);
     if (!stage || planned.has(stage)) continue;
     const candidates = prs.filter(pr =>
@@ -254,21 +276,29 @@ export function independentReplacementContract(issue, previousPr, replacementPr,
   if (criteria.errors.length || report.errors.length || plan.errors.length ||
       !plan.plan || criteria.criteria.size === 0 || criteria.criteria.size > 16)
     return null;
+  // Independent replacement re-evaluates every PR-stage SC at a merged
+  // replacement head. Staging/post-merge rows are outside its scope: the
+  // trusted evaluator selects only PR-stage criteria and the projector applies
+  // only the criteria in this policy, so those rows stay untouched. They must
+  // not make a mixed-stage Issue permanently unreplaceable (#4597).
+  const prCriteria = [...criteria.criteria.keys()]
+    .filter((id) => planStage(plan.plan.get(id)) === 'pr');
+  if (prCriteria.length === 0) return null;
   const oldSources = new Set();
   const selected = [];
-  for (const [id,sc] of criteria.criteria) {
+  for (const id of prCriteria) {
+    const sc = criteria.criteria.get(id);
     const row = report.rows.get(id);
     const match = /^run [1-9]\d*; ref ([a-f0-9]{40}); source agent(?:-[a-z0-9-]+)?;/i
       .exec(String(row?.evidence || ''));
     if (!sc.checked || !row || row.result !== 'Pass' ||
-        planStage(plan.plan.get(id)) !== 'pr' ||
         plan.plan.get(id)?.method !== 'agent' || !match ||
         match[1].toLowerCase() === replacementPr.head.sha)
       return null;
     oldSources.add(match[1].toLowerCase());
     selected.push(id);
   }
-  if (report.rows.size !== selected.length || oldSources.size > 16)
+  if (selected.length !== prCriteria.length || oldSources.size > 16)
     return null;
   return {issue:issue.number, previous_pr:oldId, replacement_pr:newId,
     target_ref:replacementPr.head.sha, comment_id:sourceComment.id,
@@ -442,6 +472,56 @@ function accepted4241Target(issue) {
     refs.push(match[1].toLowerCase());
   }
   return new Set(refs).size===1?refs[0]:null;
+}
+// #4137: closure of #4059 additionally requires the independent operation-level
+// convergence-writer receipt re-read from GitHub at the SC-02 source SHA. A
+// checked Pass row — even one that is not the known historical negative — cannot
+// close the Issue without a real authenticated workflow-bearing promotion. This
+// consumes the canonical attestor; it duplicates no writer policy.
+export async function qualifyConvergenceWriter4059Closure(repository, issue, token,
+  request = githubRequest, getLog = null) {
+  if (issue?.number !== 4059) return { qualified: true };
+  const row = parseAcceptanceReport(extractSection(issue.body, 'Acceptance Report'))
+    .rows.get('SC-02');
+  if (!row || String(row.result).toLowerCase() !== 'pass') return { qualified: true };
+  if (invalidatedConvergenceWriter4059Row(4059, 'SC-02', row.evidence)) {
+    return { qualified: false, reason: 'historical SC-02 Pass is disproven (#4137)' };
+  }
+  const match = /^run [1-9][0-9]*; ref ([a-f0-9]{40}); source agent/i
+    .exec(String(row.evidence ?? ''));
+  const targetSha = match?.[1]?.toLowerCase();
+  if (!SHA.test(String(targetSha || ''))) {
+    return { qualified: false, reason: 'SC-02 Pass lacks an exact source SHA receipt' };
+  }
+  const readLog = getLog ?? (async path => {
+    const response = await fetch('https://api.github.com' + path, {
+      headers: { Accept: 'application/vnd.github+json',
+        Authorization: 'Bearer ' + token,
+        'X-GitHub-Api-Version': '2022-11-28',
+        'User-Agent': 'nession-issue-lifecycle' },
+    });
+    if (!response.ok) throw Error('convergence read-only job log unavailable: ' + response.status);
+    return response.text();
+  });
+  const get = path => request(path, { token });
+  // Bounded exact-SHA run listing (the canonical collector owns all attestation
+  // policy). acceptance-ci-evidence.mjs executes main() at import, so it cannot
+  // be imported here; this mirrors its bounded workflowRunsForSha pagination.
+  const runs = [];
+  for (let page = 1; page <= 3; page += 1) {
+    const payload = await get('/repos/' + repository + '/actions/runs?head_sha=' +
+      targetSha + '&per_page=100&page=' + page);
+    const pageRuns = Array.isArray(payload?.workflow_runs) ? payload.workflow_runs : [];
+    runs.push(...pageRuns);
+    if (pageRuns.length < 100) break;
+  }
+  if (runs.length > 300) throw Error('excessive workflow run listing for exact SHA');
+  const proof = await collectConvergenceWriter4059({ repo: repository, targetSha, runs,
+    get, getLog: readLog });
+  return validConvergenceWriterReceipt(proof, targetSha)
+    ? { qualified: true, receipt: proof }
+    : { qualified: false,
+      reason: 'no authenticated convergence-writer operation receipt at SC-02 source (#4137)' };
 }
 function repoParts(repository) {
   const match = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(repository || '');
@@ -620,6 +700,109 @@ export async function verifyHistoricalPrSourceSuccessor(repository, sourceSha, p
   return true;
 }
 
+// #4669: a same-PR force-push/retarget replaces the accepted source's Git
+// ancestry. GitHub's own HeadRefForcePushedEvent binds the exact accepted
+// source to the merged PR head, but that event is not a content proof. Accept
+// the relation only when every path the source changed has the identical final
+// tree entry (type, mode, blob/submodule SHA) at the merged head, including
+// deletions and the old path of renames. The caller still requires independent
+// exact-head required Quality on BOTH revisions; this function is never a
+// substitute for Quality and never mutates accepted rows.
+export async function verifyForcePushedPrSourceRebind(repository, sourceSha, pr,
+  token, request = githubRequest) {
+  if (!SHA.test(String(sourceSha || '')) || !SHA.test(String(pr?.head?.sha || '')) ||
+      sourceSha === pr.head.sha || !pr?.merged_at ||
+      !['main','staging','gitops'].includes(pr?.base?.ref) ||
+      pr.head?.repo?.full_name !== repository ||
+      pr.base?.repo?.full_name !== repository ||
+      !Number.isSafeInteger(pr?.number) || !token) return false;
+  const {owner,name,prefix}=repoParts(repository);
+  // A complete, unpaginated timeline is required. The REST timeline omits the
+  // before/after pair, so GraphQL is the canonical proof for this relation.
+  const timeline=await request('/graphql',{token,method:'POST',body:{
+    query:'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,'+
+      'name:$name){pullRequest(number:$number){number merged headRefOid '+
+      'timelineItems(itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT],first:100){'+
+      'pageInfo{hasNextPage} nodes{__typename ... on HeadRefForcePushedEvent{'+
+      'beforeCommit{oid} afterCommit{oid}}}}}}}',
+    variables:{owner,name,number:pr.number},
+  }});
+  if (Array.isArray(timeline?.errors) && timeline.errors.length > 0) return false;
+  const pull=timeline?.data?.repository?.pullRequest;
+  const nodes=pull?.timelineItems?.nodes;
+  if (!pull || pull.number !== pr.number || pull.merged !== true ||
+      pull.headRefOid !== pr.head.sha ||
+      pull.timelineItems?.pageInfo?.hasNextPage !== false ||
+      !Array.isArray(nodes) || nodes.length === 0 ||
+      !nodes.some(node=>node?.__typename === 'HeadRefForcePushedEvent' &&
+        node.beforeCommit?.oid === sourceSha &&
+        node.afterCommit?.oid === pr.head.sha)) return false;
+  const divergence=await request(prefix+'/compare/'+sourceSha+'...'+pr.head.sha,{token});
+  const base=divergence?.merge_base_commit?.sha;
+  if (divergence?.status !== 'diverged' ||
+      divergence?.base_commit?.sha !== sourceSha ||
+      !SHA.test(String(base || '')) || base === sourceSha || base === pr.head.sha ||
+      !Number.isSafeInteger(divergence?.ahead_by) || divergence.ahead_by <= 0 ||
+      !Number.isSafeInteger(divergence?.behind_by) || divergence.behind_by <= 0)
+    return false;
+  const changes=await request(prefix+'/compare/'+base+'...'+sourceSha,{token});
+  if (changes?.status !== 'ahead' || changes?.base_commit?.sha !== base ||
+      changes?.merge_base_commit?.sha !== base || changes?.behind_by !== 0 ||
+      !Number.isSafeInteger(changes?.ahead_by) || changes.ahead_by <= 0 ||
+      !Array.isArray(changes?.files) || changes.files.length === 0 ||
+      changes.files.length >= 300)
+    return false; // GitHub caps compare files at 300; a capped answer is not proof.
+  const expected=new Map(), absent=new Set();
+  for (const file of changes.files) {
+    const path=file?.filename;
+    if (typeof path !== 'string' || !path || expected.has(path) || absent.has(path))
+      return false;
+    const status=file.status;
+    if (status === 'removed') { absent.add(path); continue; }
+    if (!['added','modified','renamed','copied','changed'].includes(status) ||
+        !SHA.test(String(file?.sha || ''))) return false;
+    expected.set(path,file.sha);
+    if (status === 'renamed') {
+      const previous=file?.previous_filename;
+      if (typeof previous !== 'string' || !previous || previous === path ||
+          expected.has(previous) || absent.has(previous)) return false;
+      absent.add(previous);
+    }
+  }
+  if (expected.size + absent.size === 0) return false;
+  const [sourceTree,mergedTree]=await Promise.all([
+    request(prefix+'/git/trees/'+sourceSha+'?recursive=1',{token}),
+    request(prefix+'/git/trees/'+pr.head.sha+'?recursive=1',{token}),
+  ]);
+  const treeEntries=tree=>{
+    if (!tree || tree.truncated !== false || !Array.isArray(tree.tree)) return null;
+    const entries=new Map();
+    for (const entry of tree.tree) {
+      const mode=String(entry?.mode || '');
+      if (typeof entry?.path !== 'string' || !entry.path ||
+          !['blob','commit','tree'].includes(entry.type) ||
+          (entry.type === 'tree' ? mode !== '040000' :
+            !/^(?:100644|100755|120000|160000)$/.test(mode)) ||
+          !SHA.test(String(entry.sha || '')) || entries.has(entry.path)) return null;
+      entries.set(entry.path,{type:entry.type,mode,sha:entry.sha});
+    }
+    return entries;
+  };
+  const sourceEntries=treeEntries(sourceTree), mergedEntries=treeEntries(mergedTree);
+  if (!sourceEntries || !mergedEntries) return false;
+  for (const [path,sha] of expected) {
+    const sourceEntry=sourceEntries.get(path), mergedEntry=mergedEntries.get(path);
+    if (!sourceEntry || sourceEntry.sha !== sha || !mergedEntry ||
+        mergedEntry.type !== sourceEntry.type ||
+        mergedEntry.mode !== sourceEntry.mode ||
+        mergedEntry.sha !== sourceEntry.sha) return false;
+  }
+  for (const path of absent) {
+    if (sourceEntries.has(path) || mergedEntries.has(path)) return false;
+  }
+  return true;
+}
+
 // #4321: an accepted PR-stage SC proof source may ride a *later* merged
 // fixture/test PR that builds on the implementing PR. #4160 keeps such a
 // `Refs #N` fixture PR out of the implementation relation (it must not block
@@ -675,7 +858,8 @@ export async function verifyDescendantFixtureSource(repository, sourceSha, imple
 }
 
 export async function qualifyIssuePrSourceForClosure(issue, prs, readQuality,
-  verifySuccessor = async () => false, verifyDescendant = async () => null) {
+  verifySuccessor = async () => false, verifyDescendant = async () => null,
+  verifyRebind = async () => false) {
   const criteria = parseSuccessCriteria(extractSection(issue?.body, 'Success Criteria'));
   const report = parseAcceptanceReport(extractSection(issue?.body, 'Acceptance Report'));
   const plan = validateAcceptancePlan(issue?.body, criteria.criteria.keys(), report.rows);
@@ -716,6 +900,18 @@ export async function qualifyIssuePrSourceForClosure(issue, prs, readQuality,
       }
     }
     if (!authorizedPr) {
+      // #4669: a same-PR force-push/retarget has no Git ancestry. Accept only
+      // the authenticated same-PR force-push event plus a byte-identical
+      // changed-path tree; the Quality loop below still checks BOTH heads.
+      for (const pr of candidates) {
+        if (await verifyRebind(head, pr)) {
+          successorHeads.add(pr.head.sha);
+          authorizedPr=true;
+          break;
+        }
+      }
+    }
+    if (!authorizedPr) {
       // #4321: the pinned SC source may be a descendant fixture commit riding a
       // later merged fixture PR that contains the implementation. Authenticate
       // that lineage, then require Quality on the merged fixture head only (the
@@ -729,7 +925,8 @@ export async function qualifyIssuePrSourceForClosure(issue, prs, readQuality,
     }
     if (!authorizedPr) {
       return {qualified:false,
-        reason:id+' accepted source HEAD lacks an authenticated merged-PR successor'};
+        reason:id+' accepted source HEAD lacks an authenticated merged-PR successor '+
+          'or content-preserving force-push rebind'};
     }
     if (!descendantOnly) heads.add(head);
   }
@@ -784,10 +981,18 @@ export async function assessNativeCompletedIssueSource(repository, number, token
     qualityReader ?? (sha => collectPrRequiredQualityAsync(sha,
       path => request(path, {token}))),
     (head,pr)=>verifyHistoricalPrSourceSuccessor(repository,head,pr,token,request),
-    (head,implPrs)=>verifyDescendantFixtureSource(repository,head,implPrs,token,request));
-  return qualified.qualified
-    ? {qualified:true,reason:'merged source and Quality verified'}
-    : {qualified:false,reason:'PR source Quality: '+qualified.reason};
+    (head,implPrs)=>verifyDescendantFixtureSource(repository,head,implPrs,token,request),
+    (head,pr)=>verifyForcePushedPrSourceRebind(repository,head,pr,token,request));
+  if (!qualified.qualified) {
+    return {qualified:false,reason:'PR source Quality: '+qualified.reason};
+  }
+  if (number === 4059) {
+    const writer = await qualifyConvergenceWriter4059Closure(repository, issue, token, request);
+    if (!writer.qualified) {
+      return {qualified:false,reason:'convergence writer: '+writer.reason};
+    }
+  }
+  return {qualified:true,reason:'merged source and Quality verified'};
 }
 
 async function reconcileIssue(repository, number, token, { includePr = null,
@@ -833,10 +1038,18 @@ async function reconcileIssue(repository, number, token, { includePr = null,
     qualityReader ?? (head => collectPrRequiredQualityAsync(head,
       path => request(path, {token}))),
     (head,pr)=>verifyHistoricalPrSourceSuccessor(repository,head,pr,token,request),
-    (head,implPrs)=>verifyDescendantFixtureSource(repository,head,implPrs,token,request));
+    (head,implPrs)=>verifyDescendantFixtureSource(repository,head,implPrs,token,request),
+    (head,pr)=>verifyForcePushedPrSourceRebind(repository,head,pr,token,request));
   if (!qualified.qualified) {
     return {action:'pending', reason:'PR source Quality: '+qualified.reason,
       prs:prs.map(pr => pr.number)};
+  }
+  if (number === 4059) {
+    const writer = await qualifyConvergenceWriter4059Closure(repository, issue, token, request);
+    if (!writer.qualified) {
+      return {action:'pending', reason:'convergence writer: '+writer.reason,
+        prs:prs.map(pr => pr.number)};
+    }
   }
   // Re-read before mutation: a later Issue edit or reopen must not be raced by
   // a stale evaluation. GitHub's Issues API has no compare-and-set PATCH.
@@ -1147,6 +1360,156 @@ async function selfTest() {
       [{number:assocPr.number+1,merged_at:pr.merged_at,head:{repo:sameRepo},
         base:{ref:'main',repo:sameRepo}}]),false,
     'ancestor source associated with a different PR is not accepted');
+
+  // #4669: a same-PR force-push/retarget has no Git ancestry to the accepted
+  // source. The positive fixture requires the exact GitHub force-push pair and
+  // identical final tree entries for every changed path. Negative fixtures
+  // reject every partial proof; both heads still need exact-head Quality.
+  const rebindBase='e'.repeat(40);
+  const modifiedBlob='1'.repeat(40), addedBlob='2'.repeat(40), renamedBlob='3'.repeat(40);
+  const rebindTimeline={data:{repository:{pullRequest:{number:assocPr.number,
+    merged:true,headRefOid:successorSha,timelineItems:{pageInfo:{hasNextPage:false},
+      nodes:[{__typename:'HeadRefForcePushedEvent',beforeCommit:{oid:sha},
+        afterCommit:{oid:successorSha}}]}}}}};
+  const rebindDivergence={status:'diverged',base_commit:{sha},
+    merge_base_commit:{sha:rebindBase},ahead_by:2,behind_by:3};
+  const rebindChanges={status:'ahead',base_commit:{sha:rebindBase},
+    merge_base_commit:{sha:rebindBase},behind_by:0,ahead_by:2,files:[
+      {filename:'scripts/modified.mjs',status:'modified',sha:modifiedBlob},
+      {filename:'scripts/added.mjs',status:'added',sha:addedBlob},
+      {filename:'scripts/renamed.mjs',status:'renamed',sha:renamedBlob,
+        previous_filename:'scripts/old-name.mjs'},
+      {filename:'scripts/removed.mjs',status:'removed'},
+    ]};
+  const treeEntry=(path,mode,blob)=>({path,type:'blob',mode,sha:blob});
+  const rebindSourceTree={truncated:false,tree:[
+    {path:'scripts',type:'tree',mode:'040000',sha:'a'.repeat(40)},
+    treeEntry('scripts/modified.mjs','100644',modifiedBlob),
+    treeEntry('scripts/added.mjs','100644',addedBlob),
+    treeEntry('scripts/renamed.mjs','100755',renamedBlob),
+  ]};
+  const rebindMergedTree={truncated:false,tree:[
+    ...rebindSourceTree.tree,
+    treeEntry('scripts/staging-only.mjs','100644','4'.repeat(40)),
+  ]};
+  const treeWithout=(tree,path)=>({...tree,
+    tree:tree.tree.filter(entry=>entry.path!==path)});
+  const treeWith=(tree,...entries)=>({...tree,tree:[
+    ...tree.tree.filter(entry=>!entries.some(replacement=>replacement.path===entry.path)),
+    ...entries]});
+
+  const repoPrefix='/repos/BestNathan/nession';
+  const rebindRead=(overrides={})=>async path=>{
+    if(path==='/graphql')return overrides.timeline??rebindTimeline;
+    if(path===repoPrefix+'/compare/'+sha+'...'+successorSha)
+      return overrides.divergence??rebindDivergence;
+    if(path===repoPrefix+'/compare/'+rebindBase+'...'+sha)
+      return overrides.changes??rebindChanges;
+    if(path===repoPrefix+'/git/trees/'+sha+'?recursive=1')
+      return overrides.sourceTree??rebindSourceTree;
+    if(path===repoPrefix+'/git/trees/'+successorSha+'?recursive=1')
+      return overrides.mergedTree??rebindMergedTree;
+    throw Error('unexpected force-push rebind evidence path '+path);
+  };
+  const rebind=(overrides={})=>verifyForcePushedPrSourceRebind('BestNathan/nession',
+    sha,assocPr,'fixture-token',rebindRead(overrides));
+  assert.equal(await rebind(),true,
+    'same-PR force-push pair and identical changed-path tree qualify');
+  const rebindQualifier=(overrides={},reader=fixtureQuality)=>
+    qualifyIssuePrSourceForClosure(issue,[assocPr],reader,async()=>false,async()=>null,
+      (head,pr)=>verifyForcePushedPrSourceRebind('BestNathan/nession',head,pr,
+        'fixture-token',rebindRead(overrides)));
+  const rebound=await rebindQualifier();
+  assert.equal(rebound.qualified,true,
+    'closure accepts a content-preserving same-PR force-push rebind');
+  assert.deepEqual(rebound.sources,[sha]);
+  assert.deepEqual(rebound.verified_successors,[successorSha]);
+  assert.equal((await rebindQualifier({}, async head=>head===successorSha
+    ? {status:'fail'} : await fixtureQuality(head))).qualified,false,
+    'the merged force-push head still needs independent exact-head Quality');
+  assert.equal((await rebindQualifier({}, async head=>head===sha
+    ? {status:'fail'} : await fixtureQuality(head))).qualified,false,
+    'the accepted force-pushed source still needs its own exact-head Quality');
+  assert.equal(await verifyForcePushedPrSourceRebind('BestNathan/nession',
+    sha,{...assocPr,merged_at:null},'fixture-token',async()=>{
+      throw Error('unmerged PR must not query force-push history');
+    }),false,'an unmerged PR cannot authorize a force-push rebind');
+  assert.equal(await verifyForcePushedPrSourceRebind('BestNathan/nession',
+    successorSha,assocPr,'fixture-token',async()=>{
+      throw Error('same-head relation must not query force-push history');
+    }),false,'an identical source and head is not a force-push rebind');
+  assert.equal(await verifyForcePushedPrSourceRebind('Unrelated/repository',
+    sha,assocPr,'fixture-token',async()=>{
+      throw Error('foreign repository must not be queried');
+    }),false,'a foreign repository cannot confer force-push authority');
+  assert.equal(await verifyForcePushedPrSourceRebind('BestNathan/nession',sha,
+    {...assocPr,head:{...assocPr.head,repo:{full_name:'attacker/fork'}}},
+    'fixture-token',async()=>{throw Error('foreign head must not be queried');}),false);
+  assert.equal(await verifyForcePushedPrSourceRebind('BestNathan/nession',sha,
+    {...assocPr,base:{ref:'feature',repo:sameRepo}},'fixture-token',
+    async()=>{throw Error('invalid base must not be queried');}),false);
+  for (const [name,overrides] of [
+    ['missing force-push pair',{timeline:{data:{repository:{pullRequest:{
+      number:assocPr.number,merged:true,headRefOid:successorSha,
+      timelineItems:{pageInfo:{hasNextPage:false},nodes:[]}}}}}}],
+    ['reversed force-push pair',{timeline:{data:{repository:{pullRequest:{
+      number:assocPr.number,merged:true,headRefOid:successorSha,
+      timelineItems:{pageInfo:{hasNextPage:false},nodes:[{__typename:
+        'HeadRefForcePushedEvent',beforeCommit:{oid:successorSha},
+        afterCommit:{oid:sha}}]}}}}}}],
+    ['paginated force-push history',{timeline:{data:{repository:{pullRequest:{
+      number:assocPr.number,merged:true,headRefOid:successorSha,
+      timelineItems:{pageInfo:{hasNextPage:true},nodes:[{__typename:
+        'HeadRefForcePushedEvent',beforeCommit:{oid:sha},
+        afterCommit:{oid:successorSha}}]}}}}}}],
+    ['partial GraphQL timeline errors',{timeline:{...rebindTimeline,
+      errors:[{message:'timeline was only partially resolved'}]}}],
+    ['different merged head',{timeline:{data:{repository:{pullRequest:{
+      number:assocPr.number,merged:true,headRefOid:sha,
+      timelineItems:{pageInfo:{hasNextPage:false},nodes:[{__typename:
+        'HeadRefForcePushedEvent',beforeCommit:{oid:sha},
+        afterCommit:{oid:successorSha}}]}}}}}}],
+    ['different pull request',{timeline:{data:{repository:{pullRequest:{
+      number:assocPr.number+1,merged:true,headRefOid:successorSha,
+      timelineItems:{pageInfo:{hasNextPage:false},nodes:[{__typename:
+        'HeadRefForcePushedEvent',beforeCommit:{oid:sha},
+        afterCommit:{oid:successorSha}}]}}}}}}],
+    ['ancestral not diverged',{divergence:{...rebindDivergence,status:'ahead'}}],
+    ['wrong origin revision',{divergence:{...rebindDivergence,
+      base_commit:{sha:successorSha}}}],
+    ['missing merge base',{divergence:{...rebindDivergence,
+      merge_base_commit:{sha:'not-a-sha'}}}],
+    ['no unique merged commits',{divergence:{...rebindDivergence,behind_by:0}}],
+    ['changed-path comparison behind',{changes:{...rebindChanges,behind_by:1}}],
+    ['empty changed-path comparison',{changes:{...rebindChanges,files:[]}}],
+    ['capped changed-path comparison',{changes:{...rebindChanges,files:
+      Array.from({length:300},(_,i)=>({filename:'scripts/f'+i+'.mjs',
+        status:'added',sha:'5'.repeat(40)}))}}],
+    ['unknown changed-path status',{changes:{...rebindChanges,files:[
+      {filename:'scripts/modified.mjs',status:'unchanged',sha:modifiedBlob}]}}],
+    ['deleted path retained at merged head',{mergedTree:{truncated:false,tree:[
+      ...rebindMergedTree.tree,treeEntry('scripts/removed.mjs','100644',
+        '6'.repeat(40))]}}],
+    ['deleted path replaced by directory',{mergedTree:{truncated:false,tree:[
+      ...rebindMergedTree.tree,{path:'scripts/removed.mjs',type:'tree',
+        mode:'040000',sha:'b'.repeat(40)}]}}],
+    ['changed path replaced by directory',{mergedTree:treeWith(rebindMergedTree,
+      {path:'scripts/modified.mjs',type:'tree',mode:'040000',sha:'b'.repeat(40)})}],
+    ['renamed-away path retained at merged head',{mergedTree:{truncated:false,
+      tree:[...rebindMergedTree.tree,treeEntry('scripts/old-name.mjs','100644',
+        '7'.repeat(40))]}}],
+    ['changed blob differs at merged head',{mergedTree:treeWith(rebindMergedTree,
+      treeEntry('scripts/modified.mjs','100644','8'.repeat(40)))}],
+    ['changed mode differs at merged head',{mergedTree:treeWith(rebindMergedTree,
+      treeEntry('scripts/renamed.mjs','100644',renamedBlob))}],
+    ['source tree missing a changed path',{sourceTree:
+      treeWithout(rebindSourceTree,'scripts/modified.mjs')}],
+    ['source tree blob disagrees with compare',{sourceTree:treeWith(rebindSourceTree,
+      treeEntry('scripts/modified.mjs','100644','9'.repeat(40)))}],
+    ['merged tree truncated',{mergedTree:{...rebindMergedTree,truncated:true}}],
+    ['source tree truncated',{sourceTree:{...rebindSourceTree,truncated:true}}],
+  ]) assert.equal(await rebind(overrides),false,
+    'force-push rebind fails closed on '+name);
 
   // #4321: a pinned SC source riding a later merged fixture PR that contains the
   // implementing head qualifies via the descendant path. Required Quality is
@@ -1642,6 +2005,27 @@ async function selfTest() {
     previousPr,replacementPr,'BestNathan/nession',replacementComment);
   assert.deepEqual(expectedReplacement?.criteria,['SC-01']);
   assert.deepEqual(expectedReplacement?.old_sources,['b'.repeat(40)]);
+  // #4597: staging/post-merge rows are outside replacement scope. They stay
+  // untouched by the trusted evaluator/projector and must not block a
+  // replacement whose every PR-stage criterion is a historical agent receipt.
+  const mixedBody=body
+    .replace('- [x] SC-01 acceptance is proven',
+      '- [x] SC-01 acceptance is proven\n- [x] SC-02 staging acceptance is proven')
+    .replace('  SC-01:\n    when: pr\n    method: agent',
+      '  SC-01:\n    when: pr\n    method: agent\n' +
+      '  SC-02:\n    when: merged\n    branch: staging\n    method: case')
+    .replace('| SC-01 | Pass | run 100; ref '+sha+'; source agent-qwen; test: exact SHA fixture |',
+      '| SC-01 | Pass | run 100; ref '+'b'.repeat(40)+'; source agent-qwen; test: exact SHA fixture |\n'+
+      '| SC-02 | Pass | run 200; ref '+'9'.repeat(40)+'; source case-runner; case: execution=fixture |');
+  const mixedReplacement=independentReplacementContract({...issue,body:mixedBody},
+    previousPr,replacementPr,'BestNathan/nession',replacementComment);
+  assert.deepEqual(mixedReplacement?.criteria,['SC-01']);
+  assert.deepEqual(mixedReplacement?.old_sources,['b'.repeat(40)]);
+  assert.equal(independentReplacementContract({...issue,body:mixedBody.replace(
+    '| SC-01 | Pass | run 100; ref '+'b'.repeat(40),
+    '| SC-01 | Pending | run 100; ref '+'b'.repeat(40))},
+    previousPr,replacementPr,'BestNathan/nession',replacementComment),null,
+    'a pending PR-stage row is not a historical accepted replacement source');
   for (const invalid of [
     {comment:{...replacementComment,updated_at:'2026-11-19T08:01:00Z'}},
     {comment:{...replacementComment,author_association:'COLLABORATOR'}},
@@ -1896,6 +2280,122 @@ async function selfTest() {
     request: async (path, options) => path.endsWith('/events?per_page=100')
       ? Array(100).fill({event:'labeled'}) : mock(path, options),
   }), /event history incomplete/);
+  // #4137: the live false-closure counterexample — #4059 with every SC checked
+  // Pass, including the historically disproven SC-02 (green Waker 44678335169 +
+  // BLOCKED converge 44678377431). Closure must fail closed and an explicit
+  // /accept must still select the negative main source for a trusted replay.
+  const repo4059 = 'BestNathan/nession';
+  const mainSha4059 = 'a'.repeat(40);
+  const prHead4059 = 'f'.repeat(40);
+  const invalidSc02 = 'run 44678335169; ref ' + mainSha4059 + '; source agent-qwen; ' +
+    'workflow: Post-Run Waker; workflow: Convergence run 44678377431 conclusion=success';
+  const body4059 = '## Success Criteria\n' +
+    '- [x] SC-01 deterministic policy fixture\n' +
+    '- [x] SC-02 real source-bound Convergence run\n' +
+    '- [x] SC-03 no weakened auto-merge\n\n' +
+    '## Acceptance Plan\n\n```yaml\nacceptance:\n  SC-01:\n    when: pr\n    method: agent\n' +
+    '  SC-02:\n    when: merged\n    branch: main\n    method: agent\n' +
+    '  SC-03:\n    when: pr\n    method: agent\n```\n\n' +
+    '## Acceptance Report\n\n| Criterion | Result | Evidence |\n|---|---|---|\n' +
+    '| SC-01 | Pass | run 100; ref ' + prHead4059 + '; source agent-qwen; test: fixture |\n' +
+    '| SC-02 | Pass | ' + invalidSc02 + ' |\n' +
+    '| SC-03 | Pass | run 100; ref ' + prHead4059 + '; source agent-qwen; test: fixture |\n';
+  const issue4059 = { number: 4059, state: 'open', labels: [{ name: 'bug' }], body: body4059 };
+  const mainPr4059 = { number: 4128, title: 'fix (#4059)', body: 'Fixes #4059',
+    head: { sha: prHead4059 }, base: { ref: 'main' },
+    merged_at: '2026-11-20T05:01:26Z', merge_commit_sha: mainSha4059 };
+  assert.equal(decideIssueClosure(issue4059, [mainPr4059]).action, 'pending',
+    'all-checked SCs with the disproven #4059 SC-02 must not close');
+  assert.match(decideIssueClosure(issue4059, [mainPr4059]).reason, /disproven/);
+  assert.equal(decideIssueClosure({ ...issue4059, number: 4140 }, [mainPr4059]).action,
+    'close', 'the invalidation is scoped to #4059 SC-02 only');
+  const genuineSc02 = 'run 45332410930; ref ' + mainSha4059 + '; source agent-qwen; ' +
+    'authenticated-convergence-writer: Run 111/1, App writer minted, MERGED';
+  const genuineBody4059 = body4059.replace(invalidSc02, genuineSc02);
+  assert.equal(decideIssueClosure({ ...issue4059, body: genuineBody4059 }, [mainPr4059]).action,
+    'close', 'a non-historical Pass row is not deterministically invalidated');
+  assert.deepEqual(selectManualAgentRuns(issue4059, [mainPr4059],
+    { verifiedMainSha: mainSha4059 }),
+    [{ stage: 'post-merge', target_ref: mainSha4059 }],
+    'explicit /accept selects the historical negative source despite the checked Pass');
+  assert.deepEqual(selectManualAgentRuns({ ...issue4059, number: 4140 }, [mainPr4059],
+    { verifiedMainSha: mainSha4059 }), [],
+    'other Issues keep the checked-Pass lock');
+  // Independent operation-level closure attestation re-read from GitHub.
+  const lane4059 = 'b'.repeat(40), head4059 = 'c'.repeat(40),
+    merge4059 = 'd'.repeat(40), staging4059 = 'e'.repeat(40);
+  const wf4059 = '.github/workflows/release-staging-convergence.yml';
+  const required4059 = ['CI / Quality Gate', 'E2E / Tests', 'Acceptance / Case Smoke'];
+  const run4059 = { id: 111, run_attempt: 1, path: wf4059,
+    name: 'Release / Staging Convergence', head_branch: 'main', head_sha: mainSha4059,
+    event: 'push', status: 'completed', conclusion: 'success' };
+  const mintStep = { name: 'Mint workflow-file integration token from Publisher App',
+    status: 'completed', conclusion: 'success' };
+  const armStep = { name: 'Idempotently prepare and arm protected GitHub Auto-merge',
+    status: 'completed', conclusion: 'success' };
+  const job4059 = { id: 222, name: 'converge', status: 'completed', conclusion: 'success',
+    steps: [mintStep, armStep] };
+  const plan4059 = { schema_version: 1, main_sha: mainSha4059, branches: [{ branch: 'staging',
+    sha: lane4059, workflow_write_required: true, actions: ['sync-main-to-lane'] }] };
+  const decisions4059 = [{ branch: 'staging', direction: 'sync-main-to-lane',
+    action: 'created', number: 333, integration_head: head4059, outcome: 'AUTO_MERGE_QUALIFIED' }];
+  const transcript4059 = [JSON.stringify(plan4059, null, 2), JSON.stringify(decisions4059, null, 2)]
+    .join('\n').split('\n').map(x => '2026-11-23T07:00:00.001Z ' + x).join('\n');
+  const pr4059 = { number: 333, state: 'closed', created_at: '2026-11-23T07:00:00Z',
+    merged_at: '2026-11-23T07:30:00Z',
+    merge_commit_sha: merge4059, user: { login: 'nession-publisher[bot]' },
+    base: { ref: 'staging', repo: { full_name: repo4059 } },
+    head: { ref: 'chore/staging-sync-fixture', sha: head4059, repo: { full_name: repo4059 } },
+    body: 'Staging Convergence automated proposal (fixture)\n\n' +
+      '<!-- nession-convergence-pr:v1 branch=staging main=' + mainSha4059 +
+      ' lane=' + lane4059 + ' head=' + head4059 + ' digest=' + 'e'.repeat(64) + ' -->' };
+  const commit4059 = { sha: head4059, parents: [{ sha: lane4059 }, { sha: mainSha4059 }] };
+  const workflowPaths4059 = {
+    'CI / Quality Gate': '.github/workflows/ci-quality.yml',
+    'E2E / Tests': '.github/workflows/e2e-tests.yml',
+    'Acceptance / Case Smoke': '.github/workflows/acceptance-case-smoke.yml',
+  };
+  const ci4059 = required4059.map((name, i) => ({ id: 400 + i, run_attempt: 1, name,
+    path: workflowPaths4059[name], head_branch: pr4059.head.ref,
+    created_at: '2026-11-23T07:10:00Z',
+    head_sha: head4059, event: 'pull_request', status: 'completed', conclusion: 'success',
+    repository: { full_name: repo4059 }, head_repository: { full_name: repo4059 },
+    pull_requests: [{ number: 333 }] }));
+  const compare4059 = { status: 'ahead', merge_base_commit: { sha: merge4059 } };
+  const writerMock = ({ job = job4059, log = transcript4059 } = {}) => async (path) => {
+    if (path.includes('/actions/runs?head_sha=' + mainSha4059)) return { workflow_runs: [run4059] };
+    if (path.includes('/actions/workflows/release-staging-convergence.yml/runs?head_sha=' +
+      mainSha4059)) return { workflow_runs: [run4059] };
+    if (path.includes('/actions/runs?head_sha=' + head4059)) return { workflow_runs: ci4059 };
+    if (path.includes('/actions/workflows/ci-quality.yml/runs?head_sha=' + head4059))
+      return { workflow_runs: [ci4059[0]] };
+    if (path.includes('/actions/workflows/e2e-tests.yml/runs?head_sha=' + head4059))
+      return { workflow_runs: [ci4059[1]] };
+    if (path.includes('/actions/workflows/acceptance-case-smoke.yml/runs?head_sha=' + head4059))
+      return { workflow_runs: [ci4059[2]] };
+    if (path.includes('/actions/runs/111/attempts/1/jobs')) return { jobs: [job] };
+    if (path.endsWith('/pulls/333')) return pr4059;
+    if (path.includes('/git/commits/' + head4059)) return commit4059;
+    if (path.endsWith('/branches/staging')) return { commit: { sha: staging4059 } };
+    if (path.includes('/compare/' + merge4059 + '...' + staging4059)) return compare4059;
+    throw Error('unexpected convergence endpoint ' + path);
+  };
+  const writerLog = async () => transcript4059;
+  const genuineIssue4059 = { ...issue4059, body: genuineBody4059 };
+  assert.equal((await qualifyConvergenceWriter4059Closure(repo4059, issue4059,
+    'fixture-token', writerMock(), writerLog)).qualified, false,
+    'the historical disproven row fails closed without GitHub authority');
+  assert.equal((await qualifyConvergenceWriter4059Closure(repo4059, genuineIssue4059,
+    'fixture-token', writerMock(), writerLog)).qualified, true,
+    'a genuine source-bound operation receipt qualifies closure');
+  const blockedJob = { ...job4059, steps: [{ ...mintStep, conclusion: 'skipped' }, armStep] };
+  const blockedLog = transcript4059.replace('AUTO_MERGE_QUALIFIED', 'BLOCKED');
+  assert.equal((await qualifyConvergenceWriter4059Closure(repo4059, genuineIssue4059,
+    'fixture-token', writerMock({ job: blockedJob, log: blockedLog }), async () => blockedLog))
+    .qualified, false, 'green job with BLOCKED controller / skipped writer cannot close');
+  assert.equal((await qualifyConvergenceWriter4059Closure(repo4059,
+    { ...issue4059, number: 4140 }, 'fixture-token', writerMock(), writerLog)).qualified, true,
+    'non-#4059 Issues are unaffected');
   if (originalAttempt === undefined) delete process.env.GITHUB_RUN_ATTEMPT;
   else process.env.GITHUB_RUN_ATTEMPT = originalAttempt;
   console.log('issue-lifecycle-reconcile: closure and exact /accept negative fixtures passed');

@@ -48,7 +48,10 @@ use nession_protocol::contracts::env::v1::{
     AgentSessionEnvBindingReportEntry, AgentSessionEnvBindingReportPayload,
     ServerSessionEnvBindingGetPayload, ServerSessionEnvBindingSetPayload,
 };
-use nession_protocol::contracts::mcp::v1::{McpToolCallPayload, McpToolCallReply, McpToolManifest};
+use nession_protocol::contracts::mcp::v1::{
+    McpSkillFetchPayload, McpSkillPackageFile, McpSkillPackagePayload, McpSkillPackageReply,
+    McpToolCallPayload, McpToolCallReply, McpToolManifest,
+};
 use nession_protocol::contracts::session::v1::{
     AgentGitInvalidatedPayload, AgentSessionActivityPayload, AgentSessionUpdatePayload,
     AgentTerminalResizePayload, ServerSessionCreatePayload, ServerSessionProcessesPayload,
@@ -77,7 +80,12 @@ use crate::connection::outbox::{Outbox, OutboxFrames};
 use crate::connection::sync_intent::{SyncIntent, SyncToken};
 // The lanes' boxed work is the shared type: the lane that carries it knows
 // nothing about this connection, which is the point of `nession-runtime`.
-use nession_runtime::lane::Work;
+use nession_runtime::frame::WsFrame;
+use nession_runtime::lane::{AdmitError, Work};
+use nession_runtime::lifecycle::{CloseReason, ConnectionLifecycle, WriteTimeouts};
+use nession_runtime::outbound::{
+    ClassLimits, ClassifiedLimits, FrameClass, Outbound, OutboundReceiver, SubmitOutcome,
+};
 // The three policies by name, because the `core_routes!` invocation at the
 // bottom of this file declares one per unit and the names are the column there.
 use crate::connection::execution::ExecutionPolicy::{Inline, Key, Query};
@@ -126,6 +134,107 @@ const DEFAULT_CONNECT_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(10);
 /// memory. At the extension contracts' 1 MiB read cap that is 32 MiB of frames
 /// rather than the unbounded channel's "as much as the Server can ask for".
 const AGENT_RESPONSE_QUEUE_SLOTS: usize = 32;
+
+/// The response queue's byte budget (`#4434`).
+///
+/// The old queue bounded only the frame *count*, so 32 extension reads at the
+/// 1 MiB contract cap were 32 MiB of frames — the count bounded nothing a memory
+/// budget cares about. Bytes and frames are both enforced here, by the same
+/// classified queue the sockets use, and the response class is separate from
+/// control so a pong never waits behind a large answer.
+const AGENT_RESPONSE_BYTE_BUDGET: usize = 2 * 1024 * 1024;
+
+/// The central connection's response/control class bounds.
+const CENTRAL_CLASS_LIMITS: ClassifiedLimits = ClassifiedLimits {
+    control: ClassLimits {
+        bytes: 256 * 1024,
+        frames: 8,
+    },
+    response: ClassLimits {
+        bytes: AGENT_RESPONSE_BYTE_BUDGET,
+        frames: AGENT_RESPONSE_QUEUE_SLOTS,
+    },
+    // The central connection's business stream rides the coalescing outbox,
+    // not this queue; the class exists so the shared type is complete.
+    stream: ClassLimits {
+        bytes: 256 * 1024,
+        frames: 4,
+    },
+};
+
+/// The writing half's reply lane: one bounded, byte-accounted queue shared by
+/// every handler task, drained only by [`ServerClient::run_connection`].
+///
+/// A reply waits for room until the connection closes; a pong is control and
+/// never waits. This is the same mechanism as the sockets' classified queue, so
+/// the central connection's process-wide accounting is part of the same total.
+#[derive(Clone)]
+pub(crate) struct ResponseSender {
+    queue: Outbound,
+}
+
+impl ResponseSender {
+    fn channel() -> (Self, OutboundReceiver) {
+        let (queue, rx) = Outbound::new(
+            "central responses",
+            CENTRAL_CLASS_LIMITS,
+            Duration::from_secs(15),
+        );
+        (Self { queue }, rx)
+    }
+
+    /// Queue one command response. Waits for room; never silently drops.
+    pub(crate) async fn send(&self, message: WsMessage) -> Result<()> {
+        let Some(frame) = WsFrame::from_tungstenite(message) else {
+            return Err(anyhow::anyhow!(
+                "a raw tungstenite frame cannot be sent as a response"
+            ));
+        };
+        self.queue
+            .send_reply(frame)
+            .await
+            .map_err(|error| anyhow::anyhow!("the response queue is closed: {error}"))
+    }
+
+    /// Queue one command response **without waiting** (`#4433`'s explicit
+    /// overload outcome).
+    ///
+    /// The reader answers a refused request through this. It must not park the
+    /// reader on the very queue that is already behind: if the response class
+    /// has no room, the refusal cannot be delivered and the caller ends the
+    /// connection.
+    pub(crate) fn try_send(&self, message: WsMessage) -> Result<()> {
+        let Some(frame) = WsFrame::from_tungstenite(message) else {
+            return Err(anyhow::anyhow!(
+                "a raw tungstenite frame cannot be sent as a response"
+            ));
+        };
+        match self.queue.try_submit(FrameClass::Response, frame) {
+            SubmitOutcome::Accepted => Ok(()),
+            SubmitOutcome::Refused(error) => Err(anyhow::anyhow!(
+                "the response queue refused the overload reply: {error}"
+            )),
+            SubmitOutcome::Closed => Err(anyhow::anyhow!("the response queue is closed")),
+        }
+    }
+
+    /// Queue one control frame (a pong), without waiting.
+    pub(crate) fn send_control(&self, message: WsMessage) -> Result<()> {
+        let Some(frame) = WsFrame::from_tungstenite(message) else {
+            return Err(anyhow::anyhow!(
+                "a raw tungstenite frame cannot be sent as a control frame"
+            ));
+        };
+        self.queue
+            .send_control(frame)
+            .map_err(|error| anyhow::anyhow!("the control queue is closed: {error}"))
+    }
+
+    #[cfg(test)]
+    fn test_channel() -> (Self, OutboundReceiver) {
+        Self::channel()
+    }
+}
 
 /// Message type constants for agent-to-server protocol.
 pub mod msg_types {
@@ -427,14 +536,25 @@ impl ServerClientHandle {
     /// `handle_agent_terminal_resize` looks up relay clients by `payload.session_id`
     /// (not the bare session name). It is also this lane's key, so one size per
     /// session is pending at a time.
-    pub fn send_terminal_resize(&self, session_id: &str, cols: u16, rows: u16) -> Result<()> {
+    /// The `incarnation`/`generation` pair is the level identity the resize
+    /// lane observed this size under; the outbox will not let an older
+    /// observation replace a newer pending one (#4499).
+    pub fn send_terminal_resize_at(
+        &self,
+        session_id: &str,
+        cols: u16,
+        rows: u16,
+        incarnation: u64,
+        generation: u64,
+    ) -> Result<()> {
         let payload = AgentTerminalResizePayload {
             session_id: session_id.to_string(),
             cols,
             rows,
         };
         let msg = new_message("agent.terminal.resize", payload);
-        self.outbox.send_terminal_resize(session_id, frame(&msg)?)
+        self.outbox
+            .send_terminal_resize_at(session_id, incarnation, generation, frame(&msg)?)
     }
 
     /// Queue a git repository invalidation for the central server to fan out (#1008).
@@ -1009,17 +1129,28 @@ impl ServerClient {
         // those never parks anybody. What is *gone* is the case the unbounded
         // channel actually existed for — an agent whose Server stopped reading
         // growing its heap for as long as the Server stayed away.
-        let (resp_tx, mut resp_rx) = mpsc::channel::<WsMessage>(AGENT_RESPONSE_QUEUE_SLOTS);
+        // The reply queue is the same classified, byte-accounted mechanism as
+        // the sockets' (`#4434`): the old channel bounded only 32 frames, so a
+        // Server could make the agent hold 32 MiB of 1 MiB reads. Control (the
+        // pong lane) has its own reserved capacity.
+        let (responses, mut responses_rx) = ResponseSender::channel();
+
+        // One verdict per connection, shared with the reading half. A write
+        // deadline, a socket error or a normal end settles it exactly once.
+        let lifecycle = ConnectionLifecycle::new(1);
+        let write_timeouts = WriteTimeouts::default();
 
         // The reading half, and the signal that says how it ended. A channel
         // rather than joining the handle here: the handle is only needed to
         // *stop* a reader that is parked, and a `JoinHandle` polled after it has
         // completed panics.
         let (read_done_tx, mut read_done_rx) = mpsc::channel::<ConnectionOutcome>(1);
-        let reader = tokio::spawn(
-            self.clone()
-                .read_loop(stream, resp_tx.clone(), read_done_tx),
-        );
+        let reader = tokio::spawn(self.clone().read_loop(
+            stream,
+            responses.clone(),
+            read_done_tx,
+            Arc::clone(&lifecycle),
+        ));
 
         let outcome = loop {
             tokio::select! {
@@ -1033,9 +1164,23 @@ impl ServerClient {
                 outgoing = outbox_rx.next() => {
                     match outgoing {
                         Some(msg) => {
-                            if let Err(e) = sink.send(msg).await {
-                                warn!("Failed to send to server: {:#}", e);
-                                break ConnectionOutcome::Disconnected;
+                            match tokio::time::timeout(write_timeouts.write, sink.send(msg)).await
+                            {
+                                Ok(Ok(())) => {}
+                                Ok(Err(e)) => {
+                                    warn!("Failed to send to server: {:#}", e);
+                                    lifecycle.settle(CloseReason::WriteError);
+                                    break ConnectionOutcome::Disconnected;
+                                }
+                                Err(_) => {
+                                    warn!(
+                                        "A write to the server did not complete within {:?}; \
+                                         the peer is unhealthy",
+                                        write_timeouts.write
+                                    );
+                                    lifecycle.settle(CloseReason::WriteTimeout);
+                                    break ConnectionOutcome::Disconnected;
+                                }
                             }
                         }
                         None => {
@@ -1046,34 +1191,69 @@ impl ServerClient {
                     }
                 }
                 // Command responses from the reading half's lanes.
-                response = resp_rx.recv() => {
+                response = responses_rx.recv() => {
                     match response {
-                        Some(msg) => {
-                            if let Err(e) = sink.send(msg).await {
-                                warn!("Failed to send to server: {:#}", e);
-                                break ConnectionOutcome::Disconnected;
+                        Some(frame) => {
+                            // Every claim is released after the write, not when
+                            // the frame was handed over: an in-flight frame
+                            // counts against the class and process bounds
+                            // (#4434).
+                            let (message, charge) = frame.into_write_parts();
+                            let written = tokio::time::timeout(
+                                write_timeouts.write,
+                                sink.send(message.into_tungstenite()),
+                            )
+                            .await;
+                            drop(charge);
+                            match written {
+                                Ok(Ok(())) => {}
+                                Ok(Err(e)) => {
+                                    warn!("Failed to send to server: {:#}", e);
+                                    lifecycle.settle(CloseReason::WriteError);
+                                    break ConnectionOutcome::Disconnected;
+                                }
+                                Err(_) => {
+                                    lifecycle.settle(CloseReason::WriteTimeout);
+                                    break ConnectionOutcome::Disconnected;
+                                }
                             }
                         }
                         None => {
-                            // Unreachable while this loop holds a `resp_tx` clone;
-                            // kept as a defensive disconnect.
+                            // Unreachable while this loop holds a `responses`
+                            // clone; kept as a defensive disconnect.
                             break ConnectionOutcome::Disconnected;
                         }
                     }
                 }
-                // The reading half ended: its stream closed, or a write to
-                // `resp_tx` failed. Either way this connection is over.
+                // The reading half ended: its stream closed, or the write
+                // deadline settled the connection. Either way it is over.
                 done = read_done_rx.recv() => {
                     break done.unwrap_or(ConnectionOutcome::Disconnected);
                 }
-                // Shutdown: close the socket and stop the supervisor.
+                // Shutdown: close the socket and stop the supervisor. The close
+                // frame is best-effort and bounded; a peer that is not reading
+                // must not hold the supervisor open.
                 _ = shutdown_rx.recv() => {
                     info!("Shutdown signal received");
-                    let _ = sink.send(WsMessage::Close(None)).await;
+                    let _ = tokio::time::timeout(
+                        write_timeouts.close,
+                        sink.send(WsMessage::Close(None)),
+                    )
+                    .await;
                     break ConnectionOutcome::Shutdown;
                 }
             }
         };
+
+        // Record why this connection ended if no write path already did. The
+        // read half can then stop even if it is parked on a frame that will
+        // never arrive.
+        if !lifecycle.is_settled() {
+            lifecycle.settle(match outcome {
+                ConnectionOutcome::Shutdown => CloseReason::Shutdown,
+                ConnectionOutcome::Disconnected => CloseReason::PeerClosed,
+            });
+        }
 
         // Stop the reader, however this ended. It owns the lanes, and a reader
         // parked on a full key's queue would otherwise outlive the connection
@@ -1125,10 +1305,12 @@ impl ServerClient {
 
     /// Read this connection's frames and dispatch them, until the stream ends.
     ///
-    /// The reading half of a live connection, and the only half that may park:
-    /// a lane at its bound is enforced by the reader not reading, which is the
-    /// bound `#961` asks for. It never writes to the socket — answers go to
-    /// `responses`, which `run_connection` drains.
+    /// The reading half of a live connection. It never writes to the socket —
+    /// answers go to `responses`, which `run_connection` drains.
+    ///
+    /// Admission is non-blocking (`#4433`): a lane at its bound is refused
+    /// explicitly and answered `overloaded`, so the reader never parks on a
+    /// business permit and heartbeat/control keep moving.
     ///
     /// The split is what keeps the two regressions this stage exists around
     /// from being traded for one another: dispatch is bounded, and the heartbeat
@@ -1136,8 +1318,9 @@ impl ServerClient {
     async fn read_loop(
         self: Arc<Self>,
         mut stream: WsStreamHalf,
-        responses: mpsc::Sender<WsMessage>,
+        responses: ResponseSender,
         done: mpsc::Sender<ConnectionOutcome>,
+        lifecycle: Arc<ConnectionLifecycle>,
     ) {
         // The lanes this connection reads into, and the only thing that admits
         // to them. Dropped with the loop, which is what ends their tasks.
@@ -1150,15 +1333,33 @@ impl ServerClient {
         // What stays this connection's is its **bound** on mutations in flight —
         // that is what a bound protects, one connection's ability to make
         // progress — and the lane it queues into is now shared by more than one.
+        let identity = nession_runtime::metrics::MetricsIdentity::new(
+            nession_runtime::metrics::RuntimeKind::AgentCentral,
+            nession_runtime::metrics::PeerKind::Agent,
+            if self.server_url.starts_with("wss://") {
+                nession_runtime::metrics::TransportKind::Tls
+            } else {
+                nession_runtime::metrics::TransportKind::Plain
+            },
+        );
         let mut lanes = Lanes::shared(
             execution::DEFAULT_QUERY_CONCURRENCY,
             Arc::clone(&self.mutations),
             crate::server::execution::DEFAULT_MUTATIONS_IN_FLIGHT,
             execution::LANE_LABEL,
-        );
+        )
+        .with_metrics_identity(identity);
 
         let outcome = loop {
-            match stream.next().await {
+            // The write half's settlement is a fact this half must act on even
+            // while it is parked on a stream that will never produce another
+            // frame (#4434). Without the race, a stalled write left the reader,
+            // the lanes and the connection task alive until TCP gave up.
+            let next = tokio::select! {
+                _ = lifecycle.wait_cancelled() => break ConnectionOutcome::Disconnected,
+                next = stream.next() => next,
+            };
+            match next {
                 Some(Ok(WsMessage::Text(text))) => {
                     // Decoded here rather than in the task that serves it,
                     // because the unit's execution policy is read from the
@@ -1189,6 +1390,18 @@ impl ServerClient {
                         None => self.extension_policy(&msg),
                     };
 
+                    let reply_wire = msg.msg_type.clone();
+                    let reply_id = msg.id.clone();
+                    // A brokered command carries the Server's own request id.
+                    // The refusal for it must be the wire the Server actually
+                    // correlates (`server.agent.command-response`), not the
+                    // command's own wire, or the Server drops it as unknown and
+                    // the browser caller waits out its broker timeout (#4433).
+                    let request_id = msg
+                        .payload
+                        .get("request_id")
+                        .and_then(|value| value.as_str())
+                        .map(str::to_string);
                     let this = Arc::clone(&self);
                     let tx = responses.clone();
                     let work: Work = Box::pin(async move {
@@ -1199,8 +1412,42 @@ impl ServerClient {
 
                     match policy {
                         Inline => work.await,
-                        Query => lanes.query(work).await,
-                        Key(key) => lanes.key(key, work).await,
+                        Query => match lanes.try_query(work) {
+                            Ok(()) => {}
+                            Err(AdmitError::Saturated) => {
+                                if responses
+                                    .try_send(WsMessage::Text(overload_message(
+                                        &reply_wire,
+                                        &reply_id,
+                                        request_id.as_deref(),
+                                    )))
+                                    .is_err()
+                                {
+                                    break ConnectionOutcome::Disconnected;
+                                }
+                            }
+                            Err(AdmitError::Closed) => {
+                                break ConnectionOutcome::Disconnected;
+                            }
+                        },
+                        Key(key) => match lanes.try_key(key, work).await {
+                            Ok(()) => {}
+                            Err(AdmitError::Saturated) => {
+                                if responses
+                                    .try_send(WsMessage::Text(overload_message(
+                                        &reply_wire,
+                                        &reply_id,
+                                        request_id.as_deref(),
+                                    )))
+                                    .is_err()
+                                {
+                                    break ConnectionOutcome::Disconnected;
+                                }
+                            }
+                            Err(AdmitError::Closed) => {
+                                break ConnectionOutcome::Disconnected;
+                            }
+                        },
                     }
                 }
                 Some(Ok(WsMessage::Ping(data))) => {
@@ -1210,7 +1457,9 @@ impl ServerClient {
                     // ordinary operation is empty — a full one means the
                     // Server is not draining, and a pong it is not reading
                     // would not have kept the connection alive either.
-                    if responses.send(WsMessage::Pong(data)).await.is_err() {
+                    // Control has its own reserved capacity, so a pong never
+                    // waits behind a large response.
+                    if responses.send_control(WsMessage::Pong(data)).is_err() {
                         break ConnectionOutcome::Disconnected;
                     }
                 }
@@ -1268,7 +1517,7 @@ impl ServerClient {
     async fn handle_server_message(
         &self,
         msg: ProtocolMessage<serde_json::Value>,
-        responses: &mpsc::Sender<WsMessage>,
+        responses: &ResponseSender,
     ) -> Result<()> {
         // Extension dispatch first, decided by the registry rather than by the
         // message type's spelling.
@@ -2316,6 +2565,144 @@ mod tests {
         server_handle.abort();
     }
 
+    /// Mock server that sends a Managed create command after registration.
+    async fn start_mock_server_with_managed_create(
+        session_name: String,
+    ) -> (
+        std::net::SocketAddr,
+        tokio::task::JoinHandle<()>,
+        mpsc::Receiver<String>,
+    ) {
+        let (msg_tx, msg_rx) = mpsc::channel(100);
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("failed to bind mock server");
+        let addr = listener.local_addr().expect("mock server local_addr");
+
+        let handle = tokio::spawn(async move {
+            if let Ok((stream, _)) = listener.accept().await {
+                let ws = accept_async(stream).await.expect("failed to accept ws");
+                let (mut sink, mut stream) = ws.split();
+
+                let response = serde_json::json!({
+                    "msg_type": "server.agent.register",
+                    "id": "test-id",
+                    "timestamp": 1234567890,
+                    "payload": {
+                        "status": "accepted",
+                        "message": "ok"
+                    }
+                });
+                let _ = sink.send(WsMessage::Text(response.to_string())).await;
+                let _ = stream.next().await;
+
+                let create_cmd = serde_json::json!({
+                    "msg_type": "agent.session.create",
+                    "id": "cmd-managed",
+                    "timestamp": 1234567891,
+                    "payload": {
+                        "request_id": "req-managed",
+                        "name": session_name,
+                        "width": 100,
+                        "height": 30,
+                        "managed": {
+                            "images": [{
+                                "role": "base",
+                                "digest": format!("sha256:{}", "a".repeat(64)),
+                                "path": "/images/blobs/aaa"
+                            }]
+                        }
+                    }
+                });
+                let _ = sink.send(WsMessage::Text(create_cmd.to_string())).await;
+
+                while let Some(Ok(msg)) = stream.next().await {
+                    if let WsMessage::Text(text) = msg {
+                        let _ = msg_tx.send(text.clone()).await;
+                    }
+                }
+            }
+        });
+
+        (addr, handle, msg_rx)
+    }
+
+    /// #4761 forwarding-chain review: a Managed create that this Agent cannot
+    /// honour is refused before any tmux Session exists. It used to ignore the
+    /// `managed` field and create a Native Session, which the Server then
+    /// recorded as a ready Managed context.
+    #[tokio::test]
+    async fn a_managed_create_without_a_sandbox_runtime_is_refused_not_created_native() {
+        let session = TestSession::new("server-managed");
+        let session_name = session.name().to_string();
+
+        let (addr, server_handle, mut msg_rx) =
+            start_mock_server_with_managed_create(session_name.clone()).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let metadata = AgentMetadata {
+            tmux_version: "3.3".to_string(),
+            os_version: "Linux".to_string(),
+            nession_version: "0.1.0".to_string(),
+            image_tag: "test".to_string(),
+            architecture: String::new(),
+            os: String::new(),
+            variant: None,
+        };
+        let client = ServerClient::new(
+            format!("ws://{addr}"),
+            "test-token",
+            "test-agent-managed",
+            "test-host",
+            "127.0.0.1",
+            8080,
+            None,
+            vec![],
+            None,
+            metadata,
+            Arc::new(SessionManager::new()),
+            "/tmp".to_string(),
+            None,
+            SecretString::new("test-agent-token-000000"),
+            crate::execution::mutation_scheduler(),
+        );
+        let (handle, _interval) = client.connect_and_run().await.expect("connect failed");
+
+        let parsed = tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(msg) = msg_rx.recv().await {
+                let parsed: serde_json::Value = serde_json::from_str(&msg).unwrap();
+                if parsed["msg_type"] == "server.agent.command-response" {
+                    return parsed;
+                }
+            }
+            panic!("channel closed before command response")
+        })
+        .await
+        .expect("timeout waiting for command response");
+
+        assert_eq!(parsed["payload"]["request_id"], "req-managed");
+        assert_eq!(parsed["payload"]["success"], false);
+        assert!(
+            parsed["payload"]["error"]
+                .as_str()
+                .unwrap()
+                .contains("no Sandbox runtime configured"),
+            "{parsed}"
+        );
+        assert!(
+            !SessionManager::new()
+                .list_sessions()
+                .await
+                .expect("tmux list")
+                .iter()
+                .any(|live| live.name == session_name),
+            "a refused Managed create must not leave a Native Session"
+        );
+
+        handle.shutdown().await.ok();
+        server_handle.abort();
+    }
+
     /// Mock server that sends a session kill command after registration.
     async fn start_mock_server_with_session_kill(
         session_name: String,
@@ -2959,10 +3346,10 @@ mod tests {
         let (handle, mut frames) = handle_with_outbox();
 
         handle
-            .send_terminal_resize("agent-1:sess-1", 120, 40)
+            .send_terminal_resize_at("agent-1:sess-1", 120, 40, 1, 1)
             .unwrap();
 
-        // `send_terminal_resize` is not `async` any more: it publishes into a
+        // `send_terminal_resize_at` is not `async` any more: it publishes into a
         // lane that never waits for room, so the frame is pending by the time it
         // returns and no await is needed to observe it.
         let msg = frames.try_next().expect("no message in the outbox");
@@ -4032,6 +4419,49 @@ esac"#,
         responses
     }
 
+    /// Collect command outcomes **and** explicit overload answers in one pass.
+    ///
+    /// Both travel as `server.agent.command-response` (`#4433`): the refusal
+    /// must use the wire the Server correlates, so the test distinguishes them
+    /// by the `overloaded` outcome rather than by the envelope name. Collecting
+    /// the refusal payloads (not just a count) lets the test assert they carry
+    /// the request id the Server keys on.
+    async fn collect_outcomes(
+        msg_rx: &mut mpsc::Receiver<String>,
+        responses_expected: usize,
+        overloads_expected: usize,
+        within: Duration,
+    ) -> (Vec<serde_json::Value>, Vec<serde_json::Value>) {
+        let mut responses = Vec::new();
+        let mut overloads = Vec::new();
+        let deadline = std::time::Instant::now() + within;
+        while responses.len() < responses_expected || overloads.len() < overloads_expected {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(
+                !remaining.is_zero(),
+                "only {} response(s) and {} overload(s) arrived",
+                responses.len(),
+                overloads.len()
+            );
+            if let Ok(Some(text)) =
+                tokio::time::timeout(remaining.min(Duration::from_millis(200)), msg_rx.recv()).await
+            {
+                let parsed: serde_json::Value =
+                    serde_json::from_str(&text).expect("the agent sends JSON");
+                if parsed.get("msg_type").and_then(|v| v.as_str())
+                    == Some("server.agent.command-response")
+                {
+                    if parsed["payload"]["error"] == "overloaded" {
+                        overloads.push(parsed);
+                    } else {
+                        responses.push(parsed);
+                    }
+                }
+            }
+        }
+        (responses, overloads)
+    }
+
     /// A `ServerClient` connected to the mock server, using `tmux`.
     async fn connected_client(
         addr: std::net::SocketAddr,
@@ -4190,13 +4620,14 @@ esac"#,
     /// lane from a `tokio::spawn`. Stage A's own note on this test said exactly
     /// that the number moves only if the bound is above it.
     ///
-    /// The three phases are the whole policy: the lane fills (positive), a
-    /// twelfth command does not start while it is full (the bound), and
-    /// releasing it lets every remaining command through, each answering its own
-    /// request (a bound that drops would show up as a missing id).
+    /// The three phases are the whole policy: the lane fills (positive), the
+    /// commands that exceed it are **refused explicitly** rather than waiting in
+    /// the reader (`#4433`), and releasing the lane lets no refused command run
+    /// later. The refusal is visible: every excess command gets an `overloaded`
+    /// answer, so a bound that silently dropped would show up as a missing reply.
     #[cfg(unix)]
     #[tokio::test]
-    async fn the_central_connection_holds_at_its_bound_and_then_drains() {
+    async fn the_central_connection_refuses_past_its_bound_and_drains() {
         const CONCURRENT_COMMANDS: usize = 12;
         let bound = crate::connection::execution::DEFAULT_QUERY_CONCURRENCY;
 
@@ -4216,8 +4647,8 @@ esac"#,
             "the lane did not fill: {started} of {bound} commands ran"
         );
 
-        // The bound is what the reader waits on: the command that would exceed
-        // it is not read, so no twelfth invocation can exist.
+        // The bound is what the reader refuses on: a command that would exceed
+        // it is not admitted, and it does not run later when the lane frees.
         let started = tmux
             .started_within(CONCURRENT_COMMANDS, Duration::from_millis(500))
             .await;
@@ -4232,13 +4663,43 @@ esac"#,
             .started_within(CONCURRENT_COMMANDS, Duration::from_secs(15))
             .await;
         assert_eq!(
-            started, CONCURRENT_COMMANDS,
-            "only {started} of {CONCURRENT_COMMANDS} commands ever ran: the bound \
-             turned into a loss rather than a delay"
+            started, bound,
+            "{started} of {CONCURRENT_COMMANDS} commands ever ran: a refused request \
+             was admitted later instead of being answered `overloaded`"
         );
 
-        let responses =
-            collect_responses(&mut msg_rx, CONCURRENT_COMMANDS, Duration::from_secs(20)).await;
+        let (responses, overloads) = collect_outcomes(
+            &mut msg_rx,
+            bound,
+            CONCURRENT_COMMANDS - bound,
+            Duration::from_secs(20),
+        )
+        .await;
+        assert_eq!(
+            overloads.len(),
+            CONCURRENT_COMMANDS - bound,
+            "the refused commands were not all answered explicitly"
+        );
+        // The Server settles a brokered waiter only on its own response wire,
+        // keyed by `payload.request_id`; a refusal on the command's wire would
+        // be discarded as unknown and the caller would time out (#4433).
+        let mut refused: Vec<&str> = overloads
+            .iter()
+            .filter_map(|r| r["payload"]["request_id"].as_str())
+            .collect();
+        refused.sort_unstable();
+        let mut expected_refused: Vec<String> = (bound..CONCURRENT_COMMANDS)
+            .map(|n| format!("req-{n}"))
+            .collect();
+        expected_refused.sort_unstable();
+        assert_eq!(
+            refused,
+            expected_refused
+                .iter()
+                .map(String::as_str)
+                .collect::<Vec<&str>>(),
+            "a refusal did not carry a brokered request id"
+        );
         let mut answered: Vec<&str> = responses
             .iter()
             .filter_map(|r| r["payload"]["request_id"].as_str())
@@ -4248,9 +4709,7 @@ esac"#,
         // numeric: `req-10` sorts before `req-2`, and comparing a sorted list
         // against an unsorted one would fail on the ordering of the *test's*
         // own generator rather than on anything the agent did.
-        let mut expected: Vec<String> = (0..CONCURRENT_COMMANDS)
-            .map(|n| format!("req-{n}"))
-            .collect();
+        let mut expected: Vec<String> = (0..bound).map(|n| format!("req-{n}")).collect();
         expected.sort_unstable();
         assert_eq!(
             answered,
@@ -4433,6 +4892,49 @@ fn env_file_by_name(payload: &serde_json::Value) -> ResourceKey {
 /// descriptor, and a descriptor is an offer this agent would be making — so the
 /// reader reads the category here, beside the constants that name it, rather
 /// than adding a column for something that is not a unit.
+/// The explicit overload reply for a request refused before admission
+/// (`#4433`).
+///
+/// A brokered command (one carrying the Server's `request_id`) is answered on
+/// `server.agent.command-response` — the only shape
+/// `server_agent_command_response_v1` correlates — so the pending waiter
+/// settles immediately instead of timing out. A direct id-correlated request
+/// keeps the reply on its own wire and `id`.
+fn overload_message(wire: &str, id: &str, request_id: Option<&str>) -> String {
+    let Some(request_id) = request_id else {
+        return serde_json::json!({
+            "msg_type": wire,
+            "id": id,
+            "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+            "payload": {
+                "error": "overloaded",
+                "message": "the connection is at its execution bound; retry after in-flight work completes",
+            },
+        })
+        .to_string();
+    };
+    serde_json::json!({
+        "msg_type": "server.agent.command-response",
+        "id": uuid::Uuid::new_v4().to_string(),
+        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+        "payload": {
+            "request_id": request_id,
+            "command": wire,
+            // Core broker handlers read `success`/`error` from the payload;
+            // extension callers unwrap `result`.
+            "success": false,
+            "error": "overloaded",
+            "error_kind": "overloaded",
+            "message": "the connection is at its execution bound; retry after in-flight work completes",
+            "result": {
+                "error": "overloaded",
+                "available": false,
+            },
+        },
+    })
+    .to_string()
+}
+
 fn is_control(wire: &str) -> bool {
     matches!(
         wire,
@@ -4600,9 +5102,139 @@ core_routes!(agent, msg, responses;
                             return Ok(());
                         }
                     };
+                    // Managed EROFS creation (#3062): the Server pinned and
+                    // authorized every image, so the Agent prepares its own
+                    // cache and composition before any tmux resource exists.
+                    // The field was declared on this Server-relayed payload but
+                    // this arm used to ignore it, silently creating a Native
+                    // Session and letting the Server mark a Managed context
+                    // ready (#4761 forwarding-chain review). A missing runtime
+                    // or cache refuses the create; there is no Native fallback.
+                    // Preparation runs after the non-resource validations above
+                    // so a refused request never allocates a workspace.
+                    let managed = match payload.managed.as_ref() {
+                        Some(images) => {
+                            if payload.sandbox.is_some() {
+                                let response = serde_json::json!({
+                                    "msg_type": "server.agent.command-response",
+                                    "id": uuid::Uuid::new_v4().to_string(),
+                                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                                    "payload": {
+                                        "request_id": request_id,
+                                        "command": "session.create",
+                                        "success": false,
+                                        "error": "a Managed create carries its own sandbox composition",
+                                        "session_name": null,
+                                        "warnings": [],
+                                    }
+                                });
+                                responses.send(WsMessage::Text(response.to_string())).await?;
+                                return Ok(());
+                            }
+                            let Some(runtime) = agent.tmux.sandbox_runtime().cloned() else {
+                                let response = serde_json::json!({
+                                    "msg_type": "server.agent.command-response",
+                                    "id": uuid::Uuid::new_v4().to_string(),
+                                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                                    "payload": {
+                                        "request_id": request_id,
+                                        "command": "session.create",
+                                        "success": false,
+                                        "error": "this Agent has no Sandbox runtime configured; refusing Managed creation",
+                                        "session_name": null,
+                                        "warnings": [],
+                                    }
+                                });
+                                responses.send(WsMessage::Text(response.to_string())).await?;
+                                return Ok(());
+                            };
+                            let Some(cache) = runtime.erofs_cache() else {
+                                let response = serde_json::json!({
+                                    "msg_type": "server.agent.command-response",
+                                    "id": uuid::Uuid::new_v4().to_string(),
+                                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                                    "payload": {
+                                        "request_id": request_id,
+                                        "command": "session.create",
+                                        "success": false,
+                                        "error": "this Agent has no EROFS cache configured; refusing Managed creation",
+                                        "session_name": null,
+                                        "warnings": [],
+                                    }
+                                });
+                                responses.send(WsMessage::Text(response.to_string())).await?;
+                                return Ok(());
+                            };
+                            match crate::managed_session::prepare(
+                                &cache,
+                                &images.images,
+                                agent.tmux.server_url(),
+                                agent.tmux.server_auth_token(),
+                                runtime.settings().state_dir.as_path(),
+                            )
+                            .await
+                            {
+                                Ok(prepared) => Some(prepared),
+                                Err(error) => {
+                                    let response = serde_json::json!({
+                                        "msg_type": "server.agent.command-response",
+                                        "id": uuid::Uuid::new_v4().to_string(),
+                                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                                        "payload": {
+                                            "request_id": request_id,
+                                            "command": "session.create",
+                                            "success": false,
+                                            "error": error.to_string(),
+                                            "session_name": null,
+                                            "warnings": [],
+                                        }
+                                    });
+                                    responses.send(WsMessage::Text(response.to_string())).await?;
+                                    return Ok(());
+                                }
+                            }
+                        }
+                        None => None,
+                    };
                     let revision = payload
                         .binding_revision
                         .unwrap_or(if profiles.is_empty() { 0 } else { 1 });
+                    let outcome = if let Some(prepared) = managed.as_ref() {
+                        agent
+                            .tmux
+                            .create_session_managed(
+                                &name,
+                                terminal_cols,
+                                payload.height,
+                                prepared.workspace.to_string_lossy().as_ref(),
+                                crate::managed_session::MANAGED_WORKING_DIR,
+                                Some(SessionBindingInput {
+                                    revision,
+                                    profiles: &profiles,
+                                    snapshots: &payload.env_snapshots,
+                                }),
+                                &prepared.policy,
+                                initial.as_ref(),
+                            )
+                            .await
+                    } else {
+                        agent
+                            .tmux
+                            .create_session_with_options(
+                                &name,
+                                terminal_cols,
+                                payload.height,
+                                &initial_working_dir,
+                                Some(SessionBindingInput {
+                                    revision,
+                                    profiles: &profiles,
+                                    snapshots: &payload.env_snapshots,
+                                }),
+                                payload.sandbox.as_ref(),
+                                initial.as_ref(),
+                            )
+                            .await
+                    };
                     let (
                         success,
                         error,
@@ -4611,23 +5243,8 @@ core_routes!(agent, msg, responses;
                         sandbox_report,
                         instance_id,
                         metadata,
-                    ) = match agent
-                        .tmux
-                        .create_session_with_options(
-                            &name,
-                            terminal_cols,
-                            payload.height,
-                            &initial_working_dir,
-                            Some(SessionBindingInput {
-                                revision,
-                                profiles: &profiles,
-                                snapshots: &payload.env_snapshots,
-                            }),
-                            payload.sandbox.as_ref(),
-                            initial.as_ref(),
-                        )
-                        .await
-                    {
+                        workspace,
+                    ) = match outcome {
                         Ok(outcome) => {
                             if let Some(publish) = agent.session_publish_handle() {
                                 if let Err(e) = crate::sync::session_watcher::publish_session_snapshot(
@@ -4650,17 +5267,29 @@ core_routes!(agent, msg, responses;
                                 outcome.sandbox,
                                 outcome.instance_id,
                                 outcome.metadata,
+                                managed
+                                    .as_ref()
+                                    .map(|prepared| prepared.workspace.display().to_string()),
                             )
                         }
-                        Err(e) => (
-                            false,
-                            Some(format!("{e:#}")),
-                            None,
-                            Vec::new(),
-                            None,
-                            None,
-                            None,
-                        ),
+                        Err(e) => {
+                            // A failed managed create leaves no Session; the
+                            // prepared workspace is this attempt's and is
+                            // removed. Shared cache bytes are untouched.
+                            if let Some(prepared) = managed.as_ref() {
+                                let _ = std::fs::remove_dir_all(&prepared.workspace);
+                            }
+                            (
+                                false,
+                                Some(format!("{e:#}")),
+                                None,
+                                Vec::new(),
+                                None,
+                                None,
+                                None,
+                                None,
+                            )
+                        }
                     };
 
                     // #4073: creation-time preparation for the Session that now
@@ -4692,6 +5321,7 @@ core_routes!(agent, msg, responses;
                             "session_name": session_name,
                             "warnings": warnings,
                             "sandbox": sandbox_report,
+                            "workspace": workspace,
                             "instance_id": instance_id,
                             "metadata": metadata,
                         }
@@ -5875,6 +6505,128 @@ core_routes!(agent, msg, responses;
                     });
                     responses.send(WsMessage::Text(response.to_string())).await?;
     }
+    // One exact approved Skill package for a capability this Agent advertises
+    // (#4768). The Server requests it only after verifying the announcement; the
+    // Agent serves exactly the bytes its own catalog publishes and refuses any
+    // other identity, so an announced digest can never be satisfied by a
+    // different package.
+    "agent.mcp.skill.fetch" => "agent.mcp.skill.fetch" => 1 => Query => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    let reply = match agent.mcp_catalog.as_ref() {
+                        Some(catalog) => {
+                            match serde_json::from_value::<McpSkillFetchPayload>(msg.payload.clone()) {
+                                Ok(fetch) if fetch.agent_id == agent.agent_id => {
+                                    let snapshot = catalog.snapshot();
+                                    match snapshot.skills().package(&fetch.root_name) {
+                                        Some(package)
+                                            if package.owner_id() == fetch.owner_id
+                                                && package.owner_version()
+                                                    == fetch.owner_version
+                                                && package.content_digest()
+                                                    == fetch.content_digest =>
+                                        {
+                                            if package.byte_size()
+                                                > nession_mcp::skills::MAX_TRANSFER_BYTES
+                                            {
+                                                McpSkillPackageReply::failure(
+                                                    "unavailable",
+                                                    format!(
+                                                        "`{}` is {} bytes, above the {} byte internal transfer bound; it cannot be delivered in one message",
+                                                        fetch.root_name,
+                                                        package.byte_size(),
+                                                        nession_mcp::skills::MAX_TRANSFER_BYTES
+                                                    ),
+                                                )
+                                            } else {
+                                                use base64::Engine as _;
+                                                let files = package
+                                                    .entries()
+                                                    .map(|entry| McpSkillPackageFile {
+                                                        path: entry.path.clone(),
+                                                        content_base64:
+                                                            base64::engine::general_purpose::STANDARD
+                                                                .encode(entry.bytes.as_ref()),
+                                                    })
+                                                    .collect();
+                                                McpSkillPackageReply::delivered(
+                                                    McpSkillPackagePayload {
+                                                        owner_id: package.owner_id().to_string(),
+                                                        root_name: package.root_name().to_string(),
+                                                        owner_version: package
+                                                            .owner_version()
+                                                            .to_string(),
+                                                        content_digest: package.content_digest(),
+                                                        files,
+                                                    },
+                                                )
+                                            }
+                                        }
+                                        Some(_) => McpSkillPackageReply::failure(
+                                            "not_found",
+                                            format!(
+                                                "this Agent does not publish `{}` at the requested identity and digest",
+                                                fetch.root_name
+                                            ),
+                                        ),
+                                        None => McpSkillPackageReply::failure(
+                                            "not_found",
+                                            format!(
+                                                "this Agent publishes no product Skill `{}`",
+                                                fetch.root_name
+                                            ),
+                                        ),
+                                    }
+                                }
+                                Ok(fetch) => McpSkillPackageReply::failure(
+                                    "invalid_argument",
+                                    format!(
+                                        "this Agent is '{}', not '{}'",
+                                        agent.agent_id, fetch.agent_id
+                                    ),
+                                ),
+                                Err(error) => McpSkillPackageReply::failure(
+                                    "invalid_argument",
+                                    format!("the fetch does not match its contract: {error}"),
+                                ),
+                            }
+                        }
+                        None => McpSkillPackageReply::failure(
+                            "unavailable",
+                            "this Agent has no composed contribution catalog",
+                        ),
+                    };
+                    // The serialized reply — paths, base64 and envelope — is
+                    // what must fit one frame; a reply that would not is a
+                    // named refusal, not an oversized message.
+                    let reply = nession_mcp::skills::bounded_transfer_reply(reply);
+                    let mut payload = match serde_json::to_value(&reply) {
+                        Ok(payload) => payload,
+                        Err(_) => serde_json::json!({
+                            "success": false,
+                            "error": {
+                                "kind": "backend",
+                                "message": "the package reply could not be serialized",
+                            },
+                        }),
+                    };
+                    if let Some(object) = payload.as_object_mut() {
+                        object.insert(
+                            "request_id".to_string(),
+                            serde_json::json!(request_id),
+                        );
+                        object.insert(
+                            "command".to_string(),
+                            serde_json::json!("mcp.skill.fetch"),
+                        );
+                    }
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": payload,
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
 );
 
 /// A Protocol Unit serving two generations, declared through the real macro.
@@ -5962,7 +6714,7 @@ mod versioned_routing {
     /// Which body ran, as the error it returned.
     async fn ran(payload: serde_json::Value) -> String {
         let client = unconnected_client();
-        let (responses, _rx) = mpsc::channel(1);
+        let (responses, _rx) = ResponseSender::test_channel();
         dispatch_core(&client, &message(payload), &responses)
             .await
             .expect_err("the synthetic bodies answer with an error so the arm is visible")
@@ -6057,7 +6809,7 @@ mod versioned_routing {
         // run an arm either, or a message written for a generation this table
         // has never heard of would be handled as whichever arm matched first.
         let client = unconnected_client();
-        let (responses, _rx) = mpsc::channel(1);
+        let (responses, _rx) = ResponseSender::test_channel();
         let outcome = dispatch_core(
             &client,
             &message(serde_json::json!({ "contract_version": 99 })),

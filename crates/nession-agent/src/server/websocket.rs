@@ -28,7 +28,7 @@ use crate::config::AttachMode;
 use crate::fs::ops::FileOps;
 use crate::p2p_auth::{AuthContext, P2pAccess, P2pAuth};
 use crate::protocol::p2p_routes;
-use crate::server::execution::ExecutionPolicy::{Inline, Key, Ordered, Query};
+use crate::server::execution::ExecutionPolicy::{Inline, Key, Ordered, Query, Stream};
 use crate::server::execution::{
     ExecutionLanes, ResourceKey, DEFAULT_MUTATIONS_IN_FLIGHT, SHUTDOWN_GRACE,
 };
@@ -47,14 +47,15 @@ use crate::session::terminal::state::InputSequence;
 // socket's own bounds — see `nession_runtime::lane`.
 use crate::server::outbound::{self, OutboundError, P2pOutbound};
 use crate::server::resize::ResizeReporter;
+use crate::stream::OutboundStreamClass;
 use crate::tmux::env::profiles_from_snapshots;
 use crate::tmux::manager::{InitialSessionMetadata, SessionBindingInput, SessionManager};
 use crate::tmux::session::TmuxSession;
 use anyhow::{Context, Result};
 use axum::extract::{FromRequestParts, State, WebSocketUpgrade};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::any;
+use axum::routing::{any, get};
 use axum::Router;
 use futures_util::StreamExt;
 use nession_mcp::McpService;
@@ -62,7 +63,7 @@ use nession_protocol::contracts::env::v1::EnvSnapshot;
 use nession_protocol::contracts::mcp::v1::{McpToolCallPayload, McpToolCallReply};
 use nession_runtime::frame::WsFrame;
 use nession_runtime::ingress::{self, AdmissionSlot, AxumWebSocket};
-use nession_runtime::lane::{KeyedLane, Work};
+use nession_runtime::lane::{AdmitError, KeyedLane, Work};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -181,7 +182,10 @@ fn spawn_output_forwarder(
                 // this forwarder's to act on twice — another session's
                 // forwarder may reach it first — so the connection is closed
                 // and this task ends with it.
-                match outbound.send_terminal(WsFrame::Text(json)).await {
+                match outbound
+                    .send_for_class(OutboundStreamClass::OrderedOutput, WsFrame::Text(json))
+                    .await
+                {
                     Ok(()) => {}
                     Err(OutboundError::Stalled) => {
                         outbound.close();
@@ -427,7 +431,9 @@ async fn send_terminal_resize_msg(
         return true;
     };
     !matches!(
-        outbound.try_send_state(WsFrame::Text(json)),
+        outbound
+            .send_for_class(OutboundStreamClass::LatestState, WsFrame::Text(json))
+            .await,
         Err(OutboundError::Closed)
     )
 }
@@ -462,7 +468,11 @@ async fn send_recorded_resize_msg(
     else {
         return;
     };
-    if outbound.send_terminal(WsFrame::Text(json)).await.is_err() {
+    if outbound
+        .send_for_class(OutboundStreamClass::OrderedOutput, WsFrame::Text(json))
+        .await
+        .is_err()
+    {
         debug!(
             "session {session_name}: the resize at seq {} did not reach a peer that stopped \
              draining; the reply that follows carries the verdict",
@@ -584,7 +594,10 @@ async fn send_atomic_output_prefix(
     let Ok(json) = serde_json::to_string(&msg) else {
         return false;
     };
-    match outbound.send_terminal(WsFrame::Text(json)).await {
+    match outbound
+        .send_for_class(OutboundStreamClass::AttachHistory, WsFrame::Text(json))
+        .await
+    {
         Ok(()) => true,
         Err(OutboundError::Stalled) => {
             warn!("stream cut: client stalled on atomic prefix for {session_name}");
@@ -767,7 +780,10 @@ async fn send_bootstrap(
     let Ok(json) = serde_json::to_string(&msg) else {
         return true;
     };
-    match outbound.send_terminal(WsFrame::Text(json)).await {
+    match outbound
+        .send_for_class(OutboundStreamClass::AttachHistory, WsFrame::Text(json))
+        .await
+    {
         Ok(()) => true,
         Err(OutboundError::Stalled) => {
             // The honest verdict, and the same one the live-output task takes:
@@ -886,6 +902,10 @@ pub const DEFAULT_P2P_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The frame limits the listener has always enforced. Stated explicitly rather
 /// than left to a default: `#3439` moved the transport, not the bounds.
+/// A progress-report reconcile notice is exception-only bookkeeping. A
+/// subscriber with clogged outbound must not park the physical reader (and
+/// every other Session multiplexed on it) waiting for room (#4435).
+const RECONCILE_NOTICE_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 const MAX_WS_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_WS_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
@@ -1002,6 +1022,9 @@ pub struct AgentServer {
     /// tmux server, one file sandbox — are here. See
     /// `server::execution::mutation_scheduler`.
     mutations: Arc<KeyedLane<ResourceKey>>,
+    /// The process's **reserved** Stream execution lane (#4503), separate from
+    /// the mutation lane so ordinary work cannot consume Stream capacity.
+    streams: Arc<KeyedLane<ResourceKey>>,
     shutdown_tx: mpsc::Sender<()>,
     shutdown_rx: Option<mpsc::Receiver<()>>,
     tls_acceptor: Option<tokio_rustls::TlsAcceptor>,
@@ -1216,6 +1239,8 @@ struct AgentIngress {
     file_ops: Arc<FileOps>,
     session_metadata: Arc<SessionMetadataStore>,
     mutations: Arc<KeyedLane<ResourceKey>>,
+    /// The process's reserved Stream lane (#4503).
+    streams: Arc<KeyedLane<ResourceKey>>,
     default_working_dir: String,
     terminal_cols: u16,
     listen_address: String,
@@ -1230,6 +1255,24 @@ struct AgentIngress {
     /// Capability preparation after a Session is created (`#4073`). `None`
     /// when the runtime did not compose one (direct test constructions).
     session_created: Option<crate::session_created::SharedSessionCreatedHook>,
+}
+
+/// The connection-lifetime facts one P2P socket is served under.
+///
+/// Grouped rather than passed one by one so `serve_connection`'s parameter list
+/// stays within the workspace's argument bound; none of these is an independent
+/// decision at its call site.
+struct ConnectionOptions {
+    auth_timeout: Duration,
+    tls: bool,
+    shutdown: watch::Receiver<bool>,
+}
+
+/// The process-owned lanes one peer-to-peer connection dispatches into: the
+/// shared mutation lane and the reserved Stream lane (#4503).
+struct ProcessLanes {
+    mutations: Arc<KeyedLane<ResourceKey>>,
+    streams: Arc<KeyedLane<ResourceKey>>,
 }
 
 /// Router state for one accepted P2P connection.
@@ -1252,6 +1295,9 @@ struct P2pHttpState {
     pending_auth: Arc<Semaphore>,
     /// The absolute deadline for the first successful `client.auth`.
     auth_timeout: Duration,
+    /// Whether this listener serves TLS, for the connection's metric identity
+    /// (#4437 SC-02).
+    tls: bool,
     /// The listener's owner of upgraded WebSocket tasks and their shutdown
     /// signal (`#3439` W3).
     supervisor: Arc<ConnectionSupervisor>,
@@ -1360,6 +1406,20 @@ fn p2p_router(state: P2pHttpState) -> Router {
     let registry_router = state.registry.as_ref().map(|registry| registry.router());
     let slot = state.slot.clone();
     let mut router = Router::new();
+    // The credential-free reachability probe (#4618), reserved ahead of the
+    // any-path upgrade fallback. The P2P listener has no Origin allowlist (its
+    // WS upgrade admits any Origin), so the probe uses a credential-free
+    // wildcard. Config validation refuses an MCP path that claims `/probe`; the
+    // guard avoids a duplicate-route panic if that is ever bypassed.
+    if !mcp_path
+        .as_deref()
+        .is_some_and(nession_runtime::probe::is_reserved_probe_path)
+    {
+        router = router.route(
+            nession_runtime::probe::PROBE_PATH,
+            get(p2p_probe).options(p2p_probe_preflight),
+        );
+    }
     if let Some(path) = mcp_path.as_deref() {
         router = router.route(path, any(mcp_http));
     }
@@ -1412,6 +1472,7 @@ async fn p2p_upgrade_or_not_found(
     let auth = Arc::clone(&state.auth);
     let addr = state.addr;
     let auth_timeout = state.auth_timeout;
+    let tls = state.tls;
     let ingress_context = state.ingress;
     let supervisor = Arc::clone(&state.supervisor);
     ws.max_message_size(MAX_WS_MESSAGE_BYTES)
@@ -1426,8 +1487,11 @@ async fn p2p_upgrade_or_not_found(
                         addr,
                         ingress_context,
                         pending_auth,
-                        auth_timeout,
-                        shutdown,
+                        ConnectionOptions {
+                            auth_timeout,
+                            tls,
+                            shutdown,
+                        },
                     )
                     .await
                     {
@@ -1436,6 +1500,26 @@ async fn p2p_upgrade_or_not_found(
                 })
                 .await;
         })
+}
+
+/// The reserved reachability probe on the P2P listener (#4618).
+///
+/// Credential-free, body-free, no pending-auth slot and no business work: a
+/// `204` + `Nession-Probe: v1` states only that this HTTP path responded. The
+/// P2P upgrade has no Origin allowlist, so the probe answers any Origin with a
+/// credential-free wildcard and exposes the marker for cross-origin reads.
+async fn p2p_probe(State(state): State<P2pHttpState>, headers: HeaderMap) -> Response {
+    state.slot.release();
+    nession_runtime::probe::probe_success(&headers, nession_runtime::probe::ProbeOriginPolicy::Any)
+}
+
+/// OPTIONS preflight for the P2P probe route (Private Network Access included).
+async fn p2p_probe_preflight(State(state): State<P2pHttpState>, headers: HeaderMap) -> Response {
+    state.slot.release();
+    nession_runtime::probe::probe_preflight(
+        &headers,
+        nession_runtime::probe::ProbeOriginPolicy::Any,
+    )
 }
 
 /// The optional MCP endpoint on the P2P listener.
@@ -1868,6 +1952,16 @@ impl Frame {
                             verdict = ?outcome.verdict,
                             "terminal progress recorded without a reply"
                         );
+                        // Stream observation hook (#4435): a reconcile event
+                        // names its reason and required frontier. It is not a
+                        // wire frame; the exception-only notice below is.
+                        if let Some(event) = outcome.event {
+                            debug!(
+                                session = %payload.session_name,
+                                event = ?event,
+                                "terminal stream event"
+                            );
+                        }
                         let Some(notice) = outcome.notice else {
                             return true;
                         };
@@ -1885,9 +1979,21 @@ impl Frame {
                         )) else {
                             return true;
                         };
-                        match notice.outbound.send_terminal(WsFrame::Text(json)).await {
-                            Ok(()) => true,
-                            Err(_) => false,
+                        match tokio::time::timeout(
+                            RECONCILE_NOTICE_TIMEOUT,
+                            notice.outbound.send_for_class(
+                                OutboundStreamClass::FlowControl,
+                                WsFrame::Text(json),
+                            ),
+                        )
+                        .await
+                        {
+                            Ok(Ok(())) => true,
+                            // A notice that cannot be delivered inside the
+                            // bound is dropped: the next progress report is
+                            // the recovery surface, and the reader must keep
+                            // dispatching (#4435).
+                            _ => false,
                         }
                     }
                     // A frame from a peer this Session does not know, or an
@@ -2373,7 +2479,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                     }
                 }
             }
-            "agent.attach" => "agent.attach" => 1 => P2pAccess::Authenticated => Key(session_named(payload_value)) => {
+            "agent.attach" => "agent.attach" => 1 => P2pAccess::Authenticated => Stream(session_named(payload_value)) => {
                 let payload: ClientAttachPayload = match serde_json::from_value(payload_value) {
                     Ok(p) => p,
                     Err(e) => return ctx.err("parse_error", &e.to_string()),
@@ -2864,10 +2970,22 @@ p2p_routes! { ctx, msg_type, payload_value;
                                 // than replaying stale intermediate ones. The
                                 // source forwarder never waits on it.
                                 while resize_rx.changed().await.is_ok() {
+                                    // Draw the token at *observation* time, before
+                                    // the read: a preemption between the read and
+                                    // the publish must not let this older size
+                                    // replace a newer pending level (#4499).
+                                    let generation =
+                                        crate::server::resize::next_generation();
                                     let (cols, rows) = *resize_rx.borrow_and_update();
                                     let full_id =
                                         format!("{agent_id_resize}:{session_name_resize}");
-                                    resize_reporter.publish(&full_id, cols, rows);
+                                    resize_reporter.publish(
+                                        &full_id,
+                                        cols,
+                                        rows,
+                                        stream_epoch,
+                                        generation,
+                                    );
                                     let peers = sessions_for_resize
                                         .subscriber_sinks(&session_name_resize, stream_epoch);
                                     if peers.is_empty() {
@@ -2896,7 +3014,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                     }
                 }
             }
-            "agent.detach" => "agent.detach" => 1 => P2pAccess::Authenticated => Key(session_named(payload_value)) => {
+            "agent.detach" => "agent.detach" => 1 => P2pAccess::Authenticated => Stream(session_named(payload_value)) => {
                 let payload: ClientDetachPayload = match serde_json::from_value(payload_value) {
                     Ok(p) => p,
                     Err(e) => return ctx.err("parse_error", &e.to_string()),
@@ -2957,7 +3075,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                     ),
                 }
             }
-            "agent.terminal.stream.resume" => "agent.terminal.stream.resume" => 1 => P2pAccess::Authenticated => Key(session_named(payload_value)) => {
+            "agent.terminal.stream.resume" => "agent.terminal.stream.resume" => 1 => P2pAccess::Authenticated => Stream(session_named(payload_value)) => {
                 let payload: TerminalStreamResumePayload =
                     match serde_json::from_value(payload_value) {
                         Ok(p) => p,
@@ -2972,7 +3090,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                 serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
                     .unwrap_or_default()
             }
-            "agent.terminal.output.applied" => "agent.terminal.output.applied" => 1 => P2pAccess::Authenticated => Key(session_named(payload_value)) => {
+            "agent.terminal.output.applied" => "agent.terminal.output.applied" => 1 => P2pAccess::Authenticated => Stream(session_named(payload_value)) => {
                 let payload: TerminalOutputAppliedPayload = match serde_json::from_value(payload_value) {
                     Ok(p) => p,
                     Err(e) => return ctx.err("parse_error", &e.to_string()),
@@ -2990,7 +3108,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                     Err(reason) => ctx.err("output_ack_rejected", reason),
                 }
             }
-            "agent.terminal.input" => "agent.terminal.input" => 1 => P2pAccess::Authenticated => Key(session_named(payload_value)) => {
+            "agent.terminal.input" => "agent.terminal.input" => 1 => P2pAccess::Authenticated => Stream(session_named(payload_value)) => {
                 let payload: TerminalInputPayload = match serde_json::from_value(payload_value) {
                     Ok(p) => p,
                     Err(e) => return ctx.err("parse_error", &e.to_string()),
@@ -3026,6 +3144,12 @@ p2p_routes! { ctx, msg_type, payload_value;
                         "terminal input requires an active controller lease",
                     ),
                     Err(InputRejected::InvalidBase64(error)) => ctx.err("decode_error", &error),
+                    // Explicit refusal: the cursor was restated immediately
+                    // before this reply, so the sender can resume rather than
+                    // replaying blindly.
+                    Err(InputRejected::StreamOverflow(overflow)) => {
+                        ctx.err("input_overflow", &overflow.to_string())
+                    }
                     Err(InputRejected::Write(error)) => ctx.err("write_error", &error.to_string()),
                     Err(InputRejected::StateChanged) => ctx.err(
                         "write_error",
@@ -3033,7 +3157,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                     ),
                 }
             }
-            "agent.terminal.resize" => "agent.terminal.resize" => 1 => P2pAccess::Authenticated => Key(session_named(payload_value)) => {
+            "agent.terminal.resize" => "agent.terminal.resize" => 1 => P2pAccess::Authenticated => Stream(session_named(payload_value)) => {
                 let payload: TerminalResizePayload = match serde_json::from_value(payload_value) {
                     Ok(p) => p,
                     Err(e) => return ctx.err("parse_error", &e.to_string()),
@@ -3060,14 +3184,22 @@ p2p_routes! { ctx, msg_type, payload_value;
                         // command response or coalesced away). The reporter is
                         // a per-session latest-size level; this is not a second
                         // Agent stream seq.
-                        if recorded.position.is_some() {
+                        if let Some((epoch, _)) = recorded.position {
                             let full_id = format!("{}:{}", ctx.agent_id, payload.session_name);
                             // The applied size, not the requested one: the
                             // Session keeps its fixed columns (#2487), and a
                             // relay observer must learn what the pane
-                            // actually became.
-                            ctx.resize
-                                .publish(&full_id, recorded.cols, recorded.rows);
+                            // actually became. The observation token is drawn
+                            // after the apply, so it orders against the tmux
+                            // observer's token (#4499).
+                            let generation = crate::server::resize::next_generation();
+                            ctx.resize.publish(
+                                &full_id,
+                                recorded.cols,
+                                recorded.rows,
+                                epoch,
+                                generation,
+                            );
                         }
 
                         // Compatibility only: an old attachment with no
@@ -3101,6 +3233,13 @@ p2p_routes! { ctx, msg_type, payload_value;
                     Err(ResizeRejected::NotController) => ctx.err(
                         "not_controller",
                         "terminal resize requires an active controller lease",
+                    ),
+                    // The stream was killed/recreated across the backend
+                    // resize; the size belonged to the retired resource and is
+                    // deliberately not recorded into its successor.
+                    Err(ResizeRejected::SessionReplaced) => ctx.err(
+                        "session_replaced",
+                        "the session was replaced while the resize was applied",
                     ),
                     Err(ResizeRejected::Backend(error)) => {
                         ctx.err("resize_error", &error.to_string())
@@ -3627,6 +3766,7 @@ impl AgentServer {
             sessions: Arc::new(SessionRegistry::new()),
             file_ops,
             mutations: context.mutations,
+            streams: crate::execution::stream_scheduler(),
             shutdown_tx,
             shutdown_rx: Some(shutdown_rx),
             tls_acceptor,
@@ -3771,6 +3911,7 @@ impl AgentServer {
             file_ops: Arc::clone(&self.file_ops),
             session_metadata: Arc::clone(&self.session_metadata),
             mutations: Arc::clone(&self.mutations),
+            streams: Arc::clone(&self.streams),
             default_working_dir: self.default_working_dir.clone(),
             terminal_cols: self.terminal_cols,
             listen_address: self.listen_address.clone(),
@@ -3841,6 +3982,7 @@ impl AgentServer {
                                     slot: AdmissionSlot::new(slot),
                                     addr,
                                     ingress: ingress_context.clone(),
+                                    tls: tls_acceptor.is_some(),
                                     auth: Arc::clone(&auth),
                                     mcp: mcp.clone(),
                                     registry: registry.clone(),
@@ -3925,12 +4067,22 @@ impl AgentServer {
         let deadline = state.deadline;
         let slot = state.slot.clone();
         let router = p2p_router(state);
+        let identity = nession_runtime::metrics::MetricsIdentity::new(
+            nession_runtime::metrics::RuntimeKind::AgentP2p,
+            nession_runtime::metrics::PeerKind::Browser,
+            if tls_acceptor.is_some() {
+                nession_runtime::metrics::TransportKind::Tls
+            } else {
+                nession_runtime::metrics::TransportKind::Plain
+            },
+        );
         ingress::serve(
             move || ingress::TcpOrTls::accept(stream, tls_acceptor),
             router,
             slot,
             deadline,
             ingress::HTTP_HEADER_READ_TIMEOUT,
+            Some(identity),
         )
         .await?;
         Ok(())
@@ -3947,9 +4099,13 @@ impl AgentServer {
         addr: SocketAddr,
         context: AgentIngress,
         pending_auth: tokio::sync::OwnedSemaphorePermit,
-        auth_timeout: Duration,
-        shutdown: watch::Receiver<bool>,
+        options: ConnectionOptions,
     ) -> Result<()> {
+        let ConnectionOptions {
+            auth_timeout,
+            tls,
+            shutdown,
+        } = options;
         let (ws_sink, ws_stream) = ws.split();
 
         // The outbound path: a bounded queue with a policy per lane, and one
@@ -3957,7 +4113,17 @@ impl AgentServer {
         // the reader — holds a handle to it and says which *class* of message it
         // is sending, because the classes do not share a failure mode; see
         // `server::outbound`.
+        let identity = nession_runtime::metrics::MetricsIdentity::new(
+            nession_runtime::metrics::RuntimeKind::AgentP2p,
+            nession_runtime::metrics::PeerKind::Browser,
+            if tls {
+                nession_runtime::metrics::TransportKind::Tls
+            } else {
+                nession_runtime::metrics::TransportKind::Plain
+            },
+        );
         let (outbound, outbound_rx) = P2pOutbound::new();
+        outbound.set_identity(identity);
         let mut writer = tokio::spawn(outbound::run_writer(ws_sink, outbound_rx, outbound.clone()));
 
         // Both attach modes share the Agent-owned Session map.
@@ -3971,6 +4137,7 @@ impl AgentServer {
             file_ops,
             session_metadata,
             mutations,
+            streams,
             default_working_dir,
             terminal_cols,
             listen_address,
@@ -4014,7 +4181,8 @@ impl AgentServer {
         let result = Self::run_message_loop(
             ws_stream,
             connection,
-            mutations,
+            ProcessLanes { mutations, streams },
+            identity,
             Some(pending_auth),
             auth_timeout,
             shutdown,
@@ -4091,7 +4259,8 @@ impl AgentServer {
     async fn run_message_loop(
         mut ws_stream: futures_util::stream::SplitStream<AxumWebSocket>,
         connection: Arc<Connection>,
-        mutations: Arc<KeyedLane<ResourceKey>>,
+        lanes_spec: ProcessLanes,
+        identity: nession_runtime::metrics::MetricsIdentity,
         mut pending_auth: Option<tokio::sync::OwnedSemaphorePermit>,
         auth_timeout: Duration,
         mut shutdown: watch::Receiver<bool>,
@@ -4113,10 +4282,16 @@ impl AgentServer {
         // what ends this connection's share of them.
         let mut lanes = ExecutionLanes::shared(
             crate::server::execution::DEFAULT_QUERY_CONCURRENCY,
-            mutations,
+            lanes_spec.mutations,
             DEFAULT_MUTATIONS_IN_FLIGHT,
             crate::server::execution::LANE_LABEL,
-        );
+        )
+        .with_stream_lane(
+            lanes_spec.streams,
+            crate::execution::DEFAULT_STREAM_IN_FLIGHT,
+            crate::execution::STREAM_LANE_LABEL,
+        )
+        .with_metrics_identity(identity);
 
         loop {
             // The pending-auth budget is returned the moment this connection
@@ -4234,8 +4409,66 @@ impl AgentServer {
                                         break;
                                     }
                                 }
-                                Query => lanes.query(lane_work(frame)).await,
-                                Key(key) => lanes.key(key, lane_work(frame)).await,
+                                Query => {
+                                    let frame_id = frame.id.clone();
+                                    let frame_connection = Arc::clone(&frame.connection);
+                                    match lanes.try_query(lane_work(frame)) {
+                                        Ok(()) => {}
+                                        Err(AdmitError::Saturated) => {
+                                            let Ok(reply) = serde_json::to_string(&make_error(
+                                                &frame_id,
+                                                "overloaded",
+                                                "the connection is at its execution bound; retry after in-flight work completes",
+                                            )) else {
+                                                break;
+                                            };
+                                            if !write_frame(&frame_connection, Some(reply)).await {
+                                                break;
+                                            }
+                                        }
+                                        Err(AdmitError::Closed) => break,
+                                    }
+                                }
+                                Key(key) => {
+                                    let frame_id = frame.id.clone();
+                                    let frame_connection = Arc::clone(&frame.connection);
+                                    match lanes.try_key(key, lane_work(frame)).await {
+                                        Ok(()) => {}
+                                        Err(AdmitError::Saturated) => {
+                                            let Ok(reply) = serde_json::to_string(&make_error(
+                                                &frame_id,
+                                                "overloaded",
+                                                "the connection is at its execution bound; retry after in-flight work completes",
+                                            )) else {
+                                                break;
+                                            };
+                                            if !write_frame(&frame_connection, Some(reply)).await {
+                                                break;
+                                            }
+                                        }
+                                        Err(AdmitError::Closed) => break,
+                                    }
+                                }
+                                Stream(key) => {
+                                    let frame_id = frame.id.clone();
+                                    let frame_connection = Arc::clone(&frame.connection);
+                                    match lanes.try_stream_key(key, lane_work(frame)).await {
+                                        Ok(()) => {}
+                                        Err(AdmitError::Saturated) => {
+                                            let Ok(reply) = serde_json::to_string(&make_error(
+                                                &frame_id,
+                                                "overloaded",
+                                                "the connection is at its stream execution bound; retry after in-flight stream work completes",
+                                            )) else {
+                                                break;
+                                            };
+                                            if !write_frame(&frame_connection, Some(reply)).await {
+                                                break;
+                                            }
+                                        }
+                                        Err(AdmitError::Closed) => break,
+                                    }
+                                }
                             }
                         }
                     }
@@ -4351,6 +4584,32 @@ impl AgentServer {
 
 #[cfg(test)]
 mod tests {
+
+    /// #4503: the real-time business wires declare the reserved Stream domain
+    /// beside the unit; ordinary session mutations stay on the shared lane.
+    #[test]
+    fn terminal_realtime_wires_declare_the_reserved_stream_policy() {
+        let payload = serde_json::json!({ "session_name": "s" });
+        for wire in [
+            msg_types::TERMINAL_INPUT,
+            msg_types::TERMINAL_RESIZE,
+            msg_types::TERMINAL_OUTPUT_APPLIED,
+            msg_types::CLIENT_ATTACH,
+            msg_types::CLIENT_DETACH,
+            msg_types::TERMINAL_STREAM_RESUME,
+        ] {
+            match p2p_policy(wire, &payload) {
+                Some(crate::server::execution::ExecutionPolicy::Stream(key)) => {
+                    assert_eq!(key, crate::execution::ResourceKey::Session("s".to_string()));
+                }
+                other => panic!("{wire} did not declare the reserved Stream policy: {other:?}"),
+            }
+        }
+        assert!(matches!(
+            p2p_policy("agent.session.create", &serde_json::json!({ "name": "s" })),
+            Some(crate::server::execution::ExecutionPolicy::Key(_))
+        ));
+    }
     use super::*;
     use crate::server::output_ack::{OutputAckBinding, OutputAckVerdict, SubscriberOutputAck};
     use crate::session::terminal::runtime::{
@@ -6292,22 +6551,23 @@ mod tests {
     /// detaching this subscriber) could never be delivered, because the
     /// forwarder never got to observe its own receiver closing.
     ///
-    /// The queue is saturated with one oversized state frame — `charge` clamps a
-    /// frame larger than the budget to the whole of it — so the next terminal
+    /// The stream class is filled to its frame bound — control's reserved
+    /// budget is deliberately not involved — so the forwarder's next terminal
     /// frame has no room and the grace is what decides. The grace is shortened
     /// because waiting out a production number is waiting out the calendar; the
-    /// bound still has to be reached first, which is what the saturation
-    /// arranges.
+    /// bound still has to be reached first, which is what the fill arranges.
     #[tokio::test]
     async fn a_terminal_forwarder_that_cannot_drain_closes_the_connection() {
-        use crate::server::outbound::OUTBOUND_BYTE_BUDGET;
-
         let (outbound, _rx) = P2pOutbound::with_terminal_grace(Duration::from_millis(50));
-        assert_eq!(
-            outbound.try_send_state(WsFrame::Text("x".repeat(OUTBOUND_BYTE_BUDGET))),
-            Ok(()),
-            "the whole byte budget is one frame's worth"
-        );
+        // Fill the stream class's reserved frame slots. That is what the
+        // forwarder below sends on, so its next send is the one that cannot
+        // drain — control's budget is separate and deliberately not involved.
+        for _ in 0..crate::server::outbound::STREAM_FRAME_SLOTS {
+            outbound
+                .send_terminal(WsFrame::Text("x".into()))
+                .await
+                .expect("a stream frame fits the reserved frame slots");
+        }
 
         let (tx, rx) = mpsc::channel::<SubscriberEvent>(SUBSCRIBER_QUEUE_SLOTS);
         spawn_output_forwarder(
@@ -7601,11 +7861,10 @@ mod tests {
     /// draining then parks the session's backend for that whole window, which is
     /// the opposite of what `AttachedSession::backend` documents the lock is for.
     ///
-    /// **The assertion is the lock, not the code shape.** `charge` clamps a frame
-    /// to the byte budget, so one oversized frame on the connection's outbound is
-    /// enough to leave no room for the next send; the fan-out then parks, and the
-    /// test asks for the backend and fails if it does not get it. Scoping the
-    /// guard is the only thing that makes it available.
+    /// **The assertion is the lock, not the code shape.** The stream class is
+    /// filled to its frame bound, so the fan-out's terminal send has no room and
+    /// parks; the test then asks for the backend and fails if it does not get
+    /// it. Scoping the guard is the only thing that makes it available.
     ///
     /// Two preconditions keep this from passing vacuously: the fan-out must
     /// actually have had to wait (`awaited` rose — a timeout would otherwise be
@@ -7613,7 +7872,6 @@ mod tests {
     /// must still be running when the lock is asked for.
     #[tokio::test]
     async fn a_stalled_fan_out_does_not_hold_the_session_backend() {
-        use crate::server::outbound::OUTBOUND_BYTE_BUDGET;
         use crate::tmux::session::TmuxSession;
 
         /// Only `resize` is reached; the rest exist because the arm holds a
@@ -7677,13 +7935,19 @@ mod tests {
             .collect(),
         ));
 
-        // The connection's outbound, with nothing draining it. One frame at the
-        // byte budget's own size takes the whole budget (`charge` clamps to it),
-        // so the fan-out's send has no room and waits.
+        // The connection's outbound, with nothing draining it. Filling the
+        // stream class's frame slots leaves the fan-out's terminal send with no
+        // room, so it waits.
         let (outbound, _outbound_rx) = P2pOutbound::new();
-        outbound
-            .try_send_state(WsFrame::Text("x".repeat(OUTBOUND_BYTE_BUDGET)))
-            .expect("the first frame fits the budget it is about to exhaust");
+        // Fill the stream class's reserved frame slots: the fan-out's terminal
+        // send is what this test needs to observe waiting, and control's
+        // reserved budget must not be the thing that makes it wait.
+        for _ in 0..crate::server::outbound::STREAM_FRAME_SLOTS {
+            outbound
+                .send_terminal(WsFrame::Text("x".into()))
+                .await
+                .expect("a stream frame fits the reserved frame slots");
+        }
 
         let tmux = Arc::new(SessionManager::new());
         let session_metadata = Arc::new(SessionMetadataStore::new(Arc::new(SessionManager::new())));

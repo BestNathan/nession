@@ -18,7 +18,7 @@
 
 use std::io;
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -38,6 +38,54 @@ use tokio_rustls::server::TlsStream;
 use tracing::warn;
 
 use crate::frame::{WsCloseFrame, WsFrame};
+use crate::metrics::{self, Direction, Domain, Labels, MetricsIdentity};
+
+/// Physical connections currently served by this runtime process.
+static ACTIVE_CONNECTIONS: AtomicI64 = AtomicI64::new(0);
+
+/// Count one accepted physical socket while it is being served, and publish the
+/// process-wide active gauge on both ends.
+///
+/// The identity is the listener's runtime/peer/transport (#4437 SC-02); the
+/// gain and loss of a connection are attributed to the runtime that accepted
+/// it rather than to the process's first connection.
+struct ActiveConnection {
+    identity: Option<MetricsIdentity>,
+}
+
+impl ActiveConnection {
+    fn new(identity: Option<MetricsIdentity>) -> Self {
+        let labels = |domain: Domain, direction: Direction| match identity {
+            Some(identity) => Labels::new()
+                .identity(identity)
+                .domain(domain)
+                .direction(direction),
+            None => Labels::new().domain(domain).direction(direction),
+        };
+        metrics::counter(
+            "ws_connection_attempts",
+            labels(Domain::Lifecycle, Direction::Inbound),
+        );
+        let active = ACTIVE_CONNECTIONS.fetch_add(1, Ordering::Relaxed) + 1;
+        metrics::gauge(
+            "ws_connection_active",
+            labels(Domain::Lifecycle, Direction::Internal),
+            active as f64,
+        );
+        Self { identity }
+    }
+}
+
+impl Drop for ActiveConnection {
+    fn drop(&mut self) {
+        let active = ACTIVE_CONNECTIONS.fetch_sub(1, Ordering::Relaxed) - 1;
+        let labels = match self.identity {
+            Some(identity) => Labels::new().identity(identity).domain(Domain::Lifecycle),
+            None => Labels::new().domain(Domain::Lifecycle),
+        };
+        metrics::gauge("ws_connection_active", labels, active.max(0) as f64);
+    }
+}
 
 /// The plain or TLS stream one accepted socket carries.
 ///
@@ -223,11 +271,13 @@ pub async fn serve<F, Fut>(
     slot: AdmissionSlot,
     deadline: Duration,
     header_read_timeout: Duration,
+    identity: Option<MetricsIdentity>,
 ) -> io::Result<()>
 where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = io::Result<TcpOrTls>>,
 {
+    let _active = ActiveConnection::new(identity);
     let served = async move {
         let io = connect().await?;
         hyper::server::conn::http1::Builder::new()
@@ -382,6 +432,38 @@ mod tests {
     use axum::routing::get;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    /// A connection attempt and the process-wide active gauge are emitted at
+    /// the ingress owner, including across two sequential connections (the
+    /// reconnect lifecycle this metric exists to observe).
+    #[tokio::test]
+    async fn connection_attempts_and_active_are_emitted_across_reconnects() {
+        let _guard = crate::metrics::TEST_SINK_LOCK.lock().await;
+        let capture = Arc::new(crate::metrics::TestCapture::new());
+        crate::metrics::set_sink(Some(capture.clone()));
+
+        {
+            let _first = ActiveConnection::new(None);
+        }
+        {
+            let _second = ActiveConnection::new(None);
+        }
+
+        let names = capture.names();
+        assert_eq!(
+            names
+                .iter()
+                .filter(|name| **name == "ws_connection_attempts")
+                .count(),
+            2,
+            "two connections must be counted as two attempts: {names:?}"
+        );
+        assert!(
+            names.contains(&"ws_connection_active"),
+            "the process-wide active gauge must be published: {names:?}"
+        );
+        crate::metrics::set_sink(None);
+    }
+
     #[test]
     fn the_adapter_is_unpin_like_the_transports_around_it() {
         fn assert_unpin<T: Unpin>() {}
@@ -393,6 +475,10 @@ mod tests {
     /// admission slot and is closed at the deadline, and the slot comes back.
     #[tokio::test]
     async fn a_silent_peer_is_closed_at_the_deadline_and_returns_its_slot() {
+        // The process-wide metric sink is shared by every test in this binary;
+        // serialize emitters with the sink-capture tests so their exact counts
+        // cannot be polluted by a concurrent connection.
+        let _guard = crate::metrics::TEST_SINK_LOCK.lock().await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind a local listener");
@@ -419,6 +505,7 @@ mod tests {
             slot,
             Duration::from_millis(100),
             Duration::from_secs(5),
+            None,
         )
         .await;
         assert_eq!(
@@ -442,6 +529,7 @@ mod tests {
     /// keep-alive connection is not closed by the pre-authentication bound.
     #[tokio::test]
     async fn a_completed_request_releases_the_slot_and_disarms_the_deadline() {
+        let _guard = crate::metrics::TEST_SINK_LOCK.lock().await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind a local listener");
@@ -479,6 +567,7 @@ mod tests {
                 slot,
                 Duration::from_millis(100),
                 Duration::from_millis(100),
+                None,
             ),
         )
         .await
@@ -543,6 +632,7 @@ mod tests {
             slot,
             Duration::from_secs(5),
             Duration::from_millis(100),
+            None,
         )
         .await
     }
@@ -552,6 +642,7 @@ mod tests {
     /// socket (and its hyper task) would outlive the admission window forever.
     #[tokio::test]
     async fn an_idle_keep_alive_connection_is_closed_at_the_header_deadline() {
+        let _guard = crate::metrics::TEST_SINK_LOCK.lock().await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind a local listener");
@@ -598,6 +689,7 @@ mod tests {
     /// connection is bounded by the same per-request header deadline.
     #[tokio::test]
     async fn a_partial_next_request_is_closed_at_the_header_deadline() {
+        let _guard = crate::metrics::TEST_SINK_LOCK.lock().await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind a local listener");
@@ -658,6 +750,7 @@ mod tests {
     /// than the deadline must be delivered in full.
     #[tokio::test]
     async fn a_streaming_response_longer_than_the_header_deadline_is_not_cut() {
+        let _guard = crate::metrics::TEST_SINK_LOCK.lock().await;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind a local listener");

@@ -4,7 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { classifyBrowserReport, extractGeometryEvidence } from './browser-report.mjs';
 
-const DEFAULT_TIMEOUT_MS = 120_000;
+// The budget one verifier gets, not a correctness threshold. A runtime Case may
+// run several `cargo test` invocations, and the first one can spend most of a
+// two-minute budget linking a cold test binary — the #4433 SC-03 Case timed out
+// at exactly 120s with every assertion still unwritten. Ten minutes gives a cold
+// CI checkout room while the job's own 45-minute cap remains the outer bound; a
+// genuinely hanging verifier is still killed and reported as `Error`.
+const DEFAULT_TIMEOUT_MS = 600_000;
 
 function normalizeEvidence(value) {
   if (value == null) return [];
@@ -82,7 +88,7 @@ async function executeNodeVerifier(verifier, context) {
     cwd: context.repoRoot,
     timeoutMs: context.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     env: {
-      ...process.env,
+      ...(context.env ?? process.env),
       NESSION_ACCEPTANCE_RUNTIME_FILE: context.runtimeFile,
       NESSION_ACCEPTANCE_CASE_DIR: context.caseDir,
       NESSION_ACCEPTANCE_TARGET_SHA: context.targetSha,
@@ -160,7 +166,7 @@ async function executeBrowserVerifier(verifier, context) {
     cwd: path.join(context.repoRoot, 'e2e'),
     timeoutMs: context.timeoutMs ?? DEFAULT_TIMEOUT_MS,
     env: {
-      ...process.env,
+      ...(context.env ?? process.env),
       NODE_PATH: path.join(context.repoRoot, 'e2e', 'node_modules'),
       PLAYWRIGHT_JSON_OUTPUT_FILE: reportFile,
       NESSION_PLAYWRIGHT_PROOF_FILE: proofFile,

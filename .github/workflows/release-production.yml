@@ -11,6 +11,7 @@ env:
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 # Serialize releases. promote-production writes the gitops branch; the
 # gitops-writer concurrency group (shared across workflows) plus the
@@ -25,9 +26,11 @@ jobs:
   # Version check — gate for entire workflow
   # ═══════════════════════════════════════════════════════════════════
   version-check:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     outputs:
       version_changed: ${{ steps.check.outputs.version_changed }}
+      repair_version: ${{ steps.repair.outputs.version }}
       rust_version: ${{ steps.check.outputs.rust_version }}
       web_version: ${{ steps.check.outputs.web_version }}
       short_sha: ${{ steps.check.outputs.short_sha }}
@@ -77,6 +80,11 @@ jobs:
           # either never ran or failed. Re-trigger regardless of version change
           # so the same version can be retried without bumping. (#71)
           TAG="v${RUST_VER}"
+          # Manual execution only repairs an already-released production version.
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            echo 'version_changed=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if ! git rev-parse "$TAG" >/dev/null 2>&1; then
             echo "Release tag $TAG not found — release needed (retry or first run)."
             echo "version_changed=true" >> $GITHUB_OUTPUT
@@ -107,6 +115,24 @@ jobs:
                 echo "version_changed=false" >> $GITHUB_OUTPUT
               fi
             fi
+          fi
+
+      - name: Detect existing production version drift
+        id: repair
+        if: steps.check.outputs.version_changed == 'false'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch origin gitops
+          core="$(git show FETCH_HEAD:environments/production/nession/kustomization.yaml)"
+          mcp="$(git show FETCH_HEAD:environments/production/mcp/kustomization.yaml)"
+          version="$(sed -nE 's/^  newTag: server-([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' <<< "$core")"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid production server version"; exit 1; }
+          for role in agent ui; do
+            grep -Fxq "  newTag: $role-$version" <<< "$core" || { echo "production core versions differ"; exit 1; }
+          done
+          if ! grep -Fxq "  newTag: mcp-$version" <<< "$mcp"; then
+            echo "version=$version" >> "$GITHUB_OUTPUT"
           fi
 
   # ═══════════════════════════════════════════════════════════════════
@@ -478,8 +504,8 @@ jobs:
             agent-bin=/tmp/agent-bin
             web-dist=/tmp/web-dist
 
-  # Standalone MCP host image (#3791). Version-tagged with the common
-  # workspace release; it is not part of the Server/Agent/UI GitOps rollout.
+  # Standalone MCP host image (#3791). Published with the common workspace
+  # release and promoted in the same GitOps commit as Server/Agent/UI.
   docker-mcp-amd64:
     needs: [version-check, regression-ready, build-linux-amd64]
     if: needs.version-check.outputs.version_changed == 'true'
@@ -742,17 +768,96 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-      # RUST_VER == WEB_VER guaranteed by version-check; server/agent/ui all
-      # tag from it. gitops-commit.sh refuses non-semver refs for production.
+      - uses: docker/setup-buildx-action@v3
+      # All four roles share the workspace version. The GitOps writer checks
+      # all manifests and writes both overlays atomically.
       - run: ./scripts/gitops-commit.sh production "${{ needs.version-check.outputs.rust_version }}"
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  # Reconcile an already-published version without rebuilding any image.
+  # Same protected production Environment and shared GitOps writer as promotion.
+  repair-production:
+    needs: [version-check]
+    if: needs.version-check.outputs.version_changed == 'false' && needs.version-check.outputs.repair_version != ''
+    environment: production
+    concurrency:
+      group: gitops-writer
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Verify published release and reconcile current production version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.version-check.outputs.repair_version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh release view "v$VERSION" --json tagName,isDraft,isPrerelease |
+            jq -e --arg tag "v$VERSION" '.tagName == $tag and .isDraft == false and .isPrerelease == false' >/dev/null
+          ./scripts/gitops-commit.sh production "$VERSION" --repair-current
+
+  # ═══════════════════════════════════════════════════════════════════
+  # Native macOS runtime qualification (#4584 SC-03). The affected macOS
+  # release candidate must prove the rusage regression and the release-mode
+  # Agent/Server/tmux runtime on a real ARM64 runner at this exact SHA before
+  # any macOS binary is built or published. A failed native test blocks the
+  # candidate (build-macos and therefore create-release depend on this job).
+  # Cross-compilation alone is not execution proof; Intel execution is tracked
+  # separately as Pending and is never inferred from this ARM64 lane.
+  # ═══════════════════════════════════════════════════════════════════
+  native-macos-check:
+    needs: version-check
+    if: needs.version-check.outputs.version_changed == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 45
+    env:
+      RUSTC_WRAPPER: ""
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: ".", cache-all-crates: "true" }
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Record target OS and architecture
+        run: |
+          echo "uname: $(uname -srm)"
+          test "$(uname -s)" = "Darwin"
+          test "$(uname -m)" = "arm64"
+      - name: Ensure tmux
+        run: command -v tmux >/dev/null || brew install tmux
+      - name: Native macOS process-discovery regression (release)
+        run: |
+          cargo test --release -p nession-agent --lib session::process_discovery:: -- --test-threads=1
+      - name: Build release native binaries
+        run: cargo build --release --bin nession --bin nession-agent --bin nession-server
+      - name: Native release-mode runtime fixture
+        run: ./scripts/native-macos-runtime-check.sh target/release
+      - name: Upload native diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-macos-release-diagnostics-${{ github.sha }}
+          path: /tmp/nession-native-*/
+          if-no-files-found: warn
+          retention-days: 30
 
   # ═══════════════════════════════════════════════════════════════════
   # Native binaries — macOS (arm64 native + amd64 cross-compile)
   # ═══════════════════════════════════════════════════════════════════
   build-macos:
-    needs: [version-check, rust-check, web-check]
+    needs: [version-check, rust-check, web-check, native-macos-check]
     if: needs.version-check.outputs.version_changed == 'true'
     runs-on: macos-latest
     steps:
@@ -853,7 +958,7 @@ jobs:
             ### Docker Images
             - `ghcr.io/${{ github.repository_owner }}/nession:server-${{ needs.version-check.outputs.rust_version }}`
             - `ghcr.io/${{ github.repository_owner }}/nession:agent-${{ needs.version-check.outputs.rust_version }}`
-            - `ghcr.io/${{ github.repository_owner }}/nession:mcp-${{ needs.version-check.outputs.rust_version }}` (standalone MCP host, independently deployed)
+            - `ghcr.io/${{ github.repository_owner }}/nession:mcp-${{ needs.version-check.outputs.rust_version }}` (standalone MCP host, promoted with the production release)
             - `ghcr.io/${{ github.repository_owner }}/nession:ui-${{ needs.version-check.outputs.web_version }}`
 
             ### Native Binaries
@@ -919,6 +1024,10 @@ jobs:
           registry: ${{ env.ACR_REGISTRY }}
           username: ${{ secrets.ALIYUN_ACR_USERNAME }}
           password: ${{ secrets.ALIYUN_ACR_PASSWORD }}
+      # #4593: the mirror script's chunked ACR fallback fails closed without
+      # regctl on PATH; provide the same pinned binary the staging lane uses.
+      - uses: ./.github/actions/install-regctl
+        if: steps.credentials.outputs.configured == 'true'
       - name: Mirror and verify multi-arch ${{ matrix.image }} image
         if: steps.credentials.outputs.configured == 'true'
         shell: bash

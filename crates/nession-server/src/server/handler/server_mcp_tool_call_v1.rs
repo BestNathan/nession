@@ -10,7 +10,11 @@ impl ConnectionHandler {
         &mut self,
         msg: ProtocolMessage<Value>,
     ) -> anyhow::Result<HandlerAction> {
-        let reply = if !self.authenticated_client {
+        // A registered Agent is an authenticated control-plane peer: it proves
+        // the Server Token before binding its identity. #4767 lets such a peer
+        // reuse the Server's canonical tool routing for a bounded cross-Agent
+        // resource read; the target checks below still apply.
+        let reply = if !self.is_authenticated() {
             McpToolCallReply::failure("invalid_argument", "Not authenticated")
         } else {
             match serde_json::from_value::<McpToolCallPayload>(msg.payload.clone()) {

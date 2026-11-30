@@ -140,6 +140,13 @@ pub struct ConnectionHandler {
     connection_generation: ConnectionGeneration,
     /// Outgoing message sender for this client connection (set after construction).
     client_sender: Option<WsMessageSender>,
+    /// The web-client broadcast forwarder this connection owns.
+    ///
+    /// Dropping it aborts the forwarder at teardown. Clones deliberately take
+    /// `None`: an execution task must not be able to cancel the connection's
+    /// subscriber, and only the connection's own handler owns its lifetime
+    /// (#4434).
+    web_client_subscription: Option<crate::server::web_client_registry::WebClientSubscription>,
     /// Session this client is attached to via relay (for cleanup on disconnect).
     attached_session_id: Option<String>,
     /// Unique client id for this relay attachment (for cleanup on disconnect).
@@ -194,6 +201,7 @@ impl Clone for ConnectionHandler {
             registered_agent_id: self.registered_agent_id.clone(),
             connection_generation: self.connection_generation,
             client_sender: self.client_sender.clone(),
+            web_client_subscription: None,
             attached_session_id: self.attached_session_id.clone(),
             attached_client_id: self.attached_client_id.clone(),
             browser_client_id: self.browser_client_id.clone(),
@@ -295,6 +303,7 @@ impl ConnectionHandler {
             registered_agent_id: None,
             connection_generation,
             client_sender: None,
+            web_client_subscription: None,
             attached_session_id: None,
             attached_client_id: None,
             browser_client_id: None,
@@ -417,6 +426,17 @@ impl ConnectionHandler {
     /// Must be called before processing messages that may need to broadcast.
     pub fn set_client_sender(&mut self, sender: WsMessageSender) {
         self.client_sender = Some(sender);
+    }
+
+    /// Stop this connection's web-client broadcast forwarder.
+    ///
+    /// The connection teardown calls this explicitly; the guard's `Drop` is the
+    /// backstop. Either way the task is aborted and its sender released, so an
+    /// idle disconnected browser leaves no parked forwarder (#4434).
+    pub fn stop_web_client_subscription(&mut self) {
+        if let Some(subscription) = self.web_client_subscription.take() {
+            subscription.stop();
+        }
     }
 
     /// Session this client is attached to via relay (for cleanup on disconnect).
@@ -710,6 +730,13 @@ impl ConnectionHandler {
                     "agent_command_with_timeout: timeout waiting for agent {} (req: {})",
                     agent_id, request_id
                 );
+                // The caller's deadline is the terminal outcome for this
+                // request: remove the pending entry so a reply that arrives
+                // later is classified as late instead of resolving a request
+                // nobody is waiting for (#4434, SC-03).
+                self.command_broker
+                    .expire_pending(agent_id, &request_id)
+                    .await;
                 Err("Timeout waiting for agent response".to_string())
             }
         }
@@ -1340,6 +1367,28 @@ fn env_list_reply(id: &str, payload: ClientEnvListResponsePayload) -> HandlerAct
     )
 }
 
+/// The reply for a request the connection refused **before admission**
+/// (`#4433`).
+///
+/// A new, additive `overloaded` outcome on the existing envelope shape,
+/// correlated by the request's own wire and `id`. The reader sends it on the
+/// reply lane; if that lane is gone the connection is over and the caller
+/// stops rather than leaving the request unanswered.
+pub(crate) fn overload_reply(wire: &str, id: &str) -> WsFrame {
+    WsFrame::Text(
+        json!({
+            "msg_type": wire,
+            "id": id,
+            "timestamp": current_timestamp(),
+            "payload": {
+                "error": "overloaded",
+                "message": "the connection is at its execution bound; retry after in-flight work completes",
+            },
+        })
+        .to_string(),
+    )
+}
+
 fn reply_json(id: &str, msg_type: &str, payload: serde_json::Value) -> HandlerAction {
     HandlerAction::Reply(Some(WsFrame::Text(
         json!({
@@ -1534,6 +1583,7 @@ mod server_image_tag_remove_v1;
 mod server_image_tag_set_v1;
 mod server_info_v1;
 mod server_mcp_endpoint_v1;
+mod server_mcp_skill_get_v1;
 mod server_mcp_tool_call_v1;
 mod server_mcp_tools_list_v1;
 mod server_project_create_v1;

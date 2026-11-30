@@ -1,7 +1,9 @@
 'use strict';
-// #3779 SC-05 (1/4): every Tool owns one target-validation rule and one closed
-// typed contract. A Tool that loses its guard or typed output cannot be hidden
-// by the others.
+// #3779 SC-05 (1/4): every Tool owns one target/selector-validation rule and
+// one closed typed contract. A Tool that loses its guard or typed output cannot
+// be hidden by the others. #4767 reduced the exposed surface to five Tools and
+// moved the read Tools to explicit selectors, so this Case asserts the current
+// contracts rather than the removed raw Transcript Tool.
 //
 // The Case owns several verifier steps because the single-verifier form
 // exceeded the runner's per-process verification window once the Rust test
@@ -26,16 +28,15 @@ run(({ evidence }) => {
     'tools::nession_claude_enter::tests::the_contract_requires_the_target_and_mode',
     'tools::nession_claude_submit::tests::a_foreign_target_is_refused_before_any_input',
     'tools::nession_claude_submit::tests::the_contract_requires_every_routing_and_content_field',
-    'tools::nession_claude_list_conversations::tests::foreign_and_malformed_targets_are_refused_before_any_read',
-    'tools::nession_claude_list_conversations::tests::the_contract_requires_the_target_and_advertises_the_unit_output',
-    'tools::nession_claude_get_conversation::tests::a_missing_foreign_or_blank_identity_is_refused_before_any_read',
-    'tools::nession_claude_get_conversation::tests::the_contract_requires_the_conversation_and_advertises_the_unit_output',
-    'tools::nession_claude_get_transcript::tests::the_two_modes_cannot_be_mixed_or_defaulted',
-    'tools::nession_claude_get_transcript::tests::the_contract_advertises_both_modes_without_exposing_a_path',
+    'tools::nession_claude_list_conversations::tests::the_contract_is_a_resource_list_with_optional_agent_and_session',
+    'tools::nession_claude_list_conversations::tests::conflicting_agent_and_session_locators_are_refused',
+    'tools::nession_claude_get_conversation::tests::the_contract_advertises_the_resource_search_routing_and_optional_selectors',
+    'tools::nession_claude_get_conversation::tests::no_selector_is_refused',
+    'tools::nession_claude_get_conversation::tests::conflicting_agent_and_session_locators_are_refused',
   ]);
   evidence.push({
     type: 'runtime',
-    value: 'exact SHA ' + sha + ': each of the six Claude Tools refused a foreign Agent/Session target and advertised a closed typed input contract with its Unit-owned output schema',
+    value: 'exact SHA ' + sha + ': each of the five Claude Tools refused a contradictory/foreign target or invalid selector and advertised a closed typed input contract with its Unit-owned/resource output schema',
   });
-  return 'each of the six Tools enforces its explicit target and closed typed contract';
+  return 'each of the five Tools enforces its target/selector rule and closed typed contract';
 });

@@ -76,15 +76,43 @@ pub async fn run(
     // width (#2487), and an invalid value fails before any subsystem starts.
     // Both entrypoints reach this function, so the rule has one owner.
     let mut config = config;
-    config.apply_env_overrides()?;
-    config.validate()?;
+    // Failures before the runtime log writer exists have no file destination;
+    // the bounded startup capture is where they remain readable (#4600).
+    if let Err(error) = config.apply_env_overrides() {
+        return Err(startup_failure("validate", error));
+    }
+    if let Err(error) = config.validate() {
+        return Err(startup_failure("validate", error));
+    }
+
+    // Hard process-wide outbound ceilings for the peer-to-peer connections
+    // (#4504), derived from their class limits over a bounded connection count.
+    nession_runtime::outbound::ProcessAccounting::install(
+        nession_runtime::outbound::ProcessLimits::for_connections(
+            crate::server::outbound::P2P_CLASS_LIMITS,
+            64,
+        ),
+    );
 
     // 1. Initialize logging (stdout + file)
-    let _log_guard = nession_common::logging::init_logging(
+    let _log_guard = match nession_common::logging::init_logging(
         &config.logging,
         &nession_common::paths::agent_logs_dir()?,
-        "nession-agent",
-    )?;
+        nession_common::logging::LogComponent::Agent.log_prefix(),
+    ) {
+        Ok(guard) => guard,
+        Err(error) => {
+            // The log directory itself is unusable; startup capture lives
+            // beside it and may fail for the same reason. Either way the
+            // terminal/stderr diagnostic and this sentence survive.
+            let note = nession_common::startup_log::record_or_note(
+                nession_common::logging::LogComponent::Agent,
+                "logging",
+                &format!("{error}"),
+            );
+            return Err(anyhow::Error::new(error).context(note));
+        }
+    };
 
     info!("nession-agent {} starting", env!("CARGO_PKG_VERSION"));
     info!("Server URL: {}", config.server_url);
@@ -262,6 +290,15 @@ pub async fn run(
         }
     }
 
+    // Repair generated zsh adapter artifacts left by a pre-#4605 Agent. The
+    // pass is idempotent, touches only recorded zsh Sessions that still exist,
+    // and writes nothing for a converged adapter. A tmux that cannot answer
+    // skips the pass instead of guessing which Sessions are live.
+    let repaired_adapters = tmux_for_client.env().repair_recorded_zsh_adapters().await;
+    if repaired_adapters > 0 {
+        info!("repaired {repaired_adapters} generated zsh Session adapter(s)");
+    }
+
     // One metadata store for the process: the P2P listener and the central
     // connection are two entrypoints into the same Session-owned state (#2789).
     let session_metadata = Arc::new(crate::session::metadata::SessionMetadataStore::new(
@@ -308,7 +345,14 @@ pub async fn run(
         .mount_mcp(
             &config,
             agent_token.as_str(),
-            compose_mcp_tool_providers(&agent_id, Arc::clone(&tmux_for_client)),
+            compose_mcp_tool_providers(
+                &agent_id,
+                Arc::clone(&tmux_for_client),
+                Arc::new(ClaudeActivityProvider::new(
+                    &agent_id,
+                    Arc::clone(&tmux_for_client),
+                )),
+            ),
         )
         .context("failed to mount the MCP endpoint")?;
     // Mount the opt-in read-only OCI Registry on the P2P listener when
@@ -404,17 +448,25 @@ pub async fn run(
         ready.announce();
         (None, config.heartbeat_interval_secs, None)
     } else {
+        // One Claude Activity adapter instance (#4664 D6): the coordinator
+        // polls it, and the Claude session context reads its verified cache —
+        // one observation engine, not two.
+        let claude_activity = Arc::new(ClaudeActivityProvider::new(
+            &agent_id,
+            Arc::clone(&tmux_for_client),
+        ));
         let ext_registry = compose_providers(
             &agent_id,
             Arc::clone(&tmux_for_client),
             claude_mcp_host(&config, listen_addr),
+            Arc::clone(&claude_activity),
         )?;
         // Activity providers come from the same composition that serves
         // the protocol routes (#3800), so a capability cannot contribute
         // observations without being part of this Agent's provider set.
         let activity = SessionActivityCoordinator::new(
             agent_id.clone(),
-            compose_activity_providers(&agent_id, Arc::clone(&tmux_for_client), &ext_registry),
+            compose_activity_providers(&ext_registry, claude_activity),
         )
         .context("cannot compose this agent's Session Activity providers")?;
 
@@ -484,9 +536,17 @@ pub async fn run(
     if let Some(ref handle) = client_handle {
         let handle = handle.clone();
         tokio::spawn(async move {
-            while let Some((session_id, cols, rows)) = resize_updates.next().await {
+            while let Some((session_id, cols, rows, incarnation, generation)) =
+                resize_updates.next().await
+            {
                 if handle.is_connected() {
-                    let _ = handle.send_terminal_resize(&session_id, cols, rows);
+                    let _ = handle.send_terminal_resize_at(
+                        &session_id,
+                        cols,
+                        rows,
+                        incarnation,
+                        generation,
+                    );
                 }
             }
         });
@@ -617,6 +677,7 @@ pub fn compose_providers(
     agent_id: &str,
     tmux: Arc<SessionManager>,
     claude_mcp_host: McpHostContext,
+    claude_activity: Arc<ClaudeActivityProvider>,
 ) -> Result<Arc<ExtensionRegistry>> {
     // #750/#1290. The resolver is what keeps Git and GitHub inside the
     // Session's own working directory: the client names a session, never a
@@ -634,7 +695,9 @@ pub fn compose_providers(
         // lifecycle, so it is the only thing that can answer, and the provider
         // must not depend back on it to ask.
         Box::new(ClaudeCodeAgentExtension::new(Arc::new(
-            TmuxSessionContext::new(Arc::clone(&tmux)).with_mcp_host(claude_mcp_host),
+            TmuxSessionContext::new(Arc::clone(&tmux))
+                .with_mcp_host(claude_mcp_host)
+                .with_claude_activity(claude_activity),
         ))),
         Box::new(GitAgentExtension::new(
             "git",
@@ -674,17 +737,15 @@ pub fn compose_providers(
 /// Extracted so the composition can be asserted without starting an Agent —
 /// a provider dropped here would disappear from every entrypoint at once.
 pub fn compose_activity_providers(
-    agent_id: &str,
-    tmux: Arc<SessionManager>,
     registry: &ExtensionRegistry,
+    claude_activity: Arc<ClaudeActivityProvider>,
 ) -> Vec<Arc<dyn SessionActivityProvider>> {
     let mut providers = registry.activity_providers();
     // The Claude adapter consumes #3779's source-owned status reader and owns
-    // a Pane only when it can bind a verified Claude process to it.
-    providers.push(Arc::new(ClaudeActivityProvider::new(
-        agent_id,
-        Arc::clone(&tmux),
-    )));
+    // a Pane only when it can bind a verified Claude process to it. The same
+    // instance is attached to the Claude session context (#4664 D6), so the
+    // read path and the Activity projection share one observation cache.
+    providers.push(claude_activity);
     providers.push(Arc::new(ShellActivityProvider::new()));
     providers
 }
@@ -700,19 +761,25 @@ pub fn compose_activity_providers(
 pub fn compose_mcp_tool_providers(
     agent_id: &str,
     tmux: Arc<SessionManager>,
+    claude_activity: Arc<ClaudeActivityProvider>,
 ) -> Vec<Arc<dyn McpToolProvider>> {
     // The read Tools execute this Agent's **existing** conversation/transcript
     // Protocol Units through the same stateless extension the protocol routes
     // use, over the same tmux Session truth (`#3779` P3). There is no second
     // discovery or transcript parser behind the MCP surface.
-    let context = Arc::new(TmuxSessionContext::new(Arc::clone(&tmux)));
+    let context =
+        Arc::new(TmuxSessionContext::new(Arc::clone(&tmux)).with_claude_activity(claude_activity));
     let reader = Arc::new(ClaudeCodeAgentExtension::new(context.clone()));
     // #4073: `claude.enter` prepares Claude's own Workspace Trust immediately
     // before launch, resolved from this same live Session view.
     let trust = Arc::new(WorkspaceTrust::new(context));
+    // #4665: submit confirms delivery through the same canonical reader the
+    // read Tools use — one transcript authority, not a second parser.
+    let submit_reader: Arc<dyn nession_claude_code::conversation_reader::ClaudeConversationReader> =
+        reader.clone();
     vec![Arc::new(ClaudeCodeToolProvider::new(
         agent_id,
-        Arc::new(AgentClaudeControl::new(agent_id, tmux)),
+        Arc::new(AgentClaudeControl::new(agent_id, tmux, submit_reader)),
         reader,
         trust,
     ))]
@@ -880,6 +947,19 @@ fn extract_port(addr: &str) -> u16 {
         .unwrap_or(0)
 }
 
+/// Attach a bounded startup-capture outcome to a pre-logging failure.
+///
+/// The original error stays the cause; the note says where the durable copy
+/// went, or that the same unusable location prevented one.
+fn startup_failure(phase: &str, error: anyhow::Error) -> anyhow::Error {
+    let note = nession_common::startup_log::record_or_note(
+        nession_common::logging::LogComponent::Agent,
+        phase,
+        &format!("{error:#}"),
+    );
+    error.context(note)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -900,6 +980,10 @@ mod tests {
             "agent-test",
             Arc::new(SessionManager::new()),
             McpHostContext::default(),
+            Arc::new(ClaudeActivityProvider::new(
+                "agent-test",
+                Arc::new(SessionManager::new()),
+            )),
         )
         .expect("the runtime's own providers must compose");
         let manifest = registry.manifest();
@@ -924,10 +1008,19 @@ mod tests {
             "agent-test",
             Arc::new(SessionManager::new()),
             McpHostContext::default(),
+            Arc::new(ClaudeActivityProvider::new(
+                "agent-test",
+                Arc::new(SessionManager::new()),
+            )),
         )
         .expect("the runtime's own providers must compose");
-        let providers =
-            compose_activity_providers("agent-test", Arc::new(SessionManager::new()), &registry);
+        let providers = compose_activity_providers(
+            &registry,
+            Arc::new(ClaudeActivityProvider::new(
+                "agent-test",
+                Arc::new(SessionManager::new()),
+            )),
+        );
         let ids: Vec<&'static str> = providers.iter().map(|provider| provider.id()).collect();
 
         for expected in ["claude-code", "shell"] {
@@ -951,7 +1044,14 @@ mod tests {
     /// explicit composition (`#3779`).
     #[test]
     fn the_runtime_composes_the_claude_control_tools() {
-        let providers = compose_mcp_tool_providers("agent-test", Arc::new(SessionManager::new()));
+        let providers = compose_mcp_tool_providers(
+            "agent-test",
+            Arc::new(SessionManager::new()),
+            Arc::new(ClaudeActivityProvider::new(
+                "agent-test",
+                Arc::new(SessionManager::new()),
+            )),
+        );
         let names: Vec<String> = providers
             .iter()
             .flat_map(|provider| provider.tools().expect("provider tools"))
@@ -964,9 +1064,9 @@ mod tests {
                 "nession_claude_enter",
                 "nession_claude_submit",
                 "nession_claude_list_conversations",
-                "nession_claude_get_conversation",
-                "nession_claude_get_transcript"
-            ]
+                "nession_claude_get_conversation"
+            ],
+            "the exposed conversation surface is five Tools; raw transcript access is internal"
         );
     }
 }

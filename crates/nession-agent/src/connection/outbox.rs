@@ -96,9 +96,11 @@ use tokio::sync::Notify;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 use tracing::{debug, warn};
 
+use nession_runtime::metrics::{self, Direction, Domain, Labels, ReasonKind, ResultKind};
 use nession_runtime::outbound::{charge, Limits};
 
 use super::sync_intent::SyncIntent;
+use crate::stream::{classify_latest_state, LatestStateIdentity, LatestStateVerdict};
 
 /// The bound the heartbeat class holds to.
 ///
@@ -279,6 +281,10 @@ impl Class {
 struct PendingFrame {
     message: WsMessage,
     charged: usize,
+    /// The level identity this frame was published under, when its producer
+    /// stated one. A frame without an identity is a level whose order is the
+    /// publish order itself.
+    identity: Option<LatestStateIdentity>,
 }
 
 /// One class's pending frames, and what they were charged against its budget.
@@ -478,19 +484,19 @@ impl Outbox {
 
     /// Publish a heartbeat, superseding any heartbeat still pending.
     pub fn send_heartbeat(&self, msg: WsMessage) -> Result<()> {
-        self.publish(Class::Heartbeat, AGENT, msg)
+        self.publish(Class::Heartbeat, AGENT, None, msg)
     }
 
     /// Publish the agent's advertised address list, superseding any still
     /// pending.
     pub fn send_address_update(&self, msg: WsMessage) -> Result<()> {
-        self.publish(Class::Addresses, AGENT, msg)
+        self.publish(Class::Addresses, AGENT, None, msg)
     }
 
     /// Publish one session's state, superseding any update still pending for that
     /// session.
     pub fn send_session_update(&self, session: &str, msg: WsMessage) -> Result<()> {
-        self.publish(Class::SessionState, session, msg)
+        self.publish(Class::SessionState, session, None, msg)
     }
 
     /// Publish one session's Activity level (#3804), superseding any still
@@ -508,6 +514,7 @@ impl Outbox {
         self.publish(
             Class::SessionState,
             &format!("{ACTIVITY_KEY_PREFIX}{session}"),
+            None,
             msg,
         )
     }
@@ -519,12 +526,38 @@ impl Outbox {
     /// Server's relay path looks the session up by — see
     /// `ServerClientHandle::send_terminal_resize`.
     pub fn send_terminal_resize(&self, session_id: &str, msg: WsMessage) -> Result<()> {
-        self.publish(Class::Resize, session_id, msg)
+        self.publish(Class::Resize, session_id, None, msg)
+    }
+
+    /// Publish a terminal size with the level identity its producer observed
+    /// it under.
+    ///
+    /// The outbox is the canonical coalescer for this class, so it shares the
+    /// [`classify_latest_state`] rule: a same-incarnation publish with an older
+    /// or equal generation cannot replace a newer pending level, even if it is
+    /// published later (#4499).
+    pub fn send_terminal_resize_at(
+        &self,
+        session_id: &str,
+        incarnation: u64,
+        generation: u64,
+        msg: WsMessage,
+    ) -> Result<()> {
+        self.publish(
+            Class::Resize,
+            session_id,
+            Some(LatestStateIdentity {
+                incarnation,
+                key: session_id.to_string(),
+                generation,
+            }),
+            msg,
+        )
     }
 
     /// Publish one session's git invalidation, superseding any still pending.
     pub fn send_git_invalidated(&self, session: &str, msg: WsMessage) -> Result<()> {
-        self.publish(Class::GitInvalidation, session, msg)
+        self.publish(Class::GitInvalidation, session, None, msg)
     }
 
     /// Put one frame into one class, superseding what is pending for its key.
@@ -535,7 +568,13 @@ impl Outbox {
     /// writer any more — the supervisor is gone. Each class's own counters say
     /// what a refusal left behind, and publishing never waits for room, so there
     /// is no third outcome and nothing for a caller to retry.
-    fn publish(&self, class: Class, key: &str, msg: WsMessage) -> Result<()> {
+    fn publish(
+        &self,
+        class: Class,
+        key: &str,
+        identity: Option<LatestStateIdentity>,
+        msg: WsMessage,
+    ) -> Result<()> {
         if self.shared.closed.load(Ordering::SeqCst) {
             return Err(anyhow!("server client supervisor has stopped"));
         }
@@ -550,23 +589,57 @@ impl Outbox {
             let (room, counters) = class.parts(&mut state);
 
             if let Some(pending) = room.entries.get_mut(key) {
-                // A key that is already pending keeps its slot whatever the
-                // bounds say, because the frame replacing it is the *newer* fact
-                // and the lane is holding one either way. What can still be
-                // refused is a replacement that does not fit even with the entry
-                // it supersedes refunded — a key whose lane is at its bound like
-                // any other, and the verdict below is then the same one.
-                let refunded = room.charged_bytes.saturating_sub(pending.charged);
-                if refunded.saturating_add(charged) <= limits.bytes {
-                    room.charged_bytes = refunded + charged;
-                    pending.charged = charged;
-                    pending.message = msg;
-                    counters.superseded += 1;
+                // A level that states its identity is ordered by that identity,
+                // not by publish order: an older observation must not replace a
+                // newer pending one (#4499). A frame without an identity keeps
+                // the original rule — the publisher is the ordering authority.
+                let replace = match (&pending.identity, &identity) {
+                    (Some(pending), Some(incoming)) => !matches!(
+                        classify_latest_state(Some(pending), incoming),
+                        LatestStateVerdict::Superseded
+                    ),
+                    _ => true,
+                };
+                if !replace {
+                    // The pending level is already the newer fact: this publish
+                    // is a no-op, and the lane keeps holding one frame.
                     Verdict::Pending
                 } else {
-                    counters.dropped += 1;
-                    Verdict::Refused {
-                        total: counters.dropped,
+                    // A key that is already pending keeps its slot whatever the
+                    // bounds say, because the frame replacing it is the *newer*
+                    // fact and the lane is holding one either way. What can
+                    // still be refused is a replacement that does not fit even
+                    // with the entry it supersedes refunded — a key whose lane
+                    // is at its bound like any other, and the verdict below is
+                    // then the same one.
+                    let refunded = room.charged_bytes.saturating_sub(pending.charged);
+                    if refunded.saturating_add(charged) <= limits.bytes {
+                        room.charged_bytes = refunded + charged;
+                        pending.charged = charged;
+                        pending.message = msg;
+                        pending.identity = identity;
+                        counters.superseded += 1;
+                        metrics::counter(
+                            "ws_stream_coalesced",
+                            Labels::new()
+                                .domain(Domain::Stream)
+                                .direction(Direction::Outbound)
+                                .result(ResultKind::Coalesced),
+                        );
+                        Verdict::Pending
+                    } else {
+                        counters.dropped += 1;
+                        metrics::counter(
+                            "ws_outbound_refused",
+                            Labels::new()
+                                .domain(Domain::Stream)
+                                .direction(Direction::Outbound)
+                                .result(ResultKind::Refused)
+                                .reason(ReasonKind::Capacity),
+                        );
+                        Verdict::Refused {
+                            total: counters.dropped,
+                        }
                     }
                 }
             } else if room.entries.len() < limits.frames
@@ -578,6 +651,7 @@ impl Outbox {
                     PendingFrame {
                         message: msg,
                         charged,
+                        identity,
                     },
                 );
                 Verdict::Pending
@@ -1025,6 +1099,38 @@ mod tests {
         );
     }
 
+    /// #4499: the canonical coalescer enforces the latest-state rule. An older
+    /// observation published after a newer one cannot roll the pending level
+    /// back, and a level from another incarnation replaces rather than merges.
+    #[test]
+    fn an_older_resize_observation_cannot_replace_a_newer_pending_one() {
+        let (outbox, mut frames, _) = outbox();
+        outbox
+            .send_terminal_resize_at("agent-1:s1", 7, 20, text("newer"))
+            .expect("publish failed");
+        outbox
+            .send_terminal_resize_at("agent-1:s1", 7, 10, text("older"))
+            .expect("publish failed");
+        assert_eq!(
+            body(frames.try_next().expect("nothing pending")),
+            "newer",
+            "an older observation replaced the newer pending size"
+        );
+        assert!(frames.try_next().is_none());
+
+        outbox
+            .send_terminal_resize_at("agent-1:s1", 7, 30, text("inc-7"))
+            .expect("publish failed");
+        outbox
+            .send_terminal_resize_at("agent-1:s1", 8, 1, text("inc-8"))
+            .expect("publish failed");
+        assert_eq!(
+            body(frames.try_next().expect("nothing pending")),
+            "inc-8",
+            "a different incarnation did not replace the pending level"
+        );
+    }
+
     /// The finding, driven directly: a writer that never drains at all.
     ///
     /// No timing is involved — the writer is *absent*, which is the stalled
@@ -1423,5 +1529,92 @@ mod tests {
             );
             assert_eq!(class.dropped, 0, "{name} counts a drop that never happened");
         }
+    }
+
+    /// SC-01's outbox half: under a continuously backlogged writer (no drain at
+    /// all), a Session's state level coalesces to its *latest* value while the
+    /// other sessions' levels are not superseded by it.
+    ///
+    /// This is the property `#4434` says must be retained, asserted with the
+    /// backlog present rather than as an isolated two-publish exchange: the
+    /// writer is absent, so every publish of `live` arrives while the previous
+    /// one is still pending.
+    /// Replacing a pending level is observable as a bounded telemetry event.
+    #[test]
+    fn coalescing_emits_the_stream_coalesced_metric() {
+        struct Count(Arc<std::sync::atomic::AtomicU64>);
+        impl nession_runtime::metrics::MetricSink for Count {
+            fn record(&self, metric: nession_runtime::metrics::Metric) {
+                if metric.name == "ws_stream_coalesced" {
+                    self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        }
+
+        let count = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        nession_runtime::metrics::set_sink(Some(Arc::new(Count(Arc::clone(&count)))));
+        let (outbox, _frames, _) = outbox();
+        outbox
+            .send_session_update("coalesce", text("a"))
+            .expect("publish failed");
+        outbox
+            .send_session_update("coalesce", text("b"))
+            .expect("publish failed");
+        assert!(
+            count.load(std::sync::atomic::Ordering::Relaxed) >= 1,
+            "the superseding publish was not instrumented"
+        );
+        nession_runtime::metrics::set_sink(None);
+    }
+
+    #[test]
+    fn a_backlogged_writer_delivers_only_the_latest_state_per_session() {
+        let (outbox, mut frames, _) = outbox();
+        const OTHER_SESSIONS: usize = 64;
+        const UPDATES: usize = 100;
+
+        for session in 0..OTHER_SESSIONS {
+            outbox
+                .send_session_update(&format!("other-{session}"), text("initial"))
+                .expect("publish failed");
+        }
+        // Continuously re-state one Session while nothing drains.
+        for update in 0..UPDATES {
+            outbox
+                .send_session_update("live", text(&format!("version-{update}")))
+                .expect("publish failed");
+        }
+
+        let snapshot = frames.snapshot().session_state;
+        assert_eq!(
+            snapshot.pending,
+            OTHER_SESSIONS + 1,
+            "one slot per session, however many updates backlogged"
+        );
+        assert_eq!(
+            snapshot.superseded,
+            (UPDATES - 1) as u64,
+            "every update after the first superseded the pending one"
+        );
+        assert_eq!(snapshot.dropped, 0, "coalescing is not dropping");
+        assert!(snapshot.charged_bytes <= snapshot.byte_budget);
+
+        // Drain: each session appears exactly once, and the live session's one
+        // frame is the newest value.
+        let mut live = Vec::new();
+        let mut seen = 0;
+        while let Some(frame) = frames.try_next() {
+            let body = body(frame);
+            if body.starts_with("version-") {
+                live.push(body);
+            }
+            seen += 1;
+        }
+        assert_eq!(seen, OTHER_SESSIONS + 1);
+        assert_eq!(
+            live,
+            vec![format!("version-{}", UPDATES - 1)],
+            "the backlogged Session must deliver its latest state, once"
+        );
     }
 }

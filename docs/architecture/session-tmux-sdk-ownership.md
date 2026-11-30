@@ -18,6 +18,9 @@ Related owners:
 - [`agent-process-discovery.md`](agent-process-discovery.md) — the read-only
   Session process-membership contract that consumes `TmuxOps::list_panes`;
   it owns the discovery methods, coverage/fallback truth and redaction.
+- [`../engineering/test-runtime-isolation.md`](../engineering/test-runtime-isolation.md)
+  — the cross-resource Test Runtime root that owns test HOME/runtime/tool
+  config/temp dirs, the private tmux socket and child environment (#4597).
 - [`session-activity.md`](session-activity.md) — the capability-reported
   Session work dimension and its Pane-owner fencing. It consumes verified
   Session/Pane identity; it is not a second lifecycle or foreground oracle.
@@ -323,8 +326,18 @@ The runtime lifetime is Agent-owned, not WebSocket-owned.
   - the stream history ring (bounded replay window);
   - one bounded output queue and byte budget per subscriber, with independent
     ACK/credit;
+  - one finite input window per sender, admitted before any PTY write;
   - one ordered source-event consumer per attachment;
   - no unbounded task per message and no map lock across backend I/O.
+- The stream **classes**, the per-stream/input window numbers and the latest
+  state coalescence predicate are owned by
+  `crates/nession-agent/src/stream.rs`. They are separate from the connection's
+  general RPC lanes, so a stream admission never parks the physical reader.
+- Admission captures the stream epoch, input epoch and stated lease
+  generation; the Session owner re-checks the resource incarnation after the
+  backend await before advancing the input cursor or recording a resize, so a
+  kill/recreate cannot receive a retired resource's input or resize (#4435;
+  see `../design/terminal/ahp-inspired-terminal-consistency.md` §10).
 
 ## Delivery record
 

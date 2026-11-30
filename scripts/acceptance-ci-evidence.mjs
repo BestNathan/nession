@@ -19,7 +19,8 @@ import {collectQwen4192Premodel,selfTestQwen4192Premodel}
   from './acceptance-qwen-4192-premodel-recovery.mjs';
 import {collectOriginalCompositeReviewer4012,selfTestOriginalCompositeReviewer4012}
   from './acceptance-qwen-4012-reviewer-history.mjs';
-import {collectConvergenceWriter4059,selfTestConvergenceWriter4137}
+import {collectConvergenceWriter4059,selfTestConvergenceWriter4137,
+  selfTestConvergenceWriterFetch}
   from './acceptance-convergence-writer-4137.mjs';
 import { collectRelatedBugCompletion } from './acceptance-bug-bootstrap-receipt.mjs';
 import { collectE2eWakeReceipts } from './acceptance-postrun-e2e-receipt.mjs';
@@ -67,6 +68,7 @@ import { collectAuthenticatedCaseReadbacks, selfTestCaseReceipts } from './accep
 import {collectHistoricalBrowserDesignProof, selfTestHistoricalBrowserDesign} from './acceptance-browser-design-history.mjs';
 import {collectVerifiedCiCostStudy,selfTestCiCostStudy} from './acceptance-ci-cost-study.mjs';
 import {collectVerifiedPrQualityCost,selfTestPrQualityCost} from './acceptance-pr-quality-cost-study.mjs';
+import {collectQualityProbe4672,selfTestQualityProbe4672} from './acceptance-quality-probe-4672.mjs';
 import {collectOriginalQwenReview,selfTestOriginalQwenReview} from './acceptance-qwen-3001-pr-evidence.mjs';
 import {collectPublicPagesObservation,selfTestPublicPagesObservation} from './acceptance-pages-deployment-receipt.mjs';
 import {collectKnowledgePublication,shouldCollectKnowledgePublication,selfTestKnowledgePublication} from './acceptance-knowledge-publisher-evidence.mjs';
@@ -78,6 +80,7 @@ import {collectSandbox3145,shouldCollectSandbox3145,selfTestSandbox3145} from '.
 import {collectPublicPagesE2E,selfTestPublicPagesE2E,shouldCollectPublicPagesE2E} from './acceptance-pages-e2e-readback.mjs';
 import {collectPublicPagesLineage,selfTestPublicPagesLineage,shouldCollectPublicPagesLineage} from './acceptance-pages-lineage-readback.mjs';
 import {collectPublicWorkflowPublications,selfTestPublicWorkflowPublication,shouldCollectPublicWorkflowPublication} from './acceptance-pages-workflow-receipt.mjs';
+import {collectPagesMigrationPublications,selfTestPagesMigrationPublication,shouldCollectPagesMigrationPublication} from './acceptance-pages-migration-publication.mjs';
 import {collectStagingAcrEvidence,shouldCollectStagingAcr,selfTestStagingAcrEvidence} from './acceptance-staging-acr-readback.mjs';
 import {collectDevelopmentReadback} from './acceptance-development-readback.mjs';
 import {collectIssueAuditReadback,selfTestIssueAuditReadback,SIDEBAR_AUDIT_REPAIR_PROOF,ISSUE_AUDIT_3843_PROOF} from './acceptance-issue-audit-readback.mjs';
@@ -230,7 +233,7 @@ function compactRuns(runs, expectedSha) {
 }
 
 export function normalizeCiEvidence({ targetSha, directRuns = [], pulls = [], pullRunsBySha = new Map(), sourceAncestry = [], historicalE2EByPr = new Map(), linkedIssueE2E = [], implementationPulls = [], targetMergeProof = null, declaredMergeCommits = [], providerWakeEvidence = null, historicalAncestry = [], historicalOrchestratorRuns = [], historicalProviderChains = [], historicalRecovery = null, historicalRegressions = null, exactHeadE2eSteps = [], historicalReporterE2eRerun = null, verifiedHistoricalCaseReplays = [], verifiedCaseReceipts = [], relatedAcceptance = [], relatedBugCompletion = null,
-  verifiedReplacement4253 = null, targetPushE2eRuns = [], postE2eWakeReceipts = [], acceptanceRoutingProof = null, replayDenials = [], authenticatedMetricsReplayLineage = null, authenticatedMetricsReplayAdmission = null, storePolicyObservability = [], ancestryRuns = [], acceptanceBatchReceipts = [], selectedRunReceiptsBySha = new Map(), selectedRunReceipts = [], notRequiredRunReceiptsBySha = new Map(), notRequiredRunReceipts = [], fullGateProvisionReceipts = [], fullRegressionReceipts = [], verifiedMainPeriodicFullReceipts = [], verifiedLiveFullFailurePublication = null, fullNotRequiredReceipts = [], verifiedCiCostStudy = null, historicalBrowserDesignProof = null, exactHeadStepsBySha = new Map(), batchReceiptsBySha = new Map(), ancestryReceipts = [], reuseComparison = null, publicPagesObservations = [], publicPagesE2EObservations = [], publicWorkflowPublications = [], publicPagesLineageObservations = [], developmentReadback = [], stagingAcrReadback = null, verifiedAgentTelemetryRecords = [], authenticatedIssueAuditReadback = null, authenticatedIssueAuditRepairReadback = null, authenticatedIssueAudit3843Readback = null, verifiedRunStoreFixtureEvidence = [], authenticatedAgentStoreFixture = null, authenticatedRunStoreCasMatrix = null, authenticatedRunStoreIntegrityAudit = null, verifiedRunStoreExternalCheckpoint = null, authenticatedRunStoreFiveModeReadback = null, verifiedKnowledgePublisherPublication = [], verifiedToolchain4160 = null, verifiedToolchain4241 = null, verifiedKnowledgeProposalCleanup = null, verifiedKnowledgeWriter2358 = [], verifiedSandbox3145 = [], deferredAcceptanceReplays = [], deploymentAttestationReceipts = [], stagingLaneAdmissionReceipts = [], historicalStagingBatchProof = null, authenticatedQwenChainFixture = null, authenticatedQwen3433Recovery = null, authenticatedQwen4174Recovery = null, authenticatedQwen4192PremodelRecovery = null, authenticatedCompositeReviewer4012 = null, verifiedConflictProbe4124 = null, authenticatedConvergenceWriter4059 = null }) {
+  verifiedReplacement4253 = null, targetPushE2eRuns = [], postE2eWakeReceipts = [], acceptanceRoutingProof = null, replayDenials = [], authenticatedMetricsReplayLineage = null, authenticatedMetricsReplayAdmission = null, storePolicyObservability = [], ancestryRuns = [], acceptanceBatchReceipts = [], selectedRunReceiptsBySha = new Map(), selectedRunReceipts = [], notRequiredRunReceiptsBySha = new Map(), notRequiredRunReceipts = [], fullGateProvisionReceipts = [], fullRegressionReceipts = [], verifiedMainPeriodicFullReceipts = [], verifiedLiveFullFailurePublication = null, fullNotRequiredReceipts = [], verifiedCiCostStudy = null, historicalBrowserDesignProof = null, exactHeadStepsBySha = new Map(), batchReceiptsBySha = new Map(), ancestryReceipts = [], reuseComparison = null, publicPagesObservations = [], publicPagesE2EObservations = [], publicWorkflowPublications = [], publicPagesMigrationPublications = [], publicPagesLineageObservations = [], developmentReadback = [], stagingAcrReadback = null, verifiedAgentTelemetryRecords = [], authenticatedIssueAuditReadback = null, authenticatedIssueAuditRepairReadback = null, authenticatedIssueAudit3843Readback = null, verifiedRunStoreFixtureEvidence = [], authenticatedAgentStoreFixture = null, authenticatedRunStoreCasMatrix = null, authenticatedRunStoreIntegrityAudit = null, verifiedRunStoreExternalCheckpoint = null, authenticatedRunStoreFiveModeReadback = null, verifiedKnowledgePublisherPublication = [], verifiedToolchain4160 = null, verifiedToolchain4241 = null, verifiedKnowledgeProposalCleanup = null, verifiedKnowledgeWriter2358 = [], verifiedSandbox3145 = [], deferredAcceptanceReplays = [], deploymentAttestationReceipts = [], stagingLaneAdmissionReceipts = [], historicalStagingBatchProof = null, authenticatedQwenChainFixture = null, authenticatedQwen3433Recovery = null, authenticatedQwen4174Recovery = null, authenticatedQwen4192PremodelRecovery = null, authenticatedCompositeReviewer4012 = null, verifiedConflictProbe4124 = null, authenticatedConvergenceWriter4059 = null, verifiedQualityProbe4672 = null }) {
   const sha = requireText(targetSha, 'targetSha');
   const associated = (Array.isArray(pulls) ? pulls : [])
     .filter((pull) => pull?.head?.sha)
@@ -284,13 +287,17 @@ export function normalizeCiEvidence({ targetSha, directRuns = [], pulls = [], pu
       ? {verified_qwen_4012_composite_reviewer: authenticatedCompositeReviewer4012} : {}),
     ...(verifiedConflictProbe4124
       ? {verified_conflict_probe_4124: verifiedConflictProbe4124} : {}),
+    ...(verifiedQualityProbe4672
+      ? {verified_quality_probe_4672: verifiedQualityProbe4672} : {}),
     authenticated_run_store_cas_matrix: authenticatedRunStoreCasMatrix,
     authenticated_run_store_integrity_audit: authenticatedRunStoreIntegrityAudit,
     authenticated_run_store_external_checkpoint: verifiedRunStoreExternalCheckpoint,
     authenticated_run_store_five_mode_readback: authenticatedRunStoreFiveModeReadback,
     verified_staging_acr_readback: stagingAcrReadback,
     ...(authenticatedConvergenceWriter4059 ? {
-      authenticated_convergence_writer_4059:authenticatedConvergenceWriter4059} : {}),
+      authenticated_convergence_writer_4059:authenticatedConvergenceWriter4059,
+      authenticated_native_convergence_admission:
+        authenticatedConvergenceWriter4059} : {}),
     verified_knowledge_publisher_publication: verifiedKnowledgePublisherPublication,
     verified_toolchain_4160_readback: verifiedToolchain4160,
     verified_toolchain_4241_readback: verifiedToolchain4241,
@@ -300,6 +307,7 @@ export function normalizeCiEvidence({ targetSha, directRuns = [], pulls = [], pu
     verified_public_pages_agent_observations: publicPagesObservations,
     verified_public_pages_e2e_observations: publicPagesE2EObservations,
     verified_public_pages_workflow_publications: publicWorkflowPublications,
+    verified_public_pages_migration_publications: publicPagesMigrationPublications,
     verified_public_pages_lineage_observations: publicPagesLineageObservations,
     verified_metrics_replay_denials: replayDenials,
     authenticated_metrics_replay_lineage: authenticatedMetricsReplayLineage,
@@ -1729,9 +1737,11 @@ async function collectCommand(workspace, outFile) {
   const directRuns = await workflowRunsForSha(repo, sha);
   // #4137: only trusted, operation-level GitHub readback can satisfy #4059
   // workflow-writer authorization. A green Controller/Waker is not proof.
+  // #4477: the same receipt is the minimal observation for native convergence
+  // admission (sync PR created, qualified and merged at the target Main SHA).
   const authenticatedConvergenceWriter4059 =
     process.env.ACCEPTANCE_STAGE==='post-merge' &&
-    process.env.ISSUE_NUMBER==='4059'
+    ['4059','4477'].includes(process.env.ISSUE_NUMBER)
       ? await collectConvergenceWriter4059({repo,targetSha:sha,
           runs:directRuns,get:githubGet,getLog:githubJobLog})
       : null;
@@ -1986,6 +1996,12 @@ async function collectCommand(workspace, outFile) {
   const publicWorkflowPublications=
     shouldCollectPublicWorkflowPublication(process.env.ACCEPTANCE_STAGE,process.env.ISSUE_NUMBER)
       ?await collectPublicWorkflowPublications(repo,sha,directRuns,githubGet,githubJobLog)
+      :[];
+  // #4448: exact-main Deploy / Public Pages Run/Attempt plus independent
+  // anonymous HTTPS manifest/closure readback. Evidence only, never a verdict.
+  const publicPagesMigrationPublications=
+    shouldCollectPagesMigrationPublication(process.env.ACCEPTANCE_STAGE,process.env.ISSUE_NUMBER)
+      ?await collectPagesMigrationPublications(repo,sha,directRuns,githubGet,githubJobLog)
       :[];
   // A post-E2E Agent cannot prove its own Waker has completed. Read the
   // bounded, exact-attempt, SHA256-bound prior cycle independently instead.
@@ -2245,9 +2261,12 @@ async function collectCommand(workspace, outFile) {
     extraSelectedRunReceipts: [...selectedRunReceiptsBySha.values()].flat()
       .concat(ancestryReceipts.flatMap(entry => entry.e2e_selected_run_receipts)),
     fullGateProvisionReceipts, selectedRunReceipts, targetPushE2eRuns });
-  const evidence = normalizeCiEvidence({ authenticatedConvergenceWriter4059, targetSha: sha, directRuns, pulls: selectedPulls,
+  const verifiedQualityProbe4672 = await collectQualityProbe4672({repo,
+    issue:process.env.ISSUE_NUMBER,stage:process.env.ACCEPTANCE_STAGE,targetSha:sha,
+    get:githubGet,getLog:githubJobLog});
+  const evidence = normalizeCiEvidence({ verifiedQualityProbe4672, authenticatedConvergenceWriter4059, targetSha: sha, directRuns, pulls: selectedPulls,
     pullRunsBySha, sourceAncestry, historicalE2EByPr, linkedIssueE2E, implementationPulls, targetMergeProof, declaredMergeCommits, providerWakeEvidence, historicalAncestry, historicalOrchestratorRuns, historicalProviderChains, historicalRecovery, historicalRegressions, exactHeadE2eSteps, historicalReporterE2eRerun, verifiedHistoricalCaseReplays, verifiedCaseReceipts, relatedAcceptance, relatedBugCompletion, verifiedReplacement4253, targetPushE2eRuns, postE2eWakeReceipts, acceptanceRoutingProof, replayDenials,
-    authenticatedMetricsReplayLineage, authenticatedMetricsReplayAdmission, storePolicyObservability, ancestryRuns, acceptanceBatchReceipts, selectedRunReceiptsBySha, selectedRunReceipts, notRequiredRunReceiptsBySha, notRequiredRunReceipts, fullGateProvisionReceipts, fullRegressionReceipts, verifiedMainPeriodicFullReceipts, verifiedLiveFullFailurePublication, fullNotRequiredReceipts, verifiedCiCostStudy, historicalBrowserDesignProof, exactHeadStepsBySha, batchReceiptsBySha, ancestryReceipts, reuseComparison, publicPagesObservations, publicPagesE2EObservations, publicWorkflowPublications, publicPagesLineageObservations, developmentReadback, stagingAcrReadback, verifiedAgentTelemetryRecords, authenticatedIssueAuditReadback, authenticatedIssueAuditRepairReadback, authenticatedIssueAudit3843Readback, deferredAcceptanceReplays,
+    authenticatedMetricsReplayLineage, authenticatedMetricsReplayAdmission, storePolicyObservability, ancestryRuns, acceptanceBatchReceipts, selectedRunReceiptsBySha, selectedRunReceipts, notRequiredRunReceiptsBySha, notRequiredRunReceipts, fullGateProvisionReceipts, fullRegressionReceipts, verifiedMainPeriodicFullReceipts, verifiedLiveFullFailurePublication, fullNotRequiredReceipts, verifiedCiCostStudy, historicalBrowserDesignProof, exactHeadStepsBySha, batchReceiptsBySha, ancestryReceipts, reuseComparison, publicPagesObservations, publicPagesE2EObservations, publicWorkflowPublications, publicPagesMigrationPublications, publicPagesLineageObservations, developmentReadback, stagingAcrReadback, verifiedAgentTelemetryRecords, authenticatedIssueAuditReadback, authenticatedIssueAuditRepairReadback, authenticatedIssueAudit3843Readback, deferredAcceptanceReplays,
     verifiedRunStoreFixtureEvidence, authenticatedAgentStoreFixture,
     authenticatedQwenChainFixture,authenticatedQwen3433Recovery,
     authenticatedQwen4174Recovery,authenticatedQwen4192PremodelRecovery,
@@ -2344,6 +2363,7 @@ async function selfTest() {
   await selfTestAuthenticatedGithubRead();
   selfTestConflictProbe4124();
   selfTestConvergenceWriter4137();
+  await selfTestConvergenceWriterFetch();
   selfTestKnowledgePublication();
   selfTestQwen4174();
   selfTestQwen4192Premodel();
@@ -2361,6 +2381,7 @@ async function selfTest() {
   await selfTestDevelopmentReadback();
   selfTestPublicPagesObservation();
   selfTestPublicWorkflowPublication();
+  await selfTestPagesMigrationPublication();
   await selfTestPublicPagesE2E();
   await selfTestPublicPagesLineage();
   // Security evidence cannot inherit the target's main SHA from an off-main
@@ -3610,6 +3631,9 @@ async function selfTest() {
     [{verdict:'fixture_pass'}]);
   selfTestCiCostStudy();
   selfTestPrQualityCost();
+  selfTestQualityProbe4672();
+  assert.deepEqual(normalizeCiEvidence({targetSha:'a'.repeat(40),
+    verifiedQualityProbe4672:{probe_pr:4681}}).verified_quality_probe_4672,{probe_pr:4681});
   selfTestOriginalQwenReview();
   await selfTestMainPeriodicFull();
   await selfTestLiveFullFailure();

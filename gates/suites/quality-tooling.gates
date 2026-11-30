@@ -1,6 +1,7 @@
 # Original quality.yml tooling assertions, each as one canonical Gate ID.
 instruction-contract
 knowledge-ledger-contract
+websocket-route-inventory
 gate-runtime-contract
 agent-workflow-telemetry
 workflow-conventions
@@ -28,10 +29,14 @@ repo-health-selftest
 repo-metrics-selftest
 runtime-image-tools
 mcp-image-default
+probe-proxy-contract
 mcp-standalone-image
 compose-storage-contract
 gitops-storage-contract
+gitops-host-contract
+gitops-tls-contract
 cloudflare-site-dns-selftest
+parallel-gateway-contract
 gitops-seal-required-selftest
 mcp-secret-preflight-readback-selftest
 protocol-json-contract
@@ -59,8 +64,10 @@ issue-audit-agent-selftest
 issue-audit-cursor-selftest
 gate-router-contract
 # Deterministic known-violation fixtures for the custom blocking detectors.
+protocol-integrity
 protocol-integrity-selftest
 test-isolation-selftest
+tmux-socket-isolation
 tmux-socket-isolation-selftest
 server-handler-locality-selftest
 server-handler-concurrency-selftest
@@ -70,6 +77,8 @@ acr-mirror-deadline-selftest
 ghcr-gitops-separation
 compose-storage-contract-selftest
 gitops-storage-contract-selftest
+gitops-host-contract-selftest
+gitops-tls-contract-selftest
 agent-provider-contract
 e2e-failure-analysis-selftest
 agent-checkpoint-store

@@ -40,20 +40,27 @@ pub struct ManagedImageObjectGrant {
     pub media_type: String,
     /// Exact byte count, verified by both sides.
     pub size_bytes: u64,
-    /// Authorized route, `/images/blobs/<digest>`.
+    /// Authorized route. A Tag-reachable catalog object (#4250) carries a
+    /// repository-scoped standard OCI route, `/v2/<repo>/blobs/<digest>` (a
+    /// Manifest object uses `/v2/<repo>/manifests/<digest>`); an untagged build or
+    /// digest-only legacy row keeps the bounded compatibility route
+    /// `/images/blobs/<digest>`.
     pub path: String,
 }
 
 /// One image the Agent must make ready in its authorized EROFS cache.
 ///
-/// `path` is the Server's authorized blob route for this digest. The Agent
-/// derives the absolute URL from its own configured Server address; the Server
-/// never guesses its public hostname.
+/// `path` is the Server's authorized route for this digest. The Agent derives
+/// the absolute URL from its own configured Server address; the Server never
+/// guesses its public hostname.
 ///
 /// A Manifest-aware grant sets `digest`/`path` to the resolved Manifest and
-/// fills `objects` with the Manifest, Config and EROFS descriptors it is
-/// allowed to fetch. A legacy grant leaves `objects` empty and its `digest` is
-/// the raw EROFS blob identity.
+/// fills `objects` with the Manifest, Config and EROFS (or Composite) descriptors
+/// it is allowed to fetch. A Tag-reachable catalog Manifest (#4250) is served
+/// through the standard OCI `/v2/<repo>/manifests/<digest>` route and its objects
+/// through `/v2/<repo>/blobs/<digest>`; an untagged build or digest-only legacy
+/// row keeps the bounded compatibility route `/images/blobs/<digest>`. A legacy
+/// grant leaves `objects` empty and its `digest` is the raw EROFS blob identity.
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,7 +69,10 @@ pub struct ManagedImageGrant {
     pub role: ManagedImageRole,
     /// `sha256:<64 lowercase hex>` of the exact bytes.
     pub digest: String,
-    /// Authorized route, `/images/blobs/<digest>`.
+    /// Authorized route. A Tag-reachable catalog Manifest (#4250) uses the
+    /// standard OCI `/v2/<repo>/manifests/<digest>`; an untagged build or
+    /// digest-only legacy row keeps the bounded compatibility route
+    /// `/images/blobs/<digest>`.
     pub path: String,
     /// `/opt/<name>` for a toolchain image; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2300,6 +2310,64 @@ impl std::fmt::Display for SessionMetadataValidationError {
 }
 
 impl std::error::Error for SessionMetadataValidationError {}
+
+/// The creation-time Session name policy (#4614).
+///
+/// A Session name is also the raw key for Agent-owned per-Session state
+/// (`<agent>/env-bindings/<session>/`). macOS APFS folds case, so two names
+/// that differ only by case would share one state directory. New names are
+/// therefore lowercase slugs; mixed-case Sessions created before this policy
+/// remain addressable but cannot be created again.
+pub const SESSION_NAME_RULE: &str = "Session names must start with a lowercase letter or digit and contain only lowercase letters, digits, '.', '_' and '-'";
+
+/// A creation-time name that [`validate_session_name`] refuses.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionNameValidationError {
+    /// The caller supplied no name at all.
+    Empty,
+    /// The name is outside the lowercase-slug policy.
+    Invalid,
+}
+
+impl SessionNameValidationError {
+    /// One sentence the Server and Agent can return to the caller.
+    pub fn message(&self) -> &'static str {
+        match self {
+            Self::Empty => "Session name is required",
+            Self::Invalid => SESSION_NAME_RULE,
+        }
+    }
+}
+
+impl std::fmt::Display for SessionNameValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for SessionNameValidationError {}
+
+/// Validate a name for a **new** Session.
+///
+/// Only creation is constrained. Reads, attach, kill, metadata and ENV routes
+/// keep accepting names created before this policy.
+pub fn validate_session_name(name: &str) -> Result<(), SessionNameValidationError> {
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return Err(SessionNameValidationError::Empty);
+    };
+    let first_ok = first.is_ascii_lowercase() || first.is_ascii_digit();
+    let rest_ok = chars.all(|character| {
+        character.is_ascii_lowercase()
+            || character.is_ascii_digit()
+            || matches!(character, '.' | '_' | '-')
+    });
+    if first_ok && rest_ok {
+        Ok(())
+    } else {
+        Err(SessionNameValidationError::Invalid)
+    }
+}
 
 /// The normalized user fields a successful update persists.
 #[derive(Debug, Clone, PartialEq, Eq)]

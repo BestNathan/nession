@@ -1,0 +1,11 @@
+schema_version: 1
+issue: 4760
+criterion: SC-03
+stage: post-merge
+runtime: full-stack-local
+verifiers:
+  - type: runtime
+    entry: connectivity.cjs
+  - type: browser
+    entry: verify.spec.js
+result_policy: all-pass

@@ -1,8 +1,13 @@
-# Durable GitHub Actions Agent — execution protocol (RFC v1)
+# Durable GitHub Actions Agent — execution protocol (RFC v1 + Workflow V2)
 
-**Owner:** [#1664](https://github.com/BestNathan/nession/issues/1664)  
+**Owner:** [#1664](https://github.com/BestNathan/nession/issues/1664), extended by
+[#4482](https://github.com/BestNathan/nession/issues/4482)
 **Scope:** Nession **GitHub Actions LLM Agent** workflow, not `crates/nession-agent` tmux/runtime.  
-**Status:** Proposed protocol; implementation and real GitHub evidence are **not** established by this document.
+**Status:** The sections below record the v1 durable execution protocol. The
+[Agent Workflow V2](#11-agent-workflow-v2--one-reconcile-owner) section describes
+the implemented lifecycle/reconcile layer (#4482). Its real main-owned canary
+(SC-06) remains **Pending** until the repository owner explicitly authorizes it;
+this document is not acceptance evidence for that criterion.
 
 ## 1. Decision and implementation baseline
 
@@ -205,9 +210,227 @@ Every positive **and** negative result must identify actual source Run/Attempt, 
 
 **Out of scope:** perfect replay of an interrupted individual LLM/tool call, exactly-once external network APIs, automatic merge, tamper-proof Git against owners with full write permissions, new message bus/state machine, and Rust tmux Agent lifecycle.
 
+## 11. Agent Workflow V2 — one Reconcile owner
+
+[#4482](https://github.com/BestNathan/nession/issues/4482) evolves the durable
+Agent workflow into one Issue-centric lifecycle coordinated by one Reconcile
+entrypoint. The executable owner is the `scripts/lib/agent/workflow/` subtree;
+the v1 orchestration modules remain the compatibility path for immutable
+`schema_version: 1` history.
+
+| Owner | Responsibility |
+| --- | --- |
+| `workflow/contract.mjs` | versioned v2 state/identity, phases, execution states, deterministic Thread/action/evidence IDs, strict validation |
+| `workflow/lifecycle.mjs` | **sole** business transition decision owner (`decideLifecycle`); execution-state transitions and owner fencing |
+| `workflow/ci-barrier.mjs` | freezes the applicable check obligation for the exact PR HEAD/base and classifies terminal results; `neutral`/`skipped` pass only where the frozen policy allows |
+| `workflow/ci-policy.mjs` | composes the trusted CI policy: server-side required-check contexts, trusted-main Quality scope, Issue-selected E2E/Case applicability and the existing merge-admission owner |
+| `workflow/ci-evidence.mjs` | bounded, paginated exact-HEAD check collection that authenticates each result against its GitHub Run/attempt/Job/steps |
+| `workflow/feedback.mjs` | one immutable deduped repair bundle per HEAD + CI generation + Review result, carrying both receipts |
+| `workflow/worker-input.mjs` | renders the one signed Developer repair input bound to the Thread/checkpoint, unified bundle and both evidence receipts |
+| `workflow/migration.mjs` | explicit, readback-based v1 → v2 projection; unknown legacy state becomes a durable blocker |
+| `workflow/reconcile.mjs` | bounded observe → decide → CAS persist → scoped effect → readback → receipt loop |
+| `workflow/facts.mjs` | production fact observer over authenticated Run/Attempt/receipt/PR/checkpoint ports; typed unavailable/denied/un-ingested facts never become an outcome |
+| `workflow/scan.mjs` | fair, bounded active-lifecycle scan with deterministic rotation, malformed isolation and no auto-start |
+| `workflow/diagnostic.mjs` | exported diagnostic whitelist; the private next-state plan never leaves the trusted process |
+| `workflow/apply.mjs` | trusted apply composition: real no-force agent-store CAS, scoped effect adapters, authorized start and one wake router; plan is the default and activation is fail-closed |
+| `workflow/recovery.mjs` | generic terminal recovery: fact classification, retirement receipt, exactly one successor, checkpoint retention and fail-closed blocks |
+| `workflow/telemetry.mjs` | sanitized Reconcile observation projection (no prompts/native bytes/credentials) |
+| `orchestration/transition.mjs` | `advanceWorkflowV1` compatibility replay only; it rejects a v2 state |
+
+### 11.1 Lifecycle and execution state
+
+Business phases: `authorized → developing → publishing → ci_checking →
+reviewing → evaluating → accepting → waiting_merge → post_merge_acceptance →
+done`, plus durable `blocked` and authorized `cancelled`. Each phase has a
+verified entry/exit; `evaluating`/`accepting` may return to `developing` for a
+single repair round. A new execution attempt or repair never creates a new
+logical Thread.
+
+Execution states are separate from business phases:
+`pending → dispatching → dispatched → claimed → executing → result_available →
+committed/retired`, with `yielded`, `failed`, `cancelled` and `ambiguous`.
+`committed`/`retired` actions may be pruned from the live Outbox because the
+immutable Store versions retain the receipt history. A GitHub Run being
+queued/in_progress/completed is only an observation; it is never an accepted
+result or business completion.
+
+### 11.2 Ordering: CI before Review
+
+After the trusted Publisher confirms the exact PR HEAD, the lifecycle enters
+`ci_checking` **before** any Reviewer action. The expected obligation is frozen
+**before observation** from existing trusted owners: server-side required-check
+contexts (never inferred from workflow YAML), the trusted-main Quality scope,
+the Issue-selected E2E/Case applicability, and authenticated producer
+identities. The merge-admission Convergence status is owned by its existing
+merge path and stays outside the source-CI barrier; the Reviewer is never a
+GitHub Check. No second check catalog is created.
+
+For each frozen check the adapter collects paginated exact-HEAD check runs and
+authenticates the Run (repository, HEAD, declared workflow path, PR event), the
+attempt and the completed Job/steps. A check-run name or app slug alone is not
+proof. Then:
+
+* pending → wait;
+* missing-not-yet-created/cancelled/unknown → not a pass; a durable `ci_retry`
+  system action is the write-ahead intent, with bounded cumulative
+  infrastructure budgets;
+* skipped → not a pass unless the trusted owner proved the check not
+  applicable (excluded from the obligation before observation);
+* `neutral` → pass only when the canonical required-check policy declares it
+  acceptable;
+* source-owned failure → `actionable_fail`, but Review still runs;
+* infrastructure-only failure → recover/block, never blame source code;
+* every required check terminal-success → `pass`.
+
+A retry is never re-requested while its prior attempt is unresolved or a new
+attempt is queued/running. If the external response is lost, the executor reads
+back the exact rerun Run/attempt; an unknown effect stays pending/blocked until
+verified. A rerun that materially changes the check evidence (new check-run,
+attempt, Job or steps) is a new evidence generation and invalidates the old
+Review/feedback/aggregate.
+
+Reviewer then runs as an **internal lifecycle action**, not a GitHub Check,
+required check context or branch-protection requirement. It receives the Issue
+and SC snapshot, exact PR diff/base/head, the verified CI summary and bounded
+failure evidence. A Reviewer runtime/invalid result is retried or blocked; it is
+never treated as `changes_requested`. Ingesting a Reviewer result never
+schedules repair by itself. Ordinary non-managed PRs never trigger an Agent
+Reviewer.
+
+`evaluating` aggregates the two independent outcomes deterministically:
+
+| CI | Review | Decision |
+| --- | --- | --- |
+| pass | approved | proceed to existing Acceptance |
+| actionable_fail | approved | one Developer repair with the unified bundle |
+| pass | changes_requested | one Developer repair with the unified bundle |
+| actionable_fail | changes_requested | one Developer repair with the unified bundle |
+| unresolved/missing evidence | any | recover or block, never an invented pass |
+| any | Reviewer runtime/invalid | retry Reviewer or block, not Developer repair |
+
+The bundle always includes **both** outcome receipts (including the passed
+side), concrete blocking findings, prior unresolved finding IDs and the CI
+generation; nonblocking suggestions never gate a repair. The repair action is
+created only after the bundle digest is fixed for the exact
+`(Issue, PR, HEAD, CI digest, Review digest, repair ordinal)`, and the single
+signed Developer input is rendered from the persisted bundle and the same
+Thread/checkpoint binding. A Reviewer verdict can never override CI failure, and
+a rerun that materially changes CI evidence invalidates the old
+aggregate/review before a new decision is bound.
+
+### 11.3 Wakes, persistence and recovery
+
+Three equivalent wake sources — authenticated GitHub events/completion hints, a
+GitHub schedule, and an explicitly authorized external/manual dispatch — all
+produce the same bounded `reconcileOnce` decision path. A wake may hint at
+Issues and carry a reason; it cannot start an arbitrary open Issue, select a
+role, approve a result or authorize merge/SC/Store writes. New lifecycles start
+only from the verified owner-authorized command/admission path.
+
+The production fact observer (`workflow/facts.mjs`) resolves every role through
+authenticated ports: exact action/Run/Attempt/source binding, Store result
+receipts, checkpoint metadata, PR readback and the Publisher publication
+receipt. Completed work without an ingested receipt is `completed_uningested`,
+not success; missing permission/API facts are `unavailable`; a mismatched
+Run/source/receipt is `denied`. Only a fully bound terminal fact becomes a
+lifecycle observation. The Publisher/Review-verdict/Acceptance readers remain
+typed `unavailable` until their composition slices wire them; the observer never
+guesses an effect from a job conclusion alone.
+
+The active scan (`workflow/scan.mjs`) reads only existing durable states,
+excludes `done`/`cancelled` records without outstanding obligations, preserves
+blocked and legacy candidates, isolates malformed heads and rotates
+deterministically over the raw candidate set. A stable set is covered within
+`ceil(candidateCount / maxIssues)` bounded ticks; no scan path creates or starts
+a lifecycle.
+
+The trusted apply composition (`workflow/apply.mjs`) keeps plan as the default.
+Apply requires an explicit, fail-closed activation and a complete scoped effect
+composition; a missing binding is refused, never replaced. Its remote Store port
+clones the existing `agent-store` orphan ref, re-reads it for every CAS and uses
+the existing non-force run-store publisher; a stale expected version, competing
+writer or lost acknowledgement is a conflict that forces reload and re-observe,
+never a local-only success. An authorized start requires an explicit owner
+selection and is mutually exclusive with an existing v1 or v2 lifecycle; a
+schedule or external wake cannot start, apply, merge or project an SC. The one
+wake router routes authenticated event, schedule, manual and external wakes
+through the same coordinator, rejects authorization fields on wake-only sources,
+coalesces redundant concurrent wakes and keeps the event path a latency
+optimization rather than a requirement. Model/provider credentials never enter
+the coordinator or effect boundary. Production composition, scheduling
+activation and the real canary remain separately authorized under the parent
+SC-06 boundary.
+
+Generic terminal recovery (`workflow/recovery.mjs`) classifies an authenticated
+fact into healthy/queued/claimed/executing, terminal result, completed-but-
+un-ingested, committed-not-advanced, ambiguous, missing-result, expired-artifact,
+denied-policy, terminal-failure or unknown. A terminal failure retires the
+action with an immutable failure receipt and creates exactly one successor for
+the same logical Thread after a verified Run identity; an already-retired action
+can never spawn a second successor. Infrastructure/model budgets are cumulative
+across successors and exhaustion blocks. A committed native checkpoint is always
+retained; an incompatible/corrupt checkpoint blocks instead of forking a new
+session. Reviewer failure recovers the Reviewer, never the Developer. A
+completed-but-un-ingested result requests idempotent trusted ingestion instead of
+rerunning the model; ambiguous or unknown evidence blocks rather than inventing a
+failure or a pass.
+
+V1 migration accepts authenticated readback rather than guessing: the trusted PR,
+committed checkpoint, lease/fencing generation and (for an ambiguous dispatch)
+the proven original Run are projected into the v2 state. A committed checkpoint
+is never replaced with null, a fence is never silently reset, an ambiguous
+dispatch without proof blocks with a diagnostic, and the immutable v1
+version/digest remains the source history.
+
+The sanitized observation projection (`workflow/telemetry.mjs`) carries
+phase/substate, stage age, reconcile source/outcome, unresolved dispatch, retry
+budget, checkpoint version binding, stale results, repair round and finding
+counts. The exported CLI artifact uses `workflow/diagnostic.mjs`, an explicit
+whitelist; the raw private next-state plan, checkpoint binding, native session
+identity/bytes, prompts, transcripts and free-text findings never enter it. It
+is emitted in the existing trusted-main workflow log/artifact boundary; it does
+not create a new metrics store, schema owner or public UI.
+
+State and receipts stay in the existing `agent-store` versioned Issue state;
+there is no second database or state engine. Every decision is persisted with
+expected-version CAS and deterministic action IDs before any external effect.
+External dispatch/publication uses write-ahead intent → external call →
+authenticated readback → receipt. A lost response is resolved by readback; a
+second POST/PR is never sent blindly. Ambiguous effects, stale fences, stale
+HEAD/evidence generations and duplicate/out-of-order results are rejected or
+idempotently replayed; retry budgets (infrastructure, model, repair rounds) are
+bounded and exhaustion produces an explicit owner-recovery blocker.
+
+V1 immutable history is preserved. A v1 state is migrated by an explicit
+projection that records its source version/digest; a state that cannot be
+projected safely (for example a post-Developer phase without a trusted PR
+readback) becomes a durable `blocked` diagnostic. The legacy engine remains the
+live production path until the V2 canary is separately authorized; a v2 state
+is never driven by the legacy engine, and a v1 state is never accepted by the
+V2 decision owner.
+
+### 11.4 Rollout boundary
+
+The #4482 PR-stage criteria (SC-01..SC-05, SC-07) are proven by deterministic
+exact-source fixtures in `scripts/lib/agent/workflow/*-selftest.mjs` and the
+`agent-provider-contract` Gate. Child slices #4525 (facts/scan/diagnostics),
+#4526 (trusted apply composition/wake router), #4527 (generic recovery) and
+#4528 (exact-head CI policy/evidence, durable CI retry and unified Developer
+input) extend the same executable owner without authorizing activation. The
+trusted-main read-only entrypoint is
+`node scripts/reconcile-agent-workflows.mjs --plan` (bounded Store read, frozen
+CI policy, exact-head evidence observation and a sanitized plan); it refuses
+`--apply`. A policy/reader failure is recorded as an unavailable observation,
+never converted into a smaller obligation. SC-06 requires a real
+owner-authorized
+trusted-main canary through the existing controlled Agent/Store path,
+independently authenticated Run/Attempt/Artifact and Store receipts; it remains
+Pending until the owner authorizes that execution. No production canary, merge
+authorization or self-approval is inferred from this document or from fixtures.
+
 ### References
 
-* Current local contracts: `scripts/lib/agent/store/{checkpoint,ingest}.mjs`, `orchestration/{outbox,state-store,transition,github-dispatch,result-artifact,issue-thread}.mjs`, `providers/{cursor,claude-code}.mjs`.
+* Current local contracts: `scripts/lib/agent/workflow/*.mjs`, `scripts/lib/agent/store/{checkpoint,ingest}.mjs`, `orchestration/{outbox,state-store,transition,github-dispatch,result-artifact,issue-thread}.mjs`, `providers/{cursor,claude-code}.mjs`.
 * Cursor SDK TypeScript: https://cursor.com/docs/sdk/typescript (local Jsonl store and `Agent.resume`; configuration must be supplied again on resume).
 * Claude Code CLI reference: https://docs.anthropic.com/en/docs/claude-code/cli-usage (specified-session `--resume`).
 * [#1690](https://github.com/BestNathan/nession/issues/1690) retains deferred security-hardening requirements, without their Pending status being rewritten as Pass.
