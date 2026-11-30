@@ -9,13 +9,19 @@
 // `kubectl get deployments/pods -o json` output from the environment it
 // intends to attest. Any ambiguity fails closed.
 import fs from 'node:fs';
+import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 
 import {
+  CORE_ROLES,
   ROLES,
+  STAGING_ROLES,
   attestDeployment,
+  parseEnvironmentContract,
   parseEnvironmentOverlay,
+  requiredRolesForEnvironment,
   validateProvenance,
+  validateRoleContract,
 } from './deployment-identity-policy.mjs';
 
 // The live runner may observe an ordinary rolling Deployment before the new
@@ -25,10 +31,10 @@ import {
 // mismatched registry digests, ambiguous authority or hostile inputs.
 export function deploymentReadinessRetryable(error) {
   const message = String(error instanceof Error ? error.message : error ?? '');
-  return /^(agent|server|ui) (deployment observed generation is stale|deployment is not Available|deployment has no available replica|deployment rollout has not converged to the desired template|deployment image does not match the trusted overlay tag|pod is not Running|pod container is not ready|pods disagree on the running imageID)$/.test(message) ||
-    /^missing running pod for (agent|server|ui) deployment$/.test(message) ||
-    /^no ready pod reports the (agent|server|ui) deployment image$/.test(message) ||
-    /^missing (agent|server|ui) deployment nession-(agent|server|ui)-(staging|staging-01)$/.test(message);
+  return /^(agent|server|ui|mcp) (deployment observed generation is stale|deployment is not Available|deployment has no available replica|deployment rollout has not converged to the desired template|deployment image does not match the trusted overlay tag|pod is not Running|pod container is not ready|pods disagree on the running imageID)$/.test(message) ||
+    /^missing running pod for (agent|server|ui|mcp) deployment$/.test(message) ||
+    /^no ready pod reports the (agent|server|ui|mcp) deployment image$/.test(message) ||
+    /^missing (agent|server|ui|mcp) deployment nession-(agent|server|ui|mcp)-(staging|staging-01)$/.test(message);
 }
 
 // #3318: a failed attestation previously surfaced only a generic workflow
@@ -40,7 +46,7 @@ export function deploymentReadinessRetryable(error) {
 export const DEPLOYMENT_IDENTITY_REJECTION_LOG_PREFIX = 'DEPLOYMENT_IDENTITY_REJECTION_V1 ';
 const SAFE_REJECTION_MESSAGE = /^[A-Za-z0-9 .,_:/@()-]{1,160}$/;
 const SAFE_REJECTION_PREFIXES = [
-  /^(agent|server|ui) /,
+  /^(agent|server|ui|mcp) /,
   /^build provenance /,
   /^cluster observation /,
   /^observation /,
@@ -49,10 +55,10 @@ const SAFE_REJECTION_PREFIXES = [
   /^trusted environment inventory /,
   /^environment [a-z][a-z0-9-]{0,62} /,
   /^GitOps revision /,
-  /^duplicate (agent|server|ui) /,
-  /^missing running pod for (agent|server|ui) deployment$/,
-  /^no ready pod reports the (agent|server|ui) deployment image$/,
-  /^missing (agent|server|ui) deployment nession-(agent|server|ui)-(staging|staging-01)$/,
+  /^duplicate (agent|server|ui|mcp) /,
+  /^missing running pod for (agent|server|ui|mcp) deployment$/,
+  /^no ready pod reports the (agent|server|ui|mcp) deployment image$/,
+  /^missing (agent|server|ui|mcp) deployment nession-(agent|server|ui|mcp)-(staging|staging-01)$/,
   /^missing --[a-z-]+$/,
   /^usage: attest /,
   /^(provenance|deployments|pods) is (not valid JSON|unreadable)$/,
@@ -118,9 +124,14 @@ function nonNegative(value) {
   return Number.isSafeInteger(value) && value >= 0 ? value : null;
 }
 export function deploymentIdentityFailureObservation({
-  overlayPath, overlayText, gitopsRevision, provenance, deployments, pods, error,
+  overlayPath, overlayText, supplementalOverlays = [], gitopsRevision, provenance,
+  deployments, pods, error,
 }) {
-  const overlay = parseEnvironmentOverlay(overlayPath, overlayText);
+  const overlay = parseEnvironmentContract({
+    coreOverlayPath: overlayPath,
+    coreOverlayText: overlayText,
+    supplementalOverlays,
+  });
   const binding = validateProvenance(provenance);
   if (!/^[0-9a-f]{40}$/.test(gitopsRevision) ||
       !Array.isArray(deployments?.items) || deployments.items.length > 100 ||
@@ -128,7 +139,7 @@ export function deploymentIdentityFailureObservation({
     throw Error('unbounded or invalid read-only identity observation');
   }
   const reason = deploymentIdentityRejection(error);
-  const roles = ROLES.map(role => {
+  const roles = overlay.roles.map(role => {
     const name = overlay.expected_workloads[role];
     const matches = deployments.items.filter(d => d?.metadata?.name === name);
     const d = matches.length === 1 && matches[0]?.metadata?.namespace === overlay.namespace
@@ -232,14 +243,17 @@ export function validateDeploymentAttestationReceipt(receipt) {
   const clusterContext = nonEmptyLine(receipt.cluster_context, 'attested cluster context');
   const observedAt = String(receipt.observed_at ?? '');
   if (!Number.isFinite(Date.parse(observedAt))) fail('invalid attestation timestamp');
+  const roleContract = receipt.role_contract === undefined
+    ? null : validateRoleContract(receipt.role_contract, environment);
+  const roles = roleContract ? [...roleContract.roles] : [...CORE_ROLES];
   const images = Array.isArray(receipt.images) ? receipt.images.map((image) => {
     const role = String(image?.role ?? '');
-    if (!ROLES.includes(role)) fail('invalid attestation image role');
+    if (!roles.includes(role)) fail('invalid attestation image role');
     const digest = String(image?.digest ?? '');
     if (!DIGEST.test(digest)) fail('invalid attestation image digest');
     return { role, digest };
   }) : [];
-  if (images.length !== ROLES.length || new Set(images.map((image) => image.role)).size !== images.length) {
+  if (images.length !== roles.length || new Set(images.map((image) => image.role)).size !== images.length) {
     fail('attestation receipt must name every image role exactly once');
   }
   return Object.freeze({
@@ -251,6 +265,7 @@ export function validateDeploymentAttestationReceipt(receipt) {
     gitops_revision: gitopsRevision,
     observed_at: observedAt,
     cluster_context: clusterContext,
+    ...(roleContract ? { role_contract: roleContract } : {}),
     images: Object.freeze(images),
   });
 }
@@ -268,6 +283,7 @@ export function deploymentAttestationReceipt(receipt) {
     gitops_revision: receipt.gitops_revision,
     observed_at: receipt.observed_at,
     cluster_context: receipt.cluster_context,
+    ...(receipt.role_contract === undefined ? {} : { role_contract: receipt.role_contract }),
     images: Array.isArray(receipt.images)
       ? receipt.images.map((image) => ({ role: image?.role, digest: image?.digest }))
       : [],
@@ -450,7 +466,8 @@ export function observationFromKubernetes({
   }
   const deploymentItems = list(deployments?.items, 'deployment items');
   const podItems = list(pods?.items, 'pod items');
-  const workloads = ROLES.map((roleName) => {
+  const roles = Array.isArray(overlay.roles) ? overlay.roles : CORE_ROLES;
+  const workloads = roles.map((roleName) => {
     const selected = deploymentFor(overlay, roleName, deploymentItems);
     const imageId = imageIdFor(
       overlay, roleName, selected.deployment.metadata.name, selected.containerName,
@@ -478,14 +495,21 @@ export function observationFromKubernetes({
 }
 
 export function attestFromObservations({
-  overlayPath, overlayText, gitopsRevision, provenance, environmentId,
+  overlayPath, overlayText, supplementalOverlays = [], gitopsRevision, provenance,
+  buildSource = null, provenanceSha256 = null, environmentId,
   clusterContext, observedAt, deployments, pods,
 }) {
-  const overlay = parseEnvironmentOverlay(overlayPath, overlayText);
+  const overlay = parseEnvironmentContract({
+    coreOverlayPath: overlayPath,
+    coreOverlayText: overlayText,
+    supplementalOverlays,
+  });
   const observation = observationFromKubernetes({
     overlay, environmentId, clusterContext, observedAt, deployments, pods,
   });
-  return attestDeployment({ overlay, provenance, gitopsRevision, observation });
+  return attestDeployment({
+    overlay, provenance, gitopsRevision, observation, buildSource, provenanceSha256,
+  });
 }
 
 function readJson(path, label) {
@@ -508,18 +532,57 @@ function arg(args, name) {
   return args[index + 1];
 }
 
+function optionalArg(args, name) {
+  const index = args.indexOf('--' + name);
+  return index < 0 || index === args.length - 1 ? null : args[index + 1];
+}
+
+function supplementalArgs(args, environmentId) {
+  const requiredRoles = requiredRolesForEnvironment(environmentId);
+  if (!requiredRoles.includes('mcp')) {
+    for (const key of ['mcp-overlay-path', 'mcp-overlay', 'mcp-deployment-path', 'mcp-deployment']) {
+      if (args.includes('--' + key)) {
+        fail('MCP supplemental overlay is not registered for environment ' + environmentId);
+      }
+    }
+    return [];
+  }
+  return [{
+    role: 'mcp',
+    kustomizationPath: arg(args, 'mcp-overlay-path'),
+    kustomizationText: fs.readFileSync(arg(args, 'mcp-overlay'), 'utf8'),
+    deploymentPath: arg(args, 'mcp-deployment-path'),
+    deploymentText: fs.readFileSync(arg(args, 'mcp-deployment'), 'utf8'),
+  }];
+}
+
 function main(args) {
   if (args[0] === 'self-test') {
     selfTest();
     return;
   }
-  if (args[0] !== 'attest') fail('usage: attest --overlay-path ... --overlay ... --gitops-revision ... --provenance ... --deployments ... --pods ... --cluster-context ... --observed-at ... [--out ...]');
+  if (args[0] !== 'attest') fail('usage: attest --overlay-path ... --overlay ... [--mcp-overlay-path ... --mcp-overlay ... --mcp-deployment-path ... --mcp-deployment ...] --gitops-revision ... --provenance ... [--build-source ...] --deployments ... --pods ... --cluster-context ... --observed-at ... [--out ...]');
+  const environmentId = arg(args, 'environment');
+  const provenancePath = arg(args, 'provenance');
+  const provenanceText = fs.readFileSync(provenancePath, 'utf8');
+  let provenance;
+  try {
+    provenance = JSON.parse(provenanceText);
+  } catch {
+    fail('provenance is not valid JSON');
+  }
+  const buildSourcePath = optionalArg(args, 'build-source');
+  const buildSource = buildSourcePath ? readJson(buildSourcePath, 'build-source') : null;
   const receipt = attestFromObservations({
     overlayPath: arg(args, 'overlay-path'),
     overlayText: fs.readFileSync(arg(args, 'overlay'), 'utf8'),
+    supplementalOverlays: supplementalArgs(args, environmentId),
     gitopsRevision: arg(args, 'gitops-revision'),
-    provenance: readJson(arg(args, 'provenance'), 'provenance'),
-    environmentId: arg(args, 'environment'),
+    provenance,
+    buildSource,
+    provenanceSha256: buildSource
+      ? crypto.createHash('sha256').update(provenanceText).digest('hex') : null,
+    environmentId,
     clusterContext: arg(args, 'cluster-context'),
     observedAt: arg(args, 'observed-at'),
     deployments: readJson(arg(args, 'deployments'), 'deployments'),
@@ -551,32 +614,95 @@ const OVERLAY_TEXT = [
   '  newTag: ui-abcdef1',
 ].join('\n');
 const OVERLAY_PATH = 'environments/staging/nession/kustomization.yaml';
+const MCP_OVERLAY_PATH = 'environments/staging/mcp/kustomization.yaml';
+const MCP_DEPLOYMENT_PATH = 'environments/staging/mcp/deployment.yaml';
+const MCP_OVERLAY_TEXT = [
+  'apiVersion: kustomize.config.k8s.io/v1beta1',
+  'kind: Kustomization',
+  'namespace: nession',
+  'commonLabels:',
+  '  app: nession',
+  '  env: staging',
+  'resources:',
+  '- deployment.yaml',
+  'images:',
+  '- name: ghcr.io/bestnathan/nession-mcp',
+  '  newName: ghcr.io/bestnathan/nession',
+  '  newTag: mcp-abcdef1',
+].join('\n');
+const MCP_DEPLOYMENT_TEXT = [
+  'apiVersion: apps/v1',
+  'kind: Deployment',
+  'metadata:',
+  '  name: nession-mcp-staging',
+  '  namespace: nession',
+  '  labels:',
+  '    app: nession',
+  '    component: mcp',
+  '    env: staging',
+  'spec:',
+  '  replicas: 1',
+].join('\n');
+const MCP_SUPPLEMENTAL = {
+  role: 'mcp',
+  kustomizationPath: MCP_OVERLAY_PATH,
+  kustomizationText: MCP_OVERLAY_TEXT,
+  deploymentPath: MCP_DEPLOYMENT_PATH,
+  deploymentText: MCP_DEPLOYMENT_TEXT,
+};
 const SOURCE_SHA = 'abcdef1' + 'a'.repeat(33);
-const DIGESTS = { agent: '1', server: '2', ui: '3' };
+const PROVENANCE_SHA = 'f'.repeat(64);
+const DIGESTS = { agent: '1', server: '2', ui: '3', mcp: '4' };
+const BUILD_SOURCE = {
+  schema_version: 1,
+  kind: 'nession_staging_build_source',
+  repository: 'BestNathan/nession',
+  run_id: 46442568175,
+  run_attempt: 1,
+  workflow_id: 42,
+  event: 'push',
+  head_branch: 'staging',
+  head_sha: SOURCE_SHA,
+  path: '.github/workflows/release-staging.yml',
+  artifact_id: 123456,
+  artifact_name: 'nession-build-provenance',
+  artifact_digest: 'sha256:' + 'e'.repeat(64),
+};
 
 function provenanceFixture() {
   return {
     schema_version: 1,
     kind: 'nession_build_provenance',
     source_sha: SOURCE_SHA,
-    images: Object.fromEntries(ROLES.map((roleName) => [roleName, {
+    images: Object.fromEntries(STAGING_ROLES.map((roleName) => [roleName, {
       tag: roleName + '-abcdef1', digest: 'sha256:' + DIGESTS[roleName].repeat(64),
     }])),
   };
 }
 
-function kubernetesFixtures({ mutateDeployments, mutatePods } = {}) {
+function workloadName(roleName, suffix = '-staging') {
+  return 'nession-' + roleName + suffix;
+}
+
+function containerName(roleName) {
+  return roleName === 'mcp' ? 'nession-mcp' : roleName;
+}
+
+function kubernetesFixtures({ roles = STAGING_ROLES, suffix = '-staging', environment = 'staging',
+  names = null, mutateDeployments, mutatePods } = {}) {
+  const namespace = 'nession';
+  const workload = (roleName) => names?.[roleName] ?? workloadName(roleName, suffix);
   const deployments = {
-    items: ROLES.map((roleName) => ({
+    items: roles.map((roleName) => ({
       metadata: {
-        name: 'nession-' + roleName + '-staging',
-        namespace: 'nession',
+        name: workload(roleName),
+        namespace,
         uid: 'uid-' + roleName,
         generation: 9,
-        labels: { app: 'nession', env: 'staging' },
+        labels: { app: 'nession', env: environment },
       },
       spec: { replicas: 1, template: { spec: { containers: [{
-        name: roleName,
+        name: containerName(roleName),
         image: 'ghcr.io/bestnathan/nession:' + roleName + '-abcdef1',
       }] } } },
       status: {
@@ -589,17 +715,17 @@ function kubernetesFixtures({ mutateDeployments, mutatePods } = {}) {
     })),
   };
   const pods = {
-    items: ROLES.map((roleName) => ({
+    items: roles.map((roleName) => ({
       metadata: {
-        name: 'nession-' + roleName + '-staging-abc12',
-        namespace: 'nession',
-        labels: { app: 'nession', env: 'staging' },
-        ownerReferences: [{ kind: 'ReplicaSet', name: 'nession-' + roleName + '-staging-abc12' }],
+        name: workload(roleName) + '-abc12',
+        namespace,
+        labels: { app: 'nession', env: environment },
+        ownerReferences: [{ kind: 'ReplicaSet', name: workload(roleName) + '-abc12' }],
       },
       status: {
         phase: 'Running',
         containerStatuses: [{
-          name: roleName,
+          name: containerName(roleName),
           image: 'ghcr.io/bestnathan/nession:' + roleName + '-abcdef1',
           imageID: 'ghcr.io/bestnathan/nession@sha256:' + DIGESTS[roleName].repeat(64),
           ready: true,
@@ -612,21 +738,80 @@ function kubernetesFixtures({ mutateDeployments, mutatePods } = {}) {
   return { deployments, pods };
 }
 
+function staging01Fixtures(options = {}) {
+  return kubernetesFixtures({
+    roles: CORE_ROLES, suffix: '-staging-01', environment: 'staging-01', ...options,
+  });
+}
+
 function selfTest() {
   const base = {
     overlayPath: OVERLAY_PATH,
     overlayText: OVERLAY_TEXT,
+    supplementalOverlays: [MCP_SUPPLEMENTAL],
     gitopsRevision: 'b'.repeat(40),
     provenance: provenanceFixture(),
+    buildSource: BUILD_SOURCE,
+    provenanceSha256: PROVENANCE_SHA,
     environmentId: 'staging',
     clusterContext: 'home-k8s',
     observedAt: '2026-10-24T16:00:00Z',
   };
   const positive = attestFromObservations({ ...base, ...kubernetesFixtures() });
+  const stagingOverlay = parseEnvironmentContract({
+    coreOverlayPath: OVERLAY_PATH,
+    coreOverlayText: OVERLAY_TEXT,
+    supplementalOverlays: [MCP_SUPPLEMENTAL],
+  });
   assert.equal(positive.source_sha, SOURCE_SHA);
-  assert.equal(positive.workloads.length, 3);
+  assert.equal(positive.schema_version, 2);
+  assert.deepEqual(positive.role_contract.roles, STAGING_ROLES);
+  assert.equal(positive.workloads.length, 4);
   assert.equal(positive.workloads[0].image_id,
     'ghcr.io/bestnathan/nession@sha256:' + '1'.repeat(64));
+  assert.equal(positive.workloads[3].role, 'mcp');
+  assert.equal(positive.workloads[3].image_id,
+    'ghcr.io/bestnathan/nession@sha256:' + '4'.repeat(64));
+
+  // A core-only lane remains a versioned three-role contract; it cannot be
+  // confused with Staging's four-role contract.
+  const staging01 = attestFromObservations({
+    ...base,
+    overlayPath: 'environments/staging-01/nession/kustomization.yaml',
+    overlayText: OVERLAY_TEXT.replace(/staging/g, 'staging-01'),
+    supplementalOverlays: [],
+    environmentId: 'staging-01',
+    ...staging01Fixtures(),
+  });
+  assert.equal(staging01.schema_version, 2);
+  assert.deepEqual(staging01.role_contract.roles, CORE_ROLES);
+  assert.equal(staging01.workloads.length, 3);
+  const staging01Receipt = deploymentAttestationReceipt(staging01);
+  assert.equal(staging01Receipt.images.length, 3);
+  assert.deepEqual(staging01Receipt.role_contract.roles, CORE_ROLES);
+
+  // A legacy schema-v1 three-role receipt (no role contract) remains readable
+  // as historical evidence and is never upgraded into four-role proof.
+  const legacyOverlay = parseEnvironmentOverlay(OVERLAY_PATH, OVERLAY_TEXT);
+  const legacyObservation = observationFromKubernetes({
+    overlay: legacyOverlay,
+    environmentId: 'staging',
+    clusterContext: 'home-k8s',
+    observedAt: '2026-10-24T16:00:00Z',
+    ...kubernetesFixtures(),
+  });
+  const legacyReceipt = attestDeployment({
+    overlay: legacyOverlay,
+    provenance: provenanceFixture(),
+    gitopsRevision: 'b'.repeat(40),
+    observation: legacyObservation,
+  });
+  assert.equal(legacyReceipt.schema_version, 1);
+  assert.equal(legacyReceipt.role_contract, undefined);
+  assert.equal(legacyReceipt.workloads.length, 3);
+  const legacyLogReceipt = deploymentAttestationReceipt(legacyReceipt);
+  assert.equal(legacyLogReceipt.images.length, 3);
+  assert.equal(legacyLogReceipt.role_contract, undefined);
 
   // The bounded log receipt carries the canonical identity the Acceptance
   // collector attests; it must reject anything the canonical attestation
@@ -636,7 +821,8 @@ function selfTest() {
   assert.equal(receipt.kind, 'nession_deployment_attestation_receipt');
   assert.equal(receipt.environment_id, positive.environment_id);
   assert.equal(receipt.source_sha, positive.source_sha);
-  assert.equal(receipt.images.length, ROLES.length);
+  assert.equal(receipt.images.length, STAGING_ROLES.length);
+  assert.deepEqual(receipt.role_contract.roles, STAGING_ROLES);
   assert.equal(
     formatDeploymentAttestationReceipt(positive).startsWith(DEPLOYMENT_ATTESTATION_LOG_PREFIX), true);
   assert.throws(() => deploymentAttestationReceipt({ ...positive, source_sha: 'main' }), /source SHA/);
@@ -674,23 +860,24 @@ function selfTest() {
   const aliasFixtures = kubernetesFixtures({ mutatePods: pods => {
     for (const pod of pods.items) {
       const status = pod.status.containerStatuses[0];
+      const roleName = pod.metadata.name.split('-')[1];
       status.image = 'mirror.example.com/nession@sha256:' +
-        DIGESTS[status.name].repeat(64);
+        DIGESTS[roleName].repeat(64);
     }
   } });
   const aliased = attestFromObservations({ ...base, ...aliasFixtures });
   assert.deepEqual(aliased, positive);
 
-  // #3953: production release provenance may include standalone MCP, even
-  // when only server/agent/ui are deployed in this environment.
-  const fourRoleProvenance = provenanceFixture();
-  fourRoleProvenance.images.mcp = {
-    tag: 'mcp-abcdef1', digest: 'sha256:' + '4'.repeat(64),
-  };
-  const published = attestFromObservations({
-    ...base, provenance: fourRoleProvenance, ...kubernetesFixtures(),
+  // #3953: a published MCP image may be present in trusted provenance for a
+  // core-only lane. It is validated, but it never becomes an implicit workload
+  // of a three-role contract.
+  const published = attestDeployment({
+    overlay: legacyOverlay,
+    provenance: provenanceFixture(),
+    gitopsRevision: 'b'.repeat(40),
+    observation: legacyObservation,
   });
-  assert.deepEqual(published, positive);
+  assert.deepEqual(published, legacyReceipt);
 
   // A registry mirror may rewrite the pod status image reference while the
   // immutable role tag stays the same. The observer matches the tag suffix;
@@ -702,14 +889,14 @@ function selfTest() {
       'mirror.example.com/nession:' + roleName + '-abcdef1';
   }
   const mirrorObservation = observationFromKubernetes({
-    overlay: parseEnvironmentOverlay(OVERLAY_PATH, OVERLAY_TEXT),
+    overlay: stagingOverlay,
     environmentId: 'staging',
     clusterContext: 'home-k8s',
     observedAt: '2026-10-24T16:00:00Z',
     deployments: mirrorFixtures.deployments,
     pods: mirrorFixtures.pods,
   });
-  assert.equal(mirrorObservation.workloads.length, 3);
+  assert.equal(mirrorObservation.workloads.length, 4);
   // #4304: the observer binds the immutable imageID digest reported by the ready
   // role container, not the mutable image tag (a mirror tag rewrite is covered by
   // mirrorFixtures above). A pod that reports no matching role container status
@@ -717,7 +904,7 @@ function selfTest() {
   const noRoleStatusFixtures = kubernetesFixtures();
   noRoleStatusFixtures.pods.items[0].status.containerStatuses[0].name = 'unrelated-sidecar';
   assert.throws(() => observationFromKubernetes({
-    overlay: parseEnvironmentOverlay(OVERLAY_PATH, OVERLAY_TEXT),
+    overlay: stagingOverlay,
     environmentId: 'staging',
     clusterContext: 'home-k8s',
     observedAt: '2026-10-24T16:00:00Z',
@@ -730,28 +917,28 @@ function selfTest() {
   // the same list. They must never be adopted by the shorter lane; the old
   // startsWith match did exactly that and then failed on the env label.
   const siblingFixtures = kubernetesFixtures();
-  for (const roleName of ROLES) {
+  for (const roleName of STAGING_ROLES) {
     const sibling = structuredClone(
       siblingFixtures.pods.items.find((pod) => pod.metadata.name.includes('-' + roleName + '-')));
-    sibling.metadata.name = 'nession-' + roleName + '-staging-01-zz999';
+    sibling.metadata.name = workloadName(roleName, '-staging-01') + '-zz999';
     sibling.metadata.labels.env = 'staging-01';
-    sibling.metadata.ownerReferences[0].name = 'nession-' + roleName + '-staging-01-zz999';
+    sibling.metadata.ownerReferences[0].name = workloadName(roleName, '-staging-01') + '-zz999';
     siblingFixtures.pods.items.push(sibling);
   }
   const siblingObservation = observationFromKubernetes({
-    overlay: parseEnvironmentOverlay(OVERLAY_PATH, OVERLAY_TEXT),
+    overlay: stagingOverlay,
     environmentId: 'staging',
     clusterContext: 'home-k8s',
     observedAt: '2026-10-24T16:00:00Z',
     deployments: siblingFixtures.deployments,
     pods: siblingFixtures.pods,
   });
-  assert.equal(siblingObservation.workloads.length, 3);
+  assert.equal(siblingObservation.workloads.length, 4);
   const onlySibling = kubernetesFixtures();
   onlySibling.pods.items = siblingFixtures.pods.items.filter(
     (pod) => pod.metadata.labels.env === 'staging-01');
   assert.throws(() => observationFromKubernetes({
-    overlay: parseEnvironmentOverlay(OVERLAY_PATH, OVERLAY_TEXT),
+    overlay: stagingOverlay,
     environmentId: 'staging',
     clusterContext: 'home-k8s',
     observedAt: '2026-10-24T16:00:00Z',
@@ -773,7 +960,8 @@ function selfTest() {
     /environment does not match/);
   assert.throws(() => attestFromObservations({ ...base, ...kubernetesFixtures(), observedAt: '' }),
     /observation timestamp/);
-  reject({ mutateDeployments: (d) => { d.items.pop(); } }, /missing ui deployment/);
+  reject({ mutateDeployments: (d) => { d.items.splice(2, 1); } }, /missing ui deployment/);
+  reject({ mutateDeployments: (d) => { d.items.splice(3, 1); } }, /missing mcp deployment/);
   reject({ mutateDeployments: (d) => { d.items.push(structuredClone(d.items[1])); } },
     /duplicate server deployment/);
   reject({ mutateDeployments: (d) => { d.items[1].metadata.namespace = 'nession-staging-01'; } },
@@ -792,10 +980,13 @@ function selfTest() {
   reject({ mutateDeployments: (d) => {
     d.items[1].spec.template.spec.containers[0].image = 'ghcr.io/bestnathan/nession:server-abcdef2';
   } }, /image does not match/);
-  reject({ mutatePods: (p) => { p.items.pop(); } }, /missing running pod for ui/);
+  reject({ mutatePods: (p) => { p.items.splice(2, 1); } }, /missing running pod for ui/);
+  reject({ mutatePods: (p) => { p.items.splice(3, 1); } }, /missing running pod for mcp/);
   reject({ mutatePods: (p) => { p.items[1].status.phase = 'Pending'; } }, /not Running/);
   reject({ mutatePods: (p) => { p.items[1].status.containerStatuses[0].ready = false; } },
     /container is not ready/);
+  reject({ mutatePods: (p) => { p.items[3].status.containerStatuses[0].ready = false; } },
+    /mcp pod container is not ready/);
   reject({ mutatePods: (p) => {
     p.items[1].status.containerStatuses[0].name = 'unknown-container';
   } }, /no ready pod reports the server deployment image/);
@@ -815,9 +1006,9 @@ function selfTest() {
     d.items[1].status.availableReplicas = 2;
   }, mutatePods: (p) => {
     p.items.push(structuredClone(p.items[1]));
-    p.items[3].metadata.name = 'nession-server-staging-def34';
-    p.items[3].metadata.ownerReferences[0].name = 'nession-server-staging-def34';
-    p.items[3].status.containerStatuses[0].imageID = 'ghcr.io/bestnathan/nession@sha256:' + 'f'.repeat(64);
+    p.items.at(-1).metadata.name = 'nession-server-staging-def34';
+    p.items.at(-1).metadata.ownerReferences[0].name = 'nession-server-staging-def34';
+    p.items.at(-1).status.containerStatuses[0].imageID = 'ghcr.io/bestnathan/nession@sha256:' + 'f'.repeat(64);
   } }, /pods disagree on the running imageID/);
 
   // #4354: incident regression. The desired template already pins the new tag
@@ -942,8 +1133,11 @@ function selfTest() {
   assert.equal(observed.gitops_revision, 'b'.repeat(40));
   assert.equal(observed.retryable, true);
   assert.equal(observed.rejection_class, 'readiness');
-  assert.equal(observed.roles.length, 3);
+  assert.equal(observed.roles.length, 4);
   assert.equal(observed.roles[0].expected_tag, 'agent-abcdef1');
+  assert.equal(observed.roles[0].observed_tag, 'agent-abcdef1');
+  assert.equal(observed.roles[3].expected_tag, 'mcp-abcdef1');
+  assert.equal(observed.roles[3].observed_tag, 'mcp-abcdef1');
   assert.equal(observed.roles[0].observed_tag, 'agent-abcdef1');
   assert.deepEqual(observed.roles[0].observed_digests, ['sha256:' + '1'.repeat(64)]);
   const stale = kubernetesFixtures({mutateDeployments: d => {
@@ -1048,6 +1242,7 @@ if (process.argv[1]?.endsWith('deployment-identity-collect.mjs')) {
         const diagnostic = deploymentIdentityFailureObservation({
           overlayPath: arg(args, 'overlay-path'),
           overlayText: fs.readFileSync(arg(args, 'overlay'), 'utf8'),
+          supplementalOverlays: supplementalArgs(args, arg(args, 'environment')),
           gitopsRevision: arg(args, 'gitops-revision'),
           provenance: readJson(arg(args, 'provenance'), 'provenance'),
           deployments: readJson(arg(args, 'deployments'), 'deployments'),
