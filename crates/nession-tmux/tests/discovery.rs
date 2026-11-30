@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use nession_tmux::discover::{
-    enumerate_socket_directory, probe, CandidateOrigin, DiscoveryBounds, ProbeState,
+    enumerate_socket_directory, probe, CandidateOrigin, DiscoveryBounds, ProbeResult, ProbeState,
     SocketCandidate,
 };
 use nession_tmux::TmuxCommand;
@@ -75,12 +75,29 @@ fn bounds() -> DiscoveryBounds {
     }
 }
 
+/// Probe until the live server answers, bounded.
+///
+/// A tmux CLI spawn can exceed one probe deadline under coverage/CI load. The
+/// product's answer to a transient non-Live state is a truthful observation
+/// and a later retry; the test asserts the fixture is *eventually* verified,
+/// without redefining what `Live` proves (#4810).
+async fn probe_until_live(candidate: &SocketCandidate) -> ProbeResult {
+    let started = std::time::Instant::now();
+    loop {
+        let result = probe(candidate, &bounds()).await;
+        if result.state == ProbeState::Live || started.elapsed() >= Duration::from_secs(10) {
+            return result;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 #[tokio::test]
 async fn a_real_isolated_server_is_discovered_with_verified_identity() {
     let fixture = ServerFixture::start("discovery-probe");
     let candidate = SocketCandidate::new(fixture.socket.clone(), CandidateOrigin::Explicit);
 
-    let result = probe(&candidate, &bounds()).await;
+    let result = probe_until_live(&candidate).await;
     assert_eq!(
         result.state,
         ProbeState::Live,
@@ -113,8 +130,8 @@ async fn a_real_isolated_server_is_discovered_with_verified_identity() {
 async fn identity_is_stable_across_probes_and_aliases() {
     let fixture = ServerFixture::start("discovery-alias");
     let direct = SocketCandidate::new(fixture.socket.clone(), CandidateOrigin::Explicit);
-    let first = probe(&direct, &bounds()).await;
-    let second = probe(&direct, &bounds()).await;
+    let first = probe_until_live(&direct).await;
+    let second = probe_until_live(&direct).await;
     assert_eq!(first.state, ProbeState::Live);
     assert_eq!(second.state, ProbeState::Live);
     let first = first.server.expect("first identity");
@@ -129,7 +146,7 @@ async fn identity_is_stable_across_probes_and_aliases() {
         let alias_dir = fixture.dir.path().join("alias");
         symlink(fixture.dir.path(), &alias_dir).expect("symlink parent");
         let alias = SocketCandidate::new(alias_dir.join("tmux.sock"), CandidateOrigin::Explicit);
-        let aliased = probe(&alias, &bounds()).await;
+        let aliased = probe_until_live(&alias).await;
         assert_eq!(
             aliased.state,
             ProbeState::Live,
