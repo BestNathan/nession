@@ -543,11 +543,15 @@ export function collectPromotionIdentity({
     fail('ambiguous deployment identity receipt at the newest observation timestamp');
   }
   const selected = newest[0];
-  const { item } = selected.stored;
-  const sourceRun = read('actions/runs/' + item.provenance.verified_source.run_id);
-  const sourceJobs = read('actions/runs/' + item.provenance.verified_source.run_id +
-    '/attempts/' + item.provenance.verified_source.run_attempt + '/jobs?per_page=100');
-  const artifacts = read('actions/runs/' + item.provenance.verified_source.run_id +
+  // validateStoredRecord returns the validated attestation as `item` and the
+  // authenticated source separately. The attestation does not carry
+  // `provenance`; reading item.provenance here would make every real receipt
+  // fail closed as INFRA_UNAVAILABLE before any target check.
+  const { item, source } = selected.stored;
+  const sourceRun = read('actions/runs/' + source.run_id);
+  const sourceJobs = read('actions/runs/' + source.run_id +
+    '/attempts/' + source.run_attempt + '/jobs?per_page=100');
+  const artifacts = read('actions/runs/' + source.run_id +
     '/artifacts?per_page=100');
   const buildRun = read('actions/runs/' + item.build.run_id);
   const buildJobs = read('actions/runs/' + item.build.run_id +
@@ -567,7 +571,7 @@ export function collectPromotionIdentity({
       deploymentText: git(['show', 'origin/gitops:' + GITOPS_PATHS[2]]),
     }],
   };
-  const identityRuns = collectIdentityRuns(read, item.provenance.verified_source);
+  const identityRuns = collectIdentityRuns(read, source);
   return {
     present: true,
     evidence: {
@@ -994,6 +998,64 @@ export function selfTest() {
     evidence: evidenceFixture(),
   }, positive.evidence);
   assert.equal(current.ok, true);
+
+  // #4798: the real collector must read the authenticated source from
+  // validateStoredRecord's returned {item, source}; the validated attestation
+  // never carries `provenance`. This round-trips the same stored record shape
+  // the acceptance-results store serves, so a collector that reads
+  // item.provenance fails the self-test instead of failing production with
+  // INFRA_UNAVAILABLE on every real four-role receipt.
+  {
+    const fixture = policyFixture();
+    const content = (path, value) => ({
+      type: 'file', path, encoding: 'base64',
+      size: Buffer.byteLength(JSON.stringify(value)),
+      content: Buffer.from(JSON.stringify(value)).toString('base64'),
+    });
+    const prefix = 'indexes/by-sha/' + fixture.source + '/deployment';
+    const indexPath = prefix + '/800-1-staging.json';
+    const recordPath = 'runs/2026-11-30/800-1/deployment/staging.json';
+    const store = {
+      [contentPath(prefix)]: [{ type: 'file', path: indexPath, name: '800-1-staging.json' }],
+      [contentPath(indexPath)]: content(indexPath, fixture.index),
+      [contentPath(recordPath)]: content(recordPath, fixture.stored),
+    };
+    const read = (route) => {
+      if (route in store) return store[route];
+      if (route === 'actions/runs/800') return fixture.sourceRun;
+      if (route === 'actions/runs/800/attempts/1/jobs?per_page=100') return fixture.sourceJobs;
+      if (route === 'actions/runs/800/artifacts?per_page=100') return fixture.sourceArtifacts;
+      if (route === 'actions/runs/900') return fixture.buildRun;
+      if (route === 'actions/runs/900/attempts/1/jobs?per_page=100') return fixture.buildJobs;
+      if (route === 'actions/runs/900/artifacts?per_page=100') return fixture.buildArtifacts;
+      if (route === 'actions/workflows/deploy-identity.yml/runs?per_page=100') {
+        return { workflow_runs: [fixture.sourceRun] };
+      }
+      throw new Error('unexpected collector request: ' + route);
+    };
+    const git = (args) => {
+      if (args[0] === 'fetch') return '';
+      if (args[0] === 'rev-parse') return 'b'.repeat(40);
+      if (args[0] === 'show') {
+        if (args[1].endsWith('nession/kustomization.yaml')) return fixture.core;
+        if (args[1].endsWith('mcp/kustomization.yaml')) return fixture.mcpKustomization;
+        if (args[1].endsWith('mcp/deployment.yaml')) return fixture.mcpDeployment;
+      }
+      throw new Error('unexpected collector git call: ' + args.join(' '));
+    };
+    const collected = collectPromotionIdentity({
+      laneSha: fixture.source, read, git, now: '2026-11-30T15:10:00Z',
+    });
+    assert.equal(collected.present, true,
+      'a real stored four-role receipt must be collected, not treated as absent');
+    const collectedResult = evaluateCollectedPromotionIdentity(collected);
+    assert.equal(collectedResult.ok, true, collectedResult.message);
+    assert.equal(collectedResult.reason, 'QUALIFIED');
+    assert.equal(collectedResult.evidence.source_run_id, 800);
+    assert.equal(collectedResult.evidence.source_run_attempt, 1);
+    assert.equal(collectedResult.evidence.execution_id, fixture.stored.execution_id);
+    assert.deepEqual(collectedResult.evidence.roles, ['agent', 'server', 'ui', 'mcp']);
+  }
 
   console.log('deployment promotion identity: four-role, source/run/job/artifact, GitOps target, newer-adverse and stale-status fixtures passed');
 }
