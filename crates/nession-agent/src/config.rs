@@ -98,6 +98,12 @@ pub struct TmuxDiscoveryConfig {
     /// Additional absolute paths to exclude. Mandatory test-run exclusions are
     /// applied regardless of this list and cannot be removed.
     pub exclude_socket_paths: Vec<String>,
+    /// Enumerate the standard same-UID tmux socket directories.
+    ///
+    /// Default `true`. An isolated acceptance fixture sets `false` so its
+    /// discovery view contains only the paths it names; standard directories
+    /// are never widened by this switch.
+    pub scan_standard_directories: bool,
     /// Whether discovered servers may be admitted beyond diagnostics.
     pub admission: TmuxDiscoveryAdmission,
     /// Socket paths explicitly enrolled for admission under `allowlist`.
@@ -122,6 +128,7 @@ impl Default for TmuxDiscoveryConfig {
             enabled: true,
             extra_socket_paths: Vec::new(),
             exclude_socket_paths: Vec::new(),
+            scan_standard_directories: true,
             admission: TmuxDiscoveryAdmission::None,
             allow_socket_paths: Vec::new(),
             scan_interval_secs: 15,

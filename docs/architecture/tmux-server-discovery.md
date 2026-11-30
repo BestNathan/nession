@@ -118,8 +118,9 @@ Configuration (`AgentConfig.tmux.discovery`, TOML `[tmux.discovery]`):
 enabled = true                     # read-only local diagnostics
 extra_socket_paths = []            # additional absolute candidates
 exclude_socket_paths = []          # additional exclusions (never removable)
+scan_standard_directories = true   # false: only the paths named here
 admission = "none"                 # "none" | "allowlist"
-allow_socket_paths = []            # enrollment allowlist (slice C routing)
+allow_socket_paths = []            # explicit enrollment allowlist
 scan_interval_secs = 15
 inventory_interval_secs = 2
 max_candidates = 128
@@ -139,10 +140,11 @@ Candidate sources, in priority order:
 2. configured `extra_socket_paths`;
 3. every previously observed alias (so disappearance is re-probed rather than
    inferred);
-4. direct Unix sockets in the standard same-UID tmux directories
-   (`/tmp/tmux-<uid>`, `$TMPDIR/tmux-<uid>`, `$TMUX_TMPDIR/tmux-<uid>` — the
-   last two are hints, never `-S` addressing), one directory level, no
-   recursion, no symlinks.
+4. when `scan_standard_directories` is true, direct Unix sockets in the
+   standard same-UID tmux directories (`/tmp/tmux-<uid>`,
+   `$TMPDIR/tmux-<uid>`, `$TMUX_TMPDIR/tmux-<uid>` — the last two are hints,
+   never `-S` addressing), one directory level, no recursion, no symlinks.
+   Turning it off narrows the view; it never widens it.
 
 State model per server record:
 
@@ -182,8 +184,9 @@ and repeated partial passes back off (doubling, capped at 60 s).
 
 `admission = "none"` (the default) means an external verified server is
 diagnostic only: it is `Verified`, never admitted. `allowlist` records a
-verified external server whose address is explicitly enrolled as `Admitted`;
-actual routing, create-on-external and destructive operations remain slice C.
+verified external server whose address is explicitly enrolled as `Admitted`,
+which makes it visible and attachable through the scoped route described above.
+Creating a Session on an external server remains unsupported.
 
 ## Diagnostics and metrics
 

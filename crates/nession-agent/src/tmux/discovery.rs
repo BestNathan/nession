@@ -193,10 +193,14 @@ impl DiscoveryPolicy {
     pub fn from_config(config: &TmuxDiscoveryConfig, primary_socket: Option<PathBuf>) -> Self {
         // SAFETY: `geteuid` has no preconditions and touches no memory.
         let uid = unsafe { libc::geteuid() };
-        let standard_socket_dirs = nession_common::test_runtime::temp_roots()
-            .into_iter()
-            .map(|root| root.join(format!("tmux-{uid}")))
-            .collect();
+        let standard_socket_dirs = if config.scan_standard_directories {
+            nession_common::test_runtime::temp_roots()
+                .into_iter()
+                .map(|root| root.join(format!("tmux-{uid}")))
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
             bounds: DiscoveryBounds {
                 max_candidates: config.max_candidates,
@@ -1452,6 +1456,26 @@ mod tests {
             reason: Some(reason.to_string()),
             elapsed: Duration::ZERO,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn standard_directory_scan_can_be_narrowed_but_not_widened() {
+        use crate::config::TmuxDiscoveryConfig;
+        let mut config = TmuxDiscoveryConfig::default();
+        assert!(config.scan_standard_directories);
+        let policy = DiscoveryPolicy::from_config(&config, None);
+        assert!(
+            !policy.standard_socket_dirs.is_empty(),
+            "the default view includes the standard same-UID directories"
+        );
+
+        config.scan_standard_directories = false;
+        let policy = DiscoveryPolicy::from_config(&config, None);
+        assert!(
+            policy.standard_socket_dirs.is_empty(),
+            "a fixture can reduce the view to its named candidates"
+        );
     }
 
     fn policy(primary: Option<&str>, extra: &[&str]) -> DiscoveryPolicy {
