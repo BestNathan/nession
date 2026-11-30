@@ -5,8 +5,8 @@ topic: web
 categories: ["web", "navigation", "sidebar", "interaction", "ownership", "responsive"]
 status: verified
 created_at: 2026-11-06T14:33:00Z
-updated_at: 2026-11-09T14:27:17Z
-sources: ["https://github.com/BestNathan/nession/issues/2851", "https://github.com/BestNathan/nession/pull/2866", "https://github.com/BestNathan/nession/issues/3075", "https://github.com/BestNathan/nession/pull/3123", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/docs/design/interaction/web.md", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/docs/design/composition.md", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/docs/design/design-system/patterns/session-list.md", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/experiences/web/WebLayout.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/patterns/SidebarRail.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/Sidebar.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/patterns/serverStatusLabel.ts", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/experienceMode.ts", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/product/session/patterns/SessionItem.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/e2e/tests/browser/sidebar-navigation-rail.spec.ts", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/e2e/tests/browser/sidebar-session-first.spec.ts"]
+updated_at: 2026-11-30T16:55:06Z
+sources: ["https://github.com/BestNathan/nession/issues/2851", "https://github.com/BestNathan/nession/pull/2866", "https://github.com/BestNathan/nession/issues/3075", "https://github.com/BestNathan/nession/pull/3123", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/docs/design/interaction/web.md", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/docs/design/composition.md", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/docs/design/design-system/patterns/session-list.md", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/experiences/web/WebLayout.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/patterns/SidebarRail.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/Sidebar.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/patterns/serverStatusLabel.ts", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/app/experienceMode.ts", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/web/src/product/session/patterns/SessionItem.tsx", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/e2e/tests/browser/sidebar-navigation-rail.spec.ts", "https://github.com/BestNathan/nession/blob/8a6e2a115a12d15b23e4c8fe0379fb481761578c/e2e/tests/browser/sidebar-session-first.spec.ts", "https://github.com/BestNathan/nession/issues/4729", "https://github.com/BestNathan/nession/pull/4805", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/docs/design/design-system/patterns/session-list.md"]
 ---
 
 # Web Session-first navigation, reserved rail and explicit experience mode
@@ -23,6 +23,15 @@ column. Its expanded shape is:
 4. one compact Agents / locations entry that reveals Agent detail only on
    request;
 5. one Server-only footer.
+
+The flat list may additionally offer an optional **relationship mode** in its
+existing header (#4729). A Session that declared a parent at creation shows one
+quiet “Started from …” line in the ordinary view. Relationship mode groups the
+same rows by the exact parent incarnation (`session_id` + `instance_id`), with
+local expand/collapse, search that never hides a matching descendant, preserved
+selection and an unavailable reference when the parent is missing, filtered,
+offline or replaced. It is not a second navigation destination and does not
+turn Agent identity into a hierarchy.
 
 Agent and location context remains **secondary infrastructure**, never a parent
 of the Session list. A Session on an unreachable Agent stays in the list with a

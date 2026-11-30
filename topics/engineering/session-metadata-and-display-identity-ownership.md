@@ -5,8 +5,8 @@ topic: engineering
 categories: ["architecture", "session", "metadata", "identity", "ownership", "web", "app"]
 status: verified
 created_at: 2026-11-05T18:11:33Z
-updated_at: 2026-11-29T10:01:40Z
-sources: ["https://github.com/BestNathan/nession/issues/2789", "https://github.com/BestNathan/nession/pull/2795", "https://github.com/BestNathan/nession/blob/615da2bf5a40791f91754712fc9cd1ece8b6cb4c/docs/architecture/session-tmux-sdk-ownership.md", "https://github.com/BestNathan/nession/blob/615da2bf5a40791f91754712fc9cd1ece8b6cb4c/crates/nession-agent/src/session/metadata.rs", "https://github.com/BestNathan/nession/blob/615da2bf5a40791f91754712fc9cd1ece8b6cb4c/web/src/product/session/components/SessionMetadataSection.tsx", "https://github.com/BestNathan/nession/blob/615da2bf5a40791f91754712fc9cd1ece8b6cb4c/docs/design/design-system/patterns/session-item.md", "https://github.com/BestNathan/nession/issues/4081", "https://github.com/BestNathan/nession/issues/4761", "https://github.com/BestNathan/nession/pull/4764", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/crates/nession-agent/src/session/metadata.rs", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/crates/nession-mcp/src/tools/nession_server_project_session_create.rs", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/crates/nession-server/src/server/handler/server_session_create_v1.rs", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/docs/architecture/mcp.md"]
+updated_at: 2026-11-30T16:55:06Z
+sources: ["https://github.com/BestNathan/nession/issues/2789", "https://github.com/BestNathan/nession/pull/2795", "https://github.com/BestNathan/nession/blob/615da2bf5a40791f91754712fc9cd1ece8b6cb4c/docs/architecture/session-tmux-sdk-ownership.md", "https://github.com/BestNathan/nession/blob/615da2bf5a40791f91754712fc9cd1ece8b6cb4c/crates/nession-agent/src/session/metadata.rs", "https://github.com/BestNathan/nession/blob/615da2bf5a40791f91754712fc9cd1ece8b6cb4c/web/src/product/session/components/SessionMetadataSection.tsx", "https://github.com/BestNathan/nession/blob/615da2bf5a40791f91754712fc9cd1ece8b6cb4c/docs/design/design-system/patterns/session-item.md", "https://github.com/BestNathan/nession/issues/4081", "https://github.com/BestNathan/nession/issues/4761", "https://github.com/BestNathan/nession/pull/4764", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/crates/nession-agent/src/session/metadata.rs", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/crates/nession-mcp/src/tools/nession_server_project_session_create.rs", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/crates/nession-server/src/server/handler/server_session_create_v1.rs", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/issues/4729", "https://github.com/BestNathan/nession/pull/4805", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/docs/architecture/session-parent.md"]
 ---
 
 # Session metadata and display identity ownership
@@ -41,6 +41,12 @@ string[]` and `revision`/timestamps.
   field silently omitted. The Project path also confirms its `project_id` from
   the same create, so Project association, ENV selection and initial metadata
   describe one Session.
+- **The parent is not metadata (#4729).** A Session may declare one immutable
+  `SessionRef { session_id, instance_id }` parent at creation. The Agent
+  stores it on the child's tmux record, not in `metadata.json`; it has no
+  revision, update or patch route and cannot be changed after creation. The
+  metadata store remains the only owner of mutable user work context; the
+  relationship is a separate creation input projected by the existing lists.
 - **Writes are validated, atomic and revision-guarded.** The Protocol Kernel's
   `validate_session_metadata` trims and bounds title/description/tags (Unicode
   scalar values; title 120, description 2,000, 12 tags of 32), rejects
@@ -115,3 +121,6 @@ Related knowledge:
 - [Session Activity ownership](session-activity-ownership.md) adds the
   capability-reported work dimension to the same Session row without becoming
   another metadata or recency field.
+- [Session parent association and incarnation-exact relationship ownership](session-parent-association-and-incarnation-exact-relationship-ownership.md)
+  owns the separate, immutable creation-time relationship that is deliberately
+  not part of this metadata record.

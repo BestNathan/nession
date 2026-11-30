@@ -5,8 +5,8 @@ topic: engineering
 categories: ["architecture", "protocol", "agent", "web", "security", "session", "ownership"]
 status: candidate
 created_at: 2026-11-30T15:28:17Z
-updated_at: 2026-11-30T15:28:17Z
-sources: ["https://github.com/BestNathan/nession/issues/4711", "https://github.com/BestNathan/nession/pull/4799", "https://github.com/BestNathan/nession/issues/170", "https://github.com/BestNathan/nession/issues/4080", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/docs/architecture/session-env-binding.md", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/crates/nession-protocol/src/contracts/env/v1.rs", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/crates/nession-agent/src/tmux/env.rs", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/crates/nession-server/src/server/handler/server_session_env_effective_get_v1.rs", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/web/src/capabilities/env/state/sessionEnvironmentStore.ts", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/docs/design/design-system/patterns/terminal-capsule.md"]
+updated_at: 2026-11-30T16:55:06Z
+sources: ["https://github.com/BestNathan/nession/issues/4711", "https://github.com/BestNathan/nession/pull/4799", "https://github.com/BestNathan/nession/issues/170", "https://github.com/BestNathan/nession/issues/4080", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/docs/architecture/session-env-binding.md", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/crates/nession-protocol/src/contracts/env/v1.rs", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/crates/nession-agent/src/tmux/env.rs", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/crates/nession-server/src/server/handler/server_session_env_effective_get_v1.rs", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/web/src/capabilities/env/state/sessionEnvironmentStore.ts", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/docs/design/design-system/patterns/terminal-capsule.md", "https://github.com/BestNathan/nession/issues/4729", "https://github.com/BestNathan/nession/pull/4805", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/docs/architecture/session-parent.md"]
 ---
 
 # Session environment binding and effective observation
@@ -19,6 +19,14 @@ read-only **effective observation** without turning the binding wire into a
 secret channel: the default answer is key names, provenance and redaction
 markers, and a value is returned only for an exact key the Agent operator
 explicitly allowlisted.
+
+**Reserved Session context (#4729).** The runtime-owned launch composition adds
+`NESSSION_SESSION_ID`, `NESSSION_SESSION_INSTANCE_ID` and, for a declared
+parent, `NESSSION_PARENT_SESSION_ID` / `NESSSION_PARENT_SESSION_INSTANCE_ID`
+to the initial process. They are context, not credentials, and the same
+reserved-key policy that refuses runtime ENV keys also refuses all four from a
+Profile or reapply. They are not binding-managed keys and never appear as a
+user Environment override.
 
 The Terminal only offers the projection for a focused Session, including an
 empty binding. The user's `+` choice opens a host-owned Peek; the full variable

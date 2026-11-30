@@ -1192,3 +1192,38 @@
 - Categories: architecture, project, workspace, session, ownership, server, protocol
 - Reason: State that Project ENV defaults become Session-owned binding state and link the new binding/observation article
 - Source: https://github.com/BestNathan/nession/issues/4711
+
+## 2026-11-30T16:55:06Z | create | Session parent association and incarnation-exact relationship ownership
+- Path: topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md
+- Topic: engineering
+- Categories: architecture, session, identity, agent, protocol, web, ownership
+- Reason: Record the #4729 optional creation-time SessionRef, Agent-only persistence, reserved identity context, exact-incarnation list projection and optional relationship mode
+- Source: https://github.com/BestNathan/nession/issues/4729
+
+## 2026-11-30T16:55:06Z | update | Nession MCP access layer semantic tool ownership and protocol versions
+- Path: topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, integration, ownership
+- Reason: State that both existing create/list Tools carry the optional typed Session parent without adding a Tool, and that an unconfirmed parent is a partial outcome
+- Source: https://github.com/BestNathan/nession/issues/4729
+
+## 2026-11-30T16:55:06Z | update | Session metadata and display identity ownership
+- Path: topics/engineering/session-metadata-and-display-identity-ownership.md
+- Topic: engineering
+- Categories: architecture, session, metadata, identity, ownership, web, app
+- Reason: Separate the immutable Agent-owned creation-time parent association from mutable Session metadata and its revisioned store
+- Source: https://github.com/BestNathan/nession/issues/4729
+
+## 2026-11-30T16:55:06Z | update | Session environment binding and effective observation
+- Path: topics/engineering/session-environment-binding-and-effective-observation.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, web, security, session, ownership
+- Reason: Record the four reserved Session identity/parent context variables, their launch-time injection and the profile/reapply refusal boundary
+- Source: https://github.com/BestNathan/nession/issues/4729
+
+## 2026-11-30T16:55:06Z | update | Web Session-first navigation, reserved rail and explicit experience mode
+- Path: topics/web/web-session-first-navigation-reserved-rail-and-explicit-experience-mode.md
+- Topic: web
+- Categories: web, navigation, sidebar, interaction, ownership, responsive
+- Reason: Add the optional exact-incarnation relationship mode and its quiet flat-list parent hint without changing the default work-return navigation
+- Source: https://github.com/BestNathan/nession/issues/4729

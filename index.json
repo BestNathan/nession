@@ -195,7 +195,7 @@
           "integration",
           "ownership"
         ],
-        "updated_at": "2026-11-29T13:05:05Z"
+        "updated_at": "2026-11-30T16:55:06Z"
       },
       {
         "title": "Nession MCP capability Skill publication and cross-host distribution",
@@ -312,7 +312,7 @@
           "session",
           "ownership"
         ],
-        "updated_at": "2026-11-30T15:28:17Z"
+        "updated_at": "2026-11-30T16:55:06Z"
       },
       {
         "title": "Session metadata and display identity ownership",
@@ -328,7 +328,23 @@
           "web",
           "app"
         ],
-        "updated_at": "2026-11-29T10:01:40Z"
+        "updated_at": "2026-11-30T16:55:06Z"
+      },
+      {
+        "title": "Session parent association and incarnation-exact relationship ownership",
+        "description": "One optional caller-declared SessionRef {session_id, instance_id} at creation; the owning Agent is its only writer, persists it with the child incarnation, injects reserved identity context, and existing lists project it without making a relationship tree the default",
+        "path": "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
+        "status": "verified",
+        "categories": [
+          "architecture",
+          "session",
+          "identity",
+          "agent",
+          "protocol",
+          "web",
+          "ownership"
+        ],
+        "updated_at": "2026-11-30T16:55:06Z"
       },
       {
         "title": "WebSocket execution budgets and backpressure",
@@ -547,7 +563,7 @@
           "ownership",
           "responsive"
         ],
-        "updated_at": "2026-11-09T14:27:17Z"
+        "updated_at": "2026-11-30T16:55:06Z"
       }
     ],
     "workflows": [
@@ -627,6 +643,7 @@
       "topics/engineering/nession-websocket-runtime-architecture-and-message-dispatch.md",
       "topics/engineering/session-activity-ownership.md",
       "topics/engineering/session-environment-binding-and-effective-observation.md",
+      "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
       "topics/engineering/websocket-execution-budgets-and-backpressure.md",
       "topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md"
     ],
@@ -662,6 +679,7 @@
       "topics/engineering/session-activity-ownership.md",
       "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
+      "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
       "topics/engineering/websocket-execution-budgets-and-backpressure.md",
       "topics/engineering/websocket-runtime-observability-and-reliability.md",
       "topics/engineering/websocket-stream-delivery-and-recovery.md",
@@ -727,7 +745,8 @@
     "identity": [
       "topics/engineering/claude-conversation-identity-resolution.md",
       "topics/engineering/nession-canonical-hostname-migration-and-cert-manager-tls-consumption.md",
-      "topics/engineering/session-metadata-and-display-identity-ownership.md"
+      "topics/engineering/session-metadata-and-display-identity-ownership.md",
+      "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md"
     ],
     "images": [
       "topics/engineering/global-erofs-image-manager.md"
@@ -791,6 +810,7 @@
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
       "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
+      "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
       "topics/terminal/terminal-tools-capsule-chord-and-command-ownership.md",
       "topics/terminal/web-terminal-emulator-engine-and-component-ownership.md",
       "topics/web/files-capability-identity-creation-context-and-safe-mutation-ownership.md",
@@ -833,6 +853,7 @@
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
       "topics/engineering/session-activity-ownership.md",
       "topics/engineering/session-environment-binding-and-effective-observation.md",
+      "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
       "topics/terminal/terminal-parser-progress-and-exception-reconciliation.md",
       "topics/web/files-capability-identity-creation-context-and-safe-mutation-ownership.md",
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md",
@@ -917,6 +938,7 @@
       "topics/engineering/session-activity-ownership.md",
       "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
+      "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
       "topics/web/session-and-project-operation-surface-presentation-by-experience.md"
     ],
     "sidebar": [
@@ -960,6 +982,7 @@
       "topics/engineering/session-activity-ownership.md",
       "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
+      "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md",
       "topics/terminal/terminal-parser-progress-and-exception-reconciliation.md",
       "topics/terminal/web-terminal-emulator-engine-and-component-ownership.md",
       "topics/web/files-capability-identity-creation-context-and-safe-mutation-ownership.md",
