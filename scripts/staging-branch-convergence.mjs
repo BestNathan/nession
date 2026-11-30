@@ -4,7 +4,7 @@
 // Auto-merge when GitHub requires the canonical qualification status; the
 // old qualified merge path remains active until an explicit audited cutover.
 import assert from 'node:assert/strict';
-import {qualify} from './staging-convergence-readiness.mjs';
+import {qualify,assertPromotionIdentityCurrent} from './staging-convergence-readiness.mjs';
 import {armNativeAutoMerge,publishQualificationStatus,isQualificationRequired,
   QUALIFICATION_CONTEXT}
   from './staging-convergence-automerge.mjs';
@@ -960,11 +960,30 @@ function reconcile(plan) {
           (sync&&!pinnedAncestor)||(!sync&&liveMain!==plan.main_sha)) {
         reject('stale or divergent sources before qualification: '+lane.branch);
       }
+      // A promotion may not rely on identity evidence read before the PR
+      // checks/merge window. Re-read the newest receipt and current GitOps
+      // target immediately before publishing required qualification or
+      // merging; a superseded receipt or changed target is never a stale Pass.
+      if(!sync){
+        const identityRecheck=assertPromotionIdentityCurrent({laneSha:lane.sha,
+          environmentId:lane.branch,expected:decision.identity});
+        if(!identityRecheck.ok){
+          record.outcome='BLOCKED';
+          record.reason=identityRecheck.reason;
+          if(nativeAuto)publishQualificationStatus(repo,expectedHead,'failure',
+            'Convergence qualification denied: '+identityRecheck.reason);
+          results.push(record);
+          continue;
+        }
+        record.identity=identityRecheck.evidence;
+      }
       if(nativeAuto){
         if(!isQualificationRequired(repo,base))
           reject('GitHub required qualification removed before status success');
         publishQualificationStatus(repo,expectedHead,'success',
-          'Exact-head CI, source/Issue acceptance and deployment qualified');
+          'Exact-head CI, source/Issue acceptance and '+
+          (record.identity?record.identity.execution_id+' ':'')+
+          'four-role deployment identity qualified');
         record.outcome='AUTO_MERGE_QUALIFIED';
         record.required_context=QUALIFICATION_CONTEXT;
       }else{
