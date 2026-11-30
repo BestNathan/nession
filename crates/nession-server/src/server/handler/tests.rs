@@ -1934,7 +1934,7 @@ fn the_session_resolver_refuses_a_scoped_id_rather_than_splitting_it() {
         "work",
         "srv_0123456789abcdef0123456789abcdef",
         "$42",
-        None,
+        Some("0f14a5f7-6f2e-4f4b-9a4c-2d3f6c1b8e90".to_string()),
     );
     let id = nession_protocol::contracts::session::v1::encode_session_id(&scoped)
         .expect("encode scoped");
