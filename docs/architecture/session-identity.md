@@ -57,20 +57,22 @@ must not `split(':')` for routing.
 - **Scoped** encodes a versioned compact JSON object in URL-safe base64 without
   padding, prefixed `s1_`. It is opaque to clients, deterministic for the same
   route, and distinct for equal display/native ids on different servers.
-- A value with the `s1_` prefix must decode completely. Bad base64, malformed
-  JSON, an unknown field (including any path-like key), an unsupported version,
-  an invalid scope or a missing scope is a **typed refusal** — never a fallback
-  to the legacy split and never a silent rebinding.
+- A value in the scoped form (the prefix and no `:`) must decode completely.
+  Bad base64, malformed JSON, an unknown field (including any path-like key),
+  an unsupported version, an invalid or missing scope/incarnation is a **typed
+  refusal** — never a fallback to the legacy split and never a silent
+  rebinding.
 - A legacy id without a colon is refused. A scoped id is never accepted by the
   legacy-only parser.
 - The legacy alias resolves only the primary scope (`is_primary_alias_for`);
   it never falls back to a same-name foreign server.
 
 The Agent adapter (`nession-agent` `session::identity`) resolves legacy ids and
-refuses scoped ids until the per-server runtime can route them; the Agent's
-`extract_session_name` compatibility adapter leaves a refused id untouched
-rather than inventing a name. The Server's `session_agent_and_name` uses the
-same codec and refuses scoped ids until the routing slice lands.
+refuses scoped ids until the per-server runtime can route them. The legacy
+`extract_session_name` handler adapter uses it and returns the empty name for a
+bare/scoped value, so the handler answers "not found" instead of inventing a
+target. The Server's `session_agent_and_name` uses the same codec and refuses
+scoped ids until the routing slice lands.
 
 ## Protocol compatibility
 
@@ -87,13 +89,17 @@ Version*):
 
 Older peers ignore unknown optional fields; older Agents omit them. Generated
 Web bindings are regenerated from the Rust contracts (`just codegen`), not
-edited by hand. The Server preserves a known scope on a same-incarnation
-inventory frame that omits it and inherits nothing across a replacement
-incarnation. An Activity level that names a server scope is applied only to
-that exact scope — including a level held before its inventory row is
-admitted; a legacy/primary level keeps the existing incarnation fence. A
-forced inventory refresh preserves a known scope for the same incarnation just
-as an incremental update does.
+edited by hand. **This slice does not admit scoped inventory**: the Server
+refuses an inventory/`gone` frame carrying either scope field (and skips such
+rows in a force refresh) until the per-server routing slice, because the
+registry is still keyed by the legacy alias and two servers' same-name rows
+would collapse. The scope pair is validated atomically; a half-scope is
+normalized to none and never recombined across frames. The Server preserves a
+known scope on a same-incarnation frame that omits it and inherits nothing
+across a replacement incarnation; a forced refresh does the same. An Activity
+level that names a server scope is applied only to that exact scope — including
+a level held before its inventory row is admitted (the hold is keyed by scope);
+a legacy/primary level keeps the existing incarnation fence.
 
 ## Database compatibility
 
@@ -122,8 +128,10 @@ runtime key. That migration is the consumer slice of #4601. Audit baseline:
 | Agent `EnvManager` state directories | sanitized Session name | later slice; ambiguous legacy dirs stay read-only |
 | Session metadata store | `@nession_instance_id` UUID | already instance-fenced |
 | Claude binding/history files | Session name + instance UUID | already instance-fenced |
-| Server `SessionRegistry` / DB primary key | `agent_id:session_name` | preserved for primary; scope columns additive |
-| Server Activity commit/pending | `(session_id, instance_id)` + optional scope fence | scope fence added |
+| Server `SessionRegistry` / DB primary key | `agent_id:session_name` | preserved for primary; scope columns additive; scoped inventory refused until slice C |
+| Server Activity commit/pending | `(session_id, instance_id, scope?)` + `ActivityFence` | scope fence added; held levels are scope-keyed |
+| Server raw `split_once(':')` resolvers | attach, relay begin, env query, project set, kill, capture-preview, processes, sandbox/metadata targets, create fallback | **unmigrated** (slice D); they never see a scoped id before slice C |
+| Agent id construction | `format!("{agent_id}:{name}")` in websocket list/resize/create, activity, Server MCP | **unmigrated** (slice D) |
 | Web metadata/cache/runtime registry | `session_id` + `instance_id` | primary safe; scoped ids use the codec in the consumer slice |
 | CLI/MCP attach/kill/status | legacy `agent:name` parsing | consumer slice |
 | Terminal stream/relay/P2P payloads | bare Session name | consumer slice |

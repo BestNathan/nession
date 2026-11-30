@@ -70,7 +70,37 @@ mod tests {
             SessionRouteError::InvalidScopedSessionId(_)
         ));
         assert!(!id.contains("work"), "the scoped id is opaque");
-        assert_eq!(decode_wire_id(&id).expect("decode").into_route(), route);
+        let identity = decode_wire_id(&id)
+            .expect("decode")
+            .scoped_identity()
+            .expect("scoped identity")
+            .clone();
+        assert_eq!(identity.route_with_name("work"), route);
+    }
+
+    #[test]
+    fn a_legacy_agent_id_beginning_with_the_scoped_prefix_still_resolves() {
+        assert_eq!(
+            legacy_session_name("s1_agent:work").expect("legacy"),
+            "work"
+        );
+    }
+
+    #[test]
+    fn a_rename_does_not_change_the_scoped_wire_id() {
+        use nession_protocol::contracts::session::v1::{encode_session_id, ScopedSessionIdentity};
+        let identity = ScopedSessionIdentity {
+            agent_id: "agent-a".to_string(),
+            server_instance_id: "srv_0123456789abcdef0123456789abcdef".to_string(),
+            native_session_id: "$42".to_string(),
+            session_instance_id: "0f14a5f7-6f2e-4f4b-9a4c-2d3f6c1b8e90".to_string(),
+        };
+        let before = identity.route_with_name("work");
+        let after = identity.route_with_name("renamed");
+        assert_eq!(
+            encode_session_id(&before).expect("before"),
+            encode_session_id(&after).expect("after")
+        );
     }
 
     #[test]

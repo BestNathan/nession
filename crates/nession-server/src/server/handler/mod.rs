@@ -1495,6 +1495,15 @@ fn parse_agent_sessions(
                     if name.is_empty() {
                         return None;
                     }
+                    // Scoped inventory is not admitted until per-server routing
+                    // (#4601): skip the row rather than collapse two servers
+                    // under one legacy key. The Agent re-reports after the
+                    // routing slice enables it.
+                    if s.get("server_instance_id").is_some()
+                        || s.get("native_session_id").is_some()
+                    {
+                        return None;
+                    }
                     let attached_clients = u32::try_from(
                         s.get("attached_clients")
                             .and_then(serde_json::Value::as_u64)
@@ -1541,16 +1550,9 @@ fn parse_agent_sessions(
                             .and_then(serde_json::Value::as_str)
                             .filter(|id| !id.is_empty())
                             .map(std::string::ToString::to_string),
-                        server_instance_id: s
-                            .get("server_instance_id")
-                            .and_then(serde_json::Value::as_str)
-                            .filter(|id| !id.is_empty())
-                            .map(std::string::ToString::to_string),
-                        native_session_id: s
-                            .get("native_session_id")
-                            .and_then(serde_json::Value::as_str)
-                            .filter(|id| !id.is_empty())
-                            .map(std::string::ToString::to_string),
+                        // Scoped frames are skipped above.
+                        server_instance_id: None,
+                        native_session_id: None,
                         metadata: s
                             .get("metadata")
                             .cloned()

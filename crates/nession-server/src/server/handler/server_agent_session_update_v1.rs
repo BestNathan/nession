@@ -36,6 +36,32 @@ impl ConnectionHandler {
 
         let session_id = format!("{agent_id}:{session_name}");
 
+        // Scoped inventory is not admitted until the per-server routing slice:
+        // the registry is keyed by the legacy alias, so accepting two servers'
+        // same-name frames would collapse them. Refuse the whole frame (a
+        // partial row update is worse) and leave the previous row untouched.
+        let server_scope = payload
+            .get("server_instance_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|scope| !scope.is_empty());
+        let native_scope = payload
+            .get("native_session_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|scope| !scope.is_empty());
+        if server_scope.is_some() || native_scope.is_some() {
+            warn!(
+                "refusing scoped Session inventory for {} until per-server routing is enabled \
+                 (valid_pair={})",
+                session_id,
+                nession_protocol::contracts::session::v1::validate_session_scope(
+                    server_scope,
+                    native_scope
+                )
+                .is_ok()
+            );
+            return Ok(HandlerAction::Reply(None));
+        }
+
         if status_str == "gone" {
             info!("Session {} removed (agent: {})", session_name, agent_id);
             self.session_registry.remove(&session_id).await;
@@ -100,16 +126,9 @@ impl ConnectionHandler {
                 .and_then(serde_json::Value::as_str)
                 .filter(|id| !id.is_empty())
                 .map(std::string::ToString::to_string),
-            server_instance_id: payload
-                .get("server_instance_id")
-                .and_then(serde_json::Value::as_str)
-                .filter(|id| !id.is_empty())
-                .map(std::string::ToString::to_string),
-            native_session_id: payload
-                .get("native_session_id")
-                .and_then(serde_json::Value::as_str)
-                .filter(|id| !id.is_empty())
-                .map(std::string::ToString::to_string),
+            // A scoped frame is refused above; this path is legacy-only.
+            server_instance_id: None,
+            native_session_id: None,
             // An incremental state report carries no metadata summary; the
             // registry preserves the last one for the same incarnation.
             metadata: None,

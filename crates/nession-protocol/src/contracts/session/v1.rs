@@ -2874,19 +2874,31 @@ impl SessionRoute {
     }
 
     /// Validate the route's shape and bounded field formats.
+    ///
+    /// A scoped route must carry its durable incarnation: the server/native
+    /// pair alone is reused after a kill/recreate, so it is not an identity.
     pub fn validate(&self) -> Result<(), SessionRouteError> {
         validate_route_name("agent_id", &self.agent_id)?;
         validate_route_name("session_name", &self.session_name)?;
+        if self.agent_id.contains(':') {
+            return Err(SessionRouteError::InvalidAgentId(self.agent_id.clone()));
+        }
         match (&self.server_instance_id, &self.native_session_id) {
             (None, None) => {}
             (Some(server), Some(native)) => {
                 validate_server_instance_id(server)?;
                 validate_native_session_id(native)?;
+                let Some(instance) = &self.session_instance_id else {
+                    return Err(SessionRouteError::MissingSessionInstanceId);
+                };
+                validate_session_instance_id(instance)?;
             }
             _ => return Err(SessionRouteError::IncompleteScope),
         }
-        if let Some(instance) = &self.session_instance_id {
-            validate_session_instance_id(instance)?;
+        if self.server_instance_id.is_none() {
+            if let Some(instance) = &self.session_instance_id {
+                validate_session_instance_id(instance)?;
+            }
         }
         Ok(())
     }
@@ -2915,6 +2927,13 @@ pub enum SessionRouteError {
     /// The server instance id is not the opaque `srv_…` form.
     #[error("invalid server instance id: {0}")]
     InvalidServerInstanceId(String),
+    /// A scoped route has no durable incarnation, so its identity would be
+    /// reusable after a kill/recreate.
+    #[error("a scoped Session route requires a durable session_instance_id")]
+    MissingSessionInstanceId,
+    /// A legacy alias cannot carry an incarnation; encoding one would drop it.
+    #[error("a legacy Session id cannot carry a session_instance_id")]
+    LegacyRouteCarriesIncarnation,
     /// The native tmux Session id is not `$<digits>`.
     #[error("invalid native tmux Session id: {0}")]
     InvalidNativeSessionId(String),
@@ -2932,27 +2951,71 @@ pub enum SessionRouteError {
     MalformedLegacySessionId(String),
 }
 
+/// The stable, name-free identity carried by a scoped wire id (#4601).
+///
+/// A rename changes only the display label; this identity must not. The
+/// durable incarnation is part of it, so a kill/recreate of the same native
+/// id is a different identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScopedSessionIdentity {
+    /// The owning Agent.
+    pub agent_id: String,
+    /// The verified opaque tmux server instance.
+    pub server_instance_id: String,
+    /// tmux's native Session id (`$N`) scoped to that server.
+    pub native_session_id: String,
+    /// The durable tmux Session incarnation (`@nession_instance_id`).
+    pub session_instance_id: String,
+}
+
+impl ScopedSessionIdentity {
+    /// Validate this identity's bounded formats.
+    pub fn validate(&self) -> Result<(), SessionRouteError> {
+        validate_route_name("agent_id", &self.agent_id)?;
+        if self.agent_id.contains(':') {
+            return Err(SessionRouteError::InvalidAgentId(self.agent_id.clone()));
+        }
+        validate_server_instance_id(&self.server_instance_id)?;
+        validate_native_session_id(&self.native_session_id)?;
+        validate_session_instance_id(&self.session_instance_id)
+    }
+
+    /// Combine this identity with a display name to form a typed route.
+    pub fn route_with_name(&self, session_name: impl Into<String>) -> SessionRoute {
+        SessionRoute {
+            agent_id: self.agent_id.clone(),
+            session_name: session_name.into(),
+            server_instance_id: Some(self.server_instance_id.clone()),
+            native_session_id: Some(self.native_session_id.clone()),
+            session_instance_id: Some(self.session_instance_id.clone()),
+        }
+    }
+}
+
 /// A decoded Session id.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DecodedSessionId {
     /// The legacy primary alias.
     Legacy(SessionRoute),
-    /// A scoped opaque id.
-    Scoped(SessionRoute),
+    /// A scoped opaque id's stable identity; the display name is resolved by
+    /// the authoritative inventory, never carried by the id.
+    Scoped(ScopedSessionIdentity),
 }
 
 impl DecodedSessionId {
-    /// The route, whichever wire form it arrived in.
-    pub fn into_route(self) -> SessionRoute {
+    /// The legacy route, when this is the primary alias.
+    pub fn legacy_route(&self) -> Option<&SessionRoute> {
         match self {
-            Self::Legacy(route) | Self::Scoped(route) => route,
+            Self::Legacy(route) => Some(route),
+            Self::Scoped(_) => None,
         }
     }
 
-    /// The route by reference.
-    pub fn route(&self) -> &SessionRoute {
+    /// The scoped identity, when this is a scoped id.
+    pub fn scoped_identity(&self) -> Option<&ScopedSessionIdentity> {
         match self {
-            Self::Legacy(route) | Self::Scoped(route) => route,
+            Self::Scoped(identity) => Some(identity),
+            Self::Legacy(_) => None,
         }
     }
 }
@@ -2968,37 +3031,46 @@ pub fn is_scoped_session_id(value: &str) -> bool {
 
 /// Encode the canonical wire id for a route.
 ///
-/// Legacy routes keep the exact `agent_id:session_name` spelling, so existing
-/// persistent ids and associations continue to resolve. Scoped routes encode
-/// a versioned compact JSON object in URL-safe base64 without padding; the id
-/// is opaque to clients but stable for the same route.
+/// A legacy route keeps the exact `agent_id:session_name` spelling, so existing
+/// persistent ids and associations continue to resolve. A scoped route encodes
+/// only stable identity — agent, verified server, native Session id and
+/// incarnation — in versioned compact JSON under the `s1_` prefix. The display
+/// name is deliberately **not** in the id: renaming a tmux Session must not
+/// change its identity. The id is opaque to clients but stable for the same
+/// identity and distinct for a different server/native/incarnation.
 pub fn encode_session_id(route: &SessionRoute) -> Result<String, SessionRouteError> {
     route.validate()?;
     if route.is_scoped() {
-        let wire = ScopedSessionIdWire {
+        let identity = ScopedSessionIdWire {
             v: SESSION_ROUTE_WIRE_VERSION,
-            agent_id: &route.agent_id,
-            session_name: &route.session_name,
-            server_instance_id: route.server_instance_id.as_deref().unwrap_or_default(),
-            native_session_id: route.native_session_id.as_deref().unwrap_or_default(),
-            session_instance_id: route.session_instance_id.as_deref(),
+            agent_id: route.agent_id.clone(),
+            server_instance_id: route.server_instance_id.clone().unwrap_or_default(),
+            native_session_id: route.native_session_id.clone().unwrap_or_default(),
+            session_instance_id: route.session_instance_id.clone().unwrap_or_default(),
         };
-        let json = serde_json::to_vec(&wire)
+        let json = serde_json::to_vec(&identity)
             .map_err(|error| SessionRouteError::InvalidScopedSessionId(error.to_string()))?;
         Ok(format!(
             "{SCOPED_SESSION_ID_PREFIX}{}",
             URL_SAFE_NO_PAD.encode(json)
         ))
     } else {
+        if route.session_instance_id.is_some() {
+            return Err(SessionRouteError::LegacyRouteCarriesIncarnation);
+        }
         Ok(format!("{}:{}", route.agent_id, route.session_name))
     }
 }
 
-/// Decode a Session id into its canonical typed route.
+/// Decode a Session id into its canonical typed value.
 ///
-/// A value with the scoped prefix must decode completely; any failure is a
-/// typed refusal, never a fallback to the legacy split. A legacy value splits
-/// on the **first** colon only, so a Session name may contain colons.
+/// Decoding is **parsing, not authorization**: a well-formed scoped id is not
+/// proof that the Server issued it or that the target exists. A resolver must
+/// check the authoritative inventory/permission before acting.
+///
+/// A value with the scoped form must decode completely; any failure is a typed
+/// refusal, never a fallback to the legacy split. A legacy value splits on the
+/// **first** colon only, so a Session name may contain colons.
 pub fn decode_session_id(value: &str) -> Result<DecodedSessionId, SessionRouteError> {
     if is_scoped_session_id(value) {
         let payload = value
@@ -3012,15 +3084,14 @@ pub fn decode_session_id(value: &str) -> Result<DecodedSessionId, SessionRouteEr
         if wire.v != SESSION_ROUTE_WIRE_VERSION {
             return Err(SessionRouteError::UnsupportedScopedSessionIdVersion(wire.v));
         }
-        let route = SessionRoute {
-            agent_id: wire.agent_id.to_string(),
-            session_name: wire.session_name.to_string(),
-            server_instance_id: Some(wire.server_instance_id.to_string()),
-            native_session_id: Some(wire.native_session_id.to_string()),
-            session_instance_id: wire.session_instance_id.map(str::to_string),
+        let identity = ScopedSessionIdentity {
+            agent_id: wire.agent_id,
+            server_instance_id: wire.server_instance_id,
+            native_session_id: wire.native_session_id,
+            session_instance_id: wire.session_instance_id,
         };
-        route.validate()?;
-        return Ok(DecodedSessionId::Scoped(route));
+        identity.validate()?;
+        return Ok(DecodedSessionId::Scoped(identity));
     }
     let (agent_id, session_name) = value
         .split_once(':')
@@ -3046,16 +3117,33 @@ pub fn parse_legacy_session_id(value: &str) -> Result<SessionRoute, SessionRoute
     }
 }
 
+/// Validate a server/native scope pair without building a full route.
+///
+/// `None`/`None` is the legacy primary form. Any other mix is refused: the two
+/// fields are one scope, and accepting half of it would let a consumer
+/// recombine halves from different frames.
+pub fn validate_session_scope(
+    server_instance_id: Option<&str>,
+    native_session_id: Option<&str>,
+) -> Result<(), SessionRouteError> {
+    match (server_instance_id, native_session_id) {
+        (None, None) => Ok(()),
+        (Some(server), Some(native)) => {
+            validate_server_instance_id(server)?;
+            validate_native_session_id(native)
+        }
+        _ => Err(SessionRouteError::IncompleteScope),
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct ScopedSessionIdWire<'a> {
+struct ScopedSessionIdWire {
     v: u32,
-    agent_id: &'a str,
-    session_name: &'a str,
-    server_instance_id: &'a str,
-    native_session_id: &'a str,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    session_instance_id: Option<&'a str>,
+    agent_id: String,
+    server_instance_id: String,
+    native_session_id: String,
+    session_instance_id: String,
 }
 
 fn validate_route_name(field: &'static str, value: &str) -> Result<(), SessionRouteError> {

@@ -104,6 +104,14 @@ const PENDING_ACTIVITY_LIMIT: usize = 256;
 /// incarnation/epoch/generation fences — when the authoritative inventory
 /// admits the row. Keyed by `(session_id, instance_id)` so a level observed for
 /// one incarnation can never be applied to another.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PendingActivityKey {
+    session_id: String,
+    instance_id: String,
+    /// The scope the level named; `None` is a legacy/primary level.
+    server_instance_id: Option<String>,
+}
+
 struct PendingActivity {
     agent_id: String,
     /// Server scope the level named, when it named one. A scoped held level
@@ -121,7 +129,7 @@ pub struct SessionRegistry {
     /// (#4291). Decided under the same Agent/lifecycle guards and the sessions
     /// write lock as the admission itself, so a hold and its replay cannot
     /// interleave with a newer report.
-    pending_activity: Mutex<HashMap<(String, String), PendingActivity>>,
+    pending_activity: Mutex<HashMap<PendingActivityKey, PendingActivity>>,
     /// One lifecycle lock per Session id (#2848).
     ///
     /// A Session's live report, creation claim, removal and stale-row
@@ -319,6 +327,7 @@ impl SessionRegistry {
     }
 
     pub async fn update_session(&self, mut session: SessionInfo) {
+        normalize_identity_scope(&mut session);
         // Ordered before the per-Session guard: a force-refresh holds this
         // Agent guard for its whole projection, so a live report either
         // commits before the refresh captures its generation (and invalidates
@@ -475,7 +484,11 @@ impl SessionRegistry {
             .pending_activity
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let key = (session_id.to_string(), fence.instance_id.to_string());
+        let key = PendingActivityKey {
+            session_id: session_id.to_string(),
+            instance_id: fence.instance_id.to_string(),
+            server_instance_id: fence.server_instance_id.map(str::to_string),
+        };
         if let Some(held) = pending.get(&key) {
             if held.epoch == epoch && generation <= held.generation {
                 return false;
@@ -512,11 +525,26 @@ impl SessionRegistry {
             .pending_activity
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let matching = session
-            .instance_id
-            .as_ref()
-            .and_then(|instance| pending.remove(&(session.session_id.clone(), instance.clone())));
-        pending.retain(|(sid, _), _| sid != &session.session_id);
+        let matching = session.instance_id.as_ref().and_then(|instance| {
+            let exact = PendingActivityKey {
+                session_id: session.session_id.clone(),
+                instance_id: instance.clone(),
+                server_instance_id: session.server_instance_id.clone(),
+            };
+            pending.remove(&exact).or_else(|| {
+                // A legacy level (no scope) keeps the incarnation-only rule
+                // when the admitted row is scoped; a scoped level never falls
+                // back to a legacy row.
+                session.server_instance_id.as_ref().and_then(|_| {
+                    pending.remove(&PendingActivityKey {
+                        session_id: session.session_id.clone(),
+                        instance_id: instance.clone(),
+                        server_instance_id: None,
+                    })
+                })
+            })
+        });
+        pending.retain(|key, _| key.session_id != session.session_id);
         let Some(held) = matching else {
             return;
         };
@@ -545,7 +573,7 @@ impl SessionRegistry {
             .pending_activity
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        pending.retain(|(sid, _), _| sid != session_id);
+        pending.retain(|key, _| key.session_id != session_id);
     }
 
     /// Register only the create-time placeholder, without overwriting an
@@ -817,6 +845,7 @@ impl SessionRegistry {
             // the same incarnation, so a refresh cannot clear a newer
             // observation (#3804).
             for session in &mut incoming {
+                normalize_identity_scope(session);
                 if let Some(previous) = sessions.get(&session.session_id) {
                     preserve_activity(previous, session);
                     // The same rule for the metadata summary (#4405): an
@@ -935,17 +964,36 @@ fn session_info_from_row(row: crate::db::SessionRow) -> SessionInfo {
 /// missing previous instance id is a legacy row and cannot be proven the same.
 /// Carry a verified server scope onto a same-incarnation inventory row.
 ///
+/// A scope is one pair: a frame carrying half of it is normalized to none
+/// rather than persisted or recombined with another frame (#4601).
+fn normalize_identity_scope(session: &mut SessionInfo) {
+    if session.server_instance_id.is_some() != session.native_session_id.is_some() {
+        session.server_instance_id = None;
+        session.native_session_id = None;
+    }
+}
+
+/// Carry a verified server scope onto a same-incarnation inventory row.
+///
 /// A frame that omits the scope (a legacy Agent, or one that has not observed
 /// it yet) must not erase a known answer for the same incarnation; a different
-/// incarnation inherits nothing (#4601).
+/// incarnation inherits nothing. A half-scope never recombines with another
+/// frame (#4601).
 fn preserve_identity_scope(previous: &SessionInfo, next: &mut SessionInfo) {
-    if previous.instance_id.is_some() && previous.instance_id == next.instance_id {
-        if next.server_instance_id.is_none() {
-            next.server_instance_id = previous.server_instance_id.clone();
-        }
-        if next.native_session_id.is_none() {
-            next.native_session_id = previous.native_session_id.clone();
-        }
+    let has_any = next.server_instance_id.is_some() || next.native_session_id.is_some();
+    let has_both = next.server_instance_id.is_some() && next.native_session_id.is_some();
+    if has_any && !has_both {
+        // A half-scope is invalid; never recombine halves from two frames.
+        next.server_instance_id = None;
+        next.native_session_id = None;
+    }
+    if next.server_instance_id.is_none()
+        && next.native_session_id.is_none()
+        && previous.instance_id.is_some()
+        && previous.instance_id == next.instance_id
+    {
+        next.server_instance_id = previous.server_instance_id.clone();
+        next.native_session_id = previous.native_session_id.clone();
     }
 }
 
@@ -2060,5 +2108,37 @@ mod tests {
             sorted_ids(&reg).await,
             sorted_ids(&reloaded).await
         );
+    }
+
+    #[tokio::test]
+    async fn a_force_refresh_preserves_a_same_incarnation_scope() {
+        let scope = "srv_0123456789abcdef0123456789abcdef";
+        let reg = new_registry().await;
+        let mut scoped = make_session("a1", "dev");
+        scoped.instance_id = Some("inc-1".to_string());
+        scoped.server_instance_id = Some(scope.to_string());
+        scoped.native_session_id = Some("$42".to_string());
+        reg.update_session(scoped.clone()).await;
+
+        let mut bare = scoped.clone();
+        bare.server_instance_id = None;
+        bare.native_session_id = None;
+        let generation = reg.agent_generation("a1");
+        reg.replace_agent_sessions("a1", vec![bare], generation)
+            .await;
+        let stored = reg.get("a1:dev").await.expect("session");
+        assert_eq!(stored.server_instance_id.as_deref(), Some(scope));
+        assert_eq!(stored.native_session_id.as_deref(), Some("$42"));
+
+        let mut replacement = scoped.clone();
+        replacement.instance_id = Some("inc-2".to_string());
+        replacement.server_instance_id = None;
+        replacement.native_session_id = None;
+        let generation = reg.agent_generation("a1");
+        reg.replace_agent_sessions("a1", vec![replacement], generation)
+            .await;
+        let stored = reg.get("a1:dev").await.expect("session");
+        assert!(stored.server_instance_id.is_none());
+        assert!(stored.native_session_id.is_none());
     }
 }

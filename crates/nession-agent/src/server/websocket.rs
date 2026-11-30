@@ -371,13 +371,15 @@ fn now_timestamp() -> u64 {
     chrono::Utc::now().timestamp().unsigned_abs()
 }
 
-/// Extract the tmux session name from a web UI session_id.
-/// Web UI uses "agent_id:session_name" format; strip the prefix if present.
+/// Extract the tmux session name from a legacy web UI session_id.
+///
+/// The canonical codec (#4601) splits on the first colon only and preserves a
+/// name containing colons. A bare name is the P2P `session_name` field, not a
+/// client wire id, and a scoped opaque id is not a name: both are refused
+/// (empty) so the legacy handler answers "not found" instead of guessing a
+/// target. A scoped id is routed only by the per-server slice.
 pub(crate) fn extract_session_name(session_id: &str) -> String {
-    session_id
-        .split_once(':')
-        .map(|(_, name)| name.to_string())
-        .unwrap_or_else(|| session_id.to_string())
+    crate::session::identity::legacy_session_name(session_id).unwrap_or_default()
 }
 
 /// The wire frame for a `terminal.resize`, carrying the stream position it was
@@ -7453,8 +7455,28 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_session_name_without_prefix() {
-        assert_eq!(extract_session_name("mysession"), "mysession");
+    fn test_extract_session_name_without_prefix_is_refused() {
+        // A bare name is the P2P `session_name` field, not a client wire id.
+        // Refusing it prevents a scoped/bare string from becoming a target.
+        assert_eq!(extract_session_name("mysession"), "");
+    }
+
+    #[test]
+    fn test_extract_session_name_refuses_a_scoped_id() {
+        let route = nession_protocol::contracts::session::v1::SessionRoute::scoped(
+            "agent-a",
+            "work",
+            "srv_0123456789abcdef0123456789abcdef",
+            "$42",
+            Some("0f14a5f7-6f2e-4f4b-9a4c-2d3f6c1b8e90".to_string()),
+        );
+        let id =
+            nession_protocol::contracts::session::v1::encode_session_id(&route).expect("encode");
+        assert_eq!(
+            extract_session_name(&id),
+            "",
+            "a scoped id is not a legacy name"
+        );
     }
 
     #[test]
