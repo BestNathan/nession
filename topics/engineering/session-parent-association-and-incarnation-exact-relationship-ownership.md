@@ -5,8 +5,8 @@ topic: engineering
 categories: ["architecture", "session", "identity", "agent", "protocol", "web", "ownership"]
 status: verified
 created_at: 2026-11-30T16:55:06Z
-updated_at: 2026-11-30T16:55:06Z
-sources: ["https://github.com/BestNathan/nession/issues/4729", "https://github.com/BestNathan/nession/pull/4805", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/docs/architecture/session-parent.md", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/crates/nession-protocol/src/contracts/session/v1.rs", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/crates/nession-agent/src/tmux/manager.rs", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/crates/nession-agent/src/tmux/env.rs", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/web/src/product/session/model/sessionRelations.ts", "https://github.com/BestNathan/nession/blob/ebbbe5f13c235d65905d9344ed4757d743cca586/session-parent-4729/index.html"]
+updated_at: 2026-11-30T19:49:58Z
+sources: ["https://github.com/BestNathan/nession/issues/4729", "https://github.com/BestNathan/nession/pull/4805", "https://github.com/BestNathan/nession/blob/ca79926c15193fa544ec3b67f0d60c5d69b64d6e/docs/architecture/session-parent.md", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/crates/nession-protocol/src/contracts/session/v1.rs", "https://github.com/BestNathan/nession/blob/ca79926c15193fa544ec3b67f0d60c5d69b64d6e/crates/nession-agent/src/tmux/manager.rs", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/crates/nession-agent/src/tmux/env.rs", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/web/src/product/session/model/sessionRelations.ts", "https://github.com/BestNathan/nession/blob/ebbbe5f13c235d65905d9344ed4757d743cca586/session-parent-4729/index.html"]
 ---
 
 # Session parent association and incarnation-exact relationship ownership
@@ -39,9 +39,9 @@ and not an authorization decision.
   starts without it. Ordinary identity-guarded compensation applies to a
   failure; duplicate names are refused before any write.
 - **Reserved identity context.** The Agent's launch environment composition
-  injects `NESSSION_SESSION_ID`, `NESSSION_SESSION_INSTANCE_ID` and, only with a
-  declared parent, `NESSSION_PARENT_SESSION_ID` /
-  `NESSSION_PARENT_SESSION_INSTANCE_ID` before workload start. They are context,
+  injects `NESSION_SESSION_ID`, `NESSION_SESSION_INSTANCE_ID` and, only with a
+  declared parent, `NESSION_PARENT_SESSION_ID` /
+  `NESSION_PARENT_SESSION_INSTANCE_ID` before workload start. They are context,
   not credentials; inherited values are withheld, the four keys are reserved by
   the Environment profile policy, and reapply cannot overwrite them.
 - **Existing lists, exact instance.** Agent inventory, Server list/cache,

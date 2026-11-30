@@ -312,7 +312,7 @@
           "session",
           "ownership"
         ],
-        "updated_at": "2026-11-30T16:55:06Z"
+        "updated_at": "2026-11-30T19:49:58Z"
       },
       {
         "title": "Session metadata and display identity ownership",
@@ -344,7 +344,7 @@
           "web",
           "ownership"
         ],
-        "updated_at": "2026-11-30T16:55:06Z"
+        "updated_at": "2026-11-30T19:49:58Z"
       },
       {
         "title": "WebSocket execution budgets and backpressure",

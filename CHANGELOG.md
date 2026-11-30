@@ -1234,3 +1234,17 @@
 - Categories: architecture, agent, ci, security, workflows
 - Reason: Record four-role Staging deployment identity, artifact-vs-runtime proof, exact-source promotion qualification, wake/backfill semantics and the read-only Convergence identity readback after #4798
 - Source: https://github.com/BestNathan/nession/pull/4804
+
+## 2026-11-30T19:49:58Z | update | Session parent association and incarnation-exact relationship ownership
+- Path: topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md
+- Topic: engineering
+- Categories: architecture, session, identity, agent, protocol, web, ownership
+- Reason: Correct the reserved identity context names to the seven-letter NESSION_ prefix used by the #4729 requirement and the Agent constants; the previous text had an extra S
+- Source: https://github.com/BestNathan/nession/issues/4729
+
+## 2026-11-30T19:49:58Z | update | Session environment binding and effective observation
+- Path: topics/engineering/session-environment-binding-and-effective-observation.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, web, security, session, ownership
+- Reason: Correct the reserved #4729 Session context variable names to NESSION_SESSION_ID, NESSION_SESSION_INSTANCE_ID and the two parent variables
+- Source: https://github.com/BestNathan/nession/issues/4729
