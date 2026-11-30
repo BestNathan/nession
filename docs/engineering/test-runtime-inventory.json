@@ -343,7 +343,7 @@
       "file": "crates/nession-agent/src/tmux/discovery.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1291
+      "line": 1297
     },
     {
       "file": "crates/nession-agent/src/tmux/env.rs",
@@ -11221,7 +11221,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/discovery.rs",
-      "line": 1523,
+      "line": 1529,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11230,7 +11230,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/discovery.rs",
-      "line": 1524,
+      "line": 1530,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

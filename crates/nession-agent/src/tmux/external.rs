@@ -135,8 +135,15 @@ fn ops(socket: &std::path::Path) -> TmuxOps {
     )
 }
 
-fn is_excluded(address: &std::path::Path) -> bool {
-    nession_common::test_runtime::is_reserved_test_path(address)
+fn exclusion_reason(
+    registry: &TmuxServerRegistry,
+    address: &std::path::Path,
+) -> Option<crate::tmux::discovery::ExclusionReason> {
+    // The rule that admitted the record owns whether it may still be used.
+    // Re-running only the mandatory Test Runtime fence here would refuse a
+    // fixture the discovery policy intentionally admitted through its
+    // test-only fixture namespace (#4601).
+    registry.policy().exclusion_reason(address)
 }
 
 /// Re-verify an admitted external server immediately before using it.
@@ -156,8 +163,8 @@ async fn verified_record(
         anyhow::bail!("external server is not admitted");
     }
     for alias in std::iter::once(&record.preferred_socket).chain(record.socket_aliases.iter()) {
-        if is_excluded(alias) {
-            anyhow::bail!("external server address is a reserved test resource");
+        if let Some(reason) = exclusion_reason(registry, alias) {
+            anyhow::bail!("external server address is excluded: {reason:?}");
         }
     }
 
@@ -180,8 +187,8 @@ async fn verified_record(
     if server.instance_id != record.instance_id {
         anyhow::bail!("external server identity changed since admission");
     }
-    if is_excluded(&server.canonical_socket) {
-        anyhow::bail!("external server answered on a reserved test resource");
+    if let Some(reason) = exclusion_reason(registry, &server.canonical_socket) {
+        anyhow::bail!("external server answered on an excluded address: {reason:?}");
     }
     Ok((record, server.canonical_socket.clone()))
 }
