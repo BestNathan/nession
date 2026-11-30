@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "340e9442c47cf6ae0e1e9f5377c3ec35413141d3",
+  "run_id": 46526753146,
+  "run_attempt": 1,
+  "plan_digest": "653c539b17b1226b1522310988aa0cb024242c4f25a68056cb109e7e76172dbf",
+  "artifact_digest": "sha256:cec5692abd2be25f1e1635bf4fb394ea3dec18333e012ffb0777cfee530c99f9",
+  "results": [
+    {
+      "id": "fixture-env",
+      "result": "Pass",
+      "discovered": 25,
+      "passed": 25,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 164
+    }
+  ]
+}
