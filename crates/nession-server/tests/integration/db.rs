@@ -274,3 +274,35 @@ async fn reopening_a_migrated_database_keeps_the_scope_columns() {
     );
     assert_eq!(stored.native_session_id.as_deref(), Some("$7"));
 }
+
+#[tokio::test]
+async fn the_identity_migration_is_explicitly_idempotent() {
+    use nession_server::db::migration::Migrator;
+    use sea_orm_migration::MigratorTrait;
+
+    let db = Database::new(":memory:").await.unwrap();
+    // `Database::new` already ran every pending migration. Running the
+    // migrator again (as a second process/open would) must be a no-op and the
+    // additive columns must still be present and usable.
+    Migrator::up(db.connection(), None)
+        .await
+        .expect("first explicit up");
+    Migrator::up(db.connection(), None)
+        .await
+        .expect("second explicit up");
+
+    let mut session = make_session_info("agent1:idempotent", "agent1", "idempotent");
+    session.server_instance_id = Some("srv_0123456789abcdef0123456789abcdef".to_string());
+    session.native_session_id = Some("$1".to_string());
+    db.insert_session(&session, "active").await.unwrap();
+    let stored = db
+        .get_session("agent1:idempotent")
+        .await
+        .unwrap()
+        .expect("row survives");
+    assert_eq!(
+        stored.server_instance_id.as_deref(),
+        Some("srv_0123456789abcdef0123456789abcdef")
+    );
+    assert_eq!(stored.native_session_id.as_deref(), Some("$1"));
+}

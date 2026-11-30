@@ -1716,3 +1716,94 @@ fn the_route_json_carries_no_filesystem_or_process_identity() {
     assert!(!object.keys().any(|key| key.contains("pid")));
     assert!(!object.keys().any(|key| key.contains("socket")));
 }
+
+// ── Mixed-version compatibility fixtures (#4601 SC-03) ──────────────────────
+//
+// An older peer omits the additive scope fields. These fixtures are the
+// compatibility matrix's negative half: absent fields must decode as None,
+// never fail, and never invent a scope.
+
+#[test]
+fn an_older_p2p_session_info_without_scope_decodes() {
+    let old = serde_json::json!({
+        "name": "work",
+        "created_at": 1,
+        "window_count": 1,
+        "attached_clients": 0,
+        "width": 80,
+        "height": 24,
+        "foreground_command": null
+    });
+    let info: SessionInfo = serde_json::from_value(old).expect("legacy SessionInfo");
+    assert!(info.server_instance_id.is_none());
+    assert!(info.native_session_id.is_none());
+    assert_eq!(info.name, "work");
+}
+
+#[test]
+fn an_older_web_session_info_without_scope_decodes() {
+    let old = serde_json::json!({
+        "session_id": "agent-a:work",
+        "agent_id": "agent-a",
+        "session_name": "work",
+        "status": "active",
+        "window_count": 1,
+        "attached_clients": 0,
+        "last_activity": "2026-01-01T00:00:00Z"
+    });
+    let info: WebSessionInfo = serde_json::from_value(old).expect("legacy WebSessionInfo");
+    assert!(info.server_instance_id.is_none());
+    assert!(info.native_session_id.is_none());
+    assert_eq!(info.session_id, "agent-a:work");
+}
+
+#[test]
+fn an_older_inventory_and_activity_payload_without_scope_decodes() {
+    let update = serde_json::json!({
+        "agent_id": "agent-a",
+        "session_name": "work",
+        "status": "active",
+        "window_count": 1,
+        "attached_clients": 0
+    });
+    let update: AgentSessionUpdatePayload =
+        serde_json::from_value(update).expect("legacy inventory payload");
+    assert!(update.server_instance_id.is_none());
+    assert!(update.native_session_id.is_none());
+
+    let activity = serde_json::json!({
+        "agent_id": "agent-a",
+        "session_name": "work",
+        "instance_id": "0f14a5f7-6f2e-4f4b-9a4c-2d3f6c1b8e90",
+        "epoch": "epoch-1",
+        "generation": 1,
+        "state": "idle",
+        "observed_at_ms": 1
+    });
+    let activity: AgentSessionActivityPayload =
+        serde_json::from_value(activity).expect("legacy activity payload");
+    assert!(activity.server_instance_id.is_none());
+}
+
+#[test]
+fn a_new_peer_omitting_the_fields_keeps_the_legacy_meaning_on_the_wire() {
+    // Serializing a legacy route/projection never emits the scope fields: an
+    // old peer receives exactly the shape it already understood.
+    let info = SessionInfo {
+        name: "work".to_string(),
+        created_at: 1,
+        window_count: 1,
+        attached_clients: 0,
+        width: 80,
+        height: 24,
+        foreground_command: None,
+        working_dir: None,
+        instance_id: None,
+        metadata: None,
+        server_instance_id: None,
+        native_session_id: None,
+    };
+    let json = serde_json::to_value(info).expect("serialize");
+    assert!(json.get("server_instance_id").is_none());
+    assert!(json.get("native_session_id").is_none());
+}

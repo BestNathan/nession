@@ -88,6 +88,12 @@ Version*):
 | `AgentSessionUpdatePayload` | `server_instance_id?`, `native_session_id?` |
 | `AgentSessionActivityPayload` | `server_instance_id?` |
 
+The compatibility matrix is proven by fixtures in
+`crates/nession-protocol/src/contracts/session/tests.rs`:
+`an_older_p2p_session_info_without_scope_decodes`,
+`an_older_web_session_info_without_scope_decodes`,
+`an_older_inventory_and_activity_payload_without_scope_decodes`, and
+`a_new_peer_omitting_the_fields_keeps_the_legacy_meaning_on_the_wire`.
 Older peers ignore unknown optional fields; older Agents omit them. Generated
 Web bindings are regenerated from the Rust contracts (`just codegen`), not
 edited by hand. **This slice does not admit scoped inventory**: the Server
