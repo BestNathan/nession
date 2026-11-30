@@ -224,8 +224,9 @@ server into a routable target:
 - The watcher enumerates each admitted server separately. A failed query keeps
   that server's previous rows, and a known-but-unavailable record (socket
   unlinked, server temporarily unverifiable) keeps them too: only a verified
-  retirement or unenrollment removes the rows. Removal is visibility, not a
-  Session kill.
+  retirement or unenrollment removes the rows. A full reconnect re-sync also
+  restates those kept rows, so a lost Server projection does not drop them
+  until the server answers. Removal is visibility, not a Session kill.
 - `agent.attach` and the guarded kill resolve a scoped id through this module
   before touching state; the terminal lease is keyed by the opaque id.
 - Attach-time env snapshots, Sandbox policy, project adoption and managed

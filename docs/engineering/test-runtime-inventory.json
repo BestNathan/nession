@@ -319,7 +319,7 @@
       "file": "crates/nession-agent/src/sync/session_watcher.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 852
+      "line": 878
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
@@ -10988,7 +10988,7 @@
     },
     {
       "file": "crates/nession-agent/src/sync/session_watcher.rs",
-      "line": 1021,
+      "line": 1047,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",

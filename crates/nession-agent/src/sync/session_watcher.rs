@@ -765,6 +765,32 @@ impl SessionWatcher {
                 .retain(|_, row| row.server_instance_id != server_id);
             self.prev_external.extend(current);
         }
+
+        // A full re-sync restates every row the Server may have lost. Rows of
+        // a known-but-unavailable server were not enumerated above, but they
+        // are still the last verified observation: restate them rather than
+        // letting a reconnect drop them until the server answers again.
+        if full {
+            let kept: Vec<ObservedExternal> = self
+                .prev_external
+                .values()
+                .filter(|row| {
+                    !admitted_ids.contains(&row.server_instance_id)
+                        && external_visibility(known.get(&row.server_instance_id))
+                            == ExternalVisibility::Keep
+                })
+                .cloned()
+                .collect();
+            for row in kept {
+                if let Err(error) = self.send_external_update(&row) {
+                    warn!(
+                        server = %row.server_instance_id,
+                        "unavailable external row restatement failed; retrying next poll: {error:#}"
+                    );
+                    break;
+                }
+            }
+        }
     }
 
     #[cfg(unix)]
