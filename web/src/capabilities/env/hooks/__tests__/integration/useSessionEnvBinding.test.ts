@@ -188,6 +188,19 @@ describe('useSessionEnvBinding', () => {
     expect(response?.error).toContain('has not been read');
   });
 
+  it('refuses an explicitly null pinned revision even when a binding is known', async () => {
+    const { result } = renderHook(() => useSessionEnvBinding('s1'));
+    await waitFor(() => expect(result.current.binding).not.toBeNull());
+
+    let response = null as Awaited<ReturnType<typeof result.current.replace>> | null;
+    await act(async () => {
+      response = await result.current.replace([], null);
+    });
+    expect(envApi.setSessionEnvBinding).not.toHaveBeenCalled();
+    expect(response?.success).toBe(false);
+    expect(response?.error).toContain('has not been read');
+  });
+
   it('a transport failure keeps the last valid binding and reports the error', async () => {
     const { result } = renderHook(() => useSessionEnvBinding('s1'));
     await waitFor(() => expect(result.current.binding).not.toBeNull());

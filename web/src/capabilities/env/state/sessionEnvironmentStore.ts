@@ -242,7 +242,10 @@ class SessionEnvironmentStore {
     expectedRevision?: number | null,
   ): Promise<SessionEnvBindingResponse> {
     const entry = this.ensure(sessionId);
-    const base = expectedRevision ?? entry.snapshot.binding?.desired_revision;
+    const base =
+      expectedRevision === undefined
+        ? entry.snapshot.binding?.desired_revision
+        : expectedRevision;
     const refusal = this.mutationRefusal(base);
     if (refusal) {
       return refusal;
@@ -260,7 +263,10 @@ class SessionEnvironmentStore {
     expectedRevision?: number | null,
   ): Promise<SessionEnvBindingResponse> {
     const entry = this.ensure(sessionId);
-    const base = expectedRevision ?? entry.snapshot.binding?.desired_revision;
+    const base =
+      expectedRevision === undefined
+        ? entry.snapshot.binding?.desired_revision
+        : expectedRevision;
     const refusal = this.mutationRefusal(base);
     if (refusal) {
       return refusal;
