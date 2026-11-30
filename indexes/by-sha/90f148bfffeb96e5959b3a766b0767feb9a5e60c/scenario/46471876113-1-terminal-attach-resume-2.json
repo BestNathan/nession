@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 46471876113,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "feat/4601-multi-tmux-discovery",
+    "target_sha": "90f148bfffeb96e5959b3a766b0767feb9a5e60c",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/46471876113",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "1bf0d1636ad673944fc77b021218a98a58dcf589d78ab47dc6a425ff76e672a7"
+  },
+  "record": "runs/2026-11-30/46471876113-1/scenario/terminal-attach-resume-2.json",
+  "execution_id": "d29fbc64da8dc27ac0b35dd8e1f1e7938231599976578b29d1965b701d775236"
+}
