@@ -838,7 +838,7 @@ impl SessionRegistry {
         // Swap in-memory state first — it is the live serving path. Same
         // rationale as `update_session`: a slow or failed DB write must not
         // delay visibility.
-        let removed: Vec<String> = {
+        let (removed, preserved_scoped): (Vec<String>, Vec<SessionInfo>) = {
             let mut sessions = self.sessions.write().await;
             // The force-refresh reply carries the Session inventory, not its
             // ephemeral Activity. Carry forward the level already committed for
@@ -862,13 +862,34 @@ impl SessionRegistry {
             }
             let incoming_ids: std::collections::HashSet<&str> =
                 incoming.iter().map(|s| s.session_id.as_str()).collect();
+            // The primary-only refresh reply covers the primary scope only. A
+            // scoped row it does not mention is not proven absent: preserve it
+            // until its own server's watcher publishes a complete answer or a
+            // scoped `gone` frame (#4601). Only unscoped rows are replaced by
+            // this snapshot.
+            let preserved_scoped: Vec<SessionInfo> = sessions
+                .values()
+                .filter(|s| {
+                    s.agent_id == agent_id
+                        && s.server_instance_id.is_some()
+                        && !incoming_ids.contains(s.session_id.as_str())
+                })
+                .cloned()
+                .collect();
             let removed: Vec<String> = sessions
                 .values()
-                .filter(|s| s.agent_id == agent_id && !incoming_ids.contains(s.session_id.as_str()))
+                .filter(|s| {
+                    s.agent_id == agent_id
+                        && s.server_instance_id.is_none()
+                        && !incoming_ids.contains(s.session_id.as_str())
+                })
                 .map(|s| s.session_id.clone())
                 .collect();
             sessions.retain(|_, s| s.agent_id != agent_id);
             for session in &incoming {
+                sessions.insert(session.session_id.clone(), session.clone());
+            }
+            for session in &preserved_scoped {
                 sessions.insert(session.session_id.clone(), session.clone());
             }
             // The snapshot is authoritative for the Agent's whole Session set:
@@ -879,7 +900,7 @@ impl SessionRegistry {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .retain(|_, held| held.agent_id != agent_id);
-            removed
+            (removed, preserved_scoped)
         };
         self.bump_agent_generation(agent_id);
 
@@ -900,10 +921,14 @@ impl SessionRegistry {
 
         // Write through to the DB outside the lock, as one transaction.
         // Failures are logged but non-fatal — the agent is the source of
-        // truth and re-reports.
+        // truth and re-reports. Preserved scoped rows remain part of the
+        // Agent's durable projection: the primary-only reply did not cover
+        // them, so it must not delete them from the DB either (#4601).
+        let mut persisted = incoming;
+        persisted.extend(preserved_scoped);
         if let Err(e) = self
             .db
-            .replace_sessions_for_agent(agent_id, &incoming)
+            .replace_sessions_for_agent(agent_id, &persisted)
             .await
         {
             tracing::error!(
@@ -1076,6 +1101,36 @@ mod tests {
         session.instance_id = Some(instance.to_string());
         reg.update_session(session.clone()).await;
         session
+    }
+
+    #[tokio::test]
+    async fn a_primary_refresh_preserves_scoped_rows_it_did_not_cover() {
+        let reg = new_registry().await;
+        let mut scoped = make_session("a1", "work");
+        scoped.session_id = "s1_c2NvcGVk".to_string();
+        scoped.instance_id = Some("11111111-1111-4111-8111-111111111111".to_string());
+        scoped.server_instance_id = Some("srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string());
+        scoped.native_session_id = Some("$1".to_string());
+        reg.update_session(scoped.clone()).await;
+        reg.update_session(make_session("a1", "work")).await;
+
+        let generation = reg.agent_generation("a1");
+        // A primary-only refresh reply: it enumerates `a1:work` but has no
+        // scoped rows, because the report does not read external servers.
+        let removed = reg
+            .replace_agent_sessions("a1", vec![make_session("a1", "work")], generation)
+            .await;
+        assert!(
+            removed.is_empty(),
+            "the primary-only refresh must not remove the scoped row: {removed:?}"
+        );
+        assert!(reg.get("s1_c2NvcGVk").await.is_some());
+        assert!(reg.get("a1:work").await.is_some());
+
+        // A scoped gone frame is the authoritative removal for that scope.
+        reg.remove("s1_c2NvcGVk").await;
+        assert!(reg.get("s1_c2NvcGVk").await.is_none());
+        assert!(reg.get("a1:work").await.is_some());
     }
 
     #[tokio::test]

@@ -618,12 +618,39 @@ pub struct SessionSummary {
     pub instance_id: Option<String>,
 }
 
+/// One `list-sessions` row carrying the native tmux Session id.
+///
+/// The native `$N` is only meaningful on the server that returned it; it is
+/// paired with a verified server instance by the caller. Unlike
+/// [`SessionSummary`] this row never reads a Nession user option, so it is
+/// safe on a server Nession does not own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionIdentitySummary {
+    /// tmux's native Session id (`$N`), scoped to its server.
+    pub native_id: String,
+    pub name: String,
+    pub created_at: u64,
+    pub window_count: u32,
+    pub attached_clients: u32,
+    pub width: u16,
+    pub height: u16,
+    pub working_dir: Option<String>,
+    pub foreground_command: Option<String>,
+}
+
 /// The `list-sessions -F` format `list_sessions` parses.
 ///
 /// `|` is the delimiter because tmux converts tab characters in format strings
 /// to underscores. `pane_current_command` is last and the split is capped, so a
 /// `|` inside it stays part of the command instead of shifting the row.
 const SESSION_LIST_FORMAT: &str = "#{session_name}|#{@nession_instance_id}|#{session_created}|#{session_windows}|#{session_attached}|#{window_width}|#{window_height}|#{pane_current_path}|#{pane_current_command}";
+
+/// The `list-sessions -F` format for a server Nession does not own.
+///
+/// It reads the native Session id instead of Nession's user option: an
+/// external server has no Nession metadata and discovery must not create any
+/// by asking for it.
+const SESSION_IDENTITY_LIST_FORMAT: &str = "#{session_id}|#{session_name}|#{session_created}|#{session_windows}|#{session_attached}|#{window_width}|#{window_height}|#{pane_current_path}|#{pane_current_command}";
 
 /// Whether a failed `list-sessions` just means "there are no sessions".
 ///
@@ -655,6 +682,41 @@ fn session_summary_from_line(line: &str) -> Option<SessionSummary> {
         working_dir: (!working_dir.is_empty()).then(|| working_dir.to_string()),
         foreground_command: (!foreground.is_empty()).then(|| foreground.to_string()),
         instance_id: (!instance_id.is_empty()).then(|| instance_id.to_string()),
+    })
+}
+
+/// Whether `value` is a native tmux Session target (`$N`).
+fn is_native_session_id(value: &str) -> bool {
+    value
+        .strip_prefix('$')
+        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Parse one [`SESSION_IDENTITY_LIST_FORMAT`] row.
+///
+/// A row whose native id is not the `$N` form is skipped: it cannot be
+/// addressed exactly, and an invented target is worse than a missing row.
+fn session_identity_summary_from_line(line: &str) -> Option<SessionIdentitySummary> {
+    let parts: Vec<&str> = line.splitn(9, '|').collect();
+    if parts.len() != 9 {
+        return None;
+    }
+    let native_id = parts.first().copied().unwrap_or_default();
+    if !is_native_session_id(native_id) {
+        return None;
+    }
+    let working_dir = parts.get(7).copied().unwrap_or_default();
+    let foreground = parts.get(8).copied().unwrap_or_default();
+    Some(SessionIdentitySummary {
+        native_id: native_id.to_string(),
+        name: parts.get(1).copied().unwrap_or_default().to_string(),
+        created_at: parts.get(2).and_then(|s| s.parse().ok())?,
+        window_count: parts.get(3).and_then(|s| s.parse().ok())?,
+        attached_clients: parts.get(4).and_then(|s| s.parse().ok())?,
+        width: parts.get(5).and_then(|s| s.parse().ok())?,
+        height: parts.get(6).and_then(|s| s.parse().ok())?,
+        working_dir: (!working_dir.is_empty()).then(|| working_dir.to_string()),
+        foreground_command: (!foreground.is_empty()).then(|| foreground.to_string()),
     })
 }
 
@@ -1539,6 +1601,63 @@ impl TmuxOps {
             .collect())
     }
 
+    /// List one server's Sessions **without** the #1225 stale-socket heal.
+    ///
+    /// Discovery/inventory of a server Nession does not own must never unlink
+    /// a candidate socket. Unlike [`Self::list_sessions`], a server that is not
+    /// running is an error here rather than an empty list: the caller is
+    /// observing a server it believed live and must not read "could not ask"
+    /// as "no Sessions".
+    pub async fn list_sessions_observing(&self) -> Result<Vec<SessionSummary>> {
+        let output = tokio::time::timeout(
+            self.list_timeout,
+            self.command
+                .output_observing(&["list-sessions", "-F", SESSION_LIST_FORMAT]),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("tmux command timed out after {:?}", self.list_timeout))??;
+        if !output.status.success() {
+            anyhow::bail!(
+                "tmux list-sessions failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(stdout
+            .lines()
+            .filter_map(session_summary_from_line)
+            .collect())
+    }
+
+    /// List one server's Sessions with their native ids, read-only.
+    ///
+    /// This is the identity query for a server Nession does not own (#4601):
+    /// it never reads or writes Nession user options, never starts a server
+    /// and never heals a stale socket. Any failure is an error; only a
+    /// successful answer can be evidence of a Session list.
+    pub async fn list_sessions_with_ids_observing(&self) -> Result<Vec<SessionIdentitySummary>> {
+        let output = tokio::time::timeout(
+            self.list_timeout,
+            self.command
+                .output_observing(&["list-sessions", "-F", SESSION_IDENTITY_LIST_FORMAT]),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("tmux command timed out after {:?}", self.list_timeout))??;
+        if !output.status.success() {
+            anyhow::bail!(
+                "tmux list-sessions failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(stdout
+            .lines()
+            .filter_map(session_identity_summary_from_line)
+            .collect())
+    }
+
     /// Every Pane the server knows, one row per Session→Window membership.
     ///
     /// This is the identity half of process discovery (#2514): stable Session,
@@ -1638,6 +1757,33 @@ impl TmuxOps {
         if !output.status.success() {
             anyhow::bail!(
                 "Failed to kill session {name}: {} ({})",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(())
+    }
+
+    /// Kill exactly one Session by its native `$N` id, without the stale-socket
+    /// heal.
+    ///
+    /// The caller owns the admission decision; this only refuses a malformed
+    /// id, so a display name can never be reinterpreted as a native target.
+    /// The `$N` form is tmux's exact Session id, not a name-prefix match.
+    pub async fn kill_session_id_observing(&self, native_id: &str) -> Result<()> {
+        if !is_native_session_id(native_id) {
+            anyhow::bail!("refusing a non-native tmux session target");
+        }
+        let output = tokio::time::timeout(
+            self.kill_timeout,
+            self.command
+                .output_observing(&["kill-session", "-t", native_id]),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("tmux command timed out after {:?}", self.kill_timeout))??;
+        if !output.status.success() {
+            anyhow::bail!(
+                "Failed to kill session {native_id}: {} ({})",
                 output.status,
                 String::from_utf8_lossy(&output.stderr).trim()
             );

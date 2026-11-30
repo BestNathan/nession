@@ -42,28 +42,32 @@ impl ConnectionHandler {
             .and_then(|v| v.as_str())
             .unwrap_or("p2p");
 
-        // Parse session_id as "agent_id:session_name"
-        let (agent_id, session_name) = match session_id.split_once(':') {
-            Some((aid, sname)) => (aid.to_string(), sname.to_string()),
-            None => {
-                return Ok(HandlerAction::Reply(Some(WsFrame::Text(
-                    json!({
-                        "msg_type": "server.session.attach",
-                        "id": msg.id,
-                        "timestamp": current_timestamp(),
-                        "payload": {
-                            "status": "error",
-                            "message": "Invalid session_id format. Expected 'agent_id:session_name'"
-                        }
-                    })
-                    .to_string(),
-                ))));
-            }
-        };
+        // Validate the id shape through the one codec before any lookup: a
+        // bare name is not an id, and a malformed scoped id must not be looked
+        // up as if it were a name (#4601).
+        if let Err(error) = nession_protocol::contracts::session::v1::decode_session_id(session_id)
+        {
+            return Ok(HandlerAction::Reply(Some(WsFrame::Text(
+                json!({
+                    "msg_type": "server.session.attach",
+                    "id": msg.id,
+                    "timestamp": current_timestamp(),
+                    "payload": {
+                        "status": "error",
+                        "message": format!(
+                            "Invalid session_id format. Expected 'agent_id:session_name': {error}"
+                        )
+                    }
+                })
+                .to_string(),
+            ))));
+        }
 
-        // Look up the session in the registry
-        let session = self.session_registry.get(session_id).await;
-        if session.is_none() {
+        // Resolve the registry row first: the id is opaque for a scoped
+        // Session (#4601), so the Agent and the route identity come from the
+        // admitted row, never from splitting the string. A legacy id keeps the
+        // `agent_id:session_name` alias and the bare tmux name as its route.
+        let Some(session) = self.session_registry.get(session_id).await else {
             return Ok(HandlerAction::Reply(Some(WsFrame::Text(
                 json!({
                     "msg_type": "server.session.attach",
@@ -76,7 +80,16 @@ impl ConnectionHandler {
                 })
                 .to_string(),
             ))));
-        }
+        };
+        let agent_id = session.agent_id.clone();
+        let (session_name, agent_route) = if session.server_instance_id.is_some() {
+            // The Agent resolves the opaque id to the verified server/native
+            // incarnation. The display name is not routable.
+            (session.session_name.clone(), session_id.to_string())
+        } else {
+            let name = session.session_name.clone();
+            (name.clone(), name)
+        };
 
         // Look up the agent
         let agent = self.agent_registry.get(&agent_id).await;
@@ -208,7 +221,9 @@ impl ConnectionHandler {
                             // identifies which session it describes (the web
                             // client's SessionRuntime gate keys on it).
                             "session_id": session_id,
-                            "session_name": session_name,
+                            // The Agent-side attach identity: opaque for a
+                            // scoped Session, the bare name for a legacy one.
+                            "session_name": agent_route,
                             // Server TCP probe results — the browser shows these
                             // so the user can pick a specific relay endpoint.
                             "addresses": addresses_json,
@@ -257,7 +272,9 @@ impl ConnectionHandler {
                         "agent_address": agent_address,
                         "addresses": addresses_json,
                         "agent_token": agent_token,
-                        "session_name": session_name,
+                        // The Agent-side attach identity: opaque for a scoped
+                        // Session, the bare name for a legacy one.
+                        "session_name": agent_route,
                         "terminal_cols": self.config.terminal_cols,
                         "terminal_web_font_size": self.config.terminal_web_font_size
                     }

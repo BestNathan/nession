@@ -57,17 +57,21 @@ impl ConnectionHandler {
         let session_id = session_id.as_str();
         let guarded = expected_instance_id.is_some();
 
-        let (agent_id, session_name) = match session_id.split_once(':') {
-            Some((aid, sname)) => (aid.to_string(), sname.to_string()),
-            None => {
+        // The id codec is the only parser (#4601): a legacy id yields the
+        // Agent alias, a scoped id yields the owning Agent and no name. The
+        // admitted registry row supplies the actual route identity below.
+        use nession_protocol::contracts::session::v1::{decode_session_id, DecodedSessionId};
+        let fallback_agent = match decode_session_id(session_id) {
+            Ok(DecodedSessionId::Legacy(route)) => route.agent_id,
+            Ok(DecodedSessionId::Scoped(identity)) => identity.agent_id,
+            Err(error) => {
                 return Ok(session_kill_reply(
                     &msg.id,
                     WebSessionKillResponse {
                         success: false,
-                        error: Some(
-                            "Invalid session_id format. Expected 'agent_id:session_name'"
-                                .to_string(),
-                        ),
+                        error: Some(format!(
+                            "Invalid session_id format. Expected 'agent_id:session_name': {error}"
+                        )),
                         error_kind: None,
                     },
                 ));
@@ -76,6 +80,12 @@ impl ConnectionHandler {
 
         // Check session exists in registry
         let session = self.session_registry.get(session_id).await;
+        let agent_id = session
+            .as_ref()
+            .map_or(fallback_agent, |row| row.agent_id.clone());
+        let scoped = session
+            .as_ref()
+            .is_some_and(|row| row.server_instance_id.is_some());
         if session.is_none() {
             let agent = self.agent_registry.get(&agent_id).await;
             match agent {
@@ -132,6 +142,47 @@ impl ConnectionHandler {
                 }
             }
         }
+
+        let Some(session) = session else {
+            return Ok(session_kill_reply(
+                &msg.id,
+                WebSessionKillResponse {
+                    success: false,
+                    error: Some(format!("Session '{session_id}' not found")),
+                    error_kind: guarded.then(|| "not_found".to_string()),
+                },
+            ));
+        };
+        // A scoped route is addressed by its opaque id; the legacy route keeps
+        // the bare tmux name.
+        let session_name = if scoped {
+            if expected_instance_id.is_none() {
+                return Ok(session_kill_reply(
+                    &msg.id,
+                    WebSessionKillResponse {
+                        success: false,
+                        error: Some(
+                            "an externally discovered Session requires expected_instance_id                              to guard the kill"
+                                .to_string(),
+                        ),
+                        error_kind: Some("conflict".to_string()),
+                    },
+                ));
+            }
+            if expected_instance_id.as_deref() != session.instance_id.as_deref() {
+                return Ok(session_kill_reply(
+                    &msg.id,
+                    WebSessionKillResponse {
+                        success: false,
+                        error: Some("the Session incarnation changed".to_string()),
+                        error_kind: Some("conflict".to_string()),
+                    },
+                ));
+            }
+            session_id.to_string()
+        } else {
+            session.session_name.clone()
+        };
 
         let request_id = uuid::Uuid::new_v4().to_string();
 

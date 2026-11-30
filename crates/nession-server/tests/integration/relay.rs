@@ -146,6 +146,8 @@ async fn start_agent(
             )),
             terminal_cols: nession_common::config::DEFAULT_TERMINAL_COLS,
             handshake_policy: Default::default(),
+            #[cfg(unix)]
+            discovery: None,
         },
     )?;
 

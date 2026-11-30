@@ -1143,6 +1143,36 @@ impl TmuxServerRegistry {
             .cloned()
             .collect()
     }
+
+    /// One record by its verified opaque instance id.
+    ///
+    /// The returned record is a snapshot: an operation must still re-verify
+    /// the live server identity before mutating anything.
+    pub fn record_by_instance_id(&self, instance_id: &str) -> Option<ServerRecord> {
+        self.records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .find(|record| record.instance_id.as_str() == instance_id)
+            .cloned()
+    }
+
+    /// External servers this Agent's policy has explicitly admitted.
+    ///
+    /// Admission is the policy's decision, not discovery's: a verified but
+    /// unlisted server stays diagnostic-only and is never returned here.
+    pub fn admitted_external_servers(&self) -> Vec<ServerRecord> {
+        self.records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .filter(|record| {
+                record.class == ServerClass::DiscoveredExternal
+                    && record.state == ServerState::Admitted
+            })
+            .cloned()
+            .collect()
+    }
 }
 
 /// What the record's own process state means for retirement.

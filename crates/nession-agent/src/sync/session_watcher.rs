@@ -5,6 +5,8 @@ use crate::session::activity::{
     contexts_from_tmux, ActivityState, AttentionState, SessionActivityCoordinator,
     SessionActivitySnapshot,
 };
+#[cfg(unix)]
+use crate::tmux::discovery::TmuxServerRegistry;
 use crate::tmux::manager::{SessionInfo, SessionManager};
 use anyhow::Result;
 use nession_protocol::contracts::session::v1::AgentSessionActivityPayload;
@@ -131,8 +133,50 @@ pub struct SessionWatcher {
     published_activity: HashMap<String, PublishedActivity>,
     /// Monotonic per-Session Activity generation, never reused in this process.
     activity_generations: HashMap<String, u64>,
+    /// Read-only server registry for per-server inventory (#4601). Absent on a
+    /// build without discovery or when discovery is disabled.
+    #[cfg(unix)]
+    discovery: Option<Arc<TmuxServerRegistry>>,
+    /// Previously observed external Sessions, keyed by their opaque scoped id.
+    ///
+    /// Server rows are only removed after a **successful** enumeration of that
+    /// exact server, or when the server is no longer admitted. A failed query
+    /// keeps the previous rows and retries.
+    #[cfg(unix)]
+    prev_external: HashMap<String, ObservedExternal>,
     shutdown_tx: mpsc::Sender<()>,
     shutdown_rx: mpsc::Receiver<()>,
+}
+
+/// One observed external Session, with the fields the Server row needs.
+#[cfg(unix)]
+#[derive(Debug, Clone, PartialEq)]
+struct ObservedExternal {
+    /// The opaque scoped id; also the outbox coalescing key.
+    key: String,
+    server_instance_id: String,
+    session: crate::tmux::external::ExternalSession,
+}
+
+#[cfg(unix)]
+impl ObservedExternal {
+    fn status(&self) -> &'static str {
+        if self.session.attached_clients > 0 {
+            "active"
+        } else {
+            "detached"
+        }
+    }
+}
+
+#[cfg(unix)]
+fn external_changed(previous: &ObservedExternal, current: &ObservedExternal) -> bool {
+    previous.session.name != current.session.name
+        || previous.session.window_count != current.session.window_count
+        || previous.session.attached_clients != current.session.attached_clients
+        || previous.session.width != current.session.width
+        || previous.session.height != current.session.height
+        || previous.session.foreground_command != current.session.foreground_command
 }
 
 /// The comparable identity of one Activity level.
@@ -181,9 +225,20 @@ impl SessionWatcher {
             activity_epoch: uuid::Uuid::new_v4().to_string(),
             published_activity: HashMap::new(),
             activity_generations: HashMap::new(),
+            #[cfg(unix)]
+            discovery: None,
+            #[cfg(unix)]
+            prev_external: HashMap::new(),
             shutdown_tx,
             shutdown_rx,
         }
+    }
+
+    /// Attach the read-only server registry used for per-server inventory.
+    #[cfg(unix)]
+    pub fn with_discovery(mut self, discovery: Arc<TmuxServerRegistry>) -> Self {
+        self.discovery = Some(discovery);
+        self
     }
 
     /// Attach the Agent's Session Activity coordinator (#3800).
@@ -396,6 +451,12 @@ impl SessionWatcher {
                 return Ok(());
             }
 
+            // External servers are re-stated from their own verified
+            // enumerations. A server that cannot be asked keeps its previous
+            // rows rather than being published as gone.
+            #[cfg(unix)]
+            self.sync_external(true).await;
+
             // The Server's Activity projection is ephemeral, so a full re-sync
             // restates every level even when it is unchanged. A refused publish
             // keeps the reconnect intent owed just like the inventory above.
@@ -491,6 +552,11 @@ impl SessionWatcher {
             }
         }
 
+        // Per-server external inventory, isolated per server (#4601). A
+        // failure on one server never removes another server's rows.
+        #[cfg(unix)]
+        self.sync_external(false).await;
+
         // Activity is published **after** the inventory (#4291): the Server
         // applies a level only to an admitted Session row, and a level is
         // remembered as published once enqueued. Enqueuing a new Session's
@@ -544,6 +610,158 @@ impl SessionWatcher {
             None,
             crate::connection::SessionUpdateIdentity::default(),
         )
+    }
+
+    /// Publish per-server external inventory (#4601).
+    ///
+    /// Each admitted server is enumerated on its own and its result is
+    /// authoritative for that server only. A failed query never removes a
+    /// row: the previous observation stays and the next poll retries. A
+    /// server that is no longer admitted loses visibility, which is not a
+    /// Session kill.
+    #[cfg(unix)]
+    async fn sync_external(&mut self, full: bool) {
+        let Some(registry) = self.discovery.clone() else {
+            return;
+        };
+        let agent_id = self.handle.agent_id().to_string();
+        let admitted = registry.admitted_external_servers();
+        let admitted_ids: std::collections::HashSet<String> = admitted
+            .iter()
+            .map(|record| record.instance_id.as_str().to_string())
+            .collect();
+
+        // Unenrollment/retirement removes the rows from the Server, not the
+        // native Sessions. A refused enqueue is retried on the next poll.
+        let removed: Vec<String> = self
+            .prev_external
+            .iter()
+            .filter(|(_, row)| !admitted_ids.contains(&row.server_instance_id))
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in removed {
+            let Some(row) = self.prev_external.get(&key).cloned() else {
+                continue;
+            };
+            match self.send_external_gone(&row) {
+                Ok(()) => {
+                    self.prev_external.remove(&key);
+                }
+                Err(error) => warn!(
+                    server = %row.server_instance_id,
+                    "external Session removal publication failed; retrying next poll: {error:#}"
+                ),
+            }
+        }
+
+        for record in admitted {
+            let server_id = record.instance_id.as_str().to_string();
+            let sessions = match crate::tmux::external::list(&registry, &agent_id, &server_id).await
+            {
+                Ok(sessions) => sessions,
+                Err(error) => {
+                    // A query that did not answer is never "no Sessions".
+                    warn!(
+                        server = %server_id,
+                        "external server inventory failed; keeping the previous rows: {error:#}"
+                    );
+                    continue;
+                }
+            };
+
+            let mut current: HashMap<String, ObservedExternal> = HashMap::new();
+            let mut publish_failed = false;
+            for session in sessions {
+                let row = ObservedExternal {
+                    key: session.session_id.clone(),
+                    server_instance_id: server_id.clone(),
+                    session,
+                };
+                let changed = full
+                    || self
+                        .prev_external
+                        .get(&row.key)
+                        .is_none_or(|previous| external_changed(previous, &row));
+                if changed {
+                    if let Err(error) = self.send_external_update(&row) {
+                        warn!(
+                            server = %server_id,
+                            "external Session publication failed; keeping the previous rows: {error:#}"
+                        );
+                        publish_failed = true;
+                        break;
+                    }
+                }
+                current.insert(row.key.clone(), row);
+            }
+            if publish_failed {
+                continue;
+            }
+
+            // Only this server's complete answer proves its own rows absent.
+            let gone: Vec<ObservedExternal> = self
+                .prev_external
+                .values()
+                .filter(|row| {
+                    row.server_instance_id == server_id && !current.contains_key(&row.key)
+                })
+                .cloned()
+                .collect();
+            let mut gone_failed = false;
+            for row in gone {
+                if let Err(error) = self.send_external_gone(&row) {
+                    warn!(
+                        server = %server_id,
+                        "external Session removal publication failed; retrying next poll: {error:#}"
+                    );
+                    gone_failed = true;
+                    break;
+                }
+            }
+            if gone_failed {
+                continue;
+            }
+
+            self.prev_external
+                .retain(|_, row| row.server_instance_id != server_id);
+            self.prev_external.extend(current);
+        }
+    }
+
+    #[cfg(unix)]
+    fn send_external_update(&self, row: &ObservedExternal) -> Result<()> {
+        self.handle
+            .send_session_inventory(crate::connection::SessionInventory {
+                key: &row.key,
+                session_name: &row.session.name,
+                status: row.status(),
+                window_count: row.session.window_count,
+                attached_clients: row.session.attached_clients,
+                foreground_command: row.session.foreground_command.as_deref(),
+                identity: crate::connection::SessionUpdateIdentity {
+                    instance_id: Some(&row.session.session_instance_id),
+                    server_instance_id: Some(&row.session.server_instance_id),
+                    native_session_id: Some(&row.session.native_session_id),
+                },
+            })
+    }
+
+    #[cfg(unix)]
+    fn send_external_gone(&self, row: &ObservedExternal) -> Result<()> {
+        self.handle
+            .send_session_inventory(crate::connection::SessionInventory {
+                key: &row.key,
+                session_name: &row.session.name,
+                status: "gone",
+                window_count: 0,
+                attached_clients: 0,
+                foreground_command: None,
+                identity: crate::connection::SessionUpdateIdentity {
+                    instance_id: Some(&row.session.session_instance_id),
+                    server_instance_id: Some(&row.session.server_instance_id),
+                    native_session_id: Some(&row.session.native_session_id),
+                },
+            })
     }
 
     /// Get a snapshot of the currently tracked sessions (for testing).
@@ -965,7 +1183,7 @@ esac\n";
     }
 
     /// Drain every pending frame as `(msg_type, payload)`.
-    fn drain_frames(frames: &mut OutboxFrames) -> Vec<(String, serde_json::Value)> {
+    pub(super) fn drain_frames(frames: &mut OutboxFrames) -> Vec<(String, serde_json::Value)> {
         let mut drained = Vec::new();
         while let Some(frame) = frames.try_next() {
             let WsMessage::Text(text) = frame else {
@@ -986,7 +1204,7 @@ esac\n";
         drained
     }
 
-    fn of_kind<'a>(
+    pub(super) fn of_kind<'a>(
         drained: &'a [(String, serde_json::Value)],
         msg_type: &str,
     ) -> Vec<&'a serde_json::Value> {
@@ -1726,5 +1944,91 @@ mod publication_failure {
 
         watcher.poll_and_sync().await.expect("idle poll");
         assert!(updates(&mut frames).is_empty());
+    }
+}
+
+/// Per-server inventory test seams (#4601).
+#[cfg(all(test, unix))]
+mod external_inventory {
+    use super::enumeration_failure::{drain_frames, of_kind};
+    use super::{external_changed, ObservedExternal};
+    use crate::connection::ServerClientHandle;
+
+    #[cfg(unix)]
+    fn external_row(key: &str, server: &str, name: &str, attached: u32) -> ObservedExternal {
+        ObservedExternal {
+            key: key.to_string(),
+            server_instance_id: server.to_string(),
+            session: crate::tmux::external::ExternalSession {
+                server_instance_id: server.to_string(),
+                socket: std::path::PathBuf::from("/tmp/fixture.sock"),
+                native_session_id: "$1".to_string(),
+                session_instance_id: "11111111-1111-4111-8111-111111111111".to_string(),
+                session_id: key.to_string(),
+                name: name.to_string(),
+                created_at: 1_000,
+                window_count: 1,
+                attached_clients: attached,
+                width: 80,
+                height: 24,
+                working_dir: None,
+                foreground_command: None,
+            },
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn external_rows_with_equal_names_are_distinct_and_only_real_changes_republish() {
+        let first = external_row("s1_first", "srv_a", "work", 0);
+        let same = first.clone();
+        let other_server = external_row("s1_second", "srv_b", "work", 0);
+        assert_ne!(first.key, other_server.key);
+        assert_eq!(first.session.name, other_server.session.name);
+        assert!(!external_changed(&first, &same));
+        assert!(external_changed(
+            &first,
+            &external_row("s1_first", "srv_a", "renamed", 0)
+        ));
+        assert!(external_changed(
+            &first,
+            &external_row("s1_first", "srv_a", "work", 1)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn scoped_inventory_frames_are_coalesced_per_opaque_id_not_display_name() {
+        let (handle, mut frames) = ServerClientHandle::test_handle(true);
+        for (key, server) in [("s1_first", "srv_a"), ("s1_second", "srv_b")] {
+            handle
+                .send_session_inventory(crate::connection::SessionInventory {
+                    key,
+                    session_name: "work",
+                    status: "detached",
+                    window_count: 1,
+                    attached_clients: 0,
+                    foreground_command: None,
+                    identity: crate::connection::SessionUpdateIdentity {
+                        instance_id: Some("11111111-1111-4111-8111-111111111111"),
+                        server_instance_id: Some(server),
+                        native_session_id: Some("$1"),
+                    },
+                })
+                .expect("enqueue");
+        }
+        let drained = drain_frames(&mut frames);
+        let published = of_kind(&drained, "server.agent.session-update");
+        assert_eq!(
+            published.len(),
+            2,
+            "two same-name scopes must both survive: {published:?}"
+        );
+        let mut scopes: Vec<&str> = published
+            .iter()
+            .filter_map(|payload| payload["server_instance_id"].as_str())
+            .collect();
+        scopes.sort_unstable();
+        assert_eq!(scopes, vec!["srv_a", "srv_b"]);
     }
 }

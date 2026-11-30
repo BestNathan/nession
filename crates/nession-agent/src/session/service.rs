@@ -49,9 +49,26 @@ impl SessionService {
         capture_lines: Option<u32>,
     ) -> Result<AttachedBackend> {
         let tmux = self.tmux.tmux_dep();
+        self.attach_on(&tmux, session_name, width, height, capture_lines)
+            .await
+    }
+
+    /// Attach one Session's terminal backend on an explicit endpoint.
+    ///
+    /// The endpoint is verified by the caller (an admitted external server);
+    /// this only selects the backend mode. Nothing here reaches for the
+    /// process-wide tmux addressing.
+    pub async fn attach_on(
+        &self,
+        tmux: &crate::tmux::ops::TmuxDep,
+        session_name: &str,
+        width: u16,
+        height: u16,
+        capture_lines: Option<u32>,
+    ) -> Result<AttachedBackend> {
         match self.attach_mode {
             AttachMode::Plain => {
-                let (session, output) = PtySession::attach(&tmux, session_name, width, height)?;
+                let (session, output) = PtySession::attach(tmux, session_name, width, height)?;
                 Ok(AttachedBackend::Plain {
                     session: Box::new(session),
                     output,
@@ -59,7 +76,7 @@ impl SessionService {
             }
             AttachMode::Control => {
                 let (session, output, resize, capture) =
-                    ControlModeSession::attach(&tmux, session_name, width, height, capture_lines)
+                    ControlModeSession::attach(tmux, session_name, width, height, capture_lines)
                         .await?;
                 Ok(AttachedBackend::Control {
                     session: Box::new(session),
