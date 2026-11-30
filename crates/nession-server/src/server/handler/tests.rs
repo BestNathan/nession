@@ -1907,3 +1907,53 @@ mod server_session_processes_v1;
 mod server_session_project_v1;
 mod server_session_sandbox_v1;
 mod server_workspace_v1;
+
+// ── Scoped Session id resolution (#4601) ───────────────────────────────────
+
+#[test]
+fn the_session_resolver_uses_the_protocol_codec() {
+    assert_eq!(
+        ConnectionHandler::session_agent_and_name("agent-a:work").expect("legacy"),
+        ("agent-a".to_string(), "work".to_string())
+    );
+    assert_eq!(
+        ConnectionHandler::session_agent_and_name("agent-a:work:logs").expect("colon name"),
+        ("agent-a".to_string(), "work:logs".to_string())
+    );
+    assert!(ConnectionHandler::session_agent_and_name("bare-name").is_err());
+    assert!(ConnectionHandler::session_agent_and_name(":name").is_err());
+    assert!(ConnectionHandler::session_agent_and_name("agent-a:").is_err());
+}
+
+#[test]
+fn the_session_resolver_refuses_a_scoped_id_rather_than_splitting_it() {
+    // A scoped id has no colon; it must be decoded by the per-server route
+    // owner, never reinterpreted as a name by this resolver.
+    let scoped = nession_protocol::contracts::session::v1::SessionRoute::scoped(
+        "agent-a",
+        "work",
+        "srv_0123456789abcdef0123456789abcdef",
+        "$42",
+        None,
+    );
+    let id = nession_protocol::contracts::session::v1::encode_session_id(&scoped)
+        .expect("encode scoped");
+    let error = ConnectionHandler::session_agent_and_name(&id)
+        .expect_err("a scoped id is not routable yet");
+    assert!(error.contains("scoped"), "{error}");
+    for malformed in ["s1_", "s1_!!!", "s1_agent-a:work"] {
+        // The last one is a legacy id whose agent id begins with the prefix;
+        // it resolves as legacy, not scoped.
+        if malformed == "s1_agent-a:work" {
+            assert!(
+                ConnectionHandler::session_agent_and_name(malformed).is_ok(),
+                "a legacy id beginning with the prefix must keep resolving"
+            );
+        } else {
+            assert!(
+                ConnectionHandler::session_agent_and_name(malformed).is_err(),
+                "{malformed} must be refused"
+            );
+        }
+    }
+}
