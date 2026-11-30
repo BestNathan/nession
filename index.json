@@ -224,7 +224,7 @@
           "security",
           "storage"
         ],
-        "updated_at": "2026-11-27T07:10:08Z"
+        "updated_at": "2026-11-30T15:28:17Z"
       },
       {
         "title": "Nession Sandbox policy and execution isolation architecture",
@@ -282,7 +282,7 @@
           "server",
           "protocol"
         ],
-        "updated_at": "2026-11-29T10:01:40Z"
+        "updated_at": "2026-11-30T15:28:17Z"
       },
       {
         "title": "Session Activity ownership",
@@ -297,6 +297,22 @@
           "web"
         ],
         "updated_at": "2026-11-27T15:20:00Z"
+      },
+      {
+        "title": "Session environment binding and effective observation",
+        "description": "One Session-owned Environment Binding with desired, materialized and observed layers; an Agent-authoritative effective-variable read that is value-free by default, reveals only an exact operator allowlist, separates source freshness from runtime convergence, and feeds one Session-keyed Web controller",
+        "path": "topics/engineering/session-environment-binding-and-effective-observation.md",
+        "status": "candidate",
+        "categories": [
+          "architecture",
+          "protocol",
+          "agent",
+          "web",
+          "security",
+          "session",
+          "ownership"
+        ],
+        "updated_at": "2026-11-30T15:28:17Z"
       },
       {
         "title": "Session metadata and display identity ownership",
@@ -610,6 +626,7 @@
       "topics/engineering/nession-sandbox-policy-and-execution-isolation-architecture.md",
       "topics/engineering/nession-websocket-runtime-architecture-and-message-dispatch.md",
       "topics/engineering/session-activity-ownership.md",
+      "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/websocket-execution-budgets-and-backpressure.md",
       "topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md"
     ],
@@ -643,6 +660,7 @@
       "topics/engineering/nession-websocket-runtime-architecture-and-message-dispatch.md",
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
       "topics/engineering/session-activity-ownership.md",
+      "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
       "topics/engineering/websocket-execution-budgets-and-backpressure.md",
       "topics/engineering/websocket-runtime-observability-and-reliability.md",
@@ -771,6 +789,7 @@
       "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md",
       "topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md",
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
+      "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
       "topics/terminal/terminal-tools-capsule-chord-and-command-ownership.md",
       "topics/terminal/web-terminal-emulator-engine-and-component-ownership.md",
@@ -813,6 +832,7 @@
       "topics/engineering/nession-websocket-runtime-architecture-and-message-dispatch.md",
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
       "topics/engineering/session-activity-ownership.md",
+      "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/terminal/terminal-parser-progress-and-exception-reconciliation.md",
       "topics/web/files-capability-identity-creation-context-and-safe-mutation-ownership.md",
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md",
@@ -878,6 +898,7 @@
       "topics/engineering/nession-runtime-directories-and-daemon-process-state-ownership.md",
       "topics/engineering/nession-sandbox-policy-and-execution-isolation-architecture.md",
       "topics/engineering/nession-site-registry-and-split-dns-exposure-contract.md",
+      "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md",
       "topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md",
       "topics/workflows/nession-native-toolchain-oci-release-to-ghcr.md",
@@ -894,6 +915,7 @@
       "topics/engineering/claude-conversation-identity-resolution.md",
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
       "topics/engineering/session-activity-ownership.md",
+      "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
       "topics/web/session-and-project-operation-surface-presentation-by-experience.md"
     ],
@@ -936,6 +958,7 @@
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
       "topics/engineering/session-activity-ownership.md",
+      "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
       "topics/terminal/terminal-parser-progress-and-exception-reconciliation.md",
       "topics/terminal/web-terminal-emulator-engine-and-component-ownership.md",

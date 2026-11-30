@@ -1171,3 +1171,24 @@
 - Categories: architecture, cli, lifecycle, process, release, storage
 - Reason: Link the new client credential-ownership knowledge and state that credential repair is explicit profile reconfiguration, not an upgrade migration
 - Source: https://github.com/BestNathan/nession/issues/4791
+
+## 2026-11-30T15:28:17Z | create | Session environment binding and effective observation
+- Path: topics/engineering/session-environment-binding-and-effective-observation.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, web, security, session, ownership
+- Reason: Record the #4711 effective-environment observation boundary: value-free default, exact Agent allowlist, key provenance, source freshness vs runtime convergence, identity-only invalidations and one Session-keyed Web controller
+- Source: https://github.com/BestNathan/nession/issues/4711
+
+## 2026-11-30T15:28:17Z | update | Nession runtime directories and daemon process state ownership
+- Path: topics/engineering/nession-runtime-directories-and-daemon-process-state-ownership.md
+- Topic: engineering
+- Categories: architecture, cli, lifecycle, process, security, storage
+- Reason: Link the durable Session Environment Binding state to its dedicated observation-boundary article
+- Source: https://github.com/BestNathan/nession/issues/4711
+
+## 2026-11-30T15:28:17Z | update | Project declaration and Workspace location ownership
+- Path: topics/engineering/project-declaration-and-workspace-location-ownership.md
+- Topic: engineering
+- Categories: architecture, project, workspace, session, ownership, server, protocol
+- Reason: State that Project ENV defaults become Session-owned binding state and link the new binding/observation article
+- Source: https://github.com/BestNathan/nession/issues/4711
