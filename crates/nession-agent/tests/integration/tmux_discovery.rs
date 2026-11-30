@@ -13,7 +13,8 @@ use std::time::Duration;
 
 use nession_agent::config::TmuxDiscoveryAdmission;
 use nession_agent::tmux::discovery::{
-    Coverage, DiscoveryPolicy, ExclusionReason, ServerClass, ServerState, TmuxServerRegistry,
+    Coverage, DiscoveryPolicy, ExclusionReason, ScanReport, ServerClass, ServerState,
+    TmuxServerRegistry,
 };
 use nession_tmux::TmuxCommand;
 
@@ -67,6 +68,29 @@ impl Drop for FixtureServer {
     }
 }
 
+/// Scan until the registry settles on the expected observation.
+///
+/// A tmux CLI spawn can exceed one probe deadline under CI load, and the
+/// product's answer to a transient probe failure is a truthful `Unavailable`
+/// record plus a later re-scan — not a claim of absence. These tests assert
+/// that the fixture is *eventually* discovered (and, for exclusion, that the
+/// protected path is never in any pass); they must not assume the first pass
+/// wins a race against a loaded machine (#4810).
+async fn scan_until(
+    registry: &TmuxServerRegistry,
+    deadline: Duration,
+    mut ready: impl FnMut(&TmuxServerRegistry, &ScanReport) -> bool,
+) -> ScanReport {
+    let started = std::time::Instant::now();
+    loop {
+        let report = registry.scan().await;
+        if ready(registry, &report) || started.elapsed() >= deadline {
+            return report;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 fn policy(primary: Option<PathBuf>, extra: Vec<PathBuf>, namespace: PathBuf) -> DiscoveryPolicy {
     let mut policy =
         DiscoveryPolicy::explicit(primary, extra, TmuxDiscoveryAdmission::None, Vec::new());
@@ -107,7 +131,16 @@ async fn two_isolated_servers_get_distinct_verified_identities() {
     ))
     .expect("registry");
 
-    let report = registry.scan().await;
+    let report = scan_until(&registry, Duration::from_secs(15), |records, report| {
+        report.summary.coverage == Coverage::Complete
+            && report.summary.excluded.is_empty()
+            && records.records().len() == 2
+            && records
+                .records()
+                .iter()
+                .any(|record| record.state == ServerState::Available)
+    })
+    .await;
     assert_eq!(report.summary.coverage, Coverage::Complete);
     assert_eq!(report.summary.excluded.len(), 0);
     assert_eq!(registry.records().len(), 2);
@@ -159,11 +192,17 @@ async fn identities_are_stable_across_scans_and_replacement_is_a_new_instance() 
     ))
     .expect("registry");
 
-    registry.scan().await;
+    scan_until(&registry, Duration::from_secs(15), |records, _| {
+        records.records().len() == 1 && records.records()[0].state == ServerState::Available
+    })
+    .await;
     let before = registry.records();
     assert_eq!(before.len(), 1);
     let first_id = before[0].instance_id.clone();
-    registry.scan().await;
+    scan_until(&registry, Duration::from_secs(15), |records, _| {
+        records.records().len() == 1 && records.records()[0].state == ServerState::Available
+    })
+    .await;
     let after = registry.records();
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].instance_id, first_id, "a live server keeps its id");
@@ -185,7 +224,16 @@ async fn identities_are_stable_across_scans_and_replacement_is_a_new_instance() 
         .expect("restart fixture");
     assert!(output.status.success());
 
-    registry.scan().await;
+    scan_until(&registry, Duration::from_secs(15), |records, _| {
+        let known = records.records();
+        known
+            .iter()
+            .any(|record| record.state == ServerState::Available)
+            && known
+                .iter()
+                .any(|record| record.state == ServerState::Retired)
+    })
+    .await;
     let replaced = registry.records();
     let available = replaced
         .iter()
@@ -219,7 +267,12 @@ async fn a_reserved_test_root_outside_the_fixture_namespace_is_excluded_before_p
         namespace,
     ))
     .expect("registry");
-    let report = registry.scan().await;
+    let report = scan_until(&registry, Duration::from_secs(15), |records, report| {
+        report.summary.excluded.len() == 1
+            && records.records().len() == 1
+            && records.records()[0].state == ServerState::Available
+    })
+    .await;
     assert_eq!(report.summary.excluded.len(), 1);
     assert_eq!(report.summary.excluded[0].reason, ExclusionReason::TestRun);
     assert_eq!(report.summary.excluded[0].path, reserved);
@@ -258,7 +311,10 @@ async fn an_excluded_real_test_server_canary_is_never_probed_or_changed() {
         namespace,
     ))
     .expect("registry");
-    let report = registry.scan().await;
+    let report = scan_until(&registry, Duration::from_secs(15), |records, _| {
+        records.records().len() == 1 && records.records()[0].state == ServerState::Available
+    })
+    .await;
 
     assert!(report.summary.excluded.iter().any(|excluded| {
         excluded.reason == ExclusionReason::TestRun
