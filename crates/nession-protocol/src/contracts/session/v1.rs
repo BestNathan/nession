@@ -2,7 +2,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::contracts::agent::v1::ProbedAddress;
 use crate::contracts::env::v1::{
-    ActiveEnvFile, EnvFileRef, EnvSnapshot, SessionEnvBindingState, SessionEnvProfile,
+    ActiveEnvFile, EnvFileRef, EnvSnapshot, SessionEnvBindingState, SessionEnvEffectiveObservation,
+    SessionEnvProfile,
 };
 use crate::contracts::sandbox::v1::{
     SandboxCurrentContext, SandboxExecutionReport, SandboxImageSelection, SandboxPolicy,
@@ -644,6 +645,41 @@ pub struct ClientSessionEnvBindingReapplyPayload {
     /// [`ClientSessionEnvBindingSetPayload::expected_revision`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_revision: Option<u64>,
+}
+
+/// `server.session.env.effective.get` — read the environment the Agent has
+/// actually applied to this Session.
+///
+/// The question is addressed to the canonical Session identity; the browser's
+/// Agent hint is not an authority. Only the binding-managed keys are eligible,
+/// and `include_values` asks for allowlisted display values rather than
+/// permitting them.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClientSessionEnvEffectiveGetPayload {
+    pub session_id: String,
+    /// Ask for values of keys the Agent explicitly allowlists. Defaults to
+    /// false; the default answer is key names and redaction markers only.
+    #[serde(default)]
+    pub include_values: bool,
+}
+
+/// The answer to `server.session.env.effective.get`.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClientSessionEnvEffectiveResponsePayload {
+    /// Echoes the canonical Session identity the answer belongs to, so a
+    /// client can fence a late reply against a Session switch.
+    pub session_id: String,
+    /// Whether an observation could be produced. A false answer names the
+    /// reason in `error` and carries no effective state.
+    pub success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective: Option<SessionEnvEffectiveObservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// Why a version-aware binding mutation was refused before any durable change.

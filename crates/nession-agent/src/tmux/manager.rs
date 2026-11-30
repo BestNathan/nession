@@ -491,6 +491,13 @@ impl SessionManager {
         self
     }
 
+    /// State the exact Session Environment keys whose observed values the
+    /// Agent may display (#4711). Empty means every managed value is redacted.
+    pub fn with_env_value_allowlist(mut self, allowlist: Vec<String>) -> Self {
+        self.env = self.env.with_value_allowlist(allowlist);
+        self
+    }
+
     /// State the inherited zsh selection used by this manager's env
     /// operations.
     ///
@@ -1136,6 +1143,10 @@ impl SessionManager {
             None => EffectiveOverlay {
                 vars: env.to_vec(),
                 warnings: Vec::new(),
+                // No binding profile contributed these values; they are the
+                // Session's inherited baseline, never claimed as profile
+                // provenance.
+                origins: std::collections::BTreeMap::new(),
             },
         };
 

@@ -271,7 +271,7 @@ test.describe('Web 1440×900', () => {
     await expect(preview).toContainText('8 effective variables');
     await expect(preview).toContainText('2 overlapping keys: NODE_ENV, LOG_LEVEL');
     await expect(preview).toContainText(
-      'Changed keys: NODE_ENV, LOG_LEVEL, DATABASE_URL, DB_PASSWORD',
+      'Latest-source changed keys: NODE_ENV, LOG_LEVEL, DATABASE_URL, DB_PASSWORD',
     );
     await expect(preview).not.toContainText('staging-secret-9f2c7d');
     await expect(preview).not.toContainText('prod-password-77');
@@ -283,7 +283,9 @@ test.describe('Web 1440×900', () => {
     await expect(
       page.getByTestId('env-draft-profiles').locator('li').first(),
     ).toContainText('prod.env');
-    await expect(preview).toContainText('Changed keys: DATABASE_URL, DB_PASSWORD');
+    await expect(preview).toContainText(
+      'Latest-source changed keys: DATABASE_URL, DB_PASSWORD',
+    );
 
     // Put it back and apply the ordered selection.
     await page.getByTestId(`env-draft-down-${PROD_KEY}`).click();
@@ -483,5 +485,99 @@ test.describe('App 390×844', () => {
     await page.getByTestId('env-guard-cancel').click();
     await expect(page.getByTestId('env-binding-draft')).toBeVisible();
     await expect(page.getByTestId('env-draft-empty')).toBeVisible();
+  });
+});
+
+// #4711 — the Environment capability in the Terminal capsule. These assert the
+// projection's own wiring (entry → host-owned Peek → Workspace destination)
+// against the same fixture backend the Environment Workspace uses. The
+// mock-restored surface answers the effective-observation unit too, so a Peek
+// can show the applied revision/managed keys without a value channel.
+test.describe('Web 1440×900 · Environment Peek (#4711)', () => {
+  test.use({ viewport: { width: 1440, height: 900 } });
+
+  test('+ offers Environment; Peek shows the applied state and routes to the Session Workspace', async ({
+    page,
+  }) => {
+    await page.goto('/#/fixture');
+    await page.getByTestId('capsule-shell').waitFor();
+    await page.getByTestId('capsule-capability-more').click();
+
+    const envRow = page.getByTestId('capsule-capability-picker-env');
+    await expect(envRow).toBeVisible();
+    await envRow.click();
+
+    const peek = page.getByTestId('capsule-capability-projection');
+    await expect(peek).toHaveAttribute('data-capability', 'env');
+    await expect(page.getByTestId('env-peek')).toBeVisible();
+    await expect(page.getByTestId('env-peek-status-title')).toHaveText('In sync');
+    await expect(page.getByTestId('env-peek-managed')).toContainText(
+      'Applied revision 3',
+    );
+    await expect(page.getByTestId('env-peek')).toContainText('1 profile');
+    // The resting Conversation Capsule is still the sibling below it.
+    await expect(page.getByTestId('capsule-shell')).toBeVisible();
+
+    // Manage binding deepens to the existing binding editor for this Session,
+    // not a second copy of it.
+    await page.getByTestId('env-peek-manage').click();
+    await expect(page.getByTestId('env-workspace')).toBeVisible();
+    await expect(page.getByTestId('env-binding-draft')).toBeVisible();
+    await expect(page.getByTestId('env-session-profiles')).toHaveCount(0);
+  });
+
+  test('View all variables deepens to the applied-variable list, not to the library', async ({
+    page,
+  }) => {
+    await page.goto('/#/fixture');
+    await page.getByTestId('capsule-shell').waitFor();
+    await page.getByTestId('capsule-capability-more').click();
+    await page.getByTestId('capsule-capability-picker-env').click();
+    await page.getByTestId('env-peek-variables-open').click();
+
+    await expect(page.getByTestId('env-workspace')).toBeVisible();
+    await expect(page.getByTestId('env-session-environment')).toBeVisible();
+    await expect(page.getByTestId('env-effective-variables')).toBeVisible();
+    await expect(page.getByTestId('env-effective-variables')).toHaveAttribute(
+      'data-applied-revision',
+      '3',
+    );
+    await expect(page.getByTestId('env-effective-keys')).toBeVisible();
+  });
+
+  test('an empty binding is still offered and opens its binding editor', async ({ page }) => {
+    await page.goto('/#/fixture?env=empty');
+    await page.getByTestId('capsule-shell').waitFor();
+    await page.getByTestId('capsule-capability-more').click();
+    await page.getByTestId('capsule-capability-picker-env').click();
+
+    await expect(page.getByTestId('env-peek-empty')).toBeVisible();
+    await expect(page.getByTestId('env-peek-manage')).toBeEnabled();
+    await page.getByTestId('env-peek-manage').click();
+    await expect(page.getByTestId('env-binding-draft')).toBeVisible();
+    await expect(page.getByTestId('env-draft-empty')).toBeVisible();
+  });
+});
+
+test.describe('App 390×844 · Environment Peek (#4711)', () => {
+  test.use({ viewport: { width: 390, height: 844 } });
+
+  test('+ offers Environment and the Peek keeps the App shell/Back owner', async ({ page }) => {
+    await page.goto('/#/fixture/app');
+    await page.getByTestId('app-layer-root').waitFor();
+    await page.getByTestId('capsule-capability-more').click();
+
+    const envRow = page.getByTestId('capsule-capability-picker-env');
+    await expect(envRow).toBeVisible();
+    await envRow.click();
+    await expect(page.getByTestId('env-peek')).toBeVisible();
+    await expect(page.getByTestId('env-peek-status-title')).toHaveText('In sync');
+
+    await page.getByTestId('env-peek-manage').click();
+    // The App host owns the one page header and Back; the capability owns only
+    // its content and the dirty guard.
+    await expect(page.getByTestId('app-page-header')).toContainText('Manage binding');
+    await expect(page.getByTestId('app-page-header')).toHaveCount(1);
+    await expect(page.getByTestId('env-binding-draft')).toBeVisible();
   });
 });

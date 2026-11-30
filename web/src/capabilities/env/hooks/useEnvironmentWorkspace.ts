@@ -70,20 +70,88 @@ function notifyBindingResult(
   }
 }
 
-function refreshOnBindingRevisionConflict(
-  resp: { refusal?: string | null },
-  refresh: () => Promise<void>,
-): void {
-  if (resp.refusal === 'revision_conflict') {
-    void refresh();
-  }
-}
 
 function useSessionNavigation(screen: EnvironmentScreen, refresh: () => Promise<void>) {
   return useCallback(() => {
     screen.showSession();
     void refresh();
   }, [screen, refresh]);
+}
+
+
+/**
+ * Binding mutations, fenced to the Session/epoch that started them (#3444).
+ *
+ * The draft's Apply pins the revision it opened against; a conflict re-reads,
+ * keeps the draft and rebases it so the next Apply is an explicit review. A
+ * mutation whose Session is no longer current returns its answer to the caller
+ * but never closes another Session's draft or shows its feedback.
+ */
+function useBindingMutations({
+  binding,
+  screen,
+  isCurrentSession,
+}: {
+  binding: SessionEnvBinding;
+  screen: EnvironmentScreen;
+  isCurrentSession: () => boolean;
+}) {
+  const startBindingDraft = useCallback(() => {
+    const revision = binding.binding?.desired_revision ?? null;
+    if (revision === null) {
+      toast.error(
+        'The Session binding has not been read yet. Retry the environment status before managing it.',
+      );
+      return;
+    }
+    const refs = (binding.binding?.desired_profiles ?? []).map(
+      (entry) => entry.profile,
+    );
+    binding.clearConflict?.();
+    screen.startBindingDraft(refs, revision);
+  }, [binding, screen]);
+
+  const applyBinding = useCallback(
+    async (refs: EnvFileRef[]): Promise<boolean> => {
+      const resp = await binding.replace(refs, screen.draftRevision);
+      if (!isCurrentSession()) {
+        return false;
+      }
+      if (resp.refusal === 'revision_conflict') {
+        await binding.refresh();
+        if (!isCurrentSession()) {
+          return false;
+        }
+        const live = binding.currentBinding?.() ?? null;
+        screen.rebaseDraft(
+          (live?.desired_profiles ?? []).map((entry) => entry.profile),
+          live?.desired_revision ?? null,
+        );
+        notifyBindingResult(resp, 'Failed to update the Session binding');
+        return false;
+      }
+      notifyBindingResult(resp, 'Failed to update the Session binding');
+      if (resp.binding) {
+        screen.finishBindingDraft();
+      }
+      return resp.success;
+    },
+    [binding, screen, isCurrentSession],
+  );
+
+  const reapplyBinding = useCallback(async (): Promise<boolean> => {
+    const resp = await binding.reapply();
+    if (!isCurrentSession()) {
+      return false;
+    }
+    if (resp.refusal === 'revision_conflict') {
+      await binding.refresh();
+    }
+    notifyBindingResult(resp, 'Failed to reapply the Session binding');
+    return resp.success;
+  }, [binding, isCurrentSession]);
+
+  return { startBindingDraft, applyBinding, reapplyBinding };
 }
 
 /**
@@ -121,41 +189,11 @@ export function useEnvironmentWorkspace(sessionId: string | null): EnvironmentWo
 
   const refreshBinding = binding.refresh;
 
-  const startBindingDraft = useCallback(() => {
-    const refs = (binding.binding?.desired_profiles ?? []).map(
-      (entry) => entry.profile,
-    );
-    screen.startBindingDraft(refs);
-  }, [binding.binding, screen]);
-
-  const applyBinding = useCallback(
-    async (refs: EnvFileRef[]): Promise<boolean> => {
-      const resp = await binding.replace(refs);
-      if (!isCurrentSession()) {
-        return false;
-      }
-      refreshOnBindingRevisionConflict(resp, refreshBinding);
-      notifyBindingResult(resp, 'Failed to update the Session binding');
-      if (resp.binding) {
-        // The Server answered with the resulting desired state, even when the
-        // Agent failed to materialize it. The draft is spent; the Session view
-        // now shows the truthful outcome and offers Reapply.
-        screen.finishBindingDraft();
-      }
-      return resp.success;
-    },
-    [binding, refreshBinding, screen, isCurrentSession],
-  );
-
-  const reapplyBinding = useCallback(async (): Promise<boolean> => {
-    const resp = await binding.reapply();
-    if (!isCurrentSession()) {
-      return false;
-    }
-    refreshOnBindingRevisionConflict(resp, refreshBinding);
-    notifyBindingResult(resp, 'Failed to reapply the Session binding');
-    return resp.success;
-  }, [binding, refreshBinding, isCurrentSession]);
+  const { startBindingDraft, applyBinding, reapplyBinding } = useBindingMutations({
+    binding,
+    screen,
+    isCurrentSession,
+  });
 
   const showSession = useSessionNavigation(screen, refreshBinding);
 
@@ -173,6 +211,10 @@ export function useEnvironmentWorkspace(sessionId: string | null): EnvironmentWo
       toast.success(`Saved ${input.ref.name}`);
       resp.warnings?.forEach((w) => toast.warning(w));
       resp.re_source_errors?.forEach((e) => toast.warning(e));
+      // The Server broadcasts the same identity to other clients; this local
+      // signal invalidates previews even when the mutation response settles
+      // before that push (and for fixtures with no Server).
+      envApi.markProfileChanged(input.ref);
       await Promise.all([profiles.refresh(), refreshBinding()]);
       if (isCurrentSession()) {
         screen.finishEdit(refKey(input.ref));
@@ -193,6 +235,7 @@ export function useEnvironmentWorkspace(sessionId: string | null): EnvironmentWo
         return;
       }
       toast.success(`Deleted ${profile.name}`);
+      envApi.markProfileChanged(toRef(profile));
       screen.finishEdit(null);
       await Promise.all([profiles.refresh(), refreshBinding()]);
     },

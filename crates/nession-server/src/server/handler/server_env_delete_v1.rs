@@ -96,13 +96,19 @@ impl ConnectionHandler {
         };
 
         match outcome {
-            Ok(()) => Ok(env_del_reply(
-                &msg.id,
-                ClientEnvDeleteResponsePayload {
-                    success: true,
-                    error: None,
-                },
-            )),
+            Ok(()) => {
+                // Identity-only invalidation: clients refresh source freshness
+                // and previews without receiving file content (#4711).
+                self.web_client_registry
+                    .broadcast_env_changed(&name, source, agent_id.as_deref());
+                Ok(env_del_reply(
+                    &msg.id,
+                    ClientEnvDeleteResponsePayload {
+                        success: true,
+                        error: None,
+                    },
+                ))
+            }
             Err(e) => Ok(env_del_reply(
                 &msg.id,
                 ClientEnvDeleteResponsePayload {

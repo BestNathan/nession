@@ -36,6 +36,14 @@ pub const GIT_INVALIDATED: &str = "agent.git.invalidated";
 /// authoritative descriptor read from the build directory at that transition;
 /// a client that missed a push re-reads `server.image.build.get|list`.
 pub const IMAGE_BUILD_UPDATED: &str = "server.image.build.updated";
+/// An Environment Profile changed. The payload names the file identity only —
+/// never its content — so clients invalidate previews and binding freshness
+/// without duplicating a second content channel.
+pub const ENV_CHANGED: &str = "server.env.changed";
+/// A Session Environment Binding revision or observed state moved. The payload
+/// carries identity and revisions/status only; clients re-read
+/// `server.session.env.binding.get` and `server.session.env.effective.get`.
+pub const SESSION_ENV_CHANGED: &str = "server.session.env.changed";
 
 /// The connection's ownership of one broadcast forwarder task.
 ///
@@ -282,6 +290,74 @@ impl WebClientRegistry {
         }
     }
 
+    /// Push the identity of one changed Environment Profile (#4711).
+    ///
+    /// The file's content is deliberately absent: this is an invalidation, not
+    /// a secret-bearing channel. A client re-reads what it needs through the
+    /// authorized file/profile APIs.
+    pub fn broadcast_env_changed(
+        &self,
+        name: &str,
+        source: nession_protocol::contracts::env::v1::EnvSource,
+        agent_id: Option<&str>,
+    ) {
+        let payload = serde_json::json!({
+            "msg_type": ENV_CHANGED,
+            "id": "",
+            "timestamp": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+            "payload": {
+                "name": name,
+                "source": source.as_str(),
+                "agent_id": agent_id,
+            }
+        });
+        match serde_json::to_string(&payload) {
+            Ok(json) => self.broadcast(json),
+            Err(e) => error!(
+                "WebClientRegistry: failed to serialize {ENV_CHANGED}: {}",
+                e
+            ),
+        }
+    }
+
+    /// Push one Session Environment Binding convergence change (#4711).
+    ///
+    /// Identity, revisions and the coarse observed status only. Key names,
+    /// values and profile content never travel here; a client that needs them
+    /// asks the Session-scoped units.
+    pub fn broadcast_session_env_changed(
+        &self,
+        session_id: &str,
+        desired_revision: Option<u64>,
+        observed_revision: Option<u64>,
+        status: Option<&str>,
+    ) {
+        let payload = serde_json::json!({
+            "msg_type": SESSION_ENV_CHANGED,
+            "id": "",
+            "timestamp": std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+            "payload": {
+                "session_id": session_id,
+                "desired_revision": desired_revision,
+                "observed_revision": observed_revision,
+                "status": status,
+            }
+        });
+        match serde_json::to_string(&payload) {
+            Ok(json) => self.broadcast(json),
+            Err(e) => error!(
+                "WebClientRegistry: failed to serialize {SESSION_ENV_CHANGED}: {}",
+                e
+            ),
+        }
+    }
+
     pub async fn broadcast_commands_changed(&self) {
         let payload = serde_json::json!({
             "msg_type": COMMANDS_CHANGED,
@@ -424,6 +500,56 @@ mod tests {
             Ok(None) => {}
             Ok(Some(_)) => panic!("the forwarder outlived its subscription"),
         }
+    }
+
+    async fn next_push(rx: &mut crate::server::outbound::OutboundReceiver) -> serde_json::Value {
+        let msg = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .expect("timeout waiting for broadcast")
+            .expect("channel closed");
+        serde_json::from_str(msg.message.to_text().unwrap()).unwrap()
+    }
+
+    /// #4711: a profile invalidation names the file identity and nothing else.
+    #[tokio::test]
+    async fn env_changed_carries_only_the_profile_identity() {
+        let registry = WebClientRegistry::new();
+        let (sender, mut rx) = WsMessageSender::new();
+        let _subscription = registry.subscribe(sender);
+
+        registry.broadcast_env_changed(
+            "staging.env",
+            nession_protocol::contracts::env::v1::EnvSource::Server,
+            None,
+        );
+        let parsed = next_push(&mut rx).await;
+        assert_eq!(parsed["msg_type"], ENV_CHANGED);
+        assert_eq!(parsed["payload"]["name"], "staging.env");
+        assert_eq!(parsed["payload"]["source"], "server");
+        assert!(parsed["payload"]["agent_id"].is_null());
+        assert!(
+            parsed["payload"].get("content").is_none(),
+            "an invalidation never carries the file body"
+        );
+    }
+
+    /// #4711: convergence invalidation carries identity, revisions and status
+    /// only — never key names or values.
+    #[tokio::test]
+    async fn session_env_changed_carries_versions_not_environment_content() {
+        let registry = WebClientRegistry::new();
+        let (sender, mut rx) = WsMessageSender::new();
+        let _subscription = registry.subscribe(sender);
+
+        registry.broadcast_session_env_changed("a1:s1", Some(12), Some(12), Some("in_sync"));
+        let parsed = next_push(&mut rx).await;
+        assert_eq!(parsed["msg_type"], SESSION_ENV_CHANGED);
+        assert_eq!(parsed["payload"]["session_id"], "a1:s1");
+        assert_eq!(parsed["payload"]["desired_revision"], 12);
+        assert_eq!(parsed["payload"]["observed_revision"], 12);
+        assert_eq!(parsed["payload"]["status"], "in_sync");
+        assert!(parsed["payload"].get("keys").is_none());
+        assert!(parsed["payload"].get("managed_keys").is_none());
     }
 
     /// Broadcasting with nobody listening must not panic or error — the server
