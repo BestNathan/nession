@@ -588,6 +588,14 @@ struct CandidateInspection {
     canonical: PathBuf,
 }
 
+/// Whether a candidate/socket owner is the current user.
+///
+/// Pure so the cross-UID refusal can be proven without creating a foreign-owned
+/// socket (which would require privileges this repository never uses).
+fn uid_is_current(owner_uid: u32, current_uid: u32) -> bool {
+    owner_uid == current_uid
+}
+
 struct CandidateRejection {
     state: ProbeState,
     reason: String,
@@ -625,7 +633,7 @@ fn inspect_candidate(path: &Path) -> Result<CandidateInspection, CandidateReject
         });
     }
     let current_uid = unsafe { libc::geteuid() };
-    if metadata.uid() != current_uid {
+    if !uid_is_current(metadata.uid(), current_uid) {
         return Err(CandidateRejection {
             state: ProbeState::Denied,
             reason: format!(
@@ -731,6 +739,17 @@ mod tests {
         std::fs::write(&file, b"x").expect("write");
         let result = inspect_candidate(&file).expect_err("regular file");
         assert_eq!(result.state, ProbeState::Rejected);
+    }
+
+    #[test]
+    fn a_foreign_uid_candidate_is_refused_without_creating_one() {
+        // The socket cannot be created for another uid without privilege, so
+        // the refusal predicate is proven directly. The default and the
+        // cross-UID half are both stated.
+        let current = unsafe { libc::geteuid() };
+        assert!(uid_is_current(current, current));
+        assert!(!uid_is_current(current.wrapping_add(1), current));
+        assert!(!uid_is_current(0, current.max(1)));
     }
 
     #[test]
