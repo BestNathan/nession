@@ -627,12 +627,22 @@ pub async fn run(
                     loop {
                         let report = registry.scan().await;
                         if let Ok(dir) = nession_common::paths::ensure_runtime_dir() {
-                            if let Err(error) =
-                                registry.write_snapshot(&dir.join("tmux-servers.json"))
+                            let path = dir.join("tmux-servers.json");
+                            let snapshot_registry = Arc::clone(&registry);
+                            // The write is small but synchronous; keep it off
+                            // the async worker that also serves the scan.
+                            match tokio::task::spawn_blocking(move || {
+                                snapshot_registry.write_snapshot(&path)
+                            })
+                            .await
                             {
-                                tracing::debug!(
+                                Ok(Ok(())) => {}
+                                Ok(Err(error)) => tracing::debug!(
                                     "could not publish the tmux discovery snapshot: {error}"
-                                );
+                                ),
+                                Err(error) => tracing::debug!(
+                                    "the tmux discovery snapshot task failed: {error}"
+                                ),
                             }
                         }
                         tracing::debug!(

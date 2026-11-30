@@ -5,7 +5,7 @@
   "summary": {
     "crates": 16,
     "entries": 1967,
-    "references": 1076,
+    "references": 1080,
     "unresolved": 0
   },
   "crates": [
@@ -169,7 +169,7 @@
       "file": "crates/nession-agent/src/runtime.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1021
+      "line": 1031
     },
     {
       "file": "crates/nession-agent/src/sandbox_images.rs",
@@ -331,7 +331,7 @@
       "file": "crates/nession-agent/src/tmux/discovery.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1166
+      "line": 1234
     },
     {
       "file": "crates/nession-agent/src/tmux/env.rs",
@@ -2791,7 +2791,7 @@
       "file": "crates/nession-tmux/src/discover.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 662
+      "line": 697
     },
     {
       "file": "crates/nession-tmux/src/discover/platform/linux.rs",
@@ -11153,6 +11153,24 @@
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
+      "file": "crates/nession-agent/src/tmux/discovery.rs",
+      "line": 1446,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let mut child = std::process::Command::new(\"true\")",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/src/tmux/discovery.rs",
+      "line": 1447,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": ".spawn()",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
       "file": "crates/nession-agent/src/tmux/env.rs",
       "line": 2433,
       "kind": "delete",
@@ -11717,6 +11735,24 @@
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "let output = TmuxCommand::new(\"tmux\", &first.socket)",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/tests/integration/tmux_discovery.rs",
+      "line": 246,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let canary_sessions = TmuxCommand::new(\"tmux\", &canary.socket)",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/tests/integration/tmux_discovery.rs",
+      "line": 283,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let after_sessions = TmuxCommand::new(\"tmux\", &canary.socket)",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {

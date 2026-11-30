@@ -115,11 +115,11 @@ async fn two_isolated_servers_get_distinct_verified_identities() {
     let records = registry.records();
     let primary = records
         .iter()
-        .find(|record| record.class == ServerClass::Primary)
+        .find(|record| record.class == ServerClass::ConfiguredPrimary)
         .expect("the configured primary is classified as primary");
     assert_eq!(primary.state, ServerState::Available);
     assert_eq!(primary.pid, first.pid());
-    assert_eq!(primary.class, ServerClass::Primary);
+    assert_eq!(primary.class, ServerClass::ConfiguredPrimary);
 
     let external = records
         .iter()
@@ -224,5 +224,68 @@ async fn a_reserved_test_root_outside_the_fixture_namespace_is_excluded_before_p
     assert_eq!(report.summary.excluded[0].reason, ExclusionReason::TestRun);
     assert_eq!(report.summary.excluded[0].path, reserved);
     assert_eq!(registry.records().len(), 1);
-    assert_eq!(registry.records()[0].class, ServerClass::Primary);
+    assert_eq!(registry.records()[0].class, ServerClass::ConfiguredPrimary);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_excluded_real_test_server_canary_is_never_probed_or_changed() {
+    use std::os::unix::fs::MetadataExt;
+
+    let fixture = FixtureServer::start("discovery-canary-host");
+    let namespace = fixture.dir.path().canonicalize().expect("canonical");
+    // A real disposable tmux server under a canonical reserved run-root name,
+    // outside the fixture namespace. It is the protected canary: the scan must
+    // not probe it, and its PID/socket/session must stay byte-identical.
+    let canary_dir = tempfile::Builder::new()
+        .prefix("nession-test-runtime.canary-")
+        .tempdir_in(namespace.parent().expect("run root"))
+        .expect("canary dir");
+    let canary = FixtureServer::start_in(canary_dir, "canary-session");
+    let canary_pid = canary.pid();
+    let before = std::fs::symlink_metadata(&canary.socket).expect("canary socket metadata");
+    let canary_sessions = TmuxCommand::new("tmux", &canary.socket)
+        .output_blocking(&[
+            "list-sessions",
+            "-F",
+            "#{session_name}:#{session_id}:#{pane_pid}",
+        ])
+        .expect("canary list");
+    assert!(canary_sessions.status.success());
+
+    let registry = TmuxServerRegistry::new(policy(
+        Some(fixture.socket.clone()),
+        vec![canary.socket.clone()],
+        namespace,
+    ))
+    .expect("registry");
+    let report = registry.scan().await;
+
+    assert!(report.summary.excluded.iter().any(|excluded| {
+        excluded.reason == ExclusionReason::TestRun
+            && excluded.path == canary.socket.canonicalize().expect("canary canonical")
+    }));
+    assert!(
+        !report
+            .results
+            .iter()
+            .any(|result| result.candidate.path == canary.socket.canonicalize().expect("canonical")),
+        "an excluded canary is never probed"
+    );
+    assert_eq!(registry.records().len(), 1);
+
+    // The canary is untouched: same process, same socket inode, same Sessions.
+    assert!(nession_tmux::discover::process_state(canary_pid)
+        .process_identity()
+        .is_some());
+    let after = std::fs::symlink_metadata(&canary.socket).expect("canary socket metadata");
+    assert_eq!(before.ino(), after.ino(), "the canary socket inode changed");
+    assert_eq!(before.len(), after.len(), "the canary socket size changed");
+    let after_sessions = TmuxCommand::new("tmux", &canary.socket)
+        .output_blocking(&[
+            "list-sessions",
+            "-F",
+            "#{session_name}:#{session_id}:#{pane_pid}",
+        ])
+        .expect("canary list");
+    assert_eq!(canary_sessions.stdout, after_sessions.stdout);
 }

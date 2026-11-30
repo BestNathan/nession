@@ -51,8 +51,10 @@ const MAX_BACKOFF: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ServerClass {
-    /// The Agent's configured creation target.
-    Primary,
+    /// The Agent's configured creation target. This is an **address role**,
+    /// not proof that Nession created the process; ownership-only permissions
+    /// must require positive evidence in a later slice.
+    ConfiguredPrimary,
     /// A same-UID server found through discovery.
     DiscoveredExternal,
     /// Reserved for a future explicit claim by another Agent.
@@ -231,7 +233,18 @@ impl DiscoveryPolicy {
     /// Not reachable from TOML or the environment: the production composition
     /// calls [`Self::from_config`], which leaves it unset.
     pub fn with_fixture_namespace(mut self, namespace: impl Into<PathBuf>) -> Self {
-        self.fixture_namespace = Some(namespace.into());
+        // The isolated-fixture seam is inert outside a verified Test Runtime:
+        // a product process has no capability, so it cannot be used to lift the
+        // mandatory exclusion in production. The path must be a bounded
+        // absolute namespace, never `/`.
+        let namespace = namespace.into();
+        let has_test_context = nession_common::test_runtime::installed()
+            .ok()
+            .flatten()
+            .is_some();
+        if has_test_context && namespace.is_absolute() && namespace.parent().is_some() {
+            self.fixture_namespace = Some(namespace);
+        }
         self
     }
 
@@ -397,6 +410,8 @@ pub struct ServerRecord {
     pub process_start: String,
     /// Boot token the start is interpreted against.
     pub boot_token: String,
+    /// PID namespace identity, when exposed.
+    pub pid_namespace: Option<String>,
     /// tmux version, bounded.
     pub tmux_version: Option<String>,
     /// Verified executable path.
@@ -798,7 +813,7 @@ impl TmuxServerRegistry {
                     .as_ref()
                     .is_some_and(|primary| aliases.contains(primary));
                 let class = if is_primary {
-                    ServerClass::Primary
+                    ServerClass::ConfiguredPrimary
                 } else {
                     ServerClass::DiscoveredExternal
                 };
@@ -828,6 +843,7 @@ impl TmuxServerRegistry {
                         record.uid = first_server.uid;
                         record.process_start = first_server.process_start.clone();
                         record.boot_token = first_server.boot_token.clone();
+                        record.pid_namespace = first_server.pid_namespace.clone();
                         record.tmux_version = first_server.tmux_version.clone();
                         record.executable = first_server.executable.clone();
                         record.socket_aliases = aliases;
@@ -844,6 +860,7 @@ impl TmuxServerRegistry {
                             uid: first_server.uid,
                             process_start: first_server.process_start.clone(),
                             boot_token: first_server.boot_token.clone(),
+                            pid_namespace: first_server.pid_namespace.clone(),
                             tmux_version: first_server.tmux_version.clone(),
                             executable: first_server.executable.clone(),
                             socket_aliases: aliases,
@@ -859,15 +876,17 @@ impl TmuxServerRegistry {
             // 4. Update records that were probed but did not verify. Only
             // confirmed absence plus process-exit evidence may retire; anything
             // else is unavailable and retains its identity for a later pass.
-            let probed_by_address: HashMap<PathBuf, &ProbeResult> = results
-                .iter()
-                .filter_map(|result| {
-                    result
-                        .canonical_path
-                        .clone()
-                        .map(|address| (address, result))
-                })
-                .collect();
+            // Key by the addressed candidate as well as the canonical path: a
+            // missing/uninspectable candidate has no `canonical_path`, and
+            // dropping it would leave a previously verified record permanently
+            // stale while the pass still reports Complete.
+            let mut probed_by_address: HashMap<PathBuf, &ProbeResult> = HashMap::new();
+            for result in &results {
+                probed_by_address.insert(result.candidate.path.clone(), result);
+                if let Some(canonical) = &result.canonical_path {
+                    probed_by_address.insert(canonical.clone(), result);
+                }
+            }
             let mut ids_by_address: HashMap<PathBuf, BTreeSet<ServerInstanceId>> = HashMap::new();
             for record in records.values() {
                 for alias in &record.socket_aliases {
@@ -883,9 +902,6 @@ impl TmuxServerRegistry {
                 {
                     continue;
                 }
-                let Some(address) = record.socket_aliases.iter().next().cloned() else {
-                    continue;
-                };
                 // A different live instance at one of this record's addresses
                 // replaced it.
                 let replaced = record.socket_aliases.iter().any(|alias| {
@@ -893,7 +909,11 @@ impl TmuxServerRegistry {
                         .get(alias)
                         .is_some_and(|ids| ids.iter().any(|id| id != &record.instance_id))
                 });
-                let Some(result) = probed_by_address.get(&address) else {
+                let result = record
+                    .socket_aliases
+                    .iter()
+                    .find_map(|alias| probed_by_address.get(alias));
+                let Some(result) = result else {
                     if replaced {
                         record.state = ServerState::Unavailable;
                         record.reason = Some("address-rebound".to_string());
@@ -901,25 +921,27 @@ impl TmuxServerRegistry {
                     continue;
                 };
                 match result.state {
-                    ProbeState::NotListening => {
-                        let alive = discover::process_identity(record.pid)
-                            .is_some_and(|identity| identity.start_token == record.process_start);
-                        if alive {
-                            record.state = ServerState::Unavailable;
-                            record.reason = Some("socket-lost-process-alive".to_string());
-                        } else {
+                    ProbeState::NotListening => match record_process_state(record) {
+                        RecordProcess::Gone => {
                             record.state = ServerState::Retired;
                             record.reason = Some("process-exited".to_string());
                             retired.push(record.instance_id.to_string());
                             newly_retired += 1;
                         }
-                    }
+                        RecordProcess::Alive => {
+                            record.state = ServerState::Unavailable;
+                            record.reason = Some("socket-lost-process-alive".to_string());
+                        }
+                        RecordProcess::Unknown => {
+                            record.state = ServerState::Unavailable;
+                            record.reason = Some("socket-lost-process-unobservable".to_string());
+                        }
+                    },
                     ProbeState::Live => {
                         // A different live instance now owns the address. The
                         // old instance is retired only when its own process is
                         // provably gone; otherwise it stays unavailable.
-                        let alive = discover::process_identity(record.pid)
-                            .is_some_and(|identity| identity.start_token == record.process_start);
+                        let alive = record_process_state(record) == RecordProcess::Alive;
                         if replaced && !alive {
                             record.state = ServerState::Retired;
                             record.reason = Some("process-replaced".to_string());
@@ -1040,7 +1062,8 @@ impl TmuxServerRegistry {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let factor = 1u32.checked_shl(partial.min(8)).unwrap_or(u32::MAX);
-        (self.policy.scan_interval * factor).min(MAX_BACKOFF)
+        let base = self.policy.scan_interval;
+        base.max((base * factor).min(MAX_BACKOFF))
     }
 
     /// Write the authorized local diagnostic inventory atomically, owner-only.
@@ -1122,6 +1145,43 @@ impl TmuxServerRegistry {
     }
 }
 
+/// What the record's own process state means for retirement.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecordProcess {
+    Alive,
+    Gone,
+    Unknown,
+}
+
+/// Re-verify the full recorded identity, not just the start token.
+///
+/// A PID that exists with a different boot/namespace/uid/start token is a
+/// reused PID: the recorded incarnation is gone.
+fn record_process_state(record: &ServerRecord) -> RecordProcess {
+    classify_record_process(discover::process_state(record.pid), record)
+}
+
+fn classify_record_process(state: discover::ProcessState, record: &ServerRecord) -> RecordProcess {
+    match state {
+        discover::ProcessState::Gone => RecordProcess::Gone,
+        discover::ProcessState::Unknown => RecordProcess::Unknown,
+        discover::ProcessState::Alive(identity) => {
+            let same = identity.pid == record.pid
+                && identity.uid == record.uid
+                && identity.start_token == record.process_start
+                && identity.boot_token == record.boot_token
+                && identity.pid_namespace == record.pid_namespace;
+            if same {
+                RecordProcess::Alive
+            } else {
+                // A PID that now names a different process incarnation is
+                // proof the recorded process is gone.
+                RecordProcess::Gone
+            }
+        }
+    }
+}
+
 fn count_by_state(records: &BTreeMap<ServerInstanceId, ServerRecord>) -> (usize, usize, usize) {
     let mut verified = 0;
     let mut unavailable = 0;
@@ -1142,13 +1202,21 @@ fn prune_records(records: &mut BTreeMap<ServerInstanceId, ServerRecord>) {
     if records.len() <= MAX_RECORDS {
         return;
     }
-    let mut retired_ids: Vec<(u64, ServerInstanceId)> = records
+    // Evict the least authoritative records first: retired, then unavailable,
+    // then the oldest live record (it will be rediscovered by the next pass).
+    let mut victims: Vec<(u8, u64, ServerInstanceId)> = records
         .values()
-        .filter(|record| record.state == ServerState::Retired)
-        .map(|record| (record.last_seen_ms, record.instance_id.clone()))
+        .map(|record| {
+            let rank = match record.state {
+                ServerState::Retired => 0,
+                ServerState::Unavailable => 1,
+                _ => 2,
+            };
+            (rank, record.last_seen_ms, record.instance_id.clone())
+        })
         .collect();
-    retired_ids.sort();
-    for (_, id) in retired_ids {
+    victims.sort();
+    for (_, _, id) in victims {
         if records.len() <= MAX_RECORDS {
             break;
         }
@@ -1265,8 +1333,75 @@ mod tests {
         }
     }
 
+    fn verified_live(path: &str, pid: u32) -> ProbeResult {
+        let discover::ProcessState::Alive(identity) = discover::process_state(pid) else {
+            panic!("the live test process must be observable");
+        };
+        let canonical = canonical_address(Path::new(path));
+        ProbeResult {
+            candidate: SocketCandidate::new(canonical.clone(), CandidateOrigin::Explicit),
+            canonical_path: Some(canonical.clone()),
+            state: ProbeState::Live,
+            server: Some(VerifiedServer {
+                instance_id: ServerInstanceId::derive(
+                    "test",
+                    &identity.boot_token,
+                    identity.pid_namespace.as_deref(),
+                    identity.uid,
+                    pid,
+                    &identity.start_token,
+                ),
+                pid,
+                uid: identity.uid,
+                process_start: identity.start_token.clone(),
+                boot_token: identity.boot_token.clone(),
+                pid_namespace: identity.pid_namespace.clone(),
+                tmux_version: Some("3.6b".to_string()),
+                executable: PathBuf::from("/usr/bin/tmux"),
+                canonical_socket: canonical,
+                reported_socket: PathBuf::from(path),
+                listener_evidence: nession_tmux::discover::ListenerEvidence::Lsof,
+            }),
+            reason: None,
+            elapsed: Duration::ZERO,
+        }
+    }
+
     fn not_listening(path: &str) -> ProbeResult {
         state_result(path, ProbeState::NotListening, "no listener")
+    }
+
+    fn not_listening_without_canonical(path: &str) -> ProbeResult {
+        let canonical = canonical_address(Path::new(path));
+        ProbeResult {
+            candidate: SocketCandidate::new(canonical, CandidateOrigin::Explicit),
+            canonical_path: None,
+            state: ProbeState::NotListening,
+            server: None,
+            reason: Some("candidate path does not exist".to_string()),
+            elapsed: Duration::ZERO,
+        }
+    }
+
+    fn record(path: &str, pid: u32, start: &str, state: ServerState) -> ServerRecord {
+        let address = canonical_address(Path::new(path));
+        ServerRecord {
+            instance_id: ServerInstanceId::derive("test", "test-boot", None, 501, pid, start),
+            class: ServerClass::DiscoveredExternal,
+            state,
+            pid,
+            uid: 501,
+            process_start: start.to_string(),
+            boot_token: "test-boot".to_string(),
+            pid_namespace: None,
+            tmux_version: Some("3.6b".to_string()),
+            executable: PathBuf::from("/usr/bin/tmux"),
+            socket_aliases: [address.clone()].into_iter().collect(),
+            preferred_socket: address,
+            first_seen_ms: 1,
+            last_seen_ms: 1,
+            reason: None,
+        }
     }
 
     fn timeout(path: &str) -> ProbeResult {
@@ -1303,6 +1438,17 @@ mod tests {
             scan_budget: Duration::from_secs(1),
         };
         policy
+    }
+
+    /// A PID that has positively exited (reaped), so every platform reports
+    /// `Gone` rather than "unobservable".
+    fn dead_pid() -> u32 {
+        let mut child = std::process::Command::new("true")
+            .spawn()
+            .expect("spawn a short-lived child");
+        let pid = child.id();
+        child.wait().expect("reap the short-lived child");
+        pid
     }
 
     fn fixture() -> (tempfile::TempDir, PathBuf) {
@@ -1382,7 +1528,7 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].socket_aliases.len(), 2);
         assert_eq!(records[0].preferred_socket, primary);
-        assert_eq!(records[0].class, ServerClass::Primary);
+        assert_eq!(records[0].class, ServerClass::ConfiguredPrimary);
         assert_eq!(records[0].state, ServerState::Available);
     }
 
@@ -1422,7 +1568,11 @@ mod tests {
     async fn confirmed_absence_with_a_dead_process_retires_the_exact_instance() {
         let (_dir, root) = fixture();
         let socket = root.join("tmux.sock");
-        let backend = ScriptedProbe::new(vec![verified(socket.to_str().unwrap(), 0, "start")]);
+        let backend = ScriptedProbe::new(vec![verified(
+            socket.to_str().unwrap(),
+            dead_pid(),
+            "start",
+        )]);
         let policy = policy(None, &[socket.to_str().unwrap()]).with_fixture_namespace(root);
         let registry = TmuxServerRegistry::with_backend(policy, backend.clone());
         registry.scan().await;
@@ -1443,12 +1593,7 @@ mod tests {
         let pid = std::process::id();
         // The live process's real start token, so the identity comparison is
         // meaningful rather than a name check.
-        let identity = discover::process_identity(pid).expect("this process is observable");
-        let backend = ScriptedProbe::new(vec![verified(
-            socket.to_str().unwrap(),
-            pid,
-            &identity.start_token,
-        )]);
+        let backend = ScriptedProbe::new(vec![verified_live(socket.to_str().unwrap(), pid)]);
         let policy = policy(None, &[socket.to_str().unwrap()]).with_fixture_namespace(root);
         let registry = TmuxServerRegistry::with_backend(policy, backend.clone());
         registry.scan().await;
@@ -1518,6 +1663,7 @@ mod tests {
             uid: 501,
             process_start: "previous".to_string(),
             boot_token: "boot".to_string(),
+            pid_namespace: None,
             tmux_version: Some("3.6b".to_string()),
             executable: PathBuf::from("/usr/bin/tmux"),
             socket_aliases: [previously_seen.clone()].into_iter().collect(),
@@ -1626,6 +1772,106 @@ mod tests {
             .filter(|name| name.contains("tmp"))
             .collect();
         assert!(leftovers.is_empty(), "no temporary write may remain");
+    }
+
+    #[tokio::test]
+    async fn a_missing_socket_without_a_canonical_path_still_retires_a_dead_record() {
+        // P1 review: `probe` returns no canonical path for a missing candidate.
+        // The registry must still apply the record's addressed alias so a dead
+        // server is retired instead of staying Verified forever.
+        let registry = TmuxServerRegistry::with_backend(
+            policy(None, &["/opt/nession-4601-missing/tmux.sock"]),
+            ScriptedProbe::new(Vec::new()),
+        );
+        registry.seed_record(record(
+            "/opt/nession-4601-missing/tmux.sock",
+            dead_pid(),
+            "start",
+            ServerState::Verified,
+        ));
+        let backend = ScriptedProbe::new(vec![not_listening_without_canonical(
+            "/opt/nession-4601-missing/tmux.sock",
+        )]);
+        let registry = TmuxServerRegistry::with_backend(
+            policy(None, &["/opt/nession-4601-missing/tmux.sock"]),
+            backend,
+        );
+        registry.seed_record(record(
+            "/opt/nession-4601-missing/tmux.sock",
+            dead_pid(),
+            "start",
+            ServerState::Verified,
+        ));
+        let report = registry.scan().await;
+        assert_eq!(registry.records()[0].state, ServerState::Retired);
+        assert_eq!(report.summary.retired.len(), 1);
+        assert_eq!(report.summary.coverage, Coverage::Complete);
+    }
+
+    #[test]
+    fn process_identity_classification_is_tri_state() {
+        let mut record = record(
+            "/opt/nession-4601-unknown/tmux.sock",
+            std::process::id(),
+            "start",
+            ServerState::Verified,
+        );
+        assert_eq!(
+            classify_record_process(discover::ProcessState::Unknown, &record),
+            RecordProcess::Unknown,
+            "unobservable is never proof of exit"
+        );
+        assert_eq!(
+            classify_record_process(discover::ProcessState::Gone, &record),
+            RecordProcess::Gone
+        );
+        let discover::ProcessState::Alive(identity) = discover::process_state(std::process::id())
+        else {
+            panic!("this process must be observable");
+        };
+        assert_eq!(
+            classify_record_process(discover::ProcessState::Alive(identity.clone()), &record),
+            RecordProcess::Gone,
+            "a reused PID with a different incarnation proves the old process is gone"
+        );
+        record.pid = identity.pid;
+        record.uid = identity.uid;
+        record.process_start = identity.start_token.clone();
+        record.boot_token = identity.boot_token.clone();
+        record.pid_namespace = identity.pid_namespace.clone();
+        assert_eq!(
+            classify_record_process(discover::ProcessState::Alive(identity), &record),
+            RecordProcess::Alive
+        );
+    }
+
+    #[tokio::test]
+    async fn the_record_map_enforces_its_bound() {
+        let registry =
+            TmuxServerRegistry::with_backend(policy(None, &[]), ScriptedProbe::new(Vec::new()));
+        for index in 0..(MAX_RECORDS + 16) {
+            let path = format!("/opt/nession-4601-bound/{index}/tmux.sock");
+            registry.seed_record(record(
+                &path,
+                0,
+                &format!("start-{index}"),
+                ServerState::Retired,
+            ));
+        }
+        registry.scan().await;
+        assert!(registry.records().len() <= MAX_RECORDS);
+    }
+
+    #[tokio::test]
+    async fn backoff_never_shortens_a_configured_interval() {
+        let mut policy = policy(None, &["/opt/nession-4601-backoff/candidate.sock"]);
+        policy.scan_interval = Duration::from_secs(3600);
+        let registry = TmuxServerRegistry::with_backend(
+            policy,
+            ScriptedProbe::with_default_timeout(Vec::new()),
+        );
+        registry.scan().await;
+        assert!(registry.next_scan_delay() >= Duration::from_secs(3600));
     }
 
     #[tokio::test]

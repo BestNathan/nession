@@ -56,7 +56,7 @@ Session.
 A discovery probe:
 
 - uses an explicit absolute `-S <socket>` through the SDK's `TmuxCommand`;
-- runs only read-only tmux queries (`display-message`, `list-sessions`);
+- runs only a read-only tmux query (`display-message -p -F`);
 - never starts a server, creates a socket directory, writes a server
   configuration, heals a stale socket or unlinks a file;
 - bounds the tmux query with `probe_timeout` and kills the child on drop;
@@ -75,7 +75,8 @@ Probe states are three-valued by design:
 | `Live` | identity and listener verified | record becomes verified |
 | `NotListening` | path missing, dead socket, or tmux reports no server | only with process-exit evidence may a record retire |
 | `Timeout` / `Denied` / `Unavailable` / `Unsupported` / `Unverified` | unknown | record becomes unavailable, never absent |
-| `Rejected` | relative, symlink, non-socket, foreign UID | never probed; not a server |
+| `Rejected` | relative, symlink, non-socket | never probed; not a server |
+| `Denied` | a foreign-UID or permission-denied candidate/process | never verified; not a server |
 
 ## Mandatory test exclusion
 
@@ -102,7 +103,9 @@ isolated fixture namespace.
 An isolated test composition injects its own candidate set and fixture
 namespace (`DiscoveryPolicy::with_fixture_namespace`); the production
 composition (`DiscoveryPolicy::from_config`) never sets it, and there is no
-TOML or environment spelling for it. The fixture namespace makes this run's own
+TOML or environment spelling for it. The seam is **inert outside a verified
+Test Runtime**: a product process has no capability, so the namespace is not
+installed and the mandatory exclusion still applies. The fixture namespace makes this run's own
 disposable servers eligible even though they live under the harness run root;
 anything outside it remains subject to the mandatory rules.
 
@@ -149,11 +152,18 @@ Candidate -> Verified -> Admitted/Available -> Unavailable -> Available
 Excluded / Rejected never become routable
 ```
 
+- `Primary` below is an **address role**: the configured creation target. It is
+  not positive proof that Nession created the process; ownership-only
+  permissions in a later slice must require separate evidence.
 - Only a `Live` probe from the exact verified instance creates or refreshes a
   record.
-- Confirmed absence (`NotListening`) retires a record only when that record's
-  own PID/start token no longer identifies a live process. A socket that
-  vanished under a live process is `Unavailable`, not gone.
+- Confirmed absence (`NotListening`) retires a record only when the recorded
+  process incarnation is **positively gone**: the platform reports the PID
+  gone, or the PID now names a different boot/namespace/uid/start identity.
+  `Unknown` (permission, unreadable proc, unsupported platform) is never proof
+  of exit. A socket that vanished under a live process is `Unavailable`, not
+  gone. A process that answered the probe and then became unobservable is
+  `Unverified`, never `NotListening`.
 - A different live instance on one of a record's addresses retires the old
   record only when its process is provably gone; otherwise it is
   `Unavailable` (address rebound).
@@ -220,7 +230,8 @@ does not kill a tmux server; discovery has no code path that could.
 - `crates/nession-agent/src/tmux/discovery.rs` — policy/state/coverage/metrics
   unit tests with a scripted probe backend.
 - `crates/nession-agent/tests/integration/tmux_discovery.rs` — native
-  two-server, identity stability/replacement and reserved-root exclusion.
+  two-server, identity stability/replacement, reserved-root exclusion and a
+  protected real test-server canary (same PID/inode/Sessions before and after).
 - `crates/nession-common/src/test_runtime.rs` — canonical exclusion patterns
   and verified-manifest evidence.
 - `scripts/check-tmux-socket.sh` (`tmux-socket-isolation`),

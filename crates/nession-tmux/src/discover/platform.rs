@@ -74,14 +74,51 @@ pub(crate) enum VerifyError {
     Unavailable(String),
 }
 
+/// The process-presence class of a verification error, without payloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VerifyErrorKind {
+    Denied,
+    Gone,
+    Unavailable,
+    Unsupported,
+    NotIdentity,
+}
+
 impl VerifyError {
-    pub(crate) fn state(&self) -> super::ProbeState {
+    pub(crate) fn kind(&self) -> VerifyErrorKind {
         match self {
-            Self::Denied(_) => super::ProbeState::Denied,
-            Self::Gone(_) => super::ProbeState::NotListening,
-            Self::NotTmux(_) | Self::NoListenerAssociation(_) => super::ProbeState::Unverified,
-            Self::Unsupported(_) => super::ProbeState::Unsupported,
-            Self::Unavailable(_) => super::ProbeState::Unavailable,
+            Self::Denied(_) => VerifyErrorKind::Denied,
+            Self::Gone(_) => VerifyErrorKind::Gone,
+            Self::NotTmux(_) | Self::NoListenerAssociation(_) => VerifyErrorKind::NotIdentity,
+            Self::Unsupported(_) => VerifyErrorKind::Unsupported,
+            Self::Unavailable(_) => VerifyErrorKind::Unavailable,
+        }
+    }
+
+    /// The probe state for a failed **listener** verification.
+    ///
+    /// A `Gone` here is not proof of absence: the server answered the tmux
+    /// query, so its process vanishing between the answer and the identity
+    /// check is an unknown, never "nothing is listening". Only a tmux report of
+    /// no server / a connection refusal is confirmed absence.
+    pub(crate) fn state(&self) -> super::ProbeState {
+        match self.kind() {
+            VerifyErrorKind::Denied => super::ProbeState::Denied,
+            VerifyErrorKind::Gone => super::ProbeState::Unverified,
+            VerifyErrorKind::NotIdentity => super::ProbeState::Unverified,
+            VerifyErrorKind::Unsupported => super::ProbeState::Unsupported,
+            VerifyErrorKind::Unavailable => super::ProbeState::Unavailable,
+        }
+    }
+
+    pub(crate) fn process_state(&self) -> super::ProcessState {
+        match self.kind() {
+            VerifyErrorKind::Gone => super::ProcessState::Gone,
+            VerifyErrorKind::Denied
+            | VerifyErrorKind::Unavailable
+            | VerifyErrorKind::Unsupported => super::ProcessState::Unknown,
+            // Only listener errors produce this, never `inspect_process`.
+            VerifyErrorKind::NotIdentity => super::ProcessState::Unknown,
         }
     }
 

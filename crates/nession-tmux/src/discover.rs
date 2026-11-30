@@ -310,18 +310,53 @@ impl VerifiedServer {
 /// Read the process identity of `pid`, when the platform can prove one.
 ///
 /// Used by callers to re-verify a previously recorded server (retirement) and
-/// never to invent one. `None` means the process is gone or unreadable; it is
-/// never a fabricated identity.
+/// never to invent one. `None` means the process is gone or unreadable; use
+/// [`process_state`] where "gone" must be distinguished from "unreadable".
 pub fn process_identity(pid: u32) -> Option<ProcessIdentity> {
-    let facts = platform::inspect_process(pid).ok()?;
-    Some(ProcessIdentity {
-        pid: facts.pid,
-        uid: facts.uid,
-        start_token: facts.start_token,
-        boot_token: facts.boot_token,
-        pid_namespace: facts.pid_namespace,
-        executable: facts.executable,
-    })
+    match process_state(pid) {
+        ProcessState::Alive(identity) => Some(identity),
+        ProcessState::Gone | ProcessState::Unknown => None,
+    }
+}
+
+/// What the platform can say about a process at observation time.
+///
+/// Retirement requires [`ProcessState::Gone`]. `Unknown` (permission, PID
+/// namespace, unsupported platform) is *not* evidence of exit and must never
+/// retire a record.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProcessState {
+    /// The process is observable and alive.
+    Alive(ProcessIdentity),
+    /// The platform positively says the process does not exist.
+    Gone,
+    /// The process could not be observed (denied, unavailable, unsupported).
+    Unknown,
+}
+
+impl ProcessState {
+    /// The identity when the process is positively alive.
+    pub fn process_identity(&self) -> Option<&ProcessIdentity> {
+        match self {
+            Self::Alive(identity) => Some(identity),
+            Self::Gone | Self::Unknown => None,
+        }
+    }
+}
+
+/// Observe one process without inventing identity.
+pub fn process_state(pid: u32) -> ProcessState {
+    match platform::inspect_process(pid) {
+        Ok(facts) => ProcessState::Alive(ProcessIdentity {
+            pid: facts.pid,
+            uid: facts.uid,
+            start_token: facts.start_token,
+            boot_token: facts.boot_token,
+            pid_namespace: facts.pid_namespace,
+            executable: facts.executable,
+        }),
+        Err(error) => error.process_state(),
+    }
 }
 
 /// A verified process identity without a socket association.
