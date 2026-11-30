@@ -117,7 +117,15 @@ async fn round_trip<Req: Serialize, Resp: serde::de::DeserializeOwned>(
                 // background tasks.
                 let raw: serde_json::Value = serde_json::from_str(&text)?;
                 if raw.get("id").and_then(|v| v.as_str()) == Some(&request_id) {
-                    return Ok(serde_json::from_value(raw)?);
+                    // A refusal is a normal, correlated frame whose payload is
+                    // an error object; without this check the expected response
+                    // type reports only "missing field ..." and hides why the
+                    // request was refused.
+                    if raw.get("type").and_then(|v| v.as_str()) == Some(msg_types::ERROR) {
+                        anyhow::bail!("request {request_id} failed: {text}");
+                    }
+                    return serde_json::from_value(raw)
+                        .with_context(|| format!("decode response to {request_id}: {text}"));
                 }
             }
             _ => continue,
