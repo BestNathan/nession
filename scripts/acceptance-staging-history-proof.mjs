@@ -6,7 +6,8 @@
 // This collector never grants an SC verdict or accepts a desired-state-only
 // GitOps write as a deployment observation.
 import assert from 'node:assert/strict';
-import { enrichReceipt, indexRecord, validateStoredRecord } from './deployment-attestation-ingest.mjs';
+import { enrichReceipt, identityRunEnvironment, indexRecord, isIdentityWorkflowRunName,
+  validateStoredRecord } from './deployment-attestation-ingest.mjs';
 
 const REPO = 'BestNathan/nession';
 const SHA = /^[a-f0-9]{40}$/;
@@ -54,7 +55,7 @@ export function verifySource(record, index, nativeRun, nativeJobs) {
       nativeRun.workflow_id !== source.workflow_id ||
       nativeRun.head_sha !== source.head_sha ||
       nativeRun.head_branch !== 'main' ||
-      nativeRun.name !== 'Deploy / Identity' ||
+      !isIdentityWorkflowRunName(nativeRun.name) ||
       String(nativeRun.path ?? '').split('@')[0] !== '.github/workflows/deploy-identity.yml' ||
       !['workflow_dispatch', 'workflow_run'].includes(nativeRun.event) ||
       nativeRun.event !== source.event ||
@@ -62,6 +63,10 @@ export function verifySource(record, index, nativeRun, nativeJobs) {
       nativeRun.repository?.full_name !== REPO ||
       nativeRun.head_repository?.full_name !== REPO) {
     reject('historical source GitHub Run identity mismatch');
+  }
+  const runEnvironment = identityRunEnvironment(nativeRun.name);
+  if (runEnvironment && runEnvironment !== item.environment_id) {
+    reject('historical source run-name environment disagrees with the record');
   }
   const jobs = Array.isArray(nativeJobs?.jobs) ? nativeJobs.jobs : [];
   const attest = jobs.filter(j => j.name === 'attest' &&
@@ -253,6 +258,16 @@ export async function selfTest() {
     { ...run, event: 'workflow_run' }, jobs).source_sha, target);
   assert.throws(() => verifySource(automatic, automaticIndex, run, jobs),
     /historical source GitHub Run identity mismatch/);
+  // #4798: the run-name is exposed as workflow_run.name. An exact environment
+  // name is accepted; a cross-lane or malformed name is not.
+  const namedRun = { ...run, name: 'Deploy / Identity (staging)' };
+  assert.equal(verifySource(stored, index, namedRun, jobs).source_sha, target);
+  assert.throws(() => verifySource(stored, index,
+    { ...namedRun, name: 'Deploy / Identity (staging-01)' }, jobs),
+  /run-name environment disagrees/);
+  assert.throws(() => verifySource(stored, index,
+    { ...namedRun, name: 'Deploy / Identity (staging) extra' }, jobs),
+  /historical source GitHub Run identity mismatch/);
   const get = async p => {
     if (p.endsWith('/commits/' + target)) return commit;
     if (p.endsWith('/commits/' + head)) return integrated;
