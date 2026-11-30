@@ -222,8 +222,10 @@ server into a routable target:
   same Session recomputes it; a rename keeps it; a kill/recreate changes it.
   A scoped id whose incarnation no longer matches is refused, not rebound.
 - The watcher enumerates each admitted server separately. A failed query keeps
-  that server's previous rows; only a successful enumeration may report a row
-  gone. Unenrollment removes visibility and is not a Session kill.
+  that server's previous rows, and a known-but-unavailable record (socket
+  unlinked, server temporarily unverifiable) keeps them too: only a verified
+  retirement or unenrollment removes the rows. Removal is visibility, not a
+  Session kill.
 - `agent.attach` and the guarded kill resolve a scoped id through this module
   before touching state; the terminal lease is keyed by the opaque id.
 - Attach-time env snapshots, Sandbox policy, project adoption and managed

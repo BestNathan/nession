@@ -169,6 +169,33 @@ impl ObservedExternal {
     }
 }
 
+/// What a known external record permits for its published rows (#4601).
+#[cfg(unix)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ExternalVisibility {
+    /// Admitted: enumerate and publish this server's current Sessions.
+    Enumerate,
+    /// Known but not admitted or temporarily unavailable: keep previous rows.
+    /// Unavailability is not proof of absence.
+    Keep,
+    /// Retired with verified process evidence, or no longer known (unenrolled):
+    /// remove visibility. This is not a Session kill.
+    Remove,
+}
+
+#[cfg(unix)]
+fn external_visibility(
+    record: Option<&crate::tmux::discovery::ServerRecord>,
+) -> ExternalVisibility {
+    use crate::tmux::discovery::ServerState;
+    match record {
+        None => ExternalVisibility::Remove,
+        Some(record) if record.state == ServerState::Retired => ExternalVisibility::Remove,
+        Some(record) if record.state == ServerState::Admitted => ExternalVisibility::Enumerate,
+        Some(_) => ExternalVisibility::Keep,
+    }
+}
+
 #[cfg(unix)]
 fn external_changed(previous: &ObservedExternal, current: &ObservedExternal) -> bool {
     previous.session.name != current.session.name
@@ -630,13 +657,25 @@ impl SessionWatcher {
             .iter()
             .map(|record| record.instance_id.as_str().to_string())
             .collect();
+        let known: std::collections::HashMap<String, crate::tmux::discovery::ServerRecord> =
+            registry
+                .known_external_servers()
+                .into_iter()
+                .map(|record| (record.instance_id.as_str().to_string(), record))
+                .collect();
 
-        // Unenrollment/retirement removes the rows from the Server, not the
-        // native Sessions. A refused enqueue is retried on the next poll.
+        // Only verified retirement or unenrollment removes rows from the
+        // Server. A known-but-unavailable server keeps its previous rows: a
+        // missing socket or failed query is not absence. A refused enqueue is
+        // retried on the next poll.
         let removed: Vec<String> = self
             .prev_external
             .iter()
-            .filter(|(_, row)| !admitted_ids.contains(&row.server_instance_id))
+            .filter(|(_, row)| {
+                !admitted_ids.contains(&row.server_instance_id)
+                    && external_visibility(known.get(&row.server_instance_id))
+                        == ExternalVisibility::Remove
+            })
             .map(|(key, _)| key.clone())
             .collect();
         for key in removed {

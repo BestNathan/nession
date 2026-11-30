@@ -1177,6 +1177,20 @@ impl TmuxServerRegistry {
             .cloned()
             .collect()
     }
+
+    /// Every known external record, in any lifecycle state.
+    ///
+    /// A consumer distinguishes "not admitted" (no routing) from "not proven
+    /// gone": an `Unavailable` record keeps its previously published rows.
+    pub fn known_external_servers(&self) -> Vec<ServerRecord> {
+        self.records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .filter(|record| record.class == ServerClass::DiscoveredExternal)
+            .cloned()
+            .collect()
+    }
 }
 
 /// What the record's own process state means for retirement.

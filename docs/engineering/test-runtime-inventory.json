@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 16,
-    "entries": 1971,
-    "references": 1095,
+    "entries": 1974,
+    "references": 1105,
     "unresolved": 0
   },
   "crates": [
@@ -319,7 +319,7 @@
       "file": "crates/nession-agent/src/sync/session_watcher.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 813
+      "line": 852
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
@@ -337,7 +337,7 @@
       "file": "crates/nession-agent/src/tmux/discovery.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1268
+      "line": 1282
     },
     {
       "file": "crates/nession-agent/src/tmux/env.rs",
@@ -7063,6 +7063,21 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/acceptance/cases/4601/SC-04/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4601/SC-05/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4601/SC-06/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/acceptance/cases/4601/SC-08/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -10968,7 +10983,7 @@
     },
     {
       "file": "crates/nession-agent/src/sync/session_watcher.rs",
-      "line": 982,
+      "line": 1021,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -11175,7 +11190,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/discovery.rs",
-      "line": 1500,
+      "line": 1514,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11184,7 +11199,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/discovery.rs",
-      "line": 1501,
+      "line": 1515,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -16990,6 +17005,96 @@
     {
       "file": "e2e/acceptance/cases/4601/SC-02/verify.cjs",
       "line": 168,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(world, { recursive: true, force: true });",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4601/SC-04/verify.cjs",
+      "line": 12,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "mkdtempRoot,",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4601/SC-04/verify.cjs",
+      "line": 49,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "const world = mkdtempRoot('nession-mock-4601-sc04');",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4601/SC-04/verify.cjs",
+      "line": 244,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(world, { recursive: true, force: true });",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4601/SC-05/verify.cjs",
+      "line": 11,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "mkdtempRoot,",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4601/SC-05/verify.cjs",
+      "line": 48,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "const world = mkdtempRoot('nession-mock-4601-sc05');",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4601/SC-05/verify.cjs",
+      "line": 306,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(world, { recursive: true, force: true });",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4601/SC-06/verify.cjs",
+      "line": 10,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "mkdtempRoot,",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4601/SC-06/verify.cjs",
+      "line": 54,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "const world = mkdtempRoot('nession-mock-4601-sc06');",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4601/SC-06/verify.cjs",
+      "line": 125,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(socketA);",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4601/SC-06/verify.cjs",
+      "line": 157,
       "kind": "delete",
       "effect": "delete",
       "disposition": "case-owned-root",

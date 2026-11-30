@@ -42,8 +42,11 @@ function startTmuxServer(socket, sessionName, command = 'sleep 120') {
   );
 }
 
-function tmuxQuery(socket, format) {
-  const result = tmuxArgs(socket, ['display-message', '-p', format]);
+function tmuxQuery(socket, format, target = null) {
+  const args = ['display-message', '-p'];
+  if (target) args.push('-t', target);
+  args.push(format);
+  const result = tmuxArgs(socket, args);
   assert.equal(result.status, 0, `tmux query failed: ${result.stderr}`);
   return result.stdout.trim();
 }
@@ -55,6 +58,17 @@ function tmuxList(socket) {
     '#{session_name}:#{session_id}:#{pane_pid}',
   ]);
   assert.equal(result.status, 0, `tmux list failed: ${result.stderr}`);
+  return result.stdout;
+}
+
+function sendKeys(socket, target, text) {
+  const result = tmuxArgs(socket, ['send-keys', '-t', target, text, 'Enter']);
+  assert.equal(result.status, 0, `tmux send-keys failed: ${result.stderr}`);
+}
+
+function capturePane(socket, target) {
+  const result = tmuxArgs(socket, ['capture-pane', '-p', '-S', '-', '-t', target]);
+  assert.equal(result.status, 0, `tmux capture-pane failed: ${result.stderr}`);
   return result.stdout;
 }
 
@@ -228,14 +242,21 @@ function coverageReasons(snapshot) {
   return (value && value.reasons) || [];
 }
 
+function discoveryConfigLines(config) {
+  return discoveryLines(config);
+}
+
 module.exports = {
   assert,
+  discoveryConfigLines,
   fs,
   path,
   mkdtempRoot,
   startTmuxServer,
   tmuxQuery,
   tmuxList,
+  sendKeys,
+  capturePane,
   stopTmux,
   startHungSocket,
   startDiscoveryAgent,
