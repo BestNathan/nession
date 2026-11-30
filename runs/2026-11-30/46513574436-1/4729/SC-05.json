@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "8bba0e41dac150724aa5b4bd02dc5d5d5b09fd193d730d5572cdc94d0dbaf03c",
+  "run_id": 46513574436,
+  "run_attempt": 1,
+  "issue": 4729,
+  "criterion": "SC-05",
+  "criterion_text": "On desktop and mobile Chromium, shared list defaults to existing flat/history behavior, shows associated row hints, optional tree correctly groups exact parent instances and supports expand/collapse, search and selection; missing/filtered/replaced parents never hide or mis-parent children, no extra relationship fetch or duplicate rows.",
+  "stage": "staging",
+  "target_sha": "b10aaa840abd20800e7cec77602275db12a6170a",
+  "contract_sha256": "52388237daf07993b907dddaf00c8265cf3024a7154754f9622a57967a30499d",
+  "case_revision": "b10aaa840abd20800e7cec77602275db12a6170a",
+  "case_tree_sha": "f4df06589e4b5a4a0cc855dfb9a06dc9fffe8859",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-30T21:17:50.722Z",
+  "finished_at": "2026-11-30T21:18:00.708Z",
+  "duration_ms": 9986,
+  "verifiers": [
+    {
+      "type": "browser",
+      "entry": "verify.spec.ts",
+      "result": "Pass",
+      "summary": "Playwright JSON confirms executed passing tests and assertions with no skips",
+      "evidence": [
+        {
+          "type": "browser",
+          "value": "Playwright discovered=1 passed=1 skipped=0 assertions=32"
+        }
+      ],
+      "execution": {
+        "discovered": 1,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "assertions": 32
+      },
+      "duration_ms": 4119,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46513574436,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "b10aaa840abd20800e7cec77602275db12a6170a",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46513574436",
+    "record_path": "runs/2026-11-30/46513574436-1/4729/SC-05.json",
+    "source_result_sha256": "d551097d722e3388114bda7e248ad794fa2e4180ef0d7169bb991cf5ac26ba27"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46513574436-1",
+    "sha256": "d551097d722e3388114bda7e248ad794fa2e4180ef0d7169bb991cf5ac26ba27",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46513574436",
+    "durability": "time-limited; object archival not configured"
+  }
+}

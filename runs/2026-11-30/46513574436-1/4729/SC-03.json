@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "72f2601884ec14194b8e7b4d2569812bab6a893873d6628b21bffc40ef8ba401",
+  "run_id": 46513574436,
+  "run_attempt": 1,
+  "issue": 4729,
+  "criterion": "SC-03",
+  "criterion_text": "In a real isolated runtime, the child's initial process sees the two own-identity variables and, when applicable, two parent variables; no-parent and same-name replacement receive no stale parent values, ENV reapply cannot overwrite reserved context. Native and existing supported managed launch fixture prove the launch barrier without new privileged production access.",
+  "stage": "staging",
+  "target_sha": "b10aaa840abd20800e7cec77602275db12a6170a",
+  "contract_sha256": "52388237daf07993b907dddaf00c8265cf3024a7154754f9622a57967a30499d",
+  "case_revision": "b10aaa840abd20800e7cec77602275db12a6170a",
+  "case_tree_sha": "bd200621f84c10bfafa24a8eca3516a1fb594a7d",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-30T21:17:39.746Z",
+  "finished_at": "2026-11-30T21:17:42.855Z",
+  "duration_ms": 3109,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Reserved own/parent identity context reaches the initial process and survives ENV reapply",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "nession-agent at exact SHA b10aaa840abd20800e7cec77602275db12a6170a: the real tmux initial environment carried NESSION_SESSION_ID/INSTANCE_ID and the two parent variables only for a declared parent; a no-parent replacement carried no parent value; an ENV reapply proposing all four keys left the Session-owned values unchanged and reported the reserved keys"
+        }
+      ],
+      "duration_ms": 3075,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46513574436,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "b10aaa840abd20800e7cec77602275db12a6170a",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46513574436",
+    "record_path": "runs/2026-11-30/46513574436-1/4729/SC-03.json",
+    "source_result_sha256": "c531529cd8227edc169349bd32b6fa7dbd2a6fb89999350c1309d8a9b9dfca5f"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46513574436-1",
+    "sha256": "c531529cd8227edc169349bd32b6fa7dbd2a6fb89999350c1309d8a9b9dfca5f",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46513574436",
+    "durability": "time-limited; object archival not configured"
+  }
+}
