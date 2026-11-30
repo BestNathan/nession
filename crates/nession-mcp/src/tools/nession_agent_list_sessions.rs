@@ -562,7 +562,7 @@ mod tests {
             attached_clients: 0,
             foreground_command: None,
             working_dir: None,
-            instance_id: info.instance_id.clone(),
+            instance_id: info.instance_id,
             metadata: None,
             project_id: None,
             project_revision: Some(0),

@@ -299,11 +299,10 @@ describe('SessionItem row actions overflow', () => {
   it('keeps a 44px overflow target below lg for narrow Web', () => {
     renderRow({ onViewDetails: vi.fn(), onEditDetails: vi.fn(), onConfigure: vi.fn(), onKill: vi.fn() });
     const trigger = screen.getByTestId(`session-actions-${session.session_id}`);
-    // Below lg the target must stay 44px on Web: control.md (32) plus one
-    // space step (12) resolves to 44 there, and a larger App value only grows
-    // the same target. The design vocabulary forbids the old raw `size-11`.
+    // Below lg the target is the canonical 44px touch target in both
+    // experiences. The design vocabulary forbids the old raw `size-11`.
     expect(trigger.className).toContain(
-      'max-lg:size-[length:calc(var(--nession-control-md)+var(--nession-shell-space-3))]',
+      'max-lg:size-[length:var(--nession-projects-actions-touch-size)]',
     );
   });
 

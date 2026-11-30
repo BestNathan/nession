@@ -113,7 +113,7 @@ function SessionRowActionsMenu({
             data-testid={`session-actions-${session.session_id}`}
             aria-label={`Session actions for ${session.session_name}`}
             className={cn(
-              'mt-[var(--nession-shell-space-1)] shrink-0 max-lg:size-[length:calc(var(--nession-control-md)+var(--nession-shell-space-3))]',
+              'mt-[var(--nession-shell-space-1)] shrink-0 max-lg:size-[length:var(--nession-projects-actions-touch-size)]',
               menuReveal,
               selected && 'lg:opacity-100 lg:pointer-events-auto',
             )}
