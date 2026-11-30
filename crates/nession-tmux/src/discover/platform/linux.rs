@@ -161,19 +161,32 @@ fn read_boot_token() -> Result<String, VerifyError> {
 ///
 /// More than one listening row for the same path is ambiguous evidence and is
 /// refused rather than resolved by taking one of them.
-fn socket_inodes_for_path(socket: &Path) -> Result<Vec<u64>, VerifyError> {
-    let table = read_proc_string("/proc/net/unix")?;
+/// Inodes of *listening* sockets bound to `socket` in a `/proc/net/unix`
+/// table.
+///
+/// A connected (accepted) socket carries the bound path in its own row once a
+/// client connects (state `03`), and the answering server process holds that
+/// socket too. Treating every path row as a listening candidate would make
+/// every server with an attached client look like it holds two bound inodes
+/// and refuse verification. Only the listening state (`01`) is association
+/// evidence. Stale bound sockets after an unlink/re-bind also stay in state
+/// `01`, so the held-inode cardinality rule still refuses genuine ambiguity
+/// (#4810).
+fn listening_socket_inodes(table: &str, socket: &Path) -> Vec<u64> {
     let mut matched = Vec::new();
     for line in table.lines().skip(1) {
-        let mut fields = line.split_whitespace();
-        // Num RefCount Protocol Flags Type St Inode Path
-        let Some(entry_inode) = fields.nth(6) else {
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        // Num RefCount Protocol Flags Type St Inode Path...
+        let Some(state) = fields.get(5) else {
             continue;
         };
-        let Ok(entry_inode) = entry_inode.parse::<u64>() else {
+        if *state != "01" {
+            continue;
+        }
+        let Some(entry_inode) = fields.get(6).and_then(|value| value.parse::<u64>().ok()) else {
             continue;
         };
-        let path = fields.collect::<Vec<_>>().join(" ");
+        let path = fields.get(7..).unwrap_or_default().join(" ");
         if path.is_empty() {
             continue;
         }
@@ -187,7 +200,12 @@ fn socket_inodes_for_path(socket: &Path) -> Result<Vec<u64>, VerifyError> {
             matched.push(entry_inode);
         }
     }
-    Ok(matched)
+    matched
+}
+
+fn socket_inodes_for_path(socket: &Path) -> Result<Vec<u64>, VerifyError> {
+    let table = read_proc_string("/proc/net/unix")?;
+    Ok(listening_socket_inodes(&table, socket))
 }
 
 fn process_holds_socket_inode(pid: u32, inode: u64) -> Result<bool, VerifyError> {
@@ -262,5 +280,26 @@ mod tests {
         assert!(is_tmux_executable(Path::new("/opt/tmux-3.6b")));
         assert!(!is_tmux_executable(Path::new("/usr/bin/bash")));
         assert!(!is_tmux_executable(Path::new("/usr/bin/not-tmux")));
+    }
+
+    #[test]
+    fn connected_socket_rows_are_not_listener_candidates() {
+        // Real Linux rows: a listening stream socket is state 01, while the
+        // accepted connection from an attached client is state 03 and carries
+        // the same bound path. The server holds both inodes, so counting the
+        // connected row would make every attached server look ambiguous.
+        // Two state-01 rows (an unlinked re-bind, #4810) both stay candidates;
+        // the held-inode cardinality rule still refuses genuine ambiguity.
+        let table = "\
+Num       RefCount Protocol Flags    Type St Inode Path
+0000000000000000: 00000002 00000000 00010000 0001 01 393729 /tmp/probe-test.sock
+0000000000000000: 00000003 00000000 00000000 0001 03 393731 /tmp/probe-test.sock
+0000000000000000: 00000002 00000000 00010000 0001 01 393740 /tmp/probe-test.sock
+";
+        assert_eq!(
+            listening_socket_inodes(table, Path::new("/tmp/probe-test.sock")),
+            vec![393729, 393740],
+            "the connected row must not be treated as a bound listener"
+        );
     }
 }

@@ -2809,7 +2809,7 @@
       "file": "crates/nession-tmux/src/discover/platform/linux.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 240
+      "line": 258
     },
     {
       "file": "crates/nession-tmux/src/discover/platform/macos.rs",
