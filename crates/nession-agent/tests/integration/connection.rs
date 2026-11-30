@@ -389,6 +389,7 @@ async fn integration_session_update_message_format() {
             2,
             Some("claude"),
             Some("instance-1"),
+            None,
         )
         .expect("session update failed");
 
@@ -650,6 +651,7 @@ async fn p2p_and_server_create_materialize_the_same_binding() {
             sandbox: None,
             managed: None,
             initial_metadata: None,
+            parent: None,
         },
     );
     let reply: ProtocolMessage<SessionCreateResponse> =
@@ -681,6 +683,7 @@ async fn p2p_and_server_create_materialize_the_same_binding() {
             sandbox: None,
             managed: None,
             initial_metadata: None,
+            parent: None,
         })
         .await
         .unwrap();

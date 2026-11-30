@@ -62,7 +62,25 @@ instance_id?: string | null,
  * empty); `unavailable` means the Agent could not read the metadata.
  * Omitted by a legacy Agent that does not report summaries.
  */
-metadata?: SessionMetadataAvailability | null, };
+metadata?: SessionMetadataAvailability | null, 
+/**
+ * The explicit parent association committed with this incarnation
+ * (#4729). Absent when the create declared no parent.
+ *
+ * The Agent is the only writer. A same-name replacement reports its own
+ * association — never the prior incarnation's — because the record lives
+ * with the tmux Session's `@nession_parent_*` options.
+ */
+parent?: SessionRef | null, };
+export type SessionRef = { 
+/**
+ * The canonical Session address.
+ */
+session_id: string, 
+/**
+ * The durable tmux Session incarnation (`@nession_instance_id`).
+ */
+instance_id: string, };
 export type SessionMetadataAvailability = { 
 /**
  * `available` when the Agent read the metadata; `unavailable` when the

@@ -1432,6 +1432,9 @@ pub(crate) fn session_to_info(
         foreground_command: s.foreground_command.clone(),
         working_dir: s.working_dir.clone(),
         instance_id: s.instance_id.clone(),
+        // The explicit parent association of this incarnation (#4729); absent
+        // when none was declared or no current Agent has reported one.
+        parent: s.parent.clone(),
         // The Agent's last reported work-context summary (#4007); omitted when
         // no current Agent has reported one.
         metadata: s.metadata.clone(),
@@ -1519,6 +1522,20 @@ fn parse_agent_sessions(
                             .and_then(serde_json::Value::as_str)
                             .filter(|id| !id.is_empty())
                             .map(std::string::ToString::to_string),
+                        parent: s.get("parent").cloned().and_then(|raw| {
+                            match serde_json::from_value::<
+                                nession_protocol::contracts::session::v1::SessionRef,
+                            >(raw)
+                            {
+                                Ok(parent) => Some(parent),
+                                Err(error) => {
+                                    tracing::warn!(
+                                        "Ignoring malformed parent association from agent {agent_id}: {error}"
+                                    );
+                                    None
+                                }
+                            }
+                        }),
                         metadata: s
                             .get("metadata")
                             .cloned()

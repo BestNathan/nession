@@ -100,6 +100,25 @@ impl ConnectionHandler {
                 .and_then(serde_json::Value::as_str)
                 .filter(|id| !id.is_empty())
                 .map(std::string::ToString::to_string),
+            // A malformed association is dropped rather than allowed to
+            // corrupt the cache; the same-incarnation rule preserves the last
+            // valid value, and a replacement inherits nothing (#4729).
+            parent:
+                payload.get("parent").cloned().and_then(|raw| {
+                    match serde_json::from_value::<
+                        nession_protocol::contracts::session::v1::SessionRef,
+                    >(raw)
+                    {
+                        Ok(parent) => Some(parent),
+                        Err(error) => {
+                            warn!(
+                                "Ignoring malformed parent association for {}: {error}",
+                                session_id
+                            );
+                            None
+                        }
+                    }
+                }),
             // An incremental state report carries no metadata summary; the
             // registry preserves the last one for the same incarnation.
             metadata: None,

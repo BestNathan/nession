@@ -58,6 +58,7 @@ pub async fn publish_session_snapshot(
             session.attached_clients,
             session.foreground_command.as_deref(),
             session.instance_id.as_deref(),
+            session.parent.as_ref(),
         )?;
 
         if has_command {
@@ -475,7 +476,7 @@ impl SessionWatcher {
                 debug!("Session removed: {}", name);
                 // Send a "removed" update with status "gone".
                 self.handle
-                    .send_session_update(name, "gone", 0, 0, None, None)?;
+                    .send_session_update(name, "gone", 0, 0, None, None, None)?;
             }
         }
 
@@ -512,6 +513,7 @@ impl SessionWatcher {
             session.attached_clients,
             session.foreground_command.as_deref(),
             session.instance_id.as_deref(),
+            session.parent.as_ref(),
         )?;
 
         Ok(())
@@ -520,7 +522,7 @@ impl SessionWatcher {
     /// Report a Session that no longer exists in tmux as gone.
     fn send_gone(&self, name: &str) -> Result<()> {
         self.handle
-            .send_session_update(name, "gone", 0, 0, None, None)
+            .send_session_update(name, "gone", 0, 0, None, None, None)
     }
 
     /// Get a snapshot of the currently tracked sessions (for testing).
@@ -585,6 +587,7 @@ mod tests {
             working_dir: None,
             instance_id: None,
             metadata: None,
+            parent: None,
         }
     }
 
@@ -747,7 +750,7 @@ mod enumeration_failure {
         let mut script = String::new();
         for name in sessions {
             script.push_str(&format!(
-                "printf '%s\\n' '{name}||1000|1|0|80|24|/tmp|bash'\n"
+                "printf '%s\\n' '{name}||||1000|1|0|80|24|/tmp|bash'\n"
             ));
         }
         FakeTmux::new(dir, &script);
@@ -758,7 +761,7 @@ mod enumeration_failure {
     pub(super) fn listing_with_instance(dir: &Path, name: &str, instance_id: &str) {
         FakeTmux::new(
             dir,
-            &format!("printf '%s\\n' '{name}|{instance_id}|1000|1|0|80|24|/tmp|bash'\n"),
+            &format!("printf '%s\\n' '{name}|{instance_id}|||1000|1|0|80|24|/tmp|bash'\n"),
         );
     }
 
@@ -846,7 +849,7 @@ case \"$1\" in\n\
 list-sessions)\n\
   case \"$3\" in\n\
     '#{session_id}|#{session_name}') printf '%s\\n' '$0|dev' ;;\n\
-    *) printf '%s\\n' 'dev|inc-1|1000|1|0|80|24|/tmp|bash' ;;\n\
+    *) printf '%s\\n' 'dev|inc-1|||1000|1|0|80|24|/tmp|bash' ;;\n\
   esac ;;\n\
 list-panes) printf '%s\\n' '$0|@1|1|%1|0|123|/dev/ttys001|0|1|1|bash|w' ;;\n\
 esac\n";
@@ -878,7 +881,7 @@ esac\n";
         FakeTmux::new(
             dir.path(),
             "if [ \"$1\" = list-panes ]; then echo 'boom' >&2; exit 1; fi\n\
-             printf '%s\\n' 'dev|inc-1|1000|1|0|80|24|/tmp|bash'\n",
+             printf '%s\\n' 'dev|inc-1|||1000|1|0|80|24|/tmp|bash'\n",
         );
         watcher
             .poll_and_sync()
@@ -1103,6 +1106,9 @@ esac\n";
                     foreground_command: payload["foreground_command"].as_str().map(str::to_string),
                     working_dir: None,
                     instance_id: payload["instance_id"].as_str().map(str::to_string),
+                    // The state wire carries the parent when the Agent knows
+                    // it; this fixture only needs a complete row.
+                    parent: None,
                     metadata: None,
                     activity: None,
                     activity_epoch: None,

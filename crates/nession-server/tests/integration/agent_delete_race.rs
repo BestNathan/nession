@@ -229,6 +229,7 @@ async fn add_session_with_binding(
         activity_generation: 0,
         created_at: Utc::now(),
         last_activity: Utc::now(),
+        parent: None,
     };
     let session_id = session.session_id.clone();
     f.sessions.update_session(session).await;

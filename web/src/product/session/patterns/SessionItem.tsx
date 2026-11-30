@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import {
+  ChevronRight,
   Circle,
   CircleAlert,
   CircleHelp,
+  CornerDownRight,
   FolderKanban,
   Info,
   LoaderCircle,
@@ -10,6 +12,7 @@ import {
   Pencil,
   Settings,
   Trash2,
+  TriangleAlert,
 } from 'lucide-react';
 import { formatRelativeTime } from '@/shared/lib/format';
 import { cn } from '@/shared/lib/utils';
@@ -110,16 +113,16 @@ function SessionRowActionsMenu({
             data-testid={`session-actions-${session.session_id}`}
             aria-label={`Session actions for ${session.session_name}`}
             className={cn(
-              'mt-0.5 shrink-0 max-lg:size-11',
+              'mt-[var(--nession-shell-space-1)] shrink-0 max-lg:size-[length:calc(var(--nession-control-md)+var(--nession-shell-space-3))]',
               menuReveal,
               selected && 'lg:opacity-100 lg:pointer-events-auto',
             )}
           >
-            <MoreHorizontal className="size-4" />
+            <MoreHorizontal className="size-[length:var(--nession-icon-md)]" />
           </Button>
         }
       />
-      <DropdownMenuContent align="end" className="w-52">
+      <DropdownMenuContent align="end" className="w-[calc(var(--nession-shell-space-4)*13)]">
         {onViewDetails ? (
           <DropdownMenuItem
             data-testid={`session-actions-details-${session.session_id}`}
@@ -257,13 +260,13 @@ function spokenActivity(activity: EffectiveActivity): string {
 function SessionActivityGlyph({ activity }: { activity: EffectiveActivity }) {
   const spoken = spokenActivity(activity);
   const glyph = activity.attention === 'input_required' ? (
-    <CircleAlert className="size-3 text-warning" />
+    <CircleAlert className="size-[length:var(--nession-icon-sm)] text-warning" />
   ) : activity.state === 'working' ? (
-    <LoaderCircle className="size-3 text-foreground motion-safe:animate-spin" />
+    <LoaderCircle className="size-[length:var(--nession-icon-sm)] text-foreground motion-safe:animate-spin" />
   ) : activity.state === 'idle' ? (
-    <Circle className="size-3 opacity-60" />
+    <Circle className="size-[length:var(--nession-icon-sm)] opacity-60" />
   ) : (
-    <CircleHelp className="size-3 opacity-80" />
+    <CircleHelp className="size-[length:var(--nession-icon-sm)] opacity-80" />
   );
   return (
     <span
@@ -272,7 +275,7 @@ function SessionActivityGlyph({ activity }: { activity: EffectiveActivity }) {
       data-attention={activity.attention ?? 'none'}
       aria-hidden="true"
       title={spoken}
-      className="inline-flex size-3 shrink-0 items-center justify-center text-muted-foreground"
+      className="inline-flex size-[length:var(--nession-icon-sm)] shrink-0 items-center justify-center text-muted-foreground"
     >
       {glyph}
     </span>
@@ -312,6 +315,27 @@ export interface SessionItemProps {
    * Absent or `true` are the same thing; only `false` changes the DOM.
    */
   showRecency?: boolean;
+  /**
+   * The declared parent association, as one small secondary line (#4729).
+   *
+   * Absent for independent Sessions. The ordinary list shows this only where a
+   * parent was declared; relationship mode shows it only when the reference is
+   * unavailable, because the structure already states the link.
+   */
+  association?: {
+    label: string;
+    unavailable: boolean;
+  } | null;
+  /**
+   * Relationship-mode row geometry (#4729). Absent in the ordinary flat list,
+   * so its DOM and keyboard order are unchanged.
+   */
+  tree?: {
+    depth: number;
+    hasChildren: boolean;
+    expanded: boolean;
+    onToggle: () => void;
+  } | null;
 }
 
 /**
@@ -347,7 +371,7 @@ function SessionMetaLine({
     <span
       data-testid="session-item-meta"
       /* Aligns under the title, past the fixed Activity glyph slot. */
-      className={cn('truncate pl-5 text-muted-foreground', chromeSansRole('metadata'))}
+      className={cn('truncate pl-[calc(var(--nession-shell-space-4)+var(--nession-shell-space-1))] text-muted-foreground', chromeSansRole('metadata'))}
     >
       <span data-testid="session-item-workload" className={chromeMonoRole('metadata')}>
         {workloadHint(session)}
@@ -377,6 +401,92 @@ function SessionMetaLine({
  * too — typography must not be what changes when the state does, colour already
  * says it.
  */
+/**
+ * The relationship-mode indent and expander (#4729).
+ *
+ * It is a sibling of the row's primary control, not nested inside it: a button
+ * inside a button is not a control the browser can describe. The indent spacer
+ * keeps every depth aligned, and a row without children keeps the expander slot
+ * invisible so its title does not jump when a sibling gains children.
+ */
+function SessionTreeControls({
+  session,
+  title,
+  tree,
+}: {
+  session: Session;
+  title: string;
+  tree: NonNullable<SessionItemProps['tree']>;
+}) {
+  return (
+    <>
+      <span
+        aria-hidden="true"
+        data-testid="session-item-indent"
+        className="shrink-0"
+        style={{ width: tree.depth * 14 }}
+      />
+      <button
+        type="button"
+        data-testid={`session-item-expander-${session.session_id}`}
+        aria-expanded={tree.hasChildren ? tree.expanded : undefined}
+        aria-label={
+          tree.hasChildren
+            ? `${tree.expanded ? 'Collapse' : 'Expand'} children of ${title}`
+            : undefined
+        }
+        aria-hidden={tree.hasChildren ? undefined : 'true'}
+        tabIndex={tree.hasChildren ? 0 : -1}
+        className={cn(
+          'mt-[var(--nession-shell-space-1)] grid size-[length:var(--nession-icon-md)] shrink-0 place-items-center rounded-[var(--nession-radius-control)] text-muted-foreground hover:bg-muted',
+          tree.hasChildren ? '' : 'invisible',
+        )}
+        onClick={() => tree.onToggle()}
+      >
+        <ChevronRight
+          aria-hidden
+          className={cn(
+            'size-[length:var(--nession-icon-sm)] transition-transform',
+            tree.expanded && 'rotate-90',
+          )}
+        />
+      </button>
+    </>
+  );
+}
+
+/** The one quiet line a declared parent adds to a row (#4729). */
+function SessionParentAssociation({
+  association,
+}: {
+  association: NonNullable<SessionItemProps['association']>;
+}) {
+  return (
+    <span
+      data-testid="session-item-parent"
+      data-unavailable={association.unavailable ? 'true' : undefined}
+      className={cn(
+        'flex min-w-0 items-center gap-[var(--nession-shell-space-1)] pl-[calc(var(--nession-shell-space-4)+var(--nession-shell-space-1))]',
+        association.unavailable ? 'text-warning' : 'text-muted-foreground',
+        chromeSansRole('metadata'),
+      )}
+    >
+      {association.unavailable ? (
+        <TriangleAlert
+          aria-hidden
+          className="size-[length:var(--nession-icon-sm)] shrink-0"
+        />
+      ) : (
+        <CornerDownRight
+          aria-hidden
+          className="size-[length:var(--nession-icon-sm)] shrink-0"
+        />
+      )}
+      <span className="truncate">{association.label}</span>
+    </span>
+  );
+}
+
 export function SessionItem({
   session,
   domain,
@@ -390,6 +500,8 @@ export function SessionItem({
   onAssociateProject,
   showRecency = true,
   displayTitle,
+  association = null,
+  tree = null,
 }: SessionItemProps) {
   const title = displayTitle ?? session.session_name;
   const activity = effectiveActivity(session, domain);
@@ -413,6 +525,9 @@ export function SessionItem({
         selected ? 'bg-muted' : 'hover:bg-muted/60',
       )}
     >
+      {tree ? (
+        <SessionTreeControls session={session} title={title} tree={tree} />
+      ) : null}
       <button
         type="button"
         data-testid={`session-item-${session.session_id}`}
@@ -454,12 +569,13 @@ export function SessionItem({
           agentLabel={agentLabel}
           showRecency={showRecency}
         />
+        {association ? <SessionParentAssociation association={association} /> : null}
         {activity.attention === 'input_required' && (
           /* Orthogonal to the activity state: the row still says Working, and
              this line is the one place the user's attention is requested. */
           <span
             data-testid="session-item-attention"
-            className={cn('truncate pl-5 text-warning', chromeSansRole('metadata'))}
+            className={cn('truncate pl-[calc(var(--nession-shell-space-4)+var(--nession-shell-space-1))] text-warning', chromeSansRole('metadata'))}
           >
             Needs input
           </span>
@@ -469,7 +585,7 @@ export function SessionItem({
              degraded reading of the agent slot two lines up. */
           <span
             className={cn(
-              'truncate pl-5',
+              'truncate pl-[calc(var(--nession-shell-space-4)+var(--nession-shell-space-1))]',
               chromeSansRole('metadata'),
               agentCopyClass(domain.agent.channel),
             )}

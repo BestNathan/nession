@@ -229,6 +229,7 @@ fn test_server_session_create_payload() {
         sandbox: None,
         managed: None,
         initial_metadata: None,
+        parent: None,
     };
     let json = serde_json::to_string(&payload).unwrap();
     let decoded: ServerSessionCreatePayload = serde_json::from_str(&json).unwrap();
@@ -321,6 +322,7 @@ fn test_client_session_create_payload() {
         project_id: None,
         managed: None,
         initial_metadata: None,
+        parent: None,
     };
     let json = serde_json::to_string(&payload).unwrap();
     let decoded: ClientSessionCreatePayload = serde_json::from_str(&json).unwrap();
@@ -579,6 +581,7 @@ fn test_client_session_create_response_payload() {
         sandbox: None,
         instance_id: None,
         metadata: None,
+        parent: None,
     };
     let json = serde_json::to_string(&payload).unwrap();
     let decoded: ClientSessionCreateResponsePayload = serde_json::from_str(&json).unwrap();
@@ -1397,4 +1400,99 @@ fn mixed_case_and_path_like_session_names_are_rejected() {
         Err(SessionNameValidationError::Empty),
         "an absent name is its own refusal"
     );
+}
+
+#[test]
+fn session_ref_requires_a_canonical_address_and_incarnation() {
+    let valid = SessionRef {
+        session_id: "agent-1:coordinator".to_string(),
+        instance_id: "123e4567-e89b-42d3-a456-426614174000".to_string(),
+    };
+    assert_eq!(validate_session_ref(&valid), Ok(()));
+
+    for (session_id, instance_id, expected) in [
+        (
+            "",
+            "123e4567-e89b-42d3-a456-426614174000",
+            SessionRefValidationError::EmptySessionId,
+        ),
+        (
+            "   ",
+            "123e4567-e89b-42d3-a456-426614174000",
+            SessionRefValidationError::EmptySessionId,
+        ),
+        (
+            "agent-1:bad\u{0}name",
+            "123e4567-e89b-42d3-a456-426614174000",
+            SessionRefValidationError::InvalidSessionId,
+        ),
+        ("agent-1:x", "", SessionRefValidationError::EmptyInstanceId),
+        (
+            "agent-1:x",
+            "instance-1",
+            SessionRefValidationError::InvalidInstanceId,
+        ),
+        (
+            "agent-1:x",
+            "123E4567-E89B-42D3-A456-426614174000",
+            SessionRefValidationError::InvalidInstanceId,
+        ),
+    ] {
+        let reference = SessionRef {
+            session_id: session_id.to_string(),
+            instance_id: instance_id.to_string(),
+        };
+        assert_eq!(
+            validate_session_ref(&reference),
+            Err(expected),
+            "{reference:?}"
+        );
+    }
+}
+
+#[test]
+fn parent_is_an_optional_typed_reference_and_unknown_keys_are_refused() {
+    // Omitted stays valid: a legacy create with no parent is unchanged.
+    let legacy: ClientSessionCreatePayload =
+        serde_json::from_str(r#"{"agent_id":"a","name":"child"}"#).unwrap();
+    assert_eq!(legacy.parent, None);
+
+    let json = serde_json::json!({
+        "agent_id": "a",
+        "name": "child",
+        "parent": {
+            "session_id": "b:parent",
+            "instance_id": "123e4567-e89b-42d3-a456-426614174000"
+        }
+    });
+    let decoded: ClientSessionCreatePayload = serde_json::from_value(json).unwrap();
+    assert_eq!(
+        decoded.parent,
+        Some(SessionRef {
+            session_id: "b:parent".to_string(),
+            instance_id: "123e4567-e89b-42d3-a456-426614174000".to_string(),
+        })
+    );
+
+    // The parent object is closed: a third key is not a future-compatible
+    // gesture, it is an unknown field the owner must refuse before side
+    // effects.
+    let with_unknown = serde_json::json!({
+        "agent_id": "a",
+        "name": "child",
+        "parent": {
+            "session_id": "b:parent",
+            "instance_id": "123e4567-e89b-42d3-a456-426614174000",
+            "kind": "root"
+        }
+    });
+    assert!(serde_json::from_value::<ClientSessionCreatePayload>(with_unknown).is_err());
+
+    // A name alone is not an identity.
+    let name_only = serde_json::json!({
+        "agent_id": "a",
+        "name": "child",
+        "parent": { "session_id": "b:parent" }
+    });
+    assert!(serde_json::from_value::<ClientSessionCreatePayload>(name_only).is_err());
 }

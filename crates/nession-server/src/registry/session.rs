@@ -1,6 +1,8 @@
 use crate::db::Database;
 use chrono::{DateTime, Utc};
-use nession_protocol::contracts::session::v1::{SessionActivityView, SessionMetadataAvailability};
+use nession_protocol::contracts::session::v1::{
+    SessionActivityView, SessionMetadataAvailability, SessionRef,
+};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, RwLock};
@@ -23,6 +25,10 @@ pub struct SessionInfo {
     /// Durable tmux Session instance identity. `None` for a legacy Session or
     /// before the Agent's first report.
     pub instance_id: Option<String>,
+    /// The explicit parent association the owning Agent reported for this
+    /// incarnation (#4729). Cached, not owned: the Agent is the writer, and
+    /// the Server never derives a parent from a name.
+    pub parent: Option<SessionRef>,
     /// Bounded work-context summary the owning Agent reported with the current
     /// incarnation (#4007). In memory only, like `foreground_command`: the
     /// Agent re-reports it on the next inventory, and `unavailable` is a
@@ -323,6 +329,10 @@ impl SessionRegistry {
                 // does not report it) must not erase the last answer for the
                 // same incarnation.
                 preserve_metadata(previous, &mut session);
+                // The parent is immutable per incarnation (#4729): a partial
+                // report from a legacy peer must not erase a known
+                // association, and a replacement must inherit nothing.
+                preserve_parent(previous, &mut session);
             }
             // This is the authoritative admission of the row: apply an Activity
             // level that arrived before it (#4291), under the same fences, so
@@ -775,6 +785,12 @@ impl SessionRegistry {
                     // so the last summary for the same incarnation must
                     // survive the bulk swap exactly as in `update_session`.
                     preserve_metadata(previous, session);
+                    // The parent association is part of the incarnation's
+                    // record, not an ephemeral observation: a refresh reply
+                    // that omits it (a legacy Agent) preserves the known one
+                    // for the same incarnation and still never crosses into a
+                    // replacement (#4729).
+                    preserve_parent(previous, session);
                 }
                 // The refresh is an authoritative admission too: a level held
                 // for an incoming Session applies under the same fences, and
@@ -864,6 +880,15 @@ fn session_info_from_row(row: crate::db::SessionRow) -> SessionInfo {
         foreground_command: None,
         working_dir: None,
         instance_id: row.instance_id,
+        // The cached association belongs to the cached incarnation; a row
+        // without both halves has no usable reference (#4729).
+        parent: match (row.parent_session_id, row.parent_session_instance_id) {
+            (Some(session_id), Some(instance_id)) => Some(SessionRef {
+                session_id,
+                instance_id,
+            }),
+            _ => None,
+        },
         // Summaries are live Agent answers and are re-reported; a recovered
         // row is unknown rather than a guessed empty task (#4007).
         metadata: None,
@@ -899,6 +924,20 @@ fn preserve_metadata(previous: &SessionInfo, next: &mut SessionInfo) {
         && previous.instance_id == next.instance_id
     {
         next.metadata = previous.metadata.clone();
+    }
+}
+
+/// Keep the last known parent association for the same incarnation (#4729).
+///
+/// A peer that cannot report the field is not affirmative knowledge of "no
+/// parent", so an absent value preserves the known answer; a different
+/// incarnation is a different Session and inherits nothing.
+fn preserve_parent(previous: &SessionInfo, next: &mut SessionInfo) {
+    if next.parent.is_none()
+        && previous.instance_id.is_some()
+        && previous.instance_id == next.instance_id
+    {
+        next.parent = previous.parent.clone();
     }
 }
 
@@ -941,6 +980,7 @@ mod tests {
             activity_generation: 0,
             created_at: Utc::now(),
             last_activity: Utc::now(),
+            parent: None,
         }
     }
 
@@ -1037,6 +1077,55 @@ mod tests {
         assert!(reg.get("a1:dev").await.unwrap().activity.is_none());
         replace(&reg, "a1", vec![replacement]).await;
         assert!(reg.get("a1:dev").await.unwrap().activity.is_none());
+    }
+
+    /// #4729: the declared parent is immutable per incarnation. A partial
+    /// report from a legacy peer cannot erase a known association, a force
+    /// refresh carries it like `update_session` does, and a same-name
+    /// replacement inherits nothing.
+    #[tokio::test]
+    async fn parent_association_is_preserved_for_same_incarnation_and_never_inherited() {
+        fn parent() -> SessionRef {
+            SessionRef {
+                session_id: "a1:parent".to_string(),
+                instance_id: "11111111-1111-4111-8111-111111111111".to_string(),
+            }
+        }
+        let reg = new_registry().await;
+        let mut first = make_session("a1", "dev");
+        first.instance_id = Some("inc-1".to_string());
+        first.parent = Some(parent());
+        reg.update_session(first).await;
+        assert_eq!(
+            reg.get("a1:dev")
+                .await
+                .unwrap()
+                .parent
+                .as_ref()
+                .map(|p| p.session_id.clone()),
+            Some("a1:parent".to_string())
+        );
+
+        // An incremental report that omits the field (a legacy peer) keeps the
+        // known association for the same incarnation.
+        let mut partial = make_session("a1", "dev");
+        partial.instance_id = Some("inc-1".to_string());
+        partial.parent = None;
+        reg.update_session(partial.clone()).await;
+        assert!(reg.get("a1:dev").await.unwrap().parent.is_some());
+
+        // A force refresh follows the same rule.
+        replace(&reg, "a1", vec![partial]).await;
+        assert!(reg.get("a1:dev").await.unwrap().parent.is_some());
+
+        // A replacement incarnation starts without the predecessor's parent.
+        let mut replacement = make_session("a1", "dev");
+        replacement.instance_id = Some("inc-2".to_string());
+        replacement.parent = None;
+        reg.update_session(replacement.clone()).await;
+        assert!(reg.get("a1:dev").await.unwrap().parent.is_none());
+        replace(&reg, "a1", vec![replacement]).await;
+        assert!(reg.get("a1:dev").await.unwrap().parent.is_none());
     }
 
     /// #4405: the bulk force-refresh admission must preserve the last

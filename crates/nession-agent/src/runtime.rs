@@ -208,7 +208,8 @@ pub async fn run(
     let tmux_for_client = {
         let mut mgr = SessionManager::new()
             .with_server_url(config.server_url.clone())
-            .with_server_auth_token(config.auth_token.clone());
+            .with_server_auth_token(config.auth_token.clone())
+            .with_agent_id(agent_id.clone());
         // Binding state has to outlive this process: a tmux Session does, and
         // the Agent must still know a managed key's base value after a
         // restart. The directory is created here, where the Agent's state

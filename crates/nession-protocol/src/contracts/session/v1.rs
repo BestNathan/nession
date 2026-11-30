@@ -199,6 +199,11 @@ pub struct ServerSessionCreatePayload {
     /// incarnation's revision 1 before reporting success.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_metadata: Option<SessionInitialMetadata>,
+    /// Optional caller-declared parent association (#4729). The same field and
+    /// semantics as [`SessionCreatePayload::parent`]: immutable creation
+    /// context, Agent-owned persistence, never authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionRef>,
 }
 
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -331,6 +336,15 @@ pub struct ClientSessionCreatePayload {
     /// Absent preserves the pre-#4081 create exactly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_metadata: Option<SessionInitialMetadata>,
+    /// Optional caller-declared parent association (#4729).
+    ///
+    /// The same optional, typed reference the direct Agent create carries. The
+    /// Server validates its shape and — when its registry holds the named
+    /// incarnation — refuses a known mismatch before any Session side effect;
+    /// the Agent remains the writer. This is declared context, not authority,
+    /// and it grants no access to the parent Session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionRef>,
 }
 
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -381,6 +395,11 @@ pub struct ClientSessionCreateResponsePayload {
     /// only when the request supplied `initial_metadata`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<SessionMetadata>,
+    /// The parent association committed with this create (#4729). The Server
+    /// returns it only when the Agent confirmed the same value; a requested
+    /// parent omitted here is an explicit partial failure, not success.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionRef>,
 }
 
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -775,6 +794,13 @@ pub struct AgentSessionUpdatePayload {
     /// Durable tmux Session instance identity. See `SessionInfo::instance_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
+    /// The explicit parent association of the reported incarnation (#4729).
+    ///
+    /// Absent is not affirmative knowledge of "no parent" for a legacy Agent;
+    /// the Server preserves a known association for the same incarnation and
+    /// never carries one across a replacement.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionRef>,
 }
 
 // ============================================================================
@@ -971,6 +997,30 @@ pub struct ClientRelayEndPayload {
 // a browser and by the agent for one, and this is the agent's second
 // projection of it.
 
+/// One Session **incarnation**: a canonical address plus its durable identity.
+///
+/// `session_id` is the address the tree already uses for a Session —
+/// `<agent_id>:<session_name>` today, or the scoped route id #4601's codec
+/// carries — and `instance_id` is that Session's durable
+/// `@nession_instance_id`. The pair is deliberately not a name: a name is
+/// recyclable, and a name-only reference would silently bind to whichever
+/// incarnation holds the name now.
+///
+/// This shape is the creation-time **parent** association: a caller-declared
+/// context link, never authenticated provenance or authority. It grants no
+/// permission, is written only by the owning Agent, and is never derived from
+/// a lookup.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionRef {
+    /// The canonical Session address.
+    pub session_id: String,
+    /// The durable tmux Session incarnation (`@nession_instance_id`).
+    pub instance_id: String,
+}
+
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -1005,6 +1055,14 @@ pub struct SessionInfo {
     /// Omitted by a legacy Agent that does not report summaries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<SessionMetadataAvailability>,
+    /// The explicit parent association committed with this incarnation
+    /// (#4729). Absent when the create declared no parent.
+    ///
+    /// The Agent is the only writer. A same-name replacement reports its own
+    /// association — never the prior incarnation's — because the record lives
+    /// with the tmux Session's `@nession_parent_*` options.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionRef>,
 }
 
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -1066,6 +1124,15 @@ pub struct SessionCreatePayload {
     /// preserves the pre-#4081 create exactly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_metadata: Option<SessionInitialMetadata>,
+    /// Optional caller-declared parent association (#4729).
+    ///
+    /// This is creation-time context, not metadata: it is immutable for the
+    /// incarnation, never authorized or rewritten from a name lookup, and
+    /// grants no permission. Absent means an independent Session. A peer that
+    /// cannot persist a supplied value refuses or reports an explicit partial
+    /// outcome; it never drops it silently.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionRef>,
 }
 
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -1272,6 +1339,16 @@ pub struct WebSessionInfo {
     /// treats it as unknown when that Agent is offline or stale.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<SessionActivityView>,
+    /// The explicit parent association of this incarnation (#4729).
+    ///
+    /// Reported by the owning Agent from the Session's durable
+    /// `@nession_parent_*` options; absent means no association (or a legacy
+    /// Agent that does not report one — never an inferred link). A Web client
+    /// must match **both** ids against a visible row before drawing a
+    /// relationship: a same-name replacement is a different incarnation and
+    /// must render as an unavailable reference, not as the child's parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionRef>,
     pub last_activity: String,
 }
 
@@ -1341,6 +1418,11 @@ pub struct WebSessionCreatePayload {
     /// Absent preserves the pre-#4081 create exactly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_metadata: Option<SessionInitialMetadata>,
+    /// Optional caller-declared parent association (#4729). The browser's
+    /// direct create is the same canonical create; it carries the same optional
+    /// reference. Absent preserves the pre-#4729 request exactly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionRef>,
 }
 
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -1363,6 +1445,11 @@ pub struct WebSessionCreateResponse {
     /// only when the request supplied `initial_metadata`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<SessionMetadata>,
+    /// The parent association committed with this create (#4729). Present only
+    /// when the request supplied `parent`; its absence after a parent request
+    /// is an explicit partial outcome, never a silent success.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionRef>,
 }
 
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -1495,6 +1582,12 @@ pub struct SessionCreateResponse {
     /// only when the request supplied `initial_metadata`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<SessionMetadata>,
+    /// The parent association committed with this create (#4729). Present only
+    /// when the request supplied `parent`; the Agent writes it before reporting
+    /// success, so a requested parent missing here is a partial outcome the
+    /// caller must not treat as committed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionRef>,
 }
 
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
@@ -2367,6 +2460,93 @@ pub fn validate_session_name(name: &str) -> Result<(), SessionNameValidationErro
     } else {
         Err(SessionNameValidationError::Invalid)
     }
+}
+
+/// Longest accepted canonical Session address in a [`SessionRef`].
+///
+/// A legacy address is `<agent_id>:<session_name>` and a scoped route id is an
+/// encoded object; either fits comfortably. The bound keeps a claimed
+/// reference from becoming an unbounded opaque blob in a list projection.
+pub const SESSION_REF_SESSION_ID_MAX_CHARS: usize = 512;
+
+/// A [`SessionRef`] that cannot name a canonical Session incarnation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionRefValidationError {
+    /// No address at all.
+    EmptySessionId,
+    /// The address is empty after trimming, too long, or carries control
+    /// characters. It is opaque — the protocol never parses a scoped id — but
+    /// it must still be a single printable value.
+    InvalidSessionId,
+    /// No durable incarnation at all.
+    EmptyInstanceId,
+    /// The incarnation is not the canonical durable form (a lowercase
+    /// hyphenated UUID, the only shape `@nession_instance_id` stores).
+    InvalidInstanceId,
+}
+
+impl SessionRefValidationError {
+    /// One sentence the Server and Agent can return to the caller.
+    pub fn message(&self) -> &'static str {
+        match self {
+            Self::EmptySessionId => "parent.session_id is required",
+            Self::InvalidSessionId => {
+                "parent.session_id must be a canonical Session address without control characters"
+            }
+            Self::EmptyInstanceId => "parent.instance_id is required",
+            Self::InvalidInstanceId => {
+                "parent.instance_id must be the durable lowercase hyphenated UUID of the parent Session"
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for SessionRefValidationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
+
+impl std::error::Error for SessionRefValidationError {}
+
+/// Whether `value` is the canonical durable incarnation form.
+///
+/// The same shape the Agent's `@nession_instance_id` stores: a lowercase
+/// hyphenated UUID. Accepting anything else would let a reference claim an
+/// identity no Session can ever have.
+fn is_canonical_instance_id(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() == 36
+        && bytes.iter().enumerate().all(|(index, byte)| match index {
+            8 | 13 | 18 | 23 => *byte == b'-',
+            _ => byte.is_ascii_digit() || (b'a'..=b'f').contains(byte),
+        })
+}
+
+/// Validate the shape of a declared parent reference (#4729).
+///
+/// This is shape only. Whether the reference is the Session's own address, or
+/// names an incarnation the Server can verify, is decided by the owner that
+/// knows the child and the accessible inventory; a name is never resolved to
+/// "the Session that holds it now".
+pub fn validate_session_ref(reference: &SessionRef) -> Result<(), SessionRefValidationError> {
+    let session_id = reference.session_id.trim();
+    if session_id.is_empty() {
+        return Err(SessionRefValidationError::EmptySessionId);
+    }
+    if session_id.chars().count() > SESSION_REF_SESSION_ID_MAX_CHARS
+        || session_id.chars().any(char::is_control)
+    {
+        return Err(SessionRefValidationError::InvalidSessionId);
+    }
+    let instance_id = reference.instance_id.trim();
+    if instance_id.is_empty() {
+        return Err(SessionRefValidationError::EmptyInstanceId);
+    }
+    if !is_canonical_instance_id(instance_id) {
+        return Err(SessionRefValidationError::InvalidInstanceId);
+    }
+    Ok(())
 }
 
 /// The normalized user fields a successful update persists.

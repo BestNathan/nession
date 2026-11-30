@@ -9,9 +9,9 @@ use super::{
 use nession_erofs::oci::descriptor::Platform;
 use nession_protocol::contracts::image::v1::{normalize_image_digest, ImageSource};
 use nession_protocol::contracts::session::v1::{
-    validate_session_name, ClientManagedCreate, EnvSelectionMode, ManagedImageGrant,
-    ManagedImageObjectGrant, ManagedImageRole, ManagedSessionImages, SessionInitialMetadata,
-    SessionMetadata,
+    validate_session_name, validate_session_ref, ClientManagedCreate, EnvSelectionMode,
+    ManagedImageGrant, ManagedImageObjectGrant, ManagedImageRole, ManagedSessionImages,
+    SessionInitialMetadata, SessionMetadata, SessionRef,
 };
 
 use crate::image::{agent_platform, ImageResolution};
@@ -102,6 +102,7 @@ impl ConnectionHandler {
             sandbox: None,
             instance_id: None,
             metadata: None,
+            parent: None,
         };
 
         if !self.authenticated_client {
@@ -142,6 +143,20 @@ impl ConnectionHandler {
             }
         }
 
+        // Pre-read the typed parent object so an unknown key or malformed
+        // value inside it names itself instead of collapsing into the generic
+        // identity refusal. The shared validator below owns the bounds (#4729).
+        if let Some(value) = msg.payload.get("parent") {
+            if !value.is_null() {
+                if let Err(error) = serde_json::from_value::<SessionRef>(value.clone()) {
+                    return Ok(session_create_reply(
+                        &msg.id,
+                        refusal(&format!("invalid parent: {error}")),
+                    ));
+                }
+            }
+        }
+
         // `env_files` is declared now. The handler read it off the payload after
         // this parse would have moved it, so the compiler showed the contract
         // was missing a field rather than a reviewer having to notice.
@@ -155,6 +170,7 @@ impl ConnectionHandler {
             project_id,
             managed,
             initial_metadata,
+            parent,
         }) = serde_json::from_value::<ClientSessionCreatePayload>(msg.payload)
         else {
             return Ok(session_create_reply(
@@ -201,6 +217,43 @@ impl ConnectionHandler {
             None => None,
         };
         let agent_id = agent_id.as_str();
+
+        // #4729: validate the declared parent before staging any create state.
+        // The Server verifies the incarnation only when its registry already
+        // holds the named Session; an unknown or offline parent stays an
+        // opaque declared reference (never resolved from a name), and a known
+        // mismatch is refused rather than silently rebound.
+        let parent = match parent {
+            Some(parent) => {
+                if let Err(error) = validate_session_ref(&parent) {
+                    return Ok(session_create_reply(
+                        &msg.id,
+                        refusal(&format!("invalid parent: {error}")),
+                    ));
+                }
+                if parent.session_id == format!("{agent_id}:{name}") || parent.session_id == name {
+                    return Ok(session_create_reply(
+                        &msg.id,
+                        refusal("a Session cannot declare itself as its parent"),
+                    ));
+                }
+                if let Some(known) = self.session_registry.get(&parent.session_id).await {
+                    if let Some(known_instance) = known.instance_id.as_deref() {
+                        if known_instance != parent.instance_id {
+                            return Ok(session_create_reply(
+                                &msg.id,
+                                refusal(&format!(
+                                    "parent Session '{}' is now incarnation {known_instance}, not the requested {}; a same-name replacement is never substituted",
+                                    parent.session_id, parent.instance_id
+                                )),
+                            ));
+                        }
+                    }
+                }
+                Some(parent)
+            }
+            None => None,
+        };
 
         // A Project is a declaration; the Session owns its realized
         // environment (#3025). Naming one ties this create to an Existing
@@ -456,6 +509,9 @@ impl ConnectionHandler {
                     // Initial Session work context (#4081). The Agent owns the
                     // commit; this is the same field on the direct projection.
                     "initial_metadata": initial_metadata,
+                    // Declared parent association (#4729). The Agent owns the
+                    // durable write and echoes what it committed.
+                    "parent": &parent,
                 }),
             )
             .await;
@@ -500,7 +556,21 @@ impl ConnectionHandler {
                             working_dir: None,
                             created_at: chrono::Utc::now(),
                             last_activity: chrono::Utc::now(),
-                            instance_id: None,
+                            // The Agent's create reply is the first authoritative
+                            // report of this incarnation; a later inventory
+                            // restates the same value. Recording it now keeps a
+                            // list readback immediately after the create
+                            // instance-aware (#4729).
+                            instance_id: response
+                                .get("instance_id")
+                                .and_then(serde_json::Value::as_str)
+                                .map(std::string::ToString::to_string),
+                            // The Agent's reply is the first report; a later
+                            // inventory restates it authoritatively.
+                            parent: response
+                                .get("parent")
+                                .cloned()
+                                .and_then(|raw| serde_json::from_value::<SessionRef>(raw).ok()),
                             // The Agent's first inventory reports the summary.
                             metadata: None,
                             activity: None,
@@ -643,12 +713,52 @@ impl ConnectionHandler {
                         Err(error) => (None, Some(error.to_string())),
                     },
                 };
+                // The parent the Agent says it committed (#4729). A malformed
+                // value is an unconfirmed association, never a silent drop.
+                let (committed_parent, committed_parent_error) = match response.get("parent") {
+                    None | Some(serde_json::Value::Null) => (None, None),
+                    Some(value) => match serde_json::from_value::<SessionRef>(value.clone()) {
+                        Ok(parent) => (Some(parent), None),
+                        Err(error) => (None, Some(error.to_string())),
+                    },
+                };
                 // A requested initial context is part of this create's success
                 // boundary. A legacy/unaware Agent, a malformed reply or a
                 // different committed record is an explicit partial outcome:
                 // the Session exists, so the caller must read back instead of
                 // retrying blindly.
                 if success {
+                    // A requested parent is part of the create's success
+                    // boundary (#4729). A legacy Agent that ignores the field,
+                    // a malformed reply or a different committed reference is
+                    // an explicit partial outcome: the Session exists, so the
+                    // caller must read back instead of retrying blindly.
+                    if let Some(requested) = parent.as_ref() {
+                        let confirmed = committed_parent_error.is_none()
+                            && committed_parent.as_ref() == Some(requested);
+                        if !confirmed {
+                            let sid = session_id
+                                .as_deref()
+                                .unwrap_or(session_id_for_binding.as_str())
+                                .to_string();
+                            return Ok(session_create_reply(
+                                &msg.id,
+                                ClientSessionCreateResponsePayload {
+                                    success: false,
+                                    error: Some(format!(
+                                        "Session '{sid}' was created, but the requested parent association could not be confirmed. Read the Agent's Sessions before retrying; do not create the Session again."
+                                    )),
+                                    session_id: Some(sid),
+                                    warnings,
+                                    project_id,
+                                    sandbox: sandbox_report,
+                                    instance_id,
+                                    metadata: None,
+                                    parent: None,
+                                },
+                            ));
+                        }
+                    }
                     // A Managed create is only successful when the Agent
                     // confirms the workspace it prepared. A legacy Agent that
                     // ignored `managed` used to answer success for a Native
@@ -672,6 +782,7 @@ impl ConnectionHandler {
                                 sandbox: sandbox_report,
                                 instance_id,
                                 metadata: None,
+                                parent: None,
                             },
                         ));
                     }
@@ -701,6 +812,7 @@ impl ConnectionHandler {
                                     sandbox: sandbox_report,
                                     instance_id,
                                     metadata: None,
+                                    parent: None,
                                 },
                             ));
                         }
@@ -718,6 +830,11 @@ impl ConnectionHandler {
                         sandbox: sandbox_report,
                         instance_id,
                         metadata,
+                        parent: if parent.is_some() {
+                            committed_parent
+                        } else {
+                            None
+                        },
                     },
                 ))
             }

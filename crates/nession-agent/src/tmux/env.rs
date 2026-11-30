@@ -1381,6 +1381,13 @@ fn reserved_key_reason(key: &str) -> Option<&'static str> {
         "LANG" => Some("locale policy is owned by Nession"),
         "ZDOTDIR" => Some("the zsh Session-local adapter owns this directory"),
         _ if key.starts_with("LC_") => Some("locale policy is owned by Nession"),
+        _ if key == crate::tmux::manager::SESSION_ID_ENV
+            || key == crate::tmux::manager::SESSION_INSTANCE_ID_ENV
+            || key == crate::tmux::manager::PARENT_SESSION_ID_ENV
+            || key == crate::tmux::manager::PARENT_SESSION_INSTANCE_ID_ENV =>
+        {
+            Some("Session identity and parent context are owned by the Agent")
+        }
         _ if key.starts_with("NESSION_RUNTIME_") => {
             Some("Nession runtime and integration variables are owned by Nession")
         }
@@ -1802,12 +1809,20 @@ mod tests {
 
     #[test]
     fn mcp_token_is_bindable_while_internal_identity_is_protected() {
+        use crate::tmux::manager::{
+            PARENT_SESSION_ID_ENV, PARENT_SESSION_INSTANCE_ID_ENV, SESSION_ID_ENV,
+            SESSION_INSTANCE_ID_ENV,
+        };
         let overlay = EnvManager::merge_snapshots(&[snapshot(
             "mcp.env",
             &[
                 ("NESSION_MCP_TOKEN", "fixture-token"),
                 ("NESSION_RUNTIME_SESSION_INSTANCE_ID", "forged"),
                 ("NESSON_SESSION_INSTANCE_ID", "legacy-forged"),
+                (SESSION_ID_ENV, "other:session"),
+                (SESSION_INSTANCE_ID_ENV, "forged"),
+                (PARENT_SESSION_ID_ENV, "other:parent"),
+                (PARENT_SESSION_INSTANCE_ID_ENV, "forged"),
             ],
         )])
         .expect("credential may be bound from an explicit Profile");
@@ -1815,7 +1830,19 @@ mod tests {
             overlay.vars,
             vec![("NESSION_MCP_TOKEN".to_string(), "fixture-token".to_string())]
         );
-        assert_eq!(overlay.warnings.len(), 2);
+        assert_eq!(overlay.warnings.len(), 6);
+        for key in [
+            SESSION_ID_ENV,
+            SESSION_INSTANCE_ID_ENV,
+            PARENT_SESSION_ID_ENV,
+            PARENT_SESSION_INSTANCE_ID_ENV,
+        ] {
+            assert!(
+                overlay.warnings.iter().any(|warning| warning.contains(key)),
+                "{key} must be refused from a profile: {:?}",
+                overlay.warnings
+            );
+        }
     }
 
     #[test]
@@ -1939,6 +1966,10 @@ mod tests {
 
     #[test]
     fn reserved_policy_covers_runtime_keys_but_allows_path() {
+        use crate::tmux::manager::{
+            PARENT_SESSION_ID_ENV, PARENT_SESSION_INSTANCE_ID_ENV, SESSION_ID_ENV,
+            SESSION_INSTANCE_ID_ENV,
+        };
         for key in [
             "TMUX",
             "TMUX_TMPDIR",
@@ -1947,6 +1978,10 @@ mod tests {
             "LC_ALL",
             "ZDOTDIR",
             "NESSION_RUNTIME_PS1",
+            SESSION_ID_ENV,
+            SESSION_INSTANCE_ID_ENV,
+            PARENT_SESSION_ID_ENV,
+            PARENT_SESSION_INSTANCE_ID_ENV,
         ] {
             assert!(reserved_key_reason(key).is_some(), "{key} must be reserved");
         }

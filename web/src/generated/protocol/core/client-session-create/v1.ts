@@ -31,7 +31,13 @@ terminal_cols?: number | null,
  * Initial Session work context committed by this create (#4081).
  * Absent preserves the pre-#4081 create exactly.
  */
-initial_metadata?: SessionInitialMetadata | null, };
+initial_metadata?: SessionInitialMetadata | null, 
+/**
+ * Optional caller-declared parent association (#4729). The browser's
+ * direct create is the same canonical create; it carries the same optional
+ * reference. Absent preserves the pre-#4729 request exactly.
+ */
+parent?: SessionRef | null, };
 export type WebSessionCreateResponse = { success: boolean, session_id: string | null, error: string | null, 
 /**
  * The durable tmux instance identity of the Session this create made
@@ -42,7 +48,22 @@ instance_id?: string | null,
  * The initial work context committed with this create (#4081). Present
  * only when the request supplied `initial_metadata`.
  */
-metadata?: SessionMetadata | null, };
+metadata?: SessionMetadata | null, 
+/**
+ * The parent association committed with this create (#4729). Present only
+ * when the request supplied `parent`; its absence after a parent request
+ * is an explicit partial outcome, never a silent success.
+ */
+parent?: SessionRef | null, };
+export type SessionRef = { 
+/**
+ * The canonical Session address.
+ */
+session_id: string, 
+/**
+ * The durable tmux Session incarnation (`@nession_instance_id`).
+ */
+instance_id: string, };
 export type SessionInitialMetadata = { 
 /**
  * Display alias for the Session. Absent or `null` means unset.
@@ -96,7 +117,13 @@ terminal_cols?: number | null,
  * Initial Session work context committed by this create (#4081).
  * Absent preserves the pre-#4081 create exactly.
  */
-initial_metadata?: SessionInitialMetadata | null, };
+initial_metadata?: SessionInitialMetadata | null, 
+/**
+ * Optional caller-declared parent association (#4729). The browser's
+ * direct create is the same canonical create; it carries the same optional
+ * reference. Absent preserves the pre-#4729 request exactly.
+ */
+parent?: SessionRef | null, };
 
 /** The payload the provider answers with. */
 export type ClientSessionCreateReply = { success: boolean, session_id: string | null, error: string | null, 
@@ -109,5 +136,11 @@ instance_id?: string | null,
  * The initial work context committed with this create (#4081). Present
  * only when the request supplied `initial_metadata`.
  */
-metadata?: SessionMetadata | null, };
+metadata?: SessionMetadata | null, 
+/**
+ * The parent association committed with this create (#4729). Present only
+ * when the request supplied `parent`; its absence after a parent request
+ * is an explicit partial outcome, never a silent success.
+ */
+parent?: SessionRef | null, };
 

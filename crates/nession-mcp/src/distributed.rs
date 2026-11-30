@@ -904,7 +904,6 @@ mod tests {
     use nession_protocol::contracts::project::v1::{
         ProjectGetPayload, ProjectGetResponsePayload, ProjectListResponsePayload,
     };
-    use nession_protocol::contracts::session::v1::SessionInitialMetadata;
     use nession_protocol::contracts::session::v1::{
         ClientSessionCreatePayload, ClientSessionCreateResponsePayload,
         ClientSessionEnvBindingGetPayload, ClientSessionEnvBindingReapplyPayload,
@@ -912,6 +911,7 @@ mod tests {
         SessionKillResponse, SessionMetadataPatchPayload, SessionMetadataResponse,
         WebSessionsListResponse,
     };
+    use nession_protocol::contracts::session::v1::{SessionInitialMetadata, SessionRef};
 
     fn agent(agent_id: &str, status: &str) -> WebAgentInfo {
         WebAgentInfo {
@@ -1024,6 +1024,7 @@ mod tests {
             _: &str,
             _: Option<&str>,
             _: Option<&SessionInitialMetadata>,
+            _: Option<&SessionRef>,
         ) -> Result<SessionCreatedOutput, ToolError> {
             Err(ToolError::unavailable("not used"))
         }
@@ -1224,6 +1225,7 @@ mod tests {
                 _: &str,
                 _: Option<&str>,
                 _: Option<&SessionInitialMetadata>,
+                _: Option<&SessionRef>,
             ) -> Result<SessionCreatedOutput, ToolError> {
                 Err(ToolError::unavailable("not used"))
             }
@@ -1434,6 +1436,7 @@ mod tests {
                 _: &str,
                 _: Option<&str>,
                 _: Option<&SessionInitialMetadata>,
+                _: Option<&SessionRef>,
             ) -> Result<SessionCreatedOutput, ToolError> {
                 Err(ToolError::unavailable("not used"))
             }

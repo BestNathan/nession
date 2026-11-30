@@ -26,6 +26,7 @@ fn make_session(id: &str, agent: &str, name: &str, status: SessionStatus) -> Ses
         activity_generation: 0,
         created_at: Utc::now(),
         last_activity: Utc::now(),
+        parent: None,
     }
 }
 

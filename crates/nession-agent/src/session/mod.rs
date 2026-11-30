@@ -2,6 +2,7 @@
 
 pub mod activity;
 pub mod metadata;
+pub(crate) mod parent;
 pub(crate) mod process_discovery;
 pub mod registry;
 pub mod service;

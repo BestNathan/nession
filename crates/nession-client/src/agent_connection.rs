@@ -25,7 +25,7 @@ use nession_protocol::contracts::mcp::v1::{McpToolCallPayload, McpToolCallReply}
 use nession_protocol::contracts::session::v1::{
     AgentSessionListPayload, SessionCreatePayload, SessionCreateResponse, SessionInitialMetadata,
     SessionKillPayload, SessionKillResponse, SessionListResponse, SessionMetadataGetPayload,
-    SessionMetadataPatchPayload, SessionMetadataResponse,
+    SessionMetadataPatchPayload, SessionMetadataResponse, SessionRef,
 };
 use nession_protocol::Message;
 use serde_json::Value;
@@ -193,6 +193,7 @@ impl AgentConnection {
         name: &str,
         working_dir: Option<&str>,
         initial_metadata: Option<SessionInitialMetadata>,
+        parent: Option<SessionRef>,
     ) -> Result<SessionCreateResponse, ClientError> {
         let payload = self
             .request(
@@ -216,6 +217,7 @@ impl AgentConnection {
                         sandbox: None,
                         managed: None,
                         initial_metadata,
+                        parent,
                     },
                 ),
                 CREATE_TIMEOUT,
