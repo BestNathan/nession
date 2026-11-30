@@ -424,7 +424,11 @@ pub async fn probe(candidate: &SocketCandidate, bounds: &DiscoveryBounds) -> Pro
             "display-message",
             "-p",
             "-F",
-            "#{pid}\t#{socket_path}\t#{version}",
+            // A printable delimiter, split from both ends: tmux 3.3a rewrites
+            // a tab in a format to `_`, and socket paths may themselves
+            // contain `|`. The first `|` separates the pid; the last one
+            // separates the version (which never contains `|`).
+            "#{pid}|#{socket_path}|#{version}",
         ]),
     )
     .await;
@@ -552,15 +556,16 @@ fn classify_failure(stderr: &str) -> ProbeState {
 }
 
 fn parse_probe_line(line: &str) -> Option<(u32, PathBuf, Option<String>)> {
-    let mut fields = line.split('\t');
-    let pid = fields.next()?.trim().parse::<u32>().ok()?;
-    let socket = fields.next()?.trim();
+    // First `|` separates the pid; the last separates the version. Everything
+    // between is the socket path, which may contain `|` itself.
+    let (pid, rest) = line.split_once('|')?;
+    let pid = pid.trim().parse::<u32>().ok()?;
+    let (socket, version) = rest.rsplit_once('|')?;
+    let socket = socket.trim();
     if socket.is_empty() {
         return None;
     }
-    let version = fields
-        .next()
-        .map(str::trim)
+    let version = Some(version.trim())
         .filter(|value| !value.is_empty())
         .map(str::to_string);
     Some((pid, PathBuf::from(socket), version))
@@ -800,12 +805,15 @@ mod tests {
 
     #[test]
     fn the_probe_line_parser_is_strict() {
-        let (pid, socket, version) = parse_probe_line("42\t/tmp/x/tmux.sock\t3.6b").expect("parse");
+        let (pid, socket, version) = parse_probe_line("42|/tmp/x/tmux.sock|3.6b").expect("parse");
         assert_eq!(pid, 42);
         assert_eq!(socket, PathBuf::from("/tmp/x/tmux.sock"));
         assert_eq!(version.as_deref(), Some("3.6b"));
-        assert!(parse_probe_line("not-a-pid\t/tmp/x\t3.6b").is_none());
-        assert!(parse_probe_line("42\t\t3.6b").is_none());
+        let (_, pipe_path, _) =
+            parse_probe_line("42|/tmp/a|b/tmux.sock|3.3a").expect("a path may contain |");
+        assert_eq!(pipe_path, PathBuf::from("/tmp/a|b/tmux.sock"));
+        assert!(parse_probe_line("not-a-pid|/tmp/x|3.6b").is_none());
+        assert!(parse_probe_line("42||3.6b").is_none());
     }
 
     #[test]

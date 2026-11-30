@@ -8,7 +8,6 @@
 
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use super::{ProcessFacts, VerifiedFacts, VerifyError};
@@ -62,20 +61,16 @@ pub(crate) fn verify_listener(pid: u32, socket: &Path) -> Result<VerifiedFacts, 
         )));
     }
 
-    let metadata = fs::metadata(socket).map_err(|error| match error.kind() {
-        io::ErrorKind::PermissionDenied => {
-            VerifyError::Denied(format!("socket metadata is denied: {error}"))
-        }
-        _ => VerifyError::Unavailable(format!("socket metadata is unreadable: {error}")),
-    })?;
-    let inode = metadata.ino();
-
-    if !socket_path_is_registered(socket, inode)? {
-        return Err(VerifyError::NoListenerAssociation(format!(
-            "{} (inode {inode}) is not a registered unix socket path",
+    // `/proc/net/unix`'s inode is the kernel socket inode (sockfs), not the
+    // filesystem inode of the socket file; `stat(2).st_ino` is a different
+    // number on Linux. The path row supplies the socket inode, and the
+    // process's descriptor table must then hold that exact inode.
+    let inode = socket_inode_for_path(socket)?.ok_or_else(|| {
+        VerifyError::NoListenerAssociation(format!(
+            "{} is not a registered unix socket path in /proc/net/unix",
             socket.display()
-        )));
-    }
+        ))
+    })?;
     if !process_holds_socket_inode(pid, inode)? {
         return Err(VerifyError::NoListenerAssociation(format!(
             "process {pid} does not hold socket inode {inode}"
@@ -141,9 +136,13 @@ fn read_boot_token() -> Result<String, VerifyError> {
     ))
 }
 
-/// Whether `/proc/net/unix` maps `socket` (by canonical path) to `inode`.
-fn socket_path_is_registered(socket: &Path, inode: u64) -> Result<bool, VerifyError> {
+/// The kernel socket inode `/proc/net/unix` associates with `socket`.
+///
+/// More than one listening row for the same path is ambiguous evidence and is
+/// refused rather than resolved by taking one of them.
+fn socket_inode_for_path(socket: &Path) -> Result<Option<u64>, VerifyError> {
     let table = read_proc_string("/proc/net/unix")?;
+    let mut matched: Option<u64> = None;
     for line in table.lines().skip(1) {
         let mut fields = line.split_whitespace();
         // Num RefCount Protocol Flags Type St Inode Path
@@ -153,9 +152,6 @@ fn socket_path_is_registered(socket: &Path, inode: u64) -> Result<bool, VerifyEr
         let Ok(entry_inode) = entry_inode.parse::<u64>() else {
             continue;
         };
-        if entry_inode != inode {
-            continue;
-        }
         let path = fields.collect::<Vec<_>>().join(" ");
         if path.is_empty() {
             continue;
@@ -163,11 +159,18 @@ fn socket_path_is_registered(socket: &Path, inode: u64) -> Result<bool, VerifyEr
         let Ok(entry_path) = crate::discover::canonical_socket_path(Path::new(&path)) else {
             continue;
         };
-        if entry_path == socket {
-            return Ok(true);
+        if entry_path != socket {
+            continue;
         }
+        if matched.is_some_and(|previous| previous != entry_inode) {
+            return Err(VerifyError::NoListenerAssociation(format!(
+                "{} has more than one kernel socket inode",
+                socket.display()
+            )));
+        }
+        matched = Some(entry_inode);
     }
-    Ok(false)
+    Ok(matched)
 }
 
 fn process_holds_socket_inode(pid: u32, inode: u64) -> Result<bool, VerifyError> {
