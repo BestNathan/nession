@@ -27,6 +27,14 @@ Nession never relies on the user's default tmux server.
   [docs/architecture/agent-process-discovery.md](../../docs/architecture/agent-process-discovery.md).
   Membership is observed, never asserted; the OS readers and command
   sanitization live under `src/session/process_discovery/`.
+- Multi-server discovery (#4601):
+  [docs/architecture/tmux-server-discovery.md](../../docs/architecture/tmux-server-discovery.md).
+  The SDK probe never starts, heals or unlinks a server; the Agent registry
+  only observes and classifies. Canonical Test Runtime paths are mandatory
+  exclusions applied before any probe and cannot be overridden by config,
+  environment or an alias. Discovery is not ownership or admission; external
+  servers are not routable without an explicit enrollment policy, and no
+  discovery path may write server config, kill a server or install a hook.
 
 ## Session parent association (#4729)
 

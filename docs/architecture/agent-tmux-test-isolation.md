@@ -30,6 +30,22 @@ the shipped Agent's default resolution is unchanged. `scripts/tmux-run-socket.sh
 remains the owner that creates the private socket; the guard only refuses a run
 that never got one.
 
+## Discovery must not probe a test server
+
+Multi-server discovery (#4601) treats the run-owned roots above as **mandatory
+exclusions**. `nession_common::test_runtime::is_reserved_test_path` resolves
+macOS aliases and matches whole path components
+(`nession-test-runtime.*`, `nession-test-tmux.*`, `nession-e2e-tmux-*`,
+`nession-e2e`/`nession-e2e.*`/`nession-e2e-*`, `nession-acceptance*`), and also
+accepts a directory whose `manifest.json` verifies as a Test Runtime manifest
+for the current UID. The Agent's discovery registry applies the check before
+any probe; a configured `extra_socket_paths` or `allow_socket_paths` entry
+under a canonical root fails configuration validation, and an explicit
+exclusion list can only add exclusions. Discovery never starts, heals or kills
+a server, so an excluded test server is left byte/PID identical. Isolated tests
+inject their own candidate set and fixture namespace; production has no
+configuration or environment spelling for that namespace.
+
 ## The width invariant under a shared server
 
 - `new_session` is `tmux new-session -d -s <name> -x <cols> -y <rows> -c <cwd>`
