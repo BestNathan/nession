@@ -1110,10 +1110,14 @@ function selfTest() {
   assert.equal(acceptsWake({...identityWake, name: 'Deploy / Identity Ingest',
     path: '.github/workflows/deploy-identity-ingest.yml'}), true,
     'verified deployment identity ingest must wake convergence');
+  assert.equal(acceptsWake({...identityWake, name: 'Deploy / Identity (staging)'}), true,
+    'run-name identity completion must wake convergence');
+  assert.equal(acceptsWake({...identityWake, name: 'Deploy / Identity (staging-01)'}), true);
   assert.equal(acceptsWake({...identityWake, head_branch: 'staging'}), false,
     'unanchored Identity wake must be refused');
   assert.equal(acceptsWake({...identityWake, path: '.github/workflows/other.yml'}), false);
   assert.equal(acceptsWake({...identityWake, name: 'Deploy / Identity (forged)'}), false);
+  assert.equal(acceptsWake({...identityWake, name: 'Deploy / Identity (production)'}), false);
   assert.match(workflow,
     /workflows: \[[^\n]*'Deploy \/ Identity'[^\n]*'Deploy \/ Identity Ingest'/);
   assert.match(workflow, /node scripts\/deployment-promotion-identity\.mjs self-test/);

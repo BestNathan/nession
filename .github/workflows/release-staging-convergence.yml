@@ -175,7 +175,11 @@ jobs:
             (
               (
                 (
-                  github.event.workflow_run.name == 'Deploy / Identity' &&
+                  (
+                    github.event.workflow_run.name == 'Deploy / Identity' ||
+                    github.event.workflow_run.name == 'Deploy / Identity (staging)' ||
+                    github.event.workflow_run.name == 'Deploy / Identity (staging-01)'
+                  ) &&
                   (
                     github.event.workflow_run.path == '.github/workflows/deploy-identity.yml' ||
                     github.event.workflow_run.path == '.github/workflows/deploy-identity.yml@refs/heads/main'
