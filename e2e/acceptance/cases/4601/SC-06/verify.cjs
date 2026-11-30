@@ -133,13 +133,20 @@ function enrollment(socketPaths) {
     process.kill(pidA, 0);
 
     // An Agent process restart while the server is unobservable must not drop
-    // the row: the Agent restores its last published scope, keeps it while
-    // the address is enrolled, and restates it on the reconnect full sync.
-    await stack.restartAgent(0, { agentConfigExtra: enrollment([socketA]) });
+    // the row. The Server registry is emptied (stop the Server and delete its
+    // recovered DB), so the row can only return from the Agent's own durable
+    // published scope, restated on the reconnect full sync.
+    await stack.stopServer();
+    fs.rmSync(path.join(stack.home, 'nession.db'), { force: true });
+    await stack.restartServer();
+    server.close();
+    server = await openFrames(stack.serverUrl);
+    const reauth = await authenticateServer(server, SERVER_TOKEN);
+    assert.equal(reauth.status, 'success');
     await waitForAgentOnline(stack, AGENT_ID);
     const afterRestart = await waitFor(
       () => scoped('alpha'),
-      'the unavailable row after an Agent restart',
+      'the unavailable row restated after the Server lost its registry',
       30_000,
     );
     assert.equal(afterRestart.session_id, stillThere.session_id);
@@ -154,6 +161,7 @@ function enrollment(socketPaths) {
           'unenrollment removes visibility without killing the Session',
           're-enrollment restores the same scoped identity',
           'a live server with an unlinked socket keeps its rows',
+          'the unavailable row returns after the Server lost its registry',
         ],
     });
   } finally {
@@ -170,6 +178,11 @@ function enrollment(socketPaths) {
     fs.rmSync(world, { recursive: true, force: true });
   }
 })().catch((error) => {
+  // Emit the driver's failure envelope: an assertion failure is a Fail with a
+  // single-line summary, not an unparseable verifier.
+  const summary =
+    'SC-06: ' + String(error && error.message ? error.message : error).split('\n')[0];
+  process.stdout.write(JSON.stringify({ status: 'fail', summary, evidence: [] }) + '\n');
   console.error(error);
   process.exit(1);
 });

@@ -349,9 +349,23 @@ pub async fn kill(
                 anyhow::bail!("the external Session survived the kill");
             }
         }
-        Err(_) => {
-            // Nothing verifies at the address: the server ended with its last
-            // Session, the expected outcome of this exact kill.
+        Err(error) => {
+            // The recorded instance no longer verifies. Only a confirmed
+            // non-listening socket proves the target server ended with its
+            // last Session; a live-but-unverifiable or replaced server is an
+            // outcome this operation must not claim.
+            let bounds = registry.policy().bounds.clone();
+            let candidate =
+                SocketCandidate::new(target.socket.clone(), CandidateOrigin::ConfiguredExtra);
+            match discover::probe(&candidate, &bounds).await.state {
+                ProbeState::NotListening => {}
+                state => {
+                    anyhow::bail!(
+                        "the external server could not be re-verified after the kill ({state:?}): \
+                         {error:#}; the outcome is indeterminate"
+                    );
+                }
+            }
         }
     }
     Ok(target)

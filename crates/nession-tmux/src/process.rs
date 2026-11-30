@@ -213,6 +213,17 @@ impl TmuxCommand {
         self.std().args(args).output()
     }
 
+    /// The blocking form of [`output_observing`](Self::output_observing).
+    ///
+    /// No stale-socket heal: a blocking teardown of a client attached to a
+    /// server Nession does not own must not unlink that server's socket.
+    pub fn output_blocking_observing(
+        &self,
+        args: &[&str],
+    ) -> std::io::Result<std::process::Output> {
+        self.std().args(args).output()
+    }
+
     /// A `portable_pty::CommandBuilder` for `tmux -S <socket> [-f <config>]`.
     ///
     /// portable-pty has its own command type, so this cannot reuse

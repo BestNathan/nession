@@ -532,16 +532,22 @@ impl SessionWatcher {
             // enumerations. A server that cannot be asked keeps its previous
             // rows rather than being published as gone; that is not a
             // completed snapshot, so the reconnect intent stays owed and the
-            // whole pass is retried next poll.
+            // whole pass is retried next poll. The failure is remembered
+            // rather than returned immediately: primary Activity below is a
+            // separate projection and must not be gated by one unresponsive
+            // external server.
             #[cfg(unix)]
-            if let Err(e) = self.sync_external(true).await {
-                warn!(
-                    "External inventory was incomplete during full re-sync; keeping the \
-                     reconnect intent and retrying next poll: {:#}",
-                    e
-                );
-                return Ok(());
-            }
+            let external_failed = match self.sync_external(true).await {
+                Ok(()) => false,
+                Err(e) => {
+                    warn!(
+                        "External inventory was incomplete during full re-sync; keeping the \
+                         reconnect intent and retrying next poll: {:#}",
+                        e
+                    );
+                    true
+                }
+            };
 
             // The Server's Activity projection is ephemeral, so a full re-sync
             // restates every level even when it is unchanged. A refused publish
@@ -555,6 +561,13 @@ impl SessionWatcher {
                     );
                     return Ok(());
                 }
+            }
+
+            // An incomplete external inventory still leaves the reconnect
+            // intent owed, so the next poll retries the full pass.
+            #[cfg(unix)]
+            if external_failed {
+                return Ok(());
             }
 
             // Only the exact request observed before enumeration may be

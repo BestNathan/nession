@@ -630,7 +630,23 @@ pub async fn run(
             Some(registry) => {
                 let watcher = watcher.with_discovery(Arc::clone(registry));
                 match nession_common::paths::ensure_runtime_dir() {
-                    Ok(dir) => watcher.with_external_state(dir.join("external-sessions.json")),
+                    Ok(dir) => {
+                        // Key the durable rows by Agent identity: two Agents
+                        // sharing a runtime home must not overwrite each
+                        // other's published scopes.
+                        use sha2::{Digest, Sha256};
+                        let mut hasher = Sha256::new();
+                        hasher.update(agent_id.as_bytes());
+                        let digest = hasher.finalize();
+                        let mut suffix = String::with_capacity(16);
+                        for byte in digest.iter().take(8) {
+                            use std::fmt::Write as _;
+                            let _ = write!(suffix, "{byte:02x}");
+                        }
+                        watcher.with_external_state(
+                            dir.join(format!("external-sessions-{suffix}.json")),
+                        )
+                    }
                     Err(error) => {
                         warn!("external Session state is not durable: {error}");
                         watcher

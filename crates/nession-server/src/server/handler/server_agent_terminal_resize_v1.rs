@@ -74,10 +74,20 @@ impl ConnectionHandler {
         // (#4601). Only a value that decodes as scoped is treated that way; a
         // legacy name that merely begins with the prefix keeps the full id.
         use nession_protocol::contracts::session::v1::{decode_session_id, DecodedSessionId};
-        let scoped = matches!(
-            decode_session_id(session_name),
-            Ok(DecodedSessionId::Scoped(_))
-        );
+        let scoped = match decode_session_id(session_name) {
+            Ok(DecodedSessionId::Scoped(identity)) => {
+                if identity.agent_id != agent_id {
+                    warn!(
+                        "agent.terminal.resize from agent '{agent_id}' names a scoped Session \
+                         owned by '{}'; refusing",
+                        identity.agent_id
+                    );
+                    return Ok(HandlerAction::Reply(None));
+                }
+                true
+            }
+            _ => false,
+        };
         let broadcast_key = if scoped {
             session_name
         } else {

@@ -224,17 +224,19 @@ server into a routable target:
 - The watcher enumerates each admitted server separately. A failed query keeps
   that server's previous rows, and a known-but-unavailable record (socket
   unlinked, server temporarily unverifiable) keeps them too: only a verified
-  retirement or unenrollment removes the rows. A full reconnect re-sync also
-  restates those kept rows, so a lost Server projection does not drop them
-  until the server answers. Removal is visibility, not a Session kill.
+  retirement or unenrollment removes the rows. The Agent persists its last
+  published external rows (0600, atomic, keyed by Agent identity) and restores
+  them after a process restart; a full reconnect re-sync restates them, so a
+  lost Server projection cannot drop them while the address stays enrolled.
+  Removal is visibility, not a Session kill.
 - `agent.attach` and the guarded kill resolve a scoped id through this module
   before touching state; the terminal lease is keyed by the opaque id.
 - Attach-time env snapshots, Sandbox policy, project adoption and managed
   capabilities are never applied to an external Session. Since the external
   server is not ours, `apply_attach_env` refuses a non-empty snapshot list,
-  the Plain backend skips its status-bar write, and every query/resize on the
-  endpoint uses the observing operation form (a failed command never unlinks
-  the socket).
+  the Plain backend skips its status-bar write, every query/resize on the
+  endpoint uses the observing operation form, and teardown uses the observing
+  detach form (a failed command never unlinks the socket).
 - A foreign command is fenced as tightly as the tmux CLI allows: the
   inventory is re-probed after listing, `agent.attach` re-resolves the target
   after the backend exists and before binding a subscriber, and a kill

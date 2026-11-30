@@ -263,6 +263,14 @@ async fn observing_operations_leave_a_stale_socket_untouched() {
     assert!(ops.window_size_observing("$0").await.is_err());
     assert!(ops.resize_window_observing("$0", 80, 24).await.is_err());
     assert!(
+        ops.detach_client_by_pid_observing(1).await.is_err(),
+        "no client answers on a stale socket"
+    );
+    assert!(
+        ops.detach_client_by_pid_blocking_observing(1).is_err(),
+        "the blocking observing detach reports the same failure"
+    );
+    assert!(
         std::fs::symlink_metadata(&socket).is_ok(),
         "an observing operation must not unlink a socket it does not own"
     );

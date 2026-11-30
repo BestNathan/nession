@@ -281,6 +281,10 @@ pub struct ControlModeSession {
     /// because [`Drop`] cannot await, and a client attached to one addressing
     /// must be detached from the same one (#991 step 6).
     tmux: TmuxDep,
+    /// This client belongs to an endpoint Nession does not own: the
+    /// last-resort `Drop` detach uses the observing form, which never unlinks
+    /// a stale foreign socket.
+    observing: bool,
 }
 
 impl ControlModeSession {
@@ -421,6 +425,7 @@ impl ControlModeSession {
                 observed,
                 forwarder: Some(forwarder),
                 tmux: tmux.clone(),
+                observing,
             },
             output_rx,
             resize_rx,
@@ -551,7 +556,11 @@ impl Drop for ControlModeSession {
     /// unchanged.
     fn drop(&mut self) {
         if let Some(pid) = self.client.child_pid() {
-            let _ = self.tmux.ops().detach_client_by_pid_blocking(pid);
+            if self.observing {
+                let _ = self.tmux.ops().detach_client_by_pid_blocking_observing(pid);
+            } else {
+                let _ = self.tmux.ops().detach_client_by_pid_blocking(pid);
+            }
         }
     }
 }

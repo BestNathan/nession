@@ -387,6 +387,22 @@ pub(crate) fn extract_session_name(session_id: &str) -> String {
         .unwrap_or_else(|_| session_id.to_string())
 }
 
+/// Resolve a **legacy** wire value to a tmux target name, or refuse a scoped id.
+///
+/// A bare name that merely begins with the scoped prefix is a legal tmux name
+/// (and therefore a legal legacy target); an id that decodes as scoped is not a
+/// name at all. Unlike [`extract_session_name`], this never maps a legal name to
+/// the empty string, which tmux would interpret as the current Session.
+pub(crate) fn legacy_session_target(session_id: &str) -> Option<String> {
+    match nession_protocol::contracts::session::v1::decode_session_id(session_id) {
+        Ok(nession_protocol::contracts::session::v1::DecodedSessionId::Legacy(route)) => {
+            Some(route.session_name)
+        }
+        Ok(nession_protocol::contracts::session::v1::DecodedSessionId::Scoped(_)) => None,
+        Err(_) => Some(session_id.to_string()),
+    }
+}
+
 /// The wire frame for a `terminal.resize`, carrying the stream position it was
 /// recorded at when it has one (#1303).
 ///
@@ -3517,7 +3533,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                 ) {
                     payload.session_id.clone()
                 } else {
-                    extract_session_name(&payload.session_id)
+                    legacy_session_target(&payload.session_id).unwrap_or_default()
                 };
                 let resp = WebAttachInfo {
                     mode: "p2p".to_string(),
@@ -3712,7 +3728,15 @@ p2p_routes! { ctx, msg_type, payload_value;
                         }
                     };
                 }
-                let session_name = extract_session_name(&payload.session_id);
+                let Some(session_name) = legacy_session_target(&payload.session_id) else {
+                    return ctx.err(
+                        "invalid_session_id",
+                        "a scoped Session id is not a legacy kill target",
+                    );
+                };
+                if session_name.is_empty() {
+                    return ctx.err("invalid_session_id", "empty Session target");
+                }
                 match ctx.tmux.kill_session(&session_name).await {
                     Ok(()) => {
                         ctx.sessions
@@ -3905,7 +3929,15 @@ p2p_routes! { ctx, msg_type, payload_value;
                     Ok(p) => p,
                     Err(e) => return ctx.err("parse_error", &e.to_string()),
                 };
-                let session_name = extract_session_name(&payload.session_id);
+                let Some(session_name) = legacy_session_target(&payload.session_id) else {
+                    return ctx.err(
+                        "not_available",
+                        "file scopes are not available for an externally discovered Session",
+                    );
+                };
+                if session_name.is_empty() {
+                    return ctx.err("invalid_session_id", "empty Session target");
+                }
                 match ctx.tmux.get_session_cwd(&session_name).await {
                     Ok(abs_path) => match ctx.file_ops.relative_path(&abs_path) {
                         Ok(rel_path) => {
@@ -8057,11 +8089,19 @@ mod tests {
         let (mut sink, mut stream) = connect_client(&auth, addr).await;
 
         let session_name = format!("s1_lookalike_{}", uuid::Uuid::new_v4().simple());
-        SessionManager::new()
+        let manager = SessionManager::new();
+        manager
             .create_session(&session_name, 80, 24, "/tmp", &[])
             .await
             .expect("create the lookalike primary Session");
         assert!(session_name.starts_with("s1_"));
+        // Created after the lookalike, so it is tmux's "current" Session: an
+        // empty kill target would terminate this one instead.
+        let anchor_name = format!("anchor_{}", uuid::Uuid::new_v4().simple());
+        manager
+            .create_session(&anchor_name, 80, 24, "/tmp", &[])
+            .await
+            .expect("create the anchor Session");
 
         let attach = ClientAttachPayload {
             session_name: session_name.clone(),
@@ -8101,6 +8141,28 @@ mod tests {
             "a legacy-looking name must not be treated as a malformed scoped id: {:?}",
             kill_resp.payload.error
         );
+        assert!(
+            manager.get_session_cwd(&anchor_name).await.is_ok(),
+            "the kill targeted the named Session, not tmux's current one"
+        );
+
+        // A malformed scoped id is not a valid id and must not become an
+        // empty target; the anchor survives.
+        let malformed = new_message(
+            msg_types::CLIENT_SESSION_KILL,
+            WebSessionKillPayload {
+                session_id: "s1_!!not-base64".to_string(),
+            },
+        );
+        let malformed_resp: Message<WebSessionKillResponse> =
+            send_and_receive(&mut sink, &mut stream, &malformed).await;
+        assert_eq!(malformed_resp.msg_type, msg_types::OK);
+        assert!(!malformed_resp.payload.success);
+        assert!(
+            manager.get_session_cwd(&anchor_name).await.is_ok(),
+            "a malformed scoped id must not kill the current Session"
+        );
+        manager.kill_session(&anchor_name).await.ok();
 
         handle.shutdown().await.ok();
     }

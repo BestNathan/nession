@@ -1380,6 +1380,78 @@ impl TmuxOps {
         )
     }
 
+    /// [`detach_client_by_pid`](Self::detach_client_by_pid) without the
+    /// stale-socket heal, for a client attached to a foreign server.
+    pub async fn detach_client_by_pid_observing(&self, pid: u32) -> Result<bool> {
+        let Some(client) = self.client_name_for_pid_observing(pid).await? else {
+            return Ok(false);
+        };
+        let output = self
+            .command
+            .output_observing(&detach_client_args(&client))
+            .await
+            .with_context(|| format!("failed to spawn tmux detach-client for {client}"))?;
+        if output.status.success() {
+            return Ok(true);
+        }
+        anyhow::bail!(
+            "tmux detach-client -t {client} failed: {} ({})",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+    }
+
+    /// [`detach_client_by_pid_blocking`](Self::detach_client_by_pid_blocking)
+    /// without the stale-socket heal.
+    pub fn detach_client_by_pid_blocking_observing(&self, pid: u32) -> Result<bool> {
+        let Some(client) = self.client_name_for_pid_blocking_observing(pid)? else {
+            return Ok(false);
+        };
+        let output = self
+            .command
+            .output_blocking_observing(&detach_client_args(&client))
+            .with_context(|| format!("failed to spawn tmux detach-client for {client}"))?;
+        if output.status.success() {
+            return Ok(true);
+        }
+        anyhow::bail!(
+            "tmux detach-client -t {client} failed: {} ({})",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+    }
+
+    async fn client_name_for_pid_observing(&self, pid: u32) -> Result<Option<String>> {
+        let output = self
+            .command
+            .output_observing(&list_clients_args())
+            .await
+            .with_context(|| format!("failed to spawn tmux list-clients to resolve pid {pid}"))?;
+        if !output.status.success() {
+            anyhow::bail!(
+                "tmux list-clients failed: {} ({})",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(client_name_for_pid_in(&output.stdout, pid))
+    }
+
+    fn client_name_for_pid_blocking_observing(&self, pid: u32) -> Result<Option<String>> {
+        let output = self
+            .command
+            .output_blocking_observing(&list_clients_args())
+            .with_context(|| format!("failed to spawn tmux list-clients to resolve pid {pid}"))?;
+        if !output.status.success() {
+            anyhow::bail!(
+                "tmux list-clients failed: {} ({})",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(client_name_for_pid_in(&output.stdout, pid))
+    }
+
     /// The name of the client whose process is `pid`; `None` when no client
     /// carries it.
     async fn client_name_for_pid(&self, pid: u32) -> Result<Option<String>> {
@@ -1822,6 +1894,11 @@ impl TmuxOps {
 
     /// Kill one session. The error carries tmux's own words and exit status.
     pub async fn kill_session(&self, name: &str) -> Result<()> {
+        // tmux treats an empty target as "the current session"; a caller with
+        // no exact target must never kill whatever happens to be current.
+        if name.is_empty() {
+            anyhow::bail!("refusing to kill an empty tmux Session target");
+        }
         let output = tokio::time::timeout(
             self.kill_timeout,
             self.command.output(&["kill-session", "-t", name]),

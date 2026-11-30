@@ -145,6 +145,11 @@ const {
     fs.rmSync(world, { recursive: true, force: true });
   }
 })().catch((error) => {
+  // Emit the driver's failure envelope: an assertion failure is a Fail with a
+  // single-line summary, not an unparseable verifier.
+  const summary =
+    'SC-01: ' + String(error && error.message ? error.message : error).split('\n')[0];
+  process.stdout.write(JSON.stringify({ status: 'fail', summary, evidence: [] }) + '\n');
   console.error(error);
   process.exit(1);
 });
