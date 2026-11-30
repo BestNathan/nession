@@ -10,8 +10,11 @@ editor.
   prototype frame)
 - Decision this mock supports: **required before production interaction design
   relies on the Capsule-to-ENV flow** (Issue § Prototype)
-- Status of this revision: source authored and browser-checked; the public Pages
-  preview must be read back against `prototypes/manifest.json` after publication.
+- Status of this revision: source authored and browser-checked. The trusted
+  Pages publication at source SHA
+  `c27721c227adca63aea4e3be613829da7c91222c` was read back from
+  `prototypes/manifest.json` and opened at
+  <https://bestnathan.github.io/nession/prototypes/session-env-capsule-4711/index.html>.
 
 ## The question
 
@@ -130,5 +133,9 @@ App vs Web ownership in the mock:
 
 ## Source pin
 
-The exact source commit is recorded after publication. Until then this README
-and the Issue's prototype note must not cite a live public preview.
+- Published interaction source: `c27721c227adca63aea4e3be613829da7c91222c`
+  (the commit the verified Pages preview above was built from).
+- Immutable source:
+  <https://github.com/BestNathan/nession/blob/c27721c227adca63aea4e3be613829da7c91222c/session-env-capsule-4711/index.html>
+- A later README-only correction does not change the mock; re-check
+  `prototypes/manifest.json` before citing a newer preview.
