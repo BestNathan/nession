@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "f6a7b1f46a208cb6ba641c9ac9a72281b9f3ea96",
+  "run_id": 46495002455,
+  "run_attempt": 1,
+  "plan_digest": "bc624b657d4b8ce471259907edd947b8f9b3b10b73729672963f116a2e79a3c9",
+  "artifact_digest": "sha256:dcce4105706dc535b430ded00f6a7ac4932cabc0f0a5d9e8dd9a062d77efd31d",
+  "results": [
+    {
+      "id": "session-lifecycle",
+      "result": "Pass",
+      "discovered": 5,
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 150
+    },
+    {
+      "id": "terminal-consistency-faults",
+      "result": "Pass",
+      "discovered": 17,
+      "passed": 17,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 692
+    },
+    {
+      "id": "terminal-io",
+      "result": "Pass",
+      "discovered": 35,
+      "passed": 35,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 1076
+    }
+  ]
+}
