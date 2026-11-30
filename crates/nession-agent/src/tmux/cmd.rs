@@ -181,6 +181,17 @@ impl TmuxCmd {
         Self(command.with_config_file(config))
     }
 
+    /// Bind a tmux binary with **no** Nession server configuration file.
+    ///
+    /// For an external endpoint Nession does not own: `-f nession.conf` is
+    /// only read when tmux starts a server, and pointing it at a file beside a
+    /// foreign socket would let an unrelated file on that path influence a
+    /// server Nession did not start. Every command against a foreign server
+    /// uses this bare form.
+    pub fn bare(bin: impl Into<String>, socket: impl Into<PathBuf>) -> Self {
+        Self(TmuxCommand::new(bin, socket))
+    }
+
     /// The socket this instance addresses.
     pub fn socket_path(&self) -> &Path {
         self.0.socket_path()

@@ -144,13 +144,18 @@ pub struct SessionWatcher {
     /// keeps the previous rows and retries.
     #[cfg(unix)]
     prev_external: HashMap<String, ObservedExternal>,
+    /// Durable last-published external rows. Survives an Agent restart so an
+    /// unavailable server's rows are restated, and an unenrolled address's
+    /// rows are removed even though the fresh registry has no record (#4601).
+    #[cfg(unix)]
+    external_state: Option<std::path::PathBuf>,
     shutdown_tx: mpsc::Sender<()>,
     shutdown_rx: mpsc::Receiver<()>,
 }
 
 /// One observed external Session, with the fields the Server row needs.
 #[cfg(unix)]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 struct ObservedExternal {
     /// The opaque scoped id; also the outbox coalescing key.
     key: String,
@@ -166,33 +171,6 @@ impl ObservedExternal {
         } else {
             "detached"
         }
-    }
-}
-
-/// What a known external record permits for its published rows (#4601).
-#[cfg(unix)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ExternalVisibility {
-    /// Admitted: enumerate and publish this server's current Sessions.
-    Enumerate,
-    /// Known but not admitted or temporarily unavailable: keep previous rows.
-    /// Unavailability is not proof of absence.
-    Keep,
-    /// Retired with verified process evidence, or no longer known (unenrolled):
-    /// remove visibility. This is not a Session kill.
-    Remove,
-}
-
-#[cfg(unix)]
-fn external_visibility(
-    record: Option<&crate::tmux::discovery::ServerRecord>,
-) -> ExternalVisibility {
-    use crate::tmux::discovery::ServerState;
-    match record {
-        None => ExternalVisibility::Remove,
-        Some(record) if record.state == ServerState::Retired => ExternalVisibility::Remove,
-        Some(record) if record.state == ServerState::Admitted => ExternalVisibility::Enumerate,
-        Some(_) => ExternalVisibility::Keep,
     }
 }
 
@@ -256,6 +234,8 @@ impl SessionWatcher {
             discovery: None,
             #[cfg(unix)]
             prev_external: HashMap::new(),
+            #[cfg(unix)]
+            external_state: None,
             shutdown_tx,
             shutdown_rx,
         }
@@ -266,6 +246,76 @@ impl SessionWatcher {
     pub fn with_discovery(mut self, discovery: Arc<TmuxServerRegistry>) -> Self {
         self.discovery = Some(discovery);
         self
+    }
+
+    /// Restore the external rows this Agent last published.
+    ///
+    /// The file is the Agent's own 0600 runtime state, not a Server cache. A
+    /// row that cannot be parsed is dropped rather than guessed; a damaged
+    /// file is logged and ignored. Without it a restart would forget an
+    /// unavailable server's rows (and an unenrollment could never remove one).
+    #[cfg(unix)]
+    pub fn with_external_state(mut self, path: std::path::PathBuf) -> Self {
+        self.external_state = Some(path.clone());
+        match std::fs::read(&path) {
+            Ok(bytes) => match serde_json::from_slice::<Vec<ObservedExternal>>(&bytes) {
+                Ok(rows) => {
+                    for row in rows {
+                        if row.session.session_id == row.key
+                            && row.session.server_instance_id == row.server_instance_id
+                        {
+                            self.prev_external.insert(row.key.clone(), row);
+                        }
+                    }
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        "ignoring an unreadable external Session state file {}: {error}",
+                        path.display()
+                    );
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(
+                    "could not read external Session state {}: {error}",
+                    path.display()
+                );
+            }
+        }
+        self
+    }
+
+    /// Persist the committed external rows (best effort; never fails a poll).
+    #[cfg(unix)]
+    fn persist_external(&self) {
+        let Some(path) = &self.external_state else {
+            return;
+        };
+        let rows: Vec<ObservedExternal> = self.prev_external.values().cloned().collect();
+        let Ok(body) = serde_json::to_vec_pretty(&rows) else {
+            return;
+        };
+        let Some(parent) = path.parent() else {
+            return;
+        };
+        if let Err(error) = std::fs::create_dir_all(parent) {
+            tracing::warn!("could not create {}: {error}", parent.display());
+            return;
+        }
+        let temp = path.with_extension(format!("tmp.{}", std::process::id()));
+        if let Err(error) = std::fs::write(&temp, &body) {
+            tracing::warn!("could not write external Session state: {error}");
+            return;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o600));
+        }
+        if let Err(error) = std::fs::rename(&temp, path) {
+            tracing::warn!("could not publish external Session state: {error}");
+        }
     }
 
     /// Attach the Agent's Session Activity coordinator (#3800).
@@ -480,9 +530,18 @@ impl SessionWatcher {
 
             // External servers are re-stated from their own verified
             // enumerations. A server that cannot be asked keeps its previous
-            // rows rather than being published as gone.
+            // rows rather than being published as gone; that is not a
+            // completed snapshot, so the reconnect intent stays owed and the
+            // whole pass is retried next poll.
             #[cfg(unix)]
-            self.sync_external(true).await;
+            if let Err(e) = self.sync_external(true).await {
+                warn!(
+                    "External inventory was incomplete during full re-sync; keeping the \
+                     reconnect intent and retrying next poll: {:#}",
+                    e
+                );
+                return Ok(());
+            }
 
             // The Server's Activity projection is ephemeral, so a full re-sync
             // restates every level even when it is unchanged. A refused publish
@@ -580,9 +639,12 @@ impl SessionWatcher {
         }
 
         // Per-server external inventory, isolated per server (#4601). A
-        // failure on one server never removes another server's rows.
+        // failure on one server never removes another server's rows; the
+        // next poll retries that server.
         #[cfg(unix)]
-        self.sync_external(false).await;
+        if let Err(e) = self.sync_external(false).await {
+            warn!("External inventory was incomplete; retrying next poll: {e:#}");
+        }
 
         // Activity is published **after** the inventory (#4291): the Server
         // applies a level only to an admitted Session row, and a level is
@@ -647,9 +709,9 @@ impl SessionWatcher {
     /// server that is no longer admitted loses visibility, which is not a
     /// Session kill.
     #[cfg(unix)]
-    async fn sync_external(&mut self, full: bool) {
+    async fn sync_external(&mut self, full: bool) -> Result<()> {
         let Some(registry) = self.discovery.clone() else {
-            return;
+            return Ok(());
         };
         let agent_id = self.handle.agent_id().to_string();
         let admitted = registry.admitted_external_servers();
@@ -663,18 +725,32 @@ impl SessionWatcher {
                 .into_iter()
                 .map(|record| (record.instance_id.as_str().to_string(), record))
                 .collect();
+        let mut failure: Option<anyhow::Error> = None;
+        let mut enumerated_ok: std::collections::HashSet<String> = std::collections::HashSet::new();
 
         // Only verified retirement or unenrollment removes rows from the
         // Server. A known-but-unavailable server keeps its previous rows: a
-        // missing socket or failed query is not absence. A refused enqueue is
-        // retried on the next poll.
+        // missing socket or failed query is not absence. A record the registry
+        // no longer holds (evicted or from a previous process) keeps its rows
+        // while its address is still enrolled; an address that left the
+        // allowlist is unenrolled and its rows leave visibility.
         let removed: Vec<String> = self
             .prev_external
             .iter()
             .filter(|(_, row)| {
-                !admitted_ids.contains(&row.server_instance_id)
-                    && external_visibility(known.get(&row.server_instance_id))
-                        == ExternalVisibility::Remove
+                if admitted_ids.contains(&row.server_instance_id) {
+                    return false;
+                }
+                match known.get(&row.server_instance_id) {
+                    // A verified retirement is removal. Any other known record
+                    // keeps its rows only while its address is still enrolled;
+                    // an address that left the allowlist is unenrolled.
+                    Some(record) => {
+                        record.state == crate::tmux::discovery::ServerState::Retired
+                            || !registry.policy().is_enrolled_address(&row.session.socket)
+                    }
+                    None => !registry.policy().is_enrolled_address(&row.session.socket),
+                }
             })
             .map(|(key, _)| key.clone())
             .collect();
@@ -686,10 +762,13 @@ impl SessionWatcher {
                 Ok(()) => {
                     self.prev_external.remove(&key);
                 }
-                Err(error) => warn!(
-                    server = %row.server_instance_id,
-                    "external Session removal publication failed; retrying next poll: {error:#}"
-                ),
+                Err(error) => {
+                    warn!(
+                        server = %row.server_instance_id,
+                        "external Session removal publication failed; retrying next poll: {error:#}"
+                    );
+                    failure = Some(error);
+                }
             }
         }
 
@@ -704,6 +783,7 @@ impl SessionWatcher {
                         server = %server_id,
                         "external server inventory failed; keeping the previous rows: {error:#}"
                     );
+                    failure = Some(error);
                     continue;
                 }
             };
@@ -728,6 +808,7 @@ impl SessionWatcher {
                             "external Session publication failed; keeping the previous rows: {error:#}"
                         );
                         publish_failed = true;
+                        failure = Some(error);
                         break;
                     }
                 }
@@ -754,6 +835,7 @@ impl SessionWatcher {
                         "external Session removal publication failed; retrying next poll: {error:#}"
                     );
                     gone_failed = true;
+                    failure = Some(error);
                     break;
                 }
             }
@@ -764,21 +846,19 @@ impl SessionWatcher {
             self.prev_external
                 .retain(|_, row| row.server_instance_id != server_id);
             self.prev_external.extend(current);
+            enumerated_ok.insert(server_id);
         }
 
-        // A full re-sync restates every row the Server may have lost. Rows of
-        // a known-but-unavailable server were not enumerated above, but they
-        // are still the last verified observation: restate them rather than
-        // letting a reconnect drop them until the server answers again.
+        // A full re-sync restates every row the Server may have lost —
+        // including rows of an admitted server whose query failed above and
+        // rows of a known-but-unavailable server. The caller keeps the sync
+        // intent owed when this returns an error, so a failed restatement is
+        // retried by the next full pass.
         if full {
             let kept: Vec<ObservedExternal> = self
                 .prev_external
                 .values()
-                .filter(|row| {
-                    !admitted_ids.contains(&row.server_instance_id)
-                        && external_visibility(known.get(&row.server_instance_id))
-                            == ExternalVisibility::Keep
-                })
+                .filter(|row| !enumerated_ok.contains(&row.server_instance_id))
                 .cloned()
                 .collect();
             for row in kept {
@@ -787,9 +867,16 @@ impl SessionWatcher {
                         server = %row.server_instance_id,
                         "unavailable external row restatement failed; retrying next poll: {error:#}"
                     );
+                    failure = Some(error);
                     break;
                 }
             }
+        }
+
+        self.persist_external();
+        match failure {
+            Some(error) => Err(error),
+            None => Ok(()),
         }
     }
 

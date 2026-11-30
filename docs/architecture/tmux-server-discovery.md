@@ -18,10 +18,10 @@ Status of the implementation slices:
 
 | Slice | Scope | State |
 |---|---|---|
-| A | SDK read-only probe, Agent registry, mandatory test exclusion, diagnostics, metrics | implemented in #4601 slice A |
-| B | typed server/session identity, resolver, protocol/DB additive compatibility | planned |
-| C | per-server runtime/watch/reconcile, enrollment, authorization | planned |
-| D | CLI/MCP/Web/P2P consumer migration, rollout flag, full-stack Cases | planned |
+| A | SDK read-only probe, Agent registry, mandatory test exclusion, diagnostics, metrics | merged to staging (#4793) |
+| B | typed server/session identity, resolver, protocol/DB additive compatibility | merged to staging (#4794) |
+| C | per-server runtime/watch/reconcile, enrollment, authorization | implemented (`feat/4601-per-server-runtime`, #4811): admitted external inventory, scoped publish/attach/kill, durable published-scope state |
+| D | CLI/MCP/Web/P2P consumer migration, rollout flag, full-stack Cases | implemented for Web terminal routing and the issue Cases; CLI/MCP inventory audit and consumer capability negotiation remain follow-ups |
 
 ## Ownership
 
@@ -231,7 +231,16 @@ server into a routable target:
   before touching state; the terminal lease is keyed by the opaque id.
 - Attach-time env snapshots, Sandbox policy, project adoption and managed
   capabilities are never applied to an external Session. Since the external
-  server is not ours, `apply_attach_env` refuses a non-empty snapshot list.
+  server is not ours, `apply_attach_env` refuses a non-empty snapshot list,
+  the Plain backend skips its status-bar write, and every query/resize on the
+  endpoint uses the observing operation form (a failed command never unlinks
+  the socket).
+- A foreign command is fenced as tightly as the tmux CLI allows: the
+  inventory is re-probed after listing, `agent.attach` re-resolves the target
+  after the backend exists and before binding a subscriber, and a kill
+  re-verifies a server that still answers. A same-UID socket replacement in
+  the remaining narrow window is the documented residual risk; there is no
+  atomic peer-credential fence on a one-shot tmux command.
 
 The Server derives the scoped row id from the agent frame's scope fields
 through the canonical codec and preserves those rows across a primary-only

@@ -102,7 +102,7 @@ pub async fn remove_expired_offline_agent_sessions(
     agent_id: &str,
 ) {
     // Collect session IDs first so we can clear their env state after removal.
-    let removed = session_registry.remove_by_agent(agent_id).await;
+    let removed = session_registry.remove_legacy_by_agent(agent_id).await;
     for session_id in &removed {
         env_service.clear_session_state(session_id).await;
     }

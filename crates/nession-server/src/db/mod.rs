@@ -524,6 +524,21 @@ impl Database {
         Ok(())
     }
 
+    /// Remove one Agent's **legacy primary** Sessions, keeping scoped rows.
+    ///
+    /// A registration or an offline expiry is not proof that an external
+    /// server's Session died; scoped rows stay until their own server's
+    /// complete answer or a scoped `gone` frame removes them (#4601).
+    pub async fn delete_legacy_sessions_by_agent(&self, agent_id: &str) -> Result<()> {
+        sessions::Entity::delete_many()
+            .filter(sessions::Column::AgentId.eq(agent_id))
+            .filter(sessions::Column::ServerInstanceId.is_null())
+            .exec(&self.conn)
+            .await
+            .context("failed to delete legacy sessions by agent")?;
+        Ok(())
+    }
+
     /// Remove one Agent's Sessions **and** durable memberships. Only an
     /// explicit Agent deletion may use this.
     pub async fn delete_sessions_and_project_bindings_by_agent(

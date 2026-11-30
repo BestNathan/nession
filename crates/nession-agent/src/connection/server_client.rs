@@ -5643,8 +5643,10 @@ core_routes!(agent, msg, responses;
                     info!("Server requested session kill: name={}", name);
 
                     let (success, error, error_kind) =
-                        if nession_protocol::contracts::session::v1::is_scoped_session_id(&name)
-                        {
+                        if matches!(
+                            nession_protocol::contracts::session::v1::decode_session_id(&name),
+                            Ok(nession_protocol::contracts::session::v1::DecodedSessionId::Scoped(_))
+                        ) {
                             // A scoped id names a verified external server and
                             // incarnation (#4601). Resolve and fence it through
                             // the admitted registry; never fall back to the

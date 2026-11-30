@@ -15,6 +15,7 @@ const {
   startDiscoveryAgent,
   stopDiscoveryAgent,
   waitForSnapshot,
+  emitCaseResult,
 } = require('../../../shared/tmux-discovery-cases.cjs');
 const { spawnSync } = require('node:child_process');
 const { binary } = require('../../../shared/endpoint-token-cases.cjs');
@@ -147,8 +148,9 @@ async function expectExcluded({ world, tmpRoot, label }) {
       tmpRoot: legacyRoot,
       label: 'legacy',
     });
-    process.stdout.write(
-      JSON.stringify({
+    emitCaseResult({
+      cover: 'SC-02',
+      summary: "Mandatory test-run and legacy test-path exclusions run before registration, cannot be overridden by configuration, and leave the canaries identical.",
         checks: [
           'canonical test-run root excluded before registration',
           'legacy nession-e2e test path excluded before registration',
@@ -156,14 +158,12 @@ async function expectExcluded({ world, tmpRoot, label }) {
           'configured override refused at startup',
           'canary PID/inode/sessions unchanged for both roots',
         ],
-        canaries: [canonical, legacy].map((item) => ({
+        extra: [canonical, legacy].map((item) => ({
           label: item.label,
           socket: item.canary,
           sessions: item.sessions,
         })),
-        cover: 'SC-02',
-      }) + '\n',
-    );
+    });
   } finally {
     fs.rmSync(world, { recursive: true, force: true });
   }

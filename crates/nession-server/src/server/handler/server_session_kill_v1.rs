@@ -61,9 +61,9 @@ impl ConnectionHandler {
         // Agent alias, a scoped id yields the owning Agent and no name. The
         // admitted registry row supplies the actual route identity below.
         use nession_protocol::contracts::session::v1::{decode_session_id, DecodedSessionId};
-        let fallback_agent = match decode_session_id(session_id) {
-            Ok(DecodedSessionId::Legacy(route)) => route.agent_id,
-            Ok(DecodedSessionId::Scoped(identity)) => identity.agent_id,
+        let (fallback_agent, scoped_request) = match decode_session_id(session_id) {
+            Ok(DecodedSessionId::Legacy(route)) => (route.agent_id, false),
+            Ok(DecodedSessionId::Scoped(identity)) => (identity.agent_id, true),
             Err(error) => {
                 return Ok(session_kill_reply(
                     &msg.id,
@@ -93,7 +93,7 @@ impl ConnectionHandler {
                     // A guarded kill cannot verify the incarnation on an
                     // offline Agent, so it refuses truthfully instead of
                     // inheriting the legacy "consider it gone" success (#4302).
-                    if guarded {
+                    if guarded || scoped_request {
                         return Ok(session_kill_reply(
                             &msg.id,
                             WebSessionKillResponse {
@@ -136,7 +136,8 @@ impl ConnectionHandler {
                         WebSessionKillResponse {
                             success: false,
                             error: Some(format!("Agent '{agent_id}' not found")),
-                            error_kind: guarded.then(|| "not_found".to_string()),
+                            error_kind: (guarded || scoped_request)
+                                .then(|| "not_found".to_string()),
                         },
                     ));
                 }

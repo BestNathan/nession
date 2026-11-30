@@ -32,7 +32,7 @@ use sha2::{Digest, Sha256};
 use super::discovery::{ServerClass, ServerRecord, ServerState, TmuxServerRegistry};
 
 /// One Session observed on an admitted external server.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExternalSession {
     /// The verified server instance.
     pub server_instance_id: String,
@@ -200,6 +200,13 @@ pub async fn list(
         .list_sessions_with_ids_observing()
         .await
         .context("external server inventory")?;
+    // A replacement bound to the same path between the probe and the listing
+    // would answer with the new server's Sessions under the old instance id.
+    // Require the same verified instance again before publishing anything.
+    let (_, socket_after) = verified_record(registry, instance_id).await?;
+    if socket_after != socket {
+        anyhow::bail!("external server identity changed during inventory");
+    }
     sessions
         .iter()
         .map(|session| {
@@ -277,6 +284,12 @@ async fn resolve_identity(
         .list_sessions_with_ids_observing()
         .await
         .context("external server inventory")?;
+    // Fence the read: the same server instance must still answer after the
+    // listing, or the row may describe a replacement that reused the path.
+    let (_, socket_after) = verified_record(registry, &identity.server_instance_id).await?;
+    if socket_after != socket {
+        anyhow::bail!("external server identity changed during resolution");
+    }
     let session = sessions
         .iter()
         .find(|session| session.native_id == identity.native_session_id)
@@ -312,5 +325,34 @@ pub async fn kill(
     ops(&target.socket)
         .kill_session_id_observing(&target.native_session_id)
         .await?;
+
+    // A kill of the last Session may end the server, so "no answer" is an
+    // expected success shape. If a server still answers, it must be the exact
+    // resolved instance and the Session must be gone; a different instance
+    // means the socket was replaced between resolution and the command, and
+    // the outcome is not ours to claim.
+    match verified_record(registry, target.record.instance_id.as_str()).await {
+        Ok((_, socket_after)) => {
+            if socket_after != target.socket {
+                anyhow::bail!(
+                    "the external server changed during the kill; the outcome is indeterminate"
+                );
+            }
+            let sessions = ops(&socket_after)
+                .list_sessions_with_ids_observing()
+                .await
+                .context("post-kill external inventory")?;
+            if sessions
+                .iter()
+                .any(|session| session.native_id == target.native_session_id)
+            {
+                anyhow::bail!("the external Session survived the kill");
+            }
+        }
+        Err(_) => {
+            // Nothing verifies at the address: the server ended with its last
+            // Session, the expected outcome of this exact kill.
+        }
+    }
     Ok(target)
 }

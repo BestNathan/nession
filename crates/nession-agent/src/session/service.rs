@@ -49,7 +49,7 @@ impl SessionService {
         capture_lines: Option<u32>,
     ) -> Result<AttachedBackend> {
         let tmux = self.tmux.tmux_dep();
-        self.attach_on(&tmux, session_name, width, height, capture_lines)
+        self.attach_on(&tmux, session_name, width, height, capture_lines, false)
             .await
     }
 
@@ -65,19 +65,34 @@ impl SessionService {
         width: u16,
         height: u16,
         capture_lines: Option<u32>,
+        observing: bool,
     ) -> Result<AttachedBackend> {
         match self.attach_mode {
             AttachMode::Plain => {
-                let (session, output) = PtySession::attach(tmux, session_name, width, height)?;
+                let (session, output) = if observing {
+                    PtySession::attach_observing(tmux, session_name, width, height)?
+                } else {
+                    PtySession::attach(tmux, session_name, width, height)?
+                };
                 Ok(AttachedBackend::Plain {
                     session: Box::new(session),
                     output,
                 })
             }
             AttachMode::Control => {
-                let (session, output, resize, capture) =
+                let (session, output, resize, capture) = if observing {
+                    ControlModeSession::attach_observing(
+                        tmux,
+                        session_name,
+                        width,
+                        height,
+                        capture_lines,
+                    )
+                    .await?
+                } else {
                     ControlModeSession::attach(tmux, session_name, width, height, capture_lines)
-                        .await?;
+                        .await?
+                };
                 Ok(AttachedBackend::Control {
                     session: Box::new(session),
                     output,

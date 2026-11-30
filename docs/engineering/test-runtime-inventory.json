@@ -5,7 +5,7 @@
   "summary": {
     "crates": 16,
     "entries": 1975,
-    "references": 1108,
+    "references": 1110,
     "unresolved": 0
   },
   "crates": [
@@ -169,7 +169,7 @@
       "file": "crates/nession-agent/src/runtime.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1054
+      "line": 1063
     },
     {
       "file": "crates/nession-agent/src/sandbox_images.rs",
@@ -223,7 +223,7 @@
       "file": "crates/nession-agent/src/server/websocket.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 4762
+      "line": 4861
     },
     {
       "file": "crates/nession-agent/src/session_env.rs",
@@ -319,25 +319,25 @@
       "file": "crates/nession-agent/src/sync/session_watcher.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 878
+      "line": 965
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 332
+      "line": 343
     },
     {
       "file": "crates/nession-agent/src/tmux/control.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 800
+      "line": 842
     },
     {
       "file": "crates/nession-agent/src/tmux/discovery.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1282
+      "line": 1291
     },
     {
       "file": "crates/nession-agent/src/tmux/env.rs",
@@ -361,7 +361,7 @@
       "file": "crates/nession-agent/src/tmux/pty.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 286
+      "line": 312
     },
     {
       "file": "crates/nession-agent/src/tmux/sandbox_context.rs",
@@ -2293,7 +2293,7 @@
       "file": "crates/nession-server/src/db/mod.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1977
+      "line": 1992
     },
     {
       "file": "crates/nession-server/src/env/binding.rs",
@@ -2353,7 +2353,7 @@
       "file": "crates/nession-server/src/registry/session.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1059
+      "line": 1085
     },
     {
       "file": "crates/nession-server/src/server/agent_view.rs",
@@ -2815,7 +2815,7 @@
       "file": "crates/nession-tmux/src/ops.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1865
+      "line": 1939
     },
     {
       "file": "crates/nession-tmux/src/parser.rs",
@@ -10844,7 +10844,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 5895,
+      "line": 5994,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -10853,7 +10853,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 6026,
+      "line": 6125,
       "kind": "session-metadata",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -10862,7 +10862,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 6360,
+      "line": 6459,
       "kind": "session-metadata",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -10871,7 +10871,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 6599,
+      "line": 6698,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -10880,7 +10880,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 8154,
+      "line": 8309,
       "kind": "session-metadata",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -10889,7 +10889,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 8172,
+      "line": 8327,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -10898,7 +10898,7 @@
     },
     {
       "file": "crates/nession-agent/src/server/websocket.rs",
-      "line": 8892,
+      "line": 9047,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -10988,7 +10988,7 @@
     },
     {
       "file": "crates/nession-agent/src/sync/session_watcher.rs",
-      "line": 1047,
+      "line": 1134,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -10997,7 +10997,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 344,
+      "line": 355,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11006,7 +11006,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 348,
+      "line": 359,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11015,7 +11015,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 366,
+      "line": 377,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11024,7 +11024,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 367,
+      "line": 378,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11033,7 +11033,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 432,
+      "line": 443,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11042,7 +11042,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 436,
+      "line": 447,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11051,7 +11051,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 446,
+      "line": 457,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11060,7 +11060,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 450,
+      "line": 461,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11069,7 +11069,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 468,
+      "line": 479,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11078,7 +11078,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 489,
+      "line": 500,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11087,7 +11087,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 501,
+      "line": 512,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11096,7 +11096,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 503,
+      "line": 514,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11105,7 +11105,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 511,
+      "line": 522,
       "kind": "tmux-socket",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11114,7 +11114,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 527,
+      "line": 538,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11123,7 +11123,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 536,
+      "line": 547,
       "kind": "tmux-socket",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11132,7 +11132,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 545,
+      "line": 556,
       "kind": "tmux-socket",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11141,7 +11141,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 549,
+      "line": 560,
       "kind": "tmux-socket",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11150,7 +11150,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 564,
+      "line": 575,
       "kind": "tmux-socket",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11159,7 +11159,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 568,
+      "line": 579,
       "kind": "tmux-socket",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11168,7 +11168,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 575,
+      "line": 586,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11177,7 +11177,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/cmd.rs",
-      "line": 577,
+      "line": 588,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "owner",
@@ -11186,7 +11186,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/control.rs",
-      "line": 1174,
+      "line": 1216,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11195,7 +11195,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/discovery.rs",
-      "line": 1514,
+      "line": 1523,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11204,7 +11204,7 @@
     },
     {
       "file": "crates/nession-agent/src/tmux/discovery.rs",
-      "line": 1515,
+      "line": 1524,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11698,6 +11698,24 @@
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
+      "file": "crates/nession-agent/tests/integration/server.rs",
+      "line": 5815,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let status_before = nession_tmux::TmuxCommand::new(\"tmux\", &external.socket)",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/tests/integration/server.rs",
+      "line": 5947,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let status_after = nession_tmux::TmuxCommand::new(\"tmux\", &external.socket)",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
       "file": "crates/nession-agent/tests/integration/session_env_4080.rs",
       "line": 87,
       "kind": "process-spawn",
@@ -11843,7 +11861,7 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/tmux_discovery.rs",
-      "line": 311,
+      "line": 367,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14579,7 +14597,7 @@
     },
     {
       "file": "crates/nession-server/src/db/mod.rs",
-      "line": 2281,
+      "line": 2296,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14588,7 +14606,7 @@
     },
     {
       "file": "crates/nession-server/src/db/mod.rs",
-      "line": 2406,
+      "line": 2421,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -14597,7 +14615,7 @@
     },
     {
       "file": "crates/nession-server/src/db/mod.rs",
-      "line": 2407,
+      "line": 2422,
       "kind": "delete",
       "effect": "delete",
       "disposition": "path-string-fixture",
@@ -14606,7 +14624,7 @@
     },
     {
       "file": "crates/nession-server/src/db/mod.rs",
-      "line": 2408,
+      "line": 2423,
       "kind": "delete",
       "effect": "delete",
       "disposition": "path-string-fixture",
@@ -14615,7 +14633,7 @@
     },
     {
       "file": "crates/nession-server/src/db/mod.rs",
-      "line": 2502,
+      "line": 2517,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -14624,7 +14642,7 @@
     },
     {
       "file": "crates/nession-server/src/db/mod.rs",
-      "line": 2503,
+      "line": 2518,
       "kind": "delete",
       "effect": "delete",
       "disposition": "path-string-fixture",
@@ -14633,7 +14651,7 @@
     },
     {
       "file": "crates/nession-server/src/db/mod.rs",
-      "line": 2504,
+      "line": 2519,
       "kind": "delete",
       "effect": "delete",
       "disposition": "path-string-fixture",
@@ -14642,7 +14660,7 @@
     },
     {
       "file": "crates/nession-server/src/db/mod.rs",
-      "line": 2649,
+      "line": 2664,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -14651,7 +14669,7 @@
     },
     {
       "file": "crates/nession-server/src/db/mod.rs",
-      "line": 2650,
+      "line": 2665,
       "kind": "delete",
       "effect": "delete",
       "disposition": "path-string-fixture",
@@ -14660,7 +14678,7 @@
     },
     {
       "file": "crates/nession-server/src/db/mod.rs",
-      "line": 2651,
+      "line": 2666,
       "kind": "delete",
       "effect": "delete",
       "disposition": "path-string-fixture",
@@ -14669,7 +14687,7 @@
     },
     {
       "file": "crates/nession-server/src/db/mod.rs",
-      "line": 2701,
+      "line": 2716,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -14678,7 +14696,7 @@
     },
     {
       "file": "crates/nession-server/src/db/mod.rs",
-      "line": 2702,
+      "line": 2717,
       "kind": "delete",
       "effect": "delete",
       "disposition": "path-string-fixture",
@@ -14687,7 +14705,7 @@
     },
     {
       "file": "crates/nession-server/src/db/mod.rs",
-      "line": 2703,
+      "line": 2718,
       "kind": "delete",
       "effect": "delete",
       "disposition": "path-string-fixture",
@@ -14696,7 +14714,7 @@
     },
     {
       "file": "crates/nession-server/src/db/mod.rs",
-      "line": 2959,
+      "line": 2974,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -14705,7 +14723,7 @@
     },
     {
       "file": "crates/nession-server/src/db/mod.rs",
-      "line": 2960,
+      "line": 2975,
       "kind": "delete",
       "effect": "delete",
       "disposition": "path-string-fixture",
@@ -14714,7 +14732,7 @@
     },
     {
       "file": "crates/nession-server/src/db/mod.rs",
-      "line": 2961,
+      "line": 2976,
       "kind": "delete",
       "effect": "delete",
       "disposition": "path-string-fixture",
@@ -14768,7 +14786,7 @@
     },
     {
       "file": "crates/nession-server/src/registry/session.rs",
-      "line": 2079,
+      "line": 2105,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14777,7 +14795,7 @@
     },
     {
       "file": "crates/nession-server/src/registry/session.rs",
-      "line": 2097,
+      "line": 2123,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -15299,7 +15317,7 @@
     },
     {
       "file": "crates/nession-tmux/src/ops.rs",
-      "line": 2064,
+      "line": 2138,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -15308,7 +15326,7 @@
     },
     {
       "file": "crates/nession-tmux/src/ops.rs",
-      "line": 2083,
+      "line": 2157,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -15317,7 +15335,7 @@
     },
     {
       "file": "crates/nession-tmux/src/ops.rs",
-      "line": 2457,
+      "line": 2531,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -15326,7 +15344,7 @@
     },
     {
       "file": "crates/nession-tmux/src/ops.rs",
-      "line": 2641,
+      "line": 2715,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15335,7 +15353,7 @@
     },
     {
       "file": "crates/nession-tmux/src/ops.rs",
-      "line": 2648,
+      "line": 2722,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15344,7 +15362,7 @@
     },
     {
       "file": "crates/nession-tmux/src/ops.rs",
-      "line": 2657,
+      "line": 2731,
       "kind": "fixed-tmp-path",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -16973,7 +16991,7 @@
     },
     {
       "file": "e2e/acceptance/cases/4601/SC-01/verify.cjs",
-      "line": 24,
+      "line": 25,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "case-owned-root",
@@ -17000,7 +17018,7 @@
     },
     {
       "file": "e2e/acceptance/cases/4601/SC-02/verify.cjs",
-      "line": 131,
+      "line": 132,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "case-owned-root",
@@ -17027,7 +17045,7 @@
     },
     {
       "file": "e2e/acceptance/cases/4601/SC-04/verify.cjs",
-      "line": 49,
+      "line": 50,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "case-owned-root",
@@ -17054,7 +17072,7 @@
     },
     {
       "file": "e2e/acceptance/cases/4601/SC-05/verify.cjs",
-      "line": 48,
+      "line": 49,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "case-owned-root",
@@ -17081,7 +17099,7 @@
     },
     {
       "file": "e2e/acceptance/cases/4601/SC-06/verify.cjs",
-      "line": 54,
+      "line": 55,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "case-owned-root",
@@ -17090,7 +17108,7 @@
     },
     {
       "file": "e2e/acceptance/cases/4601/SC-06/verify.cjs",
-      "line": 125,
+      "line": 126,
       "kind": "delete",
       "effect": "delete",
       "disposition": "case-owned-root",
@@ -17099,7 +17117,7 @@
     },
     {
       "file": "e2e/acceptance/cases/4601/SC-06/verify.cjs",
-      "line": 157,
+      "line": 170,
       "kind": "delete",
       "effect": "delete",
       "disposition": "case-owned-root",
@@ -17117,7 +17135,7 @@
     },
     {
       "file": "e2e/acceptance/cases/4601/SC-08/verify.cjs",
-      "line": 34,
+      "line": 35,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "case-owned-root",

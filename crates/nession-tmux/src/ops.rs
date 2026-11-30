@@ -847,6 +847,19 @@ impl TmuxOps {
         self
     }
 
+    /// Run one query with or without the stale-socket heal.
+    async fn output_args(
+        &self,
+        args: &[&str],
+        observing: bool,
+    ) -> std::io::Result<std::process::Output> {
+        if observing {
+            self.command.output_observing(args).await
+        } else {
+            self.command.output(args).await
+        }
+    }
+
     /// The process addressing these operations run on.
     pub fn command(&self) -> &TmuxCommand {
         &self.command
@@ -1022,9 +1035,20 @@ impl TmuxOps {
     /// which is what lets the `BestEffort` caller fall back to its default and
     /// keeps the `Required` caller from reading an empty answer as a size.
     pub async fn window_size(&self, session: &str) -> Result<(u16, u16)> {
+        self.window_size_mode(session, false).await
+    }
+
+    /// [`window_size`](Self::window_size) without the stale-socket heal.
+    ///
+    /// A server Nession does not own must not be unlinked because a query
+    /// failed; the caller treats the error as unverified, never as absence.
+    pub async fn window_size_observing(&self, session: &str) -> Result<(u16, u16)> {
+        self.window_size_mode(session, true).await
+    }
+
+    async fn window_size_mode(&self, session: &str, observing: bool) -> Result<(u16, u16)> {
         let output = self
-            .command
-            .output(&window_size_args(session))
+            .output_args(&window_size_args(session), observing)
             .await
             .with_context(|| format!("failed to spawn tmux display-message for {session}"))?;
         if !output.status.success() {
@@ -1059,9 +1083,17 @@ impl TmuxOps {
     /// set" from "tmux did not answer". The bootstrap's caller decides what a
     /// missing answer costs — see `send_bootstrap`.
     pub async fn pane_mode_flags(&self, session: &str) -> Result<PaneModeFlags> {
+        self.pane_mode_flags_mode(session, false).await
+    }
+
+    /// [`pane_mode_flags`](Self::pane_mode_flags) without the stale-socket heal.
+    pub async fn pane_mode_flags_observing(&self, session: &str) -> Result<PaneModeFlags> {
+        self.pane_mode_flags_mode(session, true).await
+    }
+
+    async fn pane_mode_flags_mode(&self, session: &str, observing: bool) -> Result<PaneModeFlags> {
         let output = self
-            .command
-            .output(&pane_mode_args(session))
+            .output_args(&pane_mode_args(session), observing)
             .await
             .with_context(|| format!("failed to spawn tmux display-message for {session}"))?;
         if !output.status.success() {
@@ -1096,9 +1128,17 @@ impl TmuxOps {
     /// and the coordinates describe one instant; the caller decides whether
     /// the answer is coherent enough to emit (see `send_bootstrap`).
     pub async fn pane_cursor(&self, session: &str) -> Result<(u16, u16, u16)> {
+        self.pane_cursor_mode(session, false).await
+    }
+
+    /// [`pane_cursor`](Self::pane_cursor) without the stale-socket heal.
+    pub async fn pane_cursor_observing(&self, session: &str) -> Result<(u16, u16, u16)> {
+        self.pane_cursor_mode(session, true).await
+    }
+
+    async fn pane_cursor_mode(&self, session: &str, observing: bool) -> Result<(u16, u16, u16)> {
         let output = self
-            .command
-            .output(&pane_cursor_args(session))
+            .output_args(&pane_cursor_args(session), observing)
             .await
             .with_context(|| format!("failed to spawn tmux display-message for {session}"))?;
         if !output.status.success() {
@@ -1124,11 +1164,28 @@ impl TmuxOps {
     /// transport that adapter uses afterwards. Same subcommand, same target,
     /// two routes — the split is the transport, not the grammar.
     pub async fn resize_window(&self, session: &str, cols: u16, rows: u16) -> Result<()> {
+        self.resize_window_mode(session, cols, rows, false).await
+    }
+
+    /// [`resize_window`](Self::resize_window) without the stale-socket heal.
+    ///
+    /// Used for an external endpoint: a failed resize is reported, and its
+    /// socket is never removed on the way.
+    pub async fn resize_window_observing(&self, session: &str, cols: u16, rows: u16) -> Result<()> {
+        self.resize_window_mode(session, cols, rows, true).await
+    }
+
+    async fn resize_window_mode(
+        &self,
+        session: &str,
+        cols: u16,
+        rows: u16,
+        observing: bool,
+    ) -> Result<()> {
         let cols = cols.to_string();
         let rows = rows.to_string();
         let output = self
-            .command
-            .output(&resize_window_args(session, &cols, &rows))
+            .output_args(&resize_window_args(session, &cols, &rows), observing)
             .await
             .with_context(|| format!("failed to spawn tmux resize-window for session {session}"))?;
         if output.status.success() {
@@ -1230,10 +1287,27 @@ impl TmuxOps {
     /// to read it means; `util::capture_scrollback` is the one caller that
     /// wants both and it says there why it falls back rather than propagating.
     pub async fn capture_pane(&self, session: &str, lines: u32) -> Result<Option<Vec<u8>>> {
+        self.capture_pane_mode(session, lines, false).await
+    }
+
+    /// [`capture_pane`](Self::capture_pane) without the stale-socket heal.
+    pub async fn capture_pane_observing(
+        &self,
+        session: &str,
+        lines: u32,
+    ) -> Result<Option<Vec<u8>>> {
+        self.capture_pane_mode(session, lines, true).await
+    }
+
+    async fn capture_pane_mode(
+        &self,
+        session: &str,
+        lines: u32,
+        observing: bool,
+    ) -> Result<Option<Vec<u8>>> {
         let from = format!("-{lines}");
         let output = self
-            .command
-            .output(&capture_pane_args(session, &from))
+            .output_args(&capture_pane_args(session, &from), observing)
             .await
             .with_context(|| format!("failed to spawn tmux capture-pane for {session}"))?;
         if !output.status.success() {

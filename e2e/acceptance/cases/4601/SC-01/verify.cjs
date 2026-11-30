@@ -17,6 +17,7 @@ const {
   startDiscoveryAgent,
   stopDiscoveryAgent,
   waitForSnapshot,
+  emitCaseResult,
   coverageIs,
 } = require('../../../shared/tmux-discovery-cases.cjs');
 
@@ -125,8 +126,9 @@ const {
     assert.equal(Number(tmuxQuery(primarySocket, '#{pid}')), primaryPid);
     assert.ok(tmuxList(externalSocket).includes('case-shared'));
 
-    process.stdout.write(
-      JSON.stringify({
+    emitCaseResult({
+      cover: 'SC-01',
+      summary: "Read-only discovery finds the configured primary, a legacy-default and a named external server, deduplicates aliases, and leaves foreign servers untouched.",
         checks: [
           'primary discovered with srv_ identity',
           'aliases deduplicated to one external instance',
@@ -134,9 +136,7 @@ const {
           'no file created beside foreign servers',
           'identity stable across passes; servers unchanged',
         ],
-        cover: 'SC-01',
-      }) + '\n',
-    );
+    });
   } finally {
     await stopDiscoveryAgent(agent);
     stopTmux(primarySocket);

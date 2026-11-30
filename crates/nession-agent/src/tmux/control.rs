@@ -317,12 +317,54 @@ impl ControlModeSession {
         watch::Receiver<(u16, u16)>,
         Option<Vec<u8>>,
     )> {
+        Self::attach_mode(tmux, session_name, width, height, capture_lines, false).await
+    }
+
+    /// Attach without any healing command on the endpoint.
+    ///
+    /// The pre-attach resize is still sent — it is part of making the Session
+    /// render at the requested size — but a failed resize is reported and the
+    /// socket is never unlinked, because a foreign server is not ours to heal.
+    pub async fn attach_observing(
+        tmux: &TmuxDep,
+        session_name: &str,
+        width: u16,
+        height: u16,
+        capture_lines: Option<u32>,
+    ) -> Result<(
+        Self,
+        OutputStream,
+        watch::Receiver<(u16, u16)>,
+        Option<Vec<u8>>,
+    )> {
+        Self::attach_mode(tmux, session_name, width, height, capture_lines, true).await
+    }
+
+    async fn attach_mode(
+        tmux: &TmuxDep,
+        session_name: &str,
+        width: u16,
+        height: u16,
+        capture_lines: Option<u32>,
+        observing: bool,
+    ) -> Result<(
+        Self,
+        OutputStream,
+        watch::Receiver<(u16, u16)>,
+        Option<Vec<u8>>,
+    )> {
         // Resize the window before attaching so tmux renders at the right
         // dimensions from the first frame. Through the operation owner, not a
         // locally built argv (#991).
-        tmux.ops()
-            .resize_window(session_name, width, height)
-            .await?;
+        if observing {
+            tmux.ops()
+                .resize_window_observing(session_name, width, height)
+                .await?;
+        } else {
+            tmux.ops()
+                .resize_window(session_name, width, height)
+                .await?;
+        }
 
         // The Control Mode client lives in `nession-tmux`; this adapter hands
         // it the Agent's configured addressing (private socket + server

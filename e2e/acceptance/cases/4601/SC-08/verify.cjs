@@ -15,6 +15,7 @@ const {
   startDiscoveryAgent,
   stopDiscoveryAgent,
   waitForSnapshot,
+  emitCaseResult,
   readSnapshot,
   snapshotPath,
   coverageIs,
@@ -148,8 +149,9 @@ const PROBE_TIMEOUT_MS = 300;
     const reread = readSnapshot(home);
     assert.ok(Array.isArray(reread.servers));
 
-    process.stdout.write(
-      JSON.stringify({
+    emitCaseResult({
+      cover: 'SC-08',
+      summary: "A bounded discovery pass under many candidates and a hung peer reports partial coverage, stays within its ceiling, and keeps primary operations responsive.",
         checks: [
           'partial coverage with probe_timeout under a hung peer',
           'candidate/concurrency/budget ceiling keeps probed == candidate_count',
@@ -157,14 +159,12 @@ const PROBE_TIMEOUT_MS = 300;
           'excluded candidate never registered',
           'second pass bounded; snapshot 0600 without credentials',
         ],
-        metrics: {
+        extra: {
           scans: secondScan.metrics.scans,
           probe_timeouts: secondScan.metrics.probe_timeouts,
           max_scan_duration_ms: secondScan.metrics.max_scan_duration_ms,
         },
-        cover: 'SC-08',
-      }) + '\n',
-    );
+    });
   } finally {
     if (p2p) p2p.close();
     await stopDiscoveryAgent(agent);

@@ -242,6 +242,28 @@ function coverageReasons(snapshot) {
   return (value && value.reasons) || [];
 }
 
+/**
+ * Emit the canonical Acceptance verifier result (e2e/runner/drivers/index.mjs):
+ * one JSON object on stdout with status, a single-line summary and concrete
+ * evidence. A Case that just prints its checks is an infrastructure error.
+ */
+function emitCaseResult({ cover, summary, checks, extra = null }) {
+  const sha = process.env.NESSION_ACCEPTANCE_TARGET_SHA || 'local';
+  const detail = extra ? `; ${JSON.stringify(extra)}` : '';
+  process.stdout.write(
+    JSON.stringify({
+      status: 'pass',
+      summary,
+      evidence: [
+        {
+          type: 'runtime',
+          value: `${cover} @ ${sha}: ${checks.join('; ')}${detail}`,
+        },
+      ],
+    }) + '\n',
+  );
+}
+
 function discoveryConfigLines(config) {
   return discoveryLines(config);
 }
@@ -267,4 +289,5 @@ module.exports = {
   scanCoverage,
   coverageIs,
   coverageReasons,
+  emitCaseResult,
 };

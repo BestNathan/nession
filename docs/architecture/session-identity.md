@@ -11,10 +11,11 @@ wire/database compatibility rules. It does not own the tmux server probe (that
 is the Agent `TmuxServerRegistry` and the SDK's read-only discovery) or the
 per-server runtime routing (a later slice of #4601).
 
-Status: slice B implemented — typed route, canonical codec, Agent/Server
-resolver use, additive protocol fields and additive database columns. An
-external discovered Session is **not published or routable** in this slice; the
-existing primary `agent_id:session_name` projection is unchanged.
+Status: slices B/C implemented — typed route, canonical codec, Agent/Server
+resolver use, additive protocol fields and database columns. An admitted
+external Session is published under its opaque scoped id and is attachable
+through the verified registry (#4811); the legacy primary
+`agent_id:session_name` projection is unchanged for primary Sessions.
 
 ## The route
 

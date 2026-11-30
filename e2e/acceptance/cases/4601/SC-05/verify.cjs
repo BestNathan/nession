@@ -16,6 +16,7 @@ const {
   capturePane,
   stopTmux,
   discoveryConfigLines,
+  emitCaseResult,
 } = require('../../../shared/tmux-discovery-cases.cjs');
 const {
   startEndpointStack,
@@ -286,8 +287,9 @@ async function waitFor(check, label, timeoutMs = 30_000) {
 
     attachedB.agent.close();
     attachedA.agent.close();
-    process.stdout.write(
-      JSON.stringify({
+    emitCaseResult({
+      cover: 'SC-05',
+      summary: "Two same-name $0 Sessions keep distinct opaque identities; input/resize/detach/env guard/kill/stale-id are scoped to the resolved incarnation.",
         checks: [
           'two same-name $0 Sessions keep distinct opaque identities',
           'input/resize are isolated to the attached server',
@@ -296,9 +298,7 @@ async function waitFor(check, label, timeoutMs = 30_000) {
           'unguarded kill refused; guarded kill removes only the exact incarnation',
           'a replaced Session refuses the stale scoped id',
         ],
-        cover: 'SC-05',
-      }) + '\n',
-    );
+    });
   } finally {
     if (server) server.close();
     if (stack) await stack.stop();

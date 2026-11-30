@@ -627,7 +627,16 @@ pub async fn run(
         };
         #[cfg(unix)]
         let watcher = match &discovery_registry {
-            Some(registry) => watcher.with_discovery(Arc::clone(registry)),
+            Some(registry) => {
+                let watcher = watcher.with_discovery(Arc::clone(registry));
+                match nession_common::paths::ensure_runtime_dir() {
+                    Ok(dir) => watcher.with_external_state(dir.join("external-sessions.json")),
+                    Err(error) => {
+                        warn!("external Session state is not durable: {error}");
+                        watcher
+                    }
+                }
+            }
             None => watcher,
         };
         let shutdown_handle = watcher.shutdown_handle();

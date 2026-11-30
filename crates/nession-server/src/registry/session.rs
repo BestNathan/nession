@@ -799,6 +799,32 @@ impl SessionRegistry {
         removed
     }
 
+    /// Remove one Agent's legacy primary rows, keeping scoped rows.
+    ///
+    /// Registration and offline expiry are not evidence that an external
+    /// server's Session died. Scoped rows remain until their own server's
+    /// complete enumeration or a scoped `gone` frame removes them (#4601).
+    pub async fn remove_legacy_by_agent(&self, agent_id: &str) -> Vec<String> {
+        let _agent = self.agent_guard(agent_id).await;
+        if let Err(e) = self.db.delete_legacy_sessions_by_agent(agent_id).await {
+            tracing::error!(
+                "Failed to delete legacy sessions for agent {} from DB: {:#}",
+                agent_id,
+                e
+            );
+        }
+        let mut sessions = self.sessions.write().await;
+        let removed: Vec<String> = sessions
+            .values()
+            .filter(|s| s.agent_id == agent_id && s.server_instance_id.is_none())
+            .map(|s| s.session_id.clone())
+            .collect();
+        sessions.retain(|_, s| s.agent_id != agent_id || s.server_instance_id.is_some());
+        drop(sessions);
+        self.bump_agent_generation(agent_id);
+        removed
+    }
+
     /// Atomically replace **all** of one agent's sessions with `incoming`.
     ///
     /// Used by the force-refresh path, where the agent has just reported its

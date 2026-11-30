@@ -347,6 +347,15 @@ impl DiscoveryPolicy {
         self.primary_socket.as_deref().map(canonical_address)
     }
 
+    /// Whether an address is still enrolled by the current admission policy.
+    ///
+    /// Used for a row persisted by a previous Agent process whose server
+    /// record no longer exists: the address still being on the allowlist is
+    /// what distinguishes "temporarily unobservable" from "unenrolled".
+    pub fn is_enrolled_address(&self, address: &Path) -> bool {
+        self.is_allowed(&canonical_address(address))
+    }
+
     fn is_allowed(&self, address: &Path) -> bool {
         self.admission == TmuxDiscoveryAdmission::Allowlist
             && self

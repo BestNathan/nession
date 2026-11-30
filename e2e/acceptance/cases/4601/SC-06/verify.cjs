@@ -13,6 +13,7 @@ const {
   tmuxList,
   stopTmux,
   discoveryConfigLines,
+  emitCaseResult,
 } = require('../../../shared/tmux-discovery-cases.cjs');
 const {
   startEndpointStack,
@@ -131,8 +132,22 @@ function enrollment(socketPaths) {
     // The server process was never restarted or cleaned up by discovery.
     process.kill(pidA, 0);
 
-    process.stdout.write(
-      JSON.stringify({
+    // An Agent process restart while the server is unobservable must not drop
+    // the row: the Agent restores its last published scope, keeps it while
+    // the address is enrolled, and restates it on the reconnect full sync.
+    await stack.restartAgent(0, { agentConfigExtra: enrollment([socketA]) });
+    await waitForAgentOnline(stack, AGENT_ID);
+    const afterRestart = await waitFor(
+      () => scoped('alpha'),
+      'the unavailable row after an Agent restart',
+      30_000,
+    );
+    assert.equal(afterRestart.session_id, stillThere.session_id);
+    process.kill(pidA, 0);
+
+    emitCaseResult({
+      cover: 'SC-06',
+      summary: "A server failure retires only its own rows; unavailable rows persist, unenrollment removes visibility without killing, and re-enrolment restores the same identity.",
         checks: [
           'a dead server retires only its own rows',
           'the surviving server row is stable in every sample',
@@ -140,9 +155,7 @@ function enrollment(socketPaths) {
           're-enrollment restores the same scoped identity',
           'a live server with an unlinked socket keeps its rows',
         ],
-        cover: 'SC-06',
-      }) + '\n',
-    );
+    });
   } finally {
     if (server) server.close();
     if (stack) await stack.stop();

@@ -17,6 +17,7 @@ const {
   capturePane,
   stopTmux,
   discoveryConfigLines,
+  emitCaseResult,
 } = require('../../../shared/tmux-discovery-cases.cjs');
 const {
   startEndpointStack,
@@ -224,8 +225,9 @@ async function waitFor(check, label, timeoutMs = 30_000) {
     assert.equal(tmuxQuery(externalSocket, '#{pane_current_path}'), externalCwd);
     assert.ok(capturePane(externalSocket, 'shared').includes('legacy-history-marker'));
 
-    process.stdout.write(
-      JSON.stringify({
+    emitCaseResult({
+      cover: 'SC-04',
+      summary: "A real Server+Agent stack attaches an existing external legacy Session with unchanged identity and scrollback across an Agent restart; create stays on the primary.",
         checks: [
           'external legacy Session attachable through the Server identity',
           'input reached the external pane; scrollback preserved',
@@ -233,9 +235,7 @@ async function waitFor(check, label, timeoutMs = 30_000) {
           'create with a colliding name went to the primary only',
           'same scoped identity and attachment survive an Agent restart',
         ],
-        cover: 'SC-04',
-      }) + '\n',
-    );
+    });
   } finally {
     if (server) server.close();
     if (stack) await stack.stop();

@@ -67,9 +67,25 @@ impl ConnectionHandler {
             },
         });
 
+        // Attach/relay begin register the browser under the canonical wire
+        // session id: `agent:name` for a legacy row, the opaque `s1_…` for a
+        // scoped one. The Agent reports the full `<agent>:<wire name>`, so a
+        // scoped broadcast must use the suffix or no relay observer matches
+        // (#4601). Only a value that decodes as scoped is treated that way; a
+        // legacy name that merely begins with the prefix keeps the full id.
+        use nession_protocol::contracts::session::v1::{decode_session_id, DecodedSessionId};
+        let scoped = matches!(
+            decode_session_id(session_name),
+            Ok(DecodedSessionId::Scoped(_))
+        );
+        let broadcast_key = if scoped {
+            session_name
+        } else {
+            payload.session_id.as_str()
+        };
         let sent = self
             .client_registry
-            .broadcast(&payload.session_id, broadcast_msg.to_string())
+            .broadcast(broadcast_key, broadcast_msg.to_string())
             .await;
 
         if sent > 0 {

@@ -411,7 +411,11 @@ async fn admitted_external_sessions_get_stable_name_free_ids_and_a_guarded_kill(
         namespace,
     ))
     .expect("registry");
-    let report = registry.scan().await;
+    let report = scan_until(&registry, Duration::from_secs(15), |records, report| {
+        report.summary.coverage == Coverage::Complete
+            && records.admitted_external_servers().len() == 1
+    })
+    .await;
     assert_eq!(report.summary.coverage, Coverage::Complete);
 
     let external_record = registry
@@ -552,7 +556,17 @@ async fn an_unenrolled_external_server_is_never_listable_or_resolvable() {
         namespace,
     ))
     .expect("registry");
-    registry.scan().await;
+    scan_until(&registry, Duration::from_secs(15), |records, _| {
+        records
+            .records()
+            .iter()
+            .any(|record| record.class == ServerClass::DiscoveredExternal)
+            && records
+                .records()
+                .iter()
+                .any(|record| record.state == ServerState::Available)
+    })
+    .await;
 
     let external_record = registry
         .records()

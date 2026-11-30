@@ -335,3 +335,28 @@ async fn scoped_kill_forwards_the_opaque_route_and_guarded_incarnation() {
     assert_eq!(reply["payload"]["success"], true);
     assert!(registry.get(&id).await.is_none());
 }
+
+#[tokio::test]
+async fn a_missing_scoped_row_never_takes_the_offline_gone_shortcut() {
+    let mut h = handler_with_online_agent().await;
+    let id = scoped_work_id();
+    // The Agent is offline and the row is absent: a legacy unguarded kill
+    // treats that as "already gone", but a scoped id names an external
+    // Session whose death cannot be verified on an offline Agent (#4601).
+    h.agent_registry.unregister("a1").await;
+
+    let action = h
+        .handle_message(proto_msg(
+            "server.session.kill",
+            json!({ "session_id": id }),
+        ))
+        .await
+        .unwrap();
+    let reply = parse_reply(action);
+    assert_eq!(reply["payload"]["success"], false);
+    assert_eq!(reply["payload"]["error_kind"], "not_found");
+    assert!(reply["payload"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("Agent"));
+}

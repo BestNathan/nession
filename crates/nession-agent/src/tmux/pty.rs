@@ -53,6 +53,30 @@ impl PtySession {
         cols: u16,
         rows: u16,
     ) -> Result<(Self, mpsc::Receiver<Vec<u8>>)> {
+        Self::attach_mode(tmux, session_name, cols, rows, true)
+    }
+
+    /// Attach without writing any option on the Session.
+    ///
+    /// A Session on a server Nession does not own keeps its own tmux UI:
+    /// the status-bar suppression below is a Nession presentation choice, not
+    /// a property of a foreign Session.
+    pub fn attach_observing(
+        tmux: &TmuxDep,
+        session_name: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(Self, mpsc::Receiver<Vec<u8>>)> {
+        Self::attach_mode(tmux, session_name, cols, rows, false)
+    }
+
+    fn attach_mode(
+        tmux: &TmuxDep,
+        session_name: &str,
+        cols: u16,
+        rows: u16,
+        configure_status: bool,
+    ) -> Result<(Self, mpsc::Receiver<Vec<u8>>)> {
         let pty_system = native_pty_system();
         let pty = pty_system
             .openpty(PtySize {
@@ -82,19 +106,21 @@ impl PtySession {
         // policy"): the failure names the option and carries tmux's stderr.
         // `.output()` rather than `.status()`, because a status-only
         // call has no pipes to carry tmux's reason.
-        match tmux
-            .cmd()
-            .output_blocking(&["set-option", "-t", session_name, "status", "off"])
-        {
+        if configure_status {
+            match tmux
+                .cmd()
+                .output_blocking(&["set-option", "-t", session_name, "status", "off"])
+            {
             Ok(out) if out.status.success() => {}
             Ok(out) => tracing::warn!(
                 "best-effort `set-option status off` for session {session_name} failed ({}): {}",
                 out.status,
                 String::from_utf8_lossy(&out.stderr).trim()
             ),
-            Err(e) => tracing::warn!(
-                "best-effort `set-option status off` for session {session_name} failed to spawn: {e}"
-            ),
+                Err(e) => tracing::warn!(
+                    "best-effort `set-option status off` for session {session_name} failed to spawn: {e}"
+                ),
+            }
         }
 
         // Build the command using portable-pty's CommandBuilder

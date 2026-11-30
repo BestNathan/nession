@@ -5781,7 +5781,13 @@ async fn integration_scoped_attach_targets_only_the_admitted_external_server() {
             .expect("canonical namespace"),
     );
     let registry = Arc::new(TmuxServerRegistry::new(policy).expect("registry"));
-    registry.scan().await;
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while registry.admitted_external_servers().is_empty() && std::time::Instant::now() < deadline {
+        registry.scan().await;
+        if registry.admitted_external_servers().is_empty() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
     let record = registry
         .admitted_external_servers()
         .into_iter()
@@ -5804,6 +5810,17 @@ async fn integration_scoped_attach_targets_only_the_admitted_external_server() {
         "#{session_name}:#{session_id}:#{pane_pid}",
     ]);
     let external_pid = external.query(&["display-message", "-p", "#{pid}"]);
+    // The foreign Session's tmux presentation is not Nession's to change: a
+    // Plain attach must not write its `status` option.
+    let status_before = nession_tmux::TmuxCommand::new("tmux", &external.socket)
+        .output_blocking(&["show-options", "-t", &native_id, "status"])
+        .expect("read the foreign Session status option");
+    let status_before = (
+        status_before.status.success(),
+        String::from_utf8_lossy(&status_before.stdout)
+            .trim()
+            .to_string(),
+    );
 
     let tmp = Box::leak(Box::new(tempfile::tempdir().expect("server dir")));
     let (resize, _resize_updates) = ResizeReporter::new();
@@ -5926,6 +5943,19 @@ async fn integration_scoped_attach_targets_only_the_admitted_external_server() {
             "#{session_name}:#{session_id}:#{pane_pid}",
         ]),
         primary_before
+    );
+    let status_after = nession_tmux::TmuxCommand::new("tmux", &external.socket)
+        .output_blocking(&["show-options", "-t", &native_id, "status"])
+        .expect("read the foreign Session status option after attach");
+    assert_eq!(
+        (
+            status_after.status.success(),
+            String::from_utf8_lossy(&status_after.stdout)
+                .trim()
+                .to_string()
+        ),
+        status_before,
+        "an external attach must not write the foreign Session's options"
     );
 
     handle.shutdown().await.ok();
