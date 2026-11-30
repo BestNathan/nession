@@ -4,7 +4,7 @@
 // Auto-merge when GitHub requires the canonical qualification status; the
 // old qualified merge path remains active until an explicit audited cutover.
 import assert from 'node:assert/strict';
-import {qualify} from './staging-convergence-readiness.mjs';
+import {qualify,assertPromotionIdentityCurrent} from './staging-convergence-readiness.mjs';
 import {armNativeAutoMerge,publishQualificationStatus,isQualificationRequired,
   QUALIFICATION_CONTEXT}
   from './staging-convergence-automerge.mjs';
@@ -960,11 +960,30 @@ function reconcile(plan) {
           (sync&&!pinnedAncestor)||(!sync&&liveMain!==plan.main_sha)) {
         reject('stale or divergent sources before qualification: '+lane.branch);
       }
+      // A promotion may not rely on identity evidence read before the PR
+      // checks/merge window. Re-read the newest receipt and current GitOps
+      // target immediately before publishing required qualification or
+      // merging; a superseded receipt or changed target is never a stale Pass.
+      if(!sync){
+        const identityRecheck=assertPromotionIdentityCurrent({laneSha:lane.sha,
+          environmentId:lane.branch,expected:decision.identity});
+        if(!identityRecheck.ok){
+          record.outcome='BLOCKED';
+          record.reason=identityRecheck.reason;
+          if(nativeAuto)publishQualificationStatus(repo,expectedHead,'failure',
+            'Convergence qualification denied: '+identityRecheck.reason);
+          results.push(record);
+          continue;
+        }
+        record.identity=identityRecheck.evidence;
+      }
       if(nativeAuto){
         if(!isQualificationRequired(repo,base))
           reject('GitHub required qualification removed before status success');
         publishQualificationStatus(repo,expectedHead,'success',
-          'Exact-head CI, source/Issue acceptance and deployment qualified');
+          'Exact-head CI, source/Issue acceptance and '+
+          (record.identity?record.identity.execution_id+' ':'')+
+          'four-role deployment identity qualified');
         record.outcome='AUTO_MERGE_QUALIFIED';
         record.required_context=QUALIFICATION_CONTEXT;
       }else{
@@ -1070,6 +1089,46 @@ function selfTest() {
     'successful verified GHCR GitOps push must re-wake convergence');
   assert.equal(acceptsWake({...releaseWake, event: 'workflow_dispatch'}), true,
     'independently retried verified GHCR GitOps deployment must also wake convergence');
+  // #4798: Identity/Ingest completion is a hint that wakes the same controller.
+  // Success, failure and cancellation are all accepted so a late receipt can
+  // qualify and a newer adverse observation can revoke stale qualification;
+  // the controller independently re-reads the store and current GitOps target.
+  const identityWake = {
+    event: 'workflow_run',
+    name: 'Deploy / Identity',
+    path: '.github/workflows/deploy-identity.yml',
+    head_branch: 'main',
+    conclusion: 'success',
+    repository: {full_name: 'BestNathan/nession'},
+    head_repository: {full_name: 'BestNathan/nession'},
+    pull_requests: [],
+  };
+  assert.equal(acceptsWake(identityWake), true,
+    'trusted Identity completion must wake convergence');
+  assert.equal(acceptsWake({...identityWake, conclusion: 'failure'}), true,
+    'a failed Identity observation must wake revocation');
+  assert.equal(acceptsWake({...identityWake, name: 'Deploy / Identity Ingest',
+    path: '.github/workflows/deploy-identity-ingest.yml'}), true,
+    'verified deployment identity ingest must wake convergence');
+  assert.equal(acceptsWake({...identityWake, head_branch: 'staging'}), false,
+    'unanchored Identity wake must be refused');
+  assert.equal(acceptsWake({...identityWake, path: '.github/workflows/other.yml'}), false);
+  assert.equal(acceptsWake({...identityWake, name: 'Deploy / Identity (forged)'}), false);
+  assert.match(workflow,
+    /workflows: \[[^\n]*'Deploy \/ Identity'[^\n]*'Deploy \/ Identity Ingest'/);
+  assert.match(workflow, /node scripts\/deployment-promotion-identity\.mjs self-test/);
+  assert.match(workflow, /\.identity\.execution_id/,
+    'convergence summary must record the authenticated receipt identity');
+  assert.match(workflow, /Read-only deployment identity readback for deploy-eligible lanes/);
+  assert.match(workflow, /identity-readback/);
+  assert.match(workflow, /DEPLOYMENT_IDENTITY_READBACK_V1/);
+  const readinessSource = fs.readFileSync(
+    new URL('./staging-convergence-readiness.mjs', import.meta.url), 'utf8');
+  assert.match(readinessSource, /promotionIdentityReadback/);
+  const convergenceSource = fs.readFileSync(new URL(import.meta.url), 'utf8');
+  assert.match(convergenceSource, /assertPromotionIdentityCurrent/,
+    'promotion must re-read current identity before publishing qualification');
+  assert.match(convergenceSource, /record\.identity=identityRecheck\.evidence/);
   const refusedWake = [
     {event: 'schedule'},
     {name: 'Deploy / Staging GHCR (forged)'},

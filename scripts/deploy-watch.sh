@@ -25,11 +25,13 @@ STAGING_DEPLOYS=(
   "nession-server-staging server"
   "nession-agent-staging agent"
   "nession-ui-staging ui"
+  "nession-mcp-staging mcp"
 )
 PROD_DEPLOYS=(
   "nession-server server"
   "nession-agent agent"
   "nession-ui ui"
+  "nession-mcp-production mcp"
 )
 K8S_TIMEOUT=300  # seconds to wait for pods to match expected image
 

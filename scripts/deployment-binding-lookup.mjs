@@ -26,6 +26,8 @@ function bindingOf(chosen) {
     environment_id: chosen.item.environment_id,
     attested: true,
     attestation_execution_id: chosen.execution_id,
+    identity_schema: chosen.item.schema_version,
+    roles: chosen.item.role_contract?.roles ?? ['agent', 'server', 'ui'],
     gitops_revision: chosen.item.gitops_revision,
     image_digests: Object.fromEntries(
       chosen.item.images.map((image) => [image.role, image.digest])),
@@ -171,6 +173,81 @@ function storedRecord({ runId = 100, observedAt = '2026-10-25T01:00:00Z', source
   });
 }
 
+function storedFourRoleRecord({ runId = 300, sourceSha = 'a'.repeat(40) } = {}) {
+  const roles = ['agent', 'server', 'ui', 'mcp'];
+  const item = {
+    schema_version: 2,
+    kind: 'nession_deployment_attestation',
+    status: 'Attested',
+    environment_id: 'staging',
+    namespace: 'nession',
+    cluster_context: 'ci',
+    gitops_revision: 'b'.repeat(40),
+    observed_at: '2026-10-25T01:00:00Z',
+    source_sha: sourceSha,
+    role_contract: {
+      schema_version: 1,
+      roles,
+      overlays: [
+        'environments/staging/nession/kustomization.yaml',
+        'environments/staging/mcp/kustomization.yaml',
+        'environments/staging/mcp/deployment.yaml',
+      ],
+    },
+    build: {
+      schema_version: 1,
+      kind: 'nession_staging_build_source',
+      repository: 'BestNathan/nession',
+      run_id: 900,
+      run_attempt: 1,
+      workflow_id: 9,
+      event: 'push',
+      head_branch: 'staging',
+      head_sha: sourceSha,
+      path: '.github/workflows/release-staging.yml',
+      artifact_id: 901,
+      artifact_name: 'nession-build-provenance',
+      artifact_digest: 'sha256:' + 'e'.repeat(64),
+      provenance_sha256: 'f'.repeat(64),
+    },
+    images: roles.map((role, index) => ({
+      role,
+      declared_repository: 'ghcr.io/bestnathan/nession',
+      repository: 'ghcr.io/bestnathan/nession',
+      tag: role + '-aaaaaaa',
+      digest: 'sha256:' + String(index + 1).repeat(64),
+    })),
+    workloads: roles.map((role, index) => ({
+      role,
+      name: role === 'mcp' ? 'nession-mcp-staging' : 'nession-' + role + '-staging',
+      namespace: 'nession',
+      uid: 'uid-' + role,
+      generation: 3,
+      observed_generation: 3,
+      ready: true,
+      image: 'ghcr.io/bestnathan/nession:' + role + '-aaaaaaa',
+      image_id: 'ghcr.io/bestnathan/nession@sha256:' + String(index + 1).repeat(64),
+      declared_repository: 'ghcr.io/bestnathan/nession',
+      repository: 'ghcr.io/bestnathan/nession',
+      digest: 'sha256:' + String(index + 1).repeat(64),
+    })),
+  };
+  const source = {
+    repository: 'BestNathan/nession',
+    run_id: runId,
+    run_attempt: 1,
+    workflow_id: 42,
+    event: 'workflow_run',
+    head_sha: 'c'.repeat(40),
+    head_branch: 'main',
+  };
+  return enrichReceipt(item, {
+    source,
+    workflowUrl: 'https://github.com/BestNathan/nession/actions/runs/' + runId,
+    recordPath: 'runs/2026-10-25/' + runId + '-1/deployment/staging.json',
+  });
+}
+
 function selfTest() {
   const path100 = 'runs/2026-10-25/100-1/deployment/staging-01.json';
   const path101 = 'runs/2026-10-25/101-1/deployment/staging-01.json';
@@ -186,6 +263,21 @@ function selfTest() {
   assert.equal(binding.attestation_path, path100);
   assert.equal(binding.image_digests.server, 'sha256:' + '2'.repeat(64));
   assert.match(binding.attestation_execution_id, /^[0-9a-f]{64}$/);
+  assert.equal(binding.identity_schema, 1);
+  assert.deepEqual(binding.roles, ['agent', 'server', 'ui']);
+
+  // #4798: a versioned four-role staging binding carries its contract and MCP
+  // digest to the deployed-Case writer; legacy three-role bindings remain
+  // readable under their original core contract.
+  const path300 = 'runs/2026-10-25/300-1/deployment/staging.json';
+  const fourBinding = selectDeploymentBinding({
+    environmentId: 'staging',
+    sourceSha: 'a'.repeat(40),
+    records: [{ path: path300, record: storedFourRoleRecord() }],
+  });
+  assert.equal(fourBinding.identity_schema, 2);
+  assert.deepEqual(fourBinding.roles, ['agent', 'server', 'ui', 'mcp']);
+  assert.equal(fourBinding.image_digests.mcp, 'sha256:' + '4'.repeat(64));
 
   // A newer record for the same SHA wins.
   const newer = selectDeploymentBinding({
