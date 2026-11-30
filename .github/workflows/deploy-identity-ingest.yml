@@ -90,7 +90,9 @@ jobs:
             jq -e --arg repo "${GITHUB_REPOSITORY}" --arg attempt "${run_attempt}" '
               .repository.full_name == $repo and
               .head_repository.full_name == $repo and
-              .name == "Deploy / Identity" and
+              (.name == "Deploy / Identity" or
+               .name == "Deploy / Identity (staging)" or
+               .name == "Deploy / Identity (staging-01)") and
               (.path | split("@")[0]) == ".github/workflows/deploy-identity.yml" and
               (.event == "workflow_dispatch" or .event == "workflow_run") and
               .head_branch == "main" and
