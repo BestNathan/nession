@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<link rel="icon" href="data:,">
+<title>Nession · Session parent association · #4729</title>
+<link rel="stylesheet" href="../prototype-frame-2758/frame.css">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body data-nession-prototype-frame="v1">
+<div class="np-page" data-np-root id="review-root">
+  <header class="np-overview">
+    <nav class="np-breadcrumb" aria-label="Review navigation">
+      <a data-nession-gallery-link href="../../#/prototypes">Back to Nession prototype gallery</a>
+      <span>·</span><span>Issue #4729</span>
+    </nav>
+    <span class="np-eyebrow">REQUIREMENT #4729 · SESSION RELATIONSHIP · WEB / APP</span>
+    <div class="np-header-main">
+      <div>
+        <h1 class="np-title">Same list. A quieter way to see who started whom.</h1>
+        <p class="np-subtitle">
+          A Session may declare one parent incarnation at creation. The ordinary list stays
+          flat and time-grouped; an optional relationship mode groups by the <em>exact</em>
+          parent instance. Search never hides a matching descendant behind a collapsed
+          parent, and returning to flat keeps the selected Session.
+        </p>
+      </div>
+      <div class="np-links">
+        <a href="https://github.com/BestNathan/nession/issues/4729" target="_blank" rel="noopener noreferrer">Requirement #4729</a>
+        <a href="./README.md">Scenario &amp; fidelity</a>
+        <a data-nession-source-link href="https://github.com/BestNathan/nession/tree/prototype/session-parent-4729" target="_blank" rel="noopener noreferrer">View source</a>
+      </div>
+    </div>
+    <div class="np-meta">
+      <span>Surface <strong>SessionList · Web sidebar + App Sessions layer</strong></span>
+      <span>Data <strong>synthetic fixtures</strong></span>
+      <span>Scope <strong>interaction candidate, desktop + narrow</strong></span>
+    </div>
+  </header>
+
+  <main>
+    <section class="np-preview" aria-label="Interactive Session parent association preview">
+      <div class="np-section-heading">
+        <div>
+          <h2>Interactive product preview</h2>
+          <p>
+            The list starts flat. Switch to relationship mode, expand cross-Agent children,
+            search for a grandchild, select it, then return to flat — the selection survives.
+            The unavailable-parent row stays visible in every mode.
+          </p>
+        </div>
+      </div>
+
+      <div class="np-preview-toolbar" aria-label="Review viewport tools">
+        <strong>Viewport</strong>
+        <button type="button" data-np-size="1180" aria-pressed="true">Web 1180</button>
+        <button type="button" data-np-size="1024">Web 1024</button>
+        <button type="button" data-np-size="390">App 390</button>
+        <button type="button" data-np-size="375">App 375</button>
+        <span data-np-current-size></span>
+        <button type="button" data-np-reset>Reset</button>
+      </div>
+
+      <div class="np-stage">
+        <div class="np-device" data-np-device style="--np-device-height:760px">
+          <div id="product" class="mock" data-mode="web" data-list-view="flat" data-selected="coord" aria-label="Nession Session list simulated UI"></div>
+        </div>
+      </div>
+      <p class="np-stage-label">True CSS pixel viewport · no zoom or scaling · the product composition follows the selected device width</p>
+
+      <div class="harness" aria-label="Review fixtures outside the product">
+        <span class="harness-label">Reviewer fixtures</span>
+        <button type="button" data-fixture="cycle">Cyclic parent data</button>
+        <button type="button" data-fixture="reset">Reset fixture</button>
+        <span class="harness-note">These controls are outside the product; nothing inside the list mentions the harness.</span>
+      </div>
+    </section>
+
+    <section class="np-details" aria-label="Prototype decisions and verification">
+      <h2>What this mock settles</h2>
+      <p class="np-details-lede">
+        Review documentation, not product UI. All Sessions, instances and Agents are synthetic;
+        no Server, Agent, tmux server or MCP host is contacted.
+      </p>
+
+      <div class="np-detail-grid">
+        <article class="np-detail">
+          <h3>01 · Flat stays the default</h3>
+          <p>
+            Ordinary rows keep the existing title / workload · Agent · recency grammar and the
+            existing time grouping. A small “started from …” line appears only when the
+            Session declares a parent; it is never an inferred link and never becomes a tree
+            in the default view.
+          </p>
+        </article>
+        <article class="np-detail">
+          <h3>02 · Relationship mode is local</h3>
+          <p>
+            The switch lives in the existing list header. Grouping is built from the visible
+            rows keyed by <code>session_id</code> + <code>instance_id</code>; there is no extra
+            request, no separate navigation destination and no Agent-as-parent taxonomy.
+          </p>
+        </article>
+        <article class="np-detail">
+          <h3>03 · Exact instance, or unavailable</h3>
+          <p>
+            A child attaches only when both ids match a visible row. A missing, filtered,
+            offline or replaced parent leaves the child visible and labels the reference
+            unavailable; a same-name replacement is never substituted.
+          </p>
+        </article>
+        <article class="np-detail">
+          <h3>04 · Search and selection</h3>
+          <p>
+            While searching, matching descendants are never hidden behind a collapsed parent:
+            the matching path is shown expanded, with non-matching ancestors as quiet context.
+            Switching flat ↔ tree keeps the selected row. Cyclic data is broken into roots
+            instead of looping.
+          </p>
+        </article>
+      </div>
+
+      <h2>Interaction walkthrough</h2>
+      <ol class="np-steps">
+        <li>Default flat: select <strong>reviewer</strong>; note its “started from developer” line.</li>
+        <li>Switch to <strong>Relationship</strong>; expand <strong>coordinator</strong> → <strong>developer</strong> → <strong>reviewer</strong>. Children cross Agents.</li>
+        <li>Collapse <strong>developer</strong>; type “reviewer” in search. The matching grandchild remains visible under its expanded path.</li>
+        <li>Select <strong>reviewer</strong>, clear search, switch back to <strong>Flat</strong>. The selection is unchanged.</li>
+        <li>Observe <strong>orphan-report</strong>: its declared parent is missing at the exact instance; the row stays visible with an unavailable reference, in flat and tree.</li>
+        <li>Use the reviewer fixture <strong>Cyclic parent data</strong>; both rows remain visible as roots, no infinite nesting.</li>
+      </ol>
+
+      <h2>Fidelity and evidence</h2>
+      <div class="np-detail-grid">
+        <article class="np-detail">
+          <h3>Baseline &amp; approximations</h3>
+          <p>
+            Shell proportions, type roles and row anatomy follow the current
+            <code>Sidebar</code>/<code>SessionList</code>/<code>SessionItem</code> sources and the
+            pinned generated token snapshot used by the #3075 rail prototype. This is a
+            standalone HTML approximation, not production React/shadcn markup; the relationship
+            mode is a candidate design, not shipped IA.
+          </p>
+        </article>
+        <article class="np-detail">
+          <h3>Verification status</h3>
+          <p>
+            Mock smoke and real Chromium interaction were executed at Web 1180/1024 and App
+            390/375, including keyboard focus, search, collapse, selection round-trip and the
+            cycle fixture. This page is design discussion material; production Acceptance
+            (runtime association, ENV, persistence, browser Cases) remains with the Requirement.
+          </p>
+        </article>
+        <article class="np-detail">
+          <h3>What is mocked</h3>
+          <p>
+            Data, ordering, parent resolution, search and terminal copy are local fixtures.
+            Nothing is fetched or persisted; “instance” ids are synthetic UUID-shaped strings.
+            Offline filtering and Agent reachability are represented only by the unavailable
+            parent row.
+          </p>
+        </article>
+      </div>
+    </section>
+  </main>
+</div>
+<script src="../prototype-frame-2758/frame.js"></script>
+<script src="./app.js"></script>
+</body>
+</html>

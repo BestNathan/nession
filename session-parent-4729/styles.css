@@ -1,0 +1,107 @@
+/* Product-only styling, using the pinned semantic snapshot from the #3075
+   sidebar prototype. Candidate relationship mode only; no production import. */
+.mock{
+  --n-bg:oklch(1 0 0);
+  --n-fg:oklch(0.2636 0.0063 258.359);
+  --n-secondary:oklch(0.4571 0.01 271.194);
+  --n-muted:oklch(0.553 0.0118 261.773);
+  --n-sidebar:oklch(0.9782 0.0034 247.858);
+  --n-accent:oklch(0.9519 0.0013 106.424);
+  --n-border:oklch(0.9274 0.0027 106.451);
+  --n-ring:oklch(0.553 0.0118 261.773);
+  --n-warning:oklch(0.62 0.13 70);
+  --n-action:oklch(0.538 0.1284 157.694);
+  --n-radius:10px;
+  --n-sidebar-width:246px;
+  font:13px/1.4 Inter,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;
+  color:var(--n-fg);
+  background:var(--n-bg);
+  width:100%;height:100%;overflow:hidden;position:relative
+}
+.mock,.mock *{box-sizing:border-box}
+.mock button,.mock input{font:inherit}
+.mock button{cursor:pointer;color:inherit}
+.mock button:focus-visible,.mock input:focus-visible{outline:2px solid var(--n-ring);outline-offset:-2px}
+.mock svg{width:16px;height:16px;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;fill:none;flex:none}
+.mock [hidden]{display:none!important}
+
+/* ── Web composition: Sidebar + active work surface ─────────────────── */
+.mock-web{display:flex;width:100%;height:100%;overflow:hidden}
+.mock-sidebar{width:var(--n-sidebar-width);flex:0 0 var(--n-sidebar-width);background:var(--n-sidebar);height:100%;display:flex;flex-direction:column;overflow:hidden}
+.mock-side-top{display:flex;align-items:center;gap:8px;padding:8px;min-height:52px;flex:none}
+.mock-new{border:1px solid var(--n-border);border-radius:var(--n-radius);background:#fff;height:36px;padding:0 12px;display:flex;align-items:center;gap:8px;font-weight:540}
+.mock-new:hover{background:var(--n-accent)}
+.mock-icon{width:36px;height:36px;border:0;border-radius:var(--n-radius);background:transparent;display:grid;place-items:center;color:var(--n-secondary)}
+.mock-icon:hover{background:var(--n-accent)}
+.mock-side-top .mock-icon{margin-left:auto}
+.mock-search{margin:4px 8px 8px;height:36px;border:1px solid var(--n-border);border-radius:var(--n-radius);background:#fff;display:flex;align-items:center;gap:8px;padding:0 10px;color:var(--n-muted);flex:none}
+.mock-search:focus-within{border-color:var(--n-ring)}
+.mock-search input{flex:1;min-width:0;border:0;background:transparent;outline:0!important;font-size:13px}
+.mock-side-head{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;flex:none}
+.mock-side-head strong{font-size:12px;font-weight:580;color:var(--n-secondary)}
+.mock-count{font-size:11px;color:var(--n-muted);font-variant-numeric:tabular-nums}
+.mock-viewrow{padding:0 8px 6px;flex:none}
+.mock-viewtoggle{display:flex;width:100%;border:1px solid var(--n-border);border-radius:8px;overflow:hidden;background:#fff}
+.mock-viewtoggle button{flex:1;justify-content:center;border:0;background:transparent;padding:6px 8px;font-size:11px;color:var(--n-secondary);display:flex;align-items:center;gap:5px}
+.mock-viewtoggle button[aria-pressed="true"]{background:var(--n-accent);color:var(--n-fg);font-weight:600}
+.mock-viewtoggle svg{width:13px;height:13px}
+.mock-scroll{flex:1;min-height:0;overflow-y:auto;overscroll-behavior:contain;padding:0 8px 18px}
+.mock-group-label{font-size:11px;font-weight:600;color:var(--n-muted);padding:12px 12px 4px}
+.mock-row{width:100%;border:0;border-radius:7px;background:transparent;text-align:left;display:flex;align-items:flex-start;gap:7px;padding:8px 8px;margin:2px 0}
+.mock-row:hover{background:var(--n-accent)}
+.mock-row[aria-current="true"]{background:var(--n-accent)}
+.mock-row[data-context="true"]{opacity:.72}
+.mock-expander{width:20px;height:20px;margin-top:1px;border:0;border-radius:5px;background:transparent;display:grid;place-items:center;color:var(--n-muted);flex:none}
+.mock-expander:hover{background:#0000000d;color:var(--n-fg)}
+.mock-expander svg{width:13px;height:13px;transition:transform 120ms ease}
+.mock-expander[aria-expanded="true"] svg{transform:rotate(90deg)}
+.mock-expander[data-leaf="true"]{visibility:hidden}
+.mock-row-copy{min-width:0;flex:1}
+.mock-row-title{display:block;font-size:14px;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mock-row-meta{display:block;margin-top:3px;font-size:11.5px;color:var(--n-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mock-row-meta code{font-family:Menlo,Monaco,Consolas,monospace;font-size:10.5px}
+.mock-parent{display:flex;align-items:center;gap:4px;margin-top:3px;font-size:10.5px;color:var(--n-muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mock-parent svg{width:11px;height:11px}
+.mock-parent[data-unavailable="true"]{color:var(--n-warning)}
+.mock-selected-mark{margin-left:auto;color:var(--n-action);font-size:10.5px;font-weight:600;flex:none;padding-top:3px}
+.mock-work{flex:1;min-width:0;height:100%;background:var(--n-bg);display:flex;flex-direction:column;overflow:hidden}
+.mock-work-head{display:flex;align-items:center;gap:9px;min-height:52px;padding:10px 18px;border-bottom:1px solid var(--n-border);flex:none}
+.mock-work-head strong{font-size:14px;font-weight:580}
+.mock-work-head span{font-size:11.5px;color:var(--n-muted)}
+.mock-work-body{flex:1;min-height:0;overflow:auto;padding:26px 22px 100px;font:12px/1.7 Menlo,Monaco,Consolas,monospace}
+.mock-work-body p{margin:0 0 9px;white-space:pre-wrap}
+.mock-work-body .dim{color:var(--n-muted)}
+.mock-prompt{color:var(--n-action)}
+.mock-compose{position:absolute;left:calc(var(--n-sidebar-width) + 50%);bottom:22px;transform:translateX(-50%);width:min(520px,calc(100% - var(--n-sidebar-width) - 48px));height:54px;border:1px solid var(--n-border);border-radius:18px;background:#fff;box-shadow:0 3px 16px #10141910;display:flex;align-items:center;gap:10px;padding:8px 10px 8px 14px;color:var(--n-muted)}
+.mock-compose button{border:0;background:var(--n-fg);color:#fff;border-radius:9px;width:34px;height:34px;display:grid;place-items:center;margin-left:auto}
+.mock-empty{padding:26px 14px;text-align:center;color:var(--n-muted);font-size:12px}
+
+/* ── App composition ─────────────────────────────────────────────────── */
+.mock-app{display:none;height:100%;flex-direction:column;background:var(--n-bg);position:relative}
+.mock[data-mode="app"] .mock-app{display:flex}
+.mock[data-mode="app"] .mock-web{display:none}
+.mock-app-head{flex:none;padding:14px 14px 10px;border-bottom:1px solid var(--n-border);background:var(--n-bg)}
+.mock-app-titlerow{display:flex;align-items:center;gap:10px}
+.mock-app-titlerow h2{font-size:20px;letter-spacing:-.02em;margin:0;flex:1}
+.mock-app-head .mock-search{margin:10px 0 0}
+.mock-app-list{flex:1;min-height:0;overflow-y:auto;padding:8px 10px 16px}
+.mock-app-list .mock-row{padding:11px 9px}
+.mock-app-list .mock-row-title{font-size:15px}
+.mock-app-tabs{flex:none;display:flex;gap:7px;padding:9px 10px calc(9px + env(safe-area-inset-bottom));border-top:1px solid var(--n-border);background:var(--n-sidebar)}
+.mock-app-tabs button{flex:1;border:0;background:transparent;border-radius:8px;padding:11px 4px;color:var(--n-secondary);font-size:12px}
+.mock-app-tabs button[aria-current="page"]{background:var(--n-accent);color:var(--n-fg);font-weight:600}
+.mock-app-terminal{flex:1;min-height:0;display:flex;flex-direction:column}
+.mock-app-terminal-head{display:flex;align-items:center;gap:8px;padding:12px 14px;border-bottom:1px solid var(--n-border);flex:none}
+.mock-app-terminal-head strong{flex:1;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.mock-back{border:0;background:transparent;border-radius:8px;width:34px;height:34px;display:grid;place-items:center;color:var(--n-secondary)}
+.mock-back:hover{background:var(--n-accent)}
+.mock-app-terminal-body{flex:1;min-height:0;overflow:auto;padding:18px 14px;font:11px/1.7 Menlo,Monaco,Consolas,monospace;background:var(--n-bg)}
+.mock-app-terminal-body p{margin:0 0 8px;white-space:pre-wrap}
+.mock-app-workspace{flex:1;min-height:0;overflow:auto;padding:22px 16px;color:var(--n-secondary)}
+.mock-app-workspace h3{margin:0 0 8px;color:var(--n-fg);font-size:16px}
+.mock-app-workspace p{font-size:12.5px;line-height:1.6}
+
+@media (max-width:430px){
+  .mock-sidebar{display:none}
+}
+@media(prefers-reduced-motion:reduce){.mock-expander svg{transition:none!important}}
