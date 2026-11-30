@@ -142,8 +142,10 @@ impl<'a> StoreWriter<'a> {
     /// Validate and publish the transaction's resulting store.
     ///
     /// A store that changed underneath the transaction fails closed; the
-    /// caller must treat the operation as unpublished.
-    pub fn commit(self, file: ClientConfigFile) -> Result<()> {
+    /// caller must treat the operation as unpublished. Commit borrows the
+    /// writer so the caller can still restore credential bytes under the same
+    /// lock after a failed publish.
+    pub fn commit(&self, file: ClientConfigFile) -> Result<()> {
         if load(self.loc)? != self.snapshot {
             bail!(
                 "the client connection store changed while the operation was in progress; \
@@ -456,6 +458,51 @@ mod tests {
             loaded.profiles["home"].server_url, "ws://external/ws",
             "the off-protocol edit is preserved, not overwritten"
         );
+    }
+
+    #[test]
+    fn a_failed_commit_keeps_the_transaction_lock_until_drop() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let loc = location(dir.path());
+        add_profile(&loc, "home", "ws://home/ws").unwrap();
+
+        let writer = StoreWriter::begin(&loc).unwrap();
+        let mut intended = writer.file().unwrap().clone();
+        intended.current_profile = Some("home".to_string());
+        let mut external = writer.file().unwrap().clone();
+        external.current_profile = None;
+        write_atomic(
+            &loc.config_path(),
+            &toml::to_string_pretty(&external).unwrap(),
+        )
+        .unwrap();
+        let error = writer.commit(intended).unwrap_err();
+        assert!(format!("{error:#}").contains("changed"), "{error:#}");
+
+        // The caller must still be able to restore credential bytes under the
+        // same lock after a failed publish.
+        let (tx, rx) = mpsc::channel();
+        let waiting = loc.clone();
+        let handle = std::thread::spawn(move || {
+            let result = mutate(&waiting, |file| {
+                file.current_profile = Some("home".to_string());
+                Ok(())
+            });
+            tx.send(result.is_ok()).unwrap();
+        });
+        assert!(
+            matches!(
+                rx.recv_timeout(Duration::from_millis(300)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ),
+            "the failed transaction must still hold the lock"
+        );
+        drop(writer);
+        assert!(rx.recv_timeout(Duration::from_secs(10)).unwrap());
+        handle.join().unwrap();
     }
 
     #[test]

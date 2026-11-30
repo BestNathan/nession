@@ -192,14 +192,30 @@ async fn set_for_profile_with(
         None => None,
     };
 
-    let kind = set_bound_with(loc, profile, &record, choice, keychain).await?;
+    // Selection errors happen before any write, so the previous state is
+    // untouched. Once a write is attempted, a failure may still have mutated
+    // bytes; restore the captured previous state instead of leaving an
+    // unverified record live in the account.
+    let selected = select(choice, keychain).await?;
+    let kind = selected.kind();
+    if let Err(error) = write_record(loc, profile, &record, &selected, keychain).await {
+        let rollback = rollback_credential(loc, profile, kind, previous.as_ref(), keychain).await;
+        return Err(store_failure(
+            format!(
+                "the {} write for profile {profile:?} failed ({error:#}), so nothing was \
+                 published.",
+                kind.label()
+            ),
+            rollback,
+        ));
+    }
 
     match read_record(loc, profile, kind, keychain).await {
         Ok(Some(stored)) if stored == record => {}
         Ok(_) => {
             let rollback =
                 rollback_credential(loc, profile, kind, previous.as_ref(), keychain).await;
-            return Err(verification_failure(
+            return Err(store_failure(
                 format!(
                     "the {} write for profile {profile:?} could not be verified by a read back of\
                      the profile account: the stored record did not match the requested \
@@ -212,7 +228,7 @@ async fn set_for_profile_with(
         Err(error) => {
             let rollback =
                 rollback_credential(loc, profile, kind, previous.as_ref(), keychain).await;
-            return Err(verification_failure(
+            return Err(store_failure(
                 format!(
                     "the {} write for profile {profile:?} could not be verified by a read back of\
                      the profile account ({error:#}), so nothing was published.",
@@ -226,7 +242,7 @@ async fn set_for_profile_with(
     let mut updated = file;
     let Some(updated_entry) = updated.profiles.get_mut(profile) else {
         let rollback = rollback_credential(loc, profile, kind, previous.as_ref(), keychain).await;
-        return Err(verification_failure(
+        return Err(store_failure(
             format!(
                 "profile {profile:?} disappeared while its credential was being stored; nothing \
                  was published."
@@ -236,7 +252,7 @@ async fn set_for_profile_with(
     };
     if canonical_endpoint(&updated_entry.server_url) != record.endpoint {
         let rollback = rollback_credential(loc, profile, kind, previous.as_ref(), keychain).await;
-        return Err(verification_failure(
+        return Err(store_failure(
             format!(
                 "the endpoint of profile {profile:?} changed while its credential was being \
                  stored; nothing was published."
@@ -250,7 +266,7 @@ async fn set_for_profile_with(
 
     if let Err(error) = writer.commit(updated) {
         let rollback = rollback_credential(loc, profile, kind, previous.as_ref(), keychain).await;
-        return Err(verification_failure(
+        return Err(store_failure(
             format!(
                 "the credential metadata for profile {profile:?} was not published ({error:#})."
             ),
@@ -444,6 +460,15 @@ enum SelectedBackend {
     Keychain,
 }
 
+impl SelectedBackend {
+    fn kind(&self) -> CredentialBackendKind {
+        match self {
+            Self::File => CredentialBackendKind::File,
+            Self::Keychain => CredentialBackendKind::Keychain,
+        }
+    }
+}
+
 /// Select the backend for a new credential. `Auto` probes the OS store once:
 /// an absent backend falls back to the private file; an access failure does
 /// not. The selected identity is always the caller's profile account.
@@ -481,6 +506,20 @@ async fn read_record(
     }
 }
 
+async fn write_record(
+    loc: &StoreLocation,
+    profile: &str,
+    record: &CredentialRecord,
+    backend: &SelectedBackend,
+    keychain: &dyn KeychainStore,
+) -> Result<()> {
+    let account = profile_account(profile)?;
+    match backend {
+        SelectedBackend::File => FileBackend::new(loc).set(account, record).await,
+        SelectedBackend::Keychain => keychain.set(account, record).await,
+    }
+}
+
 async fn set_bound_with(
     loc: &StoreLocation,
     profile: &str,
@@ -488,17 +527,9 @@ async fn set_bound_with(
     choice: BackendChoice,
     keychain: &dyn KeychainStore,
 ) -> Result<CredentialBackendKind> {
-    let account = profile_account(profile)?;
-    match select(choice, keychain).await? {
-        SelectedBackend::File => {
-            FileBackend::new(loc).set(account, record).await?;
-            Ok(CredentialBackendKind::File)
-        }
-        SelectedBackend::Keychain => {
-            keychain.set(account, record).await?;
-            Ok(CredentialBackendKind::Keychain)
-        }
-    }
+    let selected = select(choice, keychain).await?;
+    write_record(loc, profile, record, &selected, keychain).await?;
+    Ok(selected.kind())
 }
 
 fn choice_for(kind: CredentialBackendKind) -> BackendChoice {
@@ -539,7 +570,7 @@ async fn rollback_credential(
     }
 }
 
-fn verification_failure(message: String, rollback: Result<()>) -> anyhow::Error {
+fn store_failure(message: String, rollback: Result<()>) -> anyhow::Error {
     match rollback {
         Ok(()) => anyhow::anyhow!(
             "{message} The previous credential state (or the unset state) was restored; \
@@ -856,6 +887,7 @@ mod tests {
         fail_get_after_set: bool,
         fail_next_get: bool,
         fail_set: bool,
+        fail_set_after_insert: bool,
         fail_delete: bool,
         on_set: Option<Box<dyn Fn() + Send + Sync>>,
     }
@@ -934,6 +966,9 @@ mod tests {
                 bail!("injected OS credential write failure");
             }
             state.entries.insert(account.to_string(), record.clone());
+            if state.fail_set_after_insert {
+                bail!("injected OS credential write failure after insert");
+            }
             if state.corrupt_readback {
                 state.tampered_next_get = true;
             }
@@ -1147,6 +1182,37 @@ mod tests {
         let meta = store::load(&loc).unwrap().unwrap();
         assert_eq!(meta.profiles["home"].credential_backend, None);
         assert_eq!(meta.profiles["home"].credential_ref, None);
+    }
+
+    #[tokio::test]
+    async fn an_injected_partial_write_restores_the_previous_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = location(dir.path());
+        let fake = FakeKeychain::new();
+        add_profile(&loc, "home", "ws://home/ws");
+        set_for_profile_with(&loc, "home", "old-canary", BackendChoice::Keychain, &fake)
+            .await
+            .unwrap();
+        fake.configure(|state| state.fail_set_after_insert = true);
+
+        let error =
+            set_for_profile_with(&loc, "home", "new-canary", BackendChoice::Keychain, &fake)
+                .await
+                .unwrap_err();
+        assert!(
+            format!("{error:#}").contains("write") || format!("{error:#}").contains("restor"),
+            "{error:#}"
+        );
+        assert_eq!(
+            fake.record("home").unwrap().token,
+            "old-canary",
+            "a write that mutated bytes before failing must be rolled back"
+        );
+        let meta = store::load(&loc).unwrap().unwrap();
+        assert_eq!(
+            meta.profiles["home"].credential_backend,
+            Some(CredentialBackendKind::Keychain)
+        );
     }
 
     #[tokio::test]
