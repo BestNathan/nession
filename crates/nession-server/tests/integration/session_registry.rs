@@ -394,3 +394,57 @@ async fn an_activity_level_for_another_server_scope_is_refused() {
     let stored = registry.get("a1:dev").await.expect("session");
     assert_eq!(stored.activity.expect("activity").state, "working");
 }
+
+#[tokio::test]
+async fn a_held_activity_level_applies_only_to_its_named_server_scope() {
+    let registry = make_registry().await.unwrap();
+    let scope_a = "srv_0123456789abcdef0123456789abcdef";
+    let scope_b = "srv_ffffffffffffffffffffffffffffffff";
+
+    // The level arrives before the inventory row, naming scope A.
+    assert!(
+        !registry
+            .update_activity(
+                "a1",
+                "dev",
+                nession_server::registry::session::ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: Some(scope_a),
+                },
+                "epoch-1",
+                1,
+                activity("working"),
+            )
+            .await
+    );
+
+    // A row for the same name/incarnation on another server must not inherit
+    // the held level.
+    let other_scope = scoped_session("dev", "inc-1", Some(scope_b), Some("$7"));
+    registry.update_session(other_scope).await;
+    assert!(registry
+        .get("a1:dev")
+        .await
+        .expect("session")
+        .activity
+        .is_none());
+
+    // A level naming the admitted scope applies normally.
+    assert!(
+        registry
+            .update_activity(
+                "a1",
+                "dev",
+                nession_server::registry::session::ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: Some(scope_b),
+                },
+                "epoch-2",
+                1,
+                activity("idle"),
+            )
+            .await
+    );
+    let stored = registry.get("a1:dev").await.expect("session");
+    assert_eq!(stored.activity.expect("activity").state, "idle");
+}

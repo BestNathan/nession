@@ -1593,3 +1593,18 @@ fn the_route_json_carries_no_filesystem_or_process_identity() {
     assert!(!object.keys().any(|key| key.contains("pid")));
     assert!(!object.keys().any(|key| key.contains("socket")));
 }
+
+#[test]
+fn a_legacy_agent_id_that_begins_with_the_scoped_prefix_still_decodes_as_legacy() {
+    // A scoped id is base64url and never contains ':'; the legacy alias must
+    // win for an agent id that happens to start with `s1_`.
+    let route = SessionRoute::primary("s1_agent", "work", None);
+    let id = encode_session_id(&route).expect("encode");
+    assert_eq!(id, "s1_agent:work");
+    assert!(!is_scoped_session_id(&id));
+    assert_eq!(
+        decode_session_id(&id).expect("legacy"),
+        DecodedSessionId::Legacy(route)
+    );
+    assert!(parse_legacy_session_id(&id).is_ok());
+}

@@ -2958,8 +2958,12 @@ impl DecodedSessionId {
 }
 
 /// Whether `value` uses the scoped opaque-id form.
+///
+/// A scoped id is base64url after the prefix, so it never contains `:`. That
+/// distinguishes it from a legacy id whose agent id happens to begin with the
+/// prefix (`s1_agent:work`), which must keep resolving as the legacy alias.
 pub fn is_scoped_session_id(value: &str) -> bool {
-    value.starts_with(SCOPED_SESSION_ID_PREFIX)
+    value.starts_with(SCOPED_SESSION_ID_PREFIX) && !value.contains(':')
 }
 
 /// Encode the canonical wire id for a route.

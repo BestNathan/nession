@@ -106,6 +106,10 @@ const PENDING_ACTIVITY_LIMIT: usize = 256;
 /// one incarnation can never be applied to another.
 struct PendingActivity {
     agent_id: String,
+    /// Server scope the level named, when it named one. A scoped held level
+    /// applies only to the exact admitted scope; a legacy level keeps the
+    /// incarnation-only fence.
+    server_instance_id: Option<String>,
     epoch: String,
     generation: u64,
     activity: SessionActivityView,
@@ -417,7 +421,10 @@ impl SessionRegistry {
             return self.hold_pending_activity(
                 agent_id,
                 &session_id,
-                instance_id,
+                ActivityFence {
+                    instance_id,
+                    server_instance_id,
+                },
                 epoch,
                 generation,
                 activity,
@@ -459,7 +466,7 @@ impl SessionRegistry {
         &self,
         agent_id: &str,
         session_id: &str,
-        instance_id: &str,
+        fence: ActivityFence<'_>,
         epoch: &str,
         generation: u64,
         activity: SessionActivityView,
@@ -468,7 +475,7 @@ impl SessionRegistry {
             .pending_activity
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let key = (session_id.to_string(), instance_id.to_string());
+        let key = (session_id.to_string(), fence.instance_id.to_string());
         if let Some(held) = pending.get(&key) {
             if held.epoch == epoch && generation <= held.generation {
                 return false;
@@ -480,6 +487,7 @@ impl SessionRegistry {
             key,
             PendingActivity {
                 agent_id: agent_id.to_string(),
+                server_instance_id: fence.server_instance_id.map(str::to_string),
                 epoch: epoch.to_string(),
                 generation,
                 activity,
@@ -512,6 +520,13 @@ impl SessionRegistry {
         let Some(held) = matching else {
             return;
         };
+        // A held level that named a server scope belongs to that exact scope;
+        // a copied incarnation id on another server never inherits it.
+        if let Some(scope) = held.server_instance_id.as_deref() {
+            if session.server_instance_id.as_deref() != Some(scope) {
+                return;
+            }
+        }
         if session.activity_epoch.as_deref() == Some(held.epoch.as_str())
             && held.generation <= session.activity_generation
         {
@@ -809,6 +824,7 @@ impl SessionRegistry {
                     // so the last summary for the same incarnation must
                     // survive the bulk swap exactly as in `update_session`.
                     preserve_metadata(previous, session);
+                    preserve_identity_scope(previous, session);
                 }
                 // The refresh is an authoritative admission too: a level held
                 // for an incoming Session applies under the same fences, and

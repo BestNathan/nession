@@ -90,7 +90,10 @@ Web bindings are regenerated from the Rust contracts (`just codegen`), not
 edited by hand. The Server preserves a known scope on a same-incarnation
 inventory frame that omits it and inherits nothing across a replacement
 incarnation. An Activity level that names a server scope is applied only to
-that exact scope; a legacy/primary level keeps the existing incarnation fence.
+that exact scope — including a level held before its inventory row is
+admitted; a legacy/primary level keeps the existing incarnation fence. A
+forced inventory refresh preserves a known scope for the same incarnation just
+as an incremental update does.
 
 ## Database compatibility
 
