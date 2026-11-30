@@ -6,6 +6,8 @@ const envApi = vi.hoisted(() => ({
   listEnvFiles: vi.fn(),
   writeEnvFile: vi.fn(),
   deleteEnvFile: vi.fn(),
+  markProfileChanged: vi.fn(),
+  subscribeProfileChanges: vi.fn(() => () => {}),
 }));
 
 const bindingHook = vi.hoisted(() => ({
@@ -265,7 +267,7 @@ describe('useEnvironmentWorkspace', () => {
     });
 
     expect(replace).toHaveBeenCalledTimes(1);
-    expect(replace).toHaveBeenCalledWith(next);
+    expect(replace).toHaveBeenCalledWith(next, 1);
     expect(result.current.screen.view).toBe('session');
     expect(result.current.screen.draft).toBeNull();
   });
@@ -346,7 +348,7 @@ describe('useEnvironmentWorkspace', () => {
 
     let pending!: Promise<boolean>;
     act(() => { pending = result.current.applyBinding([B_REF]); });
-    expect(replace).toHaveBeenCalledWith([B_REF]);
+    expect(replace).toHaveBeenCalledWith([B_REF], 1);
     rerender({ sessionId: 'session-b' });
     act(() => {
       result.current.startBindingDraft();

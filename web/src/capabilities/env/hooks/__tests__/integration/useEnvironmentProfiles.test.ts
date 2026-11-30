@@ -4,6 +4,7 @@ import type { EnvFileInfo } from '@/types';
 
 const envApi = vi.hoisted(() => ({
   listEnvFiles: vi.fn(),
+  subscribeProfileChanges: vi.fn(() => () => {}),
 }));
 
 vi.mock('@/capabilities/env/envApi', () => ({ envApi }));

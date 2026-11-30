@@ -327,6 +327,108 @@ pub struct SessionEnvObservedState {
     pub last_error: Option<String>,
 }
 
+/// How one managed key's value is presented by the effective-environment
+/// observation.
+///
+/// The observation is deliberately value-free unless the Agent's explicit
+/// value allowlist names the key *and* the caller asked for values. A key that
+/// is present but not shown is `Redacted`, never silently omitted: "we did not
+/// show it" and "the Session does not hold it" are different answers.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionEnvEffectiveKeyAvailability {
+    /// The value is included in `display_value`.
+    Available,
+    /// The Session holds an explicitly empty value.
+    Empty,
+    /// The Session holds a value this response does not display.
+    Redacted,
+    /// The binding manages the key, but tmux no longer holds it.
+    Absent,
+    /// The authoritative observation failed for this key.
+    Error,
+}
+
+/// Where a managed key's materialized value came from.
+///
+/// `Unknown` is a real answer: a binding record written before provenance was
+/// stored cannot be made to say which profile won, and guessing from the
+/// latest Profile content would claim something never observed.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionEnvEffectiveKeyProvenance {
+    /// The durable materialization record names the profile that last set it.
+    Profile,
+    /// No authoritative provenance is recorded for this key.
+    Unknown,
+}
+
+/// One binding-managed key in the effective-environment observation.
+///
+/// Only the Session's binding-managed keys are eligible. A key the Session
+/// merely inherited from the Agent is never listed, because it is not a
+/// Session override (#4080).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionEnvEffectiveKey {
+    /// The variable name.
+    pub key: String,
+    /// Whether the value is shown, empty, redacted, absent or failed.
+    pub availability: SessionEnvEffectiveKeyAvailability,
+    /// Whether `profile` is authoritative or unknown.
+    pub provenance: SessionEnvEffectiveKeyProvenance,
+    /// The profile that last set the key at the applied revision, when the
+    /// durable record proves it. Never inferred from current Profile content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<EnvFileRef>,
+    /// The observed value, present only when the Agent's explicit allowlist
+    /// permitted it for this key and the caller requested values. Absent on
+    /// every redacted key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_value: Option<String>,
+}
+
+/// A revision-consistent read of one Session's applied environment.
+///
+/// The Agent owns this observation: `applied_revision`, the shell revision it
+/// actually saw, the managed keys, and their observed values. The Server may
+/// relay it but never reconstructs it from the desired binding or from current
+/// Profile content.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionEnvEffectiveObservation {
+    /// Whether a verified durable binding record was read. `false` means the
+    /// Session has no recorded binding, or its record could not be trusted;
+    /// `error` distinguishes the two.
+    pub bound: bool,
+    /// The revision the Agent last materialized.
+    pub applied_revision: u64,
+    /// Unix seconds when this observation was taken.
+    pub observed_at: u64,
+    /// `in_sync`, `applying`, `pending_shell`, `unsupported_shell`, `error`,
+    /// or `unbound`.
+    pub status: String,
+    /// The Session's shell adapter, when one was installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell: Option<String>,
+    /// The revision the interactive shell last reported converging to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shell_revision: Option<u64>,
+    /// The binding-managed keys, in stable order. Never the Agent's inherited
+    /// or global environment.
+    #[serde(default)]
+    pub keys: Vec<SessionEnvEffectiveKey>,
+    /// Why no observation could be produced, when that is the case.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// The full Session Environment Binding state: desired intent plus observed
 /// materialization.
 ///
@@ -461,6 +563,38 @@ pub struct AgentSessionEnvBindingGetResponsePayload {
     pub request_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed: Option<SessionEnvObservedState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+/// `agent.session.env.effective.get` — read one Session's applied environment.
+///
+/// The Agent answers with the revision-consistent observation it can prove
+/// from its durable materialization record and tmux. `include_values` asks for
+/// display values; the Agent still emits them only for keys named by its own
+/// explicit allowlist, so this flag can widen what a caller asks for but never
+/// what the Agent is willing to reveal.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ServerSessionEnvEffectiveGetPayload {
+    pub request_id: String,
+    /// Bare tmux session name, as the Agent knows it.
+    pub name: String,
+    /// Ask for values of allowlisted keys. Defaults to false.
+    #[serde(default)]
+    pub include_values: bool,
+}
+
+/// The Agent's answer to `agent.session.env.effective.get`, carried on
+/// `server.agent.command-response`.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AgentSessionEnvEffectiveGetResponsePayload {
+    pub request_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective: Option<SessionEnvEffectiveObservation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
 }

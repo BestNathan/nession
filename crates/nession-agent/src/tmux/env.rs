@@ -36,7 +36,9 @@
 
 use anyhow::{Context, Result};
 use nession_protocol::contracts::env::v1::{
-    EnvFileRef, EnvSnapshot, SessionEnvObservedState, SessionEnvProfile,
+    EnvFileRef, EnvSnapshot, SessionEnvEffectiveKey, SessionEnvEffectiveKeyAvailability,
+    SessionEnvEffectiveKeyProvenance, SessionEnvEffectiveObservation, SessionEnvObservedState,
+    SessionEnvProfile,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -128,6 +130,10 @@ pub(crate) struct EffectiveOverlay {
     pub vars: Vec<(String, String)>,
     /// Non-fatal reasons a profile entry was ignored.
     pub warnings: Vec<String>,
+    /// The profile that last set each applied key. Recorded beside the
+    /// materialization so a later observation can name provenance instead of
+    /// guessing it from current Profile content.
+    pub origins: BTreeMap<String, EnvFileRef>,
 }
 
 /// The Session-local shell adapter this Agent installed, if any.
@@ -212,6 +218,11 @@ struct StoredBinding {
     /// For every key the binding manages, what tmux held before Nession began
     /// managing it. `None` means it was absent.
     baseline: BTreeMap<String, Option<String>>,
+    /// The profile that last set each key at `applied_revision`. Absent from
+    /// records written before this field existed; an observation reports those
+    /// keys as `unknown` provenance rather than inferring one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    provenance: BTreeMap<String, EnvFileRef>,
     shell: Option<String>,
     adapter: bool,
     /// Why no Session-local shell adapter was installed. Informational: an
@@ -253,6 +264,11 @@ pub struct EnvManager {
     /// The Agent environment that selects a Session's original zsh
     /// configuration, settled once at construction.
     inherited_shell: InheritedShellEnvironment,
+    /// Exact key names whose observed values the Agent may show in an
+    /// effective-environment observation. Empty by default: a key is redacted
+    /// unless the operator explicitly allowed that key here. This is an
+    /// allowlist of names, never a prefix or a value-shape heuristic.
+    value_allowlist: Vec<String>,
 }
 
 impl EnvManager {
@@ -262,7 +278,18 @@ impl EnvManager {
             state_dir,
             tmux: TmuxDep::global(),
             inherited_shell: InheritedShellEnvironment::from_process(),
+            value_allowlist: Vec::new(),
         }
+    }
+
+    /// Set the exact keys whose observed values may be shown.
+    ///
+    /// The allowlist is the Agent's own security boundary: a caller asking for
+    /// values cannot widen it, and a key-name heuristic is deliberately not
+    /// used in its place.
+    pub fn with_value_allowlist(mut self, allowlist: Vec<String>) -> Self {
+        self.value_allowlist = allowlist;
+        self
     }
 
     /// State the inherited zsh selection explicitly.
@@ -338,6 +365,7 @@ impl EnvManager {
         let mut index: HashMap<String, usize> = HashMap::new();
         let mut warnings: Vec<String> = Vec::new();
         let mut refused: HashSet<String> = HashSet::new();
+        let mut origins: BTreeMap<String, EnvFileRef> = BTreeMap::new();
 
         for snapshot in snapshots {
             for (key, value) in &snapshot.vars {
@@ -364,10 +392,24 @@ impl EnvManager {
                     index.insert(key.clone(), vars.len());
                     vars.push((key.clone(), value.clone()));
                 }
+                // The snapshot's identity is the profile ref, so the last
+                // write to a key is the profile that won it.
+                origins.insert(
+                    key.clone(),
+                    EnvFileRef {
+                        name: snapshot.name.clone(),
+                        source: snapshot.source,
+                        agent_id: snapshot.agent_id.clone(),
+                    },
+                );
             }
         }
 
-        Ok(EffectiveOverlay { vars, warnings })
+        Ok(EffectiveOverlay {
+            vars,
+            warnings,
+            origins,
+        })
     }
 
     /// Apply one binding revision to a running Session.
@@ -398,6 +440,7 @@ impl EnvManager {
                 applied_revision: 0,
                 profiles: Vec::new(),
                 baseline: BTreeMap::new(),
+                provenance: BTreeMap::new(),
                 shell: None,
                 adapter: false,
                 adapter_reason: None,
@@ -521,6 +564,7 @@ impl EnvManager {
             })
             .collect();
         state.baseline = baseline;
+        state.provenance = overlay.origins.clone();
         state.status = status;
         state.last_error = last_error.clone();
         state.updated_at = now_secs();
@@ -567,6 +611,7 @@ impl EnvManager {
                 })
                 .collect(),
             baseline,
+            provenance: overlay.origins.clone(),
             shell: adapter.shell.clone(),
             adapter: adapter.supported,
             adapter_reason: adapter.reason.clone(),
@@ -609,6 +654,152 @@ impl EnvManager {
             state.last_error.as_deref(),
         );
         Some(observed_from(&state, shell_revision))
+    }
+
+    /// A revision-consistent observation of what this Session actually holds
+    /// (#4711).
+    ///
+    /// Scope is the binding-managed keys only: the Agent's inherited and
+    /// global environment is never enumerated, and a key the Session merely
+    /// inherited is not reported as an override. The durable record supplies
+    /// the applied revision, managed-key set and (when recorded) provenance;
+    /// tmux supplies the observed values.
+    ///
+    /// Values are denied by default. `include_values` only *asks*; a non-empty
+    /// observed value is included solely for an exact key in this manager's
+    /// operator-configured allowlist, and every other present key is reported
+    /// as `Redacted`. Redaction happens here, before the Server relay, so a
+    /// caller cannot widen exposure by asking.
+    ///
+    /// An unreadable record is a bounded error, not `unbound`: the difference
+    /// between "never gave this Session a binding" and "cannot verify the one
+    /// it has" is the whole point of the answer.
+    pub(crate) async fn observe_effective(
+        &self,
+        session_name: &str,
+        include_values: bool,
+    ) -> SessionEnvEffectiveObservation {
+        let observed_at = now_secs();
+        let state = match self.load_state(session_name).await {
+            Ok(Some(state)) => state,
+            Ok(None) => {
+                return SessionEnvEffectiveObservation {
+                    bound: false,
+                    applied_revision: 0,
+                    observed_at,
+                    status: "unbound".to_string(),
+                    shell: None,
+                    shell_revision: None,
+                    keys: Vec::new(),
+                    error: None,
+                }
+            }
+            Err(error) => {
+                return SessionEnvEffectiveObservation {
+                    bound: false,
+                    applied_revision: 0,
+                    observed_at,
+                    status: STATUS_ERROR.to_string(),
+                    shell: None,
+                    shell_revision: None,
+                    keys: Vec::new(),
+                    error: Some(format!(
+                        "the durable Session environment binding record could not be read: \
+                         {error:#}"
+                    )),
+                }
+            }
+        };
+
+        let shell_revision =
+            read_revision(&self.session_dir(session_name).join(SHELL_REVISION_FILE)).await;
+        let status = self.status_for(
+            state.adapter,
+            state.applied_revision,
+            shell_revision,
+            state.last_error.as_deref(),
+        );
+        if state.baseline.is_empty() {
+            return SessionEnvEffectiveObservation {
+                bound: true,
+                applied_revision: state.applied_revision,
+                observed_at,
+                status,
+                shell: state.shell.clone(),
+                shell_revision,
+                keys: Vec::new(),
+                error: None,
+            };
+        }
+
+        // One bounded read for the whole environment; a failure is reported as
+        // a per-key `Error`, never mistaken for an absent key.
+        let (environment, read_error) = match self.tmux.ops().environment(session_name).await {
+            Ok(entries) => (
+                Some(entries.into_iter().collect::<HashMap<String, String>>()),
+                None,
+            ),
+            Err(error) => (
+                None,
+                Some(format!(
+                    "the materialized environment for session {session_name} could not be read: \
+                     {error:#}"
+                )),
+            ),
+        };
+
+        let keys = state
+            .baseline
+            .keys()
+            .map(|key| {
+                let profile = state.provenance.get(key).cloned();
+                let provenance = if profile.is_some() {
+                    SessionEnvEffectiveKeyProvenance::Profile
+                } else {
+                    SessionEnvEffectiveKeyProvenance::Unknown
+                };
+                let (availability, display_value) = if read_error.is_some() {
+                    (SessionEnvEffectiveKeyAvailability::Error, None)
+                } else {
+                    match environment.as_ref().and_then(|env| env.get(key)) {
+                        None => (SessionEnvEffectiveKeyAvailability::Absent, None),
+                        Some(value) if value.is_empty() => {
+                            (SessionEnvEffectiveKeyAvailability::Empty, None)
+                        }
+                        Some(value) => {
+                            if include_values
+                                && self.value_allowlist.iter().any(|allowed| allowed == key)
+                            {
+                                (
+                                    SessionEnvEffectiveKeyAvailability::Available,
+                                    Some(value.clone()),
+                                )
+                            } else {
+                                (SessionEnvEffectiveKeyAvailability::Redacted, None)
+                            }
+                        }
+                    }
+                };
+                SessionEnvEffectiveKey {
+                    key: key.clone(),
+                    availability,
+                    provenance,
+                    profile,
+                    display_value,
+                }
+            })
+            .collect();
+
+        SessionEnvEffectiveObservation {
+            bound: true,
+            applied_revision: state.applied_revision,
+            observed_at,
+            status,
+            shell: state.shell.clone(),
+            shell_revision,
+            keys,
+            error: read_error,
+        }
     }
 
     /// The **explicit** Session overrides currently materialized for one
@@ -3268,6 +3459,7 @@ esac"#,
             &EffectiveOverlay {
                 vars: vec![("NESSION_TEST".to_string(), "one".to_string())],
                 warnings: Vec::new(),
+                origins: BTreeMap::new(),
             },
             &[],
         )
@@ -3297,6 +3489,7 @@ esac"#,
             &EffectiveOverlay {
                 vars: vec![("NESSION_TEST".to_string(), "two".to_string())],
                 warnings: Vec::new(),
+                origins: BTreeMap::new(),
             },
             &[],
         )
@@ -3366,6 +3559,7 @@ esac"#,
             &EffectiveOverlay {
                 vars: vec![("NESSION_TEST".to_string(), "one".to_string())],
                 warnings: Vec::new(),
+                origins: BTreeMap::new(),
             },
             &[],
         )
@@ -3387,6 +3581,7 @@ esac"#,
             &EffectiveOverlay {
                 vars: vec![("NESSION_TEST".to_string(), "two".to_string())],
                 warnings: Vec::new(),
+                origins: BTreeMap::new(),
             },
             &[],
         )
@@ -3442,6 +3637,7 @@ esac"#,
             &EffectiveOverlay {
                 vars: vec![("NESSION_TEST".to_string(), "one".to_string())],
                 warnings: Vec::new(),
+                origins: BTreeMap::new(),
             },
             &[],
         )
@@ -3467,6 +3663,7 @@ esac"#,
             &EffectiveOverlay {
                 vars: vec![("NESSION_TEST".to_string(), "two".to_string())],
                 warnings: Vec::new(),
+                origins: BTreeMap::new(),
             },
             &[],
         )
@@ -3548,6 +3745,7 @@ esac"#,
             &EffectiveOverlay {
                 vars: vec![("NESSION_TEST".to_string(), "one".to_string())],
                 warnings: Vec::new(),
+                origins: BTreeMap::new(),
             },
             &[],
         )
@@ -3574,6 +3772,7 @@ esac"#,
             &EffectiveOverlay {
                 vars: vec![("NESSION_TEST".to_string(), "two".to_string())],
                 warnings: Vec::new(),
+                origins: BTreeMap::new(),
             },
             &[],
         )
@@ -4131,6 +4330,7 @@ esac"#,
             &EffectiveOverlay {
                 vars: vec![("NESSION_TEST".to_string(), "one".to_string())],
                 warnings: Vec::new(),
+                origins: BTreeMap::new(),
             },
             &[],
         )
@@ -4922,6 +5122,270 @@ export ZDOTDIR
             tmux_environment(&mgr, session.name()).await,
             env_before,
             "no tmux mutation runs before the record is trusted"
+        );
+    }
+
+    // ── effective-environment observation (#4711) ────────────────────────────
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn effective_observation_is_value_free_by_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let (fake, _, _) = fake_with_a_durable_environment(dir.path());
+        let mut mgr = EnvManager::new(dir.path().join("state"));
+        mgr.with_tmux(fake.dep());
+
+        mgr.apply_binding(
+            "s",
+            1,
+            &[profile_ref("a.env"), profile_ref("b.env")],
+            &[
+                snapshot(
+                    "a.env",
+                    &[
+                        ("CAPSULE_PUBLIC", "public-a"),
+                        ("CAPSULE_SECRET", "canary-a"),
+                    ],
+                ),
+                snapshot("b.env", &[("CAPSULE_PUBLIC", "public-b"), ("MODE", "beta")]),
+            ],
+        )
+        .await
+        .expect("the binding materializes");
+
+        let observed = mgr.observe_effective("s", false).await;
+        assert!(observed.bound);
+        assert_eq!(observed.applied_revision, 1);
+        assert_eq!(
+            observed.status, STATUS_UNSUPPORTED_SHELL,
+            "a fake-created Session has no shell adapter"
+        );
+        assert_eq!(
+            observed
+                .keys
+                .iter()
+                .map(|key| key.key.as_str())
+                .collect::<Vec<_>>(),
+            vec!["CAPSULE_PUBLIC", "CAPSULE_SECRET", "MODE"],
+            "only binding-managed keys, in stable order"
+        );
+        for key in &observed.keys {
+            assert_eq!(
+                key.availability,
+                SessionEnvEffectiveKeyAvailability::Redacted,
+                "{} must be redacted without the allowlist",
+                key.key
+            );
+            assert_eq!(key.display_value, None);
+            assert_eq!(
+                key.provenance,
+                SessionEnvEffectiveKeyProvenance::Profile,
+                "{} has a recorded provenance",
+                key.key
+            );
+        }
+        assert_eq!(
+            observed
+                .keys
+                .iter()
+                .find(|key| key.key == "CAPSULE_PUBLIC")
+                .and_then(|key| key.profile.as_ref())
+                .map(|profile| profile.name.as_str()),
+            Some("b.env"),
+            "the later profile wins the key and its provenance"
+        );
+        let wire = serde_json::to_string(&observed).unwrap();
+        for canary in ["public-a", "public-b", "canary-a"] {
+            assert!(
+                !wire.contains(canary),
+                "the default observation must not carry {canary}: {wire}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn effective_observation_reveals_only_exact_allowlisted_keys() {
+        let dir = tempfile::tempdir().unwrap();
+        let (fake, _, _) = fake_with_a_durable_environment(dir.path());
+        let mut mgr = EnvManager::new(dir.path().join("state"))
+            .with_value_allowlist(vec!["CAPSULE_PUBLIC".to_string()]);
+        mgr.with_tmux(fake.dep());
+
+        mgr.apply_binding(
+            "s",
+            1,
+            &[profile_ref("a.env")],
+            &[snapshot(
+                "a.env",
+                &[
+                    ("CAPSULE_PUBLIC", "public"),
+                    ("CAPSULE_SECRET", "canary"),
+                    ("CAPSULE_PUBLIC_SUFFIX", "not-allowlisted"),
+                ],
+            )],
+        )
+        .await
+        .expect("the binding materializes");
+
+        let observed = mgr.observe_effective("s", true).await;
+        let by_key = |name: &str| {
+            observed
+                .keys
+                .iter()
+                .find(|key| key.key == name)
+                .unwrap_or_else(|| panic!("{name} is observed"))
+        };
+        assert_eq!(
+            by_key("CAPSULE_PUBLIC").availability,
+            SessionEnvEffectiveKeyAvailability::Available
+        );
+        assert_eq!(
+            by_key("CAPSULE_PUBLIC").display_value.as_deref(),
+            Some("public")
+        );
+        assert_eq!(
+            by_key("CAPSULE_SECRET").availability,
+            SessionEnvEffectiveKeyAvailability::Redacted
+        );
+        assert_eq!(by_key("CAPSULE_SECRET").display_value, None);
+        assert_eq!(
+            by_key("CAPSULE_PUBLIC_SUFFIX").availability,
+            SessionEnvEffectiveKeyAvailability::Redacted,
+            "an exact allowlist is not a prefix match"
+        );
+        let wire = serde_json::to_string(&observed).unwrap();
+        assert!(
+            !wire.contains("canary"),
+            "the negative canary never reaches the wire: {wire}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn effective_observation_distinguishes_absent_and_explicitly_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let (fake, _, _) = fake_with_a_durable_environment(dir.path());
+        let mut mgr = EnvManager::new(dir.path().join("state"));
+        mgr.with_tmux(fake.dep());
+
+        mgr.apply_binding(
+            "s",
+            1,
+            &[profile_ref("a.env")],
+            &[snapshot(
+                "a.env",
+                &[("EMPTY_VALUE", ""), ("VANISHING", "temporary")],
+            )],
+        )
+        .await
+        .expect("the binding materializes");
+        mgr.tmux()
+            .ops()
+            .unset_environment("s", "VANISHING")
+            .await
+            .expect("the fake removes the key");
+
+        let observed = mgr.observe_effective("s", false).await;
+        let by_key = |name: &str| {
+            observed
+                .keys
+                .iter()
+                .find(|key| key.key == name)
+                .unwrap_or_else(|| panic!("{name} is observed"))
+        };
+        assert_eq!(
+            by_key("EMPTY_VALUE").availability,
+            SessionEnvEffectiveKeyAvailability::Empty
+        );
+        assert_eq!(by_key("EMPTY_VALUE").display_value, None);
+        assert_eq!(
+            by_key("VANISHING").availability,
+            SessionEnvEffectiveKeyAvailability::Absent
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn effective_observation_is_unbound_only_when_no_record_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let mgr = EnvManager::new(dir.path().join("state"));
+
+        let unbound = mgr.observe_effective("missing", false).await;
+        assert!(!unbound.bound);
+        assert_eq!(unbound.status, "unbound");
+        assert!(unbound.keys.is_empty());
+        assert_eq!(unbound.error, None);
+
+        // A surviving materialization artifact beside a missing record is
+        // damaged state, not a first use. It must be reported as an error and
+        // must not invent a binding or a key set.
+        let session_dir = dir.path().join("state").join("damaged");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        std::fs::write(session_dir.join(ENV_RUNTIME_FILE), "export X=1\n").unwrap();
+        let damaged = mgr.observe_effective("damaged", false).await;
+        assert!(!damaged.bound);
+        assert_eq!(damaged.status, STATUS_ERROR);
+        assert!(damaged.keys.is_empty());
+        assert_eq!(
+            damaged
+                .error
+                .as_deref()
+                .map(|error| error.contains("could not be read")),
+            Some(true),
+            "the error names the unreadable durable record"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_legacy_record_without_provenance_reports_unknown_not_current_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let (fake, _, _) = fake_with_a_durable_environment(dir.path());
+        let mut mgr = EnvManager::new(dir.path().join("state"));
+        mgr.with_tmux(fake.dep());
+        let session_dir = mgr.session_dir("legacy");
+        std::fs::create_dir_all(&session_dir).unwrap();
+        // The pre-#4711 record: baseline but no provenance map.
+        let record = serde_json::json!({
+            "session_name": "legacy",
+            "applied_revision": 4,
+            "profiles": [],
+            "baseline": { "MODE": null },
+            "shell": "bash",
+            "adapter": true,
+            "adapter_reason": null,
+            "zdotdir_origin": null,
+            "status": "in_sync",
+            "last_error": null,
+            "updated_at": 1,
+        });
+        std::fs::write(
+            session_dir.join(BINDING_STATE_FILE),
+            serde_json::to_vec(&record).unwrap(),
+        )
+        .unwrap();
+        // The value the legacy revision actually materialized.
+        mgr.tmux()
+            .ops()
+            .set_environment("legacy", "MODE", "legacy-value-canary")
+            .await
+            .expect("the fake holds the materialized value");
+
+        let observed = mgr.observe_effective("legacy", false).await;
+        assert_eq!(observed.applied_revision, 4);
+        assert_eq!(observed.keys.len(), 1);
+        assert_eq!(
+            observed.keys[0].provenance,
+            SessionEnvEffectiveKeyProvenance::Unknown,
+            "absence of a recorded origin is not a guess"
+        );
+        assert!(observed.keys[0].profile.is_none());
+        assert!(
+            !serde_json::to_string(&observed)
+                .unwrap()
+                .contains("legacy-value-canary"),
+            "the observed value is redacted by default"
         );
     }
 }

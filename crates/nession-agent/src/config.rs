@@ -238,6 +238,21 @@ pub struct AgentRegistryConfig {
     pub enabled: bool,
 }
 
+/// Session Environment Binding observation policy (#4711).
+///
+/// The effective-environment observation is value-free by default. An operator
+/// may explicitly allow an exact key name whose observed value is safe to
+/// display; the Agent then includes it only when the caller asks for values.
+/// There is deliberately no prefix/wildcard or value-shape heuristic: the
+/// allowlist is the security boundary, and a key not named here can never be
+/// revealed through this path.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SessionEnvConfig {
+    /// Exact environment-variable names whose applied values may be displayed.
+    #[serde(default)]
+    pub value_allowlist: Vec<String>,
+}
+
 /// Agent configuration loaded from a TOML file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentConfig {
@@ -394,6 +409,9 @@ pub struct AgentConfig {
     /// default.
     #[serde(default)]
     pub registry: AgentRegistryConfig,
+    /// Session Environment observation policy (#4711).
+    #[serde(default)]
+    pub session_env: SessionEnvConfig,
 }
 
 impl Default for AgentConfig {
@@ -431,6 +449,7 @@ impl Default for AgentConfig {
             sandbox: SandboxConfig::default(),
             mcp: McpConfig::default(),
             registry: AgentRegistryConfig::default(),
+            session_env: SessionEnvConfig::default(),
         }
     }
 }

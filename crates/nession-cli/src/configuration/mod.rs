@@ -406,6 +406,10 @@ pub const AGENT_FIELDS: &[FieldSpec] = &[
         kind: FieldKind::U16NonZero,
     },
     FieldSpec {
+        key: "session_env.value_allowlist",
+        kind: FieldKind::StringList,
+    },
+    FieldSpec {
         key: "sandbox.enabled",
         kind: FieldKind::Bool,
     },
@@ -1134,6 +1138,7 @@ mod tests {
                 && *key != "mcp"
                 && *key != "erofs"
                 && *key != "registry"
+                && *key != "session_env"
         }) {
             assert!(
                 AGENT_FIELDS.iter().any(|field| field.key == key),
@@ -1168,6 +1173,17 @@ mod tests {
             .expect("agent registry table");
         for key in agent_registry.keys() {
             let dotted = format!("registry.{key}");
+            assert!(
+                AGENT_FIELDS.iter().any(|field| field.key == dotted),
+                "AgentConfig field '{dotted}' is missing from AGENT_FIELDS"
+            );
+        }
+        let agent_session_env = agent_table
+            .get("session_env")
+            .and_then(toml::Value::as_table)
+            .expect("agent session_env table");
+        for key in agent_session_env.keys() {
+            let dotted = format!("session_env.{key}");
             assert!(
                 AGENT_FIELDS.iter().any(|field| field.key == dotted),
                 "AgentConfig field '{dotted}' is missing from AGENT_FIELDS"

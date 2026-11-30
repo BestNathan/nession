@@ -45,6 +45,12 @@ priority = 50
 [logging]
 level = "info"
 
+# #4711: the only Session Environment key whose observed value the effective
+# observation may display. Everything else stays redacted, including synthetic
+# canaries written by the Acceptance Cases.
+[session_env]
+value_allowlist = ["CAPSULE_PUBLIC"]
+
 # Memory threshold percentage (0-100) for rejecting new sessions.
 # When container memory usage exceeds this percentage of the cgroup limit,
 # new session creation is refused to prevent container-level OOM.

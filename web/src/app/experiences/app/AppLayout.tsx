@@ -103,7 +103,7 @@ export function AppLayout(props: {
   // here because `AppLayers` is the single gesture coordinator and the
   // Workspace panel is the component that knows what its stack can do.
   const [workspaceStack, setWorkspaceStack] = useState<WorkspaceStackReport | null>(null);
-  const [incomingFileFocus, setIncomingFileFocus] = useState<CapabilityFocus | undefined>();
+  const [incomingWorkspaceFocus, setIncomingWorkspaceFocus] = useState<CapabilityFocus | undefined>();
 
   // One read/coordinate owner for the whole App Experience (#3523). The frame
   // keeps its layout height; the environment publishes what the browser makes
@@ -114,7 +114,7 @@ export function AppLayout(props: {
 
   const handleOpenFileFromTerminal = useCallback(
     (path: string, line?: number, column?: number) => {
-      setIncomingFileFocus({ capabilityId: 'files', resourceId: path, line, column });
+      setIncomingWorkspaceFocus({ capabilityId: 'files', resourceId: path, line, column });
       mainShared.onToolChange('files');
       onLayerChange('workspace');
     },
@@ -149,6 +149,7 @@ export function AppLayout(props: {
               onOpenDrawer={() => onLayerChange('sessions')}
               onOpenWorkspace={() => onLayerChange('workspace')}
               onOpenWorkspaceFile={handleOpenFileFromTerminal}
+              onWorkspaceFocus={setIncomingWorkspaceFocus}
               terminal={terminal}
               keyboardAvoidanceActive={layer === 'terminal'}
             />
@@ -176,8 +177,8 @@ export function AppLayout(props: {
               experience="app"
               onWorkspaceDepthChange={setWorkspaceDetailPushed}
               onWorkspaceStackChange={setWorkspaceStack}
-              incomingFocus={incomingFileFocus}
-              onIncomingFocusApplied={() => setIncomingFileFocus(undefined)}
+              incomingFocus={incomingWorkspaceFocus}
+              onIncomingFocusApplied={() => setIncomingWorkspaceFocus(undefined)}
             />
           </div>
         )}

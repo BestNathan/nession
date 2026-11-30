@@ -49,17 +49,34 @@ impl ConnectionHandler {
             .set_session_binding(&session_id, &profiles, "attach", expected_revision)
             .await
         {
-            Ok((warnings, error, binding)) => Ok(session_env_binding_reply(
-                &msg.id,
-                "server.session.env.binding.set",
-                ClientSessionEnvBindingResponsePayload {
-                    success: error.is_none(),
-                    binding: Some(binding),
-                    warnings,
-                    error,
-                    refusal: None,
-                },
-            )),
+            Ok((warnings, error, binding)) => {
+                // A committed revision (even one whose materialization failed)
+                // is convergence worth telling other clients about. The push
+                // carries identity, revisions and status only.
+                self.web_client_registry.broadcast_session_env_changed(
+                    &session_id,
+                    Some(binding.desired_revision),
+                    binding
+                        .observed
+                        .as_ref()
+                        .map(|observed| observed.applied_revision),
+                    binding
+                        .observed
+                        .as_ref()
+                        .map(|observed| observed.status.as_str()),
+                );
+                Ok(session_env_binding_reply(
+                    &msg.id,
+                    "server.session.env.binding.set",
+                    ClientSessionEnvBindingResponsePayload {
+                        success: error.is_none(),
+                        binding: Some(binding),
+                        warnings,
+                        error,
+                        refusal: None,
+                    },
+                ))
+            }
             Err(error) => Ok(session_env_binding_reply(
                 &msg.id,
                 "server.session.env.binding.set",

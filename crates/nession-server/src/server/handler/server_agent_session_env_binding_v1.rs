@@ -49,6 +49,15 @@ impl ConnectionHandler {
             if self.session_registry.get(&session_id).await.is_none() {
                 continue;
             }
+            // Invalidation carries the identity and observed revision/status
+            // only. A browser re-reads the binding and effective observation;
+            // values are never part of this push.
+            self.web_client_registry.broadcast_session_env_changed(
+                &session_id,
+                None,
+                Some(observed.applied_revision),
+                Some(observed.status.as_str()),
+            );
             self.env_service.observed.set(&session_id, observed);
             updated += 1;
         }

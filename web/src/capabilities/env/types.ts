@@ -87,12 +87,86 @@ export interface SessionEnvBindingProfileState {
   outdated: boolean;
 }
 
+/** How an applied key's value is presented (#4711). */
+export type SessionEnvEffectiveKeyAvailability =
+  | 'available'
+  | 'empty'
+  | 'redacted'
+  | 'absent'
+  | 'error';
+
+/** Where an applied key's value came from, as the Agent recorded it. */
+export type SessionEnvEffectiveKeyProvenance = 'profile' | 'unknown';
+
+/** One binding-managed key the Agent observed on the Session. */
+export interface SessionEnvEffectiveKey {
+  key: string;
+  availability: SessionEnvEffectiveKeyAvailability;
+  provenance: SessionEnvEffectiveKeyProvenance;
+  /** The profile that last set the key, when the record proves it. */
+  profile?: EnvFileRef | null;
+  /**
+   * Present only when the Agent's operator-configured allowlist permitted this
+   * exact key and the caller asked for values. A redacted key never has one.
+   */
+  display_value?: string | null;
+}
+
+/**
+ * The revision-consistent observation of one Session's applied environment.
+ *
+ * Only binding-managed keys appear. `bound: false` means no verified durable
+ * record was read; `error` distinguishes damaged state from a Session that has
+ * never had a binding.
+ */
+export interface SessionEnvEffectiveObservation {
+  bound: boolean;
+  applied_revision: number;
+  observed_at: number;
+  /** in_sync | applying | pending_shell | unsupported_shell | error | unbound */
+  status: string;
+  shell?: string | null;
+  shell_revision?: number | null;
+  keys: SessionEnvEffectiveKey[];
+  error?: string | null;
+}
+
+export interface SessionEnvEffectiveResponse {
+  session_id: string;
+  success: boolean;
+  effective?: SessionEnvEffectiveObservation | null;
+  error?: string | null;
+}
+
 export interface SessionEnvBindingState {
   session_id: string;
   desired_revision: number;
   desired_profiles: SessionEnvBindingProfileState[];
   observed?: SessionEnvObservedState | null;
   error?: string | null;
+}
+
+/**
+ * One Environment Profile identity changed (#4711). The notification carries
+ * no content: consumers invalidate and re-read through the authorized file
+ * APIs.
+ */
+export interface EnvChangedEvent {
+  name: string;
+  source: EnvSource;
+  agent_id?: string | null;
+}
+
+/**
+ * One Session Environment Binding convergence change (#4711). Identity,
+ * revisions and coarse status only; re-read the Session-scoped units for the
+ * binding and effective observation.
+ */
+export interface SessionEnvChangedEvent {
+  session_id: string;
+  desired_revision?: number | null;
+  observed_revision?: number | null;
+  status?: string | null;
 }
 
 export interface SessionEnvBindingResponse {

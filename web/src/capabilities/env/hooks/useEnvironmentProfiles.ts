@@ -1,4 +1,4 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { EnvFileInfo } from '@/types';
 import { envApi } from '../envApi';
 import { usePullRefresh, type PullRefreshPolicy } from '@/platform/refresh';
@@ -52,7 +52,7 @@ export function useEnvironmentProfiles(
     setProfiles(files);
   }, []);
 
-  const { refresh: pull, status } = usePullRefresh<EnvFileInfo[]>({
+  const { refresh: pull, invalidate, status } = usePullRefresh<EnvFileInfo[]>({
     context: ['env-profiles', connectionRevision],
     active,
     enabled,
@@ -67,6 +67,14 @@ export function useEnvironmentProfiles(
     policy: ENV_PROFILES_POLICY,
     label: 'env-profiles',
   });
+
+  // Another client (another tab, MCP) can write or delete a profile. The
+  // notification is an identity-only invalidation; the controller owns when
+  // the coalesced re-read happens and which answer may publish.
+  useEffect(
+    () => envApi.subscribeProfileChanges(() => invalidate()),
+    [invalidate],
+  );
 
   const refresh = useCallback(async (): Promise<void> => {
     await pull('manual');

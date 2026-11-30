@@ -1178,9 +1178,11 @@ mod tests {
         // announced. The bytes belong to the capability owner that executes
         // here, so the owner is asked directly; the Server verifies identity,
         // digest and shape before it publishes on that owner's behalf.
+        // Up by one for #4711: `agent.session.env.effective.get` answers a
+        // value-free observation of what one Session actually holds.
         assert_eq!(
             manifest.protocols.len(),
-            44,
+            45,
             "the surface is {:?}",
             manifest.protocols.keys().collect::<Vec<_>>()
         );
@@ -1209,5 +1211,6 @@ mod tests {
         assert!(manifest.offers(&ProtocolId::new("agent.env.write").unwrap()));
         assert!(manifest.offers(&ProtocolId::new("agent.session.env.binding.get").unwrap()));
         assert!(manifest.offers(&ProtocolId::new("agent.session.env.binding.set").unwrap()));
+        assert!(manifest.offers(&ProtocolId::new("agent.session.env.effective.get").unwrap()));
     }
 }
