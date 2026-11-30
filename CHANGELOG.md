@@ -1157,3 +1157,17 @@
 - Categories: architecture, protocol, agent, integration, ownership
 - Reason: Link product-Skill publication into the catalog decision, state that only first-party capability packages are published, and record the no-new-public-Tool distribution boundary (#4768)
 - Source: https://github.com/BestNathan/nession/issues/4768
+
+## 2026-11-30T14:47:07Z | create | CLI connection profiles and credential ownership
+- Path: topics/engineering/cli-connection-profiles-and-credential-ownership.md
+- Topic: engineering
+- Categories: architecture, cli, security, storage, ownership
+- Reason: Record the #4791 correction: profile-account credential identity, a read-only reserved probe, verified writes under the client-store lock, configured-vs-verified offline status, non-migrating legacy recovery and explicit confirmed cleanup
+- Source: https://github.com/BestNathan/nession/issues/4791
+
+## 2026-11-30T14:47:07Z | update | Nession CLI release versioning and single-active daemons
+- Path: topics/engineering/nession-cli-release-versioning-and-single-active-daemons.md
+- Topic: engineering
+- Categories: architecture, cli, lifecycle, process, release, storage
+- Reason: Link the new client credential-ownership knowledge and state that credential repair is explicit profile reconfiguration, not an upgrade migration
+- Source: https://github.com/BestNathan/nession/issues/4791

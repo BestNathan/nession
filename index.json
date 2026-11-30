@@ -65,6 +65,20 @@
         "updated_at": "2026-11-29T10:30:00Z"
       },
       {
+        "title": "CLI connection profiles and credential ownership",
+        "description": "Installation-owned client profiles: profile-name credential accounts, a read-only reserved probe, verified writes under the client-store lock, configured-vs-verified offline status, and non-migrating legacy probe recovery",
+        "path": "topics/engineering/cli-connection-profiles-and-credential-ownership.md",
+        "status": "verified",
+        "categories": [
+          "architecture",
+          "cli",
+          "security",
+          "storage",
+          "ownership"
+        ],
+        "updated_at": "2026-11-30T14:47:07Z"
+      },
+      {
         "title": "Endpoint-owned Server and Agent tokens",
         "description": "One durable Server Token for the control plane and one durable Agent Token per Agent for inbound P2P, Relay and MCP; registration-generation caching, handoff only to the resolved Agent, operator rotation, and the trusted-endpoint boundary that replaces per-attach grants",
         "path": "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
@@ -153,7 +167,7 @@
           "release",
           "storage"
         ],
-        "updated_at": "2026-11-28T01:40:00Z"
+        "updated_at": "2026-11-30T14:47:07Z"
       },
       {
         "title": "Nession instruction architecture and knowledge ownership",
@@ -615,6 +629,7 @@
       "topics/engineering/browser-reachability-probe-and-packaged-front-door-contract.md",
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
       "topics/engineering/claude-conversation-identity-resolution.md",
+      "topics/engineering/cli-connection-profiles-and-credential-ownership.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
       "topics/engineering/global-erofs-image-manager.md",
       "topics/engineering/nession-canonical-hostname-migration-and-cert-manager-tls-consumption.md",
@@ -650,6 +665,7 @@
       "topics/workflows/nession-native-toolchain-oci-release-to-ghcr.md"
     ],
     "cli": [
+      "topics/engineering/cli-connection-profiles-and-credential-ownership.md",
       "topics/engineering/nession-cli-local-logs-and-startup-diagnostics.md",
       "topics/engineering/nession-cli-release-versioning-and-single-active-daemons.md",
       "topics/engineering/nession-runtime-directories-and-daemon-process-state-ownership.md"
@@ -751,6 +767,7 @@
     "ownership": [
       "topics/app/app-mobile-spatial-navigation-and-terminal-touch-ownership.md",
       "topics/engineering/claude-conversation-identity-resolution.md",
+      "topics/engineering/cli-connection-profiles-and-credential-ownership.md",
       "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md",
       "topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md",
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
@@ -853,6 +870,7 @@
     ],
     "security": [
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
+      "topics/engineering/cli-connection-profiles-and-credential-ownership.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
       "topics/engineering/global-erofs-image-manager.md",
       "topics/engineering/nession-canonical-hostname-migration-and-cert-manager-tls-consumption.md",
@@ -887,6 +905,7 @@
       "topics/engineering/nession-instruction-architecture-and-knowledge-ownership.md"
     ],
     "storage": [
+      "topics/engineering/cli-connection-profiles-and-credential-ownership.md",
       "topics/engineering/global-erofs-image-manager.md",
       "topics/engineering/nession-cli-release-versioning-and-single-active-daemons.md",
       "topics/engineering/nession-runtime-directories-and-daemon-process-state-ownership.md"
