@@ -1119,6 +1119,12 @@ function selfTest() {
   assert.match(workflow, /node scripts\/deployment-promotion-identity\.mjs self-test/);
   assert.match(workflow, /\.identity\.execution_id/,
     'convergence summary must record the authenticated receipt identity');
+  assert.match(workflow, /Read-only deployment identity readback for deploy-eligible lanes/);
+  assert.match(workflow, /identity-readback/);
+  assert.match(workflow, /DEPLOYMENT_IDENTITY_READBACK_V1/);
+  const readinessSource = fs.readFileSync(
+    new URL('./staging-convergence-readiness.mjs', import.meta.url), 'utf8');
+  assert.match(readinessSource, /promotionIdentityReadback/);
   const convergenceSource = fs.readFileSync(new URL(import.meta.url), 'utf8');
   assert.match(convergenceSource, /assertPromotionIdentityCurrent/,
     'promotion must re-read current identity before publishing qualification');

@@ -273,6 +273,43 @@ jobs:
             jq -r '.branches[] | "| `" + .branch + "` | " + (.ahead|tostring) + " | " + (.behind|tostring) + " | " + (.actions|join(", ")) + " |"' "$RUNNER_TEMP/convergence-plan.json"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # #4798: read-only evidence, never a merge authority. This uses the same
+      # canonical identity evaluator as promotion and records the current
+      # four-role receipt/digests even when the lane has no promotion PR.
+      - name: Read-only deployment identity readback for deploy-eligible lanes
+        if: steps.plan.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          READ_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          {
+            echo
+            echo '### Deployment identity readback (#4798)'
+            echo
+            echo '| Lane | Candidate SHA | Current GitOps | Identity run/attempt | Receipt | Roles | Digests | Decision |'
+            echo '|---|---|---|---|---|---|---|---|'
+            jq -r '.branches[] | select(.branch == "staging") | [.branch, .sha] | @tsv' \
+              "$RUNNER_TEMP/convergence-plan.json" |
+            while IFS=$'\t' read -r branch sha; do
+              [[ -n "$sha" ]] || continue
+              node scripts/staging-convergence-readiness.mjs identity-readback \
+                "$sha" "$branch" > "$RUNNER_TEMP/identity-readback.json"
+              # Bounded log receipt for human/Agent readback; the summary row
+              # below is the presentation. Neither grants merge authority.
+              printf 'DEPLOYMENT_IDENTITY_READBACK_V1 %s\n' \
+                "$(cat "$RUNNER_TEMP/identity-readback.json")" >&2
+              jq -r --arg lane "$branch" '
+                "| `" + $lane + "` | `" + .source_sha + "` | `" + (.current_gitops_revision // "-") + "` | " +
+                (if .source_run_id then "`" + (.source_run_id|tostring) + "/" + (.source_run_attempt|tostring) + "`" else "-" end) + " | " +
+                (if .execution_id then "`" + .execution_id + "`" else "-" end) + " | " +
+                (if .roles then (.roles|join(",")) else "-" end) + " | " +
+                (if .image_digests then ([.image_digests|to_entries[]|.key+"="+.value]|join(",")) else "-" end) + " | " +
+                .reason + (if .message then ": " + .message else "" end) + " |"
+              ' "$RUNNER_TEMP/identity-readback.json"
+            done
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Mint existing repository Publisher App identity for PR creation
         id: publisher
         if: steps.plan.outputs.actionable == 'true' && inputs.dry_run != true
