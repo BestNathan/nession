@@ -114,6 +114,8 @@ async function run() {
     if (!reestablished?.success) {
       throw new Error('re-establish failed: ' + JSON.stringify(reestablished));
     }
+    // The shell converges at its next prompt.
+    base.tmuxSendKeys(runtime.tmux_socket, sessionName, '');
     await waitForBinding(
       socketA,
       sessionId,

@@ -271,7 +271,7 @@ test.describe('Web 1440×900', () => {
     await expect(preview).toContainText('8 effective variables');
     await expect(preview).toContainText('2 overlapping keys: NODE_ENV, LOG_LEVEL');
     await expect(preview).toContainText(
-      'Changed keys: NODE_ENV, LOG_LEVEL, DATABASE_URL, DB_PASSWORD',
+      'Latest-source changed keys: NODE_ENV, LOG_LEVEL, DATABASE_URL, DB_PASSWORD',
     );
     await expect(preview).not.toContainText('staging-secret-9f2c7d');
     await expect(preview).not.toContainText('prod-password-77');
