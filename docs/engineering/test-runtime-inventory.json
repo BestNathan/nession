@@ -11717,7 +11717,7 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/tmux_discovery.rs",
-      "line": 33,
+      "line": 34,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11726,7 +11726,7 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/tmux_discovery.rs",
-      "line": 45,
+      "line": 46,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11735,7 +11735,7 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/tmux_discovery.rs",
-      "line": 57,
+      "line": 58,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11744,7 +11744,7 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/tmux_discovery.rs",
-      "line": 65,
+      "line": 66,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11753,7 +11753,7 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/tmux_discovery.rs",
-      "line": 174,
+      "line": 213,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11762,7 +11762,7 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/tmux_discovery.rs",
-      "line": 183,
+      "line": 222,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11771,7 +11771,7 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/tmux_discovery.rs",
-      "line": 246,
+      "line": 299,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11780,7 +11780,7 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/tmux_discovery.rs",
-      "line": 283,
+      "line": 339,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
