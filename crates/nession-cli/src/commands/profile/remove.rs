@@ -6,13 +6,10 @@
 
 use anyhow::{bail, Result};
 
-use crate::profile::store;
-
 pub async fn run(name: &str, force: bool) -> Result<()> {
     let loc = super::location()?;
     super::ensure_writable(&loc)?;
-    let mut deletions = Vec::new();
-    let was_current = store::mutate(&loc, |file| {
+    let was_current = super::mutate_with_deletions(&loc, |file, deletions| {
         if !file.profiles.contains_key(name) {
             bail!(
                 "unknown profile {name:?}; run `nession profile list` to see the stored profiles"
@@ -26,14 +23,14 @@ pub async fn run(name: &str, force: bool) -> Result<()> {
                  to confirm."
             );
         }
-        super::take_credential_reference(file, name, &mut deletions);
+        super::take_credential_reference(file, name, deletions);
         file.profiles.remove(name);
         if was_current {
             file.current_profile = None;
         }
         Ok(was_current)
-    })?;
-    super::apply_deletions(&loc, deletions).await?;
+    })
+    .await?;
 
     println!("Removed profile '{name}'.");
     if was_current {

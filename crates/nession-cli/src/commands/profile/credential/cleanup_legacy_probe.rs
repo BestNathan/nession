@@ -17,24 +17,19 @@ pub async fn run(confirm: bool) -> Result<()> {
 
     if !report.available {
         println!(
-            "No OS credential store is available in this session; there is no reserved probe \
-             entry to clean. Affected profiles can still be reconfigured with `nession profile \
-             credential set <name>`."
+            "No OS credential store is available in this session; the reserved probe entry \
+             could not be inspected."
         );
-        return Ok(());
-    }
-    if !report.present {
-        println!("No legacy availability-probe credential entry is present; nothing to delete.");
-        return Ok(());
-    }
-    if report.deleted {
+    } else if report.deleted {
         println!("Deleted the reserved legacy availability-probe credential entry.");
-    } else {
+    } else if report.present {
         println!(
             "A legacy availability-probe credential entry is present in the OS credential \
              store."
         );
         println!("  It is never used as a profile credential and is not migrated automatically.");
+    } else {
+        println!("No legacy availability-probe credential entry is present; nothing to delete.");
     }
     if !report.keychain_profiles.is_empty() {
         println!(
@@ -44,7 +39,7 @@ pub async fn run(confirm: bool) -> Result<()> {
             println!("    nession profile credential set {profile}");
         }
     }
-    if !report.deleted {
+    if report.available && report.present && !report.deleted {
         println!(
             "  Re-run with --yes to delete the reserved entry. Profile metadata, selection and \
              other credentials are not touched."

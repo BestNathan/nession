@@ -20,8 +20,11 @@
 //! - **No silent downgrade.** The backend that holds a credential is recorded
 //!   in the profile metadata ([`super::CredentialBackendKind`]). Reading a
 //!   credential whose recorded backend is now unavailable is a hard error,
-//!   never a quiet read of a different store. An access *failure* (as opposed
-//!   to an absent backend) is always surfaced.
+//!   never a quiet read of a different store. A recorded or explicitly
+//!   selected keychain that refuses access is surfaced. For `auto`,
+//!   `keyring`'s `NoStorageAccess` state (some absent or locked session
+//!   stores) takes the documented file fallback and prints a note; other
+//!   backend failures are surfaced.
 //!
 //! Every record binds the secret to the profile's canonical endpoint; a
 //! mismatch at resolution time refuses the connection.
@@ -140,11 +143,14 @@ pub async fn set_for_profile(
 }
 
 /// The outcome of one verified credential store operation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialSetOutcome {
     pub kind: CredentialBackendKind,
     /// The profile already referenced a credential before this operation.
     pub rotated: bool,
+    /// The canonical endpoint the record was actually bound to under the
+    /// store lock (which may differ from a pre-prompt inspection).
+    pub endpoint: String,
 }
 
 async fn set_for_profile_with(
@@ -282,15 +288,20 @@ async fn set_for_profile_with(
                     format!(
                         "the new credential for profile {profile:?} was stored, verified and \
                          published, but deleting the previous {} credential failed; it is now \
-                         unreferenced. Restore that backend and delete it explicitly, or re-run \
-                         this command.",
+                         unreferenced. Remove it with that backend's own tooling (OS credential \
+                         store service `{KEYRING_SERVICE}`, account = the profile name; or the \
+                         private credential file) after restoring access.",
                         old_kind.label()
                     )
                 })?;
         }
     }
 
-    Ok(CredentialSetOutcome { kind, rotated })
+    Ok(CredentialSetOutcome {
+        kind,
+        rotated,
+        endpoint: record.endpoint.clone(),
+    })
 }
 
 /// Delete a credential from its recorded backend (owned, unreferenced bytes).
@@ -664,9 +675,11 @@ async fn cleanup_legacy_probe_with(
                 "the OS credential store refused to delete the reserved probe entry; profile \
                  metadata and other credentials were not touched",
             )?;
+            // A concurrent removal between probe and delete means there is
+            // nothing left to delete; do not report it as still present.
             Ok(LegacyProbeReport {
                 available: true,
-                present: true,
+                present: deleted,
                 deleted,
                 keychain_profiles,
             })
@@ -889,6 +902,7 @@ mod tests {
         fail_set: bool,
         fail_set_after_insert: bool,
         fail_delete: bool,
+        delete_probe_reports_absent: bool,
         on_set: Option<Box<dyn Fn() + Send + Sync>>,
     }
 
@@ -997,8 +1011,12 @@ mod tests {
             if state.fail_delete {
                 bail!("injected OS credential delete failure");
             }
-            let present = state.probe == Some(KeychainProbe::EntryPresent);
             state.entries.remove(PROBE_ACCOUNT);
+            if state.delete_probe_reports_absent {
+                state.probe = Some(KeychainProbe::Available);
+                return Ok(false);
+            }
+            let present = state.probe == Some(KeychainProbe::EntryPresent);
             state.probe = Some(KeychainProbe::Available);
             Ok(present)
         }
@@ -1336,6 +1354,121 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_failed_switch_to_keychain_restores_the_file_and_removes_the_new_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = location(dir.path());
+        let fake = FakeKeychain::new();
+        add_profile(&loc, "home", "ws://home/ws");
+        set_for_profile_with(&loc, "home", "old-file", BackendChoice::File, &fake)
+            .await
+            .unwrap();
+        fake.configure(|state| state.corrupt_readback = true);
+
+        let error = set_for_profile_with(&loc, "home", "new", BackendChoice::Keychain, &fake)
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("read back"), "{error:#}");
+        assert!(
+            fake.record("home").is_none(),
+            "the unverified new-backend record is removed"
+        );
+        let restored = get_bound_with(&loc, "home", CredentialBackendKind::File, &fake)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(restored.token, "old-file");
+        let meta = store::load(&loc).unwrap().unwrap();
+        assert_eq!(
+            meta.profiles["home"].credential_backend,
+            Some(CredentialBackendKind::File)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_switch_to_file_restores_the_keychain_and_removes_the_new_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = location(dir.path());
+        let fake = FakeKeychain::new();
+        add_profile(&loc, "home", "ws://home/ws");
+        set_for_profile_with(&loc, "home", "old-keychain", BackendChoice::Keychain, &fake)
+            .await
+            .unwrap();
+        let blocker = loc.config_path().with_extension("toml.tmp");
+        std::fs::create_dir(&blocker).unwrap();
+
+        let error = set_for_profile_with(&loc, "home", "new", BackendChoice::File, &fake)
+            .await
+            .unwrap_err();
+        std::fs::remove_dir(&blocker).unwrap();
+        assert!(format!("{error:#}").contains("not published"), "{error:#}");
+        assert_eq!(fake.record("home").unwrap().token, "old-keychain");
+        let file =
+            nession_common::paths::client_credentials_dir_under(dir.path()).join("home.toml");
+        assert!(!file.exists(), "the unverified new file is removed");
+        let meta = store::load(&loc).unwrap().unwrap();
+        assert_eq!(
+            meta.profiles["home"].credential_backend,
+            Some(CredentialBackendKind::Keychain)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_old_record_delete_keeps_the_published_new_credential() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = location(dir.path());
+        let fake = FakeKeychain::new();
+        add_profile(&loc, "home", "ws://home/ws");
+        set_for_profile_with(&loc, "home", "old-keychain", BackendChoice::Keychain, &fake)
+            .await
+            .unwrap();
+        fake.configure(|state| state.fail_delete = true);
+
+        let error = set_for_profile_with(&loc, "home", "new-file", BackendChoice::File, &fake)
+            .await
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("unreferenced"), "{error:#}");
+        let file =
+            nession_common::paths::client_credentials_dir_under(dir.path()).join("home.toml");
+        let published = get_bound_with(&loc, "home", CredentialBackendKind::File, &fake)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            published.token, "new-file",
+            "the verified, published credential is not rolled back by cleanup failure"
+        );
+        assert_eq!(
+            fake.record("home").unwrap().token,
+            "old-keychain",
+            "the failed old-backend delete leaves the old record in place"
+        );
+        assert!(file.exists());
+        let meta = store::load(&loc).unwrap().unwrap();
+        assert_eq!(
+            meta.profiles["home"].credential_backend,
+            Some(CredentialBackendKind::File)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_probe_removed_before_confirmed_delete_is_not_reported_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = location(dir.path());
+        let fake = FakeKeychain::with_probe_token("legacy-canary");
+        add_profile(&loc, "home", "ws://home/ws");
+        bind_keychain(&loc, "home");
+        fake.configure(|state| state.delete_probe_reports_absent = true);
+
+        let report = cleanup_legacy_probe_with(&loc, true, &fake).await.unwrap();
+        assert!(!report.deleted);
+        assert!(
+            !report.present,
+            "a probe already gone at delete time is not reported present"
+        );
+        assert_eq!(report.keychain_profiles, vec!["home"]);
+    }
+
+    #[tokio::test]
     async fn a_legacy_probe_entry_is_never_used_as_a_profile_credential() {
         let dir = tempfile::tempdir().unwrap();
         let loc = location(dir.path());
@@ -1623,9 +1756,26 @@ mod tests {
     }
 
     #[test]
-    fn backend_choice_parses_only_documented_values() {
-        // Explicit choices do not read the environment.
-        assert_eq!(BackendChoice::File, BackendChoice::File);
-        assert_ne!(BackendChoice::File, BackendChoice::Keychain);
+    fn backend_choice_from_env_parses_only_documented_values() {
+        let _guard = crate::test_env::lock_blocking();
+        for (value, expected) in [
+            ("auto", BackendChoice::Auto),
+            ("AUTO", BackendChoice::Auto),
+            ("file", BackendChoice::File),
+            ("keychain", BackendChoice::Keychain),
+            ("os", BackendChoice::Keychain),
+        ] {
+            let _setting = crate::test_env::EnvSetting::set(CREDENTIAL_STORE_ENV, value);
+            assert_eq!(BackendChoice::from_env().unwrap(), expected, "{value}");
+        }
+        let invalid = crate::test_env::EnvSetting::set(CREDENTIAL_STORE_ENV, "bogus");
+        let error = BackendChoice::from_env().unwrap_err();
+        assert!(
+            format!("{error:#}").contains("expected auto, file or keychain"),
+            "{error:#}"
+        );
+        drop(invalid);
+        let _unset = crate::test_env::EnvSetting::unset(CREDENTIAL_STORE_ENV);
+        assert_eq!(BackendChoice::from_env().unwrap(), BackendChoice::Auto);
     }
 }

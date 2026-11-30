@@ -134,9 +134,16 @@ The credential store is independent from profile metadata:
   and published, and never touches unrelated profiles.
 - **No silent downgrade.** The backend holding a credential is recorded in the
   profile metadata. Reading a credential whose recorded backend is unavailable
-  is a hard error, never a quiet read of another store; an access failure is
-  always surfaced. Loose permissions on the fallback file/directory are
-  refused.
+  is a hard error, never a quiet read of another store; a recorded or
+  explicitly selected keychain that refuses access is surfaced. For `auto`,
+  `keyring`'s `NoStorageAccess` state (used for some absent or locked session
+  stores) takes the documented private-file fallback and the credential command
+  prints a note; other backend failures are surfaced instead of downgraded.
+  Loose permissions on the fallback file/directory are refused.
+- **Platform scope.** Mutation coordination uses the Unix advisory `flock`.
+  Linux and macOS are the supported install/release targets; on other targets
+  profile storage works, but multi-process mutation serialization is not
+  provided.
 - `credential set` reads a masked terminal prompt, or one line of stdin with
   `--stdin`. The secret never travels as argv, and never appears in the profile
   TOML, output, logs, errors, backups or diagnostic receipts. Re-running `set`

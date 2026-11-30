@@ -883,7 +883,7 @@
       "file": "crates/nession-cli/src/profile/credential.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 826
+      "line": 839
     },
     {
       "file": "crates/nession-cli/src/profile/mod.rs",
@@ -895,7 +895,7 @@
       "file": "crates/nession-cli/src/profile/store.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 281
+      "line": 286
     },
     {
       "file": "crates/nession-cli/src/service/mod.rs",
@@ -12075,7 +12075,7 @@
     },
     {
       "file": "crates/nession-cli/src/profile/store.rs",
-      "line": 358,
+      "line": 363,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -12084,7 +12084,7 @@
     },
     {
       "file": "crates/nession-cli/src/profile/store.rs",
-      "line": 366,
+      "line": 371,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -12093,7 +12093,7 @@
     },
     {
       "file": "crates/nession-cli/src/profile/store.rs",
-      "line": 392,
+      "line": 397,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -12102,7 +12102,7 @@
     },
     {
       "file": "crates/nession-cli/src/profile/store.rs",
-      "line": 427,
+      "line": 432,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -12111,7 +12111,7 @@
     },
     {
       "file": "crates/nession-cli/src/profile/store.rs",
-      "line": 489,
+      "line": 495,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -12120,7 +12120,7 @@
     },
     {
       "file": "crates/nession-cli/src/profile/store.rs",
-      "line": 520,
+      "line": 527,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

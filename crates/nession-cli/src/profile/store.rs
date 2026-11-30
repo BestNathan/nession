@@ -234,6 +234,11 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
 /// The same `flock` discipline as the lifecycle lock: blocking acquisition,
 /// released on drop. The lock file is installation-owned runtime state and is
 /// retained in place (never archived) by the snapshot owner.
+///
+/// `flock` is Unix-only. The supported install/release targets are Linux and
+/// macOS (`scripts/install.sh` and the release workflows); on other targets
+/// the store still works but multi-process mutation serialization is not
+/// provided.
 struct StoreLock {
     _file: File,
 }
@@ -460,6 +465,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_failed_commit_keeps_the_transaction_lock_until_drop() {
         use std::sync::mpsc;
@@ -505,6 +511,7 @@ mod tests {
         handle.join().unwrap();
     }
 
+    #[cfg(unix)]
     #[test]
     fn a_mutation_waits_for_an_open_store_transaction() {
         use std::sync::mpsc;
