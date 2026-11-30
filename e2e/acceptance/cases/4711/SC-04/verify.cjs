@@ -11,7 +11,6 @@ const {
   damageBindingRecord,
   setBindingRaw,
   waitForBinding,
-  waitForTmuxEnvironment,
 } = require('../../../shared/session-env-capsule-cases.cjs');
 
 const WEB_FILE =
@@ -42,7 +41,7 @@ async function run() {
     const first = await setBindingRaw(socketA, sessionId, [refA]);
     if (!first?.success) throw new Error('initial set failed: ' + JSON.stringify(first));
     const baseRevision = first.binding.desired_revision;
-    await waitForTmuxEnvironment(runtime.tmux_socket, sessionName, 'MODE', 'a', 'initial materialization');
+    await base.waitForTmuxEnvironment(runtime.tmux_socket, sessionName, 'MODE', 'a', 'initial materialization');
 
     const readA = await base.getBinding(socketA, sessionId, base.unique('sc04-get-a'));
     const readB = await base.getBinding(socketB, sessionId, base.unique('sc04-get-b'));
@@ -52,7 +51,7 @@ async function run() {
     const winner = await setBindingRaw(socketA, sessionId, [refB], baseRevision);
     if (!winner?.success) throw new Error('the first writer should win: ' + JSON.stringify(winner));
     assert.equal(winner.binding.desired_revision, baseRevision + 1);
-    await waitForTmuxEnvironment(runtime.tmux_socket, sessionName, 'MODE', 'b', 'the winner is materialized');
+    await base.waitForTmuxEnvironment(runtime.tmux_socket, sessionName, 'MODE', 'b', 'the winner is materialized');
 
     const stale = await setBindingRaw(socketB, sessionId, [refA], baseRevision);
     assert.equal(stale?.success, false);
@@ -79,7 +78,7 @@ async function run() {
 
     const cleared = await setBindingRaw(socketA, sessionId, [], baseRevision + 1);
     if (!cleared?.success) throw new Error('clear failed: ' + JSON.stringify(cleared));
-    await waitForTmuxEnvironment(
+    await base.waitForTmuxEnvironment(
       runtime.tmux_socket,
       sessionName,
       'MODE',
@@ -179,7 +178,11 @@ async function run() {
 run().then(
   (result) => {
     process.stdout.write(
-      JSON.stringify({ status: 'pass', summary: result.summary, evidence: result.evidence }) + '\n',
+      JSON.stringify({
+        status: 'pass',
+        summary: result.summary,
+        evidence: result.evidence.map((value) => ({ type: 'runtime', value: String(value) })),
+      }) + '\n',
     );
   },
   (error) => {

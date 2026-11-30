@@ -472,6 +472,7 @@ module.exports = {
   TOKEN,
   assertRan,
   authenticate,
+  createSession,
   createSessionWithProfiles,
   emitFailure,
   emitPass,
