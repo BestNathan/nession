@@ -4,11 +4,16 @@
 // secrets. The attestation/Store/SC writers remain separate trusted owners.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 const REPO = 'BestNathan/nession';
 const DEPLOY_NAME = 'Deploy / Staging GHCR';
 const DEPLOY_PATH = '.github/workflows/deploy-staging-ghcr.yml';
+const BUILD_NAME = 'Release / Staging Artifacts';
+const BUILD_PATH = '.github/workflows/release-staging.yml';
+const BUILD_ARTIFACT = 'nession-build-provenance';
 const SHA = /^[a-f0-9]{40}$/;
+const ARTIFACT_DIGEST = /^sha256:[a-f0-9]{64}$/;
 
 function reject(reason) { throw Error('deployment-identity-trigger: ' + reason); }
 function positive(n) { return Number.isSafeInteger(n) && n > 0; }
@@ -63,6 +68,72 @@ export function verifyReleaseSource(event, nativeJobs, originalRun = null) {
   });
 }
 
+// #4798: the observed source SHA may be attested by a manually selected
+// release run. Authenticate that source's workflow/jobs/artifact before its
+// provenance bytes are allowed to authorize any image digest.
+export function verifyProvenanceSource({ run, jobs, artifacts, expectedSha }) {
+  if (!SHA.test(String(expectedSha ?? ''))) reject('invalid expected build source SHA');
+  if (!run || run.name !== BUILD_NAME ||
+      String(run.path ?? '').split('@')[0] !== BUILD_PATH ||
+      !['push', 'workflow_dispatch'].includes(run.event) ||
+      run.head_branch !== 'staging' || run.head_sha !== expectedSha ||
+      run.status !== 'completed' || run.conclusion !== 'success' ||
+      run.repository?.full_name !== REPO ||
+      run.head_repository?.full_name !== REPO ||
+      !positive(run.id) || !positive(run.run_attempt) ||
+      !positive(run.workflow_id)) {
+    reject('invalid trusted staging build source run');
+  }
+  const inventory = Array.isArray(jobs?.jobs) ? jobs.jobs : null;
+  if (!inventory || inventory.length === 0 || inventory.length >= 100 ||
+      (jobs.total_count != null && jobs.total_count !== inventory.length)) {
+    reject('missing, truncated or ambiguous build source jobs');
+  }
+  const selected = inventory.filter((job) => job?.run_id === run.id &&
+    (job.run_attempt == null || job.run_attempt === run.run_attempt));
+  for (const [name, step] of [
+    ['merge', /^Create multi-arch hash manifests$/],
+    ['provenance', /^Emit GHCR build provenance$/],
+  ]) {
+    const matches = selected.filter((job) => job.name === name);
+    if (matches.length !== 1 || matches[0].status !== 'completed' ||
+        matches[0].conclusion !== 'success') {
+      reject('missing successful build source job ' + name);
+    }
+    const steps = (matches[0].steps ?? []).filter((entry) =>
+      step.test(String(entry.name)) && entry.status === 'completed' &&
+      entry.conclusion === 'success');
+    if (steps.length !== 1) reject('missing successful build source step in ' + name);
+  }
+  const artifactInventory = Array.isArray(artifacts?.artifacts) ? artifacts.artifacts : null;
+  if (!artifactInventory || artifactInventory.length >= 100 ||
+      (artifacts.total_count != null && artifacts.total_count !== artifactInventory.length)) {
+    reject('missing or unbounded build source artifacts');
+  }
+  const matches = artifactInventory.filter((entry) => entry?.name === BUILD_ARTIFACT &&
+    entry?.expired !== true);
+  if (matches.length !== 1) reject('missing or ambiguous trusted provenance artifact');
+  const artifact = matches[0];
+  if (!positive(artifact.id) || !ARTIFACT_DIGEST.test(String(artifact.digest ?? ''))) {
+    reject('trusted provenance artifact has no immutable digest');
+  }
+  return Object.freeze({
+    schema_version: 1,
+    kind: 'nession_staging_build_source',
+    repository: REPO,
+    run_id: run.id,
+    run_attempt: run.run_attempt,
+    workflow_id: run.workflow_id,
+    event: run.event,
+    head_branch: 'staging',
+    head_sha: expectedSha,
+    path: BUILD_PATH,
+    artifact_id: artifact.id,
+    artifact_name: BUILD_ARTIFACT,
+    artifact_digest: artifact.digest,
+  });
+}
+
 export function selfTest() {
   const sha = 'a'.repeat(40);
   const run = {id:4200,run_attempt:1,workflow_id:33,name:DEPLOY_NAME,path:DEPLOY_PATH,
@@ -95,17 +166,59 @@ export function selfTest() {
   assert.throws(()=>verifyReleaseSource(event,{total_count:3,jobs:inventory.jobs}),/missing, truncated/);
   assert.throws(()=>verifyReleaseSource(event,inventory,{...run,head_sha:'b'.repeat(40)}),
     /source event and native original Run disagree/);
+
+  // #4798: the selected provenance run also has to be the trusted release
+  // workflow, its merge/provenance jobs, and exactly one unexpired artifact
+  // with an immutable digest.
+  const buildRun={id:4300,run_attempt:1,workflow_id:34,name:BUILD_NAME,path:BUILD_PATH,
+    event:'push',head_branch:'staging',head_sha:sha,status:'completed',conclusion:'success',
+    repository:{full_name:REPO},head_repository:{full_name:REPO}};
+  const buildJobs={total_count:2,jobs:[
+    {name:'merge',run_id:buildRun.id,run_attempt:1,status:'completed',conclusion:'success',
+      steps:[{name:'Create multi-arch hash manifests',status:'completed',conclusion:'success'}]},
+    {name:'provenance',run_id:buildRun.id,run_attempt:1,status:'completed',conclusion:'success',
+      steps:[{name:'Emit GHCR build provenance',status:'completed',conclusion:'success'}]},
+  ]};
+  const buildArtifacts={total_count:1,artifacts:[{
+    id:4400,name:BUILD_ARTIFACT,expired:false,digest:'sha256:'+'e'.repeat(64),
+  }]};
+  const buildSource=verifyProvenanceSource({run:buildRun,jobs:buildJobs,
+    artifacts:buildArtifacts,expectedSha:sha});
+  assert.equal(buildSource.kind,'nession_staging_build_source');
+  assert.equal(buildSource.head_sha,sha);
+  assert.equal(buildSource.artifact_id,4400);
+  for(const patch of [
+    {name:'Deploy / Staging GHCR'},{path:DEPLOY_PATH},{event:'pull_request'},
+    {head_branch:'main'},{head_sha:'b'.repeat(40)},{status:'in_progress'},
+    {conclusion:'failure'},{repository:{full_name:'attacker/nession'}},
+    {head_repository:{full_name:'attacker/nession'}},
+  ]) assert.throws(()=>verifyProvenanceSource({run:{...buildRun,...patch},
+    jobs:buildJobs,artifacts:buildArtifacts,expectedSha:sha}),/invalid trusted staging build source/);
+  for(const name of ['merge','provenance']){
+    assert.throws(()=>verifyProvenanceSource({run:buildRun,artifacts:buildArtifacts,expectedSha:sha,
+      jobs:{total_count:2,jobs:buildJobs.jobs.map(j=>
+        j.name===name?{...j,conclusion:'failure'}:j)}}),/missing successful build source job/);
+    assert.throws(()=>verifyProvenanceSource({run:buildRun,artifacts:buildArtifacts,expectedSha:sha,
+      jobs:{total_count:2,jobs:buildJobs.jobs.map(j=>
+        j.name===name?{...j,steps:[]}:j)}}),/missing successful build source step/);
+  }
+  assert.throws(()=>verifyProvenanceSource({run:buildRun,jobs:buildJobs,
+    artifacts:{total_count:1,artifacts:[{...buildArtifacts.artifacts[0],expired:true}]},
+    expectedSha:sha}),/missing or ambiguous trusted provenance artifact/);
+  assert.throws(()=>verifyProvenanceSource({run:buildRun,jobs:buildJobs,
+    artifacts:{total_count:1,artifacts:[{...buildArtifacts.artifacts[0],digest:null}]},
+    expectedSha:sha}),/no immutable digest/);
+  assert.throws(()=>verifyProvenanceSource({run:buildRun,jobs:{total_count:3,jobs:buildJobs.jobs},
+    artifacts:buildArtifacts,expectedSha:sha}),/missing, truncated/);
   console.log('deployment identity: GHCR-only release writer Run/Job/Step negative cases passed');
 }
 
 async function main() {
   const command = process.argv[2];
   if (command === 'self-test') { selfTest(); return; }
-  if (command !== 'verify' || !process.argv[3]) reject('usage: self-test | verify EVENT_JSON');
-  const event = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
-  const runId = event?.workflow_run?.id;
-  const attempt = event?.workflow_run?.run_attempt;
-  if (!positive(runId) || !positive(attempt)) reject('no original native run identity');
+  if (command !== 'verify' && command !== 'verify-provenance') {
+    reject('usage: self-test | verify EVENT_JSON | verify-provenance RUN_ID SHA OUT_JSON');
+  }
   const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
   if (!token) reject('GitHub read token unavailable');
   async function api(route) {
@@ -119,6 +232,28 @@ async function main() {
     if (!response.ok) reject('native GitHub source unavailable: HTTP ' + response.status);
     return response.json();
   }
+  if (command === 'verify-provenance') {
+    const runId = Number(process.argv[3]);
+    const expectedSha = String(process.argv[4] ?? '');
+    const out = process.argv[5];
+    if (!positive(runId) || !SHA.test(expectedSha) || !out) {
+      reject('verify-provenance requires RUN_ID SHA OUT_JSON');
+    }
+    const run = await api('/actions/runs/' + runId);
+    if (!positive(run?.run_attempt)) reject('build source run attempt is unavailable');
+    const [jobs, artifacts] = await Promise.all([
+      api('/actions/runs/' + runId + '/attempts/' + run.run_attempt + '/jobs?per_page=100'),
+      api('/actions/runs/' + runId + '/artifacts?per_page=100'),
+    ]);
+    const verified = verifyProvenanceSource({ run, jobs, artifacts, expectedSha });
+    fs.writeFileSync(out, JSON.stringify(verified, null, 2) + '\n');
+    console.log('TRUSTED_BUILD_SOURCE_V1 ' + JSON.stringify(verified));
+    return;
+  }
+  const event = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+  const runId = event?.workflow_run?.id;
+  const attempt = event?.workflow_run?.run_attempt;
+  if (!positive(runId) || !positive(attempt)) reject('no original native run identity');
   const [run, jobs] = await Promise.all([
     api('/actions/runs/' + runId),
     api('/actions/runs/' + runId + '/attempts/' + attempt + '/jobs?per_page=100'),
@@ -129,4 +264,6 @@ async function main() {
     'Original trusted Staging release observed: ' + verified.source_run_id +
     '/' + verified.source_run_attempt + ' @ ' + verified.source_sha + '\n');
 }
-main().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
+}

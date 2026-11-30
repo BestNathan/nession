@@ -1,0 +1,144 @@
+# Staging deployment identity and promotion qualification
+
+Owner: read-only `Deploy / Identity` observation, trusted
+`Deploy / Identity Ingest`, and the protected-main
+`Release / Staging Convergence` controller (#1616, #2323, #2926, #4798).
+
+## Two distinct facts
+
+A successful image build, GHCR publication and GitOps desired-state push prove
+that an artifact was produced and requested. They do **not** prove that the
+environment is running it. Staging promotion therefore requires both:
+
+1. artifact/desired-state provenance from the trusted release and GitOps
+   writer; and
+2. a current, authenticated deployment identity receipt for the exact
+   candidate source SHA and the current effective GitOps target.
+
+The GHCR deploy run and its `head_sha` are never deployed-source evidence. The
+`workflow_run` `head_sha` is the trusted main ref that executed the observer,
+not the source SHA deployed in the cluster.
+
+## Registered role contracts
+
+`scripts/deployment-identity-policy.mjs` is the single role-contract owner.
+`LANE_CONTRACTS` declares the required live workloads and the exact GitOps
+overlay paths for each registered lane.
+
+| Lane | Required roles | Trusted overlays |
+| --- | --- | --- |
+| `staging` | `agent`, `server`, `ui`, `mcp` | `environments/staging/nession/kustomization.yaml`, `environments/staging/mcp/kustomization.yaml`, `environments/staging/mcp/deployment.yaml` |
+| `staging-01` | `agent`, `server`, `ui` | `environments/staging-01/nession/kustomization.yaml` |
+
+Both overlays are resolved at one pinned `origin/gitops` revision. Workload
+names and namespaces come from the trusted overlay/deployment files, never
+from caller input. A missing required role, an unregistered supplemental
+overlay or an unknown environment fails closed.
+
+## Receipt contracts
+
+Version 2 (`schema_version: 2`) receipts bind:
+
+- `role_contract`: the registered roles and exact overlay paths;
+- `source_sha`, `gitops_revision`, environment/namespace, observation time;
+- `images[]`: declared repository/tag and the observed immutable repository +
+  `sha256` digest for every role;
+- `workloads[]`: Deployment name, UID, generation, observed generation,
+  readiness, expected image tag and immutable `imageID`;
+- `build`: the trusted staging release run/attempt/workflow/path, the
+  provenance artifact id/name/digest and the SHA-256 of the exact provenance
+  bytes used; and
+- optional `remote_observation`: two bounded, monotonic read-only samples with
+  zero Acceptance verdict.
+
+Legacy version 1 receipts with exactly `agent`/`server`/`ui` remain readable
+as historical evidence under their original three-role contract. They are
+never reinterpreted as four-role proof; a version-2 `staging` receipt without
+`mcp` is invalid.
+
+The canonical log receipt (`DEPLOYMENT_ATTESTATION_V1`) preserves the same
+role set for Acceptance evidence. Deployed Case bindings carry
+`identity_schema`/`roles`; legacy Case records without them remain readable
+under the core three-role contract.
+
+## Promotion qualification
+
+`scripts/deployment-promotion-identity.mjs` reads the append-only
+`acceptance-results` store, re-validates the stored record and its by-SHA
+index, and re-reads the live GitHub source:
+
+- `Deploy / Identity` run/attempt, branch/path/repository, successful `attest`
+  job and its identity steps;
+- the exact `nession-deployment-attestation-staging` artifact;
+- the trusted `Release / Staging Artifacts` build run/attempt, successful
+  `merge`/`provenance` jobs and exactly one unexpired
+  `nession-build-provenance` artifact whose digest matches the receipt; and
+- the current `origin/gitops` core + MCP overlays: every role tag must still
+  target the candidate SHA and every workload name/namespace must still match
+  the receipt.
+
+`Release / Staging Convergence` qualifies promotion only when that evidence
+is `QUALIFIED`. Explicit non-success reasons are:
+
+| Reason | Meaning |
+| --- | --- |
+| `ARTIFACT_NOT_READY` | no successful trusted GHCR/GitOps deployment for the lane |
+| `DEPLOYMENT_ATTESTATION_PENDING` | no four-role receipt yet, a newer observation is in progress, or the receipt is older than 24 hours |
+| `DEPLOYMENT_NOT_READY` | a newer failed/cancelled observation supersedes the receipt |
+| `DEPLOYMENT_IDENTITY_MISMATCH` | wrong lane/SHA/run/attempt/repository/artifact/role/digest/environment or malformed receipt |
+| `SUPERSEDED` | current effective GitOps target no longer equals the candidate/receipt |
+| `STALE_REQUIRED_STATUS` | the receipt changed between qualification and status publication |
+| `INFRA_UNAVAILABLE` | the trusted store/GitHub/GitOps read could not complete |
+
+A newer positive observation that is not yet the selected receipt is pending,
+not a Pass. A newer failure, cancellation or in-progress observation
+invalidates an older success. The 24-hour freshness bound is a refresh policy:
+it prevents unbounded historical evidence from granting merge while leaving a
+new staging deploy or a read-only `Deploy / Identity` observation as the
+recovery path. It is not a cryptographic expiry and does not require Full
+Regression or a new image build.
+
+The controller re-reads the newest receipt and current GitOps revision
+immediately before publishing `nession/convergence-qualification` or merging.
+A changed execution id, target revision or candidate SHA blocks with
+`STALE_REQUIRED_STATUS`/`SUPERSEDED`; a stale success is never left on the
+required status.
+
+## Wake and recovery
+
+`Deploy / Identity` and `Deploy / Identity Ingest` completions (success,
+failure or cancellation) wake the same serialized Convergence controller. The
+event is a hint only: the controller independently re-reads the store, GitHub
+run/job/artifact identity and current GitOps target. The two-hour schedule and
+main pushes remain the missing-delivery backstop. Identity observation retries
+are read-only and bounded; a failed observation never triggers a new image
+build. There is no PR-controlled privileged token, auto-merge bypass or new
+Deployment verifier.
+
+## Rollout and compatibility
+
+1. The policy/collector/validator and the promotion reader land first, with
+   legacy version 1 receipts still readable by every existing consumer.
+2. The `Deploy / Identity` workflow then resolves the registered MCP overlay,
+   authenticates the build source and emits version 2 receipts. This workflow
+   change is a separate checked-main PR; it is never smuggled through the
+   staging release queue.
+3. Until a fresh version 2 receipt for the candidate SHA exists, promotion
+   reports `DEPLOYMENT_ATTESTATION_PENDING` and blocks. It does not fall back
+   to GHCR success, a legacy three-role record, a workflow `head_sha` or an
+   older positive observation.
+4. Once the producer and its trusted Ingest have published the receipt, the
+   same Convergence controller can read and qualify it. A failed or late
+   observation wakes the controller but never rebuilds an image solely to
+   retry observation.
+
+No activation flag can silently restore the old artifact-only predicate.
+
+## Limits
+
+- A GitOps commit or ArgoCD write is not a ready workload.
+- The identity chain is registered only for `staging` and `staging-01`;
+  production identity remains future work (#1616).
+- A missing trusted staging provider lane leaves the corresponding
+  qualification and Acceptance evidence `Pending`; it is never inferred from a
+  merge or a workflow success.

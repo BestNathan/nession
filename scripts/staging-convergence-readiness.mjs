@@ -8,6 +8,9 @@ import {parsePreMergeIssueNumbers,parseClosingIssueNumbers,validateRequirementBo
 import {isNativeConvergencePr,isNativePromotionPr,verifiedConvergenceBatch,convergenceApproval,
   convergenceBatchDigest}
   from './staging-convergence-pr.mjs';
+import {collectPromotionIdentity,evaluateCollectedPromotionIdentity,revalidatePromotionIdentity,
+  promotionIdentityTestEvidence,PROMOTION_ENVIRONMENT}
+  from './deployment-promotion-identity.mjs';
 
 const SHA=/^[0-9a-f]{40}$/;
 const REPO='BestNathan/nession';
@@ -113,7 +116,7 @@ export function evaluatePull({pr,action,plan,baseSha,workflowRuns=[],nativeAuto=
 
 export function evaluatePromotion({firstParentCommits=[],associations=[],issues=[],
   authenticatedNative=[],deployRuns=[],laneSha,branch='staging',
-  deployment_workflows=['deploy-staging-ghcr.yml']}) {
+  deployment_workflows=['deploy-staging-ghcr.yml'],identityCollected=null}) {
   if(!SHA.test(laneSha)||!Array.isArray(firstParentCommits)||
       firstParentCommits.length===0)
     return fail('EMPTY_PROMOTION');
@@ -175,8 +178,23 @@ export function evaluatePromotion({firstParentCommits=[],associations=[],issues=
     const report=validateRequirementBody(issue.body,{mode:'merge',targetBranch:'main'});
     if(!report.ok)return fail('PENDING_ISSUE_ACCEPTANCE:'+n);
   }
+  // GHCR publication and the GitOps desired-state push are artifact/provenance
+  // facts only. Promotion additionally requires the newest authenticated
+  // four-role Staging identity for the exact candidate SHA and current
+  // effective GitOps target. A missing/legacy/stale receipt never falls back
+  // to the GHCR run or the workflow head SHA.
+  if(branch!==PROMOTION_ENVIRONMENT)
+    return fail('DEPLOYMENT_IDENTITY_MISMATCH:UNREGISTERED_PROMOTION_ENVIRONMENT');
+  if(!identityCollected)
+    return fail('DEPLOYMENT_ATTESTATION_PENDING:NO_IDENTITY_EVIDENCE');
+  const identity=evaluateCollectedPromotionIdentity(identityCollected);
+  if(!identity.ok)
+    return fail(identity.reason+(identity.message?':'+identity.message:''));
+  if(identity.evidence.source_sha!==laneSha ||
+     identity.evidence.environment_id!==PROMOTION_ENVIRONMENT)
+    return fail('DEPLOYMENT_IDENTITY_MISMATCH:IDENTITY_TARGET_DRIFT');
   return okay({issueNumbers:[...referenced].sort((a,b)=>a-b),
-    nativeMergeShas:[...native].sort()});
+    nativeMergeShas:[...native].sort(),identity:identity.evidence});
 }
 
 function read(route){
@@ -348,6 +366,70 @@ export function latestPromotionCandidateFull(pr,runs=[]){
       (b.run_attempt??0)-(a.run_attempt??0)||(b.id??0)-(a.id??0))[0]??null;
 }
 
+function promotionIdentityFailure(error){
+  const message=String(error instanceof Error?error.message:String(error??''))
+    .replace(/\s+/g,' ').slice(0,160)||'deployment identity unavailable';
+  if(/ambiguous|unbounded|invalid|unsafe|mismatch|disagree|missing|truncated|unsupported|not a |no four-role|legacy three-role/i.test(message))
+    return fail('DEPLOYMENT_IDENTITY_MISMATCH:'+message);
+  return fail('INFRA_UNAVAILABLE:'+message);
+}
+
+export function collectPromotionIdentityForQualification({
+  laneSha,environmentId=PROMOTION_ENVIRONMENT,readFn=read,gitFn=git,
+}){
+  try{
+    return collectPromotionIdentity({laneSha,environmentId,read:readFn,git:gitFn});
+  }catch(error){
+    return promotionIdentityFailure(error);
+  }
+}
+
+// Read-only evidence for the Convergence summary. It uses the canonical
+// collector/evaluator, never publishes a status or authorizes a merge. A
+// non-qualified reason is a fact about the current identity, not an error.
+export function promotionIdentityReadback({
+  laneSha,environmentId=PROMOTION_ENVIRONMENT,readFn=read,gitFn=git,
+}){
+  const collected=collectPromotionIdentityForQualification(
+    {laneSha,environmentId,readFn,gitFn});
+  if(collected.ready===false)
+    return {laneSha,environmentId,reason:collected.reason,
+      source_sha:laneSha,receipt:null};
+  const result=evaluateCollectedPromotionIdentity(collected);
+  return {
+    laneSha,environmentId,
+    reason:result.reason,
+    ...(result.message?{message:result.message}:{}),
+    ...(result.ok?{verified:true,source_sha:result.evidence.source_sha,
+      current_gitops_revision:result.evidence.current_gitops_revision,
+      receipt_gitops_revision:result.evidence.receipt_gitops_revision,
+      source_run_id:result.evidence.source_run_id,
+      source_run_attempt:result.evidence.source_run_attempt,
+      execution_id:result.evidence.execution_id,
+      observed_at:result.evidence.observed_at,
+      roles:result.evidence.roles,
+      image_digests:result.evidence.image_digests}:{
+      verified:false,source_sha:laneSha,receipt:null}),
+  };
+}
+
+// Final read before publishing a required qualification status or merging.
+// The same receipt and current GitOps revision must still be the newest
+// authenticated evidence; otherwise a stale success is never published.
+export function assertPromotionIdentityCurrent({laneSha,environmentId=PROMOTION_ENVIRONMENT,
+  expected,readFn=read,gitFn=git}){
+  let collected;
+  try{
+    collected=collectPromotionIdentity({laneSha,environmentId,read:readFn,git:gitFn});
+  }catch(error){
+    return promotionIdentityFailure(error);
+  }
+  const result=revalidatePromotionIdentity(collected,expected);
+  if(!result.ok)
+    return fail(result.reason+(result.message?':'+result.message:''));
+  return result;
+}
+
 export function qualify({action,prNumber,mainSha,laneSha,branch,
     syncRef=null,syncHeadSha=null,deployment_workflows=[],nativeAuto=false}) {
   if(!Number.isSafeInteger(prNumber)||prNumber<=0||!SHA.test(mainSha)||
@@ -438,12 +520,16 @@ export function qualify({action,prNumber,mainSha,laneSha,branch,
     authenticatedNative.push(commits[i]);
   }
   const deployRuns=deployment_workflows.flatMap(file=>getRuns('actions/workflows/'+encodeURIComponent(file)+'/runs?head_sha='+laneSha));
+  const identityCollected=collectPromotionIdentityForQualification({
+    laneSha,environmentId:branch,readFn:read,gitFn:git});
+  if(identityCollected.ready===false)return identityCollected;
   return evaluatePromotion({firstParentCommits:commits,associations,issues,
-    authenticatedNative,deployRuns,laneSha,branch,deployment_workflows});
+    authenticatedNative,deployRuns,laneSha,branch,deployment_workflows,identityCollected});
 }
 
 function selfTest(){
   const a='a'.repeat(40),b='b'.repeat(40);
+  const identity=promotionIdentityTestEvidence({laneSha:b});
   const syncHead='c'.repeat(40),syncRef='chore/staging-sync-aaaaaaaaaaaa-bbbbbbbbbbbb';
   const plan={branch:'staging',main_sha:a,sha:b,sync_ref:syncRef,sync_head_sha:syncHead};
   const pr={number:88,state:'open',draft:false,body:'Staging Convergence automated proposal (test)',mergeable:true,mergeable_state:'clean',
@@ -630,12 +716,41 @@ function selfTest(){
   assert.equal(evaluatePromotion({firstParentCommits:[a],
     associations:[[native]],issues:[],deployRuns:[deployed],laneSha:b}).reason,
     'UNATTESTED_NATIVE_STAGING_SYNC:'+a);
-  const proven=evaluatePromotion({firstParentCommits:[a],
+  const provenInput={firstParentCommits:[a],
     associations:[[native]],issues:[],authenticatedNative:[a],
-    deployRuns:[deployed],laneSha:b});
+    deployRuns:[deployed],laneSha:b};
+  const proven=evaluatePromotion({...provenInput,identityCollected:identity});
   assert.equal(proven.ready,true,'authenticated native source needs no fake Issue');
   assert.deepEqual(proven.issueNumbers,[]);
   assert.deepEqual(proven.nativeMergeShas,[a]);
+  assert.equal(proven.identity.source_sha,b);
+  assert.deepEqual(proven.identity.roles,['agent','server','ui','mcp']);
+  // GHCR success is not deployment proof. A fully accepted native source with
+  // no four-role identity receipt must remain pending, never qualified.
+  assert.equal(evaluatePromotion({...provenInput}).reason,
+    'DEPLOYMENT_ATTESTATION_PENDING:NO_IDENTITY_EVIDENCE',
+    'GHCR-only promotion cannot qualify');
+  assert.match(evaluatePromotion({...provenInput,
+    identityCollected:{present:false,reason:'DEPLOYMENT_NOT_READY'}}).reason,
+    /^DEPLOYMENT_NOT_READY/);
+  assert.match(evaluatePromotion({...provenInput,
+    identityCollected:{present:false,legacy:true,reason:'DEPLOYMENT_ATTESTATION_PENDING'}}).reason,
+    /^DEPLOYMENT_ATTESTATION_PENDING/);
+  assert.equal(evaluatePromotion({...provenInput,
+    identityCollected:promotionIdentityTestEvidence({laneSha:a})}).reason,
+    'DEPLOYMENT_IDENTITY_MISMATCH:IDENTITY_TARGET_DRIFT',
+    'a receipt for another source SHA cannot authorize this promotion');
+  assert.match(assertPromotionIdentityCurrent({laneSha:b,expected:{},
+    readFn:()=>{throw Error('HTTP 503');},gitFn:()=>''}).reason,
+    /^INFRA_UNAVAILABLE/,
+    'unavailable identity observation is non-success, never a stale Pass');
+  assert.match(collectPromotionIdentityForQualification({laneSha:b,
+    readFn:()=>{throw Error('HTTP 503');},gitFn:()=>''}).reason,
+    /^INFRA_UNAVAILABLE/);
+  assert.match(promotionIdentityReadback({laneSha:b,
+    readFn:()=>{throw Error('HTTP 503');},gitFn:()=>''}).reason,
+    /^INFRA_UNAVAILABLE/,
+    'read-only identity readback reports infra failure without authorizing merge');
   // Development velocity is not an authorization boundary. A history with
   // >90 source-bound merges must pass, while one missing proof or provenance
   // record must still prevent promotion.
@@ -645,7 +760,8 @@ function selfTest(){
     [{...native,merge_commit_sha}]);
   const largePromotion={firstParentCommits:longHistory,
     associations:longAssociations,issues:[],
-    authenticatedNative:longHistory,deployRuns:[deployed],laneSha:b};
+    authenticatedNative:longHistory,deployRuns:[deployed],laneSha:b,
+    identityCollected:identity};
   assert.equal(evaluatePromotion(largePromotion).ready,true,
     'large fully attested staging history is eligible without a count threshold');
   assert.equal(evaluatePromotion({...largePromotion,
@@ -667,7 +783,8 @@ function selfTest(){
   // convergence PR accumulated the informational backlink Refs #3399.
   const nativeLinked=evaluatePromotion({firstParentCommits:[a],
     associations:[[{...native,body:native.body+'\nRefs #3399'}]],issues:[],
-    authenticatedNative:[a],deployRuns:[deployed],laneSha:b});
+    authenticatedNative:[a],deployRuns:[deployed],laneSha:b,
+    identityCollected:identity});
   assert.equal(nativeLinked.ready,true,
     'informational native source references do not create Issue obligations');
   assert.deepEqual(nativeLinked.issueNumbers,[]);
@@ -789,5 +906,9 @@ if(process.argv[1]?.endsWith('/staging-convergence-readiness.mjs')){
     console.log(JSON.stringify(qualify({action,prNumber:Number(num),mainSha,laneSha,branch,
       syncRef:syncRef||null,syncHeadSha:syncHeadSha||null,
       deployment_workflows:deployList.split(',').filter(Boolean)})));
-  }else throw Error('usage: self-test | qualify <action> <pr> <main-sha> <lane-sha> <branch> [deploy-workflows] [sync-ref] [sync-head-sha]');
+  }else if(process.argv[2]==='identity-readback'){
+    const [laneSha,branch]=process.argv.slice(3);
+    console.log(JSON.stringify(promotionIdentityReadback({
+      laneSha,environmentId:branch||PROMOTION_ENVIRONMENT})));
+  }else throw Error('usage: self-test | qualify <action> <pr> <main-sha> <lane-sha> <branch> [deploy-workflows] [sync-ref] [sync-head-sha] | identity-readback <lane-sha> <branch>');
 }

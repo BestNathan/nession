@@ -120,12 +120,38 @@ export function deploymentRecord(binding, targetSha) {
     }
     return text;
   };
+  const identitySchema = binding.identity_schema === undefined
+    ? 1 : Number(binding.identity_schema);
+  if (![1, 2].includes(identitySchema)) {
+    throw new Error('deployment binding identity schema is invalid');
+  }
+  const roles = binding.roles === undefined
+    ? ['agent', 'server', 'ui'] : binding.roles;
+  if (!Array.isArray(roles) || roles.length === 0 ||
+      roles.some((role) => !['agent', 'server', 'ui', 'mcp'].includes(role)) ||
+      new Set(roles).size !== roles.length ||
+      !['agent', 'server', 'ui'].every((role) => roles.includes(role))) {
+    throw new Error('deployment binding roles are invalid');
+  }
+  if (identitySchema === 2) {
+    if (environment === 'staging' && !roles.includes('mcp')) {
+      throw new Error('staging deployment binding requires the mcp role');
+    }
+    if (environment !== 'staging' && roles.includes('mcp')) {
+      throw new Error('deployment binding contains an unregistered mcp role');
+    }
+  } else if (roles.length !== 3 || roles.includes('mcp')) {
+    throw new Error('legacy deployment binding must contain the core roles only');
+  }
   const digests = binding.image_digests;
   if (!digests || typeof digests !== 'object' || Array.isArray(digests)) {
     throw new Error('deployment binding image_digests must be an object');
   }
+  if (Object.keys(digests).some((role) => !roles.includes(role))) {
+    throw new Error('deployment binding contains an unknown image role');
+  }
   const imageDigests = {};
-  for (const role of ['agent', 'server', 'ui']) {
+  for (const role of roles) {
     const value = String(digests[role] ?? '');
     if (!/^sha256:[0-9a-f]{64}$/.test(value)) {
       throw new Error(role + ' deployment image digest is not immutable');
@@ -137,6 +163,8 @@ export function deploymentRecord(binding, targetSha) {
     deployed_source_sha: exact(targetSha, 40, 'deployed source SHA'),
     attestation_execution_id: exact(binding.attestation_execution_id, 64, 'attestation_execution_id'),
     gitops_revision: exact(binding.gitops_revision, 40, 'gitops_revision'),
+    identity_schema: identitySchema,
+    roles: [...roles],
     image_digests: imageDigests,
   };
 }
