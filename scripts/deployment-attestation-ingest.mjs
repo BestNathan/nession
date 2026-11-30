@@ -14,9 +14,31 @@ export const REPOSITORY = 'BestNathan/nession';
 export const WORKFLOW_NAME = 'Deploy / Identity';
 export const WORKFLOW_PATH = '.github/workflows/deploy-identity.yml';
 export const ARTIFACT_PREFIX = 'nession-deployment-attestation-';
+const IDENTITY_RUN_NAME = /^Deploy \/ Identity \((staging|staging-01)\)$/;
+const IDENTITY_ENVIRONMENTS = Object.freeze(['staging', 'staging-01']);
 const SHA = /^[0-9a-f]{40}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const ENVIRONMENT = /^[a-z][a-z0-9-]{0,62}$/;
+
+// GitHub exposes the workflow `run-name` as workflow_run.name. The canonical
+// Deploy / Identity workflow sets `Deploy / Identity (<environment>)`, while
+// older runs carry the bare workflow name. Both are accepted only when the
+// name is exact; the environment, when present, is bound to the artifact and
+// receipt environment.
+export function identityRunEnvironment(runName) {
+  const name = String(runName ?? '');
+  if (name === WORKFLOW_NAME) return null;
+  const match = IDENTITY_RUN_NAME.exec(name);
+  if (!match || !IDENTITY_ENVIRONMENTS.includes(match[1])) {
+    fail('unexpected deployment identity workflow name: ' + name);
+  }
+  return match[1];
+}
+
+export function isIdentityWorkflowRunName(runName) {
+  const name = String(runName ?? '');
+  return name === WORKFLOW_NAME || IDENTITY_RUN_NAME.test(name);
+}
 
 function fail(message) {
   throw new Error(message);
@@ -48,9 +70,10 @@ function digest(text) {
 // source workflow only observes; this ingester alone can write the store.
 export function sourceRunIdentity(event, repository = REPOSITORY) {
   const run = event?.workflow_run;
-  if (!run || run.name !== WORKFLOW_NAME) {
+  if (!run || !isIdentityWorkflowRunName(run.name)) {
     throw new Error('expected a completed ' + WORKFLOW_NAME + ' workflow_run event');
   }
+  const runEnvironment = identityRunEnvironment(run.name);
   if (run.status !== 'completed' || run.conclusion !== 'success') {
     throw new Error('source deployment identity run has no successful terminal conclusion');
   }
@@ -78,12 +101,13 @@ export function sourceRunIdentity(event, repository = REPOSITORY) {
     event: eventName,
     head_sha: sha(run.head_sha, 'workflow_run.head_sha'),
     head_branch: branch,
+    run_environment: runEnvironment,
   };
 }
 
 // The artifact name is GitHub-owned metadata, so it is an independent binding
 // of the environment that the receipt claims.
-export function assertArtifactBoundReceipt(receipt, artifactName) {
+export function assertArtifactBoundReceipt(receipt, artifactName, source = null) {
   const item = validateAttestation(receipt);
   const name = singleLine(artifactName, 'artifact name');
   if (!name.startsWith(ARTIFACT_PREFIX)) {
@@ -93,6 +117,12 @@ export function assertArtifactBoundReceipt(receipt, artifactName) {
   if (!ENVIRONMENT.test(environment)) fail('artifact name has an invalid environment');
   if (environment !== item.environment_id) {
     throw new Error('artifact environment disagrees with the attestation receipt');
+  }
+  if (source !== null) {
+    const verified = validateVerifiedSource(source);
+    if (verified.run_environment && verified.run_environment !== item.environment_id) {
+      throw new Error('source run-name environment disagrees with the attestation receipt');
+    }
   }
   return item;
 }
@@ -106,6 +136,13 @@ function validateVerifiedSource(source, repository = REPOSITORY) {
   }
   const branch = singleLine(source.head_branch, 'verified source branch');
   if (branch !== 'main') fail('verified source branch must be main');
+  let runEnvironment = null;
+  if (source.run_environment !== undefined && source.run_environment !== null) {
+    if (!IDENTITY_ENVIRONMENTS.includes(source.run_environment)) {
+      fail('verified source run environment is invalid');
+    }
+    runEnvironment = source.run_environment;
+  }
   return {
     repository,
     run_id: positiveInt(source.run_id, 'verified source run_id'),
@@ -114,6 +151,7 @@ function validateVerifiedSource(source, repository = REPOSITORY) {
     event,
     head_sha: sha(source.head_sha, 'verified source head_sha'),
     head_branch: branch,
+    ...(runEnvironment ? { run_environment: runEnvironment } : {}),
   };
 }
 
@@ -138,6 +176,7 @@ export function executionIdentity(item, source) {
     })),
     source_run_id: source.run_id,
     source_run_attempt: source.run_attempt,
+    ...(source.run_environment ? { source_run_environment: source.run_environment } : {}),
     // A versioned four-role receipt binds its role contract and trusted build
     // source as part of the immutable execution identity. Legacy three-role
     // records omit both fields and keep their historical execution IDs.
@@ -169,6 +208,9 @@ export function indexPath(item, source) {
 export function enrichReceipt(receipt, { source, workflowUrl, recordPath: durablePath }) {
   const item = validateAttestation(receipt);
   const verified = validateVerifiedSource(source);
+  if (verified.run_environment && verified.run_environment !== item.environment_id) {
+    fail('source run-name environment disagrees with the attestation receipt');
+  }
   const path = singleLine(durablePath, 'record path');
   if (path !== recordPath(item, verified)) fail('record path differs from the canonical path');
   return {
@@ -429,6 +471,50 @@ function selfTest() {
     images: FOUR_ROLE_FIXTURE.images.slice(0, 3),
   }, fourArtifact), /missing the mcp image/);
 
+  // #4798: GitHub exposes the workflow run-name as workflow_run.name. The
+  // exact environment run-name is accepted and bound to the receipt, while an
+  // invalid or cross-lane name never becomes a legacy bare-name success.
+  const stagedEvent = eventFixture({ name: 'Deploy / Identity (staging)' });
+  const stagedSource = sourceRunIdentity(stagedEvent);
+  assert.equal(stagedSource.run_environment, 'staging');
+  assert.equal(isIdentityWorkflowRunName('Deploy / Identity'), true);
+  assert.equal(isIdentityWorkflowRunName('Deploy / Identity (staging)'), true);
+  assert.equal(isIdentityWorkflowRunName('Deploy / Identity (staging-01)'), true);
+  assert.equal(isIdentityWorkflowRunName('Deploy / Identity (staging) extra'), false);
+  assert.equal(isIdentityWorkflowRunName('Deploy / Identity (production)'), false);
+  assert.throws(() => sourceRunIdentity(eventFixture({ name: 'Deploy / Identity (production)' })),
+    /expected a completed/);
+  assert.equal(sourceRunIdentity(eventFixture({ name: 'Deploy / Identity (staging-01)' })).run_environment,
+    'staging-01');
+  const staging01Source = sourceRunIdentity(
+    eventFixture({ name: 'Deploy / Identity (staging-01)' }));
+  assert.throws(() => assertArtifactBoundReceipt(FOUR_ROLE_FIXTURE, fourArtifact,
+    staging01Source), /run-name environment disagrees/);
+  assert.throws(() => enrichReceipt(FOUR_ROLE_FIXTURE, {
+    source: staging01Source,
+    workflowUrl: 'https://github.com/' + REPOSITORY + '/actions/runs/40118354470',
+    recordPath: fourPath,
+  }), /run-name environment disagrees/);
+  const stagedEnriched = enrichReceipt(FOUR_ROLE_FIXTURE, {
+    source: stagedSource,
+    workflowUrl: 'https://github.com/' + REPOSITORY + '/actions/runs/40118354470',
+    recordPath: fourPath,
+  });
+  assert.equal(validateStoredRecord(stagedEnriched).source.run_environment, 'staging');
+  assert.notEqual(stagedEnriched.execution_id, fourEnriched.execution_id,
+    'run-name environment is part of the immutable source identity');
+  assert.throws(() => validateStoredRecord({
+    ...stagedEnriched,
+    provenance: {
+      ...stagedEnriched.provenance,
+      verified_source: {
+        ...stagedEnriched.provenance.verified_source,
+        run_environment: 'staging-01',
+      },
+    },
+  }), /execution_id does not match|run-name environment/);
+
+
   // The remote observation is part of the SAME authenticated, immutable
   // deployment record. Older records retain their historical execution IDs;
   // a copied/tampered sample cannot silently gain independent authority.
@@ -499,7 +585,7 @@ function main() {
   if (command === 'attest') {
     const receipt = readJson(process.argv[3], 'receipt');
     const source = sourceRunIdentity(readJson(process.argv[5] || process.env.GITHUB_EVENT_PATH, 'event'));
-    const item = assertArtifactBoundReceipt(receipt, process.argv[4]);
+    const item = assertArtifactBoundReceipt(receipt, process.argv[4], source);
     process.stdout.write(recordPath(item, source) + '\n');
     return;
   }
@@ -511,7 +597,7 @@ function main() {
     const durablePath = process.argv[7];
     const event = readJson(process.argv[8] || process.env.GITHUB_EVENT_PATH, 'event');
     const source = sourceRunIdentity(event);
-    assertArtifactBoundReceipt(receipt, artifact);
+    assertArtifactBoundReceipt(receipt, artifact, source);
     const enriched = enrichReceipt(receipt, { source, workflowUrl, recordPath: durablePath });
     fs.writeFileSync(output, JSON.stringify(enriched, null, 2) + '\n');
     return;

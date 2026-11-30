@@ -10,7 +10,9 @@ import {
   parseEnvironmentContract,
   validateAttestation,
 } from './deployment-identity-policy.mjs';
-import { enrichReceipt, validateStoredRecord } from './deployment-attestation-ingest.mjs';
+import { enrichReceipt, identityRunEnvironment as identityRunNameEnvironment,
+  isIdentityWorkflowRunName, validateStoredRecord }
+  from './deployment-attestation-ingest.mjs';
 import { validateRunIndex } from './run-record-index-contract.mjs';
 
 export const PROMOTION_ENVIRONMENT = 'staging';
@@ -259,13 +261,24 @@ export function evaluatePromotionIdentity({
   }
   try {
     trustedRunIdentity(sourceRun, stored.source, {
-      name: IDENTITY_WORKFLOW, path: IDENTITY_PATH, branch: 'main',
+      path: IDENTITY_PATH, branch: 'main',
       event: ['workflow_dispatch', 'workflow_run'],
     });
+    if (!isIdentityWorkflowRunName(sourceRun.name)) {
+      fail('trusted source run workflow name mismatch');
+    }
+    const nameEnvironment = identityRunNameEnvironment(sourceRun.name);
+    if (nameEnvironment && nameEnvironment !== environmentId) {
+      fail('deployment identity run-name environment disagrees with the promotion lane');
+    }
     if (sourceRun.event !== stored.source.event ||
         sourceRun.workflow_id !== stored.source.workflow_id ||
         sourceRun.head_sha !== stored.source.head_sha) {
       fail('deployment identity run event/workflow/head disagrees with the store receipt');
+    }
+    if (stored.source.run_environment &&
+        stored.source.run_environment !== environmentId) {
+      fail('stored deployment identity run-name environment disagrees with the promotion lane');
     }
     const sourceTitle = String(sourceRun.display_title ?? sourceRun.run_name ?? '');
     const sourceEnvironment = /^Deploy \/ Identity \((staging|staging-01)\)$/.exec(sourceTitle)?.[1];
@@ -866,6 +879,31 @@ export function selfTest() {
   assert.equal(positive.reason, 'QUALIFIED');
   assert.deepEqual(positive.evidence.roles, ['agent', 'server', 'ui', 'mcp']);
   assert.equal(positive.evidence.image_digests.mcp, 'sha256:' + '4'.repeat(64));
+
+  // #4798: workflow_run.name is the run-name when the workflow sets one.
+  // The exact environment run-name is accepted; a cross-lane or invalid name
+  // is not a legacy bare-name success.
+  const named = evidenceFixture();
+  named.sourceRun.name = 'Deploy / Identity (staging)';
+  named.sourceRun.display_title = 'Deploy / Identity (staging)';
+  assert.equal(evaluatePromotionIdentity(named).ok, true);
+  const crossLane = evidenceFixture();
+  crossLane.sourceRun.name = 'Deploy / Identity (staging-01)';
+  crossLane.sourceRun.display_title = 'Deploy / Identity (staging-01)';
+  assert.equal(evaluatePromotionIdentity(crossLane).reason,
+    'DEPLOYMENT_IDENTITY_MISMATCH');
+  const invalidName = evidenceFixture();
+  invalidName.sourceRun.name = 'Deploy / Identity (staging) extra';
+  invalidName.sourceRun.display_title = invalidName.sourceRun.name;
+  assert.equal(evaluatePromotionIdentity(invalidName).reason,
+    'DEPLOYMENT_IDENTITY_MISMATCH');
+  const storedLane = evidenceFixture();
+  storedLane.sourceRun.name = 'Deploy / Identity (staging-01)';
+  storedLane.sourceRun.display_title = 'Deploy / Identity (staging-01)';
+  storedLane.receipt.provenance.verified_source.run_environment = 'staging-01';
+  storedLane.receipt.execution_id = '9'.repeat(64);
+  assert.equal(evaluatePromotionIdentity(storedLane).reason,
+    'DEPLOYMENT_IDENTITY_MISMATCH');
 
   const rejected = (mutate, reason) => {
     const evidence = evidenceFixture();
