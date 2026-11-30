@@ -13,6 +13,7 @@ import { extractSection, isAcceptanceIssue, parseAcceptanceReport, parsePreMerge
 import { artifactEvidence, validateArtifactEvidence } from './run-record-artifact-evidence.mjs';
 import { makeRunIndex } from './run-record-index-contract.mjs';
 import { enrichReceipt, validateStoredRecord } from './deployment-attestation-ingest.mjs';
+import { requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
 
 const RESULTS = new Set(['Pass', 'Fail', 'Pending', 'Error']);
 const STAGES = new Set(['pr', 'pre-merge', 'staging', 'post-merge']); // legacy record reads only
@@ -92,14 +93,35 @@ export function validateCaseRecord(raw) {
     const attestationExecutionId = sha(
       block.attestation_execution_id, 64, 'attestation_execution_id');
     const gitopsRevision = sha(block.gitops_revision, 40, 'gitops_revision');
+    const identitySchema = block.identity_schema === undefined
+      ? 1 : Number(block.identity_schema);
+    if (![1, 2].includes(identitySchema)) {
+      throw new Error('deployment identity_schema is invalid');
+    }
+    let roles;
+    if (identitySchema === 2) {
+      roles = requiredRolesForEnvironment(environmentId);
+      if (block.roles !== undefined &&
+          (!Array.isArray(block.roles) || block.roles.length !== roles.length ||
+            !roles.every((role) => block.roles.includes(role)))) {
+        throw new Error('deployment roles do not match the registered environment contract');
+      }
+    } else {
+      if (block.roles !== undefined &&
+          (!Array.isArray(block.roles) || block.roles.length !== DEPLOYMENT_ROLES.length ||
+            !DEPLOYMENT_ROLES.every((role) => block.roles.includes(role)))) {
+        throw new Error('legacy deployment binding must contain the core roles only');
+      }
+      roles = [...DEPLOYMENT_ROLES];
+    }
     const digests = block.image_digests;
     if (!digests || typeof digests !== 'object' || Array.isArray(digests)) {
       throw new Error('deployment image_digests must be an object');
     }
-    const unknown = Object.keys(digests).filter((role) => !DEPLOYMENT_ROLES.includes(role));
+    const unknown = Object.keys(digests).filter((role) => !roles.includes(role));
     if (unknown.length) throw new Error('unknown deployment image role');
     const normalized = {};
-    for (const role of DEPLOYMENT_ROLES) {
+    for (const role of roles) {
       const value = String(digests[role] ?? '');
       if (!IMAGE_DIGEST.test(value)) {
         throw new Error(role + ' deployment image digest is not immutable');
@@ -111,6 +133,7 @@ export function validateCaseRecord(raw) {
       deployed_source_sha: targetSha,
       attestation_execution_id: attestationExecutionId,
       gitops_revision: gitopsRevision,
+      ...(identitySchema === 2 ? { identity_schema: 2, roles: [...roles] } : {}),
       image_digests: normalized,
     };
   }
@@ -868,7 +891,18 @@ export function verifyDeployedProof(item, deploymentRecords) {
   if (receipt.gitops_revision !== item.deployment.gitops_revision) {
     throw new Error('deployed Case GitOps revision disagrees with the attestation');
   }
-  for (const role of ['agent', 'server', 'ui']) {
+  const roles = item.deployment.identity_schema === 2
+    ? item.deployment.roles : [...DEPLOYMENT_ROLES];
+  if (item.deployment.identity_schema === 2) {
+    const receiptRoles = receipt.role_contract?.roles;
+    if (!Array.isArray(receiptRoles) || receiptRoles.length !== roles.length ||
+        !roles.every((role) => receiptRoles.includes(role))) {
+      throw new Error('deployed Case role contract disagrees with the attestation');
+    }
+  } else if (receipt.role_contract !== undefined) {
+    throw new Error('deployed Case legacy binding cannot use a versioned role contract');
+  }
+  for (const role of roles) {
     const digest = receipt.images.find((image) => image.role === role)?.digest;
     if (digest !== item.deployment.image_digests[role]) {
       throw new Error(role + ' deployed Case digest disagrees with the attestation');
@@ -879,6 +913,8 @@ export function verifyDeployedProof(item, deploymentRecords) {
     attested: true,
     attestation_execution_id: matches[0].execution_id,
     gitops_revision: receipt.gitops_revision,
+    ...(item.deployment.identity_schema === 2
+      ? { identity_schema: 2, roles: [...roles] } : {}),
     image_digests: Object.fromEntries(receipt.images.map((image) => [image.role, image.digest])),
   };
 }

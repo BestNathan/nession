@@ -138,6 +138,11 @@ export function executionIdentity(item, source) {
     })),
     source_run_id: source.run_id,
     source_run_attempt: source.run_attempt,
+    // A versioned four-role receipt binds its role contract and trusted build
+    // source as part of the immutable execution identity. Legacy three-role
+    // records omit both fields and keep their historical execution IDs.
+    ...(item.role_contract ? { role_contract: item.role_contract } : {}),
+    ...(item.build ? { build: item.build } : {}),
     // Keep legacy execution IDs byte-identical; only new observation-bearing
     // attestation runs extend the trusted immutable identity.
     ...(item.remote_observation ? { remote_observation: item.remote_observation } : {}),
@@ -248,6 +253,62 @@ const RECEIPT_FIXTURE = {
   })),
 };
 
+const FOUR_ROLE_FIXTURE = {
+  schema_version: 2,
+  kind: 'nession_deployment_attestation',
+  status: 'Attested',
+  environment_id: 'staging',
+  namespace: 'nession',
+  cluster_context: 'ci',
+  gitops_revision: 'b'.repeat(40),
+  observed_at: '2026-10-25T01:00:00Z',
+  source_sha: 'abcdef1' + 'a'.repeat(33),
+  role_contract: {
+    schema_version: 1,
+    roles: ['agent', 'server', 'ui', 'mcp'],
+    overlays: [
+      'environments/staging/nession/kustomization.yaml',
+      'environments/staging/mcp/kustomization.yaml',
+      'environments/staging/mcp/deployment.yaml',
+    ],
+  },
+  build: {
+    schema_version: 1,
+    kind: 'nession_staging_build_source',
+    repository: REPOSITORY,
+    run_id: 46442568175,
+    run_attempt: 1,
+    workflow_id: 42,
+    event: 'push',
+    head_branch: 'staging',
+    head_sha: 'abcdef1' + 'a'.repeat(33),
+    path: '.github/workflows/release-staging.yml',
+    artifact_id: 123456,
+    artifact_name: 'nession-build-provenance',
+    artifact_digest: 'sha256:' + 'e'.repeat(64),
+    provenance_sha256: 'f'.repeat(64),
+  },
+  images: ['agent', 'server', 'ui', 'mcp'].map((role, index) => ({
+    role,
+    repository: 'ghcr.io/bestnathan/nession',
+    declared_repository: 'ghcr.io/bestnathan/nession',
+    tag: role + '-abcdef1',
+    digest: 'sha256:' + String(index + 1).repeat(64),
+  })),
+  workloads: ['agent', 'server', 'ui', 'mcp'].map((role, index) => ({
+    role,
+    name: role === 'mcp' ? 'nession-mcp-staging' : 'nession-' + role + '-staging',
+    namespace: 'nession',
+    uid: 'uid-' + role,
+    generation: 3,
+    observed_generation: 3,
+    ready: true,
+    image: 'ghcr.io/bestnathan/nession:' + role + '-abcdef1',
+    image_id: 'ghcr.io/bestnathan/nession@sha256:' + String(index + 1).repeat(64),
+    digest: 'sha256:' + String(index + 1).repeat(64),
+  })),
+};
+
 function eventFixture(overrides = {}) {
   return {
     workflow_run: {
@@ -332,6 +393,41 @@ function selfTest() {
     ...enriched,
     provenance: { ...enriched.provenance, source_record_sha256: 'e'.repeat(64) },
   }), /source digest disagrees/);
+
+  // A versioned Staging receipt binds all four roles, both GitOps overlays and
+  // the trusted build source in the same immutable execution identity.
+  const fourArtifact = ARTIFACT_PREFIX + 'staging';
+  const fourItem = assertArtifactBoundReceipt(FOUR_ROLE_FIXTURE, fourArtifact);
+  assert.deepEqual(fourItem.role_contract.roles, ['agent', 'server', 'ui', 'mcp']);
+  assert.equal(fourItem.workloads.length, 4);
+  const fourPath = recordPath(fourItem, source);
+  assert.equal(fourPath, 'runs/2026-10-25/40118354470-1/deployment/staging.json');
+  const fourEnriched = enrichReceipt(FOUR_ROLE_FIXTURE, {
+    source,
+    workflowUrl: 'https://github.com/' + REPOSITORY + '/actions/runs/40118354470',
+    recordPath: fourPath,
+  });
+  const fourStored = validateStoredRecord(fourEnriched);
+  assert.equal(fourStored.item.role_contract.roles.length, 4);
+  const fourIndex = indexRecord(fourEnriched);
+  assert.equal(validateRunIndex(fourIndex).environment_id, 'staging');
+  assert.equal(fourIndex.target_sha, fourItem.source_sha);
+  assert.notEqual(fourEnriched.execution_id, enriched.execution_id,
+    'four-role and legacy three-role receipts must not share an execution ID');
+  const changedContract = structuredClone(fourEnriched);
+  changedContract.role_contract.roles = ['agent', 'server', 'ui'];
+  assert.throws(() => validateStoredRecord(changedContract),
+    /role contract does not match|execution_id does not match|missing the mcp/);
+  const changedBuild = structuredClone(fourEnriched);
+  changedBuild.build.provenance_sha256 = '0'.repeat(64);
+  assert.throws(() => validateStoredRecord(changedBuild),
+    /execution_id does not match|source digest disagrees/);
+  assert.throws(() => assertArtifactBoundReceipt(FOUR_ROLE_FIXTURE, ARTIFACT_PREFIX + 'staging-01'),
+    /artifact environment disagrees/);
+  assert.throws(() => assertArtifactBoundReceipt({
+    ...FOUR_ROLE_FIXTURE,
+    images: FOUR_ROLE_FIXTURE.images.slice(0, 3),
+  }, fourArtifact), /missing the mcp image/);
 
   // The remote observation is part of the SAME authenticated, immutable
   // deployment record. Older records retain their historical execution IDs;

@@ -11,7 +11,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { attestFromObservations } from './deployment-identity-collect.mjs';
 import {
-  ROLES, validateAttestation, validateRemoteStagingObservation,
+  requiredRolesForEnvironment, validateAttestation, validateRemoteStagingObservation,
 } from './deployment-identity-policy.mjs';
 
 function fail(message) { throw new Error(message); }
@@ -22,6 +22,12 @@ function required(args, key) {
     fail('missing --' + key);
   }
   return args[index + 1];
+}
+
+function optional(args, key) {
+  const index = args.indexOf('--' + key);
+  return index < 0 || index >= args.length - 1 || args[index + 1].startsWith('--')
+    ? null : args[index + 1];
 }
 
 function jsonFile(file, label) {
@@ -54,7 +60,8 @@ export function boundedSample(attestation, observed, at, offsetMs) {
   for (const key of ['environment_id', 'source_sha', 'gitops_revision', 'namespace', 'cluster_context']) {
     if (baseline[key] !== live[key]) fail('remote-staging sample deployment identity drift: ' + key);
   }
-  for (const role of ROLES) {
+  const roles = baseline.role_contract?.roles ?? baseline.workloads.map((w) => w.role);
+  for (const role of roles) {
     const expected = baseline.workloads.find((w) => w.role === role);
     const actual = live.workloads.find((w) => w.role === role);
     if (!actual || !expected || actual.uid !== expected.uid ||
@@ -66,7 +73,7 @@ export function boundedSample(attestation, observed, at, offsetMs) {
   }
   return {
     at, offset_ms: offsetMs,
-    workloads: ROLES.map((role) => {
+    workloads: roles.map((role) => {
       const w = live.workloads.find((entry) => entry.role === role);
       return { role, uid: w.uid, generation: w.generation,
         observed_generation: w.observed_generation, digest: w.digest, ready: true };
@@ -75,7 +82,8 @@ export function boundedSample(attestation, observed, at, offsetMs) {
 }
 
 export async function collectRemoteStaging({
-  attestation, overlayPath, overlayText, gitopsRevision, provenance,
+  attestation, overlayPath, overlayText, supplementalOverlays = [],
+  gitopsRevision, provenance,
   read = kubectlJSON, wait = sleep, clock = () => new Date().toISOString(),
   monotonic = () => performance.now(),
 }) {
@@ -92,7 +100,9 @@ export async function collectRemoteStaging({
     const pods = await read(initial.namespace, 'pods');
     const timestamp = clock();
     const live = attestFromObservations({
-      overlayPath, overlayText, gitopsRevision, provenance,
+      overlayPath, overlayText, supplementalOverlays, gitopsRevision, provenance,
+      buildSource: initial.build ?? null,
+      provenanceSha256: initial.build?.provenance_sha256 ?? null,
       environmentId: initial.environment_id,
       clusterContext: initial.cluster_context, observedAt: timestamp,
       deployments, pods,
@@ -110,24 +120,53 @@ export async function collectRemoteStaging({
   return validateAttestation({ ...initial, remote_observation: remote });
 }
 
-function testFixture() {
+function testFixture({ roles = ['agent', 'server', 'ui'], contract = null, build = null } = {}) {
   const source = 'a'.repeat(40);
   const repository = 'ghcr.io/bestnathan/nession';
-  const images = ROLES.map((role, i) => ({
+  const images = roles.map((role, i) => ({
     role, repository, declared_repository: repository, tag: role + '-' + source.slice(0, 7),
     digest: 'sha256:' + String(i + 1).repeat(64),
   }));
   return validateAttestation({
-    schema_version: 1, kind: 'nession_deployment_attestation', status: 'Attested',
+    schema_version: contract ? 2 : 1, kind: 'nession_deployment_attestation', status: 'Attested',
     environment_id: 'staging', namespace: 'nession', cluster_context: 'ci',
     gitops_revision: 'b'.repeat(40), observed_at: '2026-11-09T02:00:00.000Z',
-    source_sha: source, images,
+    source_sha: source, ...(contract ? { role_contract: contract } : {}),
+    ...(build ? { build } : {}),
+    images,
     workloads: images.map((img) => ({
-      role: img.role, name: 'nession-' + img.role + '-staging', namespace: 'nession',
+      role: img.role,
+      name: img.role === 'mcp' ? 'nession-mcp-staging' : 'nession-' + img.role + '-staging',
+      namespace: 'nession',
       uid: 'uid-' + img.role, generation: 2, observed_generation: 2, ready: true,
       image: repository + ':' + img.tag, image_id: repository + '@' + img.digest,
       digest: img.digest,
     })),
+  });
+}
+
+function fourRoleFixture() {
+  const source = 'a'.repeat(40);
+  return testFixture({
+    roles: ['agent', 'server', 'ui', 'mcp'],
+    contract: {
+      schema_version: 1,
+      roles: ['agent', 'server', 'ui', 'mcp'],
+      overlays: [
+        'environments/staging/nession/kustomization.yaml',
+        'environments/staging/mcp/kustomization.yaml',
+        'environments/staging/mcp/deployment.yaml',
+      ],
+    },
+    build: {
+      schema_version: 1, kind: 'nession_staging_build_source',
+      repository: 'BestNathan/nession', run_id: 1, run_attempt: 1, workflow_id: 2,
+      event: 'push', head_branch: 'staging', head_sha: source,
+      path: '.github/workflows/release-staging.yml', artifact_id: 3,
+      artifact_name: 'nession-build-provenance',
+      artifact_digest: 'sha256:' + 'e'.repeat(64),
+      provenance_sha256: 'f'.repeat(64),
+    },
   });
 }
 
@@ -174,6 +213,15 @@ function selfTest() {
   }, '2026-11-09T02:00:01.000Z', 100), /no longer matches/);
   assert.equal(validateAttestation(initial).remote_observation, undefined,
     'legacy deployment attestations must remain readable');
+  const fourRole = fourRoleFixture();
+  assert.equal(fourRole.role_contract.roles.length, 4);
+  const fourSample = boundedSample(fourRole, fourRole, '2026-11-09T02:00:01.000Z', 100);
+  assert.deepEqual(fourSample.workloads.map((w) => w.role), ['agent', 'server', 'ui', 'mcp']);
+  assert.throws(() => boundedSample(fourRole, {
+    ...fourRole,
+    workloads: fourRole.workloads.map((w) =>
+      w.role === 'mcp' ? { ...w, uid: 'different-pod' } : w),
+  }, '2026-11-09T02:00:01.000Z', 100), /mcp/);
   console.log('remote-staging observation: bound UTC/monotonic/UID/digest, zero verdict, redaction and drift negatives passed');
 }
 
@@ -188,10 +236,27 @@ async function main() {
   if (!path.isAbsolute(attestationFile) || out !== attestationFile) {
     fail('collector can only replace its own absolute attestation file');
   }
+  const initial = jsonFile(attestationFile, 'attestation');
+  const requiredRoles = requiredRolesForEnvironment(initial.environment_id);
+  const supplementalOverlays = requiredRoles.includes('mcp') ? [{
+    role: 'mcp',
+    kustomizationPath: required(args, 'mcp-overlay-path'),
+    kustomizationText: fs.readFileSync(required(args, 'mcp-overlay'), 'utf8'),
+    deploymentPath: required(args, 'mcp-deployment-path'),
+    deploymentText: fs.readFileSync(required(args, 'mcp-deployment'), 'utf8'),
+  }] : [];
+  if (!requiredRoles.includes('mcp')) {
+    for (const key of ['mcp-overlay-path', 'mcp-overlay', 'mcp-deployment-path', 'mcp-deployment']) {
+      if (optional(args, key) !== null) {
+        fail('MCP supplemental observation is not registered for environment ' + initial.environment_id);
+      }
+    }
+  }
   const final = await collectRemoteStaging({
-    attestation: jsonFile(attestationFile, 'attestation'),
+    attestation: initial,
     overlayPath: required(args, 'overlay-path'),
     overlayText: fs.readFileSync(required(args, 'overlay'), 'utf8'),
+    supplementalOverlays,
     gitopsRevision: required(args, 'gitops-revision'),
     provenance: jsonFile(required(args, 'provenance'), 'provenance'),
   });
