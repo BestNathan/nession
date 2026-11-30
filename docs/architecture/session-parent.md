@@ -85,10 +85,10 @@ The Agent's existing environment composition injects four reserved variables
 into the initial process (native and managed launch paths):
 
 ```text
-NESSSION_SESSION_ID
-NESSSION_SESSION_INSTANCE_ID
-NESSSION_PARENT_SESSION_ID              (only with a declared parent)
-NESSSION_PARENT_SESSION_INSTANCE_ID     (only with a declared parent)
+NESSION_SESSION_ID
+NESSION_SESSION_INSTANCE_ID
+NESSION_PARENT_SESSION_ID              (only with a declared parent)
+NESSION_PARENT_SESSION_INSTANCE_ID     (only with a declared parent)
 ```
 
 These are **context, not credentials**. They are pushed after the caller's ENV

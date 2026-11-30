@@ -45,9 +45,9 @@ Nession never relies on the user's default tmux server.
   `@nession_parent_session_instance_id` tmux options inside the create's
   required post-create phase. Never resolve a remote parent by name, never
   create a reverse index, and never grant the child access to the parent.
-- Inject the reserved context `NESSSION_SESSION_ID`,
-  `NESSSION_SESSION_INSTANCE_ID` and, only with a declared parent,
-  `NESSSION_PARENT_SESSION_ID` / `NESSSION_PARENT_SESSION_INSTANCE_ID` through
+- Inject the reserved context `NESSION_SESSION_ID`,
+  `NESSION_SESSION_INSTANCE_ID` and, only with a declared parent,
+  `NESSION_PARENT_SESSION_ID` / `NESSION_PARENT_SESSION_INSTANCE_ID` through
   the existing launch environment composition. They are context, not
   credentials; the Environment profile policy reserves them and reapply cannot
   overwrite them. Inherited values are withheld from every new incarnation.

@@ -599,7 +599,7 @@ impl SessionManager {
 
     /// Bind this manager to the Agent's stable id (#4729).
     ///
-    /// The create's Session identity context (`NESSSION_SESSION_ID`) uses the
+    /// The create's Session identity context (`NESSION_SESSION_ID`) uses the
     /// canonical `<agent_id>:<session_name>` address; without a configured id
     /// the address falls back to the bare Session name.
     pub fn with_agent_id(mut self, agent_id: impl Into<String>) -> Self {
