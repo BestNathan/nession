@@ -13,6 +13,7 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 portable-pty.workspace = true
+sha2.workspace = true
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

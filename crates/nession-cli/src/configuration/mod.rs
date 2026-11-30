@@ -291,6 +291,8 @@ pub enum FieldKind {
     OptionalStringList,
     LogLevel,
     LogRotation,
+    /// `none` or `allowlist` for tmux discovery admission.
+    DiscoveryAdmission,
 }
 
 /// One editable field: its dotted key and typed value shape.
@@ -376,6 +378,50 @@ pub const AGENT_FIELDS: &[FieldSpec] = &[
     FieldSpec {
         key: "tmux_socket_path",
         kind: FieldKind::OptionalString,
+    },
+    FieldSpec {
+        key: "tmux.discovery.enabled",
+        kind: FieldKind::Bool,
+    },
+    FieldSpec {
+        key: "tmux.discovery.extra_socket_paths",
+        kind: FieldKind::StringList,
+    },
+    FieldSpec {
+        key: "tmux.discovery.exclude_socket_paths",
+        kind: FieldKind::StringList,
+    },
+    FieldSpec {
+        key: "tmux.discovery.admission",
+        kind: FieldKind::DiscoveryAdmission,
+    },
+    FieldSpec {
+        key: "tmux.discovery.allow_socket_paths",
+        kind: FieldKind::StringList,
+    },
+    FieldSpec {
+        key: "tmux.discovery.scan_interval_secs",
+        kind: FieldKind::U64,
+    },
+    FieldSpec {
+        key: "tmux.discovery.inventory_interval_secs",
+        kind: FieldKind::U64,
+    },
+    FieldSpec {
+        key: "tmux.discovery.max_candidates",
+        kind: FieldKind::UsizeNonZero,
+    },
+    FieldSpec {
+        key: "tmux.discovery.max_concurrent_probes",
+        kind: FieldKind::UsizeNonZero,
+    },
+    FieldSpec {
+        key: "tmux.discovery.probe_timeout_ms",
+        kind: FieldKind::U64,
+    },
+    FieldSpec {
+        key: "tmux.discovery.scan_budget_ms",
+        kind: FieldKind::U64,
     },
     FieldSpec {
         key: "erofs.storage_dir",
@@ -986,6 +1032,14 @@ fn apply_field(document: &mut toml_edit::DocumentMut, spec: &FieldSpec, value: &
             }
             string_list_item(value)?
         }
+        FieldKind::DiscoveryAdmission => {
+            let parsed = match value.to_ascii_lowercase().as_str() {
+                "none" => "none",
+                "allowlist" => "allowlist",
+                other => anyhow::bail!("expected 'none' or 'allowlist', got '{other}'"),
+            };
+            toml_edit::value(parsed)
+        }
     };
 
     set_path(document, spec.key, item)
@@ -1139,6 +1193,7 @@ mod tests {
                 && *key != "erofs"
                 && *key != "registry"
                 && *key != "session_env"
+                && *key != "tmux"
         }) {
             assert!(
                 AGENT_FIELDS.iter().any(|field| field.key == key),
@@ -1195,6 +1250,21 @@ mod tests {
             .expect("agent mcp table");
         for key in agent_mcp.keys() {
             let dotted = format!("mcp.{key}");
+            assert!(
+                AGENT_FIELDS.iter().any(|field| field.key == dotted),
+                "AgentConfig field '{dotted}' is missing from AGENT_FIELDS"
+            );
+        }
+        let agent_tmux = agent_table
+            .get("tmux")
+            .and_then(toml::Value::as_table)
+            .expect("agent tmux table");
+        let agent_discovery = agent_tmux
+            .get("discovery")
+            .and_then(toml::Value::as_table)
+            .expect("agent tmux discovery table");
+        for key in agent_discovery.keys() {
+            let dotted = format!("tmux.discovery.{key}");
             assert!(
                 AGENT_FIELDS.iter().any(|field| field.key == dotted),
                 "AgentConfig field '{dotted}' is missing from AGENT_FIELDS"

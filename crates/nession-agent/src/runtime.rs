@@ -53,6 +53,7 @@ use crate::session_env::AgentSessionEnvironment;
 use crate::sync::git_invalidation::GitInvalidationWatcher;
 use crate::sync::heartbeat::HeartbeatLoop;
 use crate::sync::session_watcher::SessionWatcher;
+use crate::tmux::discovery::{DiscoveryPolicy, TmuxServerRegistry};
 use crate::tmux::manager::SessionManager;
 
 /// Start the Agent runtime and run it until a shutdown signal arrives.
@@ -609,6 +610,56 @@ pub async fn run(
         None
     };
 
+    // 7b. Read-only multi-server discovery (#4601). It never starts, heals,
+    // reconfigures or kills a server, and it publishes nothing: the only
+    // output is a 0600 local diagnostic snapshot. The primary endpoint keeps
+    // its existing management path regardless of this task.
+    #[cfg(unix)]
+    let discovery_shutdown = if config.tmux.discovery.enabled {
+        match TmuxServerRegistry::new(DiscoveryPolicy::from_config(
+            &config.tmux.discovery,
+            Some(tmux_socket.clone()),
+        )) {
+            Ok(registry) => {
+                let registry = Arc::new(registry);
+                let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+                tokio::spawn(async move {
+                    loop {
+                        let report = registry.scan().await;
+                        if let Ok(dir) = nession_common::paths::ensure_runtime_dir() {
+                            if let Err(error) =
+                                registry.write_snapshot(&dir.join("tmux-servers.json"))
+                            {
+                                tracing::debug!(
+                                    "could not publish the tmux discovery snapshot: {error}"
+                                );
+                            }
+                        }
+                        tracing::debug!(
+                            candidates = report.summary.candidate_count,
+                            probed = report.summary.probed,
+                            excluded = report.summary.excluded.len(),
+                            complete = report.summary.coverage.is_complete(),
+                            "tmux discovery pass"
+                        );
+                        let delay = registry.next_scan_delay();
+                        tokio::select! {
+                            _ = tokio::time::sleep(delay) => {}
+                            _ = shutdown_rx.changed() => break,
+                        }
+                    }
+                });
+                Some(shutdown_tx)
+            }
+            Err(error) => {
+                warn!("tmux server discovery is disabled: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     // 8. Git repository invalidation watcher (#1008).
     let git_invalidation_shutdown = if let Some(ref handle) = client_handle {
         let resolve = Arc::new(TmuxWorkdirResolver::new(Arc::clone(&tmux_for_client)));
@@ -658,6 +709,10 @@ pub async fn run(
         if let Err(e) = handle.shutdown().await {
             error!("Error shutting down git invalidation watcher: {:#}", e);
         }
+    }
+    #[cfg(unix)]
+    if let Some(handle) = discovery_shutdown {
+        let _ = handle.send(true);
     }
 
     info!("nession-agent stopped");

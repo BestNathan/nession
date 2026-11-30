@@ -1,0 +1,228 @@
+# Multi-tmux server discovery and scoped identity (#4601)
+
+> Requirement: [GitHub #4601](https://github.com/BestNathan/nession/issues/4601).
+> Related owners: #575/#4596 (socket isolation and the test-binary guard),
+> #4597 ([Test Runtime isolation](../engineering/test-runtime-isolation.md)),
+> #2469 ([Session/tmux SDK ownership](session-tmux-sdk-ownership.md)),
+> #2514 ([Session process discovery](agent-process-discovery.md)).
+
+This document is the canonical owner for **observing more than one tmux server
+without taking ownership of it**. Nession keeps managing its own configured
+primary server exactly as before; discovery adds a read-only view of other
+same-UID servers so Sessions created outside this Agent's primary can be
+classified, diagnosed and — only under an explicit operator policy — enrolled
+in a later slice. The flat Session list and the Session-first navigation do not
+change.
+
+Status of the implementation slices:
+
+| Slice | Scope | State |
+|---|---|---|
+| A | SDK read-only probe, Agent registry, mandatory test exclusion, diagnostics, metrics | implemented in #4601 slice A |
+| B | typed server/session identity, resolver, protocol/DB additive compatibility | planned |
+| C | per-server runtime/watch/reconcile, enrollment, authorization | planned |
+| D | CLI/MCP/Web/P2P consumer migration, rollout flag, full-stack Cases | planned |
+
+## Ownership
+
+```text
+Agent runtime (crates/nession-agent/src/runtime.rs)
+  -> TmuxServerRegistry (crates/nession-agent/src/tmux/discovery.rs)
+       - policy: candidates, exclusion, admission, bounds
+       - state: verified/unavailable/retired records, coverage, metrics
+       - local diagnostic snapshot (0600)
+     -> nession_tmux::discover (crates/nession-tmux/src/discover.rs)
+          - candidate enumeration (one directory level, caller-named dirs)
+          - non-starting, non-healing identity probe
+          - OS process + listener verification (Linux /proc, macOS libproc+lsof)
+          - opaque server instance id
+```
+
+A **server address** (socket path) is not an identity. A **server instance id**
+is derived from verified evidence: platform, boot token, PID namespace, UID,
+PID and process start token. It is stable across an Agent restart for the same
+live process and changes when the server process does. The socket path, alias
+set and inode are deliberately excluded: a socket file recreated for the same
+still-running server keeps its identity.
+
+The Agent owns discovery policy and the state model; the SDK is business
+neutral and never reads a Nession config, environment variable or default
+socket path. The Session lifecycle authority remains `SessionService` /
+`SessionRegistry`; discovery does not create, attach, kill or reconfigure a
+Session.
+
+## The probe is observation, not administration
+
+A discovery probe:
+
+- uses an explicit absolute `-S <socket>` through the SDK's `TmuxCommand`;
+- runs only read-only tmux queries (`display-message`, `list-sessions`);
+- never starts a server, creates a socket directory, writes a server
+  configuration, heals a stale socket or unlinks a file;
+- bounds the tmux query with `probe_timeout` and kills the child on drop;
+- verifies the answered process is tmux, same UID, alive, and actually holds
+  the addressed listener before returning `Live`.
+
+The ordinary one-shot operations keep their #1225 stale-socket self-heal.
+Discovery uses the SDK's observation output form, which never calls it. This is
+load-bearing: a candidate may belong to someone else, and "no listener" is not
+permission to delete the file.
+
+Probe states are three-valued by design:
+
+| State | Meaning | Routing/retirement consequence |
+|---|---|---|
+| `Live` | identity and listener verified | record becomes verified |
+| `NotListening` | path missing, dead socket, or tmux reports no server | only with process-exit evidence may a record retire |
+| `Timeout` / `Denied` / `Unavailable` / `Unsupported` / `Unverified` | unknown | record becomes unavailable, never absent |
+| `Rejected` | relative, symlink, non-socket, foreign UID | never probed; not a server |
+
+## Mandatory test exclusion
+
+Discovery never probes a canonical Test Runtime path (#4597). The shell, JS and
+Rust owners share the same naming contract; the Rust enforcement point is
+`nession_common::test_runtime::is_reserved_test_path`, which:
+
+- resolves aliases first (macOS `/tmp` vs `/private/tmp`, `/var` vs
+  `/private/var`);
+- matches **path components** (`nession-test-runtime.*`,
+  `nession-test-tmux.*`, `nession-e2e-tmux-*`, `nession-e2e`/`nession-e2e.*`/
+  `nession-e2e-*`, `nession-acceptance*`), never substrings;
+- additionally accepts a directory whose `manifest.json` verifies as a Test
+  Runtime manifest for the current UID (active or finished — a finished run's
+  socket is still a test socket).
+
+The exclusion runs **before any probe** and cannot be overridden by
+configuration: a configured `extra_socket_paths` or `allow_socket_paths` entry
+under a canonical test root fails config validation, and an
+`exclude_socket_paths` entry can only add exclusions. Explicit configured
+exclusions are matched after alias resolution and also apply inside an injected
+isolated fixture namespace.
+
+An isolated test composition injects its own candidate set and fixture
+namespace (`DiscoveryPolicy::with_fixture_namespace`); the production
+composition (`DiscoveryPolicy::from_config`) never sets it, and there is no
+TOML or environment spelling for it. The fixture namespace makes this run's own
+disposable servers eligible even though they live under the harness run root;
+anything outside it remains subject to the mandatory rules.
+
+## Policy, state and coverage
+
+Configuration (`AgentConfig.tmux.discovery`, TOML `[tmux.discovery]`):
+
+```toml
+[tmux.discovery]
+enabled = true                     # read-only local diagnostics
+extra_socket_paths = []            # additional absolute candidates
+exclude_socket_paths = []          # additional exclusions (never removable)
+admission = "none"                 # "none" | "allowlist"
+allow_socket_paths = []            # enrollment allowlist (slice C routing)
+scan_interval_secs = 15
+inventory_interval_secs = 2
+max_candidates = 128
+max_concurrent_probes = 4
+probe_timeout_ms = 2000
+scan_budget_ms = 10000
+```
+
+`enabled = false` affects discovery only: the configured primary
+(`tmux_socket_path`) keeps its existing management path. All bounds are
+validated and finite; `probe_timeout_ms` may not exceed `scan_budget_ms`.
+
+Candidate sources, in priority order:
+
+1. the configured primary endpoint (may not exist yet — an idle reservation,
+   not an absent server);
+2. configured `extra_socket_paths`;
+3. every previously observed alias (so disappearance is re-probed rather than
+   inferred);
+4. direct Unix sockets in the standard same-UID tmux directories
+   (`/tmp/tmux-<uid>`, `$TMPDIR/tmux-<uid>`, `$TMUX_TMPDIR/tmux-<uid>` — the
+   last two are hints, never `-S` addressing), one directory level, no
+   recursion, no symlinks.
+
+State model per server record:
+
+```text
+Candidate -> Verified -> Admitted/Available -> Unavailable -> Available
+                      \-> Retired (confirmed absence + process exit)
+Excluded / Rejected never become routable
+```
+
+- Only a `Live` probe from the exact verified instance creates or refreshes a
+  record.
+- Confirmed absence (`NotListening`) retires a record only when that record's
+  own PID/start token no longer identifies a live process. A socket that
+  vanished under a live process is `Unavailable`, not gone.
+- A different live instance on one of a record's addresses retires the old
+  record only when its process is provably gone; otherwise it is
+  `Unavailable` (address rebound).
+- Timeout, denial, unavailable tooling, unsupported platform and unverified
+  identity mark a previously verified record `Unavailable`; they never delete
+  it, never retire it and never publish an empty inventory.
+- Records already `Retired` are not re-evaluated. The map is bounded (256
+  records); retired records are pruned first.
+
+A pass reports `Complete` or `Partial { reasons }`. Reasons include candidate
+limit, scan budget, probe timeout/denial/unavailability/unsupported/unverified
+and an unreadable standard directory. Unscanned candidates leave their records
+untouched; a partial pass is not evidence of absence. Standard candidates are
+rotated across passes so a persistent early candidate cannot starve later ones,
+and repeated partial passes back off (doubling, capped at 60 s).
+
+`admission = "none"` (the default) means an external verified server is
+diagnostic only: it is `Verified`, never admitted. `allowlist` records a
+verified external server whose address is explicitly enrolled as `Admitted`;
+actual routing, create-on-external and destructive operations remain slice C.
+
+## Diagnostics and metrics
+
+The Agent runs discovery on its own interval and writes an owner-only
+(`0600`) snapshot atomically to the private runtime directory
+(`tmux-servers.json`). The snapshot carries server identity, PID, UID, tmux
+version, verified aliases, state/class/reason, the last pass coverage/reasons
+and monotonic metrics. It contains no credential, environment or Session
+metadata. It is a local diagnostic file, not a network surface; a remote client
+sees nothing unless a later slice explicitly publishes an admitted server.
+
+Metrics are bounded and path-free: scans, durations, candidate/probe counts,
+timeouts/denials/unavailability, exclusions, alias dedup, partial/budget
+counters, verified/unavailable/retired totals. Raw socket paths and Session
+names are never metric labels.
+
+## Permission boundary (current slice)
+
+| Target | Allowed now |
+|---|---|
+| Primary (`tmux_socket_path`) | existing create/list/attach/input/resize/kill policy |
+| Verified external (admission `none`) | diagnostics only |
+| Admitted external (allowlist) | recorded as admitted; no routing until slice C |
+| Test-run, excluded, unverified, rejected | never probed or routed; no attach, mutation, secrets or raw paths |
+
+No discovery path writes server configuration, sets global options, installs
+hooks, kills a server, unlinks a socket or heals a socket. `Agent stop/update`
+does not kill a tmux server; discovery has no code path that could.
+
+## Non-goals
+
+- cross-UID or host-wide privileged enumeration;
+- moving or symlinking sockets, starting or restarting a foreign server;
+- automatically cleaning up historical test Sessions;
+- exposing arbitrary external resources by default;
+- claiming a native external Session satisfies `SandboxPolicy`;
+- a new server-management navigation hierarchy.
+
+## Verification owners
+
+- `crates/nession-tmux/src/discover.rs` — probe/identity unit tests and
+  `crates/nession-tmux/tests/discovery.rs` (real disposable servers; no start,
+  no heal, stale socket preserved, alias dedup, stable/replaced identity).
+- `crates/nession-agent/src/tmux/discovery.rs` — policy/state/coverage/metrics
+  unit tests with a scripted probe backend.
+- `crates/nession-agent/tests/integration/tmux_discovery.rs` — native
+  two-server, identity stability/replacement and reserved-root exclusion.
+- `crates/nession-common/src/test_runtime.rs` — canonical exclusion patterns
+  and verified-manifest evidence.
+- `scripts/check-tmux-socket.sh` (`tmux-socket-isolation`),
+  `scripts/check-test-isolation.sh` (`test-isolation`) and their self-tests.
+- Later slices add the exact-PR/staging Acceptance Cases named by #4601.

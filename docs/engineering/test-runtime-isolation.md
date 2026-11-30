@@ -89,6 +89,16 @@ before handing a child a production path.
   `runRoot`; the home, tmux socket and socket directory must canonicalize
   inside it. A missing/tampered/foreign root fails before a process starts, and
   teardown removes only verified owned paths.
+- **Discovery exclusion.** A production Agent may observe other same-UID tmux
+  servers (#4601). Canonical Test Runtime paths are mandatory exclusions:
+  `nession_common::test_runtime::is_reserved_test_path` resolves macOS aliases
+  and matches whole components (`nession-test-runtime.*`,
+  `nession-test-tmux.*`, `nession-e2e-tmux-*`, `nession-e2e*`,
+  `nession-acceptance*`) or a verified run manifest, and the discovery registry
+  applies it before any probe. Configuration cannot add one of these as a
+  candidate; isolated tests inject their own fixture namespace instead.
+  Discovery never starts, heals or unlinks a server, so exclusion leaves the
+  test server untouched.
 
 ## Child environment
 

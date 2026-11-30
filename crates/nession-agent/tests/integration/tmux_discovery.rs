@@ -1,0 +1,228 @@
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+
+//! Native multi-server discovery evidence (#4601).
+//!
+//! Every server is a disposable tmux instance created by this test inside its
+//! own tempdir, addressed with an explicit private `-S`. The test never uses a
+//! standard socket directory, never probes the developer's tmux server and
+//! never addresses a path it did not create. The injected fixture namespace is
+//! what marks these candidates as this run's own under the #4597 test runtime.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use nession_agent::config::TmuxDiscoveryAdmission;
+use nession_agent::tmux::discovery::{
+    Coverage, DiscoveryPolicy, ExclusionReason, ServerClass, ServerState, TmuxServerRegistry,
+};
+use nession_tmux::TmuxCommand;
+
+struct FixtureServer {
+    dir: tempfile::TempDir,
+    socket: PathBuf,
+}
+
+impl FixtureServer {
+    fn start(name: &str) -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        Self::start_in(dir, name)
+    }
+
+    fn start_in(dir: tempfile::TempDir, name: &str) -> Self {
+        let socket = dir.path().join("tmux.sock");
+        let output = TmuxCommand::new("tmux", &socket)
+            .output_blocking(&["new-session", "-d", "-s", name, "sleep 30"])
+            .expect("spawn tmux fixture");
+        assert!(
+            output.status.success(),
+            "fixture failed to start: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Self { dir, socket }
+    }
+
+    fn pid(&self) -> u32 {
+        let output = TmuxCommand::new("tmux", &self.socket)
+            .output_blocking(&["display-message", "-p", "#{pid}"])
+            .expect("tmux query");
+        String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .expect("server pid")
+    }
+}
+
+impl Drop for FixtureServer {
+    fn drop(&mut self) {
+        let Ok(output) = TmuxCommand::new("tmux", &self.socket).output_blocking(&[
+            "display-message",
+            "-p",
+            "#{socket_path}",
+        ]) else {
+            return;
+        };
+        if String::from_utf8_lossy(&output.stdout).trim() == self.socket.to_string_lossy() {
+            let _ = TmuxCommand::new("tmux", &self.socket).output_blocking(&["kill-server"]);
+        }
+    }
+}
+
+fn policy(primary: Option<PathBuf>, extra: Vec<PathBuf>, namespace: PathBuf) -> DiscoveryPolicy {
+    let mut policy =
+        DiscoveryPolicy::explicit(primary, extra, TmuxDiscoveryAdmission::None, Vec::new());
+    policy.bounds = nession_tmux::discover::DiscoveryBounds {
+        max_candidates: 16,
+        max_concurrent_probes: 2,
+        probe_timeout: Duration::from_secs(2),
+        scan_budget: Duration::from_secs(10),
+    };
+    policy.with_fixture_namespace(namespace)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_isolated_servers_get_distinct_verified_identities() {
+    // One fixture namespace holds both disposable servers, so both are this
+    // run's own while anything outside remains subject to mandatory exclusion.
+    let namespace_dir = tempfile::tempdir().expect("namespace tempdir");
+    let first = FixtureServer::start_in(
+        tempfile::Builder::new()
+            .prefix("first-")
+            .tempdir_in(namespace_dir.path())
+            .expect("first dir"),
+        "discovery-first",
+    );
+    let second = FixtureServer::start_in(
+        tempfile::Builder::new()
+            .prefix("second-")
+            .tempdir_in(namespace_dir.path())
+            .expect("second dir"),
+        "discovery-second",
+    );
+    let namespace = namespace_dir.path().canonicalize().expect("canonical");
+
+    let registry = TmuxServerRegistry::new(policy(
+        Some(first.socket.clone()),
+        vec![second.socket.clone()],
+        namespace.clone(),
+    ))
+    .expect("registry");
+
+    let report = registry.scan().await;
+    assert_eq!(report.summary.coverage, Coverage::Complete);
+    assert_eq!(report.summary.excluded.len(), 0);
+    assert_eq!(registry.records().len(), 2);
+
+    let records = registry.records();
+    let primary = records
+        .iter()
+        .find(|record| record.class == ServerClass::Primary)
+        .expect("the configured primary is classified as primary");
+    assert_eq!(primary.state, ServerState::Available);
+    assert_eq!(primary.pid, first.pid());
+    assert_eq!(primary.class, ServerClass::Primary);
+
+    let external = records
+        .iter()
+        .find(|record| record.class == ServerClass::DiscoveredExternal)
+        .expect("the additional server is external");
+    assert_eq!(external.state, ServerState::Verified);
+    assert_eq!(external.pid, second.pid());
+    assert_ne!(primary.instance_id, external.instance_id);
+    assert!(primary.instance_id.as_str().starts_with("srv_"));
+    assert!(external.instance_id.as_str().starts_with("srv_"));
+    assert!(external.preferred_socket.ends_with("tmux.sock"));
+
+    // The pass did not create a server configuration, a socket directory or
+    // any other file beside the fixtures.
+    for server in [&first, &second] {
+        let entries: Vec<_> = std::fs::read_dir(server.dir.path())
+            .expect("read_dir")
+            .map(|entry| entry.expect("entry").file_name())
+            .collect();
+        assert_eq!(
+            entries.len(),
+            1,
+            "only the fixture socket may exist: {entries:?}"
+        );
+        assert_eq!(entries[0], "tmux.sock");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn identities_are_stable_across_scans_and_replacement_is_a_new_instance() {
+    let first = FixtureServer::start("discovery-stable");
+    let namespace = first.dir.path().canonicalize().expect("canonical");
+    let registry = TmuxServerRegistry::new(policy(
+        Some(first.socket.clone()),
+        Vec::new(),
+        namespace.clone(),
+    ))
+    .expect("registry");
+
+    registry.scan().await;
+    let before = registry.records();
+    assert_eq!(before.len(), 1);
+    let first_id = before[0].instance_id.clone();
+    registry.scan().await;
+    let after = registry.records();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].instance_id, first_id, "a live server keeps its id");
+
+    // Replace the server process on the same socket path. The new process must
+    // not inherit the old instance id.
+    let old_pid = after[0].pid;
+    let _ = TmuxCommand::new("tmux", &first.socket).output_blocking(&["kill-server"]);
+    // Wait for the old process to disappear so the fixture can start a new
+    // one; a replaced server must get a new instance identity.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while nession_tmux::discover::process_identity(old_pid).is_some()
+        && std::time::Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let output = TmuxCommand::new("tmux", &first.socket)
+        .output_blocking(&["new-session", "-d", "-s", "discovery-stable", "sleep 30"])
+        .expect("restart fixture");
+    assert!(output.status.success());
+
+    registry.scan().await;
+    let replaced = registry.records();
+    let available = replaced
+        .iter()
+        .find(|record| record.state == ServerState::Available)
+        .expect("the replacement server is available");
+    assert_ne!(available.instance_id, first_id);
+    let retired = replaced
+        .iter()
+        .find(|record| record.state == ServerState::Retired)
+        .expect("the replaced instance is retired");
+    assert_eq!(retired.instance_id, first_id);
+    assert_eq!(registry.metrics().retired_servers, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reserved_test_root_outside_the_fixture_namespace_is_excluded_before_probing() {
+    let first = FixtureServer::start("discovery-exclusion");
+    let namespace = first.dir.path().canonicalize().expect("canonical");
+    let reserved_dir = tempfile::tempdir().expect("reserved-name tempdir");
+    let reserved = reserved_dir
+        .path()
+        .join(format!(
+            "nession-test-runtime.leaked-{}",
+            std::process::id()
+        ))
+        .join("tmux.sock");
+
+    let registry = TmuxServerRegistry::new(policy(
+        Some(first.socket.clone()),
+        vec![reserved.clone()],
+        namespace,
+    ))
+    .expect("registry");
+    let report = registry.scan().await;
+    assert_eq!(report.summary.excluded.len(), 1);
+    assert_eq!(report.summary.excluded[0].reason, ExclusionReason::TestRun);
+    assert_eq!(report.summary.excluded[0].path, reserved);
+    assert_eq!(registry.records().len(), 1);
+    assert_eq!(registry.records()[0].class, ServerClass::Primary);
+}

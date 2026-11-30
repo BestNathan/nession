@@ -1,0 +1,246 @@
+//! Linux process and listener evidence from `/proc`.
+//!
+//! The readers are deliberately narrow: one process's status/stat/exe, its
+//! descriptor table bounded by [`MAX_FD_ENTRIES`], `/proc/net/unix` for the
+//! socket path→inode mapping, the kernel boot id and the process's PID
+//! namespace. No environment is read and no other process's files are
+//! enumerated.
+
+use std::fs;
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use super::{ProcessFacts, VerifiedFacts, VerifyError};
+use crate::discover::ListenerEvidence;
+
+pub(crate) const NAME: &str = "linux";
+
+/// Bound on one process's descriptor table scan.
+const MAX_FD_ENTRIES: usize = 4096;
+
+pub(crate) fn inspect_process(pid: u32) -> Result<ProcessFacts, VerifyError> {
+    let uid = process_uid(pid)?;
+    let current_uid = unsafe { libc::geteuid() };
+    if uid != current_uid {
+        return Err(VerifyError::Denied(format!(
+            "server process {pid} is owned by uid {uid}, not the current user (uid {current_uid})"
+        )));
+    }
+    let stat = read_proc_string(&format!("/proc/{pid}/stat"))?;
+    let (state, start_ticks) = parse_stat(&stat)
+        .ok_or_else(|| VerifyError::Unavailable(format!("process {pid} stat has no start time")))?;
+    if state == 'Z' {
+        return Err(VerifyError::Gone(format!(
+            "server process {pid} is a zombie"
+        )));
+    }
+    let executable = read_proc_link(&format!("/proc/{pid}/exe"))?;
+    let _ = executable.metadata().map_err(|error| {
+        VerifyError::Unavailable(format!("server executable is unreadable: {error}"))
+    })?;
+    let boot_token = read_boot_token()?;
+    let pid_namespace = read_proc_link(&format!("/proc/{pid}/ns/pid"))
+        .ok()
+        .map(|path| path.to_string_lossy().into_owned());
+    Ok(ProcessFacts {
+        pid,
+        uid,
+        start_token: format!("linux-start-ticks:{start_ticks}"),
+        boot_token,
+        pid_namespace,
+        executable,
+    })
+}
+
+pub(crate) fn verify_listener(pid: u32, socket: &Path) -> Result<VerifiedFacts, VerifyError> {
+    let facts = inspect_process(pid)?;
+    if !is_tmux_executable(&facts.executable) {
+        return Err(VerifyError::NotTmux(format!(
+            "process {pid} executable {} is not tmux",
+            facts.executable.display()
+        )));
+    }
+
+    let metadata = fs::metadata(socket).map_err(|error| match error.kind() {
+        io::ErrorKind::PermissionDenied => {
+            VerifyError::Denied(format!("socket metadata is denied: {error}"))
+        }
+        _ => VerifyError::Unavailable(format!("socket metadata is unreadable: {error}")),
+    })?;
+    let inode = metadata.ino();
+
+    if !socket_path_is_registered(socket, inode)? {
+        return Err(VerifyError::NoListenerAssociation(format!(
+            "{} (inode {inode}) is not a registered unix socket path",
+            socket.display()
+        )));
+    }
+    if !process_holds_socket_inode(pid, inode)? {
+        return Err(VerifyError::NoListenerAssociation(format!(
+            "process {pid} does not hold socket inode {inode}"
+        )));
+    }
+
+    Ok(VerifiedFacts {
+        listener_evidence: ListenerEvidence::ProcFdInode,
+        ..VerifiedFacts::from(facts)
+    })
+}
+
+fn process_uid(pid: u32) -> Result<u32, VerifyError> {
+    let status = read_proc_string(&format!("/proc/{pid}/status"))?;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("Uid:") {
+            let real = rest
+                .split_whitespace()
+                .next()
+                .and_then(|value| value.parse::<u32>().ok())
+                .ok_or_else(|| {
+                    VerifyError::Unavailable(format!("process {pid} Uid line is unparsable"))
+                })?;
+            return Ok(real);
+        }
+    }
+    Err(VerifyError::Unavailable(format!(
+        "process {pid} status has no Uid line"
+    )))
+}
+
+/// Parse `(state, starttime)` from `/proc/<pid>/stat`.
+///
+/// Field 2 (`comm`) is parenthesised and may itself contain spaces or
+/// parentheses, so parsing starts after the last `)`.
+fn parse_stat(stat: &str) -> Option<(char, u64)> {
+    let close = stat.rfind(')')?;
+    let mut fields = stat.get(close + 1..)?.split_whitespace();
+    let state = fields.next()?.chars().next()?;
+    // Fields after `comm` begin at overall field 3; starttime is field 22.
+    let start_ticks = fields.nth(22 - 3 - 1)?.parse::<u64>().ok()?;
+    Some((state, start_ticks))
+}
+
+fn read_boot_token() -> Result<String, VerifyError> {
+    if let Ok(boot_id) = fs::read_to_string("/proc/sys/kernel/random/boot_id") {
+        let boot_id = boot_id.trim();
+        if !boot_id.is_empty() {
+            return Ok(format!("linux-boot-id:{boot_id}"));
+        }
+    }
+    if let Ok(stat) = fs::read_to_string("/proc/stat") {
+        for line in stat.lines() {
+            if let Some(rest) = line.strip_prefix("btime ") {
+                if let Ok(seconds) = rest.trim().parse::<u64>() {
+                    return Ok(format!("linux-btime:{seconds}"));
+                }
+            }
+        }
+    }
+    Err(VerifyError::Unsupported(
+        "this Linux host exposes neither a boot id nor a boot time".to_string(),
+    ))
+}
+
+/// Whether `/proc/net/unix` maps `socket` (by canonical path) to `inode`.
+fn socket_path_is_registered(socket: &Path, inode: u64) -> Result<bool, VerifyError> {
+    let table = read_proc_string("/proc/net/unix")?;
+    for line in table.lines().skip(1) {
+        let mut fields = line.split_whitespace();
+        // Num RefCount Protocol Flags Type St Inode Path
+        let Some(entry_inode) = fields.nth(6) else {
+            continue;
+        };
+        let Ok(entry_inode) = entry_inode.parse::<u64>() else {
+            continue;
+        };
+        if entry_inode != inode {
+            continue;
+        }
+        let path = fields.collect::<Vec<_>>().join(" ");
+        if path.is_empty() {
+            continue;
+        }
+        let Ok(entry_path) = crate::discover::canonical_socket_path(Path::new(&path)) else {
+            continue;
+        };
+        if entry_path == socket {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn process_holds_socket_inode(pid: u32, inode: u64) -> Result<bool, VerifyError> {
+    let dir = format!("/proc/{pid}/fd");
+    let entries = fs::read_dir(&dir).map_err(|error| match error.kind() {
+        io::ErrorKind::PermissionDenied => {
+            VerifyError::Denied(format!("process {pid} descriptors are denied: {error}"))
+        }
+        _ => VerifyError::Unavailable(format!("process {pid} descriptors are unreadable: {error}")),
+    })?;
+    let expected = format!("socket:[{inode}]");
+    for entry in entries.take(MAX_FD_ENTRIES) {
+        let Ok(entry) = entry else { continue };
+        let Ok(target) = fs::read_link(entry.path()) else {
+            continue;
+        };
+        if target.to_string_lossy() == expected {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+fn read_proc_string(path: &str) -> Result<String, VerifyError> {
+    fs::read_to_string(path).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => VerifyError::Gone(format!("{path} does not exist")),
+        io::ErrorKind::PermissionDenied => {
+            VerifyError::Denied(format!("{path} is denied: {error}"))
+        }
+        _ => VerifyError::Unavailable(format!("{path} is unreadable: {error}")),
+    })
+}
+
+fn read_proc_link(path: &str) -> Result<PathBuf, VerifyError> {
+    fs::read_link(path).map_err(|error| match error.kind() {
+        io::ErrorKind::NotFound => VerifyError::Gone(format!("{path} does not exist")),
+        io::ErrorKind::PermissionDenied => {
+            VerifyError::Denied(format!("{path} is denied: {error}"))
+        }
+        _ => VerifyError::Unavailable(format!("{path} is unreadable: {error}")),
+    })
+}
+
+fn is_tmux_executable(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name == "tmux" || name.starts_with("tmux-"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stat_parsing_survives_parentheses_in_the_comm() {
+        let stat = "42 (tmux: weird) S 1 42 42 0 -1 4194560 1 0 0 0 0 0 0 0 20 0 1 0 12345 0 0";
+        let (state, ticks) = parse_stat(stat).expect("parse");
+        assert_eq!(state, 'S');
+        assert_eq!(ticks, 12345);
+    }
+
+    #[test]
+    fn a_zombie_is_gone() {
+        let stat = "42 (tmux) Z 1 42 42 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0";
+        let (state, _) = parse_stat(stat).expect("parse");
+        assert_eq!(state, 'Z');
+    }
+
+    #[test]
+    fn only_tmux_executables_are_accepted() {
+        assert!(is_tmux_executable(Path::new("/usr/bin/tmux")));
+        assert!(is_tmux_executable(Path::new("/opt/tmux-3.6b")));
+        assert!(!is_tmux_executable(Path::new("/usr/bin/bash")));
+        assert!(!is_tmux_executable(Path::new("/usr/bin/not-tmux")));
+    }
+}

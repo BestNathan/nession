@@ -410,6 +410,180 @@ fn current_uid() -> u32 {
     0
 }
 
+/// Directory-name prefixes this repository gives its disposable test runs.
+///
+/// They mirror the patterns `scripts/sweep-test-sessions.sh` reclaims and the
+/// roots `scripts/test-runtime.sh` / `e2e/runner/runtime/test-runtime.js`
+/// create. A discovery candidate matching one of these is test-owned, whatever
+/// its server or Session names claim (#4601 / #4597).
+pub const RESERVED_TEST_ROOT_PREFIXES: [&str; 3] = [
+    "nession-test-runtime.",
+    "nession-test-tmux.",
+    "nession-e2e-tmux-",
+];
+
+/// Whether `name` is one of the canonical test-run directory names.
+///
+/// Matching is on whole path components, not substrings: the prefix must start
+/// the component. `nession-e2e` and `nession-acceptance` are accepted with a
+/// name boundary (`.`, `-` or end) so `nession-e2e-leases` and
+/// `nession-e2e.<random>` are covered without matching an unrelated
+/// `nession-everything`.
+pub fn is_reserved_test_root_name(name: &str) -> bool {
+    RESERVED_TEST_ROOT_PREFIXES
+        .iter()
+        .any(|prefix| name.starts_with(prefix))
+        || name == "nession-e2e"
+        || name.starts_with("nession-e2e.")
+        || name.starts_with("nession-e2e-")
+        || name == "nession-acceptance"
+        || name.starts_with("nession-acceptance.")
+        || name.starts_with("nession-acceptance-")
+}
+
+/// Whether `path` is, or is inside, a test-run root this repository owns.
+///
+/// Two independent forms of evidence are accepted:
+///
+/// 1. a path component with a canonical test-run name (the mandatory floor:
+///    it works for a root whose manifest was already removed);
+/// 2. a directory whose `manifest.json` verifies as a Test Runtime manifest for
+///    the current user, even if a future harness renames its directory.
+///
+/// Aliases are resolved first, so macOS `/tmp` vs `/private/tmp` and
+/// `/var` vs `/private/var` cannot escape the check. Symlinks are not followed
+/// at the final component.
+pub fn is_reserved_test_path(path: &Path) -> bool {
+    let canonical = canonicalize_best_effort(path);
+    if canonical
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(name) => name.to_str(),
+            _ => None,
+        })
+        .any(is_reserved_test_root_name)
+    {
+        return true;
+    }
+    // A verified manifest is positive ownership evidence. Only the immediate
+    // few ancestors can be a run root for a socket path; the bound keeps this
+    // a constant-size check.
+    canonical
+        .ancestors()
+        .take(4)
+        .any(|ancestor| verified_run_root(ancestor).is_some())
+}
+
+/// A Test Runtime manifest verified without a process capability.
+///
+/// Unlike [`installed`], this does not require the exported environment: it is
+/// used to recognize a test root from its own contents (or its absence, which
+/// the name check still covers). `active` and `finished` manifests both count —
+/// a finished run's socket is still a test socket.
+fn verified_run_root(dir: &Path) -> Option<TestRuntimeManifest> {
+    let metadata = std::fs::symlink_metadata(dir).ok()?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return None;
+    }
+    let manifest_path = dir.join("manifest.json");
+    let manifest_metadata = std::fs::symlink_metadata(&manifest_path).ok()?;
+    if manifest_metadata.file_type().is_symlink() || !manifest_metadata.is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&manifest_path).ok()?;
+    let manifest: TestRuntimeManifest = serde_json::from_str(&text).ok()?;
+    if manifest.schema_version != TEST_RUNTIME_SCHEMA_VERSION
+        || !matches!(manifest.lifecycle.as_str(), "active" | "finished")
+        || manifest.uid != current_uid()
+    {
+        return None;
+    }
+    let root = dir.canonicalize().ok()?;
+    if Path::new(&manifest.root).canonicalize().ok().as_deref() != Some(root.as_path()) {
+        return None;
+    }
+    let socket = Path::new(&manifest.tmux_socket);
+    if !socket.is_absolute() || !path_inside(&root, socket) {
+        return None;
+    }
+    Some(manifest)
+}
+
+/// Canonicalize the longest existing prefix of `path`, then re-append the
+/// missing components.
+///
+/// Discovery inspects addresses that may not exist yet (a configured primary
+/// endpoint). The symlink-resolved form of what does exist is still the
+/// correct comparison base: on macOS `/tmp/run/tmux.sock` and
+/// `/private/tmp/run/tmux.sock` are the same address even before the socket is
+/// created.
+fn canonicalize_best_effort(path: &Path) -> PathBuf {
+    let mut suffix = Vec::new();
+    let mut current = path;
+    loop {
+        if let Ok(canonical) = current.canonicalize() {
+            let mut resolved = canonical;
+            for component in suffix.iter().rev() {
+                resolved.push(component);
+            }
+            return resolved;
+        }
+        let (Some(name), Some(parent)) = (current.file_name(), current.parent()) else {
+            return path.to_path_buf();
+        };
+        suffix.push(name.to_os_string());
+        current = parent;
+    }
+}
+
+/// The temporary roots this build may see a test run under.
+///
+/// `/tmp` is included regardless of `TMPDIR`; tmux uses `/tmp` for its own
+/// default and the shell harness creates its short run root there. `TMPDIR`
+/// and `TMUX_TMPDIR` are hints for legacy roots, never addressing. Entries are
+/// canonicalized and deduplicated.
+pub fn temp_roots() -> Vec<PathBuf> {
+    temp_roots_from(get_temp_root_hints())
+}
+
+fn get_temp_root_hints() -> Vec<PathBuf> {
+    let mut roots = vec![PathBuf::from("/tmp")];
+    if let Some(value) = std::env::var_os("TMPDIR") {
+        let path = PathBuf::from(value);
+        if path.is_absolute() {
+            roots.push(path);
+        }
+    }
+    if let Some(value) = std::env::var_os("TMUX_TMPDIR") {
+        let path = PathBuf::from(value);
+        if path.is_absolute() {
+            roots.push(path);
+        }
+    }
+    roots
+}
+
+/// Testable half of [`temp_roots`].
+pub fn temp_roots_from(hints: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    for hint in hints {
+        let canonical = canonicalize_best_effort(&hint);
+        if !roots.contains(&canonical) {
+            roots.push(canonical);
+        }
+    }
+    roots
+}
+
+/// Whether `path` is directly inside one of `roots` (or is a root).
+///
+/// Used by callers that want a stricter standard-directory scan than the
+/// component-name exclusion.
+pub fn path_is_under_temp_root(path: &Path, roots: &[PathBuf]) -> bool {
+    let canonical = canonicalize_best_effort(path);
+    roots.iter().any(|root| canonical.starts_with(root))
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
@@ -628,5 +802,121 @@ mod tests {
             .expect("the private-socket harness must export the run root");
         assert!(context.root().is_dir());
         assert_eq!(context.manifest().lifecycle, "active");
+    }
+
+    // ── mandatory test-root exclusion (#4601) ────────────────────────────────
+
+    #[test]
+    fn canonical_run_root_names_are_reserved() {
+        for name in [
+            "nession-test-runtime.abc123",
+            "nession-test-tmux.abc123",
+            "nession-e2e-tmux-abc",
+            "nession-e2e",
+            "nession-e2e.abc",
+            "nession-e2e-leases",
+            "nession-acceptance",
+            "nession-acceptance.abc",
+        ] {
+            assert!(is_reserved_test_root_name(name), "{name} must be reserved");
+        }
+        for name in [
+            "nession-501",
+            "tmux-501",
+            "nession-everything",
+            "my-nession-test-runtime.notes",
+            "nession",
+        ] {
+            assert!(
+                !is_reserved_test_root_name(name),
+                "{name} must not be reserved"
+            );
+        }
+    }
+
+    #[test]
+    fn a_socket_under_a_canonical_run_root_is_reserved_on_both_aliases() {
+        for root in [
+            PathBuf::from("/tmp/nession-test-runtime.abc123"),
+            PathBuf::from("/private/tmp/nession-test-runtime.abc123"),
+            PathBuf::from("/tmp/nession-e2e.abc/tmux.sock"),
+            PathBuf::from("/tmp/nession-test-tmux.abc/nested/tmux.sock"),
+        ] {
+            assert!(
+                is_reserved_test_path(&root.join("tmux.sock")),
+                "{} must be excluded",
+                root.display()
+            );
+        }
+    }
+
+    #[test]
+    fn a_socket_outside_a_test_run_root_is_not_reserved() {
+        // A synthetic address, not a created one: the property is the name
+        // classification, and this test binary's own tempdir is deliberately
+        // inside its verified run root (so it *is* reserved).
+        assert!(!is_reserved_test_path(Path::new(
+            "/opt/nession-probe/tmux.sock"
+        )));
+    }
+
+    #[test]
+    fn a_verified_manifest_reserves_a_root_with_an_arbitrary_name() {
+        let dir = root_fixture().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let manifest = write_manifest(&root, current_uid(), "active").unwrap();
+        assert!(manifest.is_file());
+        assert!(is_reserved_test_path(&root.join("tmux.sock")));
+    }
+
+    #[test]
+    fn a_finished_run_manifest_still_reserves_its_socket() {
+        let dir = root_fixture().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        write_manifest(&root, current_uid(), "finished").unwrap();
+        assert!(is_reserved_test_path(&root.join("tmux.sock")));
+    }
+
+    #[test]
+    fn a_manifest_for_another_uid_does_not_verify_the_root() {
+        // This root lives inside this test binary's own run root, so the name
+        // rule reserves it regardless; the manifest check must still reject
+        // the foreign uid rather than treating it as ownership evidence.
+        let dir = root_fixture().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        write_manifest(&root, current_uid().wrapping_add(1), "active").unwrap();
+        assert!(verified_run_root(&root).is_none());
+    }
+
+    #[test]
+    fn a_root_without_a_manifest_is_still_reserved_by_name() {
+        let root = PathBuf::from("/tmp/nession-test-runtime.stale-name-only");
+        assert!(is_reserved_test_path(&root.join("tmux.sock")));
+    }
+
+    #[test]
+    fn temp_roots_include_slash_tmp_and_drop_duplicates() {
+        let roots = temp_roots_from(vec![
+            PathBuf::from("/tmp"),
+            PathBuf::from("/tmp"),
+            PathBuf::from("/private/tmp"),
+        ]);
+        assert!(roots
+            .iter()
+            .any(|root| root == Path::new("/tmp") || root == Path::new("/private/tmp")));
+        assert_eq!(
+            roots.iter().filter(|root| root.ends_with("tmp")).count(),
+            roots.len()
+        );
+    }
+
+    #[test]
+    fn a_path_under_a_temp_root_is_recognized() {
+        let dir = root_fixture().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let roots = vec![root.clone()];
+        assert!(path_is_under_temp_root(&root.join("tmux.sock"), &roots));
+        assert!(path_is_under_temp_root(&root, &roots));
+        assert!(!path_is_under_temp_root(Path::new("/etc/passwd"), &roots));
     }
 }
