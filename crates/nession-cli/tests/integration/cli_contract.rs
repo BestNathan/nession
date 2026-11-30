@@ -417,6 +417,7 @@ fn every_leaf_command_help_succeeds() {
         &["profile", "test"],
         &["profile", "credential", "set"],
         &["profile", "credential", "clear"],
+        &["profile", "credential", "cleanup-legacy-probe"],
         &["update"],
     ];
 

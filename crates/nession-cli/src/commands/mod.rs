@@ -122,6 +122,9 @@ fn command_path(command: &Commands) -> &'static str {
             ProfileAction::Credential { action } => match action {
                 CredentialAction::Set { .. } => "profile credential set",
                 CredentialAction::Clear { .. } => "profile credential clear",
+                CredentialAction::CleanupLegacyProbe { .. } => {
+                    "profile credential cleanup-legacy-probe"
+                }
             },
         },
         Commands::Config { action } => match action {
@@ -349,6 +352,9 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
                     profile::credential::set::run(&name, stdin).await?
                 }
                 CredentialAction::Clear { name } => profile::credential::clear::run(&name).await?,
+                CredentialAction::CleanupLegacyProbe { yes } => {
+                    profile::credential::cleanup_legacy_probe::run(yes).await?
+                }
             },
         },
         Commands::Config { action } => match action {
@@ -442,6 +448,7 @@ mod tests {
         "config/server/show.rs",
         "install.rs",
         "profile/add.rs",
+        "profile/credential/cleanup_legacy_probe.rs",
         "profile/credential/clear.rs",
         "profile/credential/set.rs",
         "profile/current.rs",

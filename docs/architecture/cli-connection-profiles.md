@@ -74,6 +74,7 @@ nession profile remove <name> [--force]
 nession profile import-agent [--name <name>] [--config <path>]
 nession profile credential set <name> [--stdin]
 nession profile credential clear <name>
+nession profile credential cleanup-legacy-probe [--yes]
 nession --profile <name> agents|sessions …
 NESSION_PROFILE=<name>
 ```
@@ -82,8 +83,10 @@ NESSION_PROFILE=<name>
   profile leaf accepts `--auth-token`**: credentials are set through
   `profile credential set` only.
 - `list`/`current`/`show` are offline, masked inspections; they make zero
-  connections and display the selection and its source, never fabricated
-  health.
+  connections, never read the credential backend, and display the selection and
+  its source, never fabricated health. A bound entry is shown as
+  `configured (<backend>; unverified)` because offline metadata cannot prove the
+  bytes are present; only resolution or `profile test` verifies them.
 - The first `add`/`import-agent` selects the profile when no current exists;
   later adds/imports never change an existing selection. `use` is the explicit
   selection command and changes only the client selection.
@@ -108,11 +111,27 @@ NESSION_PROFILE=<name>
 The credential store is independent from profile metadata:
 
 - **OS credential store preferred** (macOS Keychain, Windows Credential
-  Manager, Linux Secret Service), under service `nession-cli`, account =
-  profile name. **Private file fallback** (`client-credentials/<name>.toml`,
-  0600 in a 0700 directory) when no OS store is available.
+  Manager, Linux Secret Service), under service `nession-cli`, **account = the
+  profile's own name**. **Private file fallback** (`client-credentials/
+  <name>.toml`, 0600 in a 0700 directory) when no OS store is available.
   `NESSION_CREDENTIAL_STORE=file|keychain|auto` selects explicitly; `auto`
   probes the OS store and notes the fallback on credential commands.
+- **The probe is not a credential identity.** Availability uses the reserved
+  account `__nession_availability_probe__`, read-only. It is never a write or
+  delete target for profile operations, and it cannot be a profile name (a
+  valid profile name starts with a letter or digit). The probe namespace and
+  profile accounts are therefore disjoint.
+- **Verified write, coordinated publication.** `credential set` selects a
+  backend by capability, writes only the requested profile's account, reads
+  that account back, and compares the endpoint-bound record before publishing
+  `credential_ref`/`credential_backend`. The whole operation holds the
+  client-store `flock`, so concurrent `credential set`, `profile set`,
+  `credential clear` and `profile remove` cannot publish a stale or
+  cross-owned record. A write, readback or metadata failure restores the
+  previous credential state (or the unset state) and reports an explicit
+  error; it never reports success for an unverified record. A backend switch
+  deletes the old profile-owned record only after the new record is verified
+  and published, and never touches unrelated profiles.
 - **No silent downgrade.** The backend holding a credential is recorded in the
   profile metadata. Reading a credential whose recorded backend is unavailable
   is a hard error, never a quiet read of another store; an access failure is
@@ -126,8 +145,49 @@ The credential store is independent from profile metadata:
 - A credential record binds the secret to the profile's **canonical endpoint**
   (shared address normalization: case, default ports, trailing slash). A
   mismatch at resolution refuses the connection.
+- **Offline status is configured, not verified.** `list`/`current`/`show` read
+  profile metadata only: they make no server connection, do not query or
+  prompt the OS credential store, and never display a secret. A bound entry is
+  displayed as `configured (<backend>; unverified)`. Actual presence is proven
+  by resolution (and `profile test`), which distinguishes unset, missing,
+  inaccessible, malformed and endpoint-mismatched credentials with sanitized,
+  actionable guidance.
 - The existing `--auth-token` remains compatible with its documented argv risk;
   it deliberately binds to this invocation's resolved target.
+
+### Legacy probe-entry recovery (#4791)
+
+Builds before the identity fix could write a credential to the shared probe
+account. That state is never recovered implicitly:
+
+- No command treats the probe entry as a profile credential, assigns it to a
+  profile, or migrates it by endpoint. Several profiles may share an endpoint,
+  and the last write may have overwritten earlier ones, so there is no
+  unambiguous owner.
+- Repair each affected profile explicitly with
+  `nession profile credential set <name>` (masked prompt or `--stdin`). This
+  writes and verifies the profile's own account.
+- `nession profile credential cleanup-legacy-probe` inspects only the reserved
+  entry. Without `--yes` it reports whether the entry exists and which
+  keychain-bound profiles may need reconfiguration, without printing the value.
+  With `--yes` it deletes only the reserved probe account. It never edits
+  profile metadata, the selection or any other credential account, and it never
+  runs automatically.
+- Unaffected credentials, selection and release/archive ownership are
+  preserved: upgrades and archived releases do not copy or migrate credential
+  bytes.
+
+### Test evidence boundary
+
+Deterministic backend tests assert exact account selection, set/get/read-back/
+delete traces, injected failures, rollback and legacy-probe handling against a
+controlled fake store for both explicit `keychain` and successful `auto`
+selection. CLI subprocess tests prove resolution, authentication and offline
+status with the private-file backend and controlled endpoints. These are not
+native OS-store proof. Native macOS Keychain proof is a separate, opt-in smoke
+test that creates an isolated temporary keychain and synthetic tokens; where a
+runner cannot safely provide that isolation, the native result is recorded as a
+blocker, never claimed from a mock.
 
 ## Bootstrap and migration
 

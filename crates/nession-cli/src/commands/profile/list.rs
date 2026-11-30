@@ -20,8 +20,8 @@ pub fn run() -> Result<()> {
     println!();
     println!("Profiles:");
     println!(
-        "{:<2}{:<16}{:<48}{:<24}",
-        "", "NAME", "SERVER URL", "CREDENTIAL"
+        "{:<2}{:<16}{:<48}{:<36}",
+        "", "NAME", "SERVER URL", "CREDENTIAL (CONFIGURED)"
     );
     for (name, entry) in &file.profiles {
         let marker = if file.current_profile.as_deref() == Some(name) {
@@ -30,7 +30,7 @@ pub fn run() -> Result<()> {
             "  "
         };
         println!(
-            "{marker}{:<16}{:<48}{:<24}",
+            "{marker}{:<16}{:<48}{:<36}",
             name,
             entry.server_url,
             entry.credential_display()
