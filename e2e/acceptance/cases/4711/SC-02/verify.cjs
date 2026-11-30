@@ -196,7 +196,11 @@ async function run() {
 run().then(
   (result) => {
     process.stdout.write(
-      JSON.stringify({ status: 'pass', summary: result.summary, evidence: result.evidence }) + '\n',
+      JSON.stringify({
+        status: 'pass',
+        summary: result.summary,
+        evidence: result.evidence.map((value) => ({ type: 'runtime', value: String(value) })),
+      }) + '\n',
     );
   },
   (error) => {

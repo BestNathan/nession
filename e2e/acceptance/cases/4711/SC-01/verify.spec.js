@@ -64,15 +64,20 @@ test('SC-01: Environment Peek preserves the Session, Terminal and resting Capsul
   await page.getByTestId('env-peek-manage').click();
   await expect(page.getByTestId('env-workspace')).toBeVisible();
   await expect(page.getByTestId('env-binding-draft')).toBeVisible();
-  // The existing Session Workspace, not the profile library.
-  await expect(page.getByTestId('env-navigator')).toHaveCount(0);
+  // The Session overview's profile selection is replaced by the ordered draft;
+  // the Workspace itself (and its profile navigator) is the existing Session
+  // Environment surface, not a duplicate editor.
+  await expect(page.getByTestId('env-session-profiles')).toHaveCount(0);
+  await expect(page.getByTestId('env-profile-editor')).toHaveCount(0);
 
   await page.getByTestId('surface-action-open-terminal').click();
   await expect(capsule).toBeVisible();
   expect(await boxOf(capsule)).toEqual(capsuleBefore);
 
-  // Empty binding is still configurable.
+  // Empty binding is still configurable. A fixture scenario switch reloads so
+  // the scenario is installed before the capability reads it.
   await page.goto('/#/fixture?env=empty');
+  await page.reload();
   await page.getByTestId('capsule-shell').waitFor();
   await openEnvironmentPeek(page);
   await expect(page.getByTestId('env-peek-empty')).toBeVisible();
@@ -84,6 +89,7 @@ test('SC-01: Environment Peek preserves the Session, Terminal and resting Capsul
   // App ---------------------------------------------------------------
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/#/fixture/app');
+  await page.reload();
   await page.getByTestId('app-layer-root').waitFor();
   await expect(page.getByTestId('session-header-line')).toContainText(SESSION_NAME);
   await openEnvironmentPeek(page);
@@ -99,6 +105,7 @@ test('SC-01: Environment Peek preserves the Session, Terminal and resting Capsul
   // No Session, no Session Environment projection.
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto('/#/fixture?sessions=none');
+  await page.reload();
   const trigger = page.getByTestId('capsule-capability-more');
   if ((await trigger.count()) > 0) {
     await trigger.click();
