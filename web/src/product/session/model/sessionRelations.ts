@@ -128,7 +128,7 @@ export function buildSessionRelations(
   const byKey = new Map<string, SessionRelation>();
 
   const walk = (session: Session, depth: number): void => {
-    if (rendered.has(session.session_id) || depth > MAX_DEPTH) {
+    if (rendered.has(session.session_id)) {
       return;
     }
     rendered.add(session.session_id);
@@ -143,7 +143,9 @@ export function buildSessionRelations(
           ? bySessionId.get(session.parent.session_id) ?? null
           : null,
       parentState: states.get(session.session_id) ?? 'none',
-      depth,
+      // Clamp the visual indent, never the row: a malformed deep chain must
+      // still show every Session rather than dropping the tail at the cap.
+      depth: Math.min(depth, MAX_DEPTH),
       hasChildren: kids.length > 0,
       expanded: isExpanded,
     };

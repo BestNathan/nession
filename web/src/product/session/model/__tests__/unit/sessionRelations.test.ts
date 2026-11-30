@@ -86,6 +86,28 @@ describe('buildSessionRelations', () => {
     expect(view.bySessionId.get('a1:alpha')?.parentState).toBe('cycle');
   });
 
+  it('shows every row in a chain deeper than the indent cap', () => {
+    const chain: Session[] = [];
+    for (let index = 0; index < 15; index += 1) {
+      chain.push(
+        session(
+          `deep-${index}`,
+          null,
+          index === 0
+            ? null
+            : {
+                session_id: `a1:deep-${index - 1}`,
+                instance_id: `instance-${index - 1}`,
+              },
+        ),
+      );
+      chain[chain.length - 1].instance_id = `instance-${index}`;
+    }
+    const view = buildSessionRelations(chain, chain.map((s) => s.session_id), false);
+    expect(view.rows).toHaveLength(15);
+    expect(view.rows[view.rows.length - 1]?.depth).toBe(12);
+  });
+
   it('keeps independent Sessions in input order as roots', () => {
     const independent = session('scratch', '44444444-4444-4444-8444-444444444444');
     const view = buildSessionRelations([independent, parent, child], [], true);
