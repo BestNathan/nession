@@ -1227,3 +1227,10 @@
 - Categories: web, navigation, sidebar, interaction, ownership, responsive
 - Reason: Add the optional exact-incarnation relationship mode and its quiet flat-list parent hint without changing the default work-return navigation
 - Source: https://github.com/BestNathan/nession/issues/4729
+
+## 2026-11-30T17:20:00Z | update | Nession GitHub Actions workflow domains and trust boundaries
+- Path: topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md
+- Topic: workflows
+- Categories: architecture, agent, ci, security, workflows
+- Reason: Record four-role Staging deployment identity, artifact-vs-runtime proof, exact-source promotion qualification, wake/backfill semantics and the read-only Convergence identity readback after #4798
+- Source: https://github.com/BestNathan/nession/pull/4804
