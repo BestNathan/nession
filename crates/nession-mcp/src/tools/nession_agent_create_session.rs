@@ -11,7 +11,9 @@
 //! one route can report are not part of this Tool contract.
 
 use async_trait::async_trait;
-use nession_protocol::contracts::session::v1::{SessionInitialMetadata, SessionMetadata};
+use nession_protocol::contracts::session::v1::{
+    validate_session_ref, SessionInitialMetadata, SessionMetadata, SessionRef,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -38,6 +40,14 @@ struct Arguments {
     /// bounds as the metadata update Tools apply.
     #[serde(default)]
     metadata: Option<SessionInitialMetadata>,
+    /// Optional caller-declared parent association (#4729).
+    ///
+    /// A typed `{session_id, instance_id}` pair naming an existing Session
+    /// incarnation. It is creation-time context, never authority: it grants no
+    /// access, and the Agent that owns the create is the only writer. Absent
+    /// means an independent Session.
+    #[serde(default)]
+    parent: Option<SessionRef>,
 }
 
 /// The success reply of `nession_agent_create_session`.
@@ -56,6 +66,11 @@ pub struct SessionCreatedOutput {
     /// only when the request supplied `metadata`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<SessionMetadata>,
+    /// The parent association committed with this create (#4729). Present only
+    /// when the request supplied `parent`, and only after the owning Agent
+    /// confirmed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionRef>,
 }
 
 #[async_trait]
@@ -68,7 +83,10 @@ impl ToolHandler for NessionAgentCreateSession {
         "Create a tmux Session on one explicitly named Agent node. `agent_id` is required; the \
          call never falls back to the host running MCP. An optional `metadata` object supplies \
          the Session's initial work context (title, description, tags); it is validated and \
-         committed with the create, so a readback needs no separate update call."
+         committed with the create, so a readback needs no separate update call. An optional \
+         `parent` object declares a `{session_id, instance_id}` association to an existing \
+         Session incarnation; it is immutable creation context, not authority, and the owning \
+         Agent confirms the committed value."
     }
 
     fn input_schema(&self) -> Map<String, Value> {
@@ -95,6 +113,24 @@ impl ToolHandler for NessionAgentCreateSession {
                 .normalized()
                 .map_err(|error| ToolError::invalid_argument(error.to_string()))?;
         }
+        // #4729: shape and self-reference are decided here, before any backend
+        // call. Whether a *remote* parent exists is not verifiable on this
+        // route; the declared reference stays opaque and is never resolved by
+        // name.
+        let parent = match arguments.parent.as_ref() {
+            Some(parent) => {
+                validate_session_ref(parent)
+                    .map_err(|error| ToolError::invalid_argument(error.to_string()))?;
+                let own = format!("{}:{}", arguments.agent_id, arguments.name);
+                if parent.session_id == own || parent.session_id == arguments.name {
+                    return Err(ToolError::invalid_argument(
+                        "a Session cannot declare itself as its parent",
+                    ));
+                }
+                Some(parent.clone())
+            }
+            None => None,
+        };
         let reply = context
             .node
             .create_session(
@@ -102,8 +138,21 @@ impl ToolHandler for NessionAgentCreateSession {
                 &arguments.name,
                 arguments.working_dir.as_deref(),
                 arguments.metadata.as_ref(),
+                parent.as_ref(),
             )
             .await?;
+        // A requested parent is part of the create's success boundary: a peer
+        // that could not commit it is an explicit partial outcome, never a
+        // successful create with the field silently dropped.
+        if let Some(requested) = parent.as_ref() {
+            if reply.parent.as_ref() != Some(requested) {
+                return Err(ToolError::backend(format!(
+                    "Session '{agent}:{name}' was created, but the requested parent association could not be confirmed. Read the Agent's Sessions before retrying; do not create the Session again.",
+                    agent = arguments.agent_id,
+                    name = arguments.name,
+                )));
+            }
+        }
         reply_value(&reply)
     }
 }
@@ -136,6 +185,7 @@ mod tests {
                 "work".to_string(),
                 Some("/srv/project".to_string()),
                 None,
+                None,
             )]
         );
     }
@@ -163,10 +213,11 @@ mod tests {
         assert_eq!(reply["metadata"]["title"], "OAuth implementation");
         assert_eq!(reply["instance_id"], "instance-fixture");
         let forwarded = match &recorder.calls()[0] {
-            Recorded::CreateSession(agent, name, working_dir, metadata) => {
+            Recorded::CreateSession(agent, name, working_dir, metadata, parent) => {
                 assert_eq!(agent, "agent-1");
                 assert_eq!(name, "oauth-work");
                 assert!(working_dir.is_none());
+                assert!(parent.is_none());
                 metadata.clone().expect("metadata was forwarded")
             }
             other => panic!("unexpected call: {other:?}"),
@@ -302,5 +353,132 @@ mod tests {
             .await
             .expect_err("unexpected argument");
         assert_eq!(error.kind, crate::error::ToolErrorKind::InvalidArgument);
+    }
+
+    fn parent_reference() -> serde_json::Value {
+        serde_json::json!({
+            "session_id": "b:parent",
+            "instance_id": "11111111-1111-4111-8111-111111111111"
+        })
+    }
+
+    #[test]
+    fn its_schema_accepts_the_same_optional_typed_parent() {
+        let schema = NessionAgentCreateSession.input_schema();
+        let parent = &schema["properties"]["parent"];
+        assert!(
+            parent["anyOf"].is_array(),
+            "the optional parent object is published: {parent}"
+        );
+        let definition = &schema["$defs"]["SessionRef"];
+        assert_eq!(
+            definition["additionalProperties"], false,
+            "the parent object is closed: {definition}"
+        );
+        assert_eq!(
+            definition["required"],
+            serde_json::json!(["session_id", "instance_id"])
+        );
+        assert_eq!(definition["properties"]["session_id"]["type"], "string");
+        assert_eq!(definition["properties"]["instance_id"]["type"], "string");
+        assert!(
+            !schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&serde_json::json!("parent")),
+            "parent is optional"
+        );
+    }
+
+    #[tokio::test]
+    async fn it_forwards_and_confirms_a_declared_parent() {
+        let recorder = Arc::new(Recording::default());
+        let reply = NessionAgentCreateSession
+            .call(
+                &context(&recorder),
+                arguments(serde_json::json!({
+                    "agent_id": "agent-1",
+                    "name": "child",
+                    "parent": parent_reference()
+                })),
+            )
+            .await
+            .expect("reply");
+        assert_eq!(reply["parent"], parent_reference());
+        let forwarded = match &recorder.calls()[0] {
+            Recorded::CreateSession(_, _, _, _, parent) => parent.clone(),
+            other => panic!("unexpected call: {other:?}"),
+        };
+        assert_eq!(
+            forwarded,
+            Some(SessionRef {
+                session_id: "b:parent".to_string(),
+                instance_id: "11111111-1111-4111-8111-111111111111".to_string(),
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_and_self_parents_are_refused_before_the_backend() {
+        let recorder = Arc::new(Recording::default());
+        for parent in [
+            serde_json::json!({ "session_id": "b:parent", "instance_id": "not-a-uuid" }),
+            serde_json::json!({ "session_id": "b:parent" }),
+            serde_json::json!({
+                "session_id": "b:parent",
+                "instance_id": "11111111-1111-4111-8111-111111111111",
+                "extra": true
+            }),
+            serde_json::json!({
+                "session_id": "agent-1:child",
+                "instance_id": "11111111-1111-4111-8111-111111111111"
+            }),
+        ] {
+            let error = NessionAgentCreateSession
+                .call(
+                    &context(&recorder),
+                    arguments(serde_json::json!({
+                        "agent_id": "agent-1",
+                        "name": "child",
+                        "parent": parent
+                    })),
+                )
+                .await
+                .expect_err("invalid parent");
+            assert_eq!(error.kind, crate::error::ToolErrorKind::InvalidArgument);
+        }
+        assert!(recorder.calls().is_empty(), "no Session backend call");
+    }
+
+    #[tokio::test]
+    async fn a_requested_parent_missing_from_the_reply_is_a_partial_failure() {
+        let recorder = Arc::new(Recording::default());
+        recorder.set_create_session_reply(serde_json::json!({
+            "name": "child",
+            "warnings": [],
+            "instance_id": "22222222-2222-4222-8222-222222222222"
+        }));
+        let error = NessionAgentCreateSession
+            .call(
+                &context(&recorder),
+                arguments(serde_json::json!({
+                    "agent_id": "agent-1",
+                    "name": "child",
+                    "parent": parent_reference()
+                })),
+            )
+            .await
+            .expect_err("unconfirmed parent");
+        assert_eq!(error.kind, crate::error::ToolErrorKind::Backend);
+        assert!(
+            error.message.contains("could not be confirmed"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.contains("do not create the Session again"),
+            "{}",
+            error.message
+        );
     }
 }

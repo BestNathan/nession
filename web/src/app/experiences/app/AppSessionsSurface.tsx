@@ -20,6 +20,11 @@ import {
 } from '@/components/ui/collapsible';
 import { SearchBar } from '@/product/session/components/SearchBar';
 import { SessionList } from '@/product/session/patterns/SessionList';
+import {
+  SessionListViewToggle,
+  type SessionListView,
+} from '@/product/session/patterns/SessionListViewToggle';
+import { useSessionListViewState } from '@/product/session/hooks/useSessionListViewState';
 import { SidebarAgents } from '@/app/patterns/SidebarAgents';
 import { SidebarFooter } from '@/app/SidebarFooter';
 import { ProjectNavSection } from '@/app/patterns/ProjectsSection';
@@ -34,6 +39,7 @@ import { bodyAppClass, secondaryAppClass, titleAppClass } from './appTypography'
 import { APP_START_SESSION_COPY } from './AppHome';
 import { bucketSessions, type SessionBucket } from '@/product/session/model/sessionHistory';
 import type { SidebarProps } from '@/app/Sidebar';
+import type { ConnectionState } from '@/platform/socket';
 import type { SortDirection, SortField, StatusFilter } from '@/app/useDashboard';
 
 /**
@@ -385,6 +391,9 @@ function SessionsListRegion({
   onCreate,
   searchQuery,
   setSearchQuery,
+  relationshipMode,
+  expandedSessionIds,
+  onToggleSessionExpanded,
 }: {
   buckets: SessionBucket[];
   grouped: boolean;
@@ -405,6 +414,9 @@ function SessionsListRegion({
   onCreate: () => void;
   searchQuery: string;
   setSearchQuery: (q: string) => void;
+  relationshipMode: boolean;
+  expandedSessionIds: Iterable<string>;
+  onToggleSessionExpanded: (sessionId: string) => void;
 }) {
   return (
     <div
@@ -429,7 +441,7 @@ function SessionsListRegion({
         onAssociateProject={onAssociateProject}
         onEditDetails={onEditDetails}
         groups={
-          grouped
+          grouped && !relationshipMode
             ? buckets.map((bucket) => ({
                 key: bucket.key,
                 header: (
@@ -447,7 +459,10 @@ function SessionsListRegion({
               }))
             : undefined
         }
-        showRowRecency={!grouped}
+        showRowRecency={!grouped && !relationshipMode}
+        relationshipMode={relationshipMode}
+        expandedSessionIds={expandedSessionIds}
+        onToggleSessionExpanded={onToggleSessionExpanded}
         emptyState={
           <SessionsEmptyState
             createDisabled={createDisabled}
@@ -643,6 +658,8 @@ function SessionsChrome({
   sortField,
   sortDirection,
   toggleSort,
+  sessionListView,
+  setSessionListView,
 }: {
   searchQuery: string;
   setSearchQuery: (q: string) => void;
@@ -653,6 +670,8 @@ function SessionsChrome({
   sortField: SortField;
   sortDirection: SortDirection;
   toggleSort: (field: SortField) => void;
+  sessionListView: SessionListView;
+  setSessionListView: (view: SessionListView) => void;
 }) {
   const [filtersOpen, setFiltersOpen] = useState(false);
 
@@ -701,6 +720,12 @@ function SessionsChrome({
             />
           }
         />
+        <div className="flex justify-end">
+          <SessionListViewToggle
+            view={sessionListView}
+            onChange={setSessionListView}
+          />
+        </div>
         {activeFilter ? (
           <SessionsActiveFilter
             label={activeFilter.label}
@@ -809,6 +834,39 @@ function SessionsProblemStrip({
   );
 }
 
+/**
+ * The scroll host and the shared list (#4729). Extracted so the surface reads
+ * as header, chrome, list and foot; the pull host and the list's own decisions
+ * stay here, outside the experience's state.
+ */
+function SessionsPullRegion({
+  connectionStatus,
+  refreshing,
+  onRefresh,
+  ...list
+}: React.ComponentProps<typeof SessionsListRegion> & {
+  connectionStatus: ConnectionState;
+  refreshing: boolean;
+  onRefresh: () => void;
+}) {
+  const pull = useHostPullRefresh({
+    surface: 'sessions',
+    enabled: connectionStatus === 'connected',
+    refreshing,
+    onRefresh,
+  });
+  return (
+    <div
+      ref={pull.hostRef}
+      data-testid="app-sessions-pull-host"
+      className="flex min-h-0 flex-1 flex-col"
+    >
+      <HostPullIndicator distance={pull.distance} phase={pull.phase} />
+      <SessionsListRegion {...list} />
+    </div>
+  );
+}
+
 export function AppSessionsSurface({
   agents,
   filteredSessions,
@@ -842,18 +900,16 @@ export function AppSessionsSurface({
   const onlineCount = agents.filter((agent) => agent.status === 'online').length;
   const createDisabled = agents.every((agent) => agent.status !== 'online');
 
-  // The host owns the pull accelerator over the list's own scroll region; the
-  // Sessions layer contributes only its refresh callback and live state.
-  const pull = useHostPullRefresh({
-    surface: 'sessions',
-    enabled: connectionStatus === 'connected',
-    refreshing: refreshingSessions,
-    onRefresh,
-  });
+  const {
+    view: sessionListView,
+    setView: setSessionListView,
+    expandedSessionIds,
+    toggleSessionExpanded,
+    relationshipMode,
+  } = useSessionListViewState();
 
-  const selectedSession =
-    filteredSessions.find((s) => s.session_id === selectedId) ?? null;
-  const activeAgentId = selectedSession?.agent_id ?? null;
+  const activeAgentId =
+    filteredSessions.find((s) => s.session_id === selectedId)?.agent_id ?? null;
 
   // `Date.now()` is read when the *list* changes, not on every render: the
   // buckets are derived from it, and re-reading it per render would re-bucket
@@ -891,14 +947,13 @@ export function AppSessionsSurface({
         sortField={sortField}
         sortDirection={sortDirection}
         toggleSort={toggleSort}
+        sessionListView={sessionListView}
+        setSessionListView={setSessionListView}
       />
-      <div
-        ref={pull.hostRef}
-        data-testid="app-sessions-pull-host"
-        className="flex min-h-0 flex-1 flex-col"
-      >
-        <HostPullIndicator distance={pull.distance} phase={pull.phase} />
-        <SessionsListRegion
+      <SessionsPullRegion
+        connectionStatus={connectionStatus}
+        refreshing={refreshingSessions}
+        onRefresh={onRefresh}
         buckets={buckets}
         grouped={grouped}
         filteredSessions={filteredSessions}
@@ -918,8 +973,10 @@ export function AppSessionsSurface({
         onCreate={onCreate}
         searchQuery={searchQuery}
         setSearchQuery={setSearchQuery}
-        />
-      </div>
+        relationshipMode={relationshipMode}
+        expandedSessionIds={expandedSessionIds}
+        onToggleSessionExpanded={toggleSessionExpanded}
+      />
       {/* Projects are a sibling destination below history and above the
           secondary Agents entry (#3025). They stay reachable with zero
           Sessions, which is why they are not part of the list's footer. */}

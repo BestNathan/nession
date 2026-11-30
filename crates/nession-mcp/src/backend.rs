@@ -35,7 +35,7 @@ use nession_protocol::contracts::session::v1::{
     ClientSessionEnvBindingGetPayload, ClientSessionEnvBindingReapplyPayload,
     ClientSessionEnvBindingResponsePayload, ClientSessionEnvBindingSetPayload,
     SessionInitialMetadata, SessionKillResponse, SessionMetadataPatchPayload,
-    SessionMetadataResponse, WebSessionsListResponse,
+    SessionMetadataResponse, SessionRef, WebSessionsListResponse,
 };
 use serde_json::{Map, Value};
 
@@ -148,15 +148,19 @@ pub trait NodeBackend: Send + Sync {
 
     /// `nession_agent_create_session`.
     ///
-    /// `initial_metadata` is the optional creation-time work context (#4081).
-    /// The Tool validates it before calling this seam; every adapter forwards
-    /// the same value to the Agent that owns the create.
+    /// `initial_metadata` is the optional creation-time work context (#4081)
+    /// and `parent` the optional declared parent association (#4729). The Tool
+    /// validates both before calling this seam; every adapter forwards the
+    /// same values to the Agent that owns the create. An adapter that cannot
+    /// receive the Agent's committed parent reports an explicit partial
+    /// outcome instead of dropping it.
     async fn create_session(
         &self,
         agent_id: &str,
         name: &str,
         working_dir: Option<&str>,
         initial_metadata: Option<&SessionInitialMetadata>,
+        parent: Option<&SessionRef>,
     ) -> Result<SessionCreatedOutput, ToolError>;
 
     /// `nession_agent_kill_session`.
@@ -340,6 +344,7 @@ impl NodeBackend for UnavailableNodeBackend {
         _name: &str,
         _working_dir: Option<&str>,
         _initial_metadata: Option<&SessionInitialMetadata>,
+        _parent: Option<&SessionRef>,
     ) -> Result<SessionCreatedOutput, ToolError> {
         Err(ToolError::unavailable(self.reason.clone()))
     }

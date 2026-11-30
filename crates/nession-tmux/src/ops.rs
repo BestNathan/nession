@@ -616,6 +616,17 @@ pub struct SessionSummary {
     /// reading it does not create it. It is durable across an Agent restart
     /// because the tmux server owns it, and a kill/recreate gets a new value.
     pub instance_id: Option<String>,
+    /// The declared parent address stored on this incarnation (#4729).
+    ///
+    /// Part of the same durable tmux Session record as `instance_id`: it
+    /// survives an Agent restart and a same-name replacement starts without
+    /// it. `None` means no declared association.
+    pub parent_session_id: Option<String>,
+    /// The declared parent incarnation stored on this incarnation (#4729).
+    ///
+    /// Always read together with [`Self::parent_session_id`]; a half-record is
+    /// not a valid reference and consumers must not invent one from the other.
+    pub parent_session_instance_id: Option<String>,
 }
 
 /// One `list-sessions` row carrying the native tmux Session id.
@@ -643,7 +654,7 @@ pub struct SessionIdentitySummary {
 /// `|` is the delimiter because tmux converts tab characters in format strings
 /// to underscores. `pane_current_command` is last and the split is capped, so a
 /// `|` inside it stays part of the command instead of shifting the row.
-const SESSION_LIST_FORMAT: &str = "#{session_name}|#{@nession_instance_id}|#{session_created}|#{session_windows}|#{session_attached}|#{window_width}|#{window_height}|#{pane_current_path}|#{pane_current_command}";
+const SESSION_LIST_FORMAT: &str = "#{session_name}|#{@nession_instance_id}|#{@nession_parent_session_id}|#{@nession_parent_session_instance_id}|#{session_created}|#{session_windows}|#{session_attached}|#{window_width}|#{window_height}|#{pane_current_path}|#{pane_current_command}";
 
 /// The `list-sessions -F` format for a server Nession does not own.
 ///
@@ -665,23 +676,28 @@ fn is_no_sessions_stderr(stderr: &str) -> bool {
 
 /// Parse one [`SESSION_LIST_FORMAT`] row.
 fn session_summary_from_line(line: &str) -> Option<SessionSummary> {
-    let parts: Vec<&str> = line.splitn(9, '|').collect();
-    if parts.len() != 9 {
+    let parts: Vec<&str> = line.splitn(11, '|').collect();
+    if parts.len() != 11 {
         return None;
     }
     let instance_id = parts.get(1).copied().unwrap_or_default();
-    let working_dir = parts.get(7).copied().unwrap_or_default();
-    let foreground = parts.get(8).copied().unwrap_or_default();
+    let parent_session_id = parts.get(2).copied().unwrap_or_default();
+    let parent_session_instance_id = parts.get(3).copied().unwrap_or_default();
+    let working_dir = parts.get(9).copied().unwrap_or_default();
+    let foreground = parts.get(10).copied().unwrap_or_default();
     Some(SessionSummary {
         name: parts.first().copied().unwrap_or_default().to_string(),
-        created_at: parts.get(2).and_then(|s| s.parse().ok())?,
-        window_count: parts.get(3).and_then(|s| s.parse().ok())?,
-        attached_clients: parts.get(4).and_then(|s| s.parse().ok())?,
-        width: parts.get(5).and_then(|s| s.parse().ok())?,
-        height: parts.get(6).and_then(|s| s.parse().ok())?,
+        created_at: parts.get(4).and_then(|s| s.parse().ok())?,
+        window_count: parts.get(5).and_then(|s| s.parse().ok())?,
+        attached_clients: parts.get(6).and_then(|s| s.parse().ok())?,
+        width: parts.get(7).and_then(|s| s.parse().ok())?,
+        height: parts.get(8).and_then(|s| s.parse().ok())?,
         working_dir: (!working_dir.is_empty()).then(|| working_dir.to_string()),
         foreground_command: (!foreground.is_empty()).then(|| foreground.to_string()),
         instance_id: (!instance_id.is_empty()).then(|| instance_id.to_string()),
+        parent_session_id: (!parent_session_id.is_empty()).then(|| parent_session_id.to_string()),
+        parent_session_instance_id: (!parent_session_instance_id.is_empty())
+            .then(|| parent_session_instance_id.to_string()),
     })
 }
 
@@ -2815,7 +2831,7 @@ mod tests {
 
     #[test]
     fn parses_a_session_row_including_the_foreground_command() {
-        let info = session_summary_from_line("work||1700000000|2|1|120|40|/repo|claude")
+        let info = session_summary_from_line("work||||1700000000|2|1|120|40|/repo|claude")
             .expect("row parses");
         assert_eq!(info.name, "work");
         assert_eq!(info.created_at, 1_700_000_000);
@@ -2830,7 +2846,7 @@ mod tests {
     #[test]
     fn parses_the_owned_instance_id_beside_the_name() {
         let info = session_summary_from_line(
-            "work|3f7c0f6e-0d1c-4d5e-9a7b-2c1f0e9d8a6b|1700000000|1|0|80|24|/repo|claude",
+            "work|3f7c0f6e-0d1c-4d5e-9a7b-2c1f0e9d8a6b|||1700000000|1|0|80|24|/repo|claude",
         )
         .expect("row parses");
         assert_eq!(
@@ -2840,10 +2856,23 @@ mod tests {
     }
 
     #[test]
+    fn parses_a_declared_parent_beside_the_instance_identity() {
+        let info = session_summary_from_line(
+            "child|3f7c0f6e-0d1c-4d5e-9a7b-2c1f0e9d8a6b|agent-a:parent|aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee|1700000000|1|0|80|24|/repo|bash",
+        )
+        .expect("row parses");
+        assert_eq!(info.parent_session_id.as_deref(), Some("agent-a:parent"));
+        assert_eq!(
+            info.parent_session_instance_id.as_deref(),
+            Some("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee")
+        );
+    }
+
+    #[test]
     fn keeps_a_pipe_inside_the_foreground_command() {
         // The command is the last field, so a delimiter inside it must survive
         // instead of shifting every row into the "unparseable" branch.
-        let info = session_summary_from_line("work||1700000000|1|0|80|24|/repo|we|ird")
+        let info = session_summary_from_line("work||||1700000000|1|0|80|24|/repo|we|ird")
             .expect("row parses");
         assert_eq!(info.foreground_command.as_deref(), Some("we|ird"));
     }
@@ -2851,17 +2880,17 @@ mod tests {
     #[test]
     fn reports_an_absent_foreground_command_as_none() {
         let info =
-            session_summary_from_line("work||1700000000|1|0|80|24|/repo|").expect("row parses");
+            session_summary_from_line("work||||1700000000|1|0|80|24|/repo|").expect("row parses");
         assert_eq!(info.foreground_command, None);
     }
 
     #[test]
     fn rejects_rows_with_too_few_fields() {
-        assert!(session_summary_from_line("work||1700000000|1|0|80|24").is_none());
+        assert!(session_summary_from_line("work||||1700000000|1|0|80|24").is_none());
     }
 
     #[test]
     fn rejects_rows_with_unparseable_numbers() {
-        assert!(session_summary_from_line("work||not-a-number|1|0|80|24|/repo|claude").is_none());
+        assert!(session_summary_from_line("work||||not-a-number|1|0|80|24|/repo|claude").is_none());
     }
 }

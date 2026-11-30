@@ -25,6 +25,7 @@ async fn register_session(h: &ConnectionHandler, session_id: &str) {
             activity_generation: 0,
             created_at: now,
             last_activity: now,
+            parent: None,
         })
         .await;
 }

@@ -105,6 +105,34 @@ Session name is primary. Workload hint, Workspace Location/Agent identity, recen
 
 This supports work-first navigation without importing an IM/chat domain model or an Agent-first tree.
 
+## Optional relationship mode (#4729)
+
+A Session may declare a parent Session at creation. The default list remains
+flat and history-grouped; a declared association adds at most one quiet
+secondary line to its row (“Started from …”). It is not an Agent grouping and
+does not make the parent a navigation level.
+
+The existing list header may offer a **flat / relationship** switch. In
+relationship mode the same rows group by the exact parent **incarnation**
+(`session_id` + `instance_id`):
+
+- expand/collapse works at every level; a row with no children keeps the
+  expander slot invisible rather than shifting its text;
+- adjacency is built locally from the visible list — no relationship request;
+- a child whose parent is missing, filtered, offline or replaced stays visible
+  and marks the reference unavailable; it is never attached to a same-name
+  replacement;
+- search and status filters never lose a matching descendant behind a
+  collapsed parent: a filtered view renders expanded and a matching child
+  whose parent is outside the view appears as a root with an unavailable hint;
+- cyclic malformed data is broken into roots, and nesting is bounded;
+- switching modes preserves selection, search and scroll position; the active
+  work surface does not change.
+
+The switch is not a second navigation destination, and no dedicated page,
+panel or Agent tree is introduced. Keyboard and touch use the existing row
+semantics, with the expander as its own labeled control.
+
 ## History grouping
 
 Both experiences may realize SessionList as a **history navigator**, and a history list

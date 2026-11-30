@@ -67,6 +67,7 @@ fn make_session_info(id: &str, agent: &str, name: &str) -> SessionInfo {
         activity_generation: 0,
         created_at: Utc::now(),
         last_activity: Utc::now(),
+        parent: None,
     }
 }
 

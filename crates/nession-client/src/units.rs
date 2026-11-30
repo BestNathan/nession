@@ -37,7 +37,8 @@ use nession_protocol::contracts::session::v1::{
     ClientSessionEnvBindingReapplyPayload, ClientSessionEnvBindingResponsePayload,
     ClientSessionEnvBindingSetPayload, ClientSessionKillPayload, ClientSessionKillResponsePayload,
     ServerSessionListPayload, ServerSessionListReply, SessionInitialMetadata,
-    SessionMetadataResponse, WebSessionMetadataGetPayload, WebSessionMetadataPatchPayload,
+    SessionMetadataResponse, SessionRef, WebSessionMetadataGetPayload,
+    WebSessionMetadataPatchPayload,
 };
 use nession_protocol::Message;
 
@@ -574,7 +575,7 @@ impl ClientConnection {
         name: &str,
         sandbox: Option<SandboxPolicy>,
     ) -> Result<ClientSessionCreateResponsePayload, ClientError> {
-        self.create_session_in(agent_id, name, None, sandbox, None)
+        self.create_session_in(agent_id, name, None, sandbox, None, None)
             .await
     }
 
@@ -595,6 +596,7 @@ impl ClientConnection {
         working_dir: Option<&str>,
         sandbox: Option<SandboxPolicy>,
         initial_metadata: Option<SessionInitialMetadata>,
+        parent: Option<SessionRef>,
     ) -> Result<ClientSessionCreateResponsePayload, ClientError> {
         self.create_session_payload(ClientSessionCreatePayload {
             agent_id: agent_id.to_string(),
@@ -606,6 +608,7 @@ impl ClientConnection {
             project_id: None,
             managed: None,
             initial_metadata,
+            parent,
         })
         .await
     }

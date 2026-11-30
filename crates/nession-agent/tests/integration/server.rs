@@ -166,6 +166,7 @@ async fn integration_session_create_and_kill() {
         sandbox: None,
         managed: None,
         initial_metadata: None,
+        parent: None,
     };
     let req = new_message(msg_types::SESSION_CREATE, create);
     let resp: nession_agent::server::websocket::Message<SessionCreateResponse> =
@@ -283,6 +284,7 @@ async fn integration_session_create_rejects_invalid_initial_metadata_before_side
                 title: Some("x".repeat(121)),
                 ..SessionInitialMetadata::default()
             }),
+            parent: None,
         },
     );
     sink.send(WsMessage::Text(
@@ -327,6 +329,7 @@ async fn integration_session_create_rejects_invalid_initial_metadata_before_side
             sandbox: None,
             managed: None,
             initial_metadata: None,
+            parent: None,
         },
     );
     sink.send(WsMessage::Text(
@@ -817,6 +820,7 @@ async fn integration_attach_detach_churn_keeps_the_binding() {
             sandbox: None,
             managed: None,
             initial_metadata: None,
+            parent: None,
         },
     );
     let created: nession_agent::server::websocket::Message<SessionCreateResponse> =
@@ -953,6 +957,7 @@ async fn integration_new_session_uses_configured_columns_and_clamps_resize() {
         sandbox: None,
         managed: None,
         initial_metadata: None,
+        parent: None,
     };
     let req = new_message(msg_types::SESSION_CREATE, create);
     let created: nession_agent::server::websocket::Message<SessionCreateResponse> =
@@ -1207,6 +1212,7 @@ async fn integration_standalone_agent_uses_its_configured_columns() {
         sandbox: None,
         managed: None,
         initial_metadata: None,
+        parent: None,
     };
     let req = new_message(msg_types::SESSION_CREATE, create);
     let created: nession_agent::server::websocket::Message<SessionCreateResponse> =
@@ -1315,6 +1321,7 @@ async fn shared_agent_keeps_independent_session_widths() {
             sandbox: None,
             managed: None,
             initial_metadata: None,
+            parent: None,
         };
         let req = new_message(msg_types::SESSION_CREATE, create);
         let created: nession_agent::server::websocket::Message<SessionCreateResponse> =
@@ -1515,6 +1522,7 @@ async fn configured_width_survives_shared_server_flood_and_attach() {
             sandbox: None,
             managed: None,
             initial_metadata: None,
+            parent: None,
         };
         let req = new_message(msg_types::SESSION_CREATE, create);
         let created: nession_agent::server::websocket::Message<serde_json::Value> =
@@ -3048,6 +3056,7 @@ async fn integration_web_ui_session_create() {
         terminal_cols: None,
         sandbox: None,
         initial_metadata: None,
+        parent: None,
     };
     let req = new_message(msg_types::CLIENT_SESSION_CREATE, payload);
     let resp: nession_agent::server::websocket::Message<WebSessionCreateResponse> =

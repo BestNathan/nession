@@ -261,9 +261,23 @@ forwards the normalized object as `initial_metadata` on the canonical
 binding all describe one create. The Agent commits it as the new incarnation's
 revision 1 before reporting success.
 
+An optional top-level `parent: { session_id, instance_id }` declares the
+Session's creation-time parent association (#4729). It is the same typed
+`SessionRef` on both creation Tools and therefore the same field on the
+canonical create routes. It is **declared context, not authenticated
+provenance or authority**: it grants no permission, the owning Agent is its
+only writer, and no caller can discover or mutate it after creation. The pair
+is exact — a name alone is not an identity. The Server refuses a known
+incarnation mismatch against its registry and never substitutes a same-name
+replacement; an unknown/offline reference stays opaque as declared. The Agent
+commits it with the child incarnation before reporting success. A requested
+parent missing from the success reply is an explicit partial outcome, exactly
+like unconfirmed initial metadata, never a silent drop. See
+[session-parent.md](session-parent.md).
+
 The success reply is not a request echo: it carries `session_id`, `name`, the
-**confirmed** `project_id`, the committed `metadata` and the authoritative
-`instance_id`, plus warnings. If the Agent created the Session but the Server
+**confirmed** `project_id`, the committed `metadata`, the confirmed `parent`
+when one was requested, and the authoritative `instance_id`, plus warnings. If the Agent created the Session but the Server
 could not persist the association or the committed metadata is absent,
 malformed or belongs to a different record, the Tool returns a recoverable
 partial/ambiguous error naming the created Session and requiring readback
@@ -279,6 +293,12 @@ Project (`server.session.project.set`) and excluding Sessions rebound away.
 Membership changes never send an Agent command and never replace the Session
 incarnation. `force=true` refreshes live Agent state and reports
 `stale_agents`; an incomplete view is never presented as a complete one.
+
+Both existing list Tools project the Session's optional `parent` and its
+`instance_id`. A declared parent is reported only from the owning Agent's
+durable record; an absent field is not affirmative knowledge of "no parent"
+from a legacy peer. The Server cache preserves a known association for the
+same incarnation and carries nothing into a replacement.
 
 `nession_agent_list_sessions` adds `session_id` and the Project association to
 its stabilized Agent Session projection. The three states are distinct:

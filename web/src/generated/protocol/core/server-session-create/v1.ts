@@ -70,7 +70,17 @@ managed?: ClientManagedCreate | null,
  * Initial Session work context committed by this create (#4081).
  * Absent preserves the pre-#4081 create exactly.
  */
-initial_metadata?: SessionInitialMetadata | null, };
+initial_metadata?: SessionInitialMetadata | null, 
+/**
+ * Optional caller-declared parent association (#4729).
+ *
+ * The same optional, typed reference the direct Agent create carries. The
+ * Server validates its shape and — when its registry holds the named
+ * incarnation — refuses a known mismatch before any Session side effect;
+ * the Agent remains the writer. This is declared context, not authority,
+ * and it grants no access to the parent Session.
+ */
+parent?: SessionRef | null, };
 export type ClientSessionCreateResponsePayload = { success: boolean, session_id?: string | null, error?: string | null, 
 /**
  * Non-fatal warnings from resolving/materializing the initial Environment
@@ -93,7 +103,22 @@ instance_id?: string | null,
  * The initial work context committed with this create (#4081). Present
  * only when the request supplied `initial_metadata`.
  */
-metadata?: SessionMetadata | null, };
+metadata?: SessionMetadata | null, 
+/**
+ * The parent association committed with this create (#4729). The Server
+ * returns it only when the Agent confirmed the same value; a requested
+ * parent omitted here is an explicit partial failure, not success.
+ */
+parent?: SessionRef | null, };
+export type SessionRef = { 
+/**
+ * The canonical Session address.
+ */
+session_id: string, 
+/**
+ * The durable tmux Session incarnation (`@nession_instance_id`).
+ */
+instance_id: string, };
 export type EnvSelectionMode = "inherit" | "replace";
 export type ClientManagedCreate = { 
 /**
@@ -223,7 +248,17 @@ managed?: ClientManagedCreate | null,
  * Initial Session work context committed by this create (#4081).
  * Absent preserves the pre-#4081 create exactly.
  */
-initial_metadata?: SessionInitialMetadata | null, };
+initial_metadata?: SessionInitialMetadata | null, 
+/**
+ * Optional caller-declared parent association (#4729).
+ *
+ * The same optional, typed reference the direct Agent create carries. The
+ * Server validates its shape and — when its registry holds the named
+ * incarnation — refuses a known mismatch before any Session side effect;
+ * the Agent remains the writer. This is declared context, not authority,
+ * and it grants no access to the parent Session.
+ */
+parent?: SessionRef | null, };
 
 /** The payload the provider answers with. */
 export type SessionCreateReply = { success: boolean, session_id?: string | null, error?: string | null, 
@@ -248,5 +283,11 @@ instance_id?: string | null,
  * The initial work context committed with this create (#4081). Present
  * only when the request supplied `initial_metadata`.
  */
-metadata?: SessionMetadata | null, };
+metadata?: SessionMetadata | null, 
+/**
+ * The parent association committed with this create (#4729). The Server
+ * returns it only when the Agent confirmed the same value; a requested
+ * parent omitted here is an explicit partial failure, not success.
+ */
+parent?: SessionRef | null, };
 

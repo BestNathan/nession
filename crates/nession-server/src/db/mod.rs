@@ -91,6 +91,10 @@ pub struct SessionRow {
     pub instance_id: Option<String>,
     pub server_instance_id: Option<String>,
     pub native_session_id: Option<String>,
+    /// The declared parent address reported for this incarnation (#4729).
+    pub parent_session_id: Option<String>,
+    /// The declared parent incarnation reported for this incarnation (#4729).
+    pub parent_session_instance_id: Option<String>,
 }
 
 /// A server-managed env file row (issue #95, part 2).
@@ -1910,6 +1914,14 @@ fn session_active_model(
         instance_id: Set(session.instance_id.clone()),
         server_instance_id: Set(session.server_instance_id.clone()),
         native_session_id: Set(session.native_session_id.clone()),
+        parent_session_id: Set(session
+            .parent
+            .as_ref()
+            .map(|parent| parent.session_id.clone())),
+        parent_session_instance_id: Set(session
+            .parent
+            .as_ref()
+            .map(|parent| parent.instance_id.clone())),
     }
 }
 
@@ -1928,6 +1940,8 @@ fn session_upsert_columns() -> OnConflict {
             sessions::Column::InstanceId,
             sessions::Column::ServerInstanceId,
             sessions::Column::NativeSessionId,
+            sessions::Column::ParentSessionId,
+            sessions::Column::ParentSessionInstanceId,
         ])
         .to_owned()
 }
@@ -1946,6 +1960,8 @@ fn session_row_from_model(m: sessions::Model) -> SessionRow {
         instance_id: m.instance_id,
         server_instance_id: m.server_instance_id,
         native_session_id: m.native_session_id,
+        parent_session_id: m.parent_session_id,
+        parent_session_instance_id: m.parent_session_instance_id,
     }
 }
 
@@ -2114,6 +2130,7 @@ mod tests {
             activity: None,
             activity_epoch: None,
             activity_generation: 0,
+            parent: None,
         }
     }
 
@@ -2128,6 +2145,42 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].session_id, "sess1");
         assert_eq!(rows[0].status, "active");
+    }
+
+    #[tokio::test]
+    async fn session_parent_is_cached_with_its_incarnation() {
+        use nession_protocol::contracts::session::v1::SessionRef;
+        let db = new_db().await;
+        let mut session = sess_info("a1:child", SessionStatus::Active);
+        session.instance_id = Some("22222222-2222-4222-8222-222222222222".to_string());
+        session.parent = Some(SessionRef {
+            session_id: "a1:parent".to_string(),
+            instance_id: "11111111-1111-4111-8111-111111111111".to_string(),
+        });
+        db.insert_session(&session, "active").await.unwrap();
+
+        let row = db
+            .get_session("a1:child")
+            .await
+            .unwrap()
+            .expect("cached row");
+        assert_eq!(row.parent_session_id.as_deref(), Some("a1:parent"));
+        assert_eq!(
+            row.parent_session_instance_id.as_deref(),
+            Some("11111111-1111-4111-8111-111111111111")
+        );
+
+        // A later upsert replaces the cache value with the reported incarnation.
+        let mut replacement = sess_info("a1:child", SessionStatus::Active);
+        replacement.instance_id = Some("33333333-3333-4333-8333-333333333333".to_string());
+        db.insert_session(&replacement, "active").await.unwrap();
+        let row = db
+            .get_session("a1:child")
+            .await
+            .unwrap()
+            .expect("cached row");
+        assert!(row.parent_session_id.is_none());
+        assert!(row.parent_session_instance_id.is_none());
     }
 
     #[tokio::test]

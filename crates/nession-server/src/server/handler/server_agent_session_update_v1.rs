@@ -160,6 +160,27 @@ impl ConnectionHandler {
             instance_id: instance_id.map(std::string::ToString::to_string),
             server_instance_id: server_scope.map(std::string::ToString::to_string),
             native_session_id: native_scope.map(std::string::ToString::to_string),
+            // The declared parent association of this incarnation (#4729). An
+            // external/scoped frame never carries one; a malformed legacy
+            // association is dropped rather than allowed to corrupt the cache,
+            // the same-incarnation rule preserves the last valid value, and a
+            // replacement inherits nothing.
+            parent:
+                payload.get("parent").cloned().and_then(|raw| {
+                    match serde_json::from_value::<
+                        nession_protocol::contracts::session::v1::SessionRef,
+                    >(raw)
+                    {
+                        Ok(parent) => Some(parent),
+                        Err(error) => {
+                            warn!(
+                                "Ignoring malformed parent association for {}: {error}",
+                                session_id
+                            );
+                            None
+                        }
+                    }
+                }),
             // An incremental state report carries no metadata summary; the
             // registry preserves the last one for the same incarnation.
             metadata: None,

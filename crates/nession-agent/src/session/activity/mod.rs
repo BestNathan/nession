@@ -103,6 +103,7 @@ mod tests {
             instance_id: instance_id.map(str::to_string),
             server_instance_id: None,
             native_session_id: None,
+            parent: None,
             metadata: None,
         }
     }

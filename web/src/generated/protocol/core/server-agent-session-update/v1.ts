@@ -52,7 +52,24 @@ server_instance_id?: string | null,
 /**
  * Native tmux session id (`$N`) scoped to `server_instance_id` (#4601).
  */
-native_session_id?: string | null, };
+native_session_id?: string | null, 
+/**
+ * The explicit parent association of the reported incarnation (#4729).
+ *
+ * Absent is not affirmative knowledge of "no parent" for a legacy Agent;
+ * the Server preserves a known association for the same incarnation and
+ * never carries one across a replacement.
+ */
+parent?: SessionRef | null, };
+export type SessionRef = { 
+/**
+ * The canonical Session address.
+ */
+session_id: string, 
+/**
+ * The durable tmux Session incarnation (`@nession_instance_id`).
+ */
+instance_id: string, };
 
 // ── Operations ──
 
@@ -88,7 +105,15 @@ server_instance_id?: string | null,
 /**
  * Native tmux session id (`$N`) scoped to `server_instance_id` (#4601).
  */
-native_session_id?: string | null, };
+native_session_id?: string | null, 
+/**
+ * The explicit parent association of the reported incarnation (#4729).
+ *
+ * Absent is not affirmative knowledge of "no parent" for a legacy Agent;
+ * the Server preserves a known association for the same incarnation and
+ * never carries one across a replacement.
+ */
+parent?: SessionRef | null, };
 
 /**
  * No response alias: the catalog declares no response shape for this unit.

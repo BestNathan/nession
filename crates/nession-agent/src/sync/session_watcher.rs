@@ -63,6 +63,7 @@ pub async fn publish_session_snapshot(
                 instance_id: session.instance_id.as_deref(),
                 // The primary watcher reports no server scope until the
                 // per-server inventory slice lands (#4601).
+                parent: session.parent.as_ref(),
                 ..crate::connection::SessionUpdateIdentity::default()
             },
         )?;
@@ -695,6 +696,7 @@ impl SessionWatcher {
                 instance_id: session.instance_id.as_deref(),
                 // The primary watcher reports no server scope until the
                 // per-server inventory slice lands (#4601).
+                parent: session.parent.as_ref(),
                 ..crate::connection::SessionUpdateIdentity::default()
             },
         )?;
@@ -907,6 +909,9 @@ impl SessionWatcher {
                     instance_id: Some(&row.session.session_instance_id),
                     server_instance_id: Some(&row.session.server_instance_id),
                     native_session_id: Some(&row.session.native_session_id),
+                    // An external Session is not created by Nession, so it
+                    // never carries a declared parent (#4729/#4601).
+                    parent: None,
                 },
             })
     }
@@ -925,6 +930,9 @@ impl SessionWatcher {
                     instance_id: Some(&row.session.session_instance_id),
                     server_instance_id: Some(&row.session.server_instance_id),
                     native_session_id: Some(&row.session.native_session_id),
+                    // An external Session is not created by Nession, so it
+                    // never carries a declared parent (#4729/#4601).
+                    parent: None,
                 },
             })
     }
@@ -993,6 +1001,7 @@ mod tests {
             server_instance_id: None,
             native_session_id: None,
             metadata: None,
+            parent: None,
         }
     }
 
@@ -1155,7 +1164,7 @@ mod enumeration_failure {
         let mut script = String::new();
         for name in sessions {
             script.push_str(&format!(
-                "printf '%s\\n' '{name}||1000|1|0|80|24|/tmp|bash'\n"
+                "printf '%s\\n' '{name}||||1000|1|0|80|24|/tmp|bash'\n"
             ));
         }
         FakeTmux::new(dir, &script);
@@ -1166,7 +1175,7 @@ mod enumeration_failure {
     pub(super) fn listing_with_instance(dir: &Path, name: &str, instance_id: &str) {
         FakeTmux::new(
             dir,
-            &format!("printf '%s\\n' '{name}|{instance_id}|1000|1|0|80|24|/tmp|bash'\n"),
+            &format!("printf '%s\\n' '{name}|{instance_id}|||1000|1|0|80|24|/tmp|bash'\n"),
         );
     }
 
@@ -1254,7 +1263,7 @@ case \"$1\" in\n\
 list-sessions)\n\
   case \"$3\" in\n\
     '#{session_id}|#{session_name}') printf '%s\\n' '$0|dev' ;;\n\
-    *) printf '%s\\n' 'dev|inc-1|1000|1|0|80|24|/tmp|bash' ;;\n\
+    *) printf '%s\\n' 'dev|inc-1|||1000|1|0|80|24|/tmp|bash' ;;\n\
   esac ;;\n\
 list-panes) printf '%s\\n' '$0|@1|1|%1|0|123|/dev/ttys001|0|1|1|bash|w' ;;\n\
 esac\n";
@@ -1286,7 +1295,7 @@ esac\n";
         FakeTmux::new(
             dir.path(),
             "if [ \"$1\" = list-panes ]; then echo 'boom' >&2; exit 1; fi\n\
-             printf '%s\\n' 'dev|inc-1|1000|1|0|80|24|/tmp|bash'\n",
+             printf '%s\\n' 'dev|inc-1|||1000|1|0|80|24|/tmp|bash'\n",
         );
         watcher
             .poll_and_sync()
@@ -1513,6 +1522,9 @@ esac\n";
                     instance_id: payload["instance_id"].as_str().map(str::to_string),
                     server_instance_id: None,
                     native_session_id: None,
+                    // The state wire carries the parent when the Agent knows
+                    // it; this fixture only needs a complete row.
+                    parent: None,
                     metadata: None,
                     activity: None,
                     activity_epoch: None,
@@ -2178,6 +2190,7 @@ mod external_inventory {
                         instance_id: Some("11111111-1111-4111-8111-111111111111"),
                         server_instance_id: Some(server),
                         native_session_id: Some("$1"),
+                        parent: None,
                     },
                 })
                 .expect("enqueue");

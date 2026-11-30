@@ -1,7 +1,9 @@
 import { useCallback, useMemo, useState } from 'react';
 import {
+  applySessionParents,
   applySessionProjectBindings,
   fixtureSessionBindings,
+  fixtureSessionParentScenario,
   fixtureSessionProjectRevisions,
   fixtureSessions,
 } from './fixtureSessions';
@@ -32,7 +34,14 @@ export function useFixtureSessions(search: string) {
   const activity = useMemo(() => fixtureSessionActivity(search), [search]);
   return useMemo(
     () => applySessionActivity(
-      applySessionProjectBindings(fixtureSessions(search), bindings, revisions),
+      applySessionProjectBindings(
+        applySessionParents(
+          fixtureSessions(search),
+          fixtureSessionParentScenario(search),
+        ),
+        bindings,
+        revisions,
+      ),
       activity,
     ),
     [search, bindings, revisions, activity],

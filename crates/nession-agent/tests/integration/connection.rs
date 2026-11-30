@@ -655,6 +655,7 @@ async fn p2p_and_server_create_materialize_the_same_binding() {
             sandbox: None,
             managed: None,
             initial_metadata: None,
+            parent: None,
         },
     );
     let reply: ProtocolMessage<SessionCreateResponse> =
@@ -686,6 +687,7 @@ async fn p2p_and_server_create_materialize_the_same_binding() {
             sandbox: None,
             managed: None,
             initial_metadata: None,
+            parent: None,
         })
         .await
         .unwrap();

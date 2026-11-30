@@ -1,4 +1,4 @@
-import { Fragment, type ReactNode } from 'react';
+import { Fragment, useMemo, type ReactNode } from 'react';
 import { SearchX } from 'lucide-react';
 import { ScrollArea } from '@/components/ui/scroll-area';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -6,6 +6,12 @@ import { agentDisplayName } from '@/shared/lib/format';
 import { cn } from '@/shared/lib/utils';
 import { mapDomainState } from '@/product/session/model/domainState';
 import { SessionItem, type SessionItemProps } from '@/product/session/patterns/SessionItem';
+import {
+  buildSessionRelations,
+  type SessionParentState,
+  type SessionRelation,
+  type SessionRelationView,
+} from '@/product/session/model/sessionRelations';
 import { useSessionMetadata } from '@/product/session/hooks/useSessionMetadata';
 import { metadataDisplayTitle } from '@/product/session/model/sessionMetadata';
 import type { Agent, Session } from '@/types';
@@ -26,17 +32,69 @@ export interface SessionGroup {
   sessions: Session[];
 }
 
+function parentAssociation(
+  relation: SessionRelation,
+  relationshipMode: boolean,
+  parentTitle: string | null,
+): SessionItemProps['association'] {
+  if (relation.parentState === 'none') {
+    return null;
+  }
+  const unavailable: Partial<Record<SessionParentState, string>> = {
+    missing: 'Parent unavailable',
+    replaced: 'Parent instance replaced',
+    cycle: 'Parent reference cycle',
+  };
+  const reason = unavailable[relation.parentState];
+  if (reason) {
+    return { label: reason, unavailable: true };
+  }
+  // Relationship mode already states the link through indentation; the
+  // ordinary flat view is where the one quiet secondary line earns its place.
+  if (relationshipMode) {
+    return null;
+  }
+  return {
+    label: `Started from ${parentTitle ?? relation.session.parent?.session_id ?? 'parent'}`,
+    unavailable: false,
+  };
+}
+
 /**
  * One row, with its display identity resolved from the Session metadata cache
  * (#2789). Kept as a tiny component so the shared row pattern stays pure and
  * each row subscribes only to its own entry.
  */
-function SessionListRow(props: Omit<SessionItemProps, 'displayTitle'>) {
+function SessionListRow({
+  relation,
+  relationshipMode,
+  onToggleExpanded,
+  ...props
+}: Omit<SessionItemProps, 'displayTitle' | 'association' | 'tree'> & {
+  relation: SessionRelation;
+  relationshipMode: boolean;
+  onToggleExpanded?: (sessionId: string) => void;
+}) {
   const entry = useSessionMetadata(props.session.session_id);
+  const parentEntry = useSessionMetadata(relation.parentSession?.session_id ?? null);
+  const parentTitle = relation.parentSession
+    ? metadataDisplayTitle(parentEntry.metadata, relation.parentSession.session_name)
+    : null;
   return (
     <SessionItem
       {...props}
       displayTitle={metadataDisplayTitle(entry.metadata, props.session.session_name)}
+      association={parentAssociation(relation, relationshipMode, parentTitle)}
+      tree={
+        relationshipMode
+          ? {
+              depth: relation.depth,
+              hasChildren: relation.hasChildren,
+              expanded: relation.expanded,
+              onToggle: () => onToggleExpanded?.(props.session.session_id),
+            }
+          : null
+      }
     />
   );
 }
@@ -69,6 +127,14 @@ export interface SessionListProps {
   /** Forwarded to every row. See `SessionItemProps['showRecency']`. */
   showRowRecency?: boolean;
   /**
+   * Optional relationship mode (#4729). Off is today's flat/history list
+   * exactly: no extra row geometry, no extra elements.
+   */
+  relationshipMode?: boolean;
+  /** Session ids whose children are expanded, in relationship mode. */
+  expandedSessionIds?: Iterable<string>;
+  onToggleSessionExpanded?: (sessionId: string) => void;
+  /**
    * Replaces the "No sessions yet" block. Defaults to it.
    *
    * The caller supplies the whole block, not copy: the App's empty state offers
@@ -90,7 +156,59 @@ export interface SessionListProps {
   footer?: ReactNode;
 }
 
-export function SessionList({
+type SessionListRowsProps = SessionListProps & {
+  relationHints: Map<string, SessionRelation>;
+  relationship: SessionRelationView | null;
+};
+
+function SessionListLoading() {
+  return (
+    <div className="flex flex-col gap-[var(--nession-shell-space-2)] p-[var(--nession-shell-space-2)]">
+      <Skeleton className="h-[calc(var(--nession-shell-space-5)*2)] w-full rounded-[var(--nession-radius-surface)]" />
+      <Skeleton className="h-[calc(var(--nession-shell-space-5)*2)] w-full rounded-[var(--nession-radius-surface)]" />
+      <Skeleton className="h-[calc(var(--nession-shell-space-5)*2)] w-full rounded-[var(--nession-radius-surface)]" />
+    </div>
+  );
+}
+
+function SessionListEmpty({
+  isSearchActive,
+  emptyState,
+  searchMissState,
+}: {
+  isSearchActive: boolean;
+  emptyState?: ReactNode;
+  searchMissState?: ReactNode;
+}) {
+  if (isSearchActive) {
+    return (
+      <>
+        {searchMissState ?? (
+          <div className="flex flex-col items-center px-[var(--nession-shell-space-4)] py-[calc(var(--nession-shell-space-4)*2)] text-muted-foreground">
+            <SearchX className="mb-[var(--nession-shell-space-2)] size-[length:var(--nession-control-md)]" />
+            <p className={chromeSansRole('secondary')}>No sessions match your search</p>
+          </div>
+        )}
+      </>
+    );
+  }
+  return (
+    <>
+      {emptyState ?? (
+        <div
+          className={cn(
+            'flex h-full items-center justify-center p-[var(--nession-shell-space-4)] text-muted-foreground',
+            chromeSansRole('secondary'),
+          )}
+        >
+          No sessions yet. Select New Session to get started.
+        </div>
+      )}
+    </>
+  );
+}
+
+function SessionListRows({
   sessions,
   agents,
   staleAgentIds,
@@ -108,98 +226,133 @@ export function SessionList({
   onAssociateProject,
   groups,
   showRowRecency = true,
+  relationshipMode = false,
+  onToggleSessionExpanded,
+  relationHints,
+  relationship,
   footer,
   emptyState,
   searchMissState,
-}: SessionListProps) {
+}: SessionListRowsProps) {
   if (loading) {
-    return (
-      <div className="flex flex-col gap-2 p-2">
-        <Skeleton className="h-12 w-full rounded-[var(--nession-radius-surface)]" />
-        <Skeleton className="h-12 w-full rounded-[var(--nession-radius-surface)]" />
-        <Skeleton className="h-12 w-full rounded-[var(--nession-radius-surface)]" />
-      </div>
-    );
+    return <SessionListLoading />;
   }
-
   if (sessions.length === 0) {
-    if (isSearchActive) {
-      return (
-        <>
-          {searchMissState ?? (
-            <div className="flex flex-col items-center px-4 py-8 text-muted-foreground">
-              <SearchX className="mb-2 size-8" />
-              <p className={chromeSansRole('secondary')}>No sessions match your search</p>
-            </div>
-          )}
-        </>
-      );
-    }
     return (
-      <>
-        {emptyState ?? (
-          <div className={cn('flex h-full items-center justify-center p-4 text-muted-foreground', chromeSansRole('secondary'))}>
-            No sessions yet. Select New Session to get started.
-          </div>
-        )}
-      </>
+      <SessionListEmpty
+        isSearchActive={isSearchActive}
+        emptyState={emptyState}
+        searchMissState={searchMissState}
+      />
     );
   }
-
   const agentById = new Map(agents.map((agent) => [agent.agent_id, agent]));
   const staleSet = new Set(staleAgentIds);
+  const row = (
+    session: Session,
+    relation: SessionRelation,
+    relationship: boolean,
+    recency: boolean,
+  ) => {
+    const agent = agentById.get(session.agent_id);
+    const domain = mapDomainState({
+      session,
+      agent,
+      staleAgentIds: staleSet,
+      clientSessionId,
+      attachInFlightId,
+      attachFailedId,
+    });
+    return (
+      <SessionListRow
+        key={session.session_id}
+        relation={relation}
+        relationshipMode={relationship}
+        onToggleExpanded={onToggleSessionExpanded}
+        session={session}
+        domain={domain}
+        agentLabel={agent ? agentDisplayName(agent) : session.agent_id}
+        selected={selectedId === session.session_id}
+        onSelect={onSelect}
+        onConfigure={onConfigure}
+        onKill={onKill}
+        onViewDetails={onViewDetails}
+        onEditDetails={onEditDetails}
+        onAssociateProject={onAssociateProject}
+        showRecency={recency}
+      />
+    );
+  };
 
   return (
     <ScrollArea className="min-h-0 flex-1">
       {/* Rows separate by whitespace, then by the selected fill — no rules.
-          The mockup's `.sess` draws `padding: 7px 8px` and `background:
-          --n-raised` on the selected row, and nothing between rows; a rule per
-          pair would be the *third* cue for a boundary the row's own padding
-          already makes. visual-language.md P7 is the rule this follows ("use the
-          weakest separation cue that works: whitespace -> background shift ->
-          border -> radius -> elevation") and session-list.md §Surface treatment
-          states it for this pattern ("flat navigation surface; whitespace/
-          background shift before borders/elevation"). */}
-      {/* Headers and rows share one scroll container, so a group label scrolls
-          with the rows it names rather than pinning. The App passes its group
-          headers in `groups`; with no groups this is today's flat map, which
-          is what keeps Web's DOM unchanged. */}
-      <div className="flex flex-col p-2">
-        {(groups ?? [{ key: '', header: null, sessions }]).map((group) => (
-          <Fragment key={group.key}>
-            {group.header}
-            {group.sessions.map((session) => {
-              const agent = agentById.get(session.agent_id);
-              const domain = mapDomainState({
-                session,
-                agent,
-                staleAgentIds: staleSet,
-                clientSessionId,
-                attachInFlightId,
-                attachFailedId,
-              });
-
-              return (
-                <SessionListRow
-                  key={session.session_id}
-                  session={session}
-                  domain={domain}
-                  agentLabel={agent ? agentDisplayName(agent) : session.agent_id}
-                  selected={selectedId === session.session_id}
-                  onSelect={onSelect}
-                  onConfigure={onConfigure}
-                  onKill={onKill}
-                  onViewDetails={onViewDetails}
-                  onEditDetails={onEditDetails}
-                  onAssociateProject={onAssociateProject}
-                  showRecency={showRowRecency}
-                />
-              );
-            })}
-          </Fragment>
-        ))}
-        {footer}
+          visual-language.md P7 is the rule this follows ("use the weakest
+          separation cue that works: whitespace -> background shift -> border ->
+          radius -> elevation") and session-list.md §Surface treatment states it
+          for this pattern ("flat navigation surface; whitespace/background
+          shift before borders/elevation"). Headers and rows share one scroll
+          container, so a group label scrolls with the rows it names. */}
+      <div className="flex flex-col p-[var(--nession-shell-space-2)]">
+        {relationshipMode
+          ? relationship?.rows.map((relation) =>
+              row(relation.session, relation, true, false),
+            )
+          : (groups ?? [{ key: '', header: null, sessions }]).map((group) => (
+              <Fragment key={group.key}>
+                {group.header}
+                {group.sessions.map((session) =>
+                  row(
+                    session,
+                    relationHints.get(session.session_id) ?? {
+                      session,
+                      parentSession: null,
+                      parentState: 'none',
+                      depth: 0,
+                      hasChildren: false,
+                      expanded: false,
+                    },
+                    false,
+                    showRowRecency,
+                  ),
+                )}
+              </Fragment>
+            ))}
       </div>
+      {footer}
     </ScrollArea>
+  );
+}
+
+export function SessionList(props: SessionListProps) {
+  // Flat rows still resolve their declared parent for the one hint line. The
+  // model is local and exact; a filtered-out parent is unavailable rather than
+  // re-parented, and a same-name replacement never becomes a link (#4729).
+  const relationHints = useMemo(
+    () => buildSessionRelations(props.sessions, [], true).bySessionId,
+    [props.sessions],
+  );
+  const relationship = useMemo(
+    () =>
+      props.relationshipMode
+        ? buildSessionRelations(
+            props.sessions,
+            props.expandedSessionIds ?? [],
+            props.isSearchActive ?? false,
+          )
+        : null,
+    [
+      props.relationshipMode,
+      props.sessions,
+      props.expandedSessionIds,
+      props.isSearchActive,
+    ],
+  );
+  return (
+    <SessionListRows
+      {...props}
+      relationHints={relationHints}
+      relationship={relationship}
+    />
   );
 }

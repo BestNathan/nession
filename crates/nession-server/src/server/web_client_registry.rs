@@ -412,6 +412,7 @@ mod tests {
             activity_generation: 0,
             created_at: chrono::Utc::now(),
             last_activity: chrono::Utc::now(),
+            parent: None,
         }
     }
 
