@@ -23,6 +23,9 @@
 //! `docs/architecture/session-tmux-sdk-ownership.md` for that boundary.
 
 pub mod client;
+/// Read-only server discovery is Unix-only: tmux sockets are Unix sockets.
+#[cfg(unix)]
+pub mod discover;
 pub mod ops;
 pub mod parser;
 pub mod process;
