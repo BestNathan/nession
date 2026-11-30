@@ -213,12 +213,19 @@ export function parseRunInventory(raw) {
   return inventory;
 }
 
-export function fetchRunInventory(repo, workflow, execute) {
+export function fetchRunInventory(repo, workflow, execute, sourceSha = null) {
+  if (sourceSha !== null && !/^[0-9a-f]{40}$/i.test(sourceSha))
+    reject('invalid run-inventory source SHA');
+  // Conflict/repair dispatches run on `ref=main`, so a run's server-recorded
+  // `head_sha` is the planned main source SHA. Scoping the inventory to that
+  // SHA makes dedupe complete without reading unrelated history; the bound
+  // still applies to the scoped set. Audit consumers omit the filter.
+  const source = sourceSha === null ? '' : '&head_sha=' + sourceSha;
   let raw;
   try {
     raw = execute(['api', '--jq', RUN_INVENTORY_JQ,
       'repos/' + repo + '/actions/workflows/' + workflow +
-      '/runs?event=workflow_dispatch&per_page=100'],
+      '/runs?event=workflow_dispatch&per_page=100' + source],
     { maxBuffer: RUN_INVENTORY_MAX_BUFFER });
   } catch (error) {
     // ENOBUFS (even past the defensive cap) or a failed gh call is an
@@ -685,21 +692,29 @@ function ensureConflictRepairIssue(repo,plan,lane){
   return {number:created.number,action:'created'};
 }
 
-function dispatchConflictReview(repo, receipt, action, plan, lane, inventoryExecute) {
+function dispatchConflictReview(repo, receipt, action, plan, lane,
+  inventoryExecute, dispatchExecute) {
   const token = process.env.DISPATCH_GITHUB_TOKEN;
   if (!token) reject('the trusted Controller Actions dispatcher token is missing');
   const env = { ...process.env, GH_TOKEN: token };
+  const send = dispatchExecute ?? ((args) =>
+    shell('gh', ['api', ...args], { env, maxBuffer: RUN_INVENTORY_MAX_BUFFER }));
   function api(args) {
-    return shell('gh', ['api', ...args], { env, maxBuffer: RUN_INVENTORY_MAX_BUFFER });
+    return send(args);
   }
   const workflow = 'agent-staging-convergence-review.yml';
   // Exact SHA pair is embedded in the trusted Agent Run display title. This
   // keeps a repeatedly discovered conflict from spending tokens every tick.
   // #4186: bounded, projected inventory fetch (never the unbounded default).
+  // #4802: scope the inventory to the planned main source SHA so unrelated
+  // historical dispatches cannot block a new pair; the bound applies to the
+  // scoped set and an unsupported/ignored filter still fails closed.
   const previous = fetchRunInventory(repo, workflow,
-    inventoryExecute ?? ((args, options) => shell('gh', args, { env, ...options })));
+    inventoryExecute ?? ((args, options) => shell('gh', args, { env, ...options })),
+    plan.main_sha);
   if (previous.total_count > 100) {
-    return { status: 'BLOCKED_UNBOUNDED_REVIEW_INVENTORY' };
+    return { status: 'BLOCKED_UNBOUNDED_REVIEW_INVENTORY',
+      inventory_scope: plan.main_sha, inventory_total: previous.total_count };
   }
   const productionRequested=action==='sync-main-to-lane'&&
     process.env.NESSION_CONVERGENCE_AGENT_REPAIR_ENABLED==='true';
@@ -1271,6 +1286,24 @@ function selfTest() {
   assert.equal(inventory.workflow_runs.length, 80);
   assert.equal(inventory.workflow_runs[0].display_title, fullRuns[0].display_title);
   assert.equal(fetchCalls.length, 1, 'exactly one bounded inventory fetch');
+  assert.ok(!fetchCalls[0].args.some((arg) => String(arg).includes('head_sha=')),
+    'audit inventory must stay unfiltered');
+  // #4802: conflict-review inventory is scoped to the planned main source SHA.
+  const scopedCalls = [];
+  const scopedInventory = fetchRunInventory('BestNathan/nession',
+    'agent-staging-convergence-review.yml', (args, options) => {
+      scopedCalls.push({ args, options });
+      assert.equal(options.maxBuffer, RUN_INVENTORY_MAX_BUFFER);
+      return projectRuns({ total_count: 0, workflow_runs: [] });
+    }, 'a'.repeat(40));
+  assert.equal(scopedInventory.total_count, 0);
+  assert.equal(scopedCalls.length, 1);
+  assert.ok(scopedCalls[0].args.some((arg) =>
+    String(arg).includes('head_sha=' + 'a'.repeat(40))),
+    'conflict-review inventory must be scoped to the source main SHA');
+  assert.throws(() => fetchRunInventory('BestNathan/nession',
+    'agent-staging-convergence-review.yml', () => projected, 'not-a-sha'),
+    /invalid run-inventory source SHA/);
   // SC-02: truncated / malformed / missing / inconsistent inventories fail
   // closed at the parse boundary (no execute, no dispatch, no mutation).
   assert.throws(() => parseRunInventory(projected.slice(0, projected.length - 5)),
@@ -1326,13 +1359,35 @@ function selfTest() {
   try {
     const reviewArgs = ['BestNathan/nession', { number: 4077 }, 'analyze',
       { main_sha: 'a'.repeat(40) }, { branch: 'staging', sha: 'b'.repeat(40) }];
-    const unbounded = dispatchConflictReview(...reviewArgs, () => projectRuns(
-      { total_count: 101, workflow_runs: fullRuns }));
+    const scopedReviewCalls = [];
+    const unbounded = dispatchConflictReview(...reviewArgs, (args) => {
+      scopedReviewCalls.push(args);
+      return projectRuns({ total_count: 101, workflow_runs: fullRuns });
+    });
     assert.equal(unbounded.status, 'BLOCKED_UNBOUNDED_REVIEW_INVENTORY');
+    assert.equal(unbounded.inventory_scope, 'a'.repeat(40));
+    assert.equal(unbounded.inventory_total, 101);
+    assert.ok(scopedReviewCalls[0].some((arg) =>
+      String(arg).includes('head_sha=' + 'a'.repeat(40))),
+      'the conflict-review guard must query only the source main SHA');
     const reused = dispatchConflictReview(...reviewArgs, () => projectRuns(
       { total_count: 1, workflow_runs: [bulkyRun(0)] }));
     assert.equal(reused.status, 'EXISTING_ANALYSIS');
     assert.equal(reused.run_id, 1000);
+    // A source SHA with no prior run dispatches even though the whole workflow
+    // history is far above the old 100-run threshold; the scoped guard is the
+    // only bound. Injection keeps the self-test off the real dispatcher.
+    const dispatchCalls = [];
+    const noPrior = dispatchConflictReview(...reviewArgs,
+      () => projectRuns({ total_count: 0, workflow_runs: [] }),
+      (args) => { dispatchCalls.push(args); return '{}'; });
+    assert.equal(noPrior.status, 'ANALYSIS_DISPATCHED');
+    assert.equal(dispatchCalls.length, 1, 'absence in the scoped inventory dispatches once');
+    assert.deepEqual(dispatchCalls[0].slice(0, 3),
+      ['--method', 'POST',
+        'repos/BestNathan/nession/actions/workflows/agent-staging-convergence-review.yml/dispatches']);
+    assert.ok(dispatchCalls[0].includes('inputs[main_sha]=' + 'a'.repeat(40)));
+    assert.ok(dispatchCalls[0].includes('inputs[lane_sha]=' + 'b'.repeat(40)));
     const auditArgs = ['BestNathan/nession',
       { number: 5, created_at: '2026-11-20T00:00:00Z' }];
     const existingAudit = dispatchBatchAudit(...auditArgs, () => projectRuns(
