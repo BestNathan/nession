@@ -50,8 +50,11 @@ test('SC-05: invalidation converges in place; unavailable is explicit; Cancel an
     'kept',
   );
 
-  // Unavailable is explicit, offers recovery, and mutation is disabled.
+  // Unavailable is explicit, offers recovery, and mutation is disabled. A
+  // fixture scenario switch reloads so the scenario is installed before the
+  // capability reads it (a query-only hash change does not remount).
   await page.goto('/#/fixture?env=unavailable');
+  await page.reload();
   await page.getByTestId('capsule-shell').waitFor();
   await openPeek(page);
   await expect(page.getByTestId('env-peek-status-title')).toHaveText(
@@ -62,6 +65,7 @@ test('SC-05: invalidation converges in place; unavailable is explicit; Cancel an
 
   // Cancel sends nothing and leaves the Session binding as it was.
   await page.goto('/#/fixture/workspace?capability=env');
+  await page.reload();
   await page.getByTestId('env-profile-list').waitFor();
   await expect(page.getByTestId('env-session-status')).toHaveAttribute(
     'data-status',
@@ -82,6 +86,7 @@ test('SC-05: invalidation converges in place; unavailable is explicit; Cancel an
   await page.goto(
     '/#/fixture/workspace?capability=env&env=deferred-binding&git=selection-overlap',
   );
+  await page.reload();
   await page.getByTestId('env-profile-list').waitFor();
   await page.getByTestId('env-manage-binding').click();
   await page.getByTestId(`env-draft-add-${PROD_KEY}`).click();

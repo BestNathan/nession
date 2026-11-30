@@ -190,7 +190,9 @@ function assertNoSecret(haystack, secrets, label) {
 module.exports = {
   EFFECTIVE_WIRE,
   assertNoSecret,
-  base,
+  // The Cases use the canonical #2654 helpers plus this file's secret/canary
+  // assertion and tmux key sender; keep one `base` surface for both.
+  base: { ...base, assertNoSecret, tmuxSendKeys },
   collectNotifications,
   damageBindingRecord,
   effectiveGet,
