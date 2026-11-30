@@ -283,7 +283,9 @@ test.describe('Web 1440×900', () => {
     await expect(
       page.getByTestId('env-draft-profiles').locator('li').first(),
     ).toContainText('prod.env');
-    await expect(preview).toContainText('Changed keys: DATABASE_URL, DB_PASSWORD');
+    await expect(preview).toContainText(
+      'Latest-source changed keys: DATABASE_URL, DB_PASSWORD',
+    );
 
     // Put it back and apply the ordered selection.
     await page.getByTestId(`env-draft-down-${PROD_KEY}`).click();
