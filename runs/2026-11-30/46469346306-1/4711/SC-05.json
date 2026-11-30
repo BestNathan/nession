@@ -1,0 +1,87 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "76157bcb25de2fe271520cb7d2bb53660e128a9e8db2bae5d7b1144cb0c7620c",
+  "run_id": 46469346306,
+  "run_attempt": 1,
+  "issue": 4711,
+  "criterion": "SC-05",
+  "criterion_text": "Chromium Web/App scenario changes Profile/Binding in another client and observes convergence via invalidation/refresh without remount; switching Session or disconnect/reconnect during in-flight work never publishes prior Session status, secrets, navigation or toast; unavailable is explicit, retry recovers, reapply/replace unavailable or pending are disabled. Cancel keeps binding unchanged; conflict preserves ordered draft with review/retry.",
+  "stage": "staging",
+  "target_sha": "1abe5dd3ec9788d924e9f2dc9eba22383ed9eadf",
+  "contract_sha256": "17d601393a595dde3d5e9f625d804fa2e2f5edf77966c44f652cb5db7da08237",
+  "case_revision": "1abe5dd3ec9788d924e9f2dc9eba22383ed9eadf",
+  "case_tree_sha": "8be5f0847e2e187b9d76c63810bea9420ac9a23a",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-30T17:09:19.487Z",
+  "finished_at": "2026-11-30T17:09:32.036Z",
+  "duration_ms": 12549,
+  "verifiers": [
+    {
+      "type": "browser",
+      "entry": "verify.spec.js",
+      "result": "Pass",
+      "summary": "Playwright JSON confirms executed passing tests and assertions with no skips",
+      "evidence": [
+        {
+          "type": "browser",
+          "value": "Playwright discovered=1 passed=1 skipped=0 assertions=20"
+        }
+      ],
+      "execution": {
+        "discovered": 1,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "assertions": 20
+      },
+      "duration_ms": 3702,
+      "exit_code": 0
+    },
+    {
+      "type": "runtime",
+      "entry": "verify-web.cjs",
+      "result": "Pass",
+      "summary": "The exact checkout ran the Session-keyed fence, conflict draft rebase, content-generation preview invalidation and offline mutation-gating tests",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "target checkout Web tests: 6 named assertions across 5 files passed"
+        }
+      ],
+      "duration_ms": 2984,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46469346306,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "1abe5dd3ec9788d924e9f2dc9eba22383ed9eadf",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46469346306",
+    "record_path": "runs/2026-11-30/46469346306-1/4711/SC-05.json",
+    "source_result_sha256": "62d10317b92140be5241b212d17c81e2cce6f3b21116557e461b462388937690"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46469346306-1",
+    "sha256": "62d10317b92140be5241b212d17c81e2cce6f3b21116557e461b462388937690",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46469346306",
+    "durability": "time-limited; object archival not configured"
+  }
+}

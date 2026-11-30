@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "cf02216f0fb9b45657d48478415c3dd4d15c1f9442b3191050d9a2b968e361c0",
+  "run_id": 46469346306,
+  "run_attempt": 1,
+  "issue": 4711,
+  "criterion": "SC-03",
+  "criterion_text": "Effective query distinguishes managed keys, unknown/absent/empty/error and authorized provenance; unauthenticated or unauthorized Session requests denied, default query never returns raw synthetic secret values or arbitrary Agent environment. Existing Binding wire remains value-free, bounded errors and notifications do not leak secret canaries; no second durable secret copy. Verify positive allowlisted synthetic value and negative canary tests.",
+  "stage": "staging",
+  "target_sha": "1abe5dd3ec9788d924e9f2dc9eba22383ed9eadf",
+  "contract_sha256": "17d601393a595dde3d5e9f625d804fa2e2f5edf77966c44f652cb5db7da08237",
+  "case_revision": "1abe5dd3ec9788d924e9f2dc9eba22383ed9eadf",
+  "case_tree_sha": "43aad0b7bed2372a94fdd8a3ce86f8c589f762fa",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-30T17:18:31.088Z",
+  "finished_at": "2026-11-30T17:18:42.152Z",
+  "duration_ms": 11064,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "The effective observation denied both synthetic values by default, revealed only the exact allowlisted key when values were requested, refused unauthenticated and unknown-Session callers, and kept the binding wire and invalidation notifications free of the secret canary",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "default observation redacted both synthetic values; include_values revealed only the exact allowlisted CAPSULE_PUBLIC and never the secret canary"
+        },
+        {
+          "type": "runtime",
+          "value": "server.session.env.binding.get remained value-free"
+        },
+        {
+          "type": "runtime",
+          "value": "unauthenticated and unknown-Session effective requests were refused before any observation"
+        },
+        {
+          "type": "runtime",
+          "value": "3 identity-only invalidation notification(s) carried no profile content or synthetic value"
+        }
+      ],
+      "duration_ms": 10898,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46469346306,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "1abe5dd3ec9788d924e9f2dc9eba22383ed9eadf",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46469346306",
+    "record_path": "runs/2026-11-30/46469346306-1/4711/SC-03.json",
+    "source_result_sha256": "08de602e344a718a10b78031042bdf2743b22470f89066bce41f373ae1e54060"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46469346306-1",
+    "sha256": "08de602e344a718a10b78031042bdf2743b22470f89066bce41f373ae1e54060",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46469346306",
+    "durability": "time-limited; object archival not configured"
+  }
+}

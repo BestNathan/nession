@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "e3f397c4d470f3d167d6c7b4a604a8f33227356c865c08bf161daf8ddf8dd8ae",
+  "run_id": 46469346306,
+  "run_attempt": 1,
+  "issue": 4711,
+  "criterion": "SC-02",
+  "criterion_text": "Given an actual isolated Session with MODE=old applied, editing Profile to MODE=new without reapply leaves the observed old revision/value (where display policy permits) intact and reports source outdated; after explicit Reapply, Agent reports new revision/value and future pane inherits new value. A foreground process/TUI is unchanged; supported shell only reports its observed prompt convergence, unsupported shell is explicit.",
+  "stage": "staging",
+  "target_sha": "1abe5dd3ec9788d924e9f2dc9eba22383ed9eadf",
+  "contract_sha256": "17d601393a595dde3d5e9f625d804fa2e2f5edf77966c44f652cb5db7da08237",
+  "case_revision": "1abe5dd3ec9788d924e9f2dc9eba22383ed9eadf",
+  "case_tree_sha": "39d0359cfd3b43c322b7bf65b8375c438ba3ed65",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-30T17:18:20.699Z",
+  "finished_at": "2026-11-30T17:18:31.086Z",
+  "duration_ms": 10387,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "A real Session kept MODE=old and CAPSULE_PUBLIC=public-old through a Profile edit, reported source-outdated, materialized the new revision only on Reapply, left the foreground process at its old value, and converged a supported shell at its next prompt",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "agent e2e-test-node online"
+        },
+        {
+          "type": "runtime",
+          "value": "real tmux Session e2e-test-node:sc02-session-8451-mx3j7rr6 created"
+        },
+        {
+          "type": "runtime",
+          "value": "revision 1 in_sync on bash (applied 1, shell 1)"
+        },
+        {
+          "type": "runtime",
+          "value": "effective observation revision 1 redacts MODE; CAPSULE_PUBLIC is allowlisted and reads public-old; the canary is absent"
+        },
+        {
+          "type": "runtime",
+          "value": "Profile edit left applied revision 1 and CAPSULE_PUBLIC=public-old; binding desired 1 reports source outdated"
+        },
+        {
+          "type": "runtime",
+          "value": "reapply advanced to revision 2; tmux MODE=new and the observation reports CAPSULE_PUBLIC=public-new"
+        },
+        {
+          "type": "runtime",
+          "value": "the foreground child that started before Reapply wrote MODE=old and CAPSULE_PUBLIC=public-old after the new revision was materialized"
+        },
+        {
+          "type": "runtime",
+          "value": "shell bash reported revision 2 and its next command saw MODE=new"
+        }
+      ],
+      "duration_ms": 10176,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46469346306,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "1abe5dd3ec9788d924e9f2dc9eba22383ed9eadf",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46469346306",
+    "record_path": "runs/2026-11-30/46469346306-1/4711/SC-02.json",
+    "source_result_sha256": "538bd56bf021cb0f5144126bf9d9c46009c158c128f4fedd4ffa21dedcd07274"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46469346306-1",
+    "sha256": "538bd56bf021cb0f5144126bf9d9c46009c158c128f4fedd4ffa21dedcd07274",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46469346306",
+    "durability": "time-limited; object archival not configured"
+  }
+}

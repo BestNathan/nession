@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "a21e0da1677fddae95825f0370f97b64a857a3b82bf35f922c4142e6586e35d3",
+  "run_id": 46469346306,
+  "run_attempt": 1,
+  "issue": 4711,
+  "criterion": "SC-04",
+  "criterion_text": "Two clients/authorized MCP mutate the same isolated Session; an outdated draft is rejected via pinned expected revision, no silent overwrite, no Agent apply on CAS refusal; empty clear restores/removes managed baseline according to existing contract. Profile identity-stable content change refreshes preview and failed materialization remains distinguishable from committed intent.",
+  "stage": "staging",
+  "target_sha": "1abe5dd3ec9788d924e9f2dc9eba22383ed9eadf",
+  "contract_sha256": "17d601393a595dde3d5e9f625d804fa2e2f5edf77966c44f652cb5db7da08237",
+  "case_revision": "1abe5dd3ec9788d924e9f2dc9eba22383ed9eadf",
+  "case_tree_sha": "09a2a63ac433a366052413aeafed36165825f649",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-11-30T17:18:42.153Z",
+  "finished_at": "2026-11-30T17:18:52.610Z",
+  "duration_ms": 10457,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Two clients raced one isolated Session: the pinned revision refused the stale writer before any Agent apply, an empty binding removed the managed baseline, a damaged record made a committed desired revision distinguishable from failed materialization, and an identity-stable Profile rewrite invalidated the preview cache",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "two authenticated clients read revision 1; the first replace won revision 2 and materialized MODE=b; the stale replace was refused with revision_conflict, persisted nothing and left tmux at MODE=b"
+        },
+        {
+          "type": "runtime",
+          "value": "an empty binding was committed at revision 3, MODE was removed from tmux and the effective observation reports no managed keys"
+        },
+        {
+          "type": "runtime",
+          "value": "after damaging the durable Agent record, a replace committed desired revision 5 but returned success=false with observed status error; the re-read kept the desired/observed divergence instead of claiming in_sync"
+        },
+        {
+          "type": "runtime",
+          "value": "exact checkout Web test ran: invalidates a cached preview body when the same profile identity changes (#4711) (src/capabilities/env/hooks/__tests__/integration/useBindingPreview.test.ts)"
+        }
+      ],
+      "duration_ms": 10279,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46469346306,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "1abe5dd3ec9788d924e9f2dc9eba22383ed9eadf",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46469346306",
+    "record_path": "runs/2026-11-30/46469346306-1/4711/SC-04.json",
+    "source_result_sha256": "804eacd9cb8537b692c536cccb3e1c8012b5f83288bbcef1cb17c9870f6f0d90"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46469346306-1",
+    "sha256": "804eacd9cb8537b692c536cccb3e1c8012b5f83288bbcef1cb17c9870f6f0d90",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46469346306",
+    "durability": "time-limited; object archival not configured"
+  }
+}
