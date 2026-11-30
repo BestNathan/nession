@@ -4,6 +4,7 @@
 // secrets. The attestation/Store/SC writers remain separate trusted owners.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { pathToFileURL } from 'node:url';
 
 const REPO = 'BestNathan/nession';
 const DEPLOY_NAME = 'Deploy / Staging GHCR';
@@ -263,4 +264,6 @@ async function main() {
     'Original trusted Staging release observed: ' + verified.source_run_id +
     '/' + verified.source_run_attempt + ' @ ' + verified.source_sha + '\n');
 }
-main().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
+}
