@@ -5,7 +5,7 @@
   "summary": {
     "crates": 16,
     "entries": 1975,
-    "references": 1110,
+    "references": 1111,
     "unresolved": 0
   },
   "crates": [
@@ -15439,6 +15439,15 @@
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "let _ = TmuxCommand::new(\"tmux\", &self.socket).output_blocking(&[\"kill-server\"]);",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-tmux/tests/discovery.rs",
+      "line": 256,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let ops = nession_tmux::TmuxOps::new(TmuxCommand::new(\"tmux\", &socket)).with_timeouts(",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
