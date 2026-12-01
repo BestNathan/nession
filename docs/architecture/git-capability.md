@@ -6,7 +6,9 @@ which. A target statement is not a claim about merged behavior: it becomes
 current only when its owning package lands and its own exact-SHA evidence
 passes. The V2 review baseline is
 [`6fb8fe59`](https://github.com/BestNathan/nession/tree/6fb8fe59cfa32d795fcc930bee4297184810cc84);
-the baseline for Package E's measurements is `5758f9340`.
+the baseline for Package E's measurements is `5758f9340`. Package D's local
+mutation hardening (#4458) is described below; it becomes current only when its
+PR lands with its own exact-SHA evidence.
 
 The Git capability is **one product capability** with two providers. It owns the
 local repository and the hosting-provider context for that same repository; it
@@ -131,6 +133,120 @@ Supported remote forms are HTTPS and SSH, including scp-style
 stripped; no credential-bearing URL enters a DTO, cache key, display, log or
 diagnostic. Only `github.com` is API-authorized in v1; any other host is a typed
 `host_not_allowed` answer even though its host remains part of the identity.
+
+## Local mutations (#845, #4458)
+
+The local capability exposes exactly three typed writes: stage one reviewed
+path, restore a path's index entry without touching worktree bytes (both halves
+of a staged rename), and create one normal local commit. There is no arbitrary
+argv path, no new UI surface, and no durable write database. A commit is
+refused while a merge/cherry-pick/revert/rebase state exists, and the created
+HEAD must be one commit whose first parent is the reviewed HEAD.
+
+### Display revision versus operation precondition
+
+`git.status` v2 returns the **display revision** — the listing a person reads —
+and an opaque `GitSnapshotV1.token` that is the **operation precondition**.
+The client never parses the token; equality against the Agent's recomputation
+is its whole contract. The token binds:
+
+- the authorized execution identity and the physical repository resources
+  (work-tree root, this worktree's git dir, the shared common dir, the index
+  path);
+- HEAD;
+- the observed `--porcelain=v2 -z` status stream;
+- the staged index (`diff --cached --raw`), i.e. the full staged content
+  identity relative to HEAD;
+- index-file metadata as belt-and-braces;
+- the **content identity** of every path the review could stage (modified with
+  an unstaged side, and untracked paths): a native `hash-object --no-filters`
+  blob id, a symbolic-link target hash, or an explicit missing/deletion state.
+
+A truncated listing, a truncated index answer, an unhashable path, a
+symlink-escaping parent, or the content budget produces an explicit
+`cannot_verify` refusal instead of a weaker token. A status read cut at the
+byte ceiling stays a **partial listing** with `truncated: true` (the trailing
+artifact record is dropped) rather than turning the whole read into an error;
+a write still refuses it. Large repositories fail closed; they do not trade
+safety for coverage. `runtime/snapshot.rs` and `runtime/precondition.rs` are
+the owners.
+
+### Path and parser fidelity
+
+`status::parse` splits the fixed field count of each porcelain-v2 record
+(ordinary 9, rename 10, unmerged 11) and keeps the remainder as the pathname
+verbatim, so spaces, leading spaces, tabs, newlines, leading and trailing
+whitespace, leading dashes, Unicode and pathspec metacharacters round-trip.
+Validation does not trim the client's path, so the exact reviewed name is the
+path operated on. A pathname that is not valid UTF-8 fails the whole
+observation explicitly: the wire cannot represent it reversibly, and U+FFFD
+would name a different file.
+
+Repository-relative operations are bound to the canonical work-tree root, not
+the Session's current directory: Git reports status paths root-relative but
+resolves path arguments relative to the process cwd. Every path argument is
+spelled as a literal Git pathspec (`:(literal)`) rather than through the
+inherited `--literal-pathspecs`/`GIT_LITERAL_PATHSPECS` environment, so commit
+hooks and filters keep their own pathspec semantics. A parent component that is
+a symbolic link is not traversed (`runtime/security.rs`,
+`runtime/precondition.rs`).
+
+### Ordering and revalidation
+
+Nession mutations serialize on the **actual resource**, not a root-path
+spelling: stage/unstage take this worktree's index lock; commit additionally
+takes the shared common-dir lock, always common-dir → index. Lock keys name the
+physical resource — canonical worktree/git-dir/common-dir path plus device and
+inode where the platform exposes them — never a bare visible path, so two
+independent worktrees do not serialize. The execution authority is revalidated
+after acquisition rather than folded into the key, so two Sessions addressing
+the same physical store still order together while a successor execution cannot
+inherit the write.
+
+After acquiring the locks, the Agent re-resolves the Session's directory and
+repository resources and refuses if they changed while the request waited.
+The reviewed precondition is verified inside the lock, immediately before the
+command runs.
+
+External Terminal/AI `git` is not subject to the Nession mutex and Git's own
+locks are the only native serialization. Nession therefore does **not** claim
+transaction isolation: it compares the observed worktree content / index
+entries / HEAD immediately before and after the command, and reports a barrier
+divergence as a failure with the actual post-attempt state and an explicit
+"outcome unknown" message, never as success. `runtime/mutate.rs` owns those
+comparisons.
+
+The failure classes are typed rather than recovered from message text, and
+match the telemetry conflict vocabulary that #4459 emits:
+`repository_changed`, `stale_precondition`, `external_change`,
+`missing_identity`, `unsupported`. An ordinary validation refusal and a
+command's own failure are not precondition conflicts and carry no reason.
+
+### Commit replay
+
+Commit answers are replayed from a bounded in-memory map keyed by
+`(authority/session, repository/worktree instance, request_id)`, with a
+normalized fingerprint of the request (message + reviewed token) stored beside
+each answer. A repeated id with the same fingerprint replays the original
+answer; a repeated id with a different fingerprint is refused. There is no
+durable replay database in this phase: after an Agent restart or cache
+eviction the entry is gone, and a retry falls back to the stale-snapshot check
+— it cannot create a second commit blindly.
+
+### Read-side execution boundary
+
+`GitCmd`'s read path is a closed allowlist of read subcommands, with the two
+names that also have a write form (`worktree`, `remote`) narrowed to their read
+form. Options that write a file, run a configured program, or read outside the
+repository are refused, as are `hash-object` write flags. Children run with
+`core.fsmonitor=false`, per-argument literal pathspecs and a scrubbed environment
+(`GIT_EXTERNAL_DIFF`, config-count/parameter injection, repository redirection
+variables), and diff reads pass `--no-ext-diff --no-textconv`; repository
+configuration therefore cannot execute a program as a side effect of a read.
+Commit hooks, filters, signing and identity remain legitimate authorized
+execution for the typed write. The direct git child stays bounded and reaped by
+the existing #3462 timeout/lifecycle owner; Nession does not kill a guessed
+process group.
 
 ## Execution context and identity
 
@@ -274,9 +390,8 @@ depth candidates, not part of this v1.
 - `snapshot::read` combines separate status/index/stat reads. A truncated status
   listing is reported and refused for mutation, but the snapshot is not an
   atomic repository read; per-path metadata is hashed rather than file content.
-- The mutation mutex is keyed by the physical repository resource (worktree,
-  Git directories and index identity), not a bare path, and coordinates
-  Nession writers only. External Terminal/AI `git` is not subject to it; Git's
+- The mutation mutex is keyed by the resolved worktree and Git directory
+  identity, not a bare path, and coordinates Nession writers only. External Terminal/AI `git` is not subject to it; Git's
   own index lock is the remaining backstop.
 - The porcelain-v2 parser distinguishes ordinary and rename records. Ordinary
   path fidelity (spaces, newline, Unicode, leading dash) and nested-cwd path

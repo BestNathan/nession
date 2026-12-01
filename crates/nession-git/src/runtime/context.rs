@@ -364,15 +364,22 @@ pub async fn read(cmd: &GitCmd) -> Result<Option<RepositoryContext>> {
     let Some(directories) = probe_directories(cmd).await? else {
         return Ok(None);
     };
+    // Status paths are root-relative, and a Session may sit in a subdirectory;
+    // rebind once so this read and the mutation path agree on the root.
+    let cmd = cmd.with_workdir(&directories.root);
 
     // One status read supplies branch, upstream and HEAD. Porcelain v2 is the
     // stable machine form, and the parser already owns the detached/upstream
-    // distinctions.
-    let status_out = cmd
-        .run(&["status", "--porcelain=v2", "--branch", "-z"], 64 * 1024)
-        .await?;
+    // distinctions. A truncated stream cannot answer either question, and a
+    // HEAD cut by the ceiling is not an object id.
+    let status_out = cmd.status_porcelain_v2(false, 64 * 1024).await?;
+    if status_out.truncated() {
+        anyhow::bail!(
+            "the repository status exceeded its 64 KiB ceiling; the repository context              cannot be read reliably"
+        );
+    }
     let parsed = status::parse(&status_out.stdout)?;
-    let head = status::head_from_status(&status_out.stdout);
+    let head = crate::runtime::snapshot::head_from_status(&status_out.stdout, false)?;
 
     let remotes_out = cmd.run(&["remote", "-v"], 64 * 1024).await?;
     let remotes = parse_remotes(&remotes_out.stdout_string());

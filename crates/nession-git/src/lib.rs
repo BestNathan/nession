@@ -57,7 +57,8 @@ pub mod telemetry;
 // implementation. A re-export is a path, not a second definition; there is
 // still one file behind each of these.
 pub use runtime::{
-    branches, cmd, context, diff, log, mutate, preview, security, snapshot, status, worktrees,
+    branches, cmd, context, diff, log, mutate, precondition, preview, security, snapshot, status,
+    worktrees,
 };
 
 pub use agent::GitAgentExtension;

@@ -52,6 +52,9 @@ pub async fn file_diff_scoped(
     source: &DiffSourceV2,
 ) -> anyhow::Result<FileDiff> {
     let path = security::validate_repo_relative_path(relative_path)?;
+    // A pathname is data, never a pattern. The literal rule is per argument,
+    // so the environment a commit hook or filter inherits is unchanged.
+    let literal = security::literal_pathspec(&path);
 
     let out = match source {
         DiffSourceV2::Commit { oid } => {
@@ -66,7 +69,7 @@ pub async fn file_diff_scoped(
                     &parent,
                     &full,
                     "--",
-                    &path,
+                    &literal,
                 ],
                 MAX_DIFF_BYTES,
             )
@@ -83,7 +86,7 @@ pub async fn file_diff_scoped(
                     "--no-textconv",
                     "--cached",
                     "--",
-                    &path,
+                    &literal,
                 ],
                 MAX_DIFF_BYTES,
             )
@@ -97,7 +100,7 @@ pub async fn file_diff_scoped(
                     "--no-ext-diff",
                     "--no-textconv",
                     "--",
-                    &path,
+                    &literal,
                 ],
                 MAX_DIFF_BYTES,
             )
@@ -116,7 +119,7 @@ pub async fn file_diff_scoped(
                     "--no-textconv",
                     &baseline,
                     "--",
-                    &path,
+                    &literal,
                 ],
                 MAX_DIFF_BYTES,
             )
