@@ -10,7 +10,9 @@ use anyhow::Result;
 use async_trait::async_trait;
 use nession_common::extension::AgentExtension;
 use nession_common::session_env::SessionEnvironment;
-use nession_git::{GitCmd, WorkdirResolver};
+use nession_git::{
+    GitCmd, GitExecutionError, GitExecutionManager, GitOperationKind, WorkdirResolver,
+};
 use nession_protocol::{IdentityError, ProtocolDescriptor};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -37,6 +39,10 @@ pub struct GithubAgentExtension {
     transport: Arc<GithubClient>,
     /// How this host resolves a Session's explicit environment overrides.
     session_env: Arc<dyn SessionEnvironment>,
+    /// The Agent-wide Git execution budget shared with the local provider
+    /// (#4456). The GitHub context resolves through `GitCmd`, so its children
+    /// count against the same bound.
+    execution: Arc<GitExecutionManager>,
     cache: GithubCache,
 }
 
@@ -46,12 +52,14 @@ impl GithubAgentExtension {
         resolve_workdir: Arc<dyn WorkdirResolver>,
         transport: Arc<GithubClient>,
         session_env: Arc<dyn SessionEnvironment>,
+        execution: Arc<GitExecutionManager>,
     ) -> Self {
         Self {
             bin: bin.into(),
             resolve_workdir,
             transport,
             session_env,
+            execution,
             cache: GithubCache::new(),
         }
     }
@@ -84,12 +92,27 @@ impl GithubAgentExtension {
                     ),
                 )
             })?;
-        let cmd = GitCmd::new(self.bin.clone(), workdir).with_environment(overrides.clone());
-        let context = read_repository_context(&cmd).await.map_err(|_| {
-            GithubError::new(
-                GithubErrorCodeV1::ClientUnavailable,
-                "the Session repository could not be read",
-            )
+        // Admission covers the four bounded Git-native identity queries below
+        // (#4456). The HTTP client is not part of this budget.
+        let operation = self
+            .execution
+            .begin(GitOperationKind::Read)
+            .map_err(execution_error)
+            .map(Arc::new)?;
+        let cmd = GitCmd::new(self.bin.clone(), workdir)
+            .with_environment(overrides.clone())
+            .with_operation(operation);
+        let context = read_repository_context(&cmd).await.map_err(|error| {
+            error
+                .downcast_ref::<GitExecutionError>()
+                .cloned()
+                .map(execution_error)
+                .unwrap_or_else(|| {
+                    GithubError::new(
+                        GithubErrorCodeV1::ClientUnavailable,
+                        "the Session repository could not be read",
+                    )
+                })
         })?;
         let Some(context) = context else {
             return Err(GithubError::new(
@@ -171,6 +194,20 @@ struct Resolved {
     remotes: Vec<GithubRemote>,
     /// The client authenticated for *this* Session's effective credential.
     client: GithubClient,
+}
+
+/// A Git execution-budget failure, in this provider's vocabulary.
+///
+/// Overload is an unavailable host; a deadline is a timeout. The message says
+/// which Git operation was refused, and never contains repository content.
+fn execution_error(error: GitExecutionError) -> GithubError {
+    let code = match error {
+        GitExecutionError::Overloaded { .. } => GithubErrorCodeV1::ClientUnavailable,
+        GitExecutionError::QueueDeadline | GitExecutionError::CommandDeadline { .. } => {
+            GithubErrorCodeV1::Timeout
+        }
+    };
+    GithubError::new(code, error.to_string())
 }
 
 fn decode<T: DeserializeOwned>(payload: Value) -> Result<T, GithubError> {
@@ -588,6 +625,7 @@ mod tests {
             Arc::new(StaticWorkdir(dir.path().to_path_buf())),
             Arc::new(GithubClient::new(base, None)),
             environment,
+            GitExecutionManager::new(Default::default()),
         )
     }
 

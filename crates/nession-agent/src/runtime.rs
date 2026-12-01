@@ -490,6 +490,7 @@ pub async fn run(
             Arc::clone(&tmux_for_client),
             claude_mcp_host(&config, listen_addr),
             Arc::clone(&claude_activity),
+            &config.git,
         )?;
         // Activity providers come from the same composition that serves
         // the protocol routes (#3800), so a capability cannot contribute
@@ -795,6 +796,7 @@ pub fn compose_providers(
     tmux: Arc<SessionManager>,
     claude_mcp_host: McpHostContext,
     claude_activity: Arc<ClaudeActivityProvider>,
+    git_config: &crate::config::GitConfig,
 ) -> Result<Arc<ExtensionRegistry>> {
     // #750/#1290. The resolver is what keeps Git and GitHub inside the
     // Session's own working directory: the client names a session, never a
@@ -806,6 +808,10 @@ pub fn compose_providers(
     // Agent owns both halves, so it supplies the one boundary they share.
     let session_env: Arc<dyn nession_common::session_env::SessionEnvironment> =
         Arc::new(AgentSessionEnvironment::new(Arc::clone(&tmux)));
+    // #4456. One budget for both Git providers: the local provider and the
+    // GitHub hosting context spawn through the same `GitCmd` owner, so they
+    // must account against the same Agent-wide process bound.
+    let git_execution = nession_git::GitExecutionManager::new(git_config.execution_limits());
     let extensions: Vec<Box<dyn AgentExtension>> = vec![
         // #1005. The context is what lets this provider resolve a Session's cwd
         // and whether Claude is running in it — the agent owns session
@@ -816,10 +822,11 @@ pub fn compose_providers(
                 .with_mcp_host(claude_mcp_host)
                 .with_claude_activity(claude_activity),
         ))),
-        Box::new(GitAgentExtension::new(
+        Box::new(GitAgentExtension::with_execution(
             "git",
             Arc::clone(&workdir),
             Arc::clone(&session_env),
+            Arc::clone(&git_execution),
         )),
         // #1290. One Git capability, two providers: local Git and the
         // read-only GitHub hosting context. The transport is credential-free
@@ -832,6 +839,7 @@ pub fn compose_providers(
             workdir,
             Arc::new(GithubClient::api_transport()),
             session_env,
+            git_execution,
         )),
     ];
     // The third argument is the other half of what this runtime serves: the
@@ -1101,6 +1109,7 @@ mod tests {
                 "agent-test",
                 Arc::new(SessionManager::new()),
             )),
+            &crate::config::GitConfig::default(),
         )
         .expect("the runtime's own providers must compose");
         let manifest = registry.manifest();
@@ -1129,6 +1138,7 @@ mod tests {
                 "agent-test",
                 Arc::new(SessionManager::new()),
             )),
+            &crate::config::GitConfig::default(),
         )
         .expect("the runtime's own providers must compose");
         let providers = compose_activity_providers(

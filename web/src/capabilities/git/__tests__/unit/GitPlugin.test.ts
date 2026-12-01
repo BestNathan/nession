@@ -134,6 +134,43 @@ describe('GitPlugin', () => {
       await expect(pending).resolves.toMatchObject({ state: 'ok' });
     });
 
+    it('prefers git.diff v3 and still reads a v2-only agent', async () => {
+      const surface = createMockPluginSurface();
+      surface.protocols.publish(
+        new Map([
+          [
+            'a1',
+            {
+              ...AGENT_MANIFEST,
+              protocols: {
+                ...AGENT_MANIFEST.protocols,
+                'git.diff': { versions: [2, 3] },
+              },
+            },
+          ],
+        ]),
+      );
+      const versioned = new GitPlugin();
+      versioned.install(surface);
+
+      const pending = versioned.gitDiff(diffReq);
+      expect(surface.requests[0]).toMatchObject({
+        type: 'git.diff',
+        payload: { contract_version: 3 },
+      });
+      surface.resolveNext('git.diff', {
+        state: 'ok',
+        diff: {
+          path: 'src/a.ts',
+          text: '+x',
+          binary: false,
+          truncated_bytes: 0,
+          truncated: false,
+        },
+      });
+      await expect(pending).resolves.toMatchObject({ state: 'ok' });
+    });
+
     it('gitStage carries the reviewed snapshot the agent checks', async () => {
       const request = {
         agent_id: 'a1',

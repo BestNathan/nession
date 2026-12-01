@@ -23,11 +23,14 @@
 //! asks *about* one. Splitting them the same way the types are split is the
 //! same rule applied one level down.
 
+pub mod availability;
 pub mod branches;
 pub mod cmd;
+pub mod coalesce;
 pub mod commit;
 pub mod context;
 pub mod diff;
+pub mod execution;
 pub mod log;
 pub mod mutate;
 pub mod preview;

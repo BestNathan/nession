@@ -12,6 +12,7 @@ use crate::protocol::create_commit::v1::CommitCreatedV1;
 use crate::protocol::status::v1::RepoStatus;
 use crate::protocol::{GitMutationResponseV1, MutationStateOkV1};
 use crate::runtime::cmd::GitCmd;
+use crate::runtime::execution::execution_error;
 use crate::runtime::security::{validate_repo_relative_path, MAX_COMMIT_MESSAGE_BYTES};
 use crate::runtime::snapshot::{self, SnapshotState};
 
@@ -82,12 +83,22 @@ async fn verify(
     root: &Path,
     expected: &str,
 ) -> Result<SnapshotState, MutationFailure> {
-    let state = snapshot::read(cmd, root)
-        .await
-        .map_err(|err| MutationFailure::Failed {
-            message: format!("could not read the repository state: {err}"),
-            state: None,
-        })?;
+    let state = match snapshot::read(cmd, root).await {
+        Ok(state) => state,
+        // An execution-budget failure happened before any mutating command
+        // ran, so it is a refusal rather than an attempted change (#4456).
+        Err(err) => {
+            return Err(match execution_error(&err) {
+                Some(execution) => {
+                    MutationFailure::Refused(format!("{execution}; nothing was applied."))
+                }
+                None => MutationFailure::Failed {
+                    message: format!("could not read the repository state: {err}"),
+                    state: None,
+                },
+            })
+        }
+    };
     if state.truncated {
         return Err(MutationFailure::Refused(
             "The repository has more changes than this capability can verify. Narrow the set of \
@@ -114,10 +125,7 @@ pub async fn stage(
     ensure_stageable(&state.status, &path)?;
 
     if let Err(err) = cmd.stage_path(&path).await {
-        return Err(MutationFailure::Failed {
-            message: err.to_string(),
-            state: reconcile(cmd, root).await,
-        });
+        return Err(mutation_command_failure(err, cmd, root, "stage").await);
     }
     reconcile_required(cmd, root, "stage").await
 }
@@ -161,10 +169,7 @@ pub async fn unstage(
     }
 
     if let Err(err) = cmd.unstage_paths(&paths, has_head).await {
-        return Err(MutationFailure::Failed {
-            message: err.to_string(),
-            state: reconcile(cmd, root).await,
-        });
+        return Err(mutation_command_failure(err, cmd, root, "unstage").await);
     }
     reconcile_required(cmd, root, "unstage").await
 }
@@ -224,20 +229,26 @@ pub async fn create_commit(
     }
 
     // Ask Git for the identity it would use, rather than guessing from config.
-    let author = cmd.author_identity().await.map_err(|err| {
-        MutationFailure::MissingIdentity(format!(
-            "Git could not determine the Agent host's author identity: {err}. Set user.name and \
-             user.email for this repository or host, then try again."
-        ))
-    })?;
+    let author = match cmd.author_identity().await {
+        Ok(author) => author,
+        Err(err) => {
+            return Err(match execution_error(&err) {
+                // The question itself could not be answered before any
+                // mutating command ran; this is not a missing identity.
+                Some(_) => MutationFailure::Refused(format!("{err}; nothing was applied.")),
+                None => MutationFailure::MissingIdentity(format!(
+                    "Git could not determine the Agent host's author identity: {err}. Set \
+                     user.name and user.email for this repository or host, then try again."
+                )),
+            });
+        }
+    };
 
     if let Err(err) = cmd.commit_staged(message).await {
         // A hook may have changed the index before failing; report what is
-        // actually there instead of claiming nothing happened.
-        return Err(MutationFailure::Failed {
-            message: err.to_string(),
-            state: reconcile(cmd, root).await,
-        });
+        // actually there instead of claiming nothing happened. A deadline
+        // additionally makes the commit's own outcome unknown (#4456).
+        return Err(mutation_command_failure(err, cmd, root, "commit").await);
     }
 
     let new_state = reconcile_required(cmd, root, "commit").await?;
@@ -284,6 +295,36 @@ async fn reconcile_required(
 /// Best-effort post-attempt state for a failure answer.
 async fn reconcile(cmd: &GitCmd, root: &Path) -> Option<SnapshotState> {
     snapshot::read(cmd, root).await.ok()
+}
+
+/// A failed mutating command, answered with what is actually knowable.
+///
+/// An execution-budget failure that ran nothing is a refusal. A command
+/// terminated at the deadline is not: Git may have applied it before being
+/// killed, so the answer says the outcome is unknown and reconciles what it
+/// can — it must never read as "the repository is unchanged" (#4456).
+async fn mutation_command_failure(
+    error: anyhow::Error,
+    cmd: &GitCmd,
+    root: &Path,
+    operation: &str,
+) -> MutationFailure {
+    match execution_error(&error) {
+        Some(execution) if execution.ran_nothing() => {
+            MutationFailure::Refused(format!("{execution}; nothing was applied."))
+        }
+        Some(_) => MutationFailure::Failed {
+            message: format!(
+                "The {operation} command was terminated at the git operation deadline. Whether it \
+                 was applied is unknown; the repository state is being reconciled. ({error})"
+            ),
+            state: reconcile(cmd, root).await,
+        },
+        None => MutationFailure::Failed {
+            message: error.to_string(),
+            state: reconcile(cmd, root).await,
+        },
+    }
 }
 
 #[cfg(test)]

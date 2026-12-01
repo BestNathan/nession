@@ -40,9 +40,11 @@
 //! only from those methods. That is the difference between "the denylist was
 //! deleted" and "the allowed forms are enumerated".
 
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -50,6 +52,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::time::Instant;
 
+use crate::runtime::availability::{AvailabilityKey, GitAvailabilityCache};
+use crate::runtime::execution::{GitExecutionError, GitOperation};
 use crate::runtime::security::MAX_LINE_BYTES;
 
 /// Environment variables that describe a repository we are not addressing.
@@ -97,12 +101,12 @@ const MUTATING_SUBCOMMANDS: [&str; 15] = [
 /// one word and closed and a denylist would have to anticipate every future
 /// write.
 ///
-/// `branch` is deliberately absent, and that is the better half of the same
-/// decision: the branch listing is asked for through `for-each-ref`, which has
-/// no write form at all. Choosing the command that cannot write beats teaching
-/// this module to tell two spellings apart — and `for-each-ref` is what git
-/// documents for exactly this.
-const READ_ONLY_SUBCOMMAND_FORMS: [(&str, &[&str]); 1] = [("worktree", &["list"])];
+/// The branch listing is asked for through `for-each-ref`, which has no write
+/// form at all. The one `branch` spelling this capability uses is
+/// `--show-current`, which only prints the symbolic ref; naming it here keeps
+/// `branch -D`, `branch -m` and the rest unreachable from the read path.
+const READ_ONLY_SUBCOMMAND_FORMS: [(&str, &[&str]); 2] =
+    [("worktree", &["list"]), ("branch", &["--show-current"])];
 
 /// Flags that turn an otherwise read-only subcommand into a write.
 ///
@@ -155,7 +159,17 @@ pub struct GitCmd {
     /// Explicit Session Environment Binding values for the Session this
     /// command serves (#4080). Applied on top of the inherited Agent
     /// environment, *before* Nession's own safety variables below.
-    environment: std::collections::BTreeMap<String, String>,
+    environment: BTreeMap<String, String>,
+    /// The absolute operation budget this invocation belongs to (#4456).
+    ///
+    /// `None` keeps the standalone per-process timeout below, which is what
+    /// direct `GitCmd` users and the existing lifetime tests use. Every
+    /// Agent-served operation attaches one, so production subprocess timeouts
+    /// are derived from the operation deadline instead of resetting per call.
+    operation: Option<Arc<GitOperation>>,
+    /// Cached `git --version` answer for this command's execution context
+    /// (#4456). `None` probes on every call, as before.
+    availability: Option<Arc<GitAvailabilityCache>>,
 }
 
 /// One completed git invocation.
@@ -184,8 +198,30 @@ impl GitCmd {
             bin: bin.into(),
             workdir: workdir.into(),
             timeout: DEFAULT_TIMEOUT,
-            environment: std::collections::BTreeMap::new(),
+            environment: BTreeMap::new(),
+            operation: None,
+            availability: None,
         }
+    }
+
+    /// Attach the operation whose deadline every subprocess of this command
+    /// shares (#4456). Each `run` derives the remaining budget from it.
+    pub fn with_operation(mut self, operation: Arc<GitOperation>) -> Self {
+        self.operation = Some(operation);
+        self
+    }
+
+    /// Attach the Agent's availability cache (#4456). Without one, every
+    /// readiness check probes `git --version`.
+    pub fn with_availability(mut self, availability: Arc<GitAvailabilityCache>) -> Self {
+        self.availability = Some(availability);
+        self
+    }
+
+    /// The identity the availability cache keys on: binary, working context and
+    /// environment fingerprint. Values are never stored in the cache.
+    pub(crate) fn availability_key(&self) -> AvailabilityKey {
+        AvailabilityKey::new(&self.bin, &self.workdir, &self.environment)
     }
 
     /// Apply this Session's explicit Environment Binding values to the child
@@ -339,7 +375,25 @@ impl GitCmd {
         // proves the reap within a bounded allowance.
         cmd.kill_on_drop(true);
         let display = format!("git {}", args.join(" "));
-        let deadline = Instant::now() + self.timeout;
+
+        // Admission first, so the deadline charges the wait for a process slot
+        // to the same operation budget as the child itself (#4456). A read
+        // holds a per-worktree slot while it runs; a mutation does not, so its
+        // ordering cannot be starved by read concurrency.
+        let (deadline, _slot) = match &self.operation {
+            Some(operation) => {
+                let slot = operation.acquire_child(&self.workdir).await?;
+                (operation.deadline(), Some(slot))
+            }
+            None => (Instant::now() + self.timeout, None),
+        };
+        if Instant::now() >= deadline {
+            return Err(if self.operation.is_some() {
+                GitExecutionError::QueueDeadline.into()
+            } else {
+                anyhow::anyhow!("`{display}` timed out after {:?}", self.timeout)
+            });
+        }
 
         let mut child = cmd
             .spawn()
@@ -434,10 +488,21 @@ impl GitCmd {
                 // Kill and reap the direct child within the bounded allowance;
                 // never touch an unrelated process or a grandchild by guess.
                 terminate_and_reap(&mut child).await;
-                Err(anyhow::anyhow!(
-                    "`{display}` timed out after {:?}",
-                    self.timeout
-                ))
+                if let Some(operation) = &self.operation {
+                    operation.record_timeout();
+                    // The child was spawned and then terminated at the
+                    // operation deadline. A mutation must treat this as an
+                    // unknown outcome, never as "nothing changed".
+                    Err(GitExecutionError::CommandDeadline {
+                        command: display.clone(),
+                    }
+                    .into())
+                } else {
+                    Err(anyhow::anyhow!(
+                        "`{display}` timed out after {:?}",
+                        self.timeout
+                    ))
+                }
             }
         }
     }
@@ -511,7 +576,22 @@ impl GitCmd {
     /// Whether `git` runs at all. Distinguishes "no git installed" from "not a
     /// repository", which #750 requires be reported separately.
     pub async fn available(&self) -> bool {
-        self.run_line(&["--version"]).await.is_ok()
+        self.probe_available().await.is_ok()
+    }
+
+    /// The raw availability probe, so a caller can tell "git is missing" from
+    /// "the probe itself could not run" (#4456).
+    pub(crate) async fn probe_available(&self) -> Result<()> {
+        self.run_line(&["--version"]).await.map(|_| ())
+    }
+
+    /// The availability answer, from the Agent's cache when this command has
+    /// one attached (#4456).
+    pub(crate) async fn ensure_available(&self) -> Result<bool> {
+        match &self.availability {
+            Some(cache) => cache.ensure_available(self).await,
+            None => Ok(self.available().await),
+        }
     }
 
     /// Whether `workdir` is inside a work tree, and the root of it when it is.
@@ -609,6 +689,16 @@ mod tests {
         // `git worktree list` and `git worktree add` share their first argument,
         // so the name is not enough — this is the check that tells them apart.
         assert!(guard(&["worktree", "list", "--porcelain"]).is_ok());
+        // The identity read asks only for the symbolic ref; every other
+        // `branch` spelling stays on the write side of the boundary.
+        assert!(guard(&["branch", "--show-current"]).is_ok());
+        for args in [
+            vec!["branch", "-D", "main"],
+            vec!["branch", "--delete", "main"],
+            vec!["branch", "-m", "old", "new"],
+        ] {
+            assert!(guard(&args).is_err(), "expected {args:?} to be refused");
+        }
     }
 
     #[test]

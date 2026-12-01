@@ -29,8 +29,24 @@
 //! A client-supplied `cwd` is deliberately **ignored** rather than rejected: a
 //! payload carrying one is not an error worth failing on, and accepting it
 //! would be the vulnerability.
+//!
+//! ## Reads are coalesced and budgeted; mutations only ordered (#4456)
+//!
+//! Every read first resolves the target (workdir + explicit environment), then
+//! joins an in-flight group keyed by that resolved context, the unit, its
+//! version and the normalized parameters. Identical concurrent reads share one
+//! execution; different contexts never share. The shared execution holds one
+//! [`GitOperation`](crate::runtime::execution::GitOperation) — its absolute
+//! deadline covers queueing and every subprocess — and `GitCmd` acquires the
+//! Agent's bounded process slots for each child.
+//!
+//! Mutations are never coalesced and never replayed. They keep their repository
+//! lock and snapshot preconditions; the operation deadline only decides how long
+//! the attempt may take, and a deadline during the command is reported as an
+//! **unconfirmed** attempt, never as "nothing changed".
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -48,22 +64,26 @@ use crate::protocol::commit::{CommitOkV1, CommitRequestV1};
 use crate::protocol::create_commit::v1::{
     CreateCommitOkV1, CreateCommitRequestV1, CreateCommitResponseV1,
 };
-use crate::protocol::diff::v2::{DiffOkV2, DiffRequestV2};
+use crate::protocol::diff::v2::{DiffOkV2, DiffRequestV2, DiffSourceV2};
+use crate::protocol::diff::v3::{DiffOkV3, DiffRequestV3};
 use crate::protocol::diff::{DiffOkV1, DiffRequestV1};
 use crate::protocol::log::{LogOkV1, LogRequestV1};
 use crate::protocol::preview::v1::PreviewWantV1;
 use crate::protocol::preview::{PreviewOkV1, PreviewRequestV1};
 use crate::protocol::root::{RootOkV1, RootRequestV1};
-use crate::protocol::stage::v1::{StageOkV1, StageRequestV1, StageResponseV1};
+use crate::protocol::stage::v1::{StageRequestV1, StageResponseV1};
 use crate::protocol::status::v2::{StatusOkV2, StatusRequestV2};
 use crate::protocol::status::{StatusOkV1, StatusRequestV1};
-use crate::protocol::unstage::v1::{UnstageOkV1, UnstageRequestV1, UnstageResponseV1};
+use crate::protocol::unstage::v1::{UnstageRequestV1, UnstageResponseV1};
 use crate::protocol::worktrees::{WorktreesOkV1, WorktreesRequestV1};
 use crate::protocol::{self, GitFailure, GitMutationResponseV1, GitResponseV1};
+use crate::runtime::availability::{environment_fingerprint, GitAvailabilityCache};
 use crate::runtime::branches;
 use crate::runtime::cmd::GitCmd;
+use crate::runtime::coalesce::{canonical_json, ReadCoalescer};
 use crate::runtime::commit;
 use crate::runtime::diff;
+use crate::runtime::execution::{GitExecutionManager, GitOperation, GitOperationKind};
 use crate::runtime::log;
 use crate::runtime::mutate;
 use crate::runtime::preview as preview_runtime;
@@ -110,15 +130,53 @@ fn named_version(payload: &Value) -> u64 {
 
 /// Wrap an operation's typed outcome into the erased boundary's shape.
 ///
-/// The single mapper every `handle_*` goes through, so the six operations
-/// cannot come to disagree about what a failure looks like on the wire. `T` is
-/// pinned by the `Ok` arm, which is why the failure arm needs no annotation.
+/// The single mapper every `handle_*` goes through, so the operations cannot
+/// come to disagree about what a failure looks like on the wire. `T` is pinned
+/// by the `Ok` arm, which is why the failure arm needs no annotation.
+#[cfg(test)]
 fn respond_with<T: Serialize>(outcome: Result<T, GitFailure>) -> anyhow::Result<Value> {
     let response = match outcome {
         Ok(data) => GitResponseV1::Ok { data },
         Err(failure) => failure.into_response(),
     };
     Ok(serde_json::to_value(response)?)
+}
+
+/// Encode a typed failure without letting serialization failure escape the
+/// erased boundary. A failure the client cannot read is still an answer.
+fn encoded_failure(failure: GitFailure) -> Value {
+    serde_json::to_value(failure.into_response::<Value>()).unwrap_or_else(|error| {
+        serde_json::json!({
+            "state": "error",
+            "message": format!("could not encode the git failure: {error}"),
+        })
+    })
+}
+
+/// Encode a pre-dispatch failure in the mutation vocabulary, where `Refused`
+/// is the honest answer for a request that never reached the repository.
+fn encoded_mutation_failure(failure: GitFailure) -> Value {
+    serde_json::to_value(GitMutationResponseV1::<Value>::from_failure(failure)).unwrap_or_else(
+        |error| {
+            serde_json::json!({
+                "state": "failed",
+                "message": format!("could not encode the git failure: {error}"),
+            })
+        },
+    )
+}
+
+/// The typed-response counterpart used inside a coalesced read: success is
+/// serialized once and shared, failure becomes the provider's wire failure.
+fn encoded_outcome<T: Serialize>(outcome: Result<T, GitFailure>) -> Result<Value, GitFailure> {
+    match outcome {
+        Ok(data) => {
+            serde_json::to_value(GitResponseV1::Ok { data }).map_err(|error| GitFailure::Error {
+                message: format!("could not encode the git answer: {error}"),
+            })
+        }
+        Err(failure) => Ok(encoded_failure(failure)),
+    }
 }
 
 pub struct GitAgentExtension {
@@ -144,6 +202,12 @@ pub struct GitAgentExtension {
     /// its explicit values are applied on top of the inherited Agent
     /// environment.
     session_env: Arc<dyn SessionEnvironment>,
+    /// The Agent-wide execution budget this provider acquires from (#4456).
+    execution: Arc<GitExecutionManager>,
+    /// `git --version`, cached per execution context (#4456).
+    availability: Arc<GitAvailabilityCache>,
+    /// In-flight identical reads (#4456). Never a result cache.
+    reads: ReadCoalescer,
 }
 
 /// How long a commit outcome is remembered, by request id.
@@ -171,11 +235,67 @@ impl CommitResults {
     }
 }
 
+/// A read's resolved target: everything that makes two reads shareable (or
+/// not), captured once before the in-flight registry is consulted.
+struct PreparedTarget {
+    bin: String,
+    workdir: PathBuf,
+    environment: BTreeMap<String, String>,
+    fingerprint: String,
+    execution: Arc<GitExecutionManager>,
+    availability: Arc<GitAvailabilityCache>,
+}
+
+impl PreparedTarget {
+    fn command(&self, operation: Arc<GitOperation>) -> GitCmd {
+        GitCmd::new(self.bin.clone(), self.workdir.clone())
+            .with_environment(self.environment.clone())
+            .with_operation(operation)
+            .with_availability(Arc::clone(&self.availability))
+    }
+
+    /// Admit one operation and bind it to a command.
+    ///
+    /// Admission is the point where an overloaded Agent answers `busy`; it
+    /// happens per real execution, not per duplicate that joins an in-flight
+    /// read.
+    fn begin(&self, kind: GitOperationKind) -> Result<GitCmd, GitFailure> {
+        let operation = self.execution.begin(kind).map_err(GitFailure::from)?;
+        Ok(self.command(Arc::new(operation)))
+    }
+
+    fn coalescing_key(&self, unit: &str, version: u64, payload: &Value) -> String {
+        format!(
+            "{}\u{0}{}\u{0}{}\u{0}{}\u{0}{}",
+            self.fingerprint,
+            self.workdir.to_string_lossy(),
+            unit,
+            version,
+            canonical_json(payload)
+        )
+    }
+}
+
 impl GitAgentExtension {
     pub fn new(
         bin: impl Into<String>,
         resolve_workdir: Arc<dyn WorkdirResolver>,
         session_env: Arc<dyn SessionEnvironment>,
+    ) -> Self {
+        Self::with_execution(
+            bin,
+            resolve_workdir,
+            session_env,
+            GitExecutionManager::new(Default::default()),
+        )
+    }
+
+    /// Compose with the Agent's configured execution budget (#4456).
+    pub fn with_execution(
+        bin: impl Into<String>,
+        resolve_workdir: Arc<dyn WorkdirResolver>,
+        session_env: Arc<dyn SessionEnvironment>,
+        execution: Arc<GitExecutionManager>,
     ) -> Self {
         Self {
             bin: bin.into(),
@@ -183,7 +303,15 @@ impl GitAgentExtension {
             repo_locks: Mutex::new(HashMap::new()),
             commit_results: Mutex::new(CommitResults::default()),
             session_env,
+            execution,
+            availability: Arc::new(GitAvailabilityCache::new()),
+            reads: ReadCoalescer::new(),
         }
+    }
+
+    /// The execution budget this provider is bound to, for telemetry (#4459).
+    pub fn execution_stats(&self) -> crate::runtime::execution::GitExecutionStats {
+        self.execution.stats()
     }
 
     /// The per-repository lock, created on first use and forgotten once no
@@ -218,12 +346,12 @@ impl GitAgentExtension {
             .insert(key, value);
     }
 
-    /// Resolve the session's directory and bind a git command to it.
+    /// Resolve the session's directory and explicit environment once.
     ///
-    /// The `Err` case is a failure every operation maps in one line: they all
-    /// need the same "we cannot address a repository" answer, and it differs by
-    /// reason.
-    async fn cmd_for(&self, session: &str) -> Result<GitCmd, GitFailure> {
+    /// The `Err` case is a failure every operation maps in one place, and it
+    /// differs by reason: an unknown Session is not an empty environment, and an
+    /// unverifiable binding is not "no overrides" (#4080).
+    async fn prepare(&self, session: &str) -> Result<PreparedTarget, GitFailure> {
         let workdir =
             self.resolve_workdir
                 .resolve(session)
@@ -233,12 +361,6 @@ impl GitAgentExtension {
                     message: "Could not resolve this Session's working directory.".to_string(),
                 })?;
 
-        // The Session's explicit Environment Binding values (#4080). They are
-        // applied on top of the inherited Agent environment; non-overridden
-        // variables still come from the Agent. A binding that cannot be
-        // verified is reported, never treated as "no overrides" — otherwise an
-        // explicitly bound credential or PATH would silently become the
-        // Agent's.
         let environment = self
             .session_env
             .session_overrides(session, None)
@@ -250,34 +372,50 @@ impl GitAgentExtension {
                     error.message()
                 ),
             })?;
+        let fingerprint = environment_fingerprint(&environment);
 
-        Ok(GitCmd::new(self.bin.clone(), workdir).with_environment(environment))
+        Ok(PreparedTarget {
+            bin: self.bin.clone(),
+            workdir,
+            environment,
+            fingerprint,
+            execution: Arc::clone(&self.execution),
+            availability: Arc::clone(&self.availability),
+        })
     }
 
-    /// The checks every command needs before it can answer: is git here at all,
-    /// and is this directory a repository? #750 requires these be reported
-    /// separately — "no git installed" and "not a repository" are different
-    /// problems with different fixes, which is why they are two variants of
-    /// [`GitFailure`] rather than one message with different text.
-    ///
-    /// `Ok` carries the work tree root, because every caller needs it and the
-    /// probe that answers "is this a repository" already knows it.
-    async fn ready(&self, cmd: &GitCmd) -> Result<PathBuf, GitFailure> {
-        if !cmd.available().await {
-            return Err(GitFailure::Unavailable {
-                reason: "git_not_installed".to_string(),
-                message: "git is not available on this host.".to_string(),
-            });
-        }
-        match cmd.resolve_root().await {
-            Ok(Some(root)) => Ok(root),
-            Ok(None) => Err(GitFailure::NotARepository {
-                message: "This Session's working directory is not a git repository.".to_string(),
-            }),
-            Err(err) => Err(GitFailure::Error {
-                message: err.to_string(),
-            }),
-        }
+    /// Run one authorized read, sharing the execution with identical readers.
+    async fn coalesced_read<F, Fut>(
+        &self,
+        session: &str,
+        unit: &str,
+        version: u64,
+        payload: &Value,
+        run: F,
+    ) -> anyhow::Result<Value>
+    where
+        F: FnOnce(GitCmd) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<Value, GitFailure>> + Send + 'static,
+    {
+        let prepared = match self.prepare(session).await {
+            Ok(prepared) => prepared,
+            Err(failure) => return Ok(encoded_failure(failure)),
+        };
+        let key = prepared.coalescing_key(unit, version, payload);
+        let value = self
+            .reads
+            .coalesce(key, move || async move {
+                let outcome = match prepared.begin(GitOperationKind::Read) {
+                    Ok(cmd) => run(cmd).await,
+                    Err(failure) => Err(failure),
+                };
+                match outcome {
+                    Ok(value) => value,
+                    Err(failure) => encoded_failure(failure),
+                }
+            })
+            .await;
+        Ok(value)
     }
 
     // ── The operations ───────────────────────────────────────────────────
@@ -286,90 +424,26 @@ impl GitAgentExtension {
     // what it is and the erased mapping happens once, in the `handle_*` line
     // beneath each one.
 
-    async fn status(&self, payload: Value) -> Result<StatusOkV1, GitFailure> {
-        let request: StatusRequestV1 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        let root = self.ready(&cmd).await?;
-
-        let out = cmd
-            .run(
-                &["status", "--porcelain=v2", "--branch", "-z"],
-                MAX_STATUS_BYTES,
-            )
-            .await?;
-        let parsed = status::parse(&out.stdout)?;
-
-        debug!(
-            branch = parsed.branch.as_deref().unwrap_or("(detached)"),
-            changed = parsed.changed_count(),
-            "git status"
-        );
-
-        Ok(StatusOkV1 {
-            status: parsed,
-            // The work tree this status describes. Terminal Signal identity
-            // needs it (`capability-emergence.md` names the worktree), and the
-            // Workspace header shows it, so it rides along rather than costing a
-            // second request.
-            root: root.to_string_lossy().to_string(),
-            // So a partial listing is never presented as a whole one.
-            truncated: out.truncated(),
-            truncated_bytes: out.truncated_bytes,
-        })
-    }
-
-    async fn file_diff(&self, payload: Value) -> Result<DiffOkV1, GitFailure> {
-        let request: DiffRequestV1 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        self.ready(&cmd).await?;
-
-        Ok(DiffOkV1 {
-            diff: diff::file_diff(&cmd, &request.path, request.commit.as_deref()).await?,
-        })
-    }
-
-    /// v2: the patch plus the state it was read from, from a typed source.
-    ///
-    /// The snapshot is read **before** the patch, so the token can only be
-    /// older than the bytes the client sees. The reverse order would let a
-    /// token describe a state newer than the reviewed patch.
-    async fn file_diff_v2(&self, payload: Value) -> Result<DiffOkV2, GitFailure> {
-        let request: DiffRequestV2 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        let root = self.ready(&cmd).await?;
-
-        let state = snapshot::read(&cmd, &root).await?;
-        Ok(DiffOkV2 {
-            diff: diff::file_diff_scoped(&cmd, &request.path, &request.source).await?,
-            snapshot: state.snapshot,
-        })
-    }
-
-    /// v2: the listing plus the snapshot it describes.
-    async fn status_v2(&self, payload: Value) -> Result<StatusOkV2, GitFailure> {
-        let request: StatusRequestV2 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        let root = self.ready(&cmd).await?;
-
-        let state = snapshot::read(&cmd, &root).await?;
-        Ok(StatusOkV2 {
-            status: state.status,
-            root: root.to_string_lossy().to_string(),
-            snapshot: state.snapshot,
-            truncated: state.truncated,
-            truncated_bytes: state.truncated_bytes,
-        })
-    }
-
     // ── Mutations (#845) ─────────────────────────────────────────────────
 
     /// The checks and the repository lock every mutation shares.
+    ///
+    /// The operation is admitted **before** the target is resolved, so the one
+    /// absolute deadline includes environment resolution, repository probing
+    /// and any wait behind the repository lock (#4456). A deadline reached
+    /// before the mutating command runs is reported as a refusal — nothing was
+    /// applied.
     async fn mutation_ready(
         &self,
         session: &str,
     ) -> Result<(GitCmd, PathBuf, tokio::sync::OwnedMutexGuard<()>), GitFailure> {
-        let cmd = self.cmd_for(session).await?;
-        let root = self.ready(&cmd).await?;
+        let operation = self
+            .execution
+            .begin(GitOperationKind::Mutation)
+            .map_err(GitFailure::from)?;
+        let prepared = self.prepare(session).await?;
+        let cmd = prepared.command(Arc::new(operation));
+        let root = ready(&cmd).await?;
         let lock = self.repository_lock(&root);
         let guard = lock.lock_owned().await;
         Ok((cmd, root, guard))
@@ -400,8 +474,19 @@ impl GitAgentExtension {
     /// Create a commit, replaying a repeated `request_id` instead of repeating
     /// the commit.
     async fn create_commit_operation(&self, request: CreateCommitRequestV1) -> Value {
-        let cmd = match self.cmd_for(&request.target.session).await {
-            Ok(cmd) => cmd,
+        let operation = match self.execution.begin(GitOperationKind::Mutation) {
+            Ok(operation) => Arc::new(operation),
+            Err(error) => {
+                return serde_json::to_value(
+                    GitMutationResponseV1::<CreateCommitOkV1>::from_failure(GitFailure::from(
+                        error,
+                    )),
+                )
+                .unwrap_or_default()
+            }
+        };
+        let prepared = match self.prepare(&request.target.session).await {
+            Ok(prepared) => prepared,
             Err(failure) => {
                 return serde_json::to_value(
                     GitMutationResponseV1::<CreateCommitOkV1>::from_failure(failure),
@@ -409,7 +494,8 @@ impl GitAgentExtension {
                 .unwrap_or_default()
             }
         };
-        let root = match self.ready(&cmd).await {
+        let cmd = prepared.command(operation);
+        let root = match ready(&cmd).await {
             Ok(root) => root,
             Err(failure) => {
                 return serde_json::to_value(
@@ -472,116 +558,91 @@ impl GitAgentExtension {
         value
     }
 
-    /// Current worktree bytes for an untracked or unmerged row (#2838).
-    ///
-    /// This is not a diff and not a filesystem browser: the path is checked
-    /// against the selected status kind before and after the read, and the
-    /// runtime opens it component-by-component without following links.
-    async fn worktree_preview(&self, payload: Value) -> Result<PreviewOkV1, GitFailure> {
-        let request: PreviewRequestV1 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        let root = self.ready(&cmd).await?;
-
-        let preview = match request.want.unwrap_or_default() {
-            PreviewWantV1::Text => {
-                preview_runtime::file_preview(&cmd, &root, &request.path, request.expected).await?
-            }
-            PreviewWantV1::Media => {
-                preview_runtime::file_media(&cmd, &root, &request.path, request.expected).await?
-            }
-        };
-        Ok(PreviewOkV1 { preview })
-    }
-
-    /// Recent commits on the current branch (#826 §4: History).
-    ///
-    /// `try_from` rather than `as`: the client picks this number, and a cast
-    /// would wrap a value that does not fit — turning "give me everything" into
-    /// "give me four". An unusable number is treated as absent, which falls back
-    /// to the default.
-    async fn history(&self, payload: Value) -> Result<LogOkV1, GitFailure> {
-        let request: LogRequestV1 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        self.ready(&cmd).await?;
-
-        let limit = request.limit.and_then(|n| usize::try_from(n).ok());
-        Ok(LogOkV1 {
-            history: log::history(&cmd, limit, request.before.as_deref()).await?,
-        })
-    }
-
-    async fn commit_detail(&self, payload: Value) -> Result<CommitOkV1, GitFailure> {
-        let request: CommitRequestV1 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        self.ready(&cmd).await?;
-
-        Ok(CommitOkV1 {
-            commit: commit::commit_detail(&cmd, &request.oid).await?,
-        })
-    }
-
-    /// Local branches and their tracking state (#846).
-    async fn local_branches(&self, payload: Value) -> Result<BranchesOkV1, GitFailure> {
-        let request: BranchesRequestV1 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        self.ready(&cmd).await?;
-
-        let limit = request.limit.and_then(|n| usize::try_from(n).ok());
-        Ok(BranchesOkV1 {
-            branches: branches::branches(&cmd, limit).await?,
-        })
-    }
-
-    /// The repository's worktrees, with the Session's own marked (#846).
-    async fn repository_worktrees(&self, payload: Value) -> Result<WorktreesOkV1, GitFailure> {
-        let request: WorktreesRequestV1 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        let root = self.ready(&cmd).await?;
-
-        Ok(WorktreesOkV1 {
-            worktrees: worktrees::worktrees(&cmd, &root).await?,
-        })
-    }
-
-    /// The work tree root on its own, for a caller that wants the address and
-    /// not the listing (#826: entering the Workspace from a Peek preserves
-    /// repo/worktree context without re-fetching the status).
-    async fn repository_root(&self, payload: Value) -> Result<RootOkV1, GitFailure> {
-        let request: RootRequestV1 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        let root = self.ready(&cmd).await?;
-
-        Ok(RootOkV1 {
-            root: root.to_string_lossy().to_string(),
-        })
-    }
-
     // ── The erased boundary ──────────────────────────────────────────────
 
     async fn handle_status(&self, payload: Value) -> anyhow::Result<Value> {
         if named_version(&payload) >= 2 {
-            respond_with(self.status_v2(payload).await)
+            let request: StatusRequestV2 = match decode(payload.clone()) {
+                Ok(request) => request,
+                Err(failure) => return Ok(encoded_failure(failure)),
+            };
+            let session = request.target.session.clone();
+            self.coalesced_read(
+                &session,
+                protocol::status::ID,
+                2,
+                &payload,
+                move |cmd| async move { encoded_outcome(read_status_v2(cmd, request).await) },
+            )
+            .await
         } else {
-            respond_with(self.status(payload).await)
+            let request: StatusRequestV1 = match decode(payload.clone()) {
+                Ok(request) => request,
+                Err(failure) => return Ok(encoded_failure(failure)),
+            };
+            let session = request.target.session.clone();
+            self.coalesced_read(
+                &session,
+                protocol::status::ID,
+                1,
+                &payload,
+                move |cmd| async move { encoded_outcome(read_status(cmd, request).await) },
+            )
+            .await
         }
     }
 
     async fn handle_diff(&self, payload: Value) -> anyhow::Result<Value> {
-        if named_version(&payload) >= 2 {
-            respond_with(self.file_diff_v2(payload).await)
+        let version = named_version(&payload);
+        if version >= 3 {
+            let request: DiffRequestV3 = match decode(payload.clone()) {
+                Ok(request) => request,
+                Err(failure) => return Ok(encoded_failure(failure)),
+            };
+            let session = request.target.session.clone();
+            self.coalesced_read(
+                &session,
+                protocol::diff::ID,
+                3,
+                &payload,
+                move |cmd| async move { encoded_outcome(read_diff_v3(cmd, request).await) },
+            )
+            .await
+        } else if version >= 2 {
+            let request: DiffRequestV2 = match decode(payload.clone()) {
+                Ok(request) => request,
+                Err(failure) => return Ok(encoded_failure(failure)),
+            };
+            let session = request.target.session.clone();
+            self.coalesced_read(
+                &session,
+                protocol::diff::ID,
+                2,
+                &payload,
+                move |cmd| async move { encoded_outcome(read_diff_v2(cmd, request).await) },
+            )
+            .await
         } else {
-            respond_with(self.file_diff(payload).await)
+            let request: DiffRequestV1 = match decode(payload.clone()) {
+                Ok(request) => request,
+                Err(failure) => return Ok(encoded_failure(failure)),
+            };
+            let session = request.target.session.clone();
+            self.coalesced_read(
+                &session,
+                protocol::diff::ID,
+                1,
+                &payload,
+                move |cmd| async move { encoded_outcome(read_diff(cmd, request).await) },
+            )
+            .await
         }
     }
 
     async fn handle_stage(&self, payload: Value) -> anyhow::Result<Value> {
         let request: StageRequestV1 = match decode(payload) {
             Ok(request) => request,
-            Err(failure) => {
-                return Ok(serde_json::to_value(
-                    GitMutationResponseV1::<StageOkV1>::from_failure(failure),
-                )?)
-            }
+            Err(failure) => return Ok(encoded_mutation_failure(failure)),
         };
         Ok(serde_json::to_value(self.stage_operation(request).await)?)
     }
@@ -589,11 +650,7 @@ impl GitAgentExtension {
     async fn handle_unstage(&self, payload: Value) -> anyhow::Result<Value> {
         let request: UnstageRequestV1 = match decode(payload) {
             Ok(request) => request,
-            Err(failure) => {
-                return Ok(serde_json::to_value(
-                    GitMutationResponseV1::<UnstageOkV1>::from_failure(failure),
-                )?)
-            }
+            Err(failure) => return Ok(encoded_mutation_failure(failure)),
         };
         Ok(serde_json::to_value(self.unstage_operation(request).await)?)
     }
@@ -601,40 +658,286 @@ impl GitAgentExtension {
     async fn handle_create_commit(&self, payload: Value) -> anyhow::Result<Value> {
         let request: CreateCommitRequestV1 = match decode(payload) {
             Ok(request) => request,
-            Err(failure) => {
-                return Ok(serde_json::to_value(GitMutationResponseV1::<
-                    CreateCommitOkV1,
-                >::from_failure(
-                    failure
-                ))?)
-            }
+            Err(failure) => return Ok(encoded_mutation_failure(failure)),
         };
         Ok(self.create_commit_operation(request).await)
     }
 
     async fn handle_preview(&self, payload: Value) -> anyhow::Result<Value> {
-        respond_with(self.worktree_preview(payload).await)
+        let request: PreviewRequestV1 = match decode(payload.clone()) {
+            Ok(request) => request,
+            Err(failure) => return Ok(encoded_failure(failure)),
+        };
+        let session = request.target.session.clone();
+        self.coalesced_read(
+            &session,
+            protocol::preview::ID,
+            1,
+            &payload,
+            move |cmd| async move { encoded_outcome(read_preview(cmd, request).await) },
+        )
+        .await
     }
 
     async fn handle_log(&self, payload: Value) -> anyhow::Result<Value> {
-        respond_with(self.history(payload).await)
+        let request: LogRequestV1 = match decode(payload.clone()) {
+            Ok(request) => request,
+            Err(failure) => return Ok(encoded_failure(failure)),
+        };
+        let session = request.target.session.clone();
+        self.coalesced_read(
+            &session,
+            protocol::log::ID,
+            1,
+            &payload,
+            move |cmd| async move { encoded_outcome(read_log(cmd, request).await) },
+        )
+        .await
     }
 
     async fn handle_commit(&self, payload: Value) -> anyhow::Result<Value> {
-        respond_with(self.commit_detail(payload).await)
+        let request: CommitRequestV1 = match decode(payload.clone()) {
+            Ok(request) => request,
+            Err(failure) => return Ok(encoded_failure(failure)),
+        };
+        let session = request.target.session.clone();
+        self.coalesced_read(
+            &session,
+            protocol::commit::ID,
+            1,
+            &payload,
+            move |cmd| async move { encoded_outcome(read_commit(cmd, request).await) },
+        )
+        .await
     }
 
     async fn handle_branches(&self, payload: Value) -> anyhow::Result<Value> {
-        respond_with(self.local_branches(payload).await)
+        let request: BranchesRequestV1 = match decode(payload.clone()) {
+            Ok(request) => request,
+            Err(failure) => return Ok(encoded_failure(failure)),
+        };
+        let session = request.target.session.clone();
+        self.coalesced_read(
+            &session,
+            protocol::branches::ID,
+            1,
+            &payload,
+            move |cmd| async move { encoded_outcome(read_branches(cmd, request).await) },
+        )
+        .await
     }
 
     async fn handle_worktrees(&self, payload: Value) -> anyhow::Result<Value> {
-        respond_with(self.repository_worktrees(payload).await)
+        let request: WorktreesRequestV1 = match decode(payload.clone()) {
+            Ok(request) => request,
+            Err(failure) => return Ok(encoded_failure(failure)),
+        };
+        let session = request.target.session.clone();
+        self.coalesced_read(
+            &session,
+            protocol::worktrees::ID,
+            1,
+            &payload,
+            move |cmd| async move { encoded_outcome(read_worktrees(cmd, request).await) },
+        )
+        .await
     }
 
     async fn handle_root(&self, payload: Value) -> anyhow::Result<Value> {
-        respond_with(self.repository_root(payload).await)
+        let request: RootRequestV1 = match decode(payload.clone()) {
+            Ok(request) => request,
+            Err(failure) => return Ok(encoded_failure(failure)),
+        };
+        let session = request.target.session.clone();
+        self.coalesced_read(
+            &session,
+            protocol::root::ID,
+            1,
+            &payload,
+            move |cmd| async move { encoded_outcome(read_root(cmd, request).await) },
+        )
+        .await
     }
+}
+
+// ── Read bodies ─────────────────────────────────────────────────────────
+//
+// Free functions so a coalesced flight can own its command and run detached
+// from the extension borrow. They use no provider state beyond the command.
+
+/// The readiness probe every operation shares.
+async fn ready(cmd: &GitCmd) -> Result<PathBuf, GitFailure> {
+    match cmd.ensure_available().await {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(GitFailure::Unavailable {
+                reason: "git_not_installed".to_string(),
+                message: "git is not available on this host.".to_string(),
+            })
+        }
+        Err(error) => return Err(GitFailure::from(error)),
+    }
+    match cmd.resolve_root().await {
+        Ok(Some(root)) => Ok(root),
+        Ok(None) => Err(GitFailure::NotARepository {
+            message: "This Session's working directory is not a git repository.".to_string(),
+        }),
+        Err(err) => Err(GitFailure::from(err)),
+    }
+}
+
+async fn read_status(cmd: GitCmd, _request: StatusRequestV1) -> Result<StatusOkV1, GitFailure> {
+    let root = ready(&cmd).await?;
+    let out = cmd
+        .run(
+            &["status", "--porcelain=v2", "--branch", "-z"],
+            MAX_STATUS_BYTES,
+        )
+        .await?;
+    let parsed = status::parse(&out.stdout)?;
+
+    debug!(
+        branch = parsed.branch.as_deref().unwrap_or("(detached)"),
+        changed = parsed.changed_count(),
+        "git status"
+    );
+
+    Ok(StatusOkV1 {
+        status: parsed,
+        // The work tree this status describes. Terminal Signal identity needs
+        // it (`capability-emergence.md` names the worktree), and the Workspace
+        // header shows it, so it rides along rather than costing a second
+        // request.
+        root: root.to_string_lossy().to_string(),
+        truncated: out.truncated(),
+        truncated_bytes: out.truncated_bytes,
+    })
+}
+
+/// v2: the listing plus the snapshot it describes, from one observation.
+async fn read_status_v2(cmd: GitCmd, _request: StatusRequestV2) -> Result<StatusOkV2, GitFailure> {
+    let root = ready(&cmd).await?;
+    let state = snapshot::read(&cmd, &root).await?;
+    Ok(StatusOkV2 {
+        status: state.status,
+        root: root.to_string_lossy().to_string(),
+        snapshot: state.snapshot,
+        truncated: state.truncated,
+        truncated_bytes: state.truncated_bytes,
+    })
+}
+
+async fn read_diff(cmd: GitCmd, request: DiffRequestV1) -> Result<DiffOkV1, GitFailure> {
+    ready(&cmd).await?;
+    Ok(DiffOkV1 {
+        diff: diff::file_diff(&cmd, &request.path, request.commit.as_deref()).await?,
+    })
+}
+
+/// v2: the patch plus the state it was read from.
+///
+/// The snapshot is read **before** the patch, so the token can only be older
+/// than the bytes the client sees. The reverse order would let a token describe
+/// a state newer than the reviewed patch.
+async fn read_diff_v2(cmd: GitCmd, request: DiffRequestV2) -> Result<DiffOkV2, GitFailure> {
+    let root = ready(&cmd).await?;
+    let state = snapshot::read(&cmd, &root).await?;
+    Ok(DiffOkV2 {
+        diff: diff::file_diff_scoped(&cmd, &request.path, &request.source).await?,
+        snapshot: state.snapshot,
+    })
+}
+
+/// v3: the same patch, with the snapshot only where a mutation needs it.
+///
+/// An immutable `commit` source describes bytes that cannot change, so it does
+/// not scan the working tree and carries no snapshot token. The three mutable
+/// sources keep the v2 precondition: the snapshot is read before the patch.
+async fn read_diff_v3(cmd: GitCmd, request: DiffRequestV3) -> Result<DiffOkV3, GitFailure> {
+    let root = ready(&cmd).await?;
+    if matches!(request.source, DiffSourceV2::Commit { .. }) {
+        return Ok(DiffOkV3 {
+            diff: diff::file_diff_scoped(&cmd, &request.path, &request.source).await?,
+            snapshot: None,
+        });
+    }
+    let state = snapshot::read(&cmd, &root).await?;
+    Ok(DiffOkV3 {
+        diff: diff::file_diff_scoped(&cmd, &request.path, &request.source).await?,
+        snapshot: Some(state.snapshot),
+    })
+}
+
+/// Current worktree bytes for an untracked or unmerged row (#2838).
+///
+/// This is not a diff and not a filesystem browser: the path is checked
+/// against the selected status kind before and after the read, and the
+/// runtime opens it component-by-component without following links.
+async fn read_preview(cmd: GitCmd, request: PreviewRequestV1) -> Result<PreviewOkV1, GitFailure> {
+    let root = ready(&cmd).await?;
+    let preview = match request.want.unwrap_or_default() {
+        PreviewWantV1::Text => {
+            preview_runtime::file_preview(&cmd, &root, &request.path, request.expected).await?
+        }
+        PreviewWantV1::Media => {
+            preview_runtime::file_media(&cmd, &root, &request.path, request.expected).await?
+        }
+    };
+    Ok(PreviewOkV1 { preview })
+}
+
+/// Recent commits on the current branch (#826 §4: History).
+///
+/// `try_from` rather than `as`: the client picks this number, and a cast
+/// would wrap a value that does not fit — turning "give me everything" into
+/// "give me four". An unusable number is treated as absent, which falls back
+/// to the default.
+async fn read_log(cmd: GitCmd, request: LogRequestV1) -> Result<LogOkV1, GitFailure> {
+    ready(&cmd).await?;
+    let limit = request.limit.and_then(|n| usize::try_from(n).ok());
+    Ok(LogOkV1 {
+        history: log::history(&cmd, limit, request.before.as_deref()).await?,
+    })
+}
+
+async fn read_commit(cmd: GitCmd, request: CommitRequestV1) -> Result<CommitOkV1, GitFailure> {
+    ready(&cmd).await?;
+    Ok(CommitOkV1 {
+        commit: commit::commit_detail(&cmd, &request.oid).await?,
+    })
+}
+
+/// Local branches and their tracking state (#846).
+async fn read_branches(
+    cmd: GitCmd,
+    request: BranchesRequestV1,
+) -> Result<BranchesOkV1, GitFailure> {
+    ready(&cmd).await?;
+    let limit = request.limit.and_then(|n| usize::try_from(n).ok());
+    Ok(BranchesOkV1 {
+        branches: branches::branches(&cmd, limit).await?,
+    })
+}
+
+/// The repository's worktrees, with the Session's own marked (#846).
+async fn read_worktrees(
+    cmd: GitCmd,
+    _request: WorktreesRequestV1,
+) -> Result<WorktreesOkV1, GitFailure> {
+    let root = ready(&cmd).await?;
+    Ok(WorktreesOkV1 {
+        worktrees: worktrees::worktrees(&cmd, &root).await?,
+    })
+}
+
+/// The work tree root on its own, for a caller that wants the address and
+/// not the listing (#826: entering the Workspace from a Peek preserves
+/// repo/worktree context without re-fetching the status).
+async fn read_root(cmd: GitCmd, _request: RootRequestV1) -> Result<RootOkV1, GitFailure> {
+    let root = ready(&cmd).await?;
+    Ok(RootOkV1 {
+        root: root.to_string_lossy().to_string(),
+    })
 }
 
 #[async_trait]
@@ -656,7 +959,8 @@ impl AgentExtension for GitAgentExtension {
     /// The three mutations are serialized per Session by the runtime's keyed
     /// lane; the extension adds a per-repository lock because two Sessions can
     /// address one repository. Every read unit keeps the default query policy,
-    /// so their existing concurrency is unchanged.
+    /// so their existing concurrency is unchanged; the Git-specific process
+    /// budget is acquired at the `GitCmd` owner (#4456), not by this lane.
     fn execution_policies(&self) -> Vec<(&'static str, ExtensionUnitPolicy)> {
         vec![
             (
@@ -769,9 +1073,6 @@ mod tests {
         // someone called it.
         let extension = extension();
         for (wire, _) in contracts() {
-            // No strip here: the wire *is* the command `handle_command` matches
-            // on, so `is_known_command` is asked about the advertised name
-            // itself rather than about a namespace-stripped copy of it.
             assert!(
                 is_known_command(wire),
                 "`{wire}` is advertised but no match arm handles it"
@@ -825,6 +1126,40 @@ mod tests {
         assert_eq!(request.target.session, "s");
     }
 
+    #[test]
+    fn a_coalescing_key_separates_contexts_and_parameters() {
+        let target = |workdir: &str, fingerprint: &str| PreparedTarget {
+            bin: "git".to_string(),
+            workdir: PathBuf::from(workdir),
+            environment: BTreeMap::new(),
+            fingerprint: fingerprint.to_string(),
+            execution: GitExecutionManager::new(Default::default()),
+            availability: Arc::new(GitAvailabilityCache::new()),
+        };
+        let payload = serde_json::json!({"session": "s", "path": "a.txt"});
+        let first = target("/repo/a", "env-a").coalescing_key("git.diff", 3, &payload);
+        assert_eq!(
+            first,
+            target("/repo/a", "env-a").coalescing_key("git.diff", 3, &payload),
+            "identical context and parameters coalesce"
+        );
+        assert_ne!(
+            first,
+            target("/repo/b", "env-a").coalescing_key("git.diff", 3, &payload),
+            "different worktrees never share"
+        );
+        assert_ne!(
+            first,
+            target("/repo/a", "env-b").coalescing_key("git.diff", 3, &payload),
+            "different credential/environment scopes never share"
+        );
+        assert_ne!(
+            first,
+            target("/repo/a", "env-a").coalescing_key("git.diff", 2, &payload),
+            "different contract generations never share"
+        );
+    }
+
     /// A resolver that knows no session, so the tests above can build the
     /// extension without tmux.
     struct NoResolver;
@@ -846,11 +1181,9 @@ mod tests {
             &self,
             _session: &str,
             _keys: Option<&[&str]>,
-        ) -> Result<
-            std::collections::BTreeMap<String, String>,
-            nession_common::session_env::SessionEnvironmentError,
-        > {
-            Ok(std::collections::BTreeMap::new())
+        ) -> Result<BTreeMap<String, String>, nession_common::session_env::SessionEnvironmentError>
+        {
+            Ok(BTreeMap::new())
         }
 
         fn agent_variable(&self, _key: &str) -> Option<String> {

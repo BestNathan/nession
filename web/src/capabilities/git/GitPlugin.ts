@@ -7,7 +7,8 @@ import {
   PROTOCOL as DIFF_PROTOCOL,
   VERSION as DIFF_VERSION,
   WIRE as DIFF_WIRE,
-} from '@/generated/protocol/git/diff/v2';
+} from '@/generated/protocol/git/diff/v3';
+import { VERSION as DIFF_VERSION_V2 } from '@/generated/protocol/git/diff/v2';
 import {
   PROTOCOL as COMMIT_PROTOCOL,
   VERSION as COMMIT_VERSION,
@@ -95,7 +96,9 @@ import type {
  */
 const CONSUMER_REQUIREMENTS = {
   [STATUS_PROTOCOL]: [STATUS_VERSION],
-  [DIFF_PROTOCOL]: [DIFF_VERSION],
+  // v3 is the preferred generation; v2 remains readable so an Agent that has
+  // not adopted it still serves diffs (with its mandatory snapshot).
+  [DIFF_PROTOCOL]: [DIFF_VERSION, DIFF_VERSION_V2],
   [ROOT_PROTOCOL]: [ROOT_VERSION],
   [LOG_PROTOCOL]: [LOG_VERSION],
   [COMMIT_PROTOCOL]: [COMMIT_VERSION],

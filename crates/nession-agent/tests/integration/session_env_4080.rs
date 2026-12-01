@@ -211,6 +211,7 @@ async fn a_real_session_binding_selects_the_github_credential_per_request() {
         Arc::new(RepoWorkdir(repo.path().to_path_buf())),
         Arc::new(GithubClient::new(base, None)),
         Arc::new(AgentSessionEnvironment::new(Arc::clone(&tmux))),
+        nession_git::GitExecutionManager::new(Default::default()),
     );
 
     let first = extension

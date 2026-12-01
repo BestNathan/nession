@@ -57,6 +57,10 @@ pub use runtime::{
 pub use agent::{GitAgentExtension, WorkdirResolver};
 pub use cmd::{GitCmd, GitOutput};
 pub use context::{GitRemote, RepositoryContext};
+pub use runtime::availability::GitAvailabilityCache;
+pub use runtime::execution::{
+    GitExecutionError, GitExecutionLimits, GitExecutionManager, GitExecutionStats, GitOperationKind,
+};
 
 // The wire shapes come from `protocol/`, not from the module of the same name
 // under `runtime/`. Those modules now hold only what *does* something with

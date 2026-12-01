@@ -25,6 +25,25 @@ Git capability
   child receives the Session's explicit Environment Binding values on top of
   the inherited Agent environment (#4080); the fixed repository-variable
   scrubs and prompt/locale policy still win over any binding.
+- `GitCmd` also owns the **execution budget** (#4456): one absolute operation
+  deadline (10 s local read / 30 s mutation, queue included), at most 8 child
+  processes per Agent, 2 concurrent reads per resolved execution/worktree and
+  32 admitted operations, all configurable under `[git]`. A request that
+  exceeds a bound answers `unavailable` with `reason: busy` or
+  `reason: timeout`; it does not queue without a bound. The existing runtime
+  query/mutation lanes stay the transport's admission mechanism; this is the
+  Agent's process budget, not a second dispatcher. Identical concurrent reads
+  are coalesced in a bounded in-flight registry keyed by resolved workdir,
+  environment fingerprint, unit/version and normalized parameters. The
+  registry holds no result after the flight, never crosses credential scopes
+  and is not a cache. `git --version` availability is cached per execution
+  context/toolchain generation and invalidated on change or failure.
+- Read separation: repository identity is answered by bounded Git-native ref
+  queries (`branch --show-current`, `for-each-ref`, `remote -v`), never by
+  `git status`. Immutable history/object reads (`git.log`, `git.commit`, and a
+  commit-source `git.diff` v3) do not scan the worktree. The v3 diff successor
+  makes `snapshot` optional: mutable sources still carry it before the patch;
+  an immutable commit source carries none, rather than a fabricated token.
 - **`nession-github`** owns GitHub host identity, remote URL parsing, the typed
   read client, authentication availability, API normalization, budgets and
   failure codes. It does not spawn git, touch tmux, or import Web/Workspace
@@ -44,9 +63,17 @@ Git capability
 
 ```text
 Authorized Agent+Session → live cwd → GitCmd repository context
-  → branch / upstream / remotes → selected GitHub remote
+  → rev-parse --show-toplevel
+  → branch --show-current / for-each-ref / remote -v
+  → selected GitHub remote
   → { host, owner, repo, remote_name, branch? }
 ```
+
+The identity path is deliberately status-free (#4456): resolving which GitHub
+repository a Session addresses must not pay for a full working-tree scan. A
+detached HEAD has no branch/upstream; an unborn branch has a branch and no
+upstream; a branch without a configured upstream answers `None` rather than a
+guessed value.
 
 Remote selection: the current branch's upstream remote if it is a valid GitHub
 remote → `origin` if valid → the sole valid GitHub remote → otherwise a typed
@@ -84,6 +111,15 @@ Details are lazy: a list response never fetches full bodies for its rows.
 Issue/PR lists filter GitHub's PR-shaped Issue records inside the provider.
 Comments, changed files, reviews and workflow jobs/logs are native GitHub
 depth candidates, not part of this v1.
+
+`git.diff` answers v1, v2 and v3 over the one wire. v1 is the combined
+`HEAD → WORKTREE` patch (optionally a historical commit); v2 adds typed
+sources and a mandatory snapshot; v3 keeps the typed sources and makes the
+snapshot conditional — present for `worktree`/`staged`/`unstaged` (the three
+states a mutation can act on), absent for an immutable `commit` source. A
+client resolves the highest common version, so a v3-capable client still reads
+a v2-only Agent, and the mutation precondition is never weakened: a mutation
+still presents the token it reviewed.
 
 ## Authentication and packaging
 
@@ -124,6 +160,27 @@ token reports the honest unavailable state above. Enterprise API hosts, proxy
 support and per-host credentials are explicit future work.
 
 ## Budgets, caching and freshness
+
+### Local Git execution (#4456)
+
+- One absolute deadline covers admission, every subprocess and bounded
+  cleanup; a subprocess gets the remaining budget, never a fresh one. A read
+  that cannot finish answers `unavailable/timeout`; a mutation terminated at
+  the deadline reports an **unconfirmed attempt**, never "unchanged".
+- Process bounds: Agent total 8 children, 2 concurrent reads per resolved
+  execution/worktree, 32 outstanding operations (`[git]` in the Agent config).
+  Reads take a worktree slot then a global slot; mutations take only the global
+  slot because their repository lock already orders them. Every permit is
+  RAII-settled on success, error, timeout, cancellation and disconnect.
+- Identical authorized reads in flight share one execution (bounded registry,
+  no persistence, no cross-context/credential sharing). `git --version` is
+  cached per bin + resolved workdir + environment fingerprint and invalidated
+  on change or failed probe.
+- GitHub repository identity and immutable object reads do not run
+  `git status`; a status listing is only paid for where the contract requires
+  it (the v2 listing and the mutable-source diff snapshot).
+
+### GitHub HTTP
 
 - Each request has a 10 s ceiling, a 512 KiB response ceiling, bounded page
   sizes (1–50 rows; 20 by default) and an explicit `next_cursor`.

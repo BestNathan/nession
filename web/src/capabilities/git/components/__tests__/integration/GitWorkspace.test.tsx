@@ -956,7 +956,7 @@ describe('GitWorkspace', () => {
     await waitFor(() => expect(mockedStatus).toHaveBeenCalledTimes(2));
   });
 
-  it('keeps Refresh available while a read is in flight (#2787 SC-03)', async () => {
+  it('keeps Refresh available while a read is in flight and drains one trailing read (#2787 SC-03)', async () => {
     let resolveFirst!: (value: GitStatusResponse) => void;
     mockedStatus.mockImplementationOnce(
       () =>
@@ -971,12 +971,18 @@ describe('GitWorkspace', () => {
     const refresh = screen.getByTestId('git-refresh');
     expect(refresh).toBeEnabled();
     await userEvent.click(refresh);
-    await waitFor(() => expect(mockedStatus).toHaveBeenCalledTimes(2));
 
-    // Let the older mount read finish; the newer answer must remain.
+    // Same-key single flight (#4456): the click is one pending dirty bit, not
+    // a second overlapping read. It is drained exactly once when the active
+    // read settles.
+    expect(mockedStatus).toHaveBeenCalledTimes(1);
     await act(async () => {
       resolveFirst(statusResponse());
     });
+    await waitFor(() => expect(mockedStatus).toHaveBeenCalledTimes(2));
+
+    // The trailing read is the current answer; the older mount read cannot
+    // publish over it.
     await waitFor(() =>
       expect(screen.getByTestId('git-summary')).toHaveTextContent('Working tree clean'),
     );

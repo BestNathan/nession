@@ -1,10 +1,20 @@
 //! The repository's hosting-relevant identity, read through [`GitCmd`].
 //!
 //! `git.status` already answers the branch and its upstream, but a hosting
-//! provider also needs the configured remotes: which remote a branch follows
-//! decides *which* GitHub repository the Session is working with. This module
-//! adds one read composed from the existing chokepoint, so a provider never
-//! spawns git itself and a second `Command::new("git")` never appears.
+//! provider needs those facts plus the configured remotes: which remote a
+//! branch follows decides *which* GitHub repository the Session is working
+//! with. This module composes them from bounded Git-native queries, so a
+//! GitHub identity read never scans the working tree (#4456).
+//!
+//! ```text
+//! root       rev-parse --show-toplevel
+//! branch     branch --show-current          (empty on a detached HEAD)
+//! upstream   for-each-ref refs/heads/<b>    (empty when none is configured)
+//! remotes    remote -v
+//! ```
+//!
+//! None of these is a worktree scan, and none is an arbitrary command surface:
+//! the branch name comes from Git itself and is embedded in one ref path.
 //!
 //! The shape is deliberately Git-generic. It names remotes, URLs, branch and
 //! upstream, and nothing about a hosting provider; URL interpretation belongs
@@ -13,7 +23,9 @@
 use anyhow::Result;
 
 use crate::runtime::cmd::GitCmd;
-use crate::runtime::status;
+use crate::runtime::security::MAX_LINE_BYTES;
+
+const MAX_REMOTES_BYTES: usize = 64 * 1024;
 
 /// A configured Git remote and both of its URL forms.
 ///
@@ -51,23 +63,63 @@ pub async fn read(cmd: &GitCmd) -> Result<Option<RepositoryContext>> {
         return Ok(None);
     };
 
-    // One status read supplies both branch and upstream. Porcelain v2 is the
-    // stable machine form, and the parser already owns the detached/upstream
-    // distinctions.
-    let status_out = cmd
-        .run(&["status", "--porcelain=v2", "--branch", "-z"], 64 * 1024)
+    // `branch --show-current` is a ref read: it answers the branch name on a
+    // normal or unborn branch, and an empty string on a detached HEAD. It does
+    // not look at the index or the worktree, unlike the status scan this
+    // replaces.
+    let branch_out = cmd
+        .run(&["branch", "--show-current"], MAX_LINE_BYTES)
         .await?;
-    let status = status::parse(&status_out.stdout)?;
+    let branch = branch_out.stdout_string().trim().to_string();
+    let branch = if branch.is_empty() {
+        None
+    } else {
+        Some(branch)
+    };
 
-    let remotes_out = cmd.run(&["remote", "-v"], 64 * 1024).await?;
+    let upstream = match branch.as_deref() {
+        Some(branch) => read_upstream(cmd, branch).await?,
+        None => None,
+    };
+
+    let remotes_out = cmd.run(&["remote", "-v"], MAX_REMOTES_BYTES).await?;
     let remotes = parse_remotes(&remotes_out.stdout_string());
 
     Ok(Some(RepositoryContext {
         root: root.to_string_lossy().to_string(),
-        branch: status.branch,
-        upstream: status.upstream,
+        branch,
+        upstream,
         remotes,
     }))
+}
+
+/// The configured upstream of one local branch, through a bounded ref query.
+///
+/// `for-each-ref` with an exact ref path answers empty when the branch exists
+/// without an upstream and exits successfully either way. The returned line is
+/// verified against the requested branch name, so a prefix-matched neighbouring
+/// ref can never be mistaken for it.
+async fn read_upstream(cmd: &GitCmd, branch: &str) -> Result<Option<String>> {
+    let reference = format!("refs/heads/{branch}");
+    let out = cmd
+        .run(
+            &[
+                "for-each-ref",
+                "--count=1",
+                "--format=%(refname:short)%09%(upstream:short)",
+                &reference,
+            ],
+            MAX_LINE_BYTES,
+        )
+        .await?;
+    let text = out.stdout_string();
+    let Some((name, upstream)) = text.trim_end().split_once('\t') else {
+        return Ok(None);
+    };
+    if name != branch || upstream.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(upstream.to_string()))
 }
 
 /// Parse `git remote -v`.
@@ -120,6 +172,38 @@ pub fn parse_remotes(text: &str) -> Vec<GitRemote> {
 mod tests {
     use super::*;
 
+    fn git(root: &std::path::Path, args: &[&str]) {
+        let mut command = std::process::Command::new("git");
+        command.arg("-C").arg(root).args(args);
+        for var in [
+            "GIT_DIR",
+            "GIT_WORK_TREE",
+            "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_CEILING_DIRECTORIES",
+        ] {
+            command.env_remove(var);
+        }
+        let output = command.output().expect("git must be installed");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn repository() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q", "-b", "main"]);
+        git(dir.path(), &["config", "user.name", "Nession Test"]);
+        git(dir.path(), &["config", "user.email", "test@example.com"]);
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        git(dir.path(), &["add", "a.txt"]);
+        git(dir.path(), &["commit", "-qm", "initial"]);
+        dir
+    }
+
     #[test]
     fn merges_fetch_and_push_urls_by_remote_name() {
         let remotes = parse_remotes(
@@ -151,48 +235,82 @@ mod tests {
 
     #[tokio::test]
     async fn reads_branch_upstream_and_remotes_from_a_real_repository() {
-        let dir = tempfile::tempdir().unwrap();
-        let git = |args: &[&str]| {
-            std::process::Command::new("git")
-                .args(args)
-                .current_dir(dir.path())
-                .env("GIT_AUTHOR_NAME", "t")
-                .env("GIT_AUTHOR_EMAIL", "t@example.com")
-                .env("GIT_COMMITTER_NAME", "t")
-                .env("GIT_COMMITTER_EMAIL", "t@example.com")
-                .output()
-                .unwrap()
-        };
-        assert!(git(&["init", "-q"]).status.success());
-        assert!(git(&[
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/acme/repo.git"
-        ])
-        .status
-        .success());
-        assert!(git(&[
-            "remote",
-            "add",
-            "upstream",
-            "git@github.com:upstream/repo.git"
-        ])
-        .status
-        .success());
-        assert!(git(&["checkout", "-q", "-b", "feature/x"]).status.success());
+        let dir = repository();
+        git(
+            dir.path(),
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/acme/repo.git",
+            ],
+        );
+        git(
+            dir.path(),
+            &[
+                "remote",
+                "add",
+                "upstream",
+                "git@github.com:upstream/repo.git",
+            ],
+        );
+        git(dir.path(), &["checkout", "-q", "-b", "feature/x"]);
+        git(
+            dir.path(),
+            &["update-ref", "refs/remotes/origin/feature/x", "HEAD"],
+        );
+        git(
+            dir.path(),
+            &["branch", "--set-upstream-to=origin/feature/x", "feature/x"],
+        );
+
         let context = read(&GitCmd::new("git", dir.path()))
             .await
             .unwrap()
             .unwrap();
         assert_eq!(context.branch.as_deref(), Some("feature/x"));
-        assert_eq!(context.upstream, None);
+        assert_eq!(context.upstream.as_deref(), Some("origin/feature/x"));
         assert_eq!(context.remotes.len(), 2);
         assert_eq!(context.remotes[0].name, "origin");
         assert_eq!(
             context.remotes[0].fetch_url,
             "https://github.com/acme/repo.git"
         );
+    }
+
+    #[tokio::test]
+    async fn a_branch_without_an_upstream_answers_none() {
+        let dir = repository();
+        let context = read(&GitCmd::new("git", dir.path()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(context.branch.as_deref(), Some("main"));
+        assert_eq!(context.upstream, None);
+    }
+
+    #[tokio::test]
+    async fn a_detached_head_has_no_branch_and_no_upstream() {
+        let dir = repository();
+        git(dir.path(), &["checkout", "-q", "--detach"]);
+        let context = read(&GitCmd::new("git", dir.path()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(context.branch, None);
+        assert_eq!(context.upstream, None);
+    }
+
+    #[tokio::test]
+    async fn an_unborn_branch_still_has_an_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        git(dir.path(), &["init", "-q", "-b", "main"]);
+        let context = read(&GitCmd::new("git", dir.path()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(context.branch.as_deref(), Some("main"));
+        assert_eq!(context.upstream, None);
     }
 
     #[tokio::test]
