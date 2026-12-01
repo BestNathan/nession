@@ -15,9 +15,10 @@
 //!   `nession_runtime::metrics` sink. It proves success, error, timeout,
 //!   cancellation, cache hit/miss, real in-flight coalescing and the bounded
 //!   active gauge, and asserts that no label value is a path or identifier.
-//!   Admission rejection is emitted at the boundary the policy owner (#4456)
-//!   will call; its real producer is not present at this SHA and is reported
-//!   as **unavailable**, never as a measured zero.
+//!   Admission rejection is exercised through the real Package B execution
+//!   budget and identical concurrent local reads through its read coalescer;
+//!   the controlled baseline report records an observed zero for its
+//!   sequential workload, distinct from an unavailable measurement.
 //!
 //! * `controlled_git_capability_baseline_report` exercises the same controlled
 //!   repository workload and the candidate telemetry workload (30 status reads,
@@ -42,10 +43,11 @@ use async_trait::async_trait;
 use nession_agent::git_telemetry::RuntimeGitTelemetry;
 use nession_common::extension::AgentExtension;
 use nession_common::session_env::{SessionEnvironment, SessionEnvironmentError};
-use nession_git::telemetry::{GitReason, GitTelemetry};
+use nession_git::telemetry::GitTelemetry;
 use nession_git::{
     ContextUnavailable, ExecutionBackend, ExecutionContextResolver, ExecutionToolchain,
-    GitAgentExtension, GitCmd, SessionExecution, ToolchainSource,
+    GitAgentExtension, GitCmd, GitExecutionLimits, GitExecutionManager, SessionExecution,
+    ToolchainSource,
 };
 use nession_github::telemetry::GithubTelemetry;
 use nession_github::{GithubAgentExtension, GithubClient};
@@ -294,6 +296,21 @@ fn slow_git(dir: &Path, name: &str, pidfile: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+/// A real-git wrapper that announces its first child and then waits, so two
+/// operations overlap deterministically without faking Git's output.
+fn wrapped_git(dir: &Path, name: &str, pidfile: &Path) -> String {
+    let path = dir.join(name);
+    install_via_a_child(
+        &path,
+        &format!(
+            "#!/bin/sh\necho $$ > '{}'\nsleep 0.5\nexec git \"$@\"\n",
+            pidfile.display()
+        ),
+    )
+    .expect("install wrapped git");
+    path.to_string_lossy().into_owned()
+}
+
 async fn wait_for_pid(pidfile: &Path) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     while !pidfile.exists() {
@@ -413,8 +430,47 @@ async fn exact_head_telemetry_fixture_proves_bounded_metrics() {
         1.0
     );
 
-    // ── Admission rejection boundary (#4456 owns the real policy) ────────
-    runtime.admission_rejected(GitReason::Overload);
+    // ── Real admission rejection from the Package B budget (#4456) ───────
+    // A one-operation Agent budget plus a real-git wrapper that holds its
+    // first child until the test observes it: the second, distinct read is
+    // refused by `GitExecutionManager::begin` with `overload`.
+    let budget_dir = tempfile::tempdir().expect("budget dir");
+    let budget_pid = budget_dir.path().join("admitted.pid");
+    let budget_bin = wrapped_git(budget_dir.path(), "git-budget", &budget_pid);
+    let budgeted = Arc::new(
+        GitAgentExtension::with_execution(
+            budget_bin,
+            Arc::new(FixedExecution(repo.path().to_path_buf())),
+            GitExecutionManager::new_with_telemetry(
+                GitExecutionLimits {
+                    max_child_processes: 4,
+                    max_reads_per_worktree: 2,
+                    max_outstanding_operations: 1,
+                    read_deadline: Duration::from_secs(10),
+                    mutation_deadline: Duration::from_secs(30),
+                },
+                Arc::clone(&runtime) as Arc<dyn GitTelemetry>,
+            ),
+        )
+        .with_telemetry(Arc::clone(&runtime) as Arc<dyn GitTelemetry>),
+    );
+    let admitted = {
+        let extension = Arc::clone(&budgeted);
+        tokio::spawn(async move {
+            extension
+                .handle_command("git.status", json!({"session": session}))
+                .await
+        })
+    };
+    wait_for_pid(&budget_pid).await;
+    let overloaded = budgeted
+        .handle_command("git.branches", json!({"session": session}))
+        .await
+        .expect("dispatch saturated branches");
+    assert_ne!(
+        overloaded["state"], "ok",
+        "a saturated Agent budget must refuse the read: {overloaded}"
+    );
     assert_eq!(
         counter_sum(
             &capture,
@@ -423,6 +479,8 @@ async fn exact_head_telemetry_fixture_proves_bounded_metrics() {
         ),
         1.0
     );
+    admitted.abort();
+    let _ = admitted.await;
 
     // ── Timeout and cancellation through the real spawn owner ────────────
     let fake_dir = tempfile::tempdir().expect("fake dir");
@@ -464,6 +522,11 @@ async fn exact_head_telemetry_fixture_proves_bounded_metrics() {
     // ── Request-level cancellation settles the request counter ───────────
     let request_pid = fake_dir.path().join("request.pid");
     let request_bin = slow_git(fake_dir.path(), "git-request", &request_pid);
+    let cancelled_before = counter_sum(
+        &capture,
+        "nession_git_requests_total",
+        &[("operation", "git.status"), ("result", "cancelled")],
+    );
     let cancellable = Arc::new(
         GitAgentExtension::new(
             request_bin,
@@ -488,7 +551,7 @@ async fn exact_head_telemetry_fixture_proves_bounded_metrics() {
             "nession_git_requests_total",
             &[("operation", "git.status"), ("result", "cancelled")]
         ),
-        1.0
+        cancelled_before + 1.0
     );
 
     // ── GitHub cache hit/miss, real API, real in-flight coalescing ───────
@@ -588,6 +651,63 @@ async fn exact_head_telemetry_fixture_proves_bounded_metrics() {
             &[("operation", "github.issues"), ("result", "success")]
         ),
         4.0
+    );
+
+    // ── Real local-read coalescing (Package B, #4456) ────────────────────
+    // Two identical status reads overlap on a real-git wrapper; the second
+    // joins the first's in-flight execution and reports the Agent layer.
+    let coalesce_before = counter_sum(
+        &capture,
+        "nession_git_query_coalesced_total",
+        &[("layer", "agent")],
+    );
+    let coalesce_dir = tempfile::tempdir().expect("coalesce dir");
+    let coalesce_pid = coalesce_dir.path().join("coalesced.pid");
+    let coalesce_bin = wrapped_git(coalesce_dir.path(), "git-coalesce", &coalesce_pid);
+    let coalescing = Arc::new(
+        GitAgentExtension::new(
+            coalesce_bin,
+            Arc::new(FixedExecution(repo.path().to_path_buf())),
+        )
+        .with_telemetry(Arc::clone(&runtime) as Arc<dyn GitTelemetry>),
+    );
+    let first_read = {
+        let extension = Arc::clone(&coalescing);
+        tokio::spawn(async move {
+            extension
+                .handle_command("git.status", json!({"session": session}))
+                .await
+        })
+    };
+    wait_for_pid(&coalesce_pid).await;
+    let second_read = {
+        let extension = Arc::clone(&coalescing);
+        tokio::spawn(async move {
+            extension
+                .handle_command("git.status", json!({"session": session}))
+                .await
+        })
+    };
+    let (first_read, second_read) = tokio::join!(first_read, second_read);
+    assert_eq!(
+        first_read
+            .expect("first coalesced task")
+            .expect("first dispatch")["state"],
+        "ok"
+    );
+    assert_eq!(
+        second_read
+            .expect("second coalesced task")
+            .expect("second dispatch")["state"],
+        "ok"
+    );
+    assert!(
+        counter_sum(
+            &capture,
+            "nession_git_query_coalesced_total",
+            &[("layer", "agent")]
+        ) >= coalesce_before + 1.0,
+        "the joined local read did not report Agent coalescing"
     );
 
     // ── Bounded vocabulary and a settled active gauge ────────────────────
@@ -882,8 +1002,26 @@ async fn controlled_git_capability_baseline_report() {
             "note": "unavailable (not zero) when the denominator has no samples in the window",
         },
         "admission": {
-            "state": "unavailable",
-            "reason": "no Git admission policy emits before #4456; the catalog entry and adapter emitter are present",
+            "state": "available",
+            "unit": "count",
+            "observed_rejections": counter_sum(
+                &capture,
+                "nession_git_admission_rejected_total",
+                &[]
+            )
+            .max(0.0),
+            "note": "availability is backed by the merged execution budget; the controlled 30-read workload produced no rejection, which is a measured zero",
+        },
+        "coalescing": {
+            "state": "available",
+            "unit": "count",
+            "observed_agent_joins": counter_sum(
+                &capture,
+                "nession_git_query_coalesced_total",
+                &[("layer", "agent")]
+            )
+            .max(0.0),
+            "note": "the sequential controlled workload has no identical concurrent reads; the exact-head fixture separately proves the joined-read emitter",
         },
         "active_gauge": {
             "unit": "count",

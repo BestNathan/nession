@@ -1528,14 +1528,7 @@ mod tests {
                 expected.sort_unstable();
                 assert_eq!(keys, expected, "group_by mismatch for {name}");
                 let availability = panel["availability"].as_str().expect("availability");
-                if name == "nession_git_admission_rejected_total" {
-                    assert_eq!(
-                        availability, "unavailable",
-                        "the admission panel has no producer yet"
-                    );
-                } else {
-                    assert_eq!(availability, "available", "{name} availability");
-                }
+                assert_eq!(availability, "available", "{name} availability");
                 seen.push(name);
             }
         }

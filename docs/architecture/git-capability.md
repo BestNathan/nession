@@ -29,7 +29,7 @@ Git capability
 | Package | Issue | Owns | Status at this source |
 |---|---|---|---|
 | A | [#4455](https://github.com/BestNathan/nession/issues/4455) | Retire always-on invalidation; demand-driven freshness | **Current** — watcher/outbox/fanout/Web epoch removed; the legacy input is authenticated-discard-only |
-| B | [#4456](https://github.com/BestNathan/nession/issues/4456) | Query budgets, coalescence, operation deadline | **Delivered by this source** (`#4839`) — `GitCmd` operation budget, bounded read coalescing, availability cache, status-free identity and diff v3 |
+| B | [#4456](https://github.com/BestNathan/nession/issues/4456) | Query budgets, coalescence, operation deadline | **Current** — `GitCmd` operation budget, bounded read coalescing, availability cache, status-free identity and diff v3 (#4839) |
 | C | [#4457](https://github.com/BestNathan/nession/issues/4457) | Execution context and repository identity (Native/Sandbox) | **Native delivered** — execution context + `RepositoryContext`; isolated Sandbox execution remains Pending the approved in-Sandbox executor |
 | D | [#4458](https://github.com/BestNathan/nession/issues/4458) | Mutation preconditions, resource ordering, path fidelity | **Current** — typed precondition/content identity, resource ordering, replay fence, literal path fidelity and the closed command contract landed (#4834) |
 | E | [#4459](https://github.com/BestNathan/nession/issues/4459) | Telemetry and source-aligned knowledge | **Accepted and merged** at `07838c232` (`ee85056e8`); this reconciliation keeps the inventory/docs aligned with landed A–D. Knowledge publication is handed to the trusted ledger owner |
@@ -614,8 +614,8 @@ Git-specific exporter, collector, control channel or dashboard service.
 | `nession_git_subprocess_total` | counter, count | `command_class`, `result` | `GitCmd`, the single spawn owner | available |
 | `nession_git_subprocess_active` | gauge, count | — | `GitCmd` start/finish through the Agent adapter | available |
 | `nession_git_subprocess_duration_seconds` | histogram, second | `command_class`, `result` | `GitCmd` | available |
-| `nession_git_admission_rejected_total` | counter, count | `reason` | Agent adapter; policy owner #4456 | **unavailable** until B's policy exists (not a measured zero) |
-| `nession_git_query_coalesced_total` | counter, count | `layer` | GitHub cache in-flight dedup (`layer=agent`); Web/Server reserved | agent layer available; Web/Server pending their owners |
+| `nession_git_admission_rejected_total` | counter, count | `reason` | `GitExecutionManager` admission (`overload`/`deadline`) through the Agent adapter | available |
+| `nession_git_query_coalesced_total` | counter, count | `layer` | local `ReadCoalescer` joins + GitHub cache in-flight dedup (`layer=agent`); Web/Server reserved | agent layer available; Web/Server pending their owners |
 | `nession_git_mutation_conflicts_total` | counter, count | `reason` | typed mutation failure boundary (`record_mutation_failure`) | all five typed reasons available: `repository_changed`, `stale_precondition`, `external_change`, `missing_identity`, `unsupported`; `Refused`/`Failed` are not conflicts |
 | `nession_git_github_cache_requests_total` | counter, count | `result` (`hit`/`miss`) | `GithubCache` | available |
 | `nession_git_github_api_requests_total` | counter, count | `operation`, `result` | `GithubAgentExtension` around each high-level client operation (one or more HTTP GETs) | available |
@@ -666,7 +666,8 @@ adapter is the only translation into runtime labels.
   catalog by a test, including each metric's exact bounded `group_by` label set
   and an explicit `availability` marker. The inventory declares
   `absent_series: unavailable`: a panel with no series is **unavailable**, not
-  zero, and the admission panel is marked unavailable until #4456 emits it.
+  zero. Every panel is backed by a real emitter at this source, including the
+  execution-budget admission and read-coalescer layers.
 - The exact-head fixture and the reproducible baseline/candidate report live in
   [`crates/nession-agent/tests/integration/git_telemetry.rs`](../../crates/nession-agent/tests/integration/git_telemetry.rs).
   It proves success, error, timeout, cancellation, cache hit/miss, real
@@ -692,9 +693,9 @@ adapter is the only translation into runtime labels.
 | Freshness | demand-only triggers; no watcher/polling (Package A, #4455) | demand-only triggers; no watcher/polling (#4455) |
 | Protocol | current Agent emits no `agent.git.invalidated`; retained input is authenticated-discard-only (Package A, #4455) | new Agent emits none; bounded legacy-input compatibility only (#4455) |
 | Execution context | Agent-owned Session execution context + `RepositoryContext`; Native delivered, Sandbox refused until an approved in-Sandbox executor exists (Package C, #4457) | captured execution identity/handle, native or Sandbox; fail closed (#4457) |
-| Query cost | 20 s per-child timeout; full status for identity; overlapping reads allowed (Package B, #4456, pending) | identity/status separation, one operation deadline, bounded coordinator, coalescing (#4456) |
+| Query cost | one absolute operation deadline, bounded children/outstanding operations, per-worktree read bound, bounded read coalescing, status-free identity (Package B, #4456) | identity/status separation, one operation deadline, bounded coordinator, coalescing (#4456) |
 | Mutation proof | exact execution/index/path content precondition, resource ordering, replay fence, literal path fidelity and closed command contract (Package D, #4458) | exact index/path precondition, resource ordering, replay fence, literal paths (#4458) |
-| Telemetry | E accepted at `07838c232`/merged `ee85056e8`; legacy producer retired (discard count unavailable); mutation-conflict reasons and Agent coalescing available; admission pending B; knowledge handoff sent | consumed by B/C/D owners; legacy counts become retired-wire zero; trusted knowledge publication (#4459) |
+| Telemetry | E accepted at `07838c232`/merged `ee85056e8`; reconciliation merged; legacy producer retired (discard count unavailable); mutation-conflict reasons, admission and Agent coalescing all backed by real emitters; knowledge handoff sent | consumed by B/C/D owners; legacy counts become retired-wire zero; trusted knowledge publication (#4459) |
 
 ## Knowledge Impact and trusted publication handoff
 
