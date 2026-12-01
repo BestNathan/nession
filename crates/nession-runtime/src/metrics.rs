@@ -1415,13 +1415,66 @@ mod tests {
 
     const GIT_DASHBOARDS: &str = include_str!("../assets/git-capability-dashboards.json");
 
-    /// #4459: the Git inventory is executable against the same catalog, and it
-    /// states that a missing series is unavailable rather than zero.
+    /// The bounded label keys a panel may group by. The values are still
+    /// validated through [`bounded_label`] wherever a panel filters.
+    fn bounded_label_key(key: &str) -> bool {
+        [
+            "runtime",
+            "peer",
+            "transport",
+            "domain",
+            "direction",
+            "result",
+            "reason",
+            "operation",
+            "command_class",
+            "layer",
+        ]
+        .contains(&key)
+    }
+
+    /// The Git metric → label contract. A panel's `group_by` must exactly
+    /// match its metric's bounded label set, so the inventory cannot silently
+    /// group by an identifier or omit a contract label.
+    const GIT_METRIC_LABELS: &[(&str, &[&str])] = &[
+        ("nession_git_requests_total", &["operation", "result"]),
+        (
+            "nession_git_request_duration_seconds",
+            &["operation", "result"],
+        ),
+        ("nession_git_subprocess_total", &["command_class", "result"]),
+        ("nession_git_subprocess_active", &[]),
+        (
+            "nession_git_subprocess_duration_seconds",
+            &["command_class", "result"],
+        ),
+        ("nession_git_admission_rejected_total", &["reason"]),
+        ("nession_git_query_coalesced_total", &["layer"]),
+        ("nession_git_mutation_conflicts_total", &["reason"]),
+        ("nession_git_github_cache_requests_total", &["result"]),
+        (
+            "nession_git_github_api_requests_total",
+            &["operation", "result"],
+        ),
+        (
+            "nession_git_github_api_duration_seconds",
+            &["operation", "result"],
+        ),
+    ];
+
+    /// #4459: the Git inventory is executable against the same catalog, pins
+    /// each metric's bounded label set, and marks unavailable measurements
+    /// explicitly rather than presenting them as a measured zero.
     #[test]
     fn git_dashboards_reference_declared_metrics_and_bounded_labels() {
         let doc: serde_json::Value =
             serde_json::from_str(GIT_DASHBOARDS).expect("Git dashboards are valid JSON");
         assert_eq!(doc["schema_version"].as_u64(), Some(1));
+        assert_eq!(
+            doc["absent_series"].as_str(),
+            Some("unavailable"),
+            "the inventory must state what an absent series means"
+        );
         let description = doc["description"]
             .as_str()
             .expect("dashboard description")
@@ -1435,6 +1488,7 @@ mod tests {
         for required in ["git-requests", "git-execution", "git-github"] {
             assert!(ids.contains(&required), "missing dashboard {required}");
         }
+        let mut seen: Vec<&str> = Vec::new();
         for dashboard in dashboards {
             let panels = dashboard["panels"].as_array().expect("panels array");
             assert!(!panels.is_empty(), "a dashboard has no panels");
@@ -1456,7 +1510,37 @@ mod tests {
                         );
                     }
                 }
+                let group_by = panel["group_by"].as_array().expect("group_by array");
+                let mut keys: Vec<&str> = group_by
+                    .iter()
+                    .map(|value| value.as_str().expect("group_by key"))
+                    .collect();
+                for key in &keys {
+                    assert!(bounded_label_key(key), "unbounded group_by key {key}");
+                }
+                keys.sort_unstable();
+                let declared: &[&str] = GIT_METRIC_LABELS
+                    .iter()
+                    .find(|(metric, _)| *metric == name)
+                    .map(|(_, labels)| *labels)
+                    .unwrap_or_else(|| panic!("{name} is missing from the label contract"));
+                let mut expected = declared.to_vec();
+                expected.sort_unstable();
+                assert_eq!(keys, expected, "group_by mismatch for {name}");
+                let availability = panel["availability"].as_str().expect("availability");
+                if name == "nession_git_admission_rejected_total" {
+                    assert_eq!(
+                        availability, "unavailable",
+                        "the admission panel has no producer yet"
+                    );
+                } else {
+                    assert_eq!(availability, "available", "{name} availability");
+                }
+                seen.push(name);
             }
+        }
+        for (name, _) in GIT_METRIC_LABELS {
+            assert!(seen.contains(name), "{name} has no dashboard panel");
         }
         let derived = doc["derived"].as_array().expect("derived array");
         assert!(!derived.is_empty(), "no derived inventory");

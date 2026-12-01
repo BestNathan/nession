@@ -452,7 +452,7 @@ async fn exact_head_telemetry_fixture_proves_bounded_metrics() {
     );
 
     // ── GitHub cache hit/miss, real API, real in-flight coalescing ───────
-    let base = fake_github(2, Duration::from_millis(200)).await;
+    let base = fake_github(2, Duration::from_millis(2000)).await;
     let github = Arc::new(
         GithubAgentExtension::new(
             "git",
@@ -796,7 +796,6 @@ async fn controlled_git_capability_baseline_report() {
                 "job": env_or_absent("GITHUB_JOB"),
                 "workflow": env_or_absent("GITHUB_WORKFLOW"),
                 "event_name": env_or_absent("GITHUB_EVENT_NAME"),
-                "step_summary": if std::env::var("GITHUB_STEP_SUMMARY").is_ok() { "recorded" } else { "unavailable" },
             },
         },
         "workload": {

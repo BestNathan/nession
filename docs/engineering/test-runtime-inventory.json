@@ -115,7 +115,7 @@
       "file": "crates/nession-agent/src/git_telemetry.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 247
+      "line": 259
     },
     {
       "file": "crates/nession-agent/src/identity.rs",
@@ -1711,7 +1711,7 @@
       "file": "crates/nession-github/src/agent.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 520
+      "line": 525
     },
     {
       "file": "crates/nession-github/src/lib.rs",
@@ -1759,7 +1759,7 @@
       "file": "crates/nession-github/src/runtime/cache.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 140
+      "line": 141
     },
     {
       "file": "crates/nession-github/src/runtime/client.rs",
@@ -1783,7 +1783,7 @@
       "file": "crates/nession-github/src/telemetry.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 160
+      "line": 163
     },
     {
       "file": "crates/nession-mcp/src/catalog.rs",
@@ -14197,7 +14197,7 @@
     },
     {
       "file": "crates/nession-github/src/agent.rs",
-      "line": 618,
+      "line": 623,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14206,7 +14206,7 @@
     },
     {
       "file": "crates/nession-github/src/runtime/cache.rs",
-      "line": 172,
+      "line": 173,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14494,7 +14494,7 @@
     },
     {
       "file": "crates/nession-runtime/src/metrics.rs",
-      "line": 1558,
+      "line": 1642,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14503,7 +14503,7 @@
     },
     {
       "file": "crates/nession-runtime/src/metrics.rs",
-      "line": 1610,
+      "line": 1694,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

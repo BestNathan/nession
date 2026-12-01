@@ -12,6 +12,7 @@
 //! silent `Other` series. No method accepts a string.
 
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Mutex;
 
 use nession_git::telemetry::{
     GitCommandClass as ProviderCommandClass, GitLayer as ProviderLayer,
@@ -29,9 +30,16 @@ use nession_runtime::metrics::{
 /// One adapter instance per Agent. The active-child gauge is a process fact,
 /// so the adapter owns its count; `record` emits the current value at each
 /// start and finish.
+///
+/// `gauge_order` serializes the count update with the gauge sample. Without it,
+/// two threads can interleave `fetch_add` and `record` and leave the last
+/// emitted sample stale (a start records 1 after another operation already
+/// recorded 0). The lock is held only for an atomic update and one
+/// non-blocking sink call; it is not on any Git command's critical path.
 #[derive(Debug, Default)]
 pub struct RuntimeGitTelemetry {
     active_children: AtomicI64,
+    gauge_order: Mutex<()>,
 }
 
 impl RuntimeGitTelemetry {
@@ -40,6 +48,10 @@ impl RuntimeGitTelemetry {
     }
 
     fn active(&self, delta: i64) {
+        let _order = self
+            .gauge_order
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous = self.active_children.fetch_add(delta, Ordering::SeqCst);
         let current = previous.saturating_add(delta).max(0);
         metrics::gauge(

@@ -6,8 +6,11 @@
 //! WebSocket runtime.
 //!
 //! What is observable here is exactly what this provider owns: the business
-//! operation the Session asked for, the auth-scoped read cache's outcome, the
-//! real API request it made, and the in-flight dedup the cache already performs.
+//! operation the Session asked for, the auth-scoped read cache's outcome, and
+//! each **high-level** API operation it completed. One high-level operation may
+//! issue more than one HTTP GET (for example workflows also reads one bounded
+//! runs page); the API metric counts the operation, and its result is the
+//! answer the provider returned. The cache outcome is counted separately.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};

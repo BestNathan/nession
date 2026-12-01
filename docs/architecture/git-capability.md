@@ -239,9 +239,10 @@ depth candidates, not part of this v1.
 - The mutation mutex is keyed by worktree root and coordinates Nession writers
   only. External Terminal/AI `git` is not subject to it; Git's own index lock is
   the remaining backstop.
-- The porcelain-v2 parser distinguishes ordinary and rename records; ordinary
+- The porcelain-v2 parser distinguishes ordinary and rename records. Ordinary
   path fidelity (spaces, newline, Unicode, leading dash) and nested-cwd path
-  binding are hardened by #4458 with negative fixtures.
+  binding are **not hardened at this source**; they are the Package D (#4458)
+  target and remain Pending until that package's negative fixtures are accepted.
 
 ### Target (Package D, #4458)
 
@@ -351,15 +352,18 @@ Git-specific exporter, collector, control channel or dashboard service.
 | `nession_git_query_coalesced_total` | counter, count | `layer` | GitHub cache in-flight dedup (`layer=agent`); Web/Server reserved | agent layer available; Web/Server pending their owners |
 | `nession_git_mutation_conflicts_total` | counter, count | `reason` | typed mutation failure boundary | `repository_changed` available; wider reasons with D |
 | `nession_git_github_cache_requests_total` | counter, count | `result` (`hit`/`miss`) | `GithubCache` | available |
-| `nession_git_github_api_requests_total` | counter, count | `operation`, `result` | `GithubAgentExtension` around real client calls | available |
+| `nession_git_github_api_requests_total` | counter, count | `operation`, `result` | `GithubAgentExtension` around each high-level client operation (one or more HTTP GETs) | available |
 | `nession_git_github_api_duration_seconds` | histogram, second | `operation`, `result` | same | available |
 
 Label values are closed enums only: `operation` is one of the Git Protocol
 Units or `github.*` units; `command_class` is the subcommand family
 (`version`, `rev_parse`, `status`, `diff`, `hash_object`, `for_each_ref`, `log`,
 `show`, `worktree`, `remote`, `identity`, `add`, `rm`, `reset`, `commit`,
-`other`); `layer` is `web`/`agent`/`server`; `result` includes
-`success`/`error`/`timeout`/`cancelled` and cache `hit`/`miss`; `reason`
+`other`); `layer` is `web`/`agent`/`server`; `result` is `success`/`error` for
+Git business requests (and `cancelled` when the future is dropped), with
+`timeout` additionally reported by the subprocess and GitHub API metrics (a
+Git request deadline has no typed wire code, so it remains a request `error`
+and is visible as a child `timeout`); cache metrics use `hit`/`miss`; `reason`
 includes `overload`, `capacity`, `deadline`, `repository_changed`,
 `stale_precondition`, `external_change`, `missing_identity`, `unsupported`.
 There is no API accepting a Session, Agent or request id, repository/path,
@@ -392,8 +396,10 @@ adapter is the only translation into runtime labels.
 - The diagnostic inventory lives at
   [`crates/nession-runtime/assets/git-capability-dashboards.json`](../../crates/nession-runtime/assets/git-capability-dashboards.json).
   Its panels and derived query-to-child ratio are validated against the
-  catalog by a test. A panel with no series is **unavailable**, not zero; the
-  admission panel is intentionally unavailable until #4456 emits it.
+  catalog by a test, including each metric's exact bounded `group_by` label set
+  and an explicit `availability` marker. The inventory declares
+  `absent_series: unavailable`: a panel with no series is **unavailable**, not
+  zero, and the admission panel is marked unavailable until #4456 emits it.
 - The exact-head fixture and the reproducible baseline/candidate report live in
   [`crates/nession-agent/tests/integration/git_telemetry.rs`](../../crates/nession-agent/tests/integration/git_telemetry.rs).
   It proves success, error, timeout, cancellation, cache hit/miss, real

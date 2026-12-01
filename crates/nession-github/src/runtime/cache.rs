@@ -100,7 +100,8 @@ impl GithubCache {
         }
 
         // A miss is counted when this caller is about to fetch, so the ratio
-        // against `api_requests` stays honest even when the fetch fails.
+        // against the high-level API operation counter stays interpretable even
+        // when the fetch fails.
         self.telemetry.cache_request(CacheOutcome::Miss);
         let value = fetch().await?;
         self.write(key, value.clone()).await;

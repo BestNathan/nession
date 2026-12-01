@@ -260,10 +260,15 @@ impl AgentExtension for GithubAgentExtension {
                 format!("unsupported GitHub operation `{other}`"),
             ))),
         };
-        let outcome = if response.get("state").and_then(Value::as_str) == Some("ok") {
-            GitOutcome::Success
-        } else {
-            GitOutcome::Error
+        let outcome = match response.get("state").and_then(Value::as_str) {
+            Some("ok") => GitOutcome::Success,
+            // The GitHub envelope carries a typed `timeout` code; the Git
+            // envelope has no code field, so a Git request deadline remains
+            // `error` here and is visible as `timeout` on the child metric.
+            Some("error") if response.get("code").and_then(Value::as_str) == Some("timeout") => {
+                GitOutcome::Timeout
+            }
+            _ => GitOutcome::Error,
         };
         telemetry.finish(outcome);
         Ok(response)
@@ -727,6 +732,27 @@ mod tests {
         assert!(descriptors
             .iter()
             .all(|descriptor| descriptor.owner == "nession-github"));
+    }
+
+    /// #4459: every advertised wire has a bounded operation label, matching the
+    /// Git provider's guard. Without this, a seventh unit would be advertised
+    /// and routed but refused before dispatch and would never be counted.
+    #[test]
+    fn every_advertised_type_has_a_telemetry_operation() {
+        let dir = repository(None);
+        let descriptors = extension(&dir, None).descriptors().expect("descriptors");
+        let wires: Vec<String> = descriptors
+            .into_iter()
+            .flat_map(|descriptor| descriptor.contracts.into_iter().flat_map(|c| c.wire))
+            .collect();
+        assert!(!wires.is_empty());
+        for wire in wires {
+            assert!(
+                GithubOperation::for_wire(&wire).is_some(),
+                "`{wire}` has no operation label"
+            );
+        }
+        assert!(GithubOperation::for_wire("github.nonexistent").is_none());
     }
 
     // ── Session-first credential resolution (#4080) ─────────────────────────

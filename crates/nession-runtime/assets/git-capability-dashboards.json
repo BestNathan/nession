@@ -1,35 +1,36 @@
 {
   "schema_version": 1,
   "owner": "nession-runtime",
-  "description": "Versioned Git capability diagnostic dashboards (#4459). Every panel metric must appear in nession_runtime::metrics::METRIC_CATALOG with the same kind; every label value must come from the bounded vocabulary. A panel with no series is unavailable, not zero: admission/policy panels stay unavailable until their owning package (#4456) emits real samples.",
+  "absent_series": "unavailable",
+  "description": "Versioned Git capability diagnostic dashboards (#4459). Every panel metric must appear in nession_runtime::metrics::METRIC_CATALOG with the same kind and the same bounded group_by labels; every label value must come from the bounded vocabulary. A panel with no series is unavailable, not zero: admission/policy panels stay unavailable until their owning package (#4456) emits real samples, and they are marked availability=unavailable here.",
   "dashboards": [
     {
       "id": "git-requests",
       "title": "Git requests",
       "panels": [
-        { "id": "requests", "title": "Git requests by operation and result", "metric": "nession_git_requests_total", "kind": "counter", "aggregation": "rate" },
-        { "id": "duration", "title": "Git request duration p95 (seconds)", "metric": "nession_git_request_duration_seconds", "kind": "histogram", "aggregation": "histogram_quantile" },
-        { "id": "coalesced", "title": "Coalesced Git queries by layer", "metric": "nession_git_query_coalesced_total", "kind": "counter", "aggregation": "rate" },
-        { "id": "conflicts", "title": "Mutation conflicts by reason", "metric": "nession_git_mutation_conflicts_total", "kind": "counter", "aggregation": "rate" }
+        { "id": "requests", "title": "Git requests by operation and result", "metric": "nession_git_requests_total", "kind": "counter", "aggregation": "rate", "group_by": ["operation", "result"], "availability": "available" },
+        { "id": "duration", "title": "Git request duration p95 (seconds)", "metric": "nession_git_request_duration_seconds", "kind": "histogram", "aggregation": "histogram_quantile", "group_by": ["operation", "result"], "availability": "available" },
+        { "id": "coalesced", "title": "Coalesced Git queries by layer", "metric": "nession_git_query_coalesced_total", "kind": "counter", "aggregation": "rate", "group_by": ["layer"], "availability": "available" },
+        { "id": "conflicts", "title": "Mutation conflicts by reason", "metric": "nession_git_mutation_conflicts_total", "kind": "counter", "aggregation": "rate", "group_by": ["reason"], "availability": "available" }
       ]
     },
     {
       "id": "git-execution",
       "title": "Git child execution",
       "panels": [
-        { "id": "subprocess_total", "title": "Git child invocations by command class and result", "metric": "nession_git_subprocess_total", "kind": "counter", "aggregation": "rate" },
-        { "id": "subprocess_active", "title": "Active Git children", "metric": "nession_git_subprocess_active", "kind": "gauge", "aggregation": "sum" },
-        { "id": "subprocess_duration", "title": "Git child duration p95 (seconds)", "metric": "nession_git_subprocess_duration_seconds", "kind": "histogram", "aggregation": "histogram_quantile" },
-        { "id": "admission", "title": "Git admission rejections by reason (unavailable until #4456 policy emits)", "metric": "nession_git_admission_rejected_total", "kind": "counter", "aggregation": "rate" }
+        { "id": "subprocess_total", "title": "Git child invocations by command class and result", "metric": "nession_git_subprocess_total", "kind": "counter", "aggregation": "rate", "group_by": ["command_class", "result"], "availability": "available" },
+        { "id": "subprocess_active", "title": "Active Git children", "metric": "nession_git_subprocess_active", "kind": "gauge", "aggregation": "sum", "group_by": [], "availability": "available" },
+        { "id": "subprocess_duration", "title": "Git child duration p95 (seconds)", "metric": "nession_git_subprocess_duration_seconds", "kind": "histogram", "aggregation": "histogram_quantile", "group_by": ["command_class", "result"], "availability": "available" },
+        { "id": "admission", "title": "Git admission rejections by reason (unavailable until #4456 policy emits)", "metric": "nession_git_admission_rejected_total", "kind": "counter", "aggregation": "rate", "group_by": ["reason"], "availability": "unavailable" }
       ]
     },
     {
       "id": "git-github",
       "title": "GitHub hosting context",
       "panels": [
-        { "id": "cache", "title": "GitHub read cache outcomes (hit/miss)", "metric": "nession_git_github_cache_requests_total", "kind": "counter", "aggregation": "rate" },
-        { "id": "api", "title": "GitHub API requests by operation and result", "metric": "nession_git_github_api_requests_total", "kind": "counter", "aggregation": "rate" },
-        { "id": "api_duration", "title": "GitHub API duration p95 (seconds)", "metric": "nession_git_github_api_duration_seconds", "kind": "histogram", "aggregation": "histogram_quantile" }
+        { "id": "cache", "title": "GitHub read cache outcomes (hit/miss)", "metric": "nession_git_github_cache_requests_total", "kind": "counter", "aggregation": "rate", "group_by": ["result"], "availability": "available" },
+        { "id": "api", "title": "GitHub API operations by operation and result", "metric": "nession_git_github_api_requests_total", "kind": "counter", "aggregation": "rate", "group_by": ["operation", "result"], "availability": "available" },
+        { "id": "api_duration", "title": "GitHub API duration p95 (seconds)", "metric": "nession_git_github_api_duration_seconds", "kind": "histogram", "aggregation": "histogram_quantile", "group_by": ["operation", "result"], "availability": "available" }
       ]
     }
   ],
