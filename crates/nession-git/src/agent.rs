@@ -74,6 +74,7 @@ use crate::runtime::security::MAX_STATUS_BYTES;
 use crate::runtime::snapshot;
 use crate::runtime::status;
 use crate::runtime::worktrees;
+use crate::telemetry::{GitOperation, GitOutcome, GitTelemetry, NoopTelemetry, OperationGuard};
 
 /// Resolves a Session identifier to its current working directory, or `None`
 /// when the session is unknown. Injected by the agent.
@@ -147,6 +148,8 @@ pub struct GitAgentExtension {
     /// its explicit values are applied on top of the inherited Agent
     /// environment.
     session_env: Arc<dyn SessionEnvironment>,
+    /// Business/child observation hook (#4459). The default is the no-op.
+    telemetry: Arc<dyn GitTelemetry>,
 }
 
 /// How long a commit outcome is remembered, by request id.
@@ -295,6 +298,37 @@ impl GitAgentExtension {
             repo_locks: Mutex::new(HashMap::new()),
             commit_results: Mutex::new(CommitResults::default()),
             session_env,
+            telemetry: Arc::new(NoopTelemetry),
+        }
+    }
+
+    /// Attach the Agent's metric adapter (#4459). Optional: without one the
+    /// provider behaves exactly as before.
+    pub fn with_telemetry(mut self, telemetry: Arc<dyn GitTelemetry>) -> Self {
+        self.telemetry = telemetry;
+        self
+    }
+
+    /// Report a mutation refusal that is a precondition conflict rather than a
+    /// generic error. Only the typed variant is interpreted; messages are
+    /// never parsed, so no repository text can reach a label.
+    /// Record the typed precondition conflict, never a message string.
+    ///
+    /// The variants are exactly the bounded `reason` values #4459 declares;
+    /// ordinary validation refusals and a command's own failure are not
+    /// precondition conflicts and are not counted.
+    fn record_mutation_failure(&self, failure: &mutate::MutationFailure) {
+        use crate::telemetry::GitReason;
+        let reason = match failure {
+            mutate::MutationFailure::RepositoryChanged(_) => Some(GitReason::RepositoryChanged),
+            mutate::MutationFailure::StalePrecondition(_) => Some(GitReason::StalePrecondition),
+            mutate::MutationFailure::ExternalChange { .. } => Some(GitReason::ExternalChange),
+            mutate::MutationFailure::MissingIdentity(_) => Some(GitReason::MissingIdentity),
+            mutate::MutationFailure::Unsupported(_) => Some(GitReason::Unsupported),
+            mutate::MutationFailure::Refused(_) | mutate::MutationFailure::Failed { .. } => None,
+        };
+        if let Some(reason) = reason {
+            self.telemetry.mutation_conflict(reason);
         }
     }
 
@@ -363,7 +397,9 @@ impl GitAgentExtension {
                 ),
             })?;
 
-        Ok(GitCmd::new(self.bin.clone(), workdir).with_environment(environment))
+        Ok(GitCmd::new(self.bin.clone(), workdir)
+            .with_environment(environment)
+            .with_telemetry(Arc::clone(&self.telemetry)))
     }
 
     /// The checks every command needs before it can answer: is git here at all,
@@ -552,7 +588,9 @@ impl GitAgentExtension {
                 return GitMutationResponseV1::from_failure(failure)
             }
             Err(MutationReadyError::StalePrecondition(message)) => {
-                return mutate::MutationFailure::StalePrecondition(message).into_response()
+                let failure = mutate::MutationFailure::StalePrecondition(message);
+                self.record_mutation_failure(&failure);
+                return failure.into_response();
             }
         };
         match mutate::stage(
@@ -564,7 +602,10 @@ impl GitAgentExtension {
         .await
         {
             Ok(state) => GitMutationResponseV1::Ok { data: state.into() },
-            Err(failure) => failure.into_response(),
+            Err(failure) => {
+                self.record_mutation_failure(&failure);
+                failure.into_response()
+            }
         }
     }
 
@@ -582,7 +623,9 @@ impl GitAgentExtension {
                 return GitMutationResponseV1::from_failure(failure)
             }
             Err(MutationReadyError::StalePrecondition(message)) => {
-                return mutate::MutationFailure::StalePrecondition(message).into_response()
+                let failure = mutate::MutationFailure::StalePrecondition(message);
+                self.record_mutation_failure(&failure);
+                return failure.into_response();
             }
         };
         match mutate::unstage(
@@ -594,7 +637,10 @@ impl GitAgentExtension {
         .await
         {
             Ok(state) => GitMutationResponseV1::Ok { data: state.into() },
-            Err(failure) => failure.into_response(),
+            Err(failure) => {
+                self.record_mutation_failure(&failure);
+                failure.into_response()
+            }
         }
     }
 
@@ -645,8 +691,9 @@ impl GitAgentExtension {
                 .unwrap_or_default()
             }
             Err(MutationReadyError::StalePrecondition(message)) => {
-                let response: CreateCommitResponseV1 =
-                    mutate::MutationFailure::StalePrecondition(message).into_response();
+                let failure = mutate::MutationFailure::StalePrecondition(message);
+                self.record_mutation_failure(&failure);
+                let response: CreateCommitResponseV1 = failure.into_response();
                 return serde_json::to_value(response).unwrap_or_default();
             }
         };
@@ -671,7 +718,10 @@ impl GitAgentExtension {
                     state: applied.state.into(),
                 },
             },
-            Err(failure) => failure.into_response(),
+            Err(failure) => {
+                self.record_mutation_failure(&failure);
+                failure.into_response()
+            }
         };
 
         // A refusal before Git ran is not an outcome to replay: the caller may
@@ -914,7 +964,15 @@ impl AgentExtension for GitAgentExtension {
         // Matching on the contracts' ids rather than re-spelled strings: the
         // registry hands the wire over verbatim and the wire *is* the
         // ProtocolId, which is the relation asserted by the test module below.
-        match command {
+        //
+        // The request metric is emitted around this one dispatch point, so a
+        // new arm cannot forget it (#4459). A dropped/cancelled future reports
+        // `cancelled` from the guard; a typed failure is `error`.
+        let Some(operation) = operation_for(command) else {
+            anyhow::bail!("unknown git command: {command}");
+        };
+        let mut telemetry = OperationGuard::new(Arc::clone(&self.telemetry), operation);
+        let result = match command {
             protocol::status::ID => self.handle_status(payload).await,
             protocol::diff::ID => self.handle_diff(payload).await,
             protocol::preview::ID => self.handle_preview(payload).await,
@@ -927,7 +985,36 @@ impl AgentExtension for GitAgentExtension {
             protocol::unstage::ID => self.handle_unstage(payload).await,
             protocol::create_commit::ID => self.handle_create_commit(payload).await,
             other => anyhow::bail!("unknown git command: {other}"),
-        }
+        };
+        let outcome = match &result {
+            Ok(value) if value.get("state").and_then(Value::as_str) == Some("ok") => {
+                GitOutcome::Success
+            }
+            _ => GitOutcome::Error,
+        };
+        telemetry.finish(outcome);
+        result
+    }
+}
+
+/// The bounded operation a wire name serves (#4459).
+///
+/// The set is the provider's own Protocol Units; the request metric can only
+/// name one of them. An unknown command is refused before any metric or child.
+fn operation_for(command: &str) -> Option<GitOperation> {
+    match command {
+        protocol::status::ID => Some(GitOperation::Status),
+        protocol::diff::ID => Some(GitOperation::Diff),
+        protocol::preview::ID => Some(GitOperation::Preview),
+        protocol::root::ID => Some(GitOperation::Root),
+        protocol::log::ID => Some(GitOperation::Log),
+        protocol::commit::ID => Some(GitOperation::Commit),
+        protocol::branches::ID => Some(GitOperation::Branches),
+        protocol::worktrees::ID => Some(GitOperation::Worktrees),
+        protocol::stage::ID => Some(GitOperation::Stage),
+        protocol::unstage::ID => Some(GitOperation::Unstage),
+        protocol::create_commit::ID => Some(GitOperation::CreateCommit),
+        _ => None,
     }
 }
 
@@ -1015,6 +1102,19 @@ mod tests {
         }
         assert!(!is_known_command("git.nonexistent"));
         assert!(extension.name() == "git");
+    }
+
+    /// #4459: every advertised unit has a bounded operation label, so the
+    /// request metric cannot silently lose an arm.
+    #[test]
+    fn every_advertised_type_has_a_telemetry_operation() {
+        for (wire, _) in contracts() {
+            assert!(
+                operation_for(wire).is_some(),
+                "`{wire}` has no operation label"
+            );
+        }
+        assert!(operation_for("git.nonexistent").is_none());
     }
 
     /// The set `handle_command` matches, spelled once for the test above.
