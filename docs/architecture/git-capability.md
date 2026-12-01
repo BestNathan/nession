@@ -150,8 +150,9 @@ and an opaque `GitSnapshotV1.token` that is the **operation precondition**.
 The client never parses the token; equality against the Agent's recomputation
 is its whole contract. The token binds:
 
-- the resolved repository resources (work-tree root, this worktree's git dir,
-  the shared common dir, the index path);
+- the authorized execution identity and the physical repository resources
+  (work-tree root, this worktree's git dir, the shared common dir, the index
+  path);
 - HEAD;
 - the observed `--porcelain=v2 -z` status stream;
 - the staged index (`diff --cached --raw`), i.e. the full staged content
@@ -194,9 +195,13 @@ a symbolic link is not traversed (`runtime/security.rs`,
 
 Nession mutations serialize on the **actual resource**, not a root-path
 spelling: stage/unstage take this worktree's index lock; commit additionally
-takes the shared common-dir lock, always common-dir → index. Lock keys carry an
-execution-context tag (`native` today; #4457 owns the future adapter), so two
-contexts cannot collide and two independent worktrees do not serialize.
+takes the shared common-dir lock, always common-dir → index. Lock keys name the
+physical resource — canonical worktree/git-dir/common-dir path plus device and
+inode where the platform exposes them — never a bare visible path, so two
+independent worktrees do not serialize. The execution authority is revalidated
+after acquisition rather than folded into the key, so two Sessions addressing
+the same physical store still order together while a successor execution cannot
+inherit the write.
 
 After acquiring the locks, the Agent re-resolves the Session's directory and
 repository resources and refuses if they changed while the request waited.
@@ -385,9 +390,8 @@ depth candidates, not part of this v1.
 - `snapshot::read` combines separate status/index/stat reads. A truncated status
   listing is reported and refused for mutation, but the snapshot is not an
   atomic repository read; per-path metadata is hashed rather than file content.
-- The mutation mutex is keyed by the physical repository resource (worktree,
-  Git directories and index identity), not a bare path, and coordinates
-  Nession writers only. External Terminal/AI `git` is not subject to it; Git's
+- The mutation mutex is keyed by the resolved worktree and Git directory
+  identity, not a bare path, and coordinates Nession writers only. External Terminal/AI `git` is not subject to it; Git's
   own index lock is the remaining backstop.
 - The porcelain-v2 parser distinguishes ordinary and rename records. Ordinary
   path fidelity (spaces, newline, Unicode, leading dash) and nested-cwd path
