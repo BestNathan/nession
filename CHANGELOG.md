@@ -1248,3 +1248,17 @@
 - Categories: architecture, protocol, agent, web, security, session, ownership
 - Reason: Correct the reserved #4729 Session context variable names to NESSION_SESSION_ID, NESSION_SESSION_INSTANCE_ID and the two parent variables
 - Source: https://github.com/BestNathan/nession/issues/4729
+
+## 2026-12-01T17:48:55Z | update | Nession MCP access layer semantic tool ownership and protocol versions
+- Path: topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, integration, ownership
+- Reason: Record #4825's source-pinned canonical Tool contract, per-target compatibility, typed per-Agent coverage and the staging Case evidence; the #3778 whole-manifest equality rule is superseded
+- Source: https://github.com/BestNathan/nession/pull/4849
+
+## 2026-12-01T17:48:55Z | update | Nession MCP capability Skill publication and cross-host distribution
+- Path: topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, ownership, integration
+- Reason: Record that Skill contention stays independent of per-Tool routing compatibility after #4825 merged; the publication, verification, cache and convergence rules are unchanged
+- Source: https://github.com/BestNathan/nession/pull/4849

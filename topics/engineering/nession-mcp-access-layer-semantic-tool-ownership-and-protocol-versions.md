@@ -1,12 +1,12 @@
 ---
 title: "Nession MCP access layer semantic tool ownership and protocol versions"
-description: "Server/Agent business Tools plus extension-contributed capabilities behind a flat startup registry, bounded resource-first Agent routing, verified product-Skill publication, and dual-era MCP 2026-07-28 / 2025-03-26 hosting"
+description: "Server/Agent business Tools plus extension-contributed capabilities behind a flat startup registry, one source-pinned canonical contract per public Tool evaluated per target, bounded resource-first Agent routing, verified product-Skill publication, and dual-era MCP 2026-07-28 / 2025-03-26 hosting"
 topic: engineering
 categories: ["architecture", "protocol", "agent", "integration", "ownership"]
 status: verified
 created_at: 2026-11-11T13:15:17Z
-updated_at: 2026-11-30T16:55:06Z
-sources: ["https://github.com/BestNathan/nession/issues/3264", "https://github.com/BestNathan/nession/pull/3289", "https://github.com/BestNathan/nession/blob/a571cbc810e9ed6f9c3633ce4f0c0c02c70cefa6/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/a571cbc810e9ed6f9c3633ce4f0c0c02c70cefa6/crates/nession-mcp/src/tools/mod.rs", "https://github.com/BestNathan/nession/blob/2909dcbb0ad65c9e9bff4c874a36f2a8de29918f/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/pull/3493", "https://github.com/BestNathan/nession/blob/e5284b019fd8d4b0206361dd53d206042a35bcc2/docs/architecture/claude-code-mcp.md", "https://github.com/BestNathan/nession/issues/4767", "https://github.com/BestNathan/nession/pull/4769", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-mcp/src/distributed.rs", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-protocol/src/contracts/mcp/v1.rs", "https://github.com/BestNathan/nession/issues/4768", "https://github.com/BestNathan/nession/pull/4770", "https://github.com/BestNathan/nession/blob/a5d353e8739fc99f2e9d6213f0569ee791d6c8b1/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/issues/4729", "https://github.com/BestNathan/nession/pull/4805", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/docs/architecture/mcp.md"]
+updated_at: 2026-12-01T17:48:55Z
+sources: ["https://github.com/BestNathan/nession/issues/3264", "https://github.com/BestNathan/nession/pull/3289", "https://github.com/BestNathan/nession/blob/a571cbc810e9ed6f9c3633ce4f0c0c02c70cefa6/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/a571cbc810e9ed6f9c3633ce4f0c0c02c70cefa6/crates/nession-mcp/src/tools/mod.rs", "https://github.com/BestNathan/nession/blob/2909dcbb0ad65c9e9bff4c874a36f2a8de29918f/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/pull/3493", "https://github.com/BestNathan/nession/blob/e5284b019fd8d4b0206361dd53d206042a35bcc2/docs/architecture/claude-code-mcp.md", "https://github.com/BestNathan/nession/issues/4767", "https://github.com/BestNathan/nession/pull/4769", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-mcp/src/distributed.rs", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-protocol/src/contracts/mcp/v1.rs", "https://github.com/BestNathan/nession/issues/4768", "https://github.com/BestNathan/nession/pull/4770", "https://github.com/BestNathan/nession/blob/a5d353e8739fc99f2e9d6213f0569ee791d6c8b1/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/issues/4729", "https://github.com/BestNathan/nession/pull/4805", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/issues/4825", "https://github.com/BestNathan/nession/pull/4849", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-mcp/src/canonical.rs", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-mcp/catalog/mcp-owner-contracts.v1.json", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-mcp/src/distributed.rs", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-server/src/server/extension_tools.rs", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-protocol/src/contracts/mcp/v1.rs"]
 ---
 
 # Nession MCP access layer semantic tool ownership and protocol versions
@@ -26,6 +26,21 @@ the endpoint runs or how a request routes.
   `resource_list`, which makes `agent_id` optional for that Tool (#4767). The
   eight #565 Protocol-mirror projections were removed from MCP; their Protocol
   routes and Web/CLI behavior remain.
+- **One canonical contract per Tool (#4825):** every public Tool name has
+  exactly one approved typed input/output contract, selected by the generated,
+  source-pinned owner inventory
+  (`crates/nession-mcp/catalog/mcp-owner-contracts.v1.json`, embedded as data)
+  rather than by registration order or Agent version. Compatibility is evaluated
+  **per Tool and per target** — owner, name and routing must match and the
+  normalized input/output schemas must be equal (annotation-only metadata is
+  ignored) — so an unchanged Tool stays usable on an older Agent while a changed
+  Tool is `unsupported` (`tool_contract_incompatible`) only on the target that
+  advertises it. This supersedes #3778's whole-manifest same-name equality
+  rejection while keeping its authorization, typed-contract and one-semantic-owner
+  invariants. A malformed manifest is `unsupported` (`manifest_unvalidated`); an
+  unknown or offline Agent is `unavailable`; a per-Agent call executes once, on
+  its explicit owner, with no cross-Agent fallback, no replay of a rejected or
+  timed-out mutation, and no release-version gate.
 - **Product Skills (#4579/#4768):** the same immutable catalog generation also
   publishes one product Skill per capability owner — the core `nession` bundle
   plus at most one per registered Extension. The bytes stay with the owner; the
@@ -51,9 +66,15 @@ the endpoint runs or how a request routes.
   `agent_id:session_name` routes directly. Without an Agent, the routing host
   owns a bounded fan-out (at most 32 Agents, online first; 8 concurrent, 5 s
   per Agent, 15 s total), merges a stable source-scoped listing, and reports
-  provider-neutral `state`, `candidates` and `coverage`. Duplicate matches are
-  `ambiguous`; unavailable/timeout/offline Agents make a search incomplete,
-  never a false `not_found`; a changed provider revision is a conflict. A
+  provider-neutral `state`, `candidates` and typed `coverage`. Each in-scope
+  Agent gets a coverage row with a bounded reason (`searched`, `unsupported`,
+  `unavailable` or `error`); `complete` is true only when every candidate
+  answered, and the legacy `searched_agents` / `unavailable_agents` lists remain
+  the compatible projection. Duplicate matches are `ambiguous`; unsupported,
+  unknown, offline, timeout or errored Agents make a search incomplete, never a
+  false global `not_found`, and resource absence is `not_found` only when a
+  searched owner says the resource is missing; a changed provider revision is a
+  conflict. A
   client-supplied cursor is untrusted and is bounded/deduplicated. The catalog
   refuses a resource-routed descriptor whose closed output schema cannot carry
   the envelope, so `structuredContent` cannot leave the advertised contract.
@@ -95,6 +116,25 @@ source-aligned Cases at the exact merged staging SHA, including an official
 `rmcp` client in both protocol eras, real Server/Agent/Standalone routing,
 Origin/auth/timeout negatives and SIGTERM shutdown.
 
+#4825 (PR #4849, merged to staging as `74b608ea3`) replaced the #3778
+whole-manifest same-name equality rule with the source-pinned canonical owner
+catalog. The catalog is generated from the owning `ToolHandler` descriptors
+into `crates/nession-mcp/catalog/mcp-owner-contracts.v1.json`, checked in, and
+embedded as data by `CanonicalOwnerCatalog::builtin()`; `canonical.rs`
+normalizes annotation-only metadata and fingerprints every contract,
+`extension_tools.rs` evaluates each registered target per Tool with a
+registration generation and refuses a superseded generation before dispatch,
+and `distributed.rs` maps those capability facts to typed per-Agent coverage
+while preserving the legacy projections. The canonical narrative is
+`docs/architecture/mcp.md` sections "The source-pinned canonical owner catalog
+(#4825)" and "Per-Agent capability facts and dispatch". Acceptance: SC-01 and
+SC-04 were re-attested by the trusted read-only Agent at the exact PR head
+`46c3dbd12` (run 46699738978). SC-02 and SC-03 passed as staging Cases at
+`74b608ea3` (run 46701332611): SC-02 downloaded the public v1.1.0 linux-amd64
+release asset, verified its pinned SHA-256, and ran it beside the candidate
+Agent in both registration orders through reconnect, upgrade and downgrade;
+SC-03 proved the typed coverage, ambiguity and not-found boundaries.
+
 The Session authority used by the Agent-owned Tools is described by
 [Session metadata and display identity ownership](session-metadata-and-display-identity-ownership.md):
 both the Server and MCP route Session work to the owning Agent rather than
@@ -129,6 +169,10 @@ inbound authentication.
 - The published product Skills are first-party capability packages only; user,
   project and Agent-runtime Skills are not published through MCP, and one
   transferred package must fit one internal message.
+- There is no multiple-contract versioning or owner-authored adapter (Phase 2).
+  A target advertising a changed contract must upgrade before it can serve that
+  Tool; its unchanged Tools stay routable meanwhile, and compatibility never
+  depends on comparing release versions.
 - Revisit if a future revision adds required discovery/header semantics, if a
   Server-owned cluster-index Tool is approved as a separate need, or if the
   Host allowlist policy changes for non-loopback deployments.

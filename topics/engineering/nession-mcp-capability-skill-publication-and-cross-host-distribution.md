@@ -1,12 +1,12 @@
 ---
 title: "Nession MCP capability Skill publication and cross-host distribution"
-description: "One product Skill per capability owner, distributed as verified immutable packages over authenticated internal lanes, with bounded caches, mixed-version isolation and live standalone convergence"
+description: "One product Skill per capability owner, distributed as verified immutable packages over authenticated internal lanes, with bounded caches, mixed-version isolation, live standalone convergence and Skill contention kept independent of per-Tool routing compatibility"
 topic: engineering
 categories: ["architecture", "protocol", "agent", "ownership", "integration"]
 status: verified
 created_at: 2026-11-29T13:05:05Z
-updated_at: 2026-11-29T13:05:05Z
-sources: ["https://github.com/BestNathan/nession/issues/4768", "https://github.com/BestNathan/nession/pull/4770", "https://github.com/BestNathan/nession/blob/a5d353e8739fc99f2e9d6213f0569ee791d6c8b1/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/a5d353e8739fc99f2e9d6213f0569ee791d6c8b1/crates/nession-server/src/server/skill_distribution.rs", "https://github.com/BestNathan/nession/blob/a5d353e8739fc99f2e9d6213f0569ee791d6c8b1/crates/nession-mcp/src/standalone.rs", "https://github.com/BestNathan/nession/blob/a5d353e8739fc99f2e9d6213f0569ee791d6c8b1/crates/nession-protocol/src/contracts/mcp/v1.rs"]
+updated_at: 2026-12-01T17:48:55Z
+sources: ["https://github.com/BestNathan/nession/issues/4768", "https://github.com/BestNathan/nession/pull/4770", "https://github.com/BestNathan/nession/blob/a5d353e8739fc99f2e9d6213f0569ee791d6c8b1/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/a5d353e8739fc99f2e9d6213f0569ee791d6c8b1/crates/nession-server/src/server/skill_distribution.rs", "https://github.com/BestNathan/nession/blob/a5d353e8739fc99f2e9d6213f0569ee791d6c8b1/crates/nession-mcp/src/standalone.rs", "https://github.com/BestNathan/nession/blob/a5d353e8739fc99f2e9d6213f0569ee791d6c8b1/crates/nession-protocol/src/contracts/mcp/v1.rs", "https://github.com/BestNathan/nession/issues/4825", "https://github.com/BestNathan/nession/pull/4849", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-server/src/server/extension_tools.rs"]
 ---
 
 # Nession MCP capability Skill publication and cross-host distribution
@@ -56,6 +56,12 @@ reads immediately, even though the bytes were cached; a transfer that completes
 after its claim was revoked is discarded on both the background and on-demand
 lanes. The verified cache is never a source of truth of its own.
 
+Skill contention is independent of Tool routing. #4825 evaluates each Agent's
+advertised Tools against the source-pinned canonical contract per Tool and per
+target; a contested root neither disables another contributor's compatible Tool
+nor makes an incompatible Tool routable, and a verified Skill is never authority
+to execute a Tool.
+
 **Standalone convergence.** A standalone host fetches announced packages at
 startup and re-reads the Server's manifest on a bounded interval (default 60 s,
 `[backend.server] skill_refresh_secs`, minimum 10 s, `0` disables). It is seeded
@@ -86,6 +92,11 @@ revocation, late-transfer fencing, live standalone refresh and cursor
 generation) are source-aligned staging Cases at `d0ca8c031`. #4767 (PR #4769)
 landed first; the Claude-capability consistency inventory was adapted to its
 reduced Tool surface without changing the distribution model.
+
+#4825 (PR #4849, merged to staging as `74b608ea3`) changed per-Tool
+compatibility, not distribution: the conflict, verification, cache and
+convergence rules above are unchanged, and the per-Tool resolver only decides
+whether a target may serve a Tool.
 
 Related: [Nession MCP access layer semantic tool ownership and protocol versions](nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md),
 [Claude Code MCP configuration and Nession onboarding](claude-code-mcp-configuration-and-nession-onboarding.md),
