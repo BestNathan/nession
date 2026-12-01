@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "mode": "acceptance",
+  "source": {
+    "repository": "BestNathan/nession",
+    "run_id": 46706958510,
+    "run_attempt": 2,
+    "event": "pull_request",
+    "head_sha": "4094197d92daa45bae9ab7a4d774b5d814e746c2",
+    "head_branch": "fix/4852-skills-e2e-classification",
+    "workflow_id": 378248506,
+    "source_kind": "pr-smoke",
+    "pr_binding": {
+      "pr_number": 4853,
+      "issue": 4852,
+      "head_sha": "4094197d92daa45bae9ab7a4d774b5d814e746c2",
+      "case_job_id": 142872358723,
+      "artifact_id": 15522302085,
+      "quality_run_id": 46706958227,
+      "e2e_run_id": 46706958463
+    }
+  },
+  "record": "runs/2026-12-01/46706958510-2/4852/SC-01.json",
+  "execution_id": "a066e1eb5cceb247ff16268fb617951a454297a5343842b5bd317cc6a3f2b1b7",
+  "target_sha": "4094197d92daa45bae9ab7a4d774b5d814e746c2",
+  "issue": 4852,
+  "criterion": "SC-01",
+  "stage": "pr",
+  "case_tree_sha": "13c2b8a720564880a3aea372784ef9c78f9c6d7c",
+  "contract_sha256": "52fa63bba10eecb668e7ed5f06b7c149f59c48dbe3372c2e19f61f4cf36d4141"
+}

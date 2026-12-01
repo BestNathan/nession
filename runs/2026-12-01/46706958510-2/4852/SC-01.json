@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "a066e1eb5cceb247ff16268fb617951a454297a5343842b5bd317cc6a3f2b1b7",
+  "run_id": 46706958510,
+  "run_attempt": 2,
+  "issue": 4852,
+  "criterion": "SC-01",
+  "criterion_text": "Product Skill Markdown bundles under `skills/` are classified by the trusted verification-tier matrix as a known embedded build input: a `skills/nession/SKILL.md`-only diff requires no audit, reaches the `verification:integration` floor, reports the `rust` build component with the `embedded-skill-asset` reason, and matches the canonical `scripts/ci/quality-scope.mjs` classification; a diff mixing `skills/` with classified code/test paths stays audit-free; a similar named path outside `skills/` and every previously unclassified path still require an audit; the policy self-test and a source-aligned Case prove it.",
+  "stage": "pr",
+  "target_sha": "4094197d92daa45bae9ab7a4d774b5d814e746c2",
+  "contract_sha256": "52fa63bba10eecb668e7ed5f06b7c149f59c48dbe3372c2e19f61f4cf36d4141",
+  "case_revision": "4094197d92daa45bae9ab7a4d774b5d814e746c2",
+  "case_tree_sha": "13c2b8a720564880a3aea372784ef9c78f9c6d7c",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-01T18:13:28.043Z",
+  "finished_at": "2026-12-01T18:13:34.221Z",
+  "duration_ms": 6178,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "product Skill bundles under skills/ are a known embedded Rust build input for the verification-tier matrix; look-alike and unclassified paths still fail closed",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA 4094197d92daa45bae9ab7a4d774b5d814e746c2: the verification-tier self-test passes; a skills-only diff is verification:integration with the rust build component and the embedded-skill-asset reason, and needs no audit"
+        },
+        {
+          "type": "runtime",
+          "value": "a merged diff containing skills/ plus crate/e2e paths stays audit-free at floor verification:integration, while skills-other/SKILL.md and a genuinely unclassified path still require an audit (fail-closed preserved)"
+        }
+      ],
+      "duration_ms": 80,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46706958510,
+      "run_attempt": 2,
+      "event": "pull_request",
+      "head_sha": "4094197d92daa45bae9ab7a4d774b5d814e746c2",
+      "head_branch": "fix/4852-skills-e2e-classification",
+      "workflow_id": 378248506,
+      "source_kind": "pr-smoke",
+      "pr_binding": {
+        "pr_number": 4853,
+        "issue": 4852,
+        "head_sha": "4094197d92daa45bae9ab7a4d774b5d814e746c2",
+        "case_job_id": 142872358723,
+        "artifact_id": 15522302085,
+        "quality_run_id": 46706958227,
+        "e2e_run_id": 46706958463
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46706958510",
+    "record_path": "runs/2026-12-01/46706958510-2/4852/SC-01.json",
+    "source_result_sha256": "cb7b89fa6e6c75e19dbad25ec5729497c24c0932e66e02e30d28999b77981d70"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46706958510-2",
+    "sha256": "cb7b89fa6e6c75e19dbad25ec5729497c24c0932e66e02e30d28999b77981d70",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46706958510",
+    "durability": "time-limited; object archival not configured"
+  }
+}
