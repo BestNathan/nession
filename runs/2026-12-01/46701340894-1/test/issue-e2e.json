@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f",
+  "run_id": 46701340894,
+  "run_attempt": 1,
+  "plan_digest": "144e6e0fc0b9fa3787531450d513a5a874be264e120fc008520f6382bbd2f3b8",
+  "artifact_digest": "sha256:86260e4102a50921a9a7396fe892695e3f25bfd0101b61cdf280fbdff1ec7850",
+  "results": [
+    {
+      "id": "fixture-git",
+      "result": "Pass",
+      "discovered": 20,
+      "passed": 20,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 245
+    },
+    {
+      "id": "terminal-io",
+      "result": "Pass",
+      "discovered": 37,
+      "passed": 37,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 1298
+    }
+  ]
+}
