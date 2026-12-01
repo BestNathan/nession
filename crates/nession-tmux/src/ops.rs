@@ -140,6 +140,16 @@ fn unset_environment_args<'a>(session: &'a str, name: &'a str) -> [&'a str; 5] {
     ["set-environment", "-u", "-t", session, name]
 }
 
+/// The argument vector for one `set-environment -r` (removal marker).
+///
+/// Unlike `-u` (which deletes the session-table entry and lets tmux's global
+/// environment show through again), `-r` marks `name` as removed (`-NAME`) in
+/// the session table so future panes/windows do not inherit a stale value from
+/// tmux's global environment (#4800). Never mutates global tmux state.
+fn remove_environment_args<'a>(session: &'a str, name: &'a str) -> [&'a str; 5] {
+    ["set-environment", "-r", "-t", session, name]
+}
+
 /// The argument vector for reading tmux's default shell.
 ///
 /// `show-options -gv default-shell` — global (`-g`), value only (`-v`). The
@@ -539,6 +549,35 @@ pub struct NewSession {
     pub command: Vec<String>,
 }
 
+/// Explicit pre-start environment and masking contract for
+/// [`TmuxOps::new_session_with_contract`] (#4800).
+///
+/// Keeps `nession-tmux` generic: the caller specifies which keys must be
+/// masked against tmux's global environment, which future-pane keys are
+/// required, and whether pre-start `-e` delivery is mandatory (no post-start
+/// `send-keys export` fallback).
+#[derive(Debug, Clone, Default)]
+pub struct NewSessionEnvContract {
+    /// Variables to mask against tmux's global environment (`set-environment -r`
+    /// for future panes, plus pre-start `/usr/bin/env -u` when launching a
+    /// command). Never mutates tmux's global environment.
+    pub env_remove: Vec<String>,
+    /// Keys whose `set-environment -t <session>` replay for future panes is
+    /// required before creation may report success.
+    pub required_session_env_keys: Vec<String>,
+    /// When `true`, `new-session -e` is required: a failure refuses cleanly
+    /// before user code and never falls back to post-start `send-keys export`.
+    pub require_prestart_env: bool,
+}
+
+impl NewSessionEnvContract {
+    /// Legacy generic consumer contract: allows `-e` fallback ONLY after
+    /// proving no session was created by the first attempt.
+    pub fn legacy_compatible() -> Self {
+        Self::default()
+    }
+}
+
 /// How a session was created, for a follow-up step only the fallback needs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NewSessionOutcome {
@@ -761,6 +800,27 @@ fn new_session_command_args(request: &NewSession) -> Vec<String> {
     args
 }
 
+/// Build the initial pane command argv, prefixing `/usr/bin/env -u <key> ...`
+/// when `env_remove` is non-empty and an explicit command argv was supplied
+/// (#4800).
+///
+/// This unsets stale tmux global variables in the initial process before user
+/// code starts without mutating tmux's global environment and without erasing
+/// tmux's own `TMUX` / `TMUX_PANE` assignment.
+fn build_masked_launch_command(command: &[String], env_remove: &[String]) -> Vec<String> {
+    if command.is_empty() || env_remove.is_empty() {
+        return command.to_vec();
+    }
+    let mut argv = Vec::with_capacity(1 + env_remove.len() * 2 + command.len());
+    argv.push("/usr/bin/env".to_string());
+    for key in env_remove {
+        argv.push("-u".to_string());
+        argv.push(key.clone());
+    }
+    argv.extend(command.iter().cloned());
+    argv
+}
+
 /// One `list-panes -a` row, in tmux's own terms.
 ///
 /// A **linked Window** appears once per Session that links it, with the same
@@ -945,6 +1005,12 @@ impl TmuxOps {
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let line = stdout.trim_end_matches(['\r', '\n']);
+        // tmux prints `-NAME` (exit 0) for a variable marked for removal via
+        // `set-environment -r`; that means the variable is masked/absent in
+        // this session (#4800).
+        if line.strip_prefix('-') == Some(name) {
+            return Ok(None);
+        }
         value_from_line(line).map(Some).with_context(|| {
             format!(
                 "tmux show-environment -t {session} {name} printed no NAME=VALUE line: {line:?}"
@@ -1006,6 +1072,31 @@ impl TmuxOps {
         }
         anyhow::bail!(
             "tmux set-environment -u -t {session} {name} failed: {} ({})",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+    }
+
+    /// Mark one variable as removed (`-NAME`) in a session's tmux environment:
+    /// `tmux set-environment -r -t <session> <name>` (#4800).
+    ///
+    /// Unlike [`Self::unset_environment`] (`-u`), which deletes the session
+    /// entry and lets tmux's global environment show through again, `-r` masks
+    /// a global value for future panes/windows in this session without mutating
+    /// tmux's global environment.
+    pub async fn remove_environment(&self, session: &str, name: &str) -> Result<()> {
+        let output = self
+            .command
+            .output(&remove_environment_args(session, name))
+            .await
+            .with_context(|| {
+                format!("failed to spawn tmux set-environment -r for {name} on session {session}")
+            })?;
+        if output.status.success() {
+            return Ok(());
+        }
+        anyhow::bail!(
+            "tmux set-environment -r -t {session} {name} failed: {} ({})",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         )
@@ -1518,11 +1609,34 @@ impl TmuxOps {
     ///    releases did not guarantee it; the replay is best-effort and keeps
     ///    future panes correct on every supported version.
     pub async fn new_session(&self, request: &NewSession) -> Result<NewSessionOutcome> {
+        self.new_session_with_contract(request, &NewSessionEnvContract::legacy_compatible())
+            .await
+    }
+
+    /// Create one detached session under an explicit pre-start environment and
+    /// masking contract (#4800).
+    ///
+    /// * When `contract.env_remove` is non-empty and `request.command` is
+    ///   non-empty, wraps the initial command with `/usr/bin/env -u <key> ...`
+    ///   so stale global tmux values are unset before user code starts.
+    /// * When `contract.require_prestart_env` is `true`, a `new-session -e`
+    ///   failure returns `Err` immediately and never falls back to post-start
+    ///   `send-keys export`.
+    /// * When `contract.require_prestart_env` is `false`, the legacy fallback
+    ///   runs only after proving no session named `request.name` was created by
+    ///   the first attempt (never on an ambiguous outcome).
+    /// * Required masks (`contract.env_remove`) and required future-pane keys
+    ///   (`contract.required_session_env_keys`) are verified via
+    ///   `set-environment -r` / `set-environment` and fail explicitly on error.
+    pub async fn new_session_with_contract(
+        &self,
+        request: &NewSession,
+        contract: &NewSessionEnvContract,
+    ) -> Result<NewSessionOutcome> {
         let options = new_session_args(request);
+        let launch_command = build_masked_launch_command(&request.command, &contract.env_remove);
         // `-e` is a `new-session` flag, so it must come before the command:
-        // anything after the command belongs to that process. A bash adapter
-        // command followed by `-e TERM=...` made bash read the flags itself and
-        // exit, which on a Session at creation looked like a resize failure.
+        // anything after the command belongs to that process.
         let output = tokio::time::timeout(
             self.create_timeout,
             self.command.output_with(|cmd| {
@@ -1530,7 +1644,7 @@ impl TmuxOps {
                 for (key, value) in &request.env {
                     cmd.arg("-e").arg(format!("{key}={value}"));
                 }
-                cmd.args(&request.command);
+                cmd.args(&launch_command);
             }),
         )
         .await
@@ -1542,8 +1656,38 @@ impl TmuxOps {
         })??;
 
         if output.status.success() {
-            self.propagate_env_best_effort(request).await;
+            self.apply_session_env_contract(request, contract).await?;
             return Ok(NewSessionOutcome { used_e: true });
+        }
+
+        let stage1_err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if contract.require_prestart_env {
+            anyhow::bail!(
+                "Failed to create session {} with required pre-start environment (`new-session -e`): {} ({})",
+                request.name,
+                output.status,
+                stage1_err
+            );
+        }
+
+        // Legacy fallback: only retry after proving stage 1 did NOT create a
+        // session with this name. An ambiguous check refuses to retry.
+        match self.session_exists(&request.name).await {
+            Ok(false) => {}
+            Ok(true) => {
+                anyhow::bail!(
+                    "Failed to create session {} (stage1 failed with '{}' and a session with that name now exists; refusing retry)",
+                    request.name,
+                    stage1_err
+                );
+            }
+            Err(check_err) => {
+                anyhow::bail!(
+                    "Failed to create session {} (stage1 failed with '{}'; could not prove absence before retry: {check_err:#})",
+                    request.name,
+                    stage1_err
+                );
+            }
         }
 
         let fallback_args = new_session_command_args(request);
@@ -1560,12 +1704,11 @@ impl TmuxOps {
             )
         })??;
         if !output2.status.success() {
-            let stage1_err = String::from_utf8_lossy(&output.stderr);
             let stage2_err = String::from_utf8_lossy(&output2.stderr);
             anyhow::bail!(
                 "Failed to create session {}: stage1 stderr: {}; stage2 stderr: {}",
                 request.name,
-                stage1_err.trim(),
+                stage1_err,
                 stage2_err.trim()
             );
         }
@@ -1584,25 +1727,61 @@ impl TmuxOps {
                     )
                 })?;
         }
-        self.propagate_env_best_effort(request).await;
+        self.apply_session_env_contract(request, contract).await?;
         Ok(NewSessionOutcome { used_e: false })
     }
 
-    /// Install the requested environment on the session for future windows.
-    ///
-    /// Best effort: the session already has the environment through `-e` or the
-    /// typed line, so a refused variable is observable but not the operation's
-    /// failure. The `-e` path still calls this because older supported tmux 3.x
-    /// releases did not guarantee that `-e` populated the Session environment.
-    async fn propagate_env_best_effort(&self, request: &NewSession) {
+    async fn session_exists(&self, name: &str) -> Result<bool> {
+        let sessions = self.list_sessions().await?;
+        Ok(sessions.iter().any(|session| session.name == name))
+    }
+
+    /// Install required masks (`-r`) and session environment entries for future
+    /// panes. Any failure on a key in `contract.env_remove` or
+    /// `contract.required_session_env_keys` fails explicitly; non-required keys
+    /// remain best-effort with a warning.
+    async fn apply_session_env_contract(
+        &self,
+        request: &NewSession,
+        contract: &NewSessionEnvContract,
+    ) -> Result<()> {
+        for key in &contract.env_remove {
+            if let Err(e) = self.remove_environment(&request.name, key).await {
+                if contract.require_prestart_env {
+                    return Err(e).with_context(|| {
+                        format!(
+                            "required mask (`set-environment -r`) for {key} on session {}",
+                            request.name
+                        )
+                    });
+                }
+                tracing::warn!(
+                    "best-effort mask (`set-environment -r`) for {key} on session {} failed: {e:#}",
+                    request.name
+                );
+            }
+        }
         for (key, value) in &request.env {
+            let is_required = contract
+                .required_session_env_keys
+                .iter()
+                .any(|req| req == key);
             if let Err(e) = self.set_environment(&request.name, key, value).await {
+                if is_required {
+                    return Err(e).with_context(|| {
+                        format!(
+                            "required future-pane env propagation for {key} on session {}",
+                            request.name
+                        )
+                    });
+                }
                 tracing::warn!(
                     "best-effort env propagation to future panes of session {} failed ({key}): {e:#}",
                     request.name
                 );
             }
         }
+        Ok(())
     }
 
     /// Create one detached Window in an existing Session.
@@ -2892,5 +3071,197 @@ mod tests {
     #[test]
     fn rejects_rows_with_unparseable_numbers() {
         assert!(session_summary_from_line("work||||not-a-number|1|0|80|24|/repo|claude").is_none());
+    }
+
+    #[test]
+    fn remove_environment_argv_uses_r_flag_and_session() {
+        assert_eq!(
+            remove_environment_args("work", "NESSION_MCP_TOKEN"),
+            ["set-environment", "-r", "-t", "work", "NESSION_MCP_TOKEN"]
+        );
+    }
+
+    #[test]
+    fn build_masked_launch_command_wraps_with_env_u() {
+        let cmd = vec!["/bin/zsh".to_string(), "-l".to_string()];
+        let masks = vec!["NESSION_MCP_TOKEN".to_string(), "STALE_VAR".to_string()];
+        assert_eq!(
+            build_masked_launch_command(&cmd, &masks),
+            vec![
+                "/usr/bin/env",
+                "-u",
+                "NESSION_MCP_TOKEN",
+                "-u",
+                "STALE_VAR",
+                "/bin/zsh",
+                "-l"
+            ]
+        );
+        // Empty command or empty masks stays unchanged.
+        assert!(build_masked_launch_command(&[], &masks).is_empty());
+        assert_eq!(build_masked_launch_command(&cmd, &[]), cmd);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn show_environment_treats_removal_marker_as_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("fake-tmux");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nprintf '%s\\n' '-NESSION_MCP_TOKEN'\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cmd = TmuxCommand::new(
+            bin.to_string_lossy().into_owned(),
+            dir.path().join("t.sock"),
+        );
+        let ops = TmuxOps::new(cmd);
+        let value = ops
+            .show_environment("work", "NESSION_MCP_TOKEN")
+            .await
+            .expect("removal marker is a valid absent answer, not a parse error");
+        assert_eq!(value, None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn new_session_with_required_prestart_never_falls_back_to_send_keys() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("invocations.log");
+        let bin = dir.path().join("fake-tmux");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> \"{}\"\necho 'unknown flag -e' >&2\nexit 1\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cmd = TmuxCommand::new(
+            bin.to_string_lossy().into_owned(),
+            dir.path().join("t.sock"),
+        );
+        let ops = TmuxOps::new(cmd);
+        let err = ops
+            .new_session_with_contract(
+                &NewSession {
+                    name: "strict-sess".to_string(),
+                    working_dir: "/tmp".to_string(),
+                    width: 80,
+                    height: 24,
+                    env: vec![("SECRET".to_string(), "value".to_string())],
+                    command: vec!["/bin/sh".to_string()],
+                },
+                &NewSessionEnvContract {
+                    env_remove: vec!["STALE".to_string()],
+                    required_session_env_keys: vec!["SECRET".to_string()],
+                    require_prestart_env: true,
+                },
+            )
+            .await
+            .expect_err("required pre-start failure must return Err");
+        assert!(format!("{err:#}").contains("required pre-start environment"));
+        let invocations = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            invocations.lines().count(),
+            1,
+            "must not retry without -e or call send-keys: {invocations}"
+        );
+        assert!(!invocations.contains("send-keys"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn new_session_legacy_fallback_refuses_retry_when_session_already_exists() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("invocations.log");
+        let bin = dir.path().join("fake-tmux");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\n\
+                 echo \"$@\" >> \"{log}\"\n\
+                 case \"$*\" in\n\
+                   *list-sessions*)\n\
+                     printf 'dup-sess||||1700000000|1|0|80|24|/tmp|sh\\n'\n\
+                     exit 0 ;;\n\
+                   *)\n\
+                     echo 'ambiguous failure' >&2\n\
+                     exit 1 ;;\n\
+                 esac\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cmd = TmuxCommand::new(
+            bin.to_string_lossy().into_owned(),
+            dir.path().join("t.sock"),
+        );
+        let ops = TmuxOps::new(cmd);
+        let err = ops
+            .new_session(&NewSession {
+                name: "dup-sess".to_string(),
+                working_dir: "/tmp".to_string(),
+                width: 80,
+                height: 24,
+                env: vec![("K".to_string(), "V".to_string())],
+                command: Vec::new(),
+            })
+            .await
+            .expect_err("must refuse retry when session exists after stage1");
+        assert!(format!("{err:#}").contains("refusing retry"));
+        let invocations = std::fs::read_to_string(&log).unwrap();
+        assert!(!invocations.contains("send-keys"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn new_session_required_future_pane_key_failure_fails_create() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("fake-tmux");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\n\
+             case \"$*\" in\n\
+               *new-session*) exit 0 ;;\n\
+               *set-environment*REQUIRED_KEY*) echo 'denied' >&2; exit 1 ;;\n\
+               *set-environment*) exit 0 ;;\n\
+             esac\n\
+             exit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cmd = TmuxCommand::new(
+            bin.to_string_lossy().into_owned(),
+            dir.path().join("t.sock"),
+        );
+        let ops = TmuxOps::new(cmd);
+        let err = ops
+            .new_session_with_contract(
+                &NewSession {
+                    name: "req-fail".to_string(),
+                    working_dir: "/tmp".to_string(),
+                    width: 80,
+                    height: 24,
+                    env: vec![("REQUIRED_KEY".to_string(), "1".to_string())],
+                    command: Vec::new(),
+                },
+                &NewSessionEnvContract {
+                    env_remove: Vec::new(),
+                    required_session_env_keys: vec!["REQUIRED_KEY".to_string()],
+                    require_prestart_env: true,
+                },
+            )
+            .await
+            .expect_err("required future-pane replay failure must return Err");
+        assert!(format!("{err:#}").contains("required future-pane env propagation"));
     }
 }

@@ -293,6 +293,7 @@ pub enum FieldKind {
     LogRotation,
     /// `none` or `allowlist` for tmux discovery admission.
     DiscoveryAdmission,
+    ZshOriginMode,
 }
 
 /// One editable field: its dotted key and typed value shape.
@@ -478,6 +479,14 @@ pub const AGENT_FIELDS: &[FieldSpec] = &[
     FieldSpec {
         key: "session_env.value_allowlist",
         kind: FieldKind::StringList,
+    },
+    FieldSpec {
+        key: "session_env.zsh_origin",
+        kind: FieldKind::ZshOriginMode,
+    },
+    FieldSpec {
+        key: "session_env.zsh_zdotdir",
+        kind: FieldKind::OptionalString,
     },
     FieldSpec {
         key: "sandbox.enabled",
@@ -1061,6 +1070,17 @@ fn apply_field(document: &mut toml_edit::DocumentMut, spec: &FieldSpec, value: &
                 "none" => "none",
                 "allowlist" => "allowlist",
                 other => anyhow::bail!("expected 'none' or 'allowlist', got '{other}'"),
+            };
+            toml_edit::value(parsed)
+        }
+        FieldKind::ZshOriginMode => {
+            let parsed = match value.to_ascii_lowercase().as_str() {
+                "auto" => "auto",
+                "default_home" => "default_home",
+                "explicit_directory" => "explicit_directory",
+                other => anyhow::bail!(
+                    "expected 'auto', 'default_home', or 'explicit_directory', got '{other}'"
+                ),
             };
             toml_edit::value(parsed)
         }

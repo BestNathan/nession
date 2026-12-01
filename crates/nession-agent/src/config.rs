@@ -487,7 +487,22 @@ pub struct AgentRegistryConfig {
     pub enabled: bool,
 }
 
-/// Session Environment Binding observation policy (#4711).
+/// Explicit operator policy for the Agent's zsh user-configuration origin (#4800).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZshOriginMode {
+    /// Resolve automatically: clean host launch, then owner-verified Agent
+    /// durable provenance record, then bounded one-time legacy recovery.
+    #[default]
+    Auto,
+    /// Symbolic default home: always resolve against each Session's final
+    /// effective target `HOME` instead of pinning a previous Session's home.
+    DefaultHome,
+    /// Explicit absolute non-managed directory named by `zsh_zdotdir`.
+    ExplicitDirectory,
+}
+
+/// Session Environment Binding observation and shell baseline policy (#4711, #4800).
 ///
 /// The effective-environment observation is value-free by default. An operator
 /// may explicitly allow an exact key name whose observed value is safe to
@@ -500,6 +515,54 @@ pub struct SessionEnvConfig {
     /// Exact environment-variable names whose applied values may be displayed.
     #[serde(default)]
     pub value_allowlist: Vec<String>,
+    /// Explicit zsh user-configuration origin policy (#4800).
+    #[serde(default)]
+    pub zsh_origin: ZshOriginMode,
+    /// Explicit absolute user zsh configuration directory when
+    /// `zsh_origin = "explicit_directory"` (#4800).
+    #[serde(default)]
+    pub zsh_zdotdir: Option<String>,
+}
+
+impl SessionEnvConfig {
+    /// Validate the `[session_env]` table before the runtime starts.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        match self.zsh_origin {
+            ZshOriginMode::ExplicitDirectory => {
+                let raw = self.zsh_zdotdir.as_deref().map(str::trim).unwrap_or("");
+                if raw.is_empty() {
+                    anyhow::bail!(
+                        "session_env.zsh_zdotdir is required when session_env.zsh_origin = \"explicit_directory\""
+                    );
+                }
+                if raw.chars().any(char::is_control) {
+                    anyhow::bail!("session_env.zsh_zdotdir contains control characters");
+                }
+                let path = Path::new(raw);
+                if !path.is_absolute() {
+                    anyhow::bail!("session_env.zsh_zdotdir must be an absolute path");
+                }
+                if path
+                    .components()
+                    .any(|component| matches!(component, std::path::Component::ParentDir))
+                {
+                    anyhow::bail!("session_env.zsh_zdotdir must not contain '..'");
+                }
+            }
+            ZshOriginMode::Auto | ZshOriginMode::DefaultHome => {
+                if self
+                    .zsh_zdotdir
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty())
+                {
+                    anyhow::bail!(
+                        "session_env.zsh_zdotdir is only valid when session_env.zsh_origin = \"explicit_directory\""
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Agent configuration loaded from a TOML file.
@@ -756,6 +819,7 @@ impl AgentConfig {
         self.erofs.validate()?;
         self.tmux.discovery.validate()?;
         self.git.validate()?;
+        self.session_env.validate()?;
         // Advertised endpoints are returned to clients verbatim during attach
         // (#4588). Refuse a non-WebSocket scheme or a hostless/credentialed URL
         // before the runtime starts, so a misconfiguration cannot downgrade the
