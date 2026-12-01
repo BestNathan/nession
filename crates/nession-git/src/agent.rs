@@ -410,7 +410,7 @@ impl GitAgentExtension {
                 MAX_STATUS_BYTES,
             )
             .await?;
-        let parsed = status::parse(&out.stdout)?;
+        let parsed = status::parse_with_truncation(&out.stdout, out.truncated())?;
 
         debug!(
             branch = parsed.branch.as_deref().unwrap_or("(detached)"),

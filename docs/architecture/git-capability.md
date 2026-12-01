@@ -64,9 +64,11 @@ diagnostic. Only `github.com` is API-authorized in v1; any other host is a typed
 ## Local mutations (#845, #4458)
 
 The local capability exposes exactly three typed writes: stage one reviewed
-path (including both halves of a rename), restore one path's index entry
-without touching worktree bytes, and create one normal local commit. There is
-no arbitrary argv path, no new UI surface, and no durable write database.
+path, restore a path's index entry without touching worktree bytes (both halves
+of a staged rename), and create one normal local commit. There is no arbitrary
+argv path, no new UI surface, and no durable write database. A commit is
+refused while a merge/cherry-pick/revert/rebase state exists, and the created
+HEAD must be one commit whose first parent is the reviewed HEAD.
 
 ### Display revision versus operation precondition
 
@@ -88,18 +90,23 @@ is its whole contract. The token binds:
 
 A truncated listing, a truncated index answer, an unhashable path, a
 symlink-escaping parent, or the content budget produces an explicit
-`cannot_verify` refusal instead of a weaker token. Large repositories fail
-closed; they do not trade safety for coverage. `runtime/snapshot.rs` and
-`runtime/precondition.rs` are the owners.
+`cannot_verify` refusal instead of a weaker token. A status read cut at the
+byte ceiling stays a **partial listing** with `truncated: true` (the trailing
+artifact record is dropped) rather than turning the whole read into an error;
+a write still refuses it. Large repositories fail closed; they do not trade
+safety for coverage. `runtime/snapshot.rs` and `runtime/precondition.rs` are
+the owners.
 
 ### Path and parser fidelity
 
 `status::parse` splits the fixed field count of each porcelain-v2 record
 (ordinary 9, rename 10, unmerged 11) and keeps the remainder as the pathname
-verbatim, so spaces, leading spaces, tabs, newlines, leading dashes, Unicode
-and pathspec metacharacters round-trip. A pathname that is not valid UTF-8
-fails the whole observation explicitly: the wire cannot represent it
-reversibly, and U+FFFD would name a different file.
+verbatim, so spaces, leading spaces, tabs, newlines, leading and trailing
+whitespace, leading dashes, Unicode and pathspec metacharacters round-trip.
+Validation does not trim the client's path, so the exact reviewed name is the
+path operated on. A pathname that is not valid UTF-8 fails the whole
+observation explicitly: the wire cannot represent it reversibly, and U+FFFD
+would name a different file.
 
 Repository-relative operations are bound to the canonical work-tree root, not
 the Session's current directory: Git reports status paths root-relative but

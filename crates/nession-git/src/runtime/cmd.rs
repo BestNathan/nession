@@ -658,6 +658,21 @@ impl GitCmd {
         Ok(out.stdout_string().trim().to_string())
     }
 
+    /// The parent object ids of one commit, first parent first.
+    ///
+    /// Empty for a root commit. A normal commit has exactly one parent, which
+    /// the create-commit precondition compares with the reviewed HEAD.
+    pub async fn commit_parents(&self, oid: &str) -> Result<Vec<String>> {
+        let out = self
+            .run(&["show", "-s", "--format=%P", oid], MAX_LINE_BYTES)
+            .await?;
+        Ok(out
+            .stdout_string()
+            .split_whitespace()
+            .map(std::string::ToString::to_string)
+            .collect())
+    }
+
     // ── Narrowly typed mutations (#845 §8) ───────────────────────────────
     //
     // The allowed argv is constructed here, from already-validated paths. No

@@ -104,15 +104,17 @@ pub fn validate_object_name(candidate: &str) -> Result<String> {
 }
 
 pub fn validate_repo_relative_path(candidate: &str) -> Result<String> {
-    let trimmed = candidate.trim();
-    if trimmed.is_empty() {
+    // Deliberately no trimming: leading and trailing whitespace are part of a
+    // Git pathname, and the parser round-trips them exactly. Trimming here
+    // would retarget `notes.md\n` to the sibling `notes.md` (#4458 SC-01).
+    if candidate.is_empty() {
         bail!("path is empty");
     }
-    if trimmed.contains('\0') {
+    if candidate.contains('\0') {
         bail!("path contains a NUL byte");
     }
 
-    let path = Path::new(trimmed);
+    let path = Path::new(candidate);
     if path.is_absolute() {
         bail!("path must be relative to the repository, got an absolute path");
     }
@@ -205,12 +207,31 @@ mod tests {
 
     #[test]
     fn rejects_escapes_and_absolutes() {
-        for bad in ["/etc/passwd", "../outside", "a/../../b", "", "   ", "a\0b"] {
+        for bad in ["/etc/passwd", "../outside", "a/../../b", "", "a\0b"] {
             assert!(
                 validate_repo_relative_path(bad).is_err(),
                 "expected {bad:?} to be rejected"
             );
         }
+    }
+
+    #[test]
+    fn leading_and_trailing_whitespace_are_part_of_the_path() {
+        // The status parser keeps these exactly; validation must not retarget
+        // them to a sibling with the whitespace stripped.
+        assert_eq!(
+            validate_repo_relative_path(" notes.md").unwrap(),
+            " notes.md"
+        );
+        assert_eq!(
+            validate_repo_relative_path("notes.md\n").unwrap(),
+            "notes.md\n"
+        );
+        assert_eq!(
+            validate_repo_relative_path("notes.md ").unwrap(),
+            "notes.md "
+        );
+        assert_eq!(validate_repo_relative_path("   ").unwrap(), "   ");
     }
 
     #[test]

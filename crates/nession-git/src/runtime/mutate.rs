@@ -23,7 +23,7 @@
 use std::path::Path;
 
 use crate::protocol::create_commit::v1::CommitCreatedV1;
-use crate::protocol::status::v1::{ChangeKind, RepoStatus};
+use crate::protocol::status::v1::RepoStatus;
 use crate::protocol::{GitMutationResponseV1, MutationStateOkV1};
 use crate::runtime::cmd::GitCmd;
 use crate::runtime::precondition::{self, IndexDigest, WorktreeIdentity};
@@ -179,8 +179,11 @@ fn authorize(state: SnapshotState, expected: &str) -> Result<SnapshotState, Muta
 
 /// Stage one validated repository-relative path.
 ///
-/// A worktree rename is one reviewed row but two paths; both halves are staged
-/// so the row the user reviewed becomes the index state they asked for.
+/// The named path is the whole request. A `2` rename row with an unstaged half
+/// (`X=R`, `Y=M`) already records the source deletion in the index; adding the
+/// absent source as an `add` pathspec would fail or resurrect unreviewed
+/// content. A hypothetical worktree-side rename (`Y=R`) stages the new half and
+/// the post-check refuses the still-unstaged row instead of claiming success.
 pub async fn stage(
     cmd: &GitCmd,
     root: &Path,
@@ -192,15 +195,10 @@ pub async fn stage(
     let state = verify(cmd, root, expected_snapshot).await?;
     ensure_stageable(&state.status, &path)?;
 
-    let reviewed = reviewed_identity(&state, &path)?;
-    let rename_original = rename_original_of(&state.status, &path);
-    let mut paths: Vec<&str> = vec![path.as_str()];
-    if let Some(original) = rename_original.as_deref() {
-        paths.push(original);
-    }
+    let reviewed = reviewed_identity(&state, &path)?.clone();
 
     let cmd = cmd.with_workdir(root);
-    if let Err(err) = cmd.stage_paths(&paths).await {
+    if let Err(err) = cmd.stage_paths(&[path.as_str()]).await {
         return Err(MutationFailure::Failed {
             message: err.to_string(),
             state: reconcile(&cmd, root).await.map(Box::new),
@@ -221,7 +219,7 @@ pub async fn stage(
             ),
             state: Some(Box::new(after.clone())),
         })?;
-    if current != *reviewed {
+    if current != reviewed {
         return Err(MutationFailure::ExternalChange {
             message: format!(
                 "The staging command completed, but `{path}` changed while it was being staged. \
@@ -261,15 +259,6 @@ fn reviewed_identity<'a>(
         )));
     }
     Ok(identity)
-}
-
-/// The original half of a worktree rename, if the reviewed row has one.
-fn rename_original_of(status: &RepoStatus, path: &str) -> Option<String> {
-    status
-        .modified
-        .iter()
-        .find(|file| file.path == path && file.kind == ChangeKind::Renamed)
-        .and_then(|file| file.original_path.clone())
 }
 
 fn ensure_stageable(status: &RepoStatus, path: &str) -> Result<(), MutationFailure> {
@@ -323,8 +312,11 @@ pub async fn unstage(
     }
 
     // The exact entries the review saw, and the worktree bytes that unstage
-    // must leave untouched. Both are compared after the command.
-    let before_entries = match precondition::index_entries(&cmd, &watch_paths).await {
+    // must leave untouched. Both are compared after the command. An absent
+    // stage-0 entry is a valid reviewed state: a staged deletion has no entry
+    // to read, and the status row from `ensure_unstageable` is the authority
+    // that something is staged.
+    let _before_entries = match precondition::index_entries(&cmd, &watch_paths).await {
         Ok(Some(entries)) => entries,
         Ok(None) => {
             return Err(MutationFailure::Unsupported(
@@ -339,11 +331,6 @@ pub async fn unstage(
             )))
         }
     };
-    if !before_entries.contains_key(&path) {
-        return Err(MutationFailure::Refused(format!(
-            "`{path}` has no staged index entry to restore."
-        )));
-    }
     let before_worktree = precondition::worktree_identity(&cmd, root, &path)
         .await
         .map_err(|err| {
@@ -394,14 +381,16 @@ pub async fn unstage(
             state: Some(Box::new(after)),
         });
     }
-    if still_staged(&after.status, &path) {
-        return Err(MutationFailure::ExternalChange {
-            message: format!(
-                "The unstage command completed, but `{path}` is still reported as staged. The \
-                 outcome does not match the review; inspect the repository before retrying."
-            ),
-            state: Some(Box::new(after)),
-        });
+    for watched in std::iter::once(path.as_str()).chain(original.as_deref()) {
+        if still_staged(&after.status, watched) {
+            return Err(MutationFailure::ExternalChange {
+                message: format!(
+                    "The unstage command completed, but `{watched}` is still reported as staged. \
+                     The outcome does not match the review; inspect the repository before retrying."
+                ),
+                state: Some(Box::new(after)),
+            });
+        }
     }
     Ok(after)
 }
@@ -477,6 +466,28 @@ pub async fn create_commit(
 
     let cmd = cmd.with_workdir(root);
 
+    // This capability creates only a *normal* commit. A merge, cherry-pick,
+    // revert or rebase state would make `git commit` create a different kind
+    // of commit from the same argv, so refuse before running it.
+    let resources = cmd.repository_paths().await.map_err(|err| {
+        MutationFailure::Unsupported(format!(
+            "The repository's administrative paths could not be read: {err}"
+        ))
+    })?;
+    for marker in [
+        "MERGE_HEAD",
+        "CHERRY_PICK_HEAD",
+        "REVERT_HEAD",
+        "rebase-merge",
+        "rebase-apply",
+    ] {
+        if resources.git_dir.join(marker).exists() {
+            return Err(MutationFailure::Refused(format!(
+                "A merge, cherry-pick, revert or rebase is in progress ({marker}). Finish or                  abort it before creating a normal commit."
+            )));
+        }
+    }
+
     // The full staged index, read immediately before the commit. Comparing the
     // same digest afterwards makes a concurrent index writer at the barrier
     // observable instead of silently including (or excluding) its content.
@@ -517,6 +528,32 @@ pub async fn create_commit(
         return Err(MutationFailure::ExternalChange {
             message: "Git reported a successful commit but HEAD did not move. The repository \
                       needs inspection."
+                .to_string(),
+            state: Some(Box::new(new_state)),
+        });
+    }
+
+    // The new HEAD must be exactly one commit on the reviewed HEAD. Without
+    // this, an external commit/ref move at the barrier could leave `ok` naming
+    // a commit this request did not create on the base it reviewed.
+    let parents = cmd
+        .commit_parents(&oid)
+        .await
+        .map_err(|err| MutationFailure::ExternalChange {
+            message: format!(
+                "The commit command completed, but the new HEAD's parents could not be read, so \
+                 the commit cannot be attributed to this request: {err}. Inspect the repository                  before retrying."
+            ),
+            state: Some(Box::new(new_state.clone())),
+        })?;
+    let base_matches = match state.snapshot.head.as_deref() {
+        Some(base) => parents.first().map(String::as_str) == Some(base),
+        None => parents.is_empty(),
+    };
+    if !base_matches {
+        return Err(MutationFailure::ExternalChange {
+            message: "The commit command completed, but the new HEAD is not a single commit on \
+                      the reviewed HEAD. An external commit or ref move happened at the barrier,                       so this request cannot claim the commit. Inspect the repository before                       retrying."
                 .to_string(),
             state: Some(Box::new(new_state)),
         });

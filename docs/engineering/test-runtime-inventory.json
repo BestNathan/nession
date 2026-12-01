@@ -5,7 +5,7 @@
   "summary": {
     "crates": 16,
     "entries": 1984,
-    "references": 1126,
+    "references": 1127,
     "unresolved": 0
   },
   "crates": [
@@ -1609,7 +1609,7 @@
       "file": "crates/nession-git/src/runtime/cmd.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 802
+      "line": 817
     },
     {
       "file": "crates/nession-git/src/runtime/commit.rs",
@@ -1639,7 +1639,7 @@
       "file": "crates/nession-git/src/runtime/mutate.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 589
+      "line": 626
     },
     {
       "file": "crates/nession-git/src/runtime/precondition.rs",
@@ -1657,19 +1657,19 @@
       "file": "crates/nession-git/src/runtime/security.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 192
+      "line": 194
     },
     {
       "file": "crates/nession-git/src/runtime/snapshot.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 257
+      "line": 262
     },
     {
       "file": "crates/nession-git/src/runtime/status.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 317
+      "line": 344
     },
     {
       "file": "crates/nession-git/src/runtime/worktrees.rs",
@@ -13936,7 +13936,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1253,
+      "line": 1268,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13945,7 +13945,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1283,
+      "line": 1298,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13954,7 +13954,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1299,
+      "line": 1314,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13963,7 +13963,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1373,
+      "line": 1388,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13972,7 +13972,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1379,
+      "line": 1394,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13981,7 +13981,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1385,
+      "line": 1400,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13990,7 +13990,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1395,
+      "line": 1410,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13999,7 +13999,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1409,
+      "line": 1424,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14008,7 +14008,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1424,
+      "line": 1439,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14017,7 +14017,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1434,
+      "line": 1449,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14044,7 +14044,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/mutate.rs",
-      "line": 600,
+      "line": 637,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14053,7 +14053,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/mutate.rs",
-      "line": 625,
+      "line": 662,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14080,7 +14080,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/snapshot.rs",
-      "line": 265,
+      "line": 270,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14143,7 +14143,7 @@
     },
     {
       "file": "crates/nession-git/tests/mutation_fidelity.rs",
-      "line": 245,
+      "line": 260,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14152,7 +14152,7 @@
     },
     {
       "file": "crates/nession-git/tests/mutation_fidelity.rs",
-      "line": 429,
+      "line": 444,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14161,7 +14161,7 @@
     },
     {
       "file": "crates/nession-git/tests/mutation_fidelity.rs",
-      "line": 430,
+      "line": 445,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -14170,7 +14170,7 @@
     },
     {
       "file": "crates/nession-git/tests/mutation_fidelity.rs",
-      "line": 440,
+      "line": 455,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14179,7 +14179,16 @@
     },
     {
       "file": "crates/nession-git/tests/mutation_fidelity.rs",
-      "line": 538,
+      "line": 604,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "test-runtime-root",
+      "reference": "std::fs::remove_file(root.join(\"tracked.txt\"))?;",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-git/tests/mutation_fidelity.rs",
+      "line": 682,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",

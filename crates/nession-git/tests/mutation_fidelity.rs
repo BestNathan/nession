@@ -109,6 +109,8 @@ fn awkward_names() -> Vec<&'static str> {
         "star*name?.txt",
         "bracket[0].txt",
         "tab\tname.txt",
+        " leading.txt",
+        "trailing.txt ",
     ]
 }
 
@@ -220,6 +222,19 @@ fn a_staged_rename_round_trips_and_unstages_both_halves() -> Result<()> {
             .iter()
             .all(|file| file.path != "new name.txt" || !file.staged),
         "the rename must no longer be staged: {:?}",
+        after.status.modified
+    );
+    assert!(
+        index_entry(&root, "old name.txt")?.is_some(),
+        "the rename source entry is restored in the index"
+    );
+    assert!(
+        after
+            .status
+            .modified
+            .iter()
+            .all(|file| file.path != "old name.txt" || !file.staged),
+        "the source deletion is no longer staged: {:?}",
         after.status.modified
     );
     Ok(())
@@ -531,6 +546,135 @@ fn an_index_change_at_the_commit_barrier_is_reported_as_unknown() -> Result<()> 
     Ok(())
 }
 
+/// A `2 RM` row is a rename already recorded in the index plus an unstaged
+/// modification of the new half. Staging that row must stage the named path
+/// only; adding the absent source as an `add` pathspec would fail.
+#[test]
+fn staging_the_unstaged_half_of_a_staged_rename_succeeds() -> Result<()> {
+    let dir = repo()?;
+    let root = std::fs::canonicalize(dir.path())?;
+    std::fs::write(root.join("old name.txt"), "original\n")?;
+    git(&root, &["add", "--", "old name.txt"])?;
+    git(&root, &["commit", "--quiet", "-m", "add old"])?;
+    git(&root, &["mv", "--", "old name.txt", "new name.txt"])?;
+    std::fs::write(root.join("new name.txt"), "modified after rename\n")?;
+
+    let cmd = GitCmd::new("git", &root);
+    let reviewed = state(&cmd, &root)?;
+    let row = reviewed
+        .status
+        .modified
+        .iter()
+        .find(|file| file.path == "new name.txt")
+        .context("the rename row is listed")?;
+    assert_eq!(row.kind, nession_git::ChangeKind::Renamed);
+    assert_eq!(row.original_path.as_deref(), Some("old name.txt"));
+    assert!(row.unstaged, "the new half has an unstaged modification");
+
+    let after = runtime()?
+        .block_on(async {
+            mutate::stage(&cmd, &root, "new name.txt", &reviewed.snapshot.token).await
+        })
+        .expect("staging the unstaged half of a staged rename must succeed");
+    let row = after
+        .status
+        .modified
+        .iter()
+        .find(|file| file.path == "new name.txt")
+        .context("the rename row is still listed")?;
+    assert!(row.staged);
+    assert!(!row.unstaged);
+    assert!(
+        index_entry(&root, "new name.txt")?.is_some(),
+        "the new half is in the index"
+    );
+    assert!(
+        index_entry(&root, "old name.txt")?.is_none(),
+        "the rename source deletion remains recorded, not resurrected"
+    );
+    Ok(())
+}
+
+/// A staged deletion is a staged state with no stage-0 index entry; unstage
+/// must restore the HEAD entry rather than refuse "nothing staged".
+#[test]
+fn a_staged_deletion_can_be_unstaged() -> Result<()> {
+    let dir = repo()?;
+    let root = std::fs::canonicalize(dir.path())?;
+    std::fs::remove_file(root.join("tracked.txt"))?;
+    let cmd = GitCmd::new("git", &root);
+    let reviewed = state(&cmd, &root)?;
+    let staged = runtime()?
+        .block_on(async {
+            mutate::stage(&cmd, &root, "tracked.txt", &reviewed.snapshot.token).await
+        })
+        .expect("a reviewed deletion is stageable");
+    assert!(index_entry(&root, "tracked.txt")?.is_none());
+
+    let after = runtime()?
+        .block_on(async {
+            mutate::unstage(&cmd, &root, "tracked.txt", &staged.snapshot.token).await
+        })
+        .expect("a staged deletion is unstageable");
+    assert!(
+        !root.join("tracked.txt").exists(),
+        "unstage must not restore the worktree file"
+    );
+    assert!(
+        index_entry(&root, "tracked.txt")?.is_some(),
+        "the HEAD entry is restored in the index"
+    );
+    assert!(
+        after
+            .status
+            .modified
+            .iter()
+            .all(|file| file.path != "tracked.txt" || !file.staged),
+        "the deletion is no longer staged: {:?}",
+        after.status.modified
+    );
+    Ok(())
+}
+
+/// Names that differ only in leading/trailing whitespace are different files;
+/// the operation must target the exact one the client named.
+#[test]
+fn a_trailing_whitespace_name_targets_the_exact_file() -> Result<()> {
+    let dir = repo()?;
+    let root = std::fs::canonicalize(dir.path())?;
+    std::fs::write(root.join("notes.md"), "sibling\n")?;
+    std::fs::write(root.join("notes.md\n"), "target\n")?;
+
+    let cmd = GitCmd::new("git", &root);
+    let reviewed = state(&cmd, &root)?;
+    assert!(reviewed
+        .status
+        .untracked
+        .iter()
+        .any(|path| path == "notes.md"));
+    assert!(reviewed
+        .status
+        .untracked
+        .iter()
+        .any(|path| path == "notes.md\n"));
+
+    runtime()?
+        .block_on(async {
+            mutate::stage(&cmd, &root, "notes.md\n", &reviewed.snapshot.token).await
+        })
+        .expect("the trailing-newline name is stageable");
+    assert!(
+        index_entry(&root, "notes.md\n")?.is_some(),
+        "the exact trailing-whitespace path is staged"
+    );
+    assert!(
+        index_entry(&root, "notes.md")?.is_none(),
+        "the sibling must not be staged"
+    );
+    assert_eq!(std::fs::read_to_string(root.join("notes.md"))?, "sibling\n");
+    Ok(())
+}
+
 #[test]
 fn a_staged_deletion_is_a_reviewed_state_and_targets_the_exact_path() -> Result<()> {
     let dir = repo()?;
@@ -561,6 +705,96 @@ fn a_staged_deletion_is_a_reviewed_state_and_targets_the_exact_path() -> Result<
     assert!(row.staged);
     assert!(!row.unstaged);
     assert!(!root.join("tracked.txt").exists());
+    Ok(())
+}
+
+/// An external commit between the reviewed HEAD and ours makes the new HEAD a
+/// commit on an unreviewed base. The command ran, but the answer must not
+/// claim it as this request's success.
+#[cfg(unix)]
+#[test]
+fn an_external_commit_at_the_commit_barrier_is_reported_as_unknown() -> Result<()> {
+    let dir = repo()?;
+    let root = std::fs::canonicalize(dir.path())?;
+    std::fs::write(root.join("tracked.txt"), "committed\n")?;
+
+    let wrapper = root.join("git-wrapper");
+    let real = real_git()?;
+    // Move the branch ref to a new commit without touching the index: the
+    // staged change must still be there when our commit runs. A plain
+    // `git commit` in the wrapper would commit our staged change itself and
+    // leave nothing for the request under test.
+    let script = format!(
+        "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"commit\" ]; then\n    \
+         external=$('{real}' -C '{root}' commit-tree 'HEAD^{{tree}}' -p HEAD -m external)\n    \
+         '{real}' -C '{root}' update-ref HEAD \"$external\"\n    break\n  fi\ndone\n\
+         exec '{real}' \"$@\"\n",
+        real = real.display(),
+        root = root.display()
+    );
+    install_script(&wrapper, &script)?;
+
+    let cmd = GitCmd::new(wrapper.to_string_lossy(), &root);
+    let before_stage = state(&cmd, &root)?;
+    runtime()?
+        .block_on(async {
+            mutate::stage(&cmd, &root, "tracked.txt", &before_stage.snapshot.token).await
+        })
+        .expect("staging succeeds");
+    let reviewed = state(&cmd, &root)?;
+    let reviewed_head = reviewed.snapshot.head.clone();
+
+    match runtime()?.block_on(async {
+        mutate::create_commit(&cmd, &root, "feat: ours", &reviewed.snapshot.token).await
+    }) {
+        Err(MutationFailure::ExternalChange { message, state }) => {
+            assert!(
+                message.contains("not a single commit on the reviewed HEAD"),
+                "the answer must name the unreviewed base, got: {message}"
+            );
+            let state = state.context("the actual post-attempt state is returned")?;
+            assert_ne!(
+                state.snapshot.head, reviewed_head,
+                "HEAD is not the reviewed base"
+            );
+        }
+        other => {
+            panic!("an external commit at the barrier must not produce success, got {other:?}")
+        }
+    }
+    Ok(())
+}
+
+/// The capability creates normal commits only; a merge/cherry-pick/revert/
+/// rebase state changes what the same argv would create, so refuse it.
+#[test]
+fn a_commit_refuses_a_merge_in_progress() -> Result<()> {
+    let dir = repo()?;
+    let root = std::fs::canonicalize(dir.path())?;
+    std::fs::write(root.join("tracked.txt"), "committed\n")?;
+    let cmd = GitCmd::new("git", &root);
+    let before_stage = state(&cmd, &root)?;
+    runtime()?
+        .block_on(async {
+            mutate::stage(&cmd, &root, "tracked.txt", &before_stage.snapshot.token).await
+        })
+        .expect("staging succeeds");
+    let reviewed = state(&cmd, &root)?;
+    let head = reviewed
+        .snapshot
+        .head
+        .clone()
+        .context("the fixture has a HEAD")?;
+    std::fs::write(root.join(".git/MERGE_HEAD"), format!("{head}\n"))?;
+
+    match runtime()?.block_on(async {
+        mutate::create_commit(&cmd, &root, "feat: merge", &reviewed.snapshot.token).await
+    }) {
+        Err(MutationFailure::Refused(message)) => {
+            assert!(message.contains("in progress"), "got {message}");
+        }
+        other => panic!("a merge state must refuse a normal commit, got {other:?}"),
+    }
     Ok(())
 }
 

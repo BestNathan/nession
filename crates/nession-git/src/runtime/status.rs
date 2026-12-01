@@ -85,12 +85,34 @@ impl RepoStatus {
 /// A record of a type this parser *knows* but with the wrong shape is malformed
 /// framing, not a future extension, and fails explicitly: a half-read record is
 /// an observation a write precondition must never accept.
+///
+/// A caller whose read was cut off uses [`parse_with_truncation`]; the strict
+/// form is for a complete stream.
 pub fn parse(bytes: &[u8]) -> anyhow::Result<RepoStatus> {
+    parse_with_truncation(bytes, false)
+}
+
+/// Parse a status stream whose read may have been cut off at a byte ceiling.
+///
+/// The retained prefix can end inside a record, or exactly after a `2` record
+/// but before its NUL original-path field. Those are *truncation artifacts*,
+/// not malformed framing: the trailing partial segment is dropped, and a `2`
+/// record missing its source because of the cut is skipped. Every complete
+/// record before the cut is still parsed, and the caller's `truncated` flag
+/// keeps it from authorizing a write.
+pub fn parse_with_truncation(bytes: &[u8], truncated: bool) -> anyhow::Result<RepoStatus> {
     let mut records: Vec<&[u8]> = bytes.split(|byte| *byte == 0).collect();
-    // A NUL-terminated stream leaves one trailing empty segment. Only that one
-    // is dropped; an interior empty segment is framing this parser does not
-    // invent a meaning for.
-    if records.last() == Some(&&b""[..]) {
+    if truncated {
+        if records.last().is_some_and(|record| !record.is_empty()) {
+            // The ceiling fell inside the final record; it is not a record.
+            records.pop();
+        } else if records.last() == Some(&&b""[..]) {
+            records.pop();
+        }
+    } else if records.last() == Some(&&b""[..]) {
+        // A NUL-terminated stream leaves one trailing empty segment. Only that
+        // one is dropped; an interior empty segment is framing this parser does
+        // not invent a meaning for.
         records.pop();
     }
 
@@ -137,6 +159,11 @@ pub fn parse(bytes: &[u8]) -> anyhow::Result<RepoStatus> {
                 // rename source" would silently drop which path the record
                 // describes.
                 let Some(original) = records.get(i).copied() else {
+                    if truncated {
+                        // The ceiling cut the source field away with the tail;
+                        // this record is a truncation artifact.
+                        continue;
+                    }
                     return Err(malformed(
                         record,
                         "rename record is missing its NUL original-path field",
@@ -631,6 +658,34 @@ mod tests {
             error.to_string().contains("original-path"),
             "unexpected error: {error}"
         );
+    }
+
+    #[test]
+    fn a_stream_cut_inside_a_record_is_a_partial_listing_not_an_error() {
+        // The retained prefix ends mid-record; the artifact is dropped and the
+        // caller's truncated flag keeps it from authorizing a write.
+        let mut bytes =
+            b"# branch.head main\x001 .M N... 100644 100644 100644 aaa bbb half".to_vec();
+        bytes.truncate(bytes.len() - 3);
+        let out = parse_with_truncation(&bytes, true).unwrap();
+        assert!(out.is_clean());
+    }
+
+    #[test]
+    fn a_rename_cut_before_its_original_path_is_skipped_when_truncated() {
+        // The `2` record itself is complete, but the NUL source field was in
+        // the dropped tail. That is a truncation artifact, not malformed data.
+        let mut bytes =
+            b"# branch.head main\x002 R. N... 100644 100644 100644 aaa bbb R100 new.txt\0old"
+                .to_vec();
+        bytes.truncate(bytes.len() - 2);
+        let out = parse_with_truncation(&bytes, true).unwrap();
+        assert!(out.modified.is_empty());
+        // The same shape in a *complete* stream is malformed and refused.
+        assert!(parse(
+            b"# branch.head main\x002 R. N... 100644 100644 100644 aaa bbb R100 new.txt"
+        )
+        .is_err());
     }
 
     #[test]

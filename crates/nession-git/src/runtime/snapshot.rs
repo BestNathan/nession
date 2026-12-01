@@ -92,8 +92,8 @@ pub async fn read_with_limit(
     // than a directory row whose own mtime does not change when a child is
     // edited.
     let out = cmd.status_porcelain_v2(true, status_cap).await?;
-    let parsed = status::parse(&out.stdout)?;
-    let head = head_from_status(&out.stdout)?;
+    let parsed = status::parse_with_truncation(&out.stdout, out.truncated())?;
+    let head = head_from_status(&out.stdout, out.truncated())?;
 
     let resources = context::resources(&cmd)
         .await
@@ -219,8 +219,13 @@ fn feed(hasher: &mut Sha256, label: &str, value: &[u8]) {
 ///
 /// The object id is validated as an object id: a malformed header is not a
 /// state a write precondition may accept as "no HEAD".
-fn head_from_status(raw: &[u8]) -> anyhow::Result<Option<String>> {
-    for record in raw.split(|byte| *byte == 0) {
+fn head_from_status(raw: &[u8], truncated: bool) -> anyhow::Result<Option<String>> {
+    let mut records: Vec<&[u8]> = raw.split(|byte| *byte == 0).collect();
+    if truncated && records.last().is_some_and(|record| !record.is_empty()) {
+        // A header cut by the ceiling is not an object id.
+        records.pop();
+    }
+    for record in records {
         let Some(rest) = record.strip_prefix(b"# branch.oid ") else {
             continue;
         };
@@ -354,8 +359,9 @@ mod tests {
 
     /// #4458 SC-02: the same file size with the original mtime restored.
     ///
-    /// A metadata-only identity would accept this as unchanged. The native
-    /// content identity must not.
+    /// ctime also moved here, so the pre-change metadata signature would have
+    /// caught it on Unix; the content identity is the portable guarantee and
+    /// this fixture keeps the same-size/mtime shape the criterion names.
     #[tokio::test]
     async fn a_same_size_edit_with_restored_mtime_changes_the_token() {
         let dir = repo();
@@ -426,6 +432,21 @@ mod tests {
             .unwrap();
         assert!(state.truncated, "the listing was cut off");
         assert!(state.truncated_bytes > 0);
+    }
+
+    /// A ceiling that falls inside the final record is the real large-repo
+    /// shape. It must be a truncated listing, not a parse error (#4458 SC-02).
+    #[tokio::test]
+    async fn a_status_cut_inside_a_record_is_a_truncated_listing() {
+        let dir = repo();
+        fs::write(dir.path().join("a.txt"), "two\n").unwrap();
+        fs::write(dir.path().join("new.txt"), "new\n").unwrap();
+        let cmd = GitCmd::new("git", dir.path());
+        let full = cmd.status_porcelain_v2(true, 64 * 1024).await.unwrap();
+        let cap = full.stdout.len().saturating_sub(2);
+        let state = read_with_limit(&cmd, dir.path(), cap).await.unwrap();
+        assert!(state.truncated, "the ceiling cut the stream");
+        assert!(!state.status.is_clean(), "the complete records survive");
     }
 
     #[test]

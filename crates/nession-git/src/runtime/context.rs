@@ -108,7 +108,7 @@ pub async fn read(cmd: &GitCmd) -> Result<Option<RepositoryContext>> {
     // stable machine form, and the parser already owns the detached/upstream
     // distinctions.
     let status_out = cmd.status_porcelain_v2(false, 64 * 1024).await?;
-    let status = status::parse(&status_out.stdout)?;
+    let status = status::parse_with_truncation(&status_out.stdout, status_out.truncated())?;
 
     let remotes_out = cmd.run(&["remote", "-v"], 64 * 1024).await?;
     let remotes = parse_remotes(&remotes_out.stdout_string());
