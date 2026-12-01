@@ -845,6 +845,15 @@ impl SessionManager {
             .await
     }
 
+    /// One Pane's current path, addressed by its exact Pane id.
+    ///
+    /// The Git execution resolver (#4457) resolves the active Pane once and
+    /// then asks this specific Pane for its path, so a concurrent focus change
+    /// cannot pair one Pane's identity with another Pane's directory.
+    pub async fn get_pane_cwd(&self, pane_id: &str) -> Result<String> {
+        self.display_message(pane_id, "#{pane_current_path}").await
+    }
+
     /// The command running in a tmux session's active pane.
     ///
     /// This is what tells the Claude Code capability whether Claude is running

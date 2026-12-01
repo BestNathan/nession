@@ -30,7 +30,7 @@ Git capability
 |---|---|---|---|
 | A | [#4455](https://github.com/BestNathan/nession/issues/4455) | Retire always-on invalidation; demand-driven freshness | **Current** — watcher/outbox/fanout/Web epoch removed; the legacy input is authenticated-discard-only |
 | B | [#4456](https://github.com/BestNathan/nession/issues/4456) | Query budgets, coalescence, operation deadline | **Pending** — `GitCmd` still has a per-process 20 s timeout and no operation deadline |
-| C | [#4457](https://github.com/BestNathan/nession/issues/4457) | Execution context and repository identity (Native/Sandbox) | **Pending** — `TmuxWorkdirResolver` still returns an active-pane cwd |
+| C | [#4457](https://github.com/BestNathan/nession/issues/4457) | Execution context and repository identity (Native/Sandbox) | **Native delivered** — execution context + `RepositoryContext`; isolated Sandbox execution remains Pending the approved in-Sandbox executor |
 | D | [#4458](https://github.com/BestNathan/nession/issues/4458) | Mutation preconditions, resource ordering, path fidelity | **Pending** — the current snapshot/mutex/parser rules below are what run |
 | E | [#4459](https://github.com/BestNathan/nession/issues/4459) | Telemetry and source-aligned knowledge | **This document + metric foundation**; SC-01/02 real-path evidence per the Issue, SC-03 knowledge publication Pending the trusted ledger |
 
@@ -40,22 +40,29 @@ support today, not a release order.
 ## Ownership
 
 - **`nession-git`** stays GitHub-agnostic. `GitCmd` is the only place a `git`
-  process is spawned; it also exposes the repository context the hosting
-  resolver consumes (work-tree root, current branch, upstream, configured
-  remotes). There is no second Git subprocess path. Every Session-addressed
-  child receives the Session's explicit Environment Binding values on top of the
-  inherited Agent environment (#4080); the fixed repository-variable scrubs and
-  prompt/locale policy still win over any binding.
+  process is spawned; it binds every Session-addressed command to the
+  Agent-resolved execution and exposes the repository context the hosting
+  resolver consumes (work-tree root, Git directories, index identity, HEAD,
+  branch, upstream, configured remotes). There is no second Git subprocess
+  path. Every Session-addressed child receives the Session's explicit
+  Environment Binding values on top of the inherited Agent environment (#4080);
+  the fixed repository-variable scrubs and prompt/locale policy still win over
+  any binding. Child and business observations attach to the same spawn owner
+  (#4459) without changing its argv, deadline or output.
 - **`nession-github`** owns GitHub host identity, remote URL parsing, the typed
   read client, authentication availability, API normalization, budgets and
   failure codes. It does not spawn git, touch tmux, or import Web/Workspace
   concepts. Its credential is selected per Session-addressed request, not
-  frozen when the Agent composes the provider (#4080).
-- **`nession-agent`** owns the Session's live working directory and its
-  Environment Binding. It injects a `WorkdirResolver` into both providers and
-  supplies the shared session environment boundary they consume; the client
-  never names a path or a credential. It also composes the telemetry adapter
-  below.
+  frozen when the Agent composes the provider (#4080). Its cache key is scoped
+  to the resolved execution generation and physical repository identity.
+- **`nession-agent`** owns the Session's authorized execution context: the full
+  routed Session id, durable tmux instance, active Pane and root process, the
+  verified Sandbox execution that owns the Pane (reusing #3124's runtime), the
+  working directory and the materialized Environment Binding values. It injects
+  one `ExecutionContextResolver` into both providers; the client never names a
+  path, an execution or a credential. The legacy invalidation watcher and its
+  `WorkdirResolver` boundary are retired with Package A; providers resolve only
+  the execution context. It also composes the telemetry adapter below.
 - **`nession-server`** only relays typed calls and enforces caller/Session
   routing. It holds no GitHub credential and does not interpret GitHub APIs.
   It owns no Git business metric; its generic WS transport metrics belong to
@@ -103,10 +110,16 @@ The pre-removal idle volume remains recorded by the Package E baseline fixture.
 ## Repository identity
 
 ```text
-Authorized Agent+Session → live cwd → GitCmd repository context
-  → branch / upstream / remotes → selected GitHub remote
+Authorized Agent+Session execution context
+  → live Pane cwd + GitCmd repository context
+  → branch / upstream / remotes
+  → selected GitHub remote
   → { host, owner, repo, remote_name, branch? }
 ```
+
+A GitHub read is available only for a Native resolved execution in this slice;
+a Sandbox execution is an explicit `client_unavailable`, never a host-network
+fallback.
 
 Remote selection: the current branch's upstream remote if it is a valid GitHub
 remote → `origin` if valid → the sole valid GitHub remote → otherwise a typed
@@ -232,31 +245,60 @@ process group.
 
 ## Execution context and identity
 
-### Current
+### Current (Package C, Native)
 
-- `TmuxWorkdirResolver` resolves the Session's active-pane cwd on this Agent.
-  `GitCmd` then spawns an Agent-host process with `-C <cwd>` and the Session's
-  explicit environment overrides. This is the Native execution model.
-- Sandbox execution has distinct rootfs/mount/PID/network/toolchain contexts, so
-  a path alone does not identify an execution. The current Git path does not
-  bind a resolved Sandbox execution handle; #4457 owns that adapter.
+A working directory is not an authorization. A Session Pane can run inside a
+verified Sandbox with a different rootfs, mount namespace, PID view, network
+and toolchain; the same visible path (`/workspace`) can name different
+physical repositories in two executions. Providers therefore bind every
+command to an Agent-resolved `SessionExecution`:
 
-### Target (Package C, #4457)
+```text
+authorized Session id
+  → tmux instance + active Pane + Pane root process
+  → tracked verified Sandbox execution (or Native)
+  → working directory in that execution
+  → materialized Session environment overrides (#4080) + toolchain identity
+  → immutable generation
+```
 
-- An Agent-owned resolver captures authorized `session_id`, immutable session
-  instance, active pane and execution/context generation; the native or sandbox
-  execution handle, cwd in that execution, effective approved environment,
-  toolchain and access authority. A Web path or host environment cannot
-  fabricate the context.
-- A provider-owned `RepositoryContext` uses Git-native discovery inside that
-  execution: worktree root, absolute `git_dir`, `common_git_dir`, index
-  identity, HEAD branch/OID/upstream, remotes. Execution identity and physical
-  repository identity are distinct from the user-visible path. Two sandboxes
-  both using `/workspace` are never keyed by path alone.
-- Native support is unchanged. An isolated execution backend that cannot safely
-  run Git fails closed with an actionable typed unavailable answer; there is no
-  host fallback. Actual Linux Sandbox proof uses the existing approved Sandbox
-  lane and its prerequisites; it is not claimed from static review.
+- **Native** is the unchanged host path: the resolved directory is a host path
+  and host Git is the execution's toolchain.
+- **Sandbox** resolves truthfully to its execution identity and is then refused
+  by `GitCmd::bind` with `sandbox_execution_unsupported`. There is no approved
+  in-Sandbox command executor yet, and running host Git on the visible path is
+  the fallback the contract forbids. `nession-github` reports the same explicit
+  unavailability and never uses the host network.
+- A tracked execution whose instance does not match the Session's current
+  instance is `session_instance_stale` and refuses; it is never downgraded to
+  Native.
+- Reads revalidate the generation before publishing; mutations revalidate after
+  the resource lock and before executing. A changed execution answers
+  `execution_context_changed` instead of a stale success.
+
+Git-native discovery in the bound execution yields the worktree root, absolute
+`git_dir` and `common_git_dir`, index file identity, HEAD, branch, upstream and
+remotes. Execution identity (Session/instance/Pane/generation/backend/
+toolchain) and physical repository identity (canonical directories plus
+device/inode, index identity) are distinct facts:
+
+- `RepositoryContext::cache_identity()` scopes provider caches to both, so two
+  Sessions on one repository — or a rebuilt checkout — never share an answer.
+- `RepositoryContext::lock_key()` is the physical resource key mutation
+  ordering uses. Two executions that merely share a visible path never share
+  it; two Native Sessions on the same physical repository do (intended).
+- Nested cwd and linked worktrees are supported (`git_dir` differs from
+  `common_git_dir`); bare repositories and non-repositories are explicit
+  "not a work tree" answers rather than fabricated contexts. Remote URLs are
+  credential-stripped before any key or credential is derived.
+
+### Remaining target (Linux isolated execution)
+
+Actual Linux isolated Git execution needs an approved in-Sandbox command
+executor on the existing Sandbox runner/bridge. Until then a Sandbox context is
+refused (`sandbox_execution_unsupported` for Git, `client_unavailable` for
+GitHub) and SC-02 is Pending; it is not claimed from static review and host Git
+is never substituted.
 
 ## Read-only API
 
@@ -295,22 +337,23 @@ depth candidates, not part of this v1.
   resolution currently runs a full `git status` to obtain branch/upstream plus
   `git remote -v`.
 - Reads use the runtime's query lane. The three typed mutations are session
-  mutations on the keyed lane; the provider adds one async mutex per resolved
-  repository root. There is no Git-specific admission refusal, per-agent child
-  budget or operation-level deadline yet.
+  mutations on the keyed lane; the provider adds one async mutex per physical
+  repository resource key. There is no Git-specific admission refusal,
+  per-agent child budget or operation-level deadline yet.
 - GitHub reads have a 10 s request ceiling, a 512 KiB response ceiling, bounded
   page sizes (1–50 rows; 20 by default) and an explicit `next_cursor`.
   Workflows fetch the visible workflow page plus one bounded runs page; latest
   runs are grouped by workflow id. There is no per-workflow N+1 query.
 - A short-lived (15 s), bounded (128-entry), auth-scoped in-memory cache dedups
-  identical reads and in-flight requests. Its key includes Session, resolved
+  identical reads and in-flight requests. Its key includes the resolved
+  execution generation, repository cache identity, resolved
   remote/repository/branch, auth fingerprint, operation and parameters. It is
   never persisted and never shared across identities. Explicit Refresh bypasses
   the cache read.
-- Every authoritative request re-resolves the live Session repository. A move to
-  another cwd/repository/remote/branch changes the cache key; Web additionally
-  guards generation and request order so an older reply cannot overwrite the
-  current identity.
+- Every authoritative request re-resolves the live Session execution. A move to
+  another execution/repository/remote/branch changes the cache key; Web
+  additionally guards generation and request order so an older reply cannot
+  overwrite the current identity.
 
 ### Target (Package B, #4456)
 
@@ -342,9 +385,10 @@ depth candidates, not part of this v1.
 - `snapshot::read` combines separate status/index/stat reads. A truncated status
   listing is reported and refused for mutation, but the snapshot is not an
   atomic repository read; per-path metadata is hashed rather than file content.
-- The mutation mutex is keyed by worktree root and coordinates Nession writers
-  only. External Terminal/AI `git` is not subject to it; Git's own index lock is
-  the remaining backstop.
+- The mutation mutex is keyed by the physical repository resource (worktree,
+  Git directories and index identity), not a bare path, and coordinates
+  Nession writers only. External Terminal/AI `git` is not subject to it; Git's
+  own index lock is the remaining backstop.
 - The porcelain-v2 parser distinguishes ordinary and rename records. Ordinary
   path fidelity (spaces, newline, Unicode, leading dash) and nested-cwd path
   binding are **not hardened at this source**; they are the Package D (#4458)
@@ -597,8 +641,8 @@ adapter is the only translation into runtime labels.
   `telemetry.rs`. The retired `invalidation.rs` was removed by #4455.
 - `crates/nession-github/` — `runtime/client.rs`, `runtime/cache.rs`,
   `runtime/remote.rs`, `agent.rs`, `telemetry.rs`.
-- `crates/nession-agent/` — `git_workdir.rs`, `git_telemetry.rs`;
-  `sync/git_invalidation.rs` was removed by #4455.
+- `crates/nession-agent/` — `git_execution.rs`, `git_telemetry.rs`;
+  `git_workdir.rs` and `sync/git_invalidation.rs` were removed by #4455.
 - `crates/nession-runtime/src/metrics.rs` and
   `crates/nession-runtime/assets/git-capability-dashboards.json` — telemetry
   contract and inventory.

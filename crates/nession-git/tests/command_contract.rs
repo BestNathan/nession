@@ -16,7 +16,9 @@ use std::process::Command;
 
 use anyhow::{ensure, Context, Result};
 use nession_git::cmd::GitCmd;
-use nession_git::{diff, snapshot};
+use nession_git::{
+    diff, snapshot, ExecutionBackend, ExecutionToolchain, SessionExecution, ToolchainSource,
+};
 
 fn runtime() -> Result<tokio::runtime::Runtime> {
     tokio::runtime::Runtime::new().context("tokio runtime")
@@ -203,7 +205,21 @@ fn bound_environment_and_config_injection_cannot_enable_execution() -> Result<()
         "GIT_CONFIG_VALUE_0".to_string(),
         script.to_string_lossy().into_owned(),
     );
-    let cmd = GitCmd::new("git", &root).with_environment(environment);
+    let execution = SessionExecution::new(
+        "agent1:dev",
+        "instance-1",
+        "%3",
+        Some(4242),
+        ExecutionBackend::Native,
+        &root,
+        environment,
+        ExecutionToolchain {
+            identity: "native-host".to_string(),
+            source: ToolchainSource::NativeHost,
+        },
+    );
+    let cmd = GitCmd::bind(execution, "git")
+        .map_err(|failure| anyhow::anyhow!("a Native execution must bind: {failure:?}"))?;
 
     let _ = runtime()?.block_on(async { diff::file_diff(&cmd, "tracked.txt", None).await })?;
     assert!(

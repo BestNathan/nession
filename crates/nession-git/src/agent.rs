@@ -36,7 +36,6 @@ use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
 use nession_common::extension::{AgentExtension, ExtensionUnitPolicy};
-use nession_common::session_env::SessionEnvironment;
 use nession_protocol::{IdentityError, ProtocolDescriptor};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -44,6 +43,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tracing::debug;
 
+use crate::execution::{ContextUnavailable, ExecutionContextResolver, SessionExecution};
 use crate::protocol::branches::{BranchesOkV1, BranchesRequestV1};
 use crate::protocol::commit::{CommitOkV1, CommitRequestV1};
 use crate::protocol::create_commit::v1::{
@@ -64,7 +64,7 @@ use crate::protocol::{self, GitFailure, GitMutationResponseV1, GitResponseV1};
 use crate::runtime::branches;
 use crate::runtime::cmd::GitCmd;
 use crate::runtime::commit;
-use crate::runtime::context::{self, RepositoryResources};
+use crate::runtime::context::{self, RepositoryDirectories};
 use crate::runtime::diff;
 use crate::runtime::log;
 use crate::runtime::mutate;
@@ -75,18 +75,6 @@ use crate::runtime::snapshot;
 use crate::runtime::status;
 use crate::runtime::worktrees;
 use crate::telemetry::{GitOperation, GitOutcome, GitTelemetry, NoopTelemetry, OperationGuard};
-
-/// Resolves a Session identifier to its current working directory, or `None`
-/// when the session is unknown. Injected by the agent.
-///
-/// Async because the real implementation asks tmux, and the tmux chokepoint is
-/// async. Keeping it a trait rather than a closure means this crate states the
-/// contract — "given a session, where is its shell?" — without knowing that the
-/// answer involves a socket.
-#[async_trait]
-pub trait WorkdirResolver: Send + Sync {
-    async fn resolve(&self, session: &str) -> Option<PathBuf>;
-}
 
 /// The one place a `Value` becomes a contract.
 ///
@@ -127,14 +115,18 @@ fn respond_with<T: Serialize>(outcome: Result<T, GitFailure>) -> anyhow::Result<
 
 pub struct GitAgentExtension {
     bin: String,
-    resolve_workdir: Arc<dyn WorkdirResolver>,
+    /// The Agent-owned authority that resolves a Session to its admitted
+    /// execution (#4457). Every command is bound to it, so a request cannot
+    /// address a different Session/Pane/backend than the one admitted.
+    resolve_execution: Arc<dyn ExecutionContextResolver>,
     /// One async mutex per actual mutation resource key.
     ///
-    /// A key names the worktree's index or the shared common directory, tagged
-    /// with the execution context — never a bare root path, so two executions
-    /// cannot collide merely because their roots spell the same string (#4458
-    /// SC-03). The keyed execution lane serializes one Session; this provider
-    /// lock serializes the *resource*, which two Sessions can share.
+    /// A key names the physical worktree/index or the shared common directory,
+    /// scoped by the execution authority — never a bare root path, so two
+    /// executions cannot collide merely because their roots spell the same
+    /// string (#4458 SC-03). The keyed execution lane serializes one Session;
+    /// this provider lock serializes the *resource*, which two Sessions can
+    /// share.
     repo_locks: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     /// Bounded replay of commit outcomes by authority + repository instance +
     /// request id, with the normalized request fingerprint beside each entry.
@@ -143,11 +135,6 @@ pub struct GitAgentExtension {
     /// retry into a second commit (#845 SC-09). Reusing an id for a *different*
     /// request is refused rather than replayed or repeated (#4458 SC-03).
     commit_results: Mutex<CommitResults>,
-    /// How this host resolves a Session's explicit environment overrides
-    /// (#4080). Every child this provider launches is Session-addressed, so
-    /// its explicit values are applied on top of the inherited Agent
-    /// environment.
-    session_env: Arc<dyn SessionEnvironment>,
     /// Business/child observation hook (#4459). The default is the no-op.
     telemetry: Arc<dyn GitTelemetry>,
 }
@@ -219,20 +206,40 @@ impl From<GitFailure> for MutationReadyError {
 }
 
 /// A resolved mutation target: the command bound to the canonical work-tree
-/// root, that root, and the actual resources its lock keys name.
+/// root, the admitted execution and the physical repository it names.
 struct MutationTarget {
     cmd: GitCmd,
     root: PathBuf,
-    resources: RepositoryResources,
+    execution: SessionExecution,
+    directories: RepositoryDirectories,
 }
 
 /// The repository/worktree instance a replay entry belongs to.
-fn resource_instance(resources: &RepositoryResources) -> String {
+///
+/// The execution authority and the physical resource identity both participate:
+/// a reused request id in a different execution or a rebuilt checkout is a
+/// different intent (#4457, #4458).
+fn resource_instance(target: &MutationTarget) -> String {
     format!(
-        "{}|{}|{}",
-        resources.paths.root.display(),
-        resources.paths.common_dir.display(),
-        resources.paths.index.display()
+        "{}|{}",
+        target.execution.identity().key(),
+        target.directories.resource.lock_key()
+    )
+}
+
+/// The lock key for the shared ref/object store of an admitted execution.
+///
+/// A commit updates references in the common directory. Two linked worktrees
+/// have different worktree/git-dir identities, so their commits would not
+/// otherwise serialize on the shared store; this physical key adds that
+/// ordering while the per-worktree resource key keeps their independent index
+/// edits parallel. It deliberately carries no execution generation: two
+/// Sessions that name the same physical store must order together, and the
+/// authority is revalidated separately.
+fn common_lock_key(target: &MutationTarget) -> String {
+    format!(
+        "git-common:{}",
+        target.directories.resource.common_git_dir.path
     )
 }
 
@@ -289,15 +296,13 @@ fn replay_or_conflict(previous: CommitReplayEntry, fingerprint: &str) -> Value {
 impl GitAgentExtension {
     pub fn new(
         bin: impl Into<String>,
-        resolve_workdir: Arc<dyn WorkdirResolver>,
-        session_env: Arc<dyn SessionEnvironment>,
+        resolve_execution: Arc<dyn ExecutionContextResolver>,
     ) -> Self {
         Self {
             bin: bin.into(),
-            resolve_workdir,
+            resolve_execution,
             repo_locks: Mutex::new(HashMap::new()),
             commit_results: Mutex::new(CommitResults::default()),
-            session_env,
             telemetry: Arc::new(NoopTelemetry),
         }
     }
@@ -364,42 +369,70 @@ impl GitAgentExtension {
             .insert(key, entry);
     }
 
-    /// Resolve the session's directory and bind a git command to it.
+    /// Resolve the Session's authorized execution and bind a git command to it.
     ///
     /// The `Err` case is a failure every operation maps in one line: they all
-    /// need the same "we cannot address a repository" answer, and it differs by
-    /// reason.
+    /// need the same "we cannot address an execution" answer, and it differs by
+    /// reason. The environment overrides (#4080) are materialized by the Agent
+    /// resolver as part of the same snapshot, so a command cannot observe one
+    /// execution's directory with another request's environment.
     async fn cmd_for(&self, session: &str) -> Result<GitCmd, GitFailure> {
-        let workdir =
-            self.resolve_workdir
-                .resolve(session)
-                .await
-                .ok_or_else(|| GitFailure::Unavailable {
-                    reason: "session_workdir_unknown".to_string(),
-                    message: "Could not resolve this Session's working directory.".to_string(),
-                })?;
+        let execution = self.resolve_execution(session).await?;
+        Ok(GitCmd::bind(execution, self.bin.clone())?.with_telemetry(Arc::clone(&self.telemetry)))
+    }
 
-        // The Session's explicit Environment Binding values (#4080). They are
-        // applied on top of the inherited Agent environment; non-overridden
-        // variables still come from the Agent. A binding that cannot be
-        // verified is reported, never treated as "no overrides" — otherwise an
-        // explicitly bound credential or PATH would silently become the
-        // Agent's.
-        let environment = self
-            .session_env
-            .session_overrides(session, None)
+    /// Resolve a Session's execution or map the typed refusal.
+    async fn resolve_execution(&self, session: &str) -> Result<SessionExecution, GitFailure> {
+        self.resolve_execution
+            .resolve(session)
             .await
-            .map_err(|error| GitFailure::Unavailable {
-                reason: "session_environment_unavailable".to_string(),
-                message: format!(
-                    "Could not resolve this Session's environment: {}",
-                    error.message()
-                ),
-            })?;
+            .map_err(|error: ContextUnavailable| GitFailure::Unavailable {
+                reason: error.reason().to_string(),
+                message: error.message().to_string(),
+            })
+    }
 
-        Ok(GitCmd::new(self.bin.clone(), workdir)
-            .with_environment(environment)
-            .with_telemetry(Arc::clone(&self.telemetry)))
+    /// Refuse to publish a result whose execution is no longer current.
+    ///
+    /// A request admitted against one Session instance/Pane/execution must not
+    /// answer as though it belonged to a successor that reuses the Session
+    /// name (#4457). The generation covers the instance, Pane, root process,
+    /// backend execution, working directory, approved environment and
+    /// toolchain, so equality is the whole check.
+    async fn revalidate(&self, admitted: &SessionExecution) -> Result<(), GitFailure> {
+        let current = self.resolve_execution(admitted.session_id()).await?;
+        if current.same_authority(admitted) {
+            Ok(())
+        } else {
+            Err(GitFailure::Unavailable {
+                reason: "execution_context_changed".to_string(),
+                message: "This Session's execution changed while the request was in \
+                          flight; retry against the current Session."
+                    .to_string(),
+            })
+        }
+    }
+
+    /// Run one read in its resolved context and revalidate before answering.
+    ///
+    /// The operation is given the bound command, so it cannot accidentally
+    /// address a different execution, and a stale generation is turned into a
+    /// typed unavailable answer rather than a success that would overwrite a
+    /// successor's state.
+    async fn read_in_context<T, F, Fut>(&self, session: &str, operation: F) -> Result<T, GitFailure>
+    where
+        F: FnOnce(GitCmd) -> Fut,
+        Fut: std::future::Future<Output = Result<T, GitFailure>>,
+    {
+        let cmd = self.cmd_for(session).await?;
+        let Some(execution) = cmd.execution().cloned() else {
+            return Err(GitFailure::Error {
+                message: "internal: a bound Git command lost its execution context".to_string(),
+            });
+        };
+        let outcome = operation(cmd).await?;
+        self.revalidate(&execution).await?;
+        Ok(outcome)
     }
 
     /// The checks every command needs before it can answer: is git here at all,
@@ -436,46 +469,50 @@ impl GitAgentExtension {
 
     async fn status(&self, payload: Value) -> Result<StatusOkV1, GitFailure> {
         let request: StatusRequestV1 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        let root = self.ready(&cmd).await?;
-        let cmd = cmd.with_workdir(&root);
+        self.read_in_context(&request.target.session, |cmd| async move {
+            let root = self.ready(&cmd).await?;
+            let cmd = cmd.with_workdir(&root);
 
-        let out = cmd
-            .run(
-                &["status", "--porcelain=v2", "--branch", "-z"],
-                MAX_STATUS_BYTES,
-            )
-            .await?;
-        let parsed = status::parse_with_truncation(&out.stdout, out.truncated())?;
+            let out = cmd
+                .run(
+                    &["status", "--porcelain=v2", "--branch", "-z"],
+                    MAX_STATUS_BYTES,
+                )
+                .await?;
+            let parsed = status::parse_with_truncation(&out.stdout, out.truncated())?;
 
-        debug!(
-            branch = parsed.branch.as_deref().unwrap_or("(detached)"),
-            changed = parsed.changed_count(),
-            "git status"
-        );
+            debug!(
+                branch = parsed.branch.as_deref().unwrap_or("(detached)"),
+                changed = parsed.changed_count(),
+                "git status"
+            );
 
-        Ok(StatusOkV1 {
-            status: parsed,
-            // The work tree this status describes. Terminal Signal identity
-            // needs it (`capability-emergence.md` names the worktree), and the
-            // Workspace header shows it, so it rides along rather than costing a
-            // second request.
-            root: root.to_string_lossy().to_string(),
-            // So a partial listing is never presented as a whole one.
-            truncated: out.truncated(),
-            truncated_bytes: out.truncated_bytes,
+            Ok(StatusOkV1 {
+                status: parsed,
+                // The work tree this status describes. Terminal Signal identity
+                // needs it (`capability-emergence.md` names the worktree), and
+                // the Workspace header shows it, so it rides along rather than
+                // costing a second request.
+                root: root.to_string_lossy().to_string(),
+                // So a partial listing is never presented as a whole one.
+                truncated: out.truncated(),
+                truncated_bytes: out.truncated_bytes,
+            })
         })
+        .await
     }
 
     async fn file_diff(&self, payload: Value) -> Result<DiffOkV1, GitFailure> {
         let request: DiffRequestV1 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        let root = self.ready(&cmd).await?;
-        let cmd = cmd.with_workdir(&root);
+        self.read_in_context(&request.target.session, |cmd| async move {
+            let root = self.ready(&cmd).await?;
+            let cmd = cmd.with_workdir(&root);
 
-        Ok(DiffOkV1 {
-            diff: diff::file_diff(&cmd, &request.path, request.commit.as_deref()).await?,
+            Ok(DiffOkV1 {
+                diff: diff::file_diff(&cmd, &request.path, request.commit.as_deref()).await?,
+            })
         })
+        .await
     }
 
     /// v2: the patch plus the state it was read from, from a typed source.
@@ -485,32 +522,36 @@ impl GitAgentExtension {
     /// token describe a state newer than the reviewed patch.
     async fn file_diff_v2(&self, payload: Value) -> Result<DiffOkV2, GitFailure> {
         let request: DiffRequestV2 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        let root = self.ready(&cmd).await?;
-        let cmd = cmd.with_workdir(&root);
+        self.read_in_context(&request.target.session, |cmd| async move {
+            let root = self.ready(&cmd).await?;
+            let cmd = cmd.with_workdir(&root);
 
-        let state = snapshot::read(&cmd, &root).await?;
-        Ok(DiffOkV2 {
-            diff: diff::file_diff_scoped(&cmd, &request.path, &request.source).await?,
-            snapshot: state.snapshot,
+            let state = snapshot::read(&cmd, &root).await?;
+            Ok(DiffOkV2 {
+                diff: diff::file_diff_scoped(&cmd, &request.path, &request.source).await?,
+                snapshot: state.snapshot,
+            })
         })
+        .await
     }
 
     /// v2: the listing plus the snapshot it describes.
     async fn status_v2(&self, payload: Value) -> Result<StatusOkV2, GitFailure> {
         let request: StatusRequestV2 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        let root = self.ready(&cmd).await?;
-        let cmd = cmd.with_workdir(&root);
+        self.read_in_context(&request.target.session, |cmd| async move {
+            let root = self.ready(&cmd).await?;
+            let cmd = cmd.with_workdir(&root);
 
-        let state = snapshot::read(&cmd, &root).await?;
-        Ok(StatusOkV2 {
-            status: state.status,
-            root: root.to_string_lossy().to_string(),
-            snapshot: state.snapshot,
-            truncated: state.truncated,
-            truncated_bytes: state.truncated_bytes,
+            let state = snapshot::read(&cmd, &root).await?;
+            Ok(StatusOkV2 {
+                status: state.status,
+                root: root.to_string_lossy().to_string(),
+                snapshot: state.snapshot,
+                truncated: state.truncated,
+                truncated_bytes: state.truncated_bytes,
+            })
         })
+        .await
     }
 
     // ── Mutations (#845, #4458) ──────────────────────────────────────────
@@ -520,20 +561,28 @@ impl GitAgentExtension {
     /// The command is rebound to the resolved work-tree root: Git reports
     /// status paths root-relative but resolves path arguments relative to the
     /// process cwd, so a Session sitting in a subdirectory must not mutate
-    /// through the subdirectory (#4458 SC-01).
+    /// through the subdirectory (#4458 SC-01). The physical identity comes from
+    /// the #4457 execution-bound probe, not from the visible path.
     async fn mutation_target(&self, session: &str) -> Result<MutationTarget, GitFailure> {
         let cmd = self.cmd_for(session).await?;
+        let execution = cmd.execution().cloned().ok_or_else(|| GitFailure::Error {
+            message: "internal: a bound Git command lost its execution context".to_string(),
+        })?;
         let root = self.ready(&cmd).await?;
         let cmd = cmd.with_workdir(&root);
-        let resources = context::resources(&cmd)
+        let directories = context::probe_directories(&cmd)
             .await
             .map_err(|err| GitFailure::Error {
                 message: format!("Could not resolve the repository's mutation resources: {err}"),
+            })?
+            .ok_or_else(|| GitFailure::NotARepository {
+                message: "This Session's working directory is not a git repository.".to_string(),
             })?;
         Ok(MutationTarget {
             cmd,
             root,
-            resources,
+            execution,
+            directories,
         })
     }
 
@@ -545,33 +594,57 @@ impl GitAgentExtension {
     /// therefore serialize their commits without serializing their independent
     /// index edits, and no acquisition order can form a cycle.
     ///
-    /// Revalidation is deliberately *after* acquisition: another Session may
-    /// have `cd`-ed, switched worktrees, or created/replaced the repository
-    /// while this request waited. Comparing the resolved resources refuses
-    /// that instead of mutating a repository the caller never reviewed.
+    /// Revalidation is deliberately *after* acquisition: the Session may have
+    /// been recreated, or the checkout replaced, while this request waited.
+    /// The admitted execution generation and the physical resource identity
+    /// are both compared, so a successor cannot inherit this write (#4457).
     async fn lock_and_revalidate(
         &self,
         session: &str,
         target: &MutationTarget,
         needs_common_dir: bool,
-    ) -> Result<(GitCmd, Vec<tokio::sync::OwnedMutexGuard<()>>), MutationReadyError> {
+    ) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, MutationReadyError> {
         let mut guards = Vec::new();
         if needs_common_dir {
-            let lock = self.repository_lock(&target.resources.common_lock_key());
+            let lock = self.repository_lock(&common_lock_key(target));
             guards.push(lock.lock_owned().await);
         }
-        let lock = self.repository_lock(&target.resources.index_lock_key());
+        let lock = self.repository_lock(&target.directories.resource.lock_key());
         guards.push(lock.lock_owned().await);
 
-        let after = self.mutation_target(session).await?;
-        if after.resources != target.resources {
-            return Err(MutationReadyError::StalePrecondition(
-                "The Session's repository changed while this write waited for its turn; nothing \
-                 was applied. Refresh Git Changes and try again."
+        let current = self.resolve_execution(session).await?;
+        if !current.same_authority(&target.execution) {
+            // The execution contract (#4457) owns this answer: a successor
+            // instance/Pane is a typed unavailable, not a repository change.
+            // Nothing has been applied at this point.
+            return Err(MutationReadyError::Failure(GitFailure::Unavailable {
+                reason: "execution_context_changed".to_string(),
+                message: "This Session's execution changed while the write waited for its \
+                          turn; nothing was applied. Refresh Git Changes and try again."
                     .to_string(),
-            ));
+            }));
         }
-        Ok((after.cmd, guards))
+        let directories = context::probe_directories(&target.cmd)
+            .await
+            .map_err(|err| {
+                MutationReadyError::Failure(GitFailure::Error {
+                    message: format!(
+                        "Could not re-resolve the repository's mutation resources: {err}"
+                    ),
+                })
+            })?;
+        match directories {
+            Some(directories)
+                if directories.resource.lock_key() == target.directories.resource.lock_key() => {}
+            _ => {
+                return Err(MutationReadyError::StalePrecondition(
+                    "The Session's repository changed while this write waited for its turn; \
+                     nothing was applied. Refresh Git Changes and try again."
+                        .to_string(),
+                ))
+            }
+        }
+        Ok(guards)
     }
 
     async fn stage_operation(&self, request: StageRequestV1) -> StageResponseV1 {
@@ -579,7 +652,7 @@ impl GitAgentExtension {
             Ok(target) => target,
             Err(failure) => return GitMutationResponseV1::from_failure(failure),
         };
-        let (cmd, _guards) = match self
+        let _guards = match self
             .lock_and_revalidate(&request.target.session, &target, false)
             .await
         {
@@ -594,7 +667,7 @@ impl GitAgentExtension {
             }
         };
         match mutate::stage(
-            &cmd,
+            &target.cmd,
             &target.root,
             &request.path,
             &request.expected_snapshot,
@@ -614,7 +687,7 @@ impl GitAgentExtension {
             Ok(target) => target,
             Err(failure) => return GitMutationResponseV1::from_failure(failure),
         };
-        let (cmd, _guards) = match self
+        let _guards = match self
             .lock_and_revalidate(&request.target.session, &target, false)
             .await
         {
@@ -629,7 +702,7 @@ impl GitAgentExtension {
             }
         };
         match mutate::unstage(
-            &cmd,
+            &target.cmd,
             &target.root,
             &request.path,
             &request.expected_snapshot,
@@ -671,7 +744,7 @@ impl GitAgentExtension {
 
         let key = CommitReplayKey {
             session: request.target.session.clone(),
-            worktree: resource_instance(&target.resources),
+            worktree: resource_instance(&target),
             request_id: request.request_id.clone(),
         };
         let fingerprint = request_fingerprint(&request.message, &request.expected_snapshot);
@@ -679,7 +752,7 @@ impl GitAgentExtension {
             return replay_or_conflict(previous, &fingerprint);
         }
 
-        let (cmd, _guards) = match self
+        let _guards = match self
             .lock_and_revalidate(&request.target.session, &target, true)
             .await
         {
@@ -705,7 +778,7 @@ impl GitAgentExtension {
         }
 
         let response: CreateCommitResponseV1 = match mutate::create_commit(
-            &cmd,
+            &target.cmd,
             &target.root,
             &request.message,
             &request.expected_snapshot,
@@ -1046,7 +1119,7 @@ mod tests {
     }
 
     fn extension() -> GitAgentExtension {
-        GitAgentExtension::new("git", Arc::new(NoResolver), Arc::new(NoEnvironment))
+        GitAgentExtension::new("git", Arc::new(NoExecution))
     }
 
     #[test]
@@ -1163,34 +1236,15 @@ mod tests {
 
     /// A resolver that knows no session, so the tests above can build the
     /// extension without tmux.
-    struct NoResolver;
+    struct NoExecution;
 
     #[async_trait]
-    impl WorkdirResolver for NoResolver {
-        async fn resolve(&self, _session: &str) -> Option<PathBuf> {
-            None
-        }
-    }
-
-    /// A host environment with no explicit Session overrides and no Agent
-    /// values — sufficient for the contract-routing tests above.
-    struct NoEnvironment;
-
-    #[async_trait]
-    impl SessionEnvironment for NoEnvironment {
-        async fn session_overrides(
-            &self,
-            _session: &str,
-            _keys: Option<&[&str]>,
-        ) -> Result<
-            std::collections::BTreeMap<String, String>,
-            nession_common::session_env::SessionEnvironmentError,
-        > {
-            Ok(std::collections::BTreeMap::new())
-        }
-
-        fn agent_variable(&self, _key: &str) -> Option<String> {
-            None
+    impl ExecutionContextResolver for NoExecution {
+        async fn resolve(&self, _session: &str) -> Result<SessionExecution, ContextUnavailable> {
+            Err(ContextUnavailable::new(
+                "session_not_found",
+                "No live Session matches this request.",
+            ))
         }
     }
 }

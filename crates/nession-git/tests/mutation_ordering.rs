@@ -6,7 +6,7 @@
 //! that makes a race observable instead of timing-dependent.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -14,62 +14,71 @@ use std::sync::Arc;
 use anyhow::{ensure, Context, Result};
 use async_trait::async_trait;
 use nession_common::extension::AgentExtension;
-use nession_common::session_env::{SessionEnvironment, SessionEnvironmentError};
 use nession_git::cmd::GitCmd;
-use nession_git::{context, GitAgentExtension, WorkdirResolver};
+use nession_git::{
+    context, ContextUnavailable, ExecutionBackend, ExecutionContextResolver, ExecutionToolchain,
+    GitAgentExtension, SessionExecution, ToolchainSource,
+};
 use serde_json::{json, Value};
 
-struct MapResolver(BTreeMap<String, PathBuf>);
+struct MapResolver(BTreeMap<String, SessionExecution>);
 
 #[async_trait]
-impl WorkdirResolver for MapResolver {
-    async fn resolve(&self, session: &str) -> Option<PathBuf> {
-        self.0.get(session).cloned()
+impl ExecutionContextResolver for MapResolver {
+    async fn resolve(&self, session: &str) -> Result<SessionExecution, ContextUnavailable> {
+        self.0.get(session).cloned().ok_or_else(|| {
+            ContextUnavailable::new("session_not_found", "No live Session matches this request.")
+        })
     }
 }
 
 /// Answers the first resolution with one directory and every later one with
 /// another, modelling a Session whose shell moved while its write waited.
 struct SwitchingResolver {
-    first: PathBuf,
-    second: PathBuf,
+    first: SessionExecution,
+    second: SessionExecution,
     calls: AtomicUsize,
 }
 
 #[async_trait]
-impl WorkdirResolver for SwitchingResolver {
-    async fn resolve(&self, _session: &str) -> Option<PathBuf> {
+impl ExecutionContextResolver for SwitchingResolver {
+    async fn resolve(&self, _session: &str) -> Result<SessionExecution, ContextUnavailable> {
         if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
-            Some(self.first.clone())
+            Ok(self.first.clone())
         } else {
-            Some(self.second.clone())
+            Ok(self.second.clone())
         }
     }
 }
 
-struct NoEnvironment;
-
-#[async_trait]
-impl SessionEnvironment for NoEnvironment {
-    async fn session_overrides(
-        &self,
-        _session: &str,
-        _keys: Option<&[&str]>,
-    ) -> Result<BTreeMap<String, String>, SessionEnvironmentError> {
-        Ok(BTreeMap::new())
-    }
-
-    fn agent_variable(&self, _key: &str) -> Option<String> {
-        None
-    }
+/// The one authorized execution a fixture Session would resolve to.
+fn native(session: &str, instance: &str, workdir: &Path) -> SessionExecution {
+    SessionExecution::new(
+        session,
+        instance,
+        "%3",
+        Some(4242),
+        ExecutionBackend::Native,
+        workdir,
+        BTreeMap::new(),
+        ExecutionToolchain {
+            identity: "native-host".to_string(),
+            source: ToolchainSource::NativeHost,
+        },
+    )
 }
 
 fn extension(sessions: &[(&str, &Path)]) -> GitAgentExtension {
     let map = sessions
         .iter()
-        .map(|(session, path)| ((*session).to_string(), path.to_path_buf()))
+        .map(|(session, path)| {
+            (
+                (*session).to_string(),
+                native(session, &format!("instance-{session}"), path),
+            )
+        })
         .collect();
-    GitAgentExtension::new("git", Arc::new(MapResolver(map)), Arc::new(NoEnvironment))
+    GitAgentExtension::new("git", Arc::new(MapResolver(map)))
 }
 
 fn runtime() -> Result<tokio::runtime::Runtime> {
@@ -167,7 +176,7 @@ fn staged_token(ext: &GitAgentExtension, session: &str, path: &str) -> Result<St
         .get("snapshot")
         .and_then(|snapshot| snapshot.get("token"))
         .and_then(Value::as_str)
-        .context("status v2 carries a token")?
+        .with_context(|| format!("status v2 carries a token: {reviewed}"))?
         .to_string();
     let staged = stage(ext, session, path, &token)?;
     ensure!(
@@ -297,21 +306,22 @@ fn linked_worktrees_share_commit_ordering_but_not_index_identity() -> Result<()>
         &["worktree", "add", "--quiet", "-b", "second", linked_arg],
     )?;
 
-    let main_resources = runtime()?
-        .block_on(async { context::resources(&GitCmd::new("git", main.path())).await })?;
-    let linked_resources =
-        runtime()?.block_on(async { context::resources(&GitCmd::new("git", &linked)).await })?;
+    let main_dirs = runtime()?
+        .block_on(async { context::probe_directories(&GitCmd::new("git", main.path())).await })?
+        .context("the main worktree resolves")?;
+    let linked_dirs = runtime()?
+        .block_on(async { context::probe_directories(&GitCmd::new("git", &linked)).await })?
+        .context("the linked worktree resolves")?;
     assert_eq!(
-        main_resources.common_lock_key(),
-        linked_resources.common_lock_key(),
+        main_dirs.resource.common_git_dir, linked_dirs.resource.common_git_dir,
         "commits in linked worktrees share the common dir resource"
     );
     assert_ne!(
-        main_resources.index_lock_key(),
-        linked_resources.index_lock_key(),
+        main_dirs.resource.lock_key(),
+        linked_dirs.resource.lock_key(),
         "each worktree has its own index resource"
     );
-    assert_ne!(main_resources.paths.index, linked_resources.paths.index);
+    assert_ne!(main_dirs.resource.index, linked_dirs.resource.index);
 
     std::fs::write(main.path().join("a.txt"), "main worktree\n")?;
     std::fs::write(linked.join("a.txt"), "linked worktree\n")?;
@@ -452,21 +462,17 @@ fn a_mutation_revalidates_the_session_context_after_locking() -> Result<()> {
     let ext = GitAgentExtension::new(
         "git",
         Arc::new(SwitchingResolver {
-            first: first.path().to_path_buf(),
-            second: second.path().to_path_buf(),
+            first: native("agent:s", "instance-first", first.path()),
+            second: native("agent:s", "instance-second", second.path()),
             calls: AtomicUsize::new(0),
         }),
-        Arc::new(NoEnvironment),
     );
 
     let response = stage(&ext, "agent:s", "a.txt", &token)?;
-    assert_eq!(response["state"], "refused", "got {response}");
-    assert!(
-        response["message"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("changed while this write waited"),
-        "the refusal must name the revalidation: {response}"
+    assert_eq!(response["state"], "unavailable", "got {response}");
+    assert_eq!(
+        response["reason"], "execution_context_changed",
+        "the #4457 execution contract owns the stale-authority answer: {response}"
     );
     let after = runtime()?
         .block_on(async { nession_git::snapshot::read(&first_cmd, first.path()).await })?;

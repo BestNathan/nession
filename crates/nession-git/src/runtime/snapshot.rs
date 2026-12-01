@@ -95,9 +95,11 @@ pub async fn read_with_limit(
     let parsed = status::parse_with_truncation(&out.stdout, out.truncated())?;
     let head = head_from_status(&out.stdout, out.truncated())?;
 
-    let resources = context::resources(&cmd)
+    let directories = context::probe_directories(&cmd)
         .await
-        .context("resolving the repository resources")?;
+        .context("resolving the repository resources")?
+        .context("the repository root is not a work tree")?;
+    let index_path = directories.git_dir.join("index");
 
     let mut hasher = Sha256::new();
     feed(&mut hasher, "snapshot", b"nession-git/v2");
@@ -105,22 +107,34 @@ pub async fn read_with_limit(
     feed(
         &mut hasher,
         "worktree-root",
-        resources.paths.root.to_string_lossy().as_bytes(),
+        directories.root.to_string_lossy().as_bytes(),
     );
     feed(
         &mut hasher,
         "git-dir",
-        resources.paths.git_dir.to_string_lossy().as_bytes(),
+        directories.git_dir.to_string_lossy().as_bytes(),
     );
     feed(
         &mut hasher,
         "common-dir",
-        resources.paths.common_dir.to_string_lossy().as_bytes(),
+        directories.common_git_dir.to_string_lossy().as_bytes(),
     );
     feed(
         &mut hasher,
-        "index-path",
-        resources.paths.index.to_string_lossy().as_bytes(),
+        "resource",
+        directories.resource.lock_key().as_bytes(),
+    );
+    // The authorized execution is part of the reviewed state: a successor
+    // Session that merely reuses the path is not the context this review was
+    // taken in (#4457). Crate-local fixtures have no execution and bind the
+    // "unbound" sentinel.
+    feed(
+        &mut hasher,
+        "execution",
+        cmd.execution()
+            .map(|execution| execution.identity().key())
+            .unwrap_or_else(|| "unbound".to_string())
+            .as_bytes(),
     );
     feed(
         &mut hasher,
@@ -159,7 +173,7 @@ pub async fn read_with_limit(
     feed(
         &mut hasher,
         "index-file",
-        stat_absolute(&resources.paths.index).as_bytes(),
+        stat_absolute(&index_path).as_bytes(),
     );
 
     // Every path the review could stage: a tracked path with an unstaged side
@@ -219,7 +233,7 @@ fn feed(hasher: &mut Sha256, label: &str, value: &[u8]) {
 ///
 /// The object id is validated as an object id: a malformed header is not a
 /// state a write precondition may accept as "no HEAD".
-fn head_from_status(raw: &[u8], truncated: bool) -> anyhow::Result<Option<String>> {
+pub(crate) fn head_from_status(raw: &[u8], truncated: bool) -> anyhow::Result<Option<String>> {
     let mut records: Vec<&[u8]> = raw.split(|byte| *byte == 0).collect();
     if truncated && records.last().is_some_and(|record| !record.is_empty()) {
         // A header cut by the ceiling is not an object id.
