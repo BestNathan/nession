@@ -942,3 +942,86 @@ async fn a_deadline_terminated_commit_is_not_replayed() {
         "an unconfirmed attempt must be retried, not replayed from a cache"
     );
 }
+
+// ── resolver deadline (#4456 review) ─────────────────────────────────────
+
+/// A resolver that stalls its first answer past any test deadline.
+///
+/// The mutation is admitted before the resolver runs, so the stall exercises
+/// whether admission's absolute deadline actually covers context resolution.
+struct StallingExecution {
+    workdir: PathBuf,
+    environment: BTreeMap<String, String>,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait]
+impl ExecutionContextResolver for StallingExecution {
+    async fn resolve(&self, session: &str) -> Result<SessionExecution, ContextUnavailable> {
+        if self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        Ok(SessionExecution::new(
+            session,
+            "instance-1",
+            "%1",
+            Some(1234),
+            ExecutionBackend::Native,
+            self.workdir.clone(),
+            self.environment.clone(),
+            ExecutionToolchain {
+                identity: "native-host".to_string(),
+                source: ToolchainSource::NativeHost,
+            },
+        ))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_stalled_resolver_cannot_outlive_the_mutation_deadline() {
+    let harness = RealHarness::new();
+    let token_extension = harness.extension("add", limits());
+    let token = harness.token(&token_extension).await;
+
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let ext: Arc<GitAgentExtension> = GitAgentExtension::with_execution(
+        harness.bin.to_string_lossy(),
+        Arc::new(StallingExecution {
+            workdir: harness.repo.path().to_path_buf(),
+            environment: harness.environment("add"),
+            calls: Arc::clone(&calls),
+        }),
+        GitExecutionManager::new(GitExecutionLimits {
+            mutation_deadline: Duration::from_secs(1),
+            ..limits()
+        }),
+    )
+    .into();
+
+    let started = Instant::now();
+    let response = tokio::time::timeout(
+        Duration::from_secs(3),
+        ext.handle_command("git.stage", stage_request("s0", &token)),
+    )
+    .await
+    .expect("the mutation must answer at its deadline")
+    .expect("extension answers");
+
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "the resolver stall must be bounded by the mutation deadline, took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(response["state"], "unavailable", "got {response}");
+    assert_eq!(response["reason"], "timeout", "got {response}");
+    assert_eq!(
+        harness.count("add"),
+        0,
+        "no mutating command may run after the resolver deadline"
+    );
+    wait_until(
+        || ext.execution_stats().outstanding_operations == 0,
+        "the admitted operation returns its permit",
+    )
+    .await;
+}
