@@ -36,11 +36,24 @@ use crate::runtime::status;
 /// read. URLs are stored as Git reported them, which may contain credentials;
 /// they are never part of a response, log line or cache key — only the
 /// provider's credential-stripped identity is.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct GitRemote {
     pub name: String,
     pub fetch_url: String,
     pub push_url: String,
+}
+
+impl std::fmt::Debug for GitRemote {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Git stores the URL as configured, userinfo included. Diagnostics may
+        // name the remote and its credential-stripped form, never a token.
+        formatter
+            .debug_struct("GitRemote")
+            .field("name", &self.name)
+            .field("fetch_url", &credential_stripped(&self.fetch_url))
+            .field("push_url", &credential_stripped(&self.push_url))
+            .finish()
+    }
 }
 
 /// Filesystem identity of one repository path.
@@ -627,6 +640,19 @@ mod tests {
             credential_stripped("https://github.com/o/r.git"),
             "https://github.com/o/r.git"
         );
+    }
+
+    #[test]
+    fn debug_output_redacts_credentials_in_remote_urls() {
+        let remote = GitRemote {
+            name: "origin".to_string(),
+            fetch_url: "https://user:secret-token@github.com/o/r.git".to_string(),
+            push_url: "git@github.com:o/r.git".to_string(),
+        };
+        let debug = format!("{remote:?}");
+        assert!(debug.contains("origin"));
+        assert!(!debug.contains("secret-token"));
+        assert!(!debug.contains("user:"));
     }
 
     #[test]
