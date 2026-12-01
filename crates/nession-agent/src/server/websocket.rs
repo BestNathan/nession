@@ -1031,9 +1031,8 @@ pub struct AgentServerContext {
     ///
     /// Built by `runtime.rs` with the memory threshold applied and shared by
     /// every entrypoint — this listener, the central connection, the
-    /// heartbeat, the session watcher and the git invalidation watcher. A
-    /// second construction site would be a second, independently configured
-    /// owner of the same tmux server.
+    /// heartbeat and the session watcher. A second construction site would be
+    /// a second, independently configured owner of the same tmux server.
     pub tmux: Arc<SessionManager>,
     /// Session-owned metadata (#2789). One store per Agent process, shared by
     /// the P2P listener and the Server connection, so both paths serialize

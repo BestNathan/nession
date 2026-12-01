@@ -18,6 +18,21 @@
 //! dashboard definitions in `assets/ws-runtime-dashboards.json` are validated
 //! against it by a test, so a dashboard cannot name a metric the runtime does
 //! not emit.
+//!
+//! ## The same contract carries capability business metrics (#4459)
+//!
+//! Git Capability V2's business, child-process, cache and API metrics are
+//! declared in this same catalog and emitted through the same sink. They are
+//! not a second telemetry system: the names below are the capability's stable
+//! contract, the label vocabulary is still closed enums, and collection is
+//! still optional and non-blocking. The provider crates (`nession-git`,
+//! `nession-github`) never link this crate; they emit through small observer
+//! traits the Agent adapts to these labels, so the WebSocket runtime does not
+//! become a dependency of a Protocol Unit provider.
+//!
+//! The versioned definitions in `assets/git-capability-dashboards.json` are
+//! validated against the catalog by the same kind of test, and their
+//! description distinguishes "no samples" (unavailable) from a measured zero.
 
 use std::fmt;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -168,6 +183,20 @@ pub enum ResultKind {
     Gap,
     Replay,
     Recovered,
+    /// A Git business operation that answered successfully (#4459).
+    ///
+    /// `Completed` is the WebSocket runtime's word for the same outcome; the
+    /// Git contract names `success` because that is the value Package E's
+    /// metric contract states. Keeping both words is deliberate: a dashboard
+    /// query cannot silently match the other subsystem's series.
+    Success,
+    /// A typed Git failure (`error`, `unavailable`, `not_a_repository`,
+    /// `repository_changed`, `refused`, `missing_identity`).
+    Error,
+    /// A GitHub read served from the auth-scoped cache.
+    Hit,
+    /// A GitHub read that had to reach the API.
+    Miss,
 }
 
 impl ResultKind {
@@ -190,6 +219,10 @@ impl ResultKind {
             Self::Gap => "gap",
             Self::Replay => "replay",
             Self::Recovered => "recovered",
+            Self::Success => "success",
+            Self::Error => "error",
+            Self::Hit => "hit",
+            Self::Miss => "miss",
         }
     }
 }
@@ -215,6 +248,18 @@ pub enum ReasonKind {
     Stalled,
     LocalClose,
     Aborted,
+    /// An admission or operation whose bounded wait expired (#4459).
+    Deadline,
+    /// The reviewed Git precondition no longer matches the repository.
+    StalePrecondition,
+    /// The repository changed after the client reviewed it.
+    RepositoryChanged,
+    /// A change observed outside Nession's mutation ordering.
+    ExternalChange,
+    /// A commit could not resolve the author identity.
+    MissingIdentity,
+    /// The requested execution or path form is not supported here.
+    Unsupported,
 }
 
 impl ReasonKind {
@@ -238,6 +283,12 @@ impl ReasonKind {
             Self::Stalled => "stalled",
             Self::LocalClose => "local_close",
             Self::Aborted => "aborted",
+            Self::Deadline => "deadline",
+            Self::StalePrecondition => "stale_precondition",
+            Self::RepositoryChanged => "repository_changed",
+            Self::ExternalChange => "external_change",
+            Self::MissingIdentity => "missing_identity",
+            Self::Unsupported => "unsupported",
         }
     }
 }
@@ -250,6 +301,7 @@ pub enum UnitKind {
     Byte,
     Nanosecond,
     Millisecond,
+    Second,
     Ratio,
 }
 
@@ -260,7 +312,132 @@ impl UnitKind {
             Self::Byte => "byte",
             Self::Nanosecond => "nanosecond",
             Self::Millisecond => "millisecond",
+            Self::Second => "second",
             Self::Ratio => "ratio",
+        }
+    }
+}
+
+/// The Git capability operation a request metric is about (#4459).
+///
+/// One variant per Protocol Unit the Git capability serves, and nothing else:
+/// the set is the contract's operation vocabulary, not a spelling of the wire.
+/// A new unit adds a variant here in the same change that serves it; there is
+/// no `Other`, because a request from an unknown operation would be a metric
+/// whose series no dashboard can name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperationKind {
+    GitStatus,
+    GitDiff,
+    GitPreview,
+    GitRoot,
+    GitLog,
+    GitCommit,
+    GitBranches,
+    GitWorktrees,
+    GitStage,
+    GitUnstage,
+    GitCreateCommit,
+    GithubRepository,
+    GithubIssues,
+    GithubIssueDetail,
+    GithubPullRequests,
+    GithubPullRequestDetail,
+    GithubWorkflows,
+}
+
+impl OperationKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::GitStatus => "git.status",
+            Self::GitDiff => "git.diff",
+            Self::GitPreview => "git.preview",
+            Self::GitRoot => "git.root",
+            Self::GitLog => "git.log",
+            Self::GitCommit => "git.commit",
+            Self::GitBranches => "git.branches",
+            Self::GitWorktrees => "git.worktrees",
+            Self::GitStage => "git.stage",
+            Self::GitUnstage => "git.unstage",
+            Self::GitCreateCommit => "git.create_commit",
+            Self::GithubRepository => "github.repository",
+            Self::GithubIssues => "github.issues",
+            Self::GithubIssueDetail => "github.issue_detail",
+            Self::GithubPullRequests => "github.pull_requests",
+            Self::GithubPullRequestDetail => "github.pull_request_detail",
+            Self::GithubWorkflows => "github.workflows",
+        }
+    }
+}
+
+/// The bounded family of a spawned `git` child (#4459).
+///
+/// A command class is the subcommand family, not its argv: `status` is one
+/// class however many flags it carries. `Other` exists only for a class added
+/// to the spawn owner without a metric update; it is a fixed value, not a
+/// fallback that carries the command text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandClass {
+    Version,
+    RevParse,
+    Status,
+    Diff,
+    HashObject,
+    ForEachRef,
+    Log,
+    Show,
+    Worktree,
+    Remote,
+    Identity,
+    Add,
+    Rm,
+    Reset,
+    Commit,
+    Other,
+}
+
+impl CommandClass {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Version => "version",
+            Self::RevParse => "rev_parse",
+            Self::Status => "status",
+            Self::Diff => "diff",
+            Self::HashObject => "hash_object",
+            Self::ForEachRef => "for_each_ref",
+            Self::Log => "log",
+            Self::Show => "show",
+            Self::Worktree => "worktree",
+            Self::Remote => "remote",
+            Self::Identity => "identity",
+            Self::Add => "add",
+            Self::Rm => "rm",
+            Self::Reset => "reset",
+            Self::Commit => "commit",
+            Self::Other => "other",
+        }
+    }
+}
+
+/// Which layer coalesced a Git query (#4459).
+///
+/// The Agent layer is the only one with an implementation today (the GitHub
+/// cache's in-flight dedup, and later Package B's read registry); `Web` and
+/// `Server` are reserved so a series exists when those owners land rather than
+/// being added under a second metric name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerKind {
+    Web,
+    Agent,
+    Server,
+}
+
+impl LayerKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Agent => "agent",
+            Self::Server => "server",
         }
     }
 }
@@ -480,6 +657,90 @@ pub const METRIC_CATALOG: &[MetricDef] = &[
         Domain::Lifecycle,
         "metrics dropped because the exporter queue was full or closed",
     ),
+    // ── Git Capability V2 business metrics (#4459) ─────────────────────────
+    //
+    // Names are the capability's stable contract. They do not replace the
+    // Protocol Unit or WS frame counters: `ws_request_duration` measures an
+    // admitted WS query; these measure the Git operation and its real child
+    // processes. `_seconds` metrics carry `UnitKind::Second` so a reader never
+    // converts by name.
+    def(
+        "nession_git_requests_total",
+        MetricKind::Counter,
+        UnitKind::Count,
+        Domain::Request,
+        "Git business requests answered, by bounded operation and result",
+    ),
+    def(
+        "nession_git_request_duration_seconds",
+        MetricKind::Histogram,
+        UnitKind::Second,
+        Domain::Request,
+        "Git business request duration, in seconds",
+    ),
+    def(
+        "nession_git_subprocess_total",
+        MetricKind::Counter,
+        UnitKind::Count,
+        Domain::Request,
+        "actual git child invocations, by bounded command class and result",
+    ),
+    def(
+        "nession_git_subprocess_active",
+        MetricKind::Gauge,
+        UnitKind::Count,
+        Domain::Request,
+        "git children currently running, reported at each start and finish",
+    ),
+    def(
+        "nession_git_subprocess_duration_seconds",
+        MetricKind::Histogram,
+        UnitKind::Second,
+        Domain::Request,
+        "git child invocation duration, in seconds",
+    ),
+    def(
+        "nession_git_admission_rejected_total",
+        MetricKind::Counter,
+        UnitKind::Count,
+        Domain::Admission,
+        "Git requests rejected before execution, by bounded reason",
+    ),
+    def(
+        "nession_git_query_coalesced_total",
+        MetricKind::Counter,
+        UnitKind::Count,
+        Domain::Request,
+        "Git queries served by an in-flight coalescing layer, by layer",
+    ),
+    def(
+        "nession_git_mutation_conflicts_total",
+        MetricKind::Counter,
+        UnitKind::Count,
+        Domain::Request,
+        "Git mutations refused by a precondition or external-change conflict, by reason",
+    ),
+    def(
+        "nession_git_github_cache_requests_total",
+        MetricKind::Counter,
+        UnitKind::Count,
+        Domain::Request,
+        "GitHub read cache outcomes, by bounded result (hit/miss)",
+    ),
+    def(
+        "nession_git_github_api_requests_total",
+        MetricKind::Counter,
+        UnitKind::Count,
+        Domain::Request,
+        "GitHub API requests, by bounded operation and result",
+    ),
+    def(
+        "nession_git_github_api_duration_seconds",
+        MetricKind::Histogram,
+        UnitKind::Second,
+        Domain::Request,
+        "GitHub API request duration, in seconds",
+    ),
 ];
 
 /// The catalog entry for `name`, if the runtime emits it.
@@ -497,6 +758,12 @@ pub struct Labels {
     pub direction: Option<Direction>,
     pub result: Option<ResultKind>,
     pub reason: Option<ReasonKind>,
+    /// Git capability request operation (#4459).
+    pub operation: Option<OperationKind>,
+    /// Git child command family (#4459).
+    pub command_class: Option<CommandClass>,
+    /// Coalescing owner layer (#4459).
+    pub layer: Option<LayerKind>,
 }
 
 impl Labels {
@@ -509,6 +776,9 @@ impl Labels {
             direction: None,
             result: None,
             reason: None,
+            operation: None,
+            command_class: None,
+            layer: None,
         }
     }
 
@@ -555,10 +825,28 @@ impl Labels {
         self
     }
 
+    /// The Git business operation this request metric is about (#4459).
+    pub const fn operation(mut self, value: OperationKind) -> Self {
+        self.operation = Some(value);
+        self
+    }
+
+    /// The bounded family of the spawned `git` child (#4459).
+    pub const fn command_class(mut self, value: CommandClass) -> Self {
+        self.command_class = Some(value);
+        self
+    }
+
+    /// The layer that coalesced a Git query (#4459).
+    pub const fn layer(mut self, value: LayerKind) -> Self {
+        self.layer = Some(value);
+        self
+    }
+
     /// The labels as stable `key="value"` pairs. Every value comes from an enum,
     /// so there is no place for an identifier to enter.
     pub fn pairs(&self) -> Vec<(&'static str, &'static str)> {
-        let mut pairs = Vec::with_capacity(7);
+        let mut pairs = Vec::with_capacity(10);
         if let Some(v) = self.runtime {
             pairs.push(("runtime", v.as_str()));
         }
@@ -579,6 +867,15 @@ impl Labels {
         }
         if let Some(v) = self.reason {
             pairs.push(("reason", v.as_str()));
+        }
+        if let Some(v) = self.operation {
+            pairs.push(("operation", v.as_str()));
+        }
+        if let Some(v) = self.command_class {
+            pairs.push(("command_class", v.as_str()));
+        }
+        if let Some(v) = self.layer {
+            pairs.push(("layer", v.as_str()));
         }
         pairs
     }
@@ -877,7 +1174,7 @@ mod tests {
         assert_eq!(names.len(), count, "a metric name is declared twice");
         for def in METRIC_CATALOG {
             assert!(
-                def.name.starts_with("ws_"),
+                def.name.starts_with("ws_") || def.name.starts_with("nession_git_"),
                 "unowned namespace: {}",
                 def.name
             );
@@ -893,15 +1190,85 @@ mod tests {
             .domain(Domain::Request)
             .direction(Direction::Inbound)
             .result(ResultKind::Refused)
-            .reason(ReasonKind::Saturated);
+            .reason(ReasonKind::Saturated)
+            .operation(OperationKind::GitStatus)
+            .command_class(CommandClass::Status)
+            .layer(LayerKind::Agent);
         let pairs = labels.pairs();
-        assert_eq!(pairs.len(), 7);
+        assert_eq!(pairs.len(), 10);
         // There is no API that accepts a free-form value, so this is the whole
         // label surface.
         for (key, value) in pairs {
             assert!(!key.contains('='));
             assert!(!value.is_empty());
             assert!(!value.contains('/'), "a path-like label leaked: {value}");
+        }
+    }
+
+    /// #4459: the contract's names, kinds and units are one executable list.
+    #[test]
+    fn git_catalog_metrics_declare_the_contract_units_and_kinds() {
+        let expected = [
+            (
+                "nession_git_requests_total",
+                MetricKind::Counter,
+                UnitKind::Count,
+            ),
+            (
+                "nession_git_request_duration_seconds",
+                MetricKind::Histogram,
+                UnitKind::Second,
+            ),
+            (
+                "nession_git_subprocess_total",
+                MetricKind::Counter,
+                UnitKind::Count,
+            ),
+            (
+                "nession_git_subprocess_active",
+                MetricKind::Gauge,
+                UnitKind::Count,
+            ),
+            (
+                "nession_git_subprocess_duration_seconds",
+                MetricKind::Histogram,
+                UnitKind::Second,
+            ),
+            (
+                "nession_git_admission_rejected_total",
+                MetricKind::Counter,
+                UnitKind::Count,
+            ),
+            (
+                "nession_git_query_coalesced_total",
+                MetricKind::Counter,
+                UnitKind::Count,
+            ),
+            (
+                "nession_git_mutation_conflicts_total",
+                MetricKind::Counter,
+                UnitKind::Count,
+            ),
+            (
+                "nession_git_github_cache_requests_total",
+                MetricKind::Counter,
+                UnitKind::Count,
+            ),
+            (
+                "nession_git_github_api_requests_total",
+                MetricKind::Counter,
+                UnitKind::Count,
+            ),
+            (
+                "nession_git_github_api_duration_seconds",
+                MetricKind::Histogram,
+                UnitKind::Second,
+            ),
+        ];
+        for (name, kind, unit) in expected {
+            let def = metric_def(name).unwrap_or_else(|| panic!("missing metric {name}"));
+            assert_eq!(def.kind, kind, "kind mismatch for {name}");
+            assert_eq!(def.unit, unit, "unit mismatch for {name}");
         }
     }
 
@@ -934,6 +1301,10 @@ mod tests {
                 "gap",
                 "replay",
                 "recovered",
+                "success",
+                "error",
+                "hit",
+                "miss",
             ]
             .contains(&value),
             "reason" => [
@@ -955,8 +1326,54 @@ mod tests {
                 "stalled",
                 "local_close",
                 "aborted",
+                "deadline",
+                "stale_precondition",
+                "repository_changed",
+                "external_change",
+                "missing_identity",
+                "unsupported",
             ]
             .contains(&value),
+            "operation" => [
+                "git.status",
+                "git.diff",
+                "git.preview",
+                "git.root",
+                "git.log",
+                "git.commit",
+                "git.branches",
+                "git.worktrees",
+                "git.stage",
+                "git.unstage",
+                "git.create_commit",
+                "github.repository",
+                "github.issues",
+                "github.issue_detail",
+                "github.pull_requests",
+                "github.pull_request_detail",
+                "github.workflows",
+            ]
+            .contains(&value),
+            "command_class" => [
+                "version",
+                "rev_parse",
+                "status",
+                "diff",
+                "hash_object",
+                "for_each_ref",
+                "log",
+                "show",
+                "worktree",
+                "remote",
+                "identity",
+                "add",
+                "rm",
+                "reset",
+                "commit",
+                "other",
+            ]
+            .contains(&value),
+            "layer" => ["web", "agent", "server"].contains(&value),
             _ => false,
         }
     }
@@ -992,6 +1409,148 @@ mod tests {
                         );
                     }
                 }
+            }
+        }
+    }
+
+    const GIT_DASHBOARDS: &str = include_str!("../assets/git-capability-dashboards.json");
+
+    /// The bounded label keys a panel may group by. The values are still
+    /// validated through [`bounded_label`] wherever a panel filters.
+    fn bounded_label_key(key: &str) -> bool {
+        [
+            "runtime",
+            "peer",
+            "transport",
+            "domain",
+            "direction",
+            "result",
+            "reason",
+            "operation",
+            "command_class",
+            "layer",
+        ]
+        .contains(&key)
+    }
+
+    /// The Git metric → label contract. A panel's `group_by` must exactly
+    /// match its metric's bounded label set, so the inventory cannot silently
+    /// group by an identifier or omit a contract label.
+    const GIT_METRIC_LABELS: &[(&str, &[&str])] = &[
+        ("nession_git_requests_total", &["operation", "result"]),
+        (
+            "nession_git_request_duration_seconds",
+            &["operation", "result"],
+        ),
+        ("nession_git_subprocess_total", &["command_class", "result"]),
+        ("nession_git_subprocess_active", &[]),
+        (
+            "nession_git_subprocess_duration_seconds",
+            &["command_class", "result"],
+        ),
+        ("nession_git_admission_rejected_total", &["reason"]),
+        ("nession_git_query_coalesced_total", &["layer"]),
+        ("nession_git_mutation_conflicts_total", &["reason"]),
+        ("nession_git_github_cache_requests_total", &["result"]),
+        (
+            "nession_git_github_api_requests_total",
+            &["operation", "result"],
+        ),
+        (
+            "nession_git_github_api_duration_seconds",
+            &["operation", "result"],
+        ),
+    ];
+
+    /// #4459: the Git inventory is executable against the same catalog, pins
+    /// each metric's bounded label set, and marks unavailable measurements
+    /// explicitly rather than presenting them as a measured zero.
+    #[test]
+    fn git_dashboards_reference_declared_metrics_and_bounded_labels() {
+        let doc: serde_json::Value =
+            serde_json::from_str(GIT_DASHBOARDS).expect("Git dashboards are valid JSON");
+        assert_eq!(doc["schema_version"].as_u64(), Some(1));
+        assert_eq!(
+            doc["absent_series"].as_str(),
+            Some("unavailable"),
+            "the inventory must state what an absent series means"
+        );
+        let description = doc["description"]
+            .as_str()
+            .expect("dashboard description")
+            .to_ascii_lowercase();
+        assert!(
+            description.contains("unavailable, not zero"),
+            "the inventory must distinguish unavailable from zero"
+        );
+        let dashboards = doc["dashboards"].as_array().expect("dashboards array");
+        let ids: Vec<&str> = dashboards.iter().filter_map(|d| d["id"].as_str()).collect();
+        for required in ["git-requests", "git-execution", "git-github"] {
+            assert!(ids.contains(&required), "missing dashboard {required}");
+        }
+        let mut seen: Vec<&str> = Vec::new();
+        for dashboard in dashboards {
+            let panels = dashboard["panels"].as_array().expect("panels array");
+            assert!(!panels.is_empty(), "a dashboard has no panels");
+            for panel in panels {
+                let name = panel["metric"].as_str().expect("panel metric");
+                let def = metric_def(name)
+                    .unwrap_or_else(|| panic!("dashboard names unemitted metric {name}"));
+                assert_eq!(
+                    panel["kind"].as_str(),
+                    Some(def.kind.as_str()),
+                    "kind mismatch for {name}"
+                );
+                if let Some(labels) = panel.get("labels") {
+                    for (key, value) in labels.as_object().expect("labels object") {
+                        let value = value.as_str().expect("label value is a string");
+                        assert!(
+                            bounded_label(key, value),
+                            "dashboard uses an unbounded label {key}={value}"
+                        );
+                    }
+                }
+                let group_by = panel["group_by"].as_array().expect("group_by array");
+                let mut keys: Vec<&str> = group_by
+                    .iter()
+                    .map(|value| value.as_str().expect("group_by key"))
+                    .collect();
+                for key in &keys {
+                    assert!(bounded_label_key(key), "unbounded group_by key {key}");
+                }
+                keys.sort_unstable();
+                let declared: &[&str] = GIT_METRIC_LABELS
+                    .iter()
+                    .find(|(metric, _)| *metric == name)
+                    .map(|(_, labels)| *labels)
+                    .unwrap_or_else(|| panic!("{name} is missing from the label contract"));
+                let mut expected = declared.to_vec();
+                expected.sort_unstable();
+                assert_eq!(keys, expected, "group_by mismatch for {name}");
+                let availability = panel["availability"].as_str().expect("availability");
+                if name == "nession_git_admission_rejected_total" {
+                    assert_eq!(
+                        availability, "unavailable",
+                        "the admission panel has no producer yet"
+                    );
+                } else {
+                    assert_eq!(availability, "available", "{name} availability");
+                }
+                seen.push(name);
+            }
+        }
+        for (name, _) in GIT_METRIC_LABELS {
+            assert!(seen.contains(name), "{name} has no dashboard panel");
+        }
+        let derived = doc["derived"].as_array().expect("derived array");
+        assert!(!derived.is_empty(), "no derived inventory");
+        for entry in derived {
+            for side in ["numerator", "denominator"] {
+                let name = entry[side].as_str().expect("derived metric name");
+                let def = metric_def(name)
+                    .unwrap_or_else(|| panic!("derived entry names unemitted metric {name}"));
+                assert_eq!(def.kind, MetricKind::Counter, "{name} is not a counter");
+                assert_eq!(def.unit, UnitKind::Count, "{name} is not a count");
             }
         }
     }

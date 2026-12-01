@@ -41,9 +41,9 @@
 //! a tmux server and the agent never spawns git.
 
 pub mod agent;
-pub mod invalidation;
 pub mod protocol;
 pub mod runtime;
+pub mod telemetry;
 
 // The implementation modules keep their flat public paths — `nession_git::cmd`
 // and `nession_git::status` are what this crate's tests and the agent name —

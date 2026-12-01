@@ -50,7 +50,6 @@ use crate::session::activity::{
     ClaudeActivityProvider, SessionActivityCoordinator, ShellActivityProvider,
 };
 use crate::session_env::AgentSessionEnvironment;
-use crate::sync::git_invalidation::GitInvalidationWatcher;
 use crate::sync::heartbeat::HeartbeatLoop;
 use crate::sync::session_watcher::SessionWatcher;
 use crate::tmux::discovery::{DiscoveryPolicy, TmuxServerRegistry};
@@ -719,38 +718,17 @@ pub async fn run(
         None
     };
 
-    // 8. Git repository invalidation watcher (#1008).
-    let git_invalidation_shutdown = if let Some(ref handle) = client_handle {
-        let resolve = Arc::new(TmuxWorkdirResolver::new(Arc::clone(&tmux_for_client)));
-        let watcher = GitInvalidationWatcher::new(
-            handle.clone(),
-            Arc::clone(&tmux_for_client),
-            resolve,
-            config.session_poll_interval_secs,
-        );
-        let shutdown_handle = watcher.shutdown_handle();
-        tokio::spawn(async move {
-            if let Err(e) = watcher.run().await {
-                error!("Git invalidation watcher error: {:#}", e);
-            }
-        });
-        info!("Git invalidation watcher started");
-        Some(shutdown_handle)
-    } else {
-        None
-    };
-
-    // 9. Start network change detector (sends address updates on interface changes).
+    // 8. Start network change detector (sends address updates on interface changes).
     if let Some(ref handle) = client_handle {
         netwatch::spawn_watcher(handle.clone(), config.clone(), port);
     }
 
-    // 10. Wait for shutdown signal (Ctrl+C or SIGTERM)
+    // 9. Wait for shutdown signal (Ctrl+C or SIGTERM)
     info!("Agent is running. Press Ctrl+C to stop.");
     wait_for_shutdown().await?;
     info!("Shutdown signal received, stopping components...");
 
-    // 11. Graceful shutdown of all components
+    // 10. Graceful shutdown of all components
     if let Err(e) = server_handle.shutdown().await {
         error!("Error shutting down agent server: {:#}", e);
     }
@@ -762,11 +740,6 @@ pub async fn run(
     if let Some(ref handle) = watcher_shutdown {
         if let Err(e) = handle.shutdown().await {
             error!("Error shutting down session watcher: {:#}", e);
-        }
-    }
-    if let Some(ref handle) = git_invalidation_shutdown {
-        if let Err(e) = handle.shutdown().await {
-            error!("Error shutting down git invalidation watcher: {:#}", e);
         }
     }
     #[cfg(unix)]
@@ -806,6 +779,13 @@ pub fn compose_providers(
     // Agent owns both halves, so it supplies the one boundary they share.
     let session_env: Arc<dyn nession_common::session_env::SessionEnvironment> =
         Arc::new(AgentSessionEnvironment::new(Arc::clone(&tmux)));
+    // #4459. Providers emit closed-enum events; this Agent maps them onto the
+    // canonical metric catalog and optional sink. One adapter for both Git
+    // providers, because both children and requests belong to one capability.
+    let telemetry = Arc::new(crate::git_telemetry::RuntimeGitTelemetry::new());
+    let git_telemetry: Arc<dyn nession_git::telemetry::GitTelemetry> = telemetry.clone();
+    let github_telemetry: Arc<dyn nession_github::telemetry::GithubTelemetry> = telemetry.clone();
+    let git_for_github: Arc<dyn nession_git::telemetry::GitTelemetry> = telemetry;
     let extensions: Vec<Box<dyn AgentExtension>> = vec![
         // #1005. The context is what lets this provider resolve a Session's cwd
         // and whether Claude is running in it — the agent owns session
@@ -816,23 +796,25 @@ pub fn compose_providers(
                 .with_mcp_host(claude_mcp_host)
                 .with_claude_activity(claude_activity),
         ))),
-        Box::new(GitAgentExtension::new(
-            "git",
-            Arc::clone(&workdir),
-            Arc::clone(&session_env),
-        )),
+        Box::new(
+            GitAgentExtension::new("git", Arc::clone(&workdir), Arc::clone(&session_env))
+                .with_telemetry(git_telemetry),
+        ),
         // #1290. One Git capability, two providers: local Git and the
         // read-only GitHub hosting context. The transport is credential-free
         // at composition; each Session-addressed request selects the
         // credential its Session binding (or the Agent baseline) provides
         // (#4080). An absent credential is an honest unavailable state, not a
         // startup failure.
-        Box::new(GithubAgentExtension::new(
-            "git",
-            workdir,
-            Arc::new(GithubClient::api_transport()),
-            session_env,
-        )),
+        Box::new(
+            GithubAgentExtension::new(
+                "git",
+                workdir,
+                Arc::new(GithubClient::api_transport()),
+                session_env,
+            )
+            .with_telemetry(git_for_github, github_telemetry),
+        ),
     ];
     // The third argument is the other half of what this runtime serves: the
     // Protocol Units whose handlers are the agent's own methods rather than an
