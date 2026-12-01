@@ -7,7 +7,6 @@ import {
   type GitRequestState,
   type GitRequestTarget,
 } from '../requestFlight';
-import type { GitInvalidatedEvent } from '../types';
 
 export { gitRequestTargetKey };
 export type { GitRequestState, GitRequestTarget };
@@ -132,8 +131,10 @@ export function useGitRequest<T>({
   }, [flight, agentId, sessionId]);
 
   useEffect(() => {
-    return gitApi.onInvalidated((event: GitInvalidatedEvent) => {
-      flight.invalidated(event);
+    // The transport's reconnect notification is the only push signal this
+    // capability consumes; the initial connect does not notify (#4455).
+    return gitApi.onReconnect(() => {
+      flight.reconnect();
     });
   }, [flight]);
 

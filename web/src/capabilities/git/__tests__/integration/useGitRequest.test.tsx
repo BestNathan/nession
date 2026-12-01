@@ -2,22 +2,17 @@ import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useGitRequest, type GitRequestTarget } from '../../hooks/useGitRequest';
-import type { GitInvalidatedEvent } from '../../types';
 
-// The hook subscribes to invalidations through the plugin singleton; keep the
-// listener here so tests can drive reconnect/invalidation deterministically.
-// `vi.hoisted` because the mock factory below runs before module initializers.
+// The hook subscribes to the plugin's reconnect notification; keep the
+// listener here so tests can drive reconnect deterministically. `vi.hoisted`
+// because the mock factory below runs before module initializers.
 const harness = vi.hoisted(() => ({
-  listeners: new Set<
-    (event: { agent_id: string; session: string; epoch: number; reason?: string }) => void
-  >(),
+  listeners: new Set<() => void>(),
 }));
 
 vi.mock('../../GitPlugin', () => ({
   gitApi: {
-    onInvalidated: (
-      listener: (event: { agent_id: string; session: string; epoch: number; reason?: string }) => void,
-    ) => {
+    onReconnect: (listener: () => void) => {
       harness.listeners.add(listener);
       return () => {
         harness.listeners.delete(listener);
@@ -76,10 +71,10 @@ function renderGitRequest() {
   return { ...view, load, requests, rendered };
 }
 
-function fireInvalidated(event: GitInvalidatedEvent) {
+function fireReconnect() {
   act(() => {
     for (const listener of harness.listeners) {
-      listener(event);
+      listener();
     }
   });
 }
@@ -268,7 +263,7 @@ describe('useGitRequest single-flight and fences', () => {
     const { result, load, requests } = renderGitRequest();
     expect(load).toHaveBeenCalledTimes(1);
 
-    fireInvalidated({ agent_id: '', session: '', epoch: 0, reason: 'reconnect' });
+    fireReconnect();
     expect(load).toHaveBeenCalledTimes(2);
 
     await act(async () => {
@@ -284,34 +279,4 @@ describe('useGitRequest single-flight and fences', () => {
     expect(result.current).toMatchObject({ data: 'after reconnect', loading: false, error: null });
   });
 
-  it('ignores stale epochs and invalidations for another Session (SC-02)', async () => {
-    const { result, load, requests } = renderGitRequest();
-    expect(load).toHaveBeenCalledTimes(1);
-
-    fireInvalidated({ agent_id: 'agent-1', session: 'session-1', epoch: 1 });
-    expect(load).toHaveBeenCalledTimes(2);
-
-    // A repeated epoch and an invalidation for another Session are not new
-    // reads for this target.
-    fireInvalidated({ agent_id: 'agent-1', session: 'session-1', epoch: 1 });
-    fireInvalidated({ agent_id: 'agent-1', session: 'session-other', epoch: 2 });
-    expect(load).toHaveBeenCalledTimes(2);
-
-    // The read started before the invalidation may not land over the new one.
-    await act(async () => {
-      requests[0].resolve('before invalidation');
-      await requests[0].promise;
-    });
-    expect(result.current).toMatchObject({ data: null, loading: true, error: null });
-    await act(async () => {
-      requests[1].resolve('after invalidation');
-      await requests[1].promise;
-    });
-    expect(result.current).toMatchObject({
-      data: 'after invalidation',
-      loading: false,
-      error: null,
-    });
-    expect(requests).toHaveLength(2);
-  });
 });

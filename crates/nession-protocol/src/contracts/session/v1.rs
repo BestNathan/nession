@@ -772,12 +772,16 @@ pub struct ServerTerminalResizePayload {
 // One-way agent → server reports
 // ============================================================================
 
-/// `server.agent.git-invalidated` — the agent reports that a Session's git
-/// repository may have changed since the last authoritative read (#1008).
+/// `server.agent.git-invalidated` — the retired Agent Git invalidation report
+/// (#1008, retired by #4455).
 ///
-/// One-way, like [`AgentSessionUpdatePayload`]: the server forwards a
-/// notification to web clients and answers nothing. The payload is small and
-/// semantic — it does not carry `RepoStatus`.
+/// Current Agents never send it: package A removed the repository watcher, the
+/// Agent outbox lane and the Web `agent.git.invalidated` push. The Server keeps
+/// the route and this shape for one compatibility window so an Agent binary
+/// from before the change can still deliver its authenticated frame; the
+/// handler consumes it and answers nothing, with no fanout. Remove the route,
+/// handler, catalog entry and this shape once the supported Agent matrix can
+/// no longer contain a producer.
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -26,7 +26,7 @@ vi.mock('../../../GitPlugin', () => ({
     gitUnstage: vi.fn(),
     gitCreateCommit: vi.fn(),
     gitRoot: vi.fn(),
-    onInvalidated: vi.fn(() => () => {}),
+    onReconnect: vi.fn(() => () => {}),
   },
 }));
 

@@ -733,3 +733,147 @@ test('Worktrees marks the Session’s own checkout (#846)', async ({ page }) => 
   await expect(page.getByTestId('git-change-list')).toHaveCount(0);
   await expect(page.getByTestId('git-branch-list')).toHaveCount(0);
 });
+
+// ---- Git Capability V2 A: demand-only freshness (#4455 SC-02) ----
+//
+// `git=demand` is the fixture's demand lifecycle: no timer, no push, no Git
+// invalidation subscription. These tests assert the triggers that remain —
+// mount/entry, a visible depth change, explicit Refresh and transport
+// reconnect — and that unmounted Git (and idle Git) makes no read at all.
+
+type DemandWindow = Window & {
+  fixtureGitDemand?: {
+    counts: () => Record<string, number>;
+    reset: () => void;
+    addUntracked: (path: string) => void;
+    emitConnection: (state: 'connecting' | 'connected' | 'disconnected' | 'reconnecting') => void;
+    statusTarget: () => { agent_id: string; session: string } | null;
+  };
+  fixtureGitSelectSession?: (sessionId: string) => void;
+};
+
+async function demandCounts(page: import('@playwright/test').Page): Promise<Record<string, number>> {
+  return page.evaluate(() => {
+    const control = (window as DemandWindow).fixtureGitDemand;
+    if (!control) {
+      throw new Error('fixtureGitDemand is not installed');
+    }
+    return control.counts();
+  });
+}
+
+async function demandReset(page: import('@playwright/test').Page): Promise<void> {
+  await page.evaluate(() => {
+    (window as DemandWindow).fixtureGitDemand?.reset();
+  });
+}
+
+async function demandAddUntracked(
+  page: import('@playwright/test').Page,
+  path: string,
+): Promise<void> {
+  await page.evaluate((value) => {
+    (window as DemandWindow).fixtureGitDemand?.addUntracked(value);
+  }, path);
+}
+
+async function demandEmitConnection(
+  page: import('@playwright/test').Page,
+  state: 'connecting' | 'connected' | 'disconnected' | 'reconnecting',
+): Promise<void> {
+  await page.evaluate((value) => {
+    (window as DemandWindow).fixtureGitDemand?.emitConnection(value);
+  }, state);
+}
+
+async function demandStatusTarget(
+  page: import('@playwright/test').Page,
+): Promise<{ agent_id: string; session: string } | null> {
+  return page.evaluate(() => (window as DemandWindow).fixtureGitDemand?.statusTarget() ?? null);
+}
+
+test('Git reads on open, depth change, Refresh and reconnect only (#4455 SC-02)', async ({
+  page,
+}) => {
+  await page.goto('/#/fixture/workspace?capability=git&git=demand');
+  await page.getByTestId('git-change-list').waitFor();
+
+  // Opening Git is the request. Nothing else has been read yet.
+  await expect.poll(async () => (await demandCounts(page))['git.status'] ?? 0).toBe(1);
+
+  // A visible depth change reads that depth, not every depth.
+  await page.getByRole('tab', { name: 'History' }).click();
+  await expect(page.getByTestId('git-commit-row').first()).toBeVisible();
+  await expect.poll(async () => (await demandCounts(page))['git.log'] ?? 0).toBe(1);
+  expect((await demandCounts(page))['git.status'], 'a depth change does not re-read status').toBe(1);
+
+  // Returning to Changes does not re-read the status hook that never unmounted.
+  await page.getByRole('tab', { name: 'Changes' }).click();
+  await page.getByTestId('git-change-list').waitFor();
+  expect((await demandCounts(page))['git.status']).toBe(1);
+
+  // Explicit Refresh is one more authoritative read.
+  await page.getByTestId('git-refresh').click();
+  await expect.poll(async () => (await demandCounts(page))['git.status'] ?? 0).toBe(2);
+
+  // A transport reconnect re-reads the visible target. The initial connect is
+  // not a reconnect, so only the disconnected→connected transition counts.
+  await demandEmitConnection(page, 'disconnected');
+  await demandEmitConnection(page, 'connected');
+  await expect.poll(async () => (await demandCounts(page))['git.status'] ?? 0).toBe(3);
+
+  // Nothing reads on its own after the triggers have settled. The wait
+  // exceeds the former 5 s polling cadence, so a re-added timer would show.
+  const settled = await demandCounts(page);
+  await page.waitForTimeout(6000);
+  expect(await demandCounts(page), 'idle Git makes no background request').toEqual(settled);
+});
+
+test('leaving Git stops reads; a terminal change appears at the next explicit read (#4455 SC-02)', async ({
+  page,
+}) => {
+  // The Web fixture's active capability is fixed by the route, so its tool
+  // buttons cannot unmount Git. The App fixture owns tool selection as state,
+  // which is the surface that can leave a capability without a reload. The
+  // demand surface stays installed across the switch, so its counters survive.
+  await page.goto('/#/fixture/app?git=demand');
+  await page.getByTestId('app-header-workspace').first().click();
+  await page.getByTestId('workspace-tool-git').click();
+  await page.getByTestId('git-change-list').waitFor();
+
+  // Leave the capability: the workspace unmounts its Git view.
+  await demandReset(page);
+  await page.getByTestId('workspace-tool-files').click();
+  await expect(page.getByTestId('git-change-list')).toHaveCount(0);
+
+  // A change made while Git is not visible is not pushed anywhere. The fixture
+  // stands in for a terminal-side edit; there is no invalidation event and the
+  // Agent has no watcher, so the only possible read is an explicit one.
+  await demandAddUntracked(page, 'from-terminal.txt');
+  await page.waitForTimeout(6000);
+  expect(await demandCounts(page), 'unmounted Git makes no request').toEqual({});
+
+  // Re-entry is an explicit demand read, and it sees the changed repository.
+  await page.getByTestId('workspace-tool-git').click();
+  await page.getByTestId('git-change-list').waitFor();
+  await expect(
+    page.getByTestId('git-row-untracked').filter({ hasText: 'from-terminal.txt' }),
+  ).toBeVisible();
+  expect((await demandCounts(page))['git.status']).toBe(1);
+});
+
+test('a target change reads the new Session, not the old one (#4455 SC-02)', async ({ page }) => {
+  await page.goto('/#/fixture/workspace?capability=git&git=demand');
+  await page.getByTestId('git-change-list').waitFor();
+  await demandReset(page);
+
+  await page.evaluate(() => {
+    (window as DemandWindow).fixtureGitSelectSession?.('devbox-01:design-system');
+  });
+
+  await expect.poll(async () => (await demandCounts(page))['git.status'] ?? 0).toBe(1);
+  expect(await demandStatusTarget(page)).toEqual({
+    agent_id: 'devbox-01',
+    session: 'devbox-01:design-system',
+  });
+});

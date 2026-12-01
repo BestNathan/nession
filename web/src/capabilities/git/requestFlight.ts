@@ -57,13 +57,6 @@ export interface GitRequestState<T> {
   error: string | null;
 }
 
-export interface GitInvalidationLike {
-  agent_id: string;
-  session: string;
-  epoch: number;
-  reason?: string;
-}
-
 interface Flight {
   key: string;
   generation: number;
@@ -89,7 +82,6 @@ export class GitRequestFlight<T> {
   private target: GitRequestTarget | null = null;
   private generation = 0;
   private requestSequence = 0;
-  private lastInvalidationEpoch = 0;
   private flight: Flight | null = null;
   private trailing: TrailingDemand | null = null;
   private mounted = true;
@@ -127,7 +119,6 @@ export class GitRequestFlight<T> {
     this.flight = null;
     this.trailing = null;
     this.requestSequence += 1;
-    this.lastInvalidationEpoch = 0;
     this.sink.publish({ data: null, loading: Boolean(target), error: null });
     if (target) {
       void this.run(forGeneration);
@@ -160,25 +151,14 @@ export class GitRequestFlight<T> {
   }
 
   /**
-   * An invalidation or reconnect asks for a fresh context. The old flight is
-   * detached (its answer cannot publish) and a new read starts.
+   * A transport reconnect asks for a fresh read of the visible target. The
+   * old flight is detached (its answer cannot publish) and a new read starts;
+   * an unmounted or target-less hook does nothing.
    */
-  invalidated(event: GitInvalidationLike): void {
-    const current = this.target;
-    if (!current) {
+  reconnect(): void {
+    if (!this.target) {
       return;
     }
-    if (event.reason === 'reconnect') {
-      this.restart();
-      return;
-    }
-    if (event.agent_id !== current.agent_id || event.session !== current.session) {
-      return;
-    }
-    if (event.epoch <= this.lastInvalidationEpoch) {
-      return;
-    }
-    this.lastInvalidationEpoch = event.epoch;
     this.restart();
   }
 
