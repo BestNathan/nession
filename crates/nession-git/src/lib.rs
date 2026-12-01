@@ -14,8 +14,13 @@
 //! and [`runtime`] for what serves them.
 //!
 //! - [`protocol`] — the typed requests, responses and `ProtocolDescriptor`s.
+//! - [`execution`] — the Agent-authorized execution context a command binds to
+//!   (#4457): Session instance, active Pane, backend, working directory and
+//!   approved environment. A Sandbox context is refused, never downgraded.
 //! - [`runtime::cmd`] — the only place a `git` process is spawned: explicit
 //!   `-C`, scrubbed environment, timeout, mutating subcommands refused.
+//! - [`runtime::context`] — Git-native repository discovery plus the
+//!   execution/physical resource identity caches and mutation locks use.
 //! - [`runtime::security`] — path and byte boundaries; the client may name a
 //!   relative path inside the repository and nothing else.
 //! - [`runtime::status`] — `--porcelain=v2` parsing, including unmerged
@@ -41,6 +46,7 @@
 //! a tmux server and the agent never spawns git.
 
 pub mod agent;
+pub mod execution;
 pub mod invalidation;
 pub mod protocol;
 pub mod runtime;
@@ -56,7 +62,13 @@ pub use runtime::{
 
 pub use agent::{GitAgentExtension, WorkdirResolver};
 pub use cmd::{GitCmd, GitOutput};
-pub use context::{GitRemote, RepositoryContext};
+pub use context::{
+    GitRemote, PathIdentity, RepositoryContext, RepositoryFileIdentity, RepositoryResourceIdentity,
+};
+pub use execution::{
+    ContextUnavailable, ExecutionBackend, ExecutionContextResolver, ExecutionIdentity,
+    ExecutionToolchain, SandboxExecution, SessionExecution, ToolchainSource,
+};
 
 // The wire shapes come from `protocol/`, not from the module of the same name
 // under `runtime/`. Those modules now hold only what *does* something with

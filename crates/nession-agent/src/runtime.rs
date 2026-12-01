@@ -796,16 +796,21 @@ pub fn compose_providers(
     claude_mcp_host: McpHostContext,
     claude_activity: Arc<ClaudeActivityProvider>,
 ) -> Result<Arc<ExtensionRegistry>> {
-    // #750/#1290. The resolver is what keeps Git and GitHub inside the
-    // Session's own working directory: the client names a session, never a
-    // path. Both providers share the one injected resolver.
-    let workdir: Arc<dyn nession_git::WorkdirResolver> =
-        Arc::new(TmuxWorkdirResolver::new(Arc::clone(&tmux)));
+    // #750/#1290/#4457. The resolver is what keeps Git and GitHub inside the
+    // Session's own authorized execution: the client names a session, never a
+    // path. Both providers share the one injected resolver, which is the only
+    // thing that can see tmux, the Sandbox runtime and the Environment Binding.
     // #4080. Session-addressed providers resolve values through the Session's
     // Environment Binding (explicit overrides) before the Agent baseline. The
-    // Agent owns both halves, so it supplies the one boundary they share.
+    // Agent owns both halves, so it supplies the one boundary they share; the
+    // execution resolver materializes those overrides into its snapshot.
     let session_env: Arc<dyn nession_common::session_env::SessionEnvironment> =
         Arc::new(AgentSessionEnvironment::new(Arc::clone(&tmux)));
+    let execution: Arc<dyn nession_git::ExecutionContextResolver> =
+        Arc::new(crate::git_execution::TmuxExecutionContextResolver::new(
+            Arc::clone(&tmux),
+            Arc::clone(&session_env),
+        ));
     let extensions: Vec<Box<dyn AgentExtension>> = vec![
         // #1005. The context is what lets this provider resolve a Session's cwd
         // and whether Claude is running in it — the agent owns session
@@ -816,20 +821,20 @@ pub fn compose_providers(
                 .with_mcp_host(claude_mcp_host)
                 .with_claude_activity(claude_activity),
         ))),
-        Box::new(GitAgentExtension::new(
-            "git",
-            Arc::clone(&workdir),
-            Arc::clone(&session_env),
-        )),
+        // #4457. The provider binds every Git command to the Agent-resolved
+        // execution; a Sandbox execution is refused rather than downgraded to
+        // host Git.
+        Box::new(GitAgentExtension::new("git", Arc::clone(&execution))),
         // #1290. One Git capability, two providers: local Git and the
         // read-only GitHub hosting context. The transport is credential-free
         // at composition; each Session-addressed request selects the
         // credential its Session binding (or the Agent baseline) provides
         // (#4080). An absent credential is an honest unavailable state, not a
-        // startup failure.
+        // startup failure. A Sandbox execution is explicitly unavailable
+        // rather than using host network (#4457).
         Box::new(GithubAgentExtension::new(
             "git",
-            workdir,
+            execution,
             Arc::new(GithubClient::api_transport()),
             session_env,
         )),

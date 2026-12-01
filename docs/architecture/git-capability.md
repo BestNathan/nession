@@ -19,34 +19,96 @@ Git capability
 ## Ownership
 
 - **`nession-git`** stays GitHub-agnostic. `GitCmd` is the only place a `git`
-  process is spawned; it also exposes the repository context the hosting
-  resolver consumes (work-tree root, current branch, upstream, configured
-  remotes). There is no second Git subprocess path. Every Session-addressed
-  child receives the Session's explicit Environment Binding values on top of
-  the inherited Agent environment (#4080); the fixed repository-variable
-  scrubs and prompt/locale policy still win over any binding.
+  process is spawned; it binds every Session-addressed command to the
+  Agent-resolved execution and exposes the repository context the hosting
+  resolver consumes (work-tree root, Git directories, index identity, HEAD,
+  branch, upstream, configured remotes). There is no second Git subprocess
+  path. Every Session-addressed child receives the Session's explicit
+  Environment Binding values on top of the inherited Agent environment (#4080);
+  the fixed repository-variable scrubs and prompt/locale policy still win over
+  any binding.
 - **`nession-github`** owns GitHub host identity, remote URL parsing, the typed
   read client, authentication availability, API normalization, budgets and
   failure codes. It does not spawn git, touch tmux, or import Web/Workspace
   concepts. Its credential is selected per Session-addressed request, not
-  frozen when the Agent composes the provider (#4080).
-- **`nession-agent`** owns the Session's live working directory and its
-  Environment Binding. It injects a `WorkdirResolver` into both providers and
-  supplies the shared session environment boundary they consume; the client
-  never names a path or a credential.
+  frozen when the Agent composes the provider (#4080). Its cache key is scoped
+  to the resolved execution generation and physical repository identity.
+- **`nession-agent`** owns the Session's authorized execution context: the full
+  routed Session id, durable tmux instance, active Pane and root process, the
+  verified Sandbox execution that owns the Pane (reusing #3124's runtime), the
+  working directory and the materialized Environment Binding values. It injects
+  one `ExecutionContextResolver` into both providers; the client never names a
+  path, an execution or a credential. The older `WorkdirResolver` remains only
+  for the retiring invalidation watcher (#1008/#4455) and is not an
+  authorization boundary.
 - **`nession-server`** only relays typed calls and enforces caller/Session
   routing. It holds no GitHub credential and does not interpret GitHub APIs.
 - **Web** presents both providers under `web/src/capabilities/git/`. The
   transport plugin `github` is not a Product Capability: there is no GitHub
   Capsule item and no global GitHub surface.
 
+## Execution context and repository identity (#4457)
+
+A working directory is not an authorization. A Session Pane can run inside a
+verified Sandbox with a different rootfs, mount namespace, PID view, network
+and toolchain; the same visible path (`/workspace`) can name different
+physical repositories in two executions. Providers therefore bind every
+command to an Agent-resolved `SessionExecution`:
+
+```text
+authorized Session id
+  → tmux instance + active Pane + Pane root process
+  → tracked verified Sandbox execution (or Native)
+  → working directory in that execution
+  → materialized Session environment overrides (#4080) + toolchain identity
+  → immutable generation
+```
+
+- **Native** is the unchanged host path: the resolved directory is a host
+  path and host Git is the execution's toolchain.
+- **Sandbox** resolves truthfully to its execution identity and is then refused
+  by `GitCmd::bind` with `sandbox_execution_unsupported`. There is no approved
+  in-Sandbox command executor yet, and running host Git on the visible path is
+  the fallback the contract forbids. `nession-github` reports the same
+  explicit unavailability and never uses the host network; actual Linux
+  isolated execution is Pending until the existing Sandbox runner/bridge grows
+  an approved executor.
+- A tracked execution whose instance does not match the Session's current
+  instance is `session_instance_stale` and refuses; it is never downgraded to
+  Native.
+- Reads revalidate the generation before publishing; mutations revalidate after
+  the resource lock and before executing. A changed execution answers
+  `execution_context_changed` instead of a stale success.
+
+Git-native discovery in the bound execution yields the worktree root, absolute
+`git_dir` and `common_git_dir`, index file identity, HEAD, branch, upstream and
+remotes. Execution identity (Session/instance/Pane/generation/backend/
+toolchain) and physical repository identity (canonical directories plus
+device/inode, index identity) are distinct facts:
+
+- `RepositoryContext::cache_identity()` scopes provider caches to both, so two
+  Sessions on one repository — or a rebuilt checkout — never share an answer.
+- `RepositoryContext::lock_key()` is the physical resource key mutation
+  ordering uses. Two executions that merely share a visible path never share
+  it; two Native Sessions on the same physical repository do (intended).
+- Nested cwd and linked worktrees are supported (`git_dir` differs from
+  `common_git_dir`); bare repositories and non-repositories are explicit
+  "not a work tree" answers rather than fabricated contexts. Remote URLs are
+  credential-stripped before any key or credential is derived.
+
 ## Repository identity
 
 ```text
-Authorized Agent+Session → live cwd → GitCmd repository context
-  → branch / upstream / remotes → selected GitHub remote
+Authorized Agent+Session execution context
+  → live Pane cwd + GitCmd repository context
+  → branch / upstream / remotes
+  → selected GitHub remote
   → { host, owner, repo, remote_name, branch? }
 ```
+
+A GitHub read is available only for a Native resolved execution in this slice;
+a Sandbox execution is an explicit `client_unavailable`, never a host-network
+fallback.
 
 Remote selection: the current branch's upstream remote if it is a valid GitHub
 remote → `origin` if valid → the sole valid GitHub remote → otherwise a typed
@@ -132,7 +194,8 @@ support and per-host credentials are explicit future work.
 - No interval polling. A depth reads on entry, explicit Refresh, or filter/page
   change; hidden depths are unmounted.
 - A short-lived (15 s), bounded (128-entry), auth-scoped in-memory cache dedups
-  identical reads and in-flight requests. Its key includes Session, resolved
+  identical reads and in-flight requests. Its key includes the resolved
+  execution generation, repository context cache identity, resolved
   remote/repository/branch, auth fingerprint, operation and parameters. It is
   never persisted and never shared across identities. Explicit Refresh bypasses
   the cache read.

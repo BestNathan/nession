@@ -53,7 +53,7 @@ pub async fn read(cmd: &GitCmd, root: &Path) -> anyhow::Result<SnapshotState> {
         )
         .await?;
     let parsed = status::parse(&out.stdout)?;
-    let head = head_from_status(&out.stdout);
+    let head = status::head_from_status(&out.stdout);
 
     let mut hasher = Sha256::new();
     feed(&mut hasher, "snapshot", b"nession-git/v1");
@@ -141,21 +141,6 @@ fn feed(hasher: &mut Sha256, label: &str, value: &[u8]) {
     hasher.update((value.len() as u64).to_le_bytes());
     hasher.update(value);
     hasher.update([0u8]);
-}
-
-/// `# branch.oid <id>` from porcelain v2, with `(initial)` meaning unborn.
-fn head_from_status(raw: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(raw);
-    text.split('\0').find_map(|record| {
-        record.strip_prefix("# branch.oid ").and_then(|oid| {
-            let oid = oid.trim();
-            if oid == "(initial)" || oid.is_empty() {
-                None
-            } else {
-                Some(oid.to_string())
-            }
-        })
-    })
 }
 
 /// A stable spelling of one path's filesystem identity.
