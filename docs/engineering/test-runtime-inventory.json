@@ -1525,7 +1525,7 @@
       "file": "crates/nession-git/src/agent.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1432
+      "line": 1481
     },
     {
       "file": "crates/nession-git/src/execution.rs",
@@ -1645,7 +1645,7 @@
       "file": "crates/nession-git/src/runtime/cmd.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1006
+      "line": 1017
     },
     {
       "file": "crates/nession-git/src/runtime/coalesce.rs",
@@ -1663,7 +1663,7 @@
       "file": "crates/nession-git/src/runtime/context.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 550
+      "line": 560
     },
     {
       "file": "crates/nession-git/src/runtime/diff.rs",
@@ -14171,15 +14171,6 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1588,
-      "kind": "process-spawn",
-      "effect": "execute",
-      "disposition": "test-runtime-root",
-      "reference": "let mut running = tokio::spawn(async move { cmd.run(&[\"status\"], 1024).await });",
-      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
-    },
-    {
-      "file": "crates/nession-git/src/runtime/cmd.rs",
       "line": 1618,
       "kind": "process-spawn",
       "effect": "execute",
@@ -14189,7 +14180,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1634,
+      "line": 1648,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14198,7 +14189,16 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1708,
+      "line": 1664,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let mut running = tokio::spawn(async move { cmd.run(&[\"status\"], 1024).await });",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-git/src/runtime/cmd.rs",
+      "line": 1738,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14207,7 +14207,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1714,
+      "line": 1744,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14216,7 +14216,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1720,
+      "line": 1750,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14225,7 +14225,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1730,
+      "line": 1760,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14234,7 +14234,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1744,
+      "line": 1774,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14243,7 +14243,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1759,
+      "line": 1789,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14252,7 +14252,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1769,
+      "line": 1799,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14261,7 +14261,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1917,
+      "line": 1947,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14315,7 +14315,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/context.rs",
-      "line": 575,
+      "line": 585,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

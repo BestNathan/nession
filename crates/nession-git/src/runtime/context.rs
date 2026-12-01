@@ -387,7 +387,7 @@ pub async fn read(cmd: &GitCmd) -> Result<Option<RepositoryContext>> {
         }
         // `symbolic-ref -q` exits 1 for a detached HEAD: that is an answer,
         // not a failed read. Any other failure still propagates.
-        Err(err) if err.to_string().contains("exit status: 1") => None,
+        Err(err) if is_detached_head(&err) => None,
         Err(err) => return Err(err),
     };
     let upstream = match branch.as_deref() {
@@ -427,6 +427,16 @@ pub async fn read(cmd: &GitCmd) -> Result<Option<RepositoryContext>> {
         execution: execution.identity(),
         resource: directories.resource,
     }))
+}
+
+/// Whether a failed `symbolic-ref -q HEAD` is the detached-HEAD answer.
+///
+/// `-q` exits 1 for a detached HEAD. The exact status token is required: a
+/// substring match on `"exit status: 1"` would also match git's usual fatal
+/// code 128 (`"exit status: 128"`), turning a failed repository read into a
+/// valid "detached" identity.
+fn is_detached_head(error: &anyhow::Error) -> bool {
+    error.to_string().contains("(exit status: 1):")
 }
 
 /// The configured upstream of one local branch, as a bounded ref query.
@@ -631,6 +641,31 @@ mod tests {
         assert!(context.git_dir.ends_with(".git"));
         assert_eq!(context.git_dir, context.common_git_dir);
         assert_eq!(context.root, context.resource.worktree.path);
+    }
+
+    /// Only the real detached-HEAD exit (status 1) is an answer; a fatal
+    /// status such as 128 must stay a failed read.
+    #[test]
+    fn only_exit_status_one_is_a_detached_head_answer() {
+        let detached = anyhow::anyhow!("`git symbolic-ref -q HEAD` failed (exit status: 1): ");
+        assert!(is_detached_head(&detached));
+        let fatal = anyhow::anyhow!(
+            "`git symbolic-ref -q HEAD` failed (exit status: 128): fatal: bad object HEAD"
+        );
+        assert!(!is_detached_head(&fatal));
+        let missing = anyhow::anyhow!("failed to spawn `git symbolic-ref -q HEAD`");
+        assert!(!is_detached_head(&missing));
+    }
+
+    #[tokio::test]
+    async fn a_detached_head_answers_no_branch_but_keeps_the_head_object() {
+        let dir = repository();
+        git(dir.path(), &["checkout", "-q", "--detach"]);
+        let execution = native_execution(dir.path(), "agent1:s");
+        let cmd = GitCmd::bind(execution, "git").unwrap();
+        let context = read(&cmd).await.unwrap().unwrap();
+        assert_eq!(context.branch, None);
+        assert!(context.head.is_some());
     }
 
     #[tokio::test]

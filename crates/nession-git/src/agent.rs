@@ -398,6 +398,48 @@ impl PreparedTarget {
     }
 }
 
+/// A mutation deadline reached before any command ran: an honest refusal.
+///
+/// The message must never claim an outcome: no mutating command was spawned.
+fn mutation_deadline_failure() -> GitFailure {
+    GitFailure::Unavailable {
+        reason: "timeout".to_string(),
+        message: "The git mutation deadline expired while waiting for its repository \
+                  resources; nothing was applied."
+            .to_string(),
+    }
+}
+
+/// Await one resolver/ownership step no later than the admitted deadline.
+///
+/// The mutation deadline covers queueing, not only subprocesses (#4456).
+/// Awaiting the resolver without it would let an admitted operation outlive
+/// its budget while still holding an outstanding-operation permit.
+async fn before_mutation_deadline<T>(
+    deadline: tokio::time::Instant,
+    future: impl Future<Output = Result<T, GitFailure>>,
+) -> Result<T, GitFailure> {
+    match tokio::time::timeout_at(deadline, future).await {
+        Ok(outcome) => outcome,
+        Err(_) => Err(mutation_deadline_failure()),
+    }
+}
+
+/// Acquire one repository lock no later than the admitted deadline.
+///
+/// The lock is contended only by mutations, and the waiter may have been
+/// admitted after the holder; waiting for it past the waiter's own deadline
+/// would keep an outstanding-operation slot busy after its request was due.
+async fn lock_before(
+    lock: Arc<tokio::sync::Mutex<()>>,
+    deadline: tokio::time::Instant,
+) -> Result<tokio::sync::OwnedMutexGuard<()>, MutationReadyError> {
+    match tokio::time::timeout_at(deadline, lock.lock_owned()).await {
+        Ok(guard) => Ok(guard),
+        Err(_) => Err(MutationReadyError::Failure(mutation_deadline_failure())),
+    }
+}
+
 /// Refuse to publish a result whose admitted execution is no longer current.
 ///
 /// One revalidation per coalesced flight covers every caller that joined it:
@@ -632,7 +674,10 @@ impl GitAgentExtension {
         session: &str,
         operation: Arc<GitOperation>,
     ) -> Result<MutationTarget, GitFailure> {
-        let execution = self.resolve_execution(session).await?;
+        // Resolving the execution is part of the mutation's one absolute
+        // deadline, not work before it: admission already happened (#4456).
+        let execution =
+            before_mutation_deadline(operation.deadline(), self.resolve_execution(session)).await?;
         let cmd = GitCmd::bind(execution.clone(), self.bin.clone())?
             .with_operation(operation)
             .with_availability(Arc::clone(&self.availability))
@@ -673,15 +718,19 @@ impl GitAgentExtension {
         operation: &Arc<GitOperation>,
         needs_common_dir: bool,
     ) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, MutationReadyError> {
+        let deadline = operation.deadline();
         let mut guards = Vec::new();
         if needs_common_dir {
             let lock = self.repository_lock(&common_lock_key(target));
-            guards.push(lock.lock_owned().await);
+            guards.push(lock_before(lock, deadline).await?);
         }
         let lock = self.repository_lock(&target.directories.resource.lock_key());
-        guards.push(lock.lock_owned().await);
+        guards.push(lock_before(lock, deadline).await?);
 
-        let current = self.resolve_execution(session).await?;
+        // The post-lock revalidation is inside the same deadline. A resolver
+        // that stalls while the guards are held must not keep a waiter past
+        // its own budget (nor this request past its own).
+        let current = before_mutation_deadline(deadline, self.resolve_execution(session)).await?;
         if !current.same_authority(&target.execution) {
             // The execution contract (#4457) owns this answer: a successor
             // instance/Pane is a typed unavailable, not a repository change.
@@ -1432,6 +1481,64 @@ fn operation_for(command: &str) -> Option<TelemetryOperation> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #4456 review: waiting for the repository lock is inside the mutation's
+    /// one absolute deadline, not an unbounded await holding an admitted
+    /// operation slot.
+    #[tokio::test]
+    async fn a_repository_lock_wait_is_bounded_by_the_mutation_deadline() {
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let held = Arc::clone(&lock).lock_owned().await;
+        let started = std::time::Instant::now();
+
+        let outcome = lock_before(
+            Arc::clone(&lock),
+            tokio::time::Instant::now() + std::time::Duration::from_millis(50),
+        )
+        .await;
+
+        match outcome {
+            Err(MutationReadyError::Failure(GitFailure::Unavailable { reason, message })) => {
+                assert_eq!(reason, "timeout");
+                assert!(message.contains("nothing was applied"), "{message}");
+            }
+            _ => panic!("a held lock must produce the typed deadline refusal"),
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "the lock wait must stop at its deadline, took {:?}",
+            started.elapsed()
+        );
+        drop(held);
+    }
+
+    /// #4456 review: a stalled resolver is inside the same deadline, so it
+    /// cannot outlive the admitted operation while holding its permit.
+    #[tokio::test]
+    async fn a_stalled_resolver_is_bounded_by_the_mutation_deadline() {
+        let started = std::time::Instant::now();
+        let outcome = before_mutation_deadline(
+            tokio::time::Instant::now() + std::time::Duration::from_millis(50),
+            async {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                Ok::<(), GitFailure>(())
+            },
+        )
+        .await;
+
+        match outcome {
+            Err(GitFailure::Unavailable { reason, message }) => {
+                assert_eq!(reason, "timeout");
+                assert!(message.contains("nothing was applied"), "{message}");
+            }
+            _ => panic!("a stalled resolver must produce the typed deadline failure"),
+        }
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "the resolver wait must stop at its deadline, took {:?}",
+            started.elapsed()
+        );
+    }
 
     /// Every contract's wire type, with the id it is supposed to strip to.
     fn contracts() -> Vec<(&'static str, &'static str)> {

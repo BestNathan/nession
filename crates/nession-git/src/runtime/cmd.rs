@@ -130,11 +130,18 @@ const READ_ONLY_SUBCOMMANDS: [&str; 15] = [
 /// argument decides, and only the forms named here are reads: anything else
 /// fails closed rather than open.
 ///
-/// `remote` is the same shape and the same danger: `git remote add` and
-/// `git remote set-url` are writes, and the provider only ever asks for `-v`.
+/// `remote` is deliberately *not* here: `git remote -v add origin <url>`
+/// dispatches the trailing subcommand even after `-v`, so a prefix check would
+/// admit a write. It has an exact-argv admission below, like `symbolic-ref`.
+const READ_ONLY_SUBCOMMAND_FORMS: [(&str, &[&str]); 1] = [("worktree", &["list"])];
+
+/// The one admitted `remote` invocation.
 ///
-const READ_ONLY_SUBCOMMAND_FORMS: [(&str, &[&str]); 2] =
-    [("worktree", &["list"]), ("remote", &["-v"])];
+/// `git remote -v` prints the configured remotes, but
+/// `git remote -v add origin <url>` still runs `add` — the `-v` is not a
+/// terminator. Only the exact two-token read is admitted; every additional
+/// token fails closed.
+const REMOTE_READ_FORM: [&str; 2] = ["remote", "-v"];
 
 /// The one admitted `symbolic-ref` invocation.
 ///
@@ -498,8 +505,8 @@ impl GitCmd {
 
             // The other half of the same guarantee. A subcommand whose name is
             // also a write is only a read in the listed forms; `worktree add`
-            // and `remote add` reach here with the first word only, which the
-            // check above cannot see.
+            // reaches here with the first word only, which the check above
+            // cannot see.
             if let Some((_, forms)) = READ_ONLY_SUBCOMMAND_FORMS
                 .iter()
                 .find(|(name, _)| *name == subcommand)
@@ -513,8 +520,12 @@ impl GitCmd {
                 }
             }
 
+            // `remote -v <subcommand>` still runs the subcommand, and
             // `symbolic-ref` can write with a trailing ref argument even after
-            // `-q`, so its admitted read is one exact argv, not a form prefix.
+            // `-q`. Their admitted reads are exact argvs, not form prefixes.
+            if subcommand == "remote" && args != REMOTE_READ_FORM.as_slice() {
+                anyhow::bail!("refusing `git remote {args:?}`: only `git remote -v` is a read");
+            }
             if subcommand == "symbolic-ref" && args != SYMBOLIC_REF_READ_FORM.as_slice() {
                 anyhow::bail!(
                     "refusing `git symbolic-ref {args:?}`: only `git symbolic-ref -q HEAD` is a read"
@@ -1084,16 +1095,35 @@ mod tests {
         }
     }
 
+    /// `git remote -v <subcommand>` still dispatches the subcommand, so the
+    /// read admission is the exact two-token argv, not a `-v` prefix.
     #[test]
-    fn the_other_two_sided_subcommand_is_read_only_only_as_its_listed_form() {
+    fn remote_is_read_only_as_the_exact_listing() {
         assert!(guard(&["remote", "-v"]).is_ok());
         for args in [
             vec!["remote", "add", "origin", "https://example.com/r.git"],
             vec!["remote", "set-url", "origin", "https://example.com/x.git"],
             vec!["remote", "remove", "origin"],
             vec!["remote"],
+            // The trailing subcommand after `-v` is a real dispatch: without
+            // the exact-argv check these would write `.git/config`.
+            vec!["remote", "-v", "add", "origin", "https://example.com/r.git"],
+            vec![
+                "remote",
+                "-v",
+                "set-url",
+                "origin",
+                "https://example.com/x.git",
+            ],
+            vec!["remote", "-v", "remove", "origin"],
+            vec!["remote", "-v", "rename", "origin", "upstream"],
+            vec!["remote", "-v", "get-url", "origin"],
         ] {
-            assert!(guard(&args).is_err(), "expected {args:?} to be refused");
+            let error = guard(&args).expect_err("expected a remote write to be refused");
+            assert!(
+                error.to_string().contains("only `git remote -v` is a read"),
+                "the refusal should name the exact read form, got: {error}"
+            );
         }
     }
 
