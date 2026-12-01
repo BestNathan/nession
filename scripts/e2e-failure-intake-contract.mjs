@@ -102,8 +102,13 @@ function selfTest() {
   assert.equal(verifyFullRegressionFailure({ ...input, run: { ...run, head_sha: target,
     event: 'workflow_dispatch', name: 'Convergence Full main@'+target,
     display_title: 'Convergence Full main@'+target } }).status, 'AUTHENTICATED_CANDIDATE');
+  assert.equal(verifyFullRegressionFailure({ ...input, run: { ...run, head_sha: target,
+    event: 'workflow_dispatch', name: 'Manual Admission main@'+target,
+    display_title: 'Manual Admission main@'+target } }).status, 'AUTHENTICATED_CANDIDATE');
   for (const title of ['Convergence Full staging@'+target,
-    'Comment E2E #1 comment:2']) {
+    'Comment E2E #1 comment:2',
+    'Manual Admission staging@'+target,
+    'Manual Admission main@'+'c'.repeat(40)]) {
     assert.equal(verifyFullRegressionFailure({ ...input, run: { ...run,
       event: 'workflow_dispatch', name: title, display_title: title } }).status,
     'INELIGIBLE');

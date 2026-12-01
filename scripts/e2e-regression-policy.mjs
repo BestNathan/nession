@@ -95,7 +95,10 @@ export const FULL_WORKFLOW_NAME='E2E / Full Regression';
 // name. The dynamic title is the only REST evidence of the dispatch target:
 // `head_branch` stays `main` for every workflow_dispatch because it describes
 // the workflow-definition ref, not the ref/PR the Full suite runs against.
-const FULL_TARGET_TITLE=/^(Convergence Full|Full Regression) ([^@\s]+)@([0-9a-f]{40}|tip)$/;
+// `Manual Admission main@<sha>` is the explicit trusted fallback for the
+// unreliable schedule. It reuses this same policy and is bound to the exact
+// dispatch SHA; it is a manual Main Full, never a forged schedule receipt.
+const FULL_TARGET_TITLE=/^(Convergence Full|Full Regression|Manual Admission) ([^@\s]+)@([0-9a-f]{40}|tip)$/;
 const COMMENT_FULL_TITLE=/^Comment E2E #[1-9][0-9]* comment:[1-9][0-9]*$/;
 const ACTIVE_FULL_JOB_STATUSES=new Set(['pending','queued','in_progress','waiting','requested']);
 const COMPLETED_FULL_JOB_CONCLUSIONS=new Set(
@@ -139,6 +142,13 @@ export function parseFullRunTarget(run){
     if(kind!=='Full Regression'||ref!=='main'||targetSha===null||targetSha!==run.head_sha)
       throw Error('conflicting '+run.event+' Full run target evidence for workflow run '+run?.id);
     return {event:run.event,target:'main',ref,targetSha,legacy:false};
+  }
+  // Explicit manual admission is Main-only and bound to the dispatch SHA.
+  // Never treat a malformed/staging manual-admission title as a Main source.
+  if(kind==='Manual Admission'){
+    if(ref!=='main'||targetSha===null||targetSha!==run.head_sha)
+      throw Error('conflicting manual admission Full run target evidence for workflow run '+run?.id);
+    return {event:run.event,target:'main',ref,targetSha,legacy:false,manualAdmission:true};
   }
   // workflow_dispatch: only an exact `main` target is Main cadence/manual
   // evidence. Convergence to any other branch and comment-routed PR E2E are
@@ -484,6 +494,49 @@ async function historySelfTest(){
     mkDispatch(943,'Full Regression main@'+sha)).target,'main');
   assert.throws(()=>parseFullRunTarget(mkDispatch(945,'Convergence Full main@tip')),
     /must bind an immutable SHA/);
+
+  // Explicit manual admission (#4042 fallback): Main-only, dispatch-SHA bound,
+  // overlap evidence but never schedule cadence.
+  assert.deepEqual(parseFullRunTarget(mkDispatch(947,'Manual Admission main@'+sha)),
+    {event:'workflow_dispatch',target:'main',ref:'main',targetSha:sha,
+      legacy:false,manualAdmission:true});
+  assert.throws(()=>parseFullRunTarget(mkDispatch(948,'Manual Admission staging@'+otherSha)),
+    /conflicting manual admission Full run target evidence/);
+  assert.throws(()=>parseFullRunTarget(mkDispatch(949,'Manual Admission main@tip')),
+    /conflicting manual admission Full run target evidence/);
+  assert.throws(()=>parseFullRunTarget(
+    mkDispatch(950,'Manual Admission main@'+'b'.repeat(40))),
+    /conflicting manual admission Full run target evidence/);
+  await assert.rejects(()=>inspectRuns([{...mkRun(953),
+    name:'Manual Admission main@'+sha,
+    display_title:'Manual Admission main@'+sha}],954),
+    /conflicting schedule Full run target evidence/);
+
+  const manualAdmissionActive=mkDispatch(955,'Manual Admission main@'+sha,'in_progress');
+  const manualAdmission=await inspectMainFullHistory({repo:REPO,currentRunId:956,
+    get:async(requestPath)=>{
+      const url=new URL(requestPath,'https://api.github.com');
+      if(url.pathname.endsWith('/workflows/e2e-full-regression.yml/runs'))
+        return {workflow_runs:[manualAdmissionActive]};
+      return {jobs:[mkJob(955,'in_progress',null,'2026-10-24T02:00:00Z',null)]};
+    }
+  });
+  assert.equal(manualAdmission.fullInFlight,true,'manual admission Full blocks overlap');
+  assert.equal(manualAdmission.inFlightRunId,955);
+  const manualAdmissionComplete={...mkDispatch(957,'Manual Admission main@'+sha,'completed'),
+    conclusion:'failure'};
+  const manualAdmissionDone=await inspectMainFullHistory({repo:REPO,currentRunId:958,
+    get:async(requestPath)=>{
+      const url=new URL(requestPath,'https://api.github.com');
+      if(url.pathname.endsWith('/workflows/e2e-full-regression.yml/runs'))
+        return {workflow_runs:[manualAdmissionComplete]};
+      return {jobs:[mkJob(957,'completed','failure',
+        '2026-10-24T02:00:00Z','2026-10-24T03:00:00Z')]};
+    }
+  });
+  assert.equal(manualAdmissionDone.fullInFlight,false);
+  assert.equal(manualAdmissionDone.lastScheduledFullCompletedAt,null,
+    'manual admission never resets schedule cadence');
 
   // Nine full pages of admission-only successful workflow runs must not be
   // mistaken for the initial no-history state and trigger extra Full work.
