@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 46699243595,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "feat/4800-agent-env-baseline",
+    "target_sha": "4556006fb2fc07cc12c0f871ae4e0ac43647019c",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/46699243595",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "fb3935de6d40ff378e4756caa7ef404e6a62ca0c4b46fc29715f70966fbda27b"
+  },
+  "record": "runs/2026-12-01/46699243595-1/scenario/terminal-attach-resume-2.json",
+  "execution_id": "83b73004ebf3c3acff994aacaaa19627f9604594d0d94af4449cbaecf82a8a5c"
+}
