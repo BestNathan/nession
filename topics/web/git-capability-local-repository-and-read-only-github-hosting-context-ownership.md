@@ -1,12 +1,12 @@
 ---
 title: "Git capability local repository and read-only GitHub hosting context ownership"
-description: "One Git capability with two providers: nession-git owns GitCmd, local mutation preconditions and repository resource ordering, nession-github owns typed read-only GitHub identity/client/auth/failures, and the Workspace groups Repository and GitHub without a second capability or Git Peek"
+description: "One Git capability with two providers: nession-git owns GitCmd, the bounded query execution budget and read coalescing, local mutation preconditions and repository resource ordering, nession-github owns typed read-only GitHub identity/client/auth/failures, and the Workspace groups Repository and GitHub without a second capability or Git Peek"
 topic: web
-categories: ["git", "github", "architecture", "ownership", "protocol", "security", "read-only", "web", "mutation", "concurrency", "safety"]
+categories: ["git", "github", "architecture", "ownership", "protocol", "security", "read-only", "web", "mutation", "concurrency", "safety", "performance"]
 status: verified
 created_at: 2026-11-11T18:25:00Z
-updated_at: 2026-12-01T18:56:41Z
-sources: ["https://github.com/BestNathan/nession/issues/1290", "https://github.com/BestNathan/nession/pull/3317", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/docs/architecture/git-capability.md", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-github/src/runtime/client.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-github/src/runtime/remote.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-github/src/agent.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-git/src/runtime/context.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/web/src/capabilities/git/components/GitWorkspace.tsx", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/web/src/capabilities/git/components/GithubHostingView.tsx", "https://github.com/BestNathan/nession/issues/4458", "https://github.com/BestNathan/nession/pull/4834", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/docs/architecture/git-capability.md", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/crates/nession-git/src/runtime/snapshot.rs", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/crates/nession-git/src/runtime/mutate.rs", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/crates/nession-git/src/agent.rs"]
+updated_at: 2026-12-01T22:45:00Z
+sources: ["https://github.com/BestNathan/nession/issues/1290", "https://github.com/BestNathan/nession/pull/3317", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/docs/architecture/git-capability.md", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-github/src/runtime/client.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-github/src/runtime/remote.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-github/src/agent.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-git/src/runtime/context.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/web/src/capabilities/git/components/GitWorkspace.tsx", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/web/src/capabilities/git/components/GithubHostingView.tsx", "https://github.com/BestNathan/nession/issues/4458", "https://github.com/BestNathan/nession/pull/4834", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/docs/architecture/git-capability.md", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/crates/nession-git/src/runtime/snapshot.rs", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/crates/nession-git/src/runtime/mutate.rs", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/crates/nession-git/src/agent.rs", "https://github.com/BestNathan/nession/issues/4456", "https://github.com/BestNathan/nession/pull/4839", "https://github.com/BestNathan/nession/pull/4857", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/docs/architecture/git-capability.md", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-git/src/runtime/execution.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-git/src/runtime/coalesce.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-git/src/runtime/availability.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-git/src/agent.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-git/src/runtime/cmd.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-git/src/runtime/context.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/web/src/capabilities/git/requestFlight.ts"]
 ---
 
 # Git capability local repository and read-only GitHub hosting context ownership
@@ -91,6 +91,56 @@ dual forms; unsafe options (`--output`, `--ext-diff`, `--textconv`, `--no-index`
 refused before spawn. An authorized commit still runs real hooks. See
 `docs/architecture/git-capability.md`.
 
+## Query execution budget and read separation (#4456)
+
+`GitCmd` remains the only spawn owner, and it now carries the Agent's bounded
+execution policy. One **absolute operation deadline** (10 s local read / 30 s
+mutation, configurable under `[git]`) covers queueing, context resolution,
+repository-lock acquisition and every subprocess; no child resets the deadline
+for the next one. The Agent admits at most 8 concurrent Git children, 2
+concurrent reads per resolved worktree and 32 outstanding operations. Admission
+is non-blocking: an exhausted bound answers `unavailable` with `reason: busy`,
+a deadline answers `reason: timeout`, and every permit is an RAII value settled
+on success, error, timeout, cancellation and disconnect. Reads take a
+per-worktree slot and then the global child slot; mutations take only the global
+slot, so read concurrency cannot starve a write.
+
+Identical concurrent reads share one execution in a bounded in-flight registry
+keyed by the authorized execution generation (`SessionExecution`: Session
+instance, Pane, backend, working directory, environment fingerprint and
+toolchain), the unit, its contract version and canonical parameters. The
+registry is **not** a cache: nothing survives the flight, nothing crosses an
+execution or credential scope, a canceled flight drops its work, and the shared
+answer is revalidated once against the execution before it is published.
+`git --version` availability is cached per execution context and invalidated
+when the binary changes or a probe fails.
+
+A mutation's outcome is reported honestly. A deadline reached before the
+mutating command is a refusal ("nothing was applied"); a command terminated at
+the deadline is an **unconfirmed** attempt whose outcome is unknown, never
+"unchanged", and it is excluded from the commit replay table. Mutations keep
+the reviewed snapshot precondition and physical resource ordering described
+below.
+
+Repository identity is a status-free read: `rev-parse --show-toplevel`,
+`symbolic-ref -q HEAD` (which answers for an unborn branch, unlike `rev-parse`),
+`for-each-ref` for the upstream, `rev-parse --verify HEAD^{commit}` and
+`remote -v`, with no `git status`. Immutable history/object reads (`git.log`,
+`git.commit`) and a commit-source `git.diff` v3 do not scan the worktree.
+`git.diff` v3 is the versioned successor: the typed sources are unchanged and
+`snapshot` is present for `worktree`/`staged`/`unstaged` (read before the patch)
+but absent for an immutable `commit` source; v1/v2 stay byte-compatible, so a
+v3-capable client still reads a v2-only Agent and no mutation precondition is
+weakened. Where a prefix is unsafe the closed read allowlist admits an exact
+argv: `remote -v` (a trailing subcommand still dispatches) and
+`symbolic-ref -q HEAD`; a fatal `symbolic-ref` exit such as 128 is a failed
+read, not a detached HEAD.
+
+On Web, one active read per key keeps at most one pending trailing refresh; a
+completion publishes only the current target/generation/request, an unmount
+suppresses the trailing read, and an adopted mutation post-state wins. There is
+no persistent result cache and no synthetic Git event.
+
 ## Read-only GitHub v1
 
 Six independently versioned units answer the hosting questions:
@@ -172,6 +222,21 @@ PR [#4834](https://github.com/BestNathan/nession/pull/4834), merged to staging a
 `45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb`. SC-01..SC-04 passed at PR head
 `6f9fde289c9572e508840ac6c462745f8c9737d9` (Acceptance run 46718849820), and
 `fixture-git` E2E passed at that head (run 46710497359, 20/20).
+
+Query budgets and read separation are
+[#4456](https://github.com/BestNathan/nession/issues/4456), PR
+[#4839](https://github.com/BestNathan/nession/pull/4839), merged to staging at
+`9fd991d44`. An independent review of that delivery found three defects
+(mutation lock/resolver waits outside the deadline, `remote -v <subcommand>`
+admitted by the read allowlist, and `exit status: 1` matched as a substring of
+`128`); the follow-up PR
+[#4857](https://github.com/BestNathan/nession/pull/4857) merged at
+`4570dd36783f41ca90f981d324788f11ec8eab5a`. SC-01..SC-04 passed at PR head
+`36bbbb78f` (Acceptance run 46745933907), and exact-head E2E passed
+`fixture-git` 20/20 (245 assertions) and `git-github-context` 9/9 (68
+assertions) at that head (run 46741316485). The pinned 30-cold/30-warm fixture
+measurements record runner, toolchain, sample counts and p50/p95 command
+counts; they are device-local evidence, not production SLO claims.
 
 The client was proven against a local HTTP fixture server, not a live GitHub
 account. Enterprise identity/auth, proxy support, comments, PR files/reviews and

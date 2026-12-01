@@ -1269,3 +1269,10 @@
 - Categories: git, github, architecture, ownership, protocol, security, read-only, web, mutation, concurrency, safety
 - Reason: Record #4458's local mutation precondition, physical resource ordering, typed conflict/replay contract and execution-authority revalidation; replace the obsolete WorkdirResolver statement with the Agent-resolved SessionExecution
 - Source: https://github.com/BestNathan/nession/pull/4834
+
+## 2026-12-01T22:45:00Z | update | Git capability local repository and read-only GitHub hosting context ownership
+- Path: topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md
+- Topic: web
+- Categories: git, github, architecture, ownership, protocol, security, read-only, web, mutation, concurrency, safety, performance
+- Reason: Record #4456's bounded query execution budget, absolute operation deadline, coalesced reads, status-free identity, diff v3 and the #4857 review fixes
+- Source: https://github.com/BestNathan/nession/pull/4839

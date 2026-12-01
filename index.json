@@ -456,7 +456,7 @@
       },
       {
         "title": "Git capability local repository and read-only GitHub hosting context ownership",
-        "description": "One Git capability with two providers: nession-git owns GitCmd, local mutation preconditions and repository resource ordering, nession-github owns typed read-only GitHub identity/client/auth/failures, and the Workspace groups Repository and GitHub without a second capability or Git Peek",
+        "description": "One Git capability with two providers: nession-git owns GitCmd, the bounded query execution budget and read coalescing, local mutation preconditions and repository resource ordering, nession-github owns typed read-only GitHub identity/client/auth/failures, and the Workspace groups Repository and GitHub without a second capability or Git Peek",
         "path": "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md",
         "status": "verified",
         "categories": [
@@ -470,9 +470,10 @@
           "web",
           "mutation",
           "concurrency",
-          "safety"
+          "safety",
+          "performance"
         ],
-        "updated_at": "2026-12-01T18:56:41Z"
+        "updated_at": "2026-12-01T22:45:00Z"
       },
       {
         "title": "Git Changes read-only worktree preview and repository-scoped file read authority",
@@ -835,6 +836,9 @@
     ],
     "patterns": [
       "topics/web/shared-content-region-visual-recipes.md"
+    ],
+    "performance": [
+      "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md"
     ],
     "presentation": [
       "topics/web/files-capability-identity-creation-context-and-safe-mutation-ownership.md",
