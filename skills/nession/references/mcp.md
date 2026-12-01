@@ -233,12 +233,17 @@ baseline under the same typed contract (`crates/nession-mcp/src/tools/mod.rs:33-
   unvalidated manifest is not; none of them makes the Tool public under a
   different contract, and none makes it disappear from a compatible target
   (`crates/nession-mcp/src/canonical.rs:251-257`).
-- A contributed Tool **always names its owning Agent**: a routed call with an
-  empty `agent_id` is refused (`catalog.rs:82-91,133-152`;
-  `provider.rs:168-188`), and there is **never** a cross-Agent fallback.
-- A routing host executes nothing itself; it forwards exactly once to the Agent
-  you named, after validating arguments against the canonical schema
-  (`provider.rs:129-135`). A rejected or timed-out mutation is never replayed.
+- **Every call executes on an explicitly resolved owner.** A per-Agent
+  contributed Tool requires a non-empty `agent_id`
+  (`catalog.rs:82-91,133-152`; `provider.rs:168-188`); a resource-routed read
+  may omit it and let the routing host search the authorized Agents (#4767). An
+  explicitly named Agent is never substituted, and there is **never** a
+  cross-Agent fallback.
+- A routing host executes nothing itself; it forwards to the owning Agent(s)
+  after validating arguments against the canonical schema
+  (`provider.rs:129-135`). A per-Agent call is dispatched exactly once to the
+  Agent named; a resource-routed read may fan out to its authorized candidates.
+  A rejected or timed-out mutation is never replayed.
 - Refusals are explicit: an unknown Agent is `unavailable` (`agent_unknown`),
   an offline Agent is `unavailable` (`agent_offline`), a manifest this host
   cannot validate is `unsupported` (`manifest_unvalidated`), a Tool the target

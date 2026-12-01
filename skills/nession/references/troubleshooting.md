@@ -78,10 +78,12 @@ condition: the endpoint is at its concurrency bound (`max_concurrent_calls`, def
 
 ## Refusals you will see verbatim
 
-**Target naming.** A contributed Tool always names its owning Agent:
+**Target naming.** A per-Agent contributed Tool names its owning Agent exactly; a
+resource-routed read may omit `agent_id` and be searched across authorized
+Agents:
 
-- "`agent_id` must name the Agent that owns this Tool" — a routing call with no
-  `agent_id`.
+- "`agent_id` must name the Agent that owns this Tool" — a per-Agent routing
+  call with no or blank `agent_id`.
 - "this Claude provider is Agent '{local}', not '{agent_id}'" — an Agent-embedded
   endpoint refuses a target it does not own.
 - "`session_id` must name a Session on the named Agent as `agent_id:session_name`" —
