@@ -11789,7 +11789,7 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/git_telemetry.rs",
-      "line": 409,
+      "line": 451,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11798,7 +11798,7 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/git_telemetry.rs",
-      "line": 434,
+      "line": 476,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11807,7 +11807,7 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/git_telemetry.rs",
-      "line": 488,
+      "line": 530,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11816,7 +11816,7 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/git_telemetry.rs",
-      "line": 498,
+      "line": 540,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11825,7 +11825,7 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/git_telemetry.rs",
-      "line": 590,
+      "line": 632,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

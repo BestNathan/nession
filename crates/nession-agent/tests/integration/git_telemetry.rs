@@ -371,6 +371,48 @@ async fn exact_head_telemetry_fixture_proves_bounded_metrics() {
         ) >= 1.0
     );
 
+    // ── Real typed mutation conflict (Package D, #4458) ──────────────────
+    // Review a v2 snapshot, change the repository behind it, and ask to stage
+    // with the stale token: the typed `repository_changed` refusal must reach
+    // `nession_git_mutation_conflicts_total{reason=repository_changed}`.
+    let reviewed = extension
+        .handle_command(
+            "git.status",
+            json!({"session": session, "contract_version": 2}),
+        )
+        .await
+        .expect("dispatch review status");
+    assert_eq!(reviewed["state"], "ok", "review status failed: {reviewed}");
+    let reviewed_token = reviewed["snapshot"]["token"]
+        .as_str()
+        .expect("v2 status carries a snapshot token")
+        .to_string();
+    std::fs::write(repo.path().join("file-1.txt"), "changed after review\n")
+        .expect("modify after review");
+    let conflict = extension
+        .handle_command(
+            "git.stage",
+            json!({
+                "session": session,
+                "path": "file-0.txt",
+                "expected_snapshot": reviewed_token,
+            }),
+        )
+        .await
+        .expect("dispatch stale stage");
+    assert_eq!(
+        conflict["state"], "repository_changed",
+        "stale review must be refused: {conflict}"
+    );
+    assert_eq!(
+        counter_sum(
+            &capture,
+            "nession_git_mutation_conflicts_total",
+            &[("reason", "repository_changed")]
+        ),
+        1.0
+    );
+
     // ── Admission rejection boundary (#4456 owns the real policy) ────────
     runtime.admission_rejected(GitReason::Overload);
     assert_eq!(
