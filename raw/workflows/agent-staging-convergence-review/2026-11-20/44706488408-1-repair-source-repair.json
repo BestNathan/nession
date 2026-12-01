@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "agent-staging-convergence-review",
+    "github_workflow": "Agent / Staging Convergence Review",
+    "github_run_id": 44706488408,
+    "github_run_attempt": 1,
+    "job": "resolve",
+    "repository": "BestNathan/nession",
+    "event": "workflow_dispatch",
+    "unique_run_name": "44706488408-1-repair-source-repair"
+  },
+  "task": {
+    "id": "repair-source-repair",
+    "type": "staging-convergence-repair",
+    "issue": 4156,
+    "target_ref": "68571ea6c2224a467ef4a339f0094bb5f14ff0cb",
+    "fingerprint": "68571ea6c2224a467ef4a339f0094bb5f14ff0cb:d68be8245698b6f7379fec4089e9a5ec5762737b:source-repair"
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "merge-conflict-probe",
+    "role": "developer",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus",
+      "backend_mapping": "qwen-configured-gateway"
+    },
+    "run_id": "68e331b4-78b0-42b7-b7bd-3a335c60cfc9",
+    "request_id": null,
+    "status": "error",
+    "prompt": {
+      "id": "staging-convergence-conflict-source-repair-v1",
+      "version": "v1",
+      "sha256": "091091272d97cd02b1bbe8acf157aa9962ae88ca1b4f38fcee3dadb4df6c6987"
+    }
+  },
+  "execution": {
+    "turns": 9,
+    "model_requests": null,
+    "tools": {
+      "observed": false,
+      "total": null,
+      "unique": null,
+      "by_name": null
+    }
+  },
+  "tokens": {
+    "input": 48,
+    "output": 4221,
+    "cache_read": 154805,
+    "cache_write": 30019,
+    "reasoning": null,
+    "total": 189093
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-11-20T08:58:46.660Z",
+    "finished_at": "2026-11-20T08:58:46.660Z",
+    "agent_duration_ms": 129460,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "agent-error"
+  }
+}
