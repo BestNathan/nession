@@ -80,6 +80,18 @@ pub(super) fn details(pid: u32) -> ProcessDetails {
     }
 }
 
+/// Independent resident-size observation through `RUSAGE_INFO_V4`.
+///
+/// The sampler reports `pti_resident_size` from the process table; the live
+/// process-discovery fixture reads `ri_resident_size` through this second
+/// libproc interface for the same living process identity and compares the
+/// converted MiB value. Test-only: production reads the table once per
+/// snapshot.
+#[cfg(test)]
+pub(super) fn resident_bytes(pid: u32) -> Option<u64> {
+    rusage(pid).ok().map(|info| info.ri_resident_size)
+}
+
 pub(super) fn sample(pids: &[u32]) -> HashMap<u32, Sample> {
     pids.iter()
         .map(|pid| {

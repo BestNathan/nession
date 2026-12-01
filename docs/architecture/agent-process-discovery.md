@@ -257,7 +257,16 @@ Pending and is never inferred from ARM64 or Linux.
 
 - `crates/nession-agent/src/session/process_discovery/` — unit tests for cgroup
   scope recognition/membership/shared rejection, PPID boundaries, budgets,
-  metric states, redaction, and a real isolated tmux Session. The macOS module
+  metric states, redaction, and a real isolated tmux Session. The injected
+  metric tests pin the wire contract: raw resident bytes convert to binary MiB,
+  a sampled zero stays `sampled`, and an unreadable value stays `unsupported`
+  with its reason. The live fixture's readiness child touches and wires a
+  controlled allocation and publishes a marker before the snapshot; the
+  snapshot must report that same PID/start identity and at least the wired
+  allocation, which an independent process-table read and (on macOS)
+  `RUSAGE_INFO_V4` must also observe. On Darwin a forked child can report
+  `pti_resident_size == 0` while its new argv is already visible (#4797), so
+  command visibility is not an RSS-readiness barrier. The macOS module
   adds native `rusage` regression tests (#4584 SC-01): real non-zero counters,
   monotonic repeated sampling, a live same-user child, an honest vanished-PID
   error, a denied pid-1 read, and a fault-isolated subprocess sampling probe.
