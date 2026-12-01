@@ -1,9 +1,17 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { SessionItem } from '@/product/session/patterns/SessionItem';
 import type { DomainState } from '@/product/session/model/domainState';
 import type { Session } from '@/types';
+
+// Recency is rendered from `Date.now()` during render, so the fixture must not
+// be "now": tests that compare two renders of the same Session would otherwise
+// land on opposite sides of the one-second `刚刚` boundary under CI scheduling
+// (#4837). These are fixed product strings — `formatRelativeTime` has no
+// Intl/locale branch — so the assertions below are locale- and
+// timezone-independent rather than depending on the host locale.
+const RECENCY_INSTANT = new Date('2026-09-01T09:00:00.000Z');
 
 const session: Session = {
   session_id: 'a1:fix',
@@ -12,7 +20,7 @@ const session: Session = {
   status: 'active',
   window_count: 1,
   attached_clients: 0,
-  last_activity: new Date().toISOString(),
+  last_activity: RECENCY_INSTANT.toISOString(),
 };
 
 const domain: DomainState = {
@@ -429,6 +437,18 @@ describe('Session Activity (#3804)', () => {
     attention: 'input_required' | null = null,
   ) => ({ state, attention, capability_id: 'shell', observed_at_ms: 1_700_000_000_000 });
 
+  // `formatRelativeTime` reads `Date.now()` while rendering. Pin it to the
+  // fixture instant so every render in this block sees the same just-now value,
+  // then restore real timers so no clock state leaks into sibling suites.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(RECENCY_INSTANT);
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('renders working, idle and unknown through one fixed-size slot', () => {
     const { rerender } = renderActivity(level('working'));
     expect(screen.getByTestId('session-item-row')).toHaveAttribute(
@@ -520,6 +540,10 @@ describe('Session Activity (#3804)', () => {
   it('does not use Activity as recency and does not surface attention when stale', () => {
     const { rerender } = renderActivity(level('idle'));
     const meta = screen.getByTestId('session-item-meta').textContent;
+    // Assert the intended just-now value itself, not merely "unchanged": the
+    // recency comes from the Session, and the controlled clock makes the
+    // expected string exact.
+    expect(meta).toBe('unknown · devbox-01 · 刚刚');
 
     rerender(
       <SessionItem
