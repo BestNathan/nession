@@ -199,6 +199,22 @@ impl CommitResults {
     }
 }
 
+/// Why a mutation could not obtain a verified target.
+///
+/// `StalePrecondition` is typed rather than a generic failure because it is a
+/// precondition conflict the telemetry owner classifies as
+/// `stale_precondition` (#4459); the wire answer is still `refused`.
+enum MutationReadyError {
+    Failure(GitFailure),
+    StalePrecondition(String),
+}
+
+impl From<GitFailure> for MutationReadyError {
+    fn from(failure: GitFailure) -> Self {
+        Self::Failure(failure)
+    }
+}
+
 /// A resolved mutation target: the command bound to the canonical work-tree
 /// root, that root, and the actual resources its lock keys name.
 struct MutationTarget {
@@ -502,7 +518,7 @@ impl GitAgentExtension {
         session: &str,
         target: &MutationTarget,
         needs_common_dir: bool,
-    ) -> Result<(GitCmd, Vec<tokio::sync::OwnedMutexGuard<()>>), GitFailure> {
+    ) -> Result<(GitCmd, Vec<tokio::sync::OwnedMutexGuard<()>>), MutationReadyError> {
         let mut guards = Vec::new();
         if needs_common_dir {
             let lock = self.repository_lock(&target.resources.common_lock_key());
@@ -513,11 +529,11 @@ impl GitAgentExtension {
 
         let after = self.mutation_target(session).await?;
         if after.resources != target.resources {
-            return Err(GitFailure::Error {
-                message: "The Session's repository changed while this write waited for its turn; \
-                          nothing was applied. Refresh Git Changes and try again."
+            return Err(MutationReadyError::StalePrecondition(
+                "The Session's repository changed while this write waited for its turn; nothing \
+                 was applied. Refresh Git Changes and try again."
                     .to_string(),
-            });
+            ));
         }
         Ok((after.cmd, guards))
     }
@@ -532,7 +548,12 @@ impl GitAgentExtension {
             .await
         {
             Ok(ready) => ready,
-            Err(failure) => return GitMutationResponseV1::from_failure(failure),
+            Err(MutationReadyError::Failure(failure)) => {
+                return GitMutationResponseV1::from_failure(failure)
+            }
+            Err(MutationReadyError::StalePrecondition(message)) => {
+                return mutate::MutationFailure::StalePrecondition(message).into_response()
+            }
         };
         match mutate::stage(
             &cmd,
@@ -557,7 +578,12 @@ impl GitAgentExtension {
             .await
         {
             Ok(ready) => ready,
-            Err(failure) => return GitMutationResponseV1::from_failure(failure),
+            Err(MutationReadyError::Failure(failure)) => {
+                return GitMutationResponseV1::from_failure(failure)
+            }
+            Err(MutationReadyError::StalePrecondition(message)) => {
+                return mutate::MutationFailure::StalePrecondition(message).into_response()
+            }
         };
         match mutate::unstage(
             &cmd,
@@ -612,11 +638,16 @@ impl GitAgentExtension {
             .await
         {
             Ok(ready) => ready,
-            Err(failure) => {
+            Err(MutationReadyError::Failure(failure)) => {
                 return serde_json::to_value(
                     GitMutationResponseV1::<CreateCommitOkV1>::from_failure(failure),
                 )
                 .unwrap_or_default()
+            }
+            Err(MutationReadyError::StalePrecondition(message)) => {
+                let response: CreateCommitResponseV1 =
+                    mutate::MutationFailure::StalePrecondition(message).into_response();
+                return serde_json::to_value(response).unwrap_or_default();
             }
         };
 

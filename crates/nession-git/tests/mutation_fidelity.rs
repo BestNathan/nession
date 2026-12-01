@@ -471,7 +471,7 @@ fn a_worktree_change_at_the_stage_barrier_is_reported_as_unknown() -> Result<()>
     match runtime()?.block_on(async {
         mutate::stage(&cmd, &root, "target.txt", &reviewed.snapshot.token).await
     }) {
-        Err(MutationFailure::Failed { message, state }) => {
+        Err(MutationFailure::ExternalChange { message, state }) => {
             assert!(
                 message.contains("changed while it was being staged")
                     || message.contains("still reported as unstaged"),
@@ -512,7 +512,7 @@ fn an_index_change_at_the_commit_barrier_is_reported_as_unknown() -> Result<()> 
     match runtime()?.block_on(async {
         mutate::create_commit(&cmd, &root, "feat: barrier", &reviewed.snapshot.token).await
     }) {
-        Err(MutationFailure::Failed { message, state }) => {
+        Err(MutationFailure::ExternalChange { message, state }) => {
             assert!(
                 message.contains("index changed while it ran"),
                 "the answer must say the commit may not match the review, got: {message}"

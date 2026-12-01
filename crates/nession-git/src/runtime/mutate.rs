@@ -38,6 +38,22 @@ pub struct CommitApplied {
 }
 
 /// Why a mutation did not produce a successful post-state.
+///
+/// The conflict classes are **typed**, not recovered from message text. The
+/// telemetry owner (#4459) emits
+/// `nession_git_mutation_conflicts_total{reason}` from exactly these variants:
+///
+/// ```text
+/// RepositoryChanged → repository_changed
+/// StalePrecondition → stale_precondition
+/// ExternalChange    → external_change
+/// MissingIdentity   → missing_identity
+/// Unsupported       → unsupported
+/// ```
+///
+/// `Refused` (an ordinary validation refusal) and `Failed` (a command that
+/// ran and failed on its own) are not precondition conflicts and carry no
+/// reason. This mapping is the whole interface; do not parse `message`.
 #[derive(Debug)]
 pub enum MutationFailure {
     /// The repository no longer matches the token the caller reviewed.
@@ -46,9 +62,24 @@ pub enum MutationFailure {
     /// identities and token; keeping it inline makes every `Result` in the
     /// crate pay for the rare failure path.
     RepositoryChanged(Box<SnapshotState>),
+    /// The Session's repository identity changed while the write waited for
+    /// its resource lock; nothing ran.
+    StalePrecondition(String),
+    /// The observation cannot be proven complete enough to authorize the
+    /// write (`cannot_verify`, an unsupported path identity, unreadable index
+    /// entries). Nothing ran.
+    Unsupported(String),
+    /// The command ran, but the observed state diverged at the barrier (a
+    /// worktree edit, index write or HEAD move between the check and the
+    /// command) or the post-state cannot be identified. The outcome is
+    /// reported as unknown, never as success.
+    ExternalChange {
+        message: String,
+        state: Option<Box<SnapshotState>>,
+    },
     /// The request was rejected before any mutating command ran.
     Refused(String),
-    /// A mutating command ran and failed; `state` is the reconciled repository.
+    /// A mutating command ran and failed on its own (hook, signing, Git).
     Failed {
         message: String,
         state: Option<Box<SnapshotState>>,
@@ -70,12 +101,16 @@ impl MutationFailure {
                 truncated: state.truncated,
                 truncated_bytes: state.truncated_bytes,
             },
-            Self::Refused(message) => GitMutationResponseV1::Refused { message },
-            Self::Failed { message, state } => GitMutationResponseV1::Failed {
-                message,
-                snapshot: state.as_ref().map(|state| state.snapshot.clone()),
-                status: state.map(|state| state.status),
-            },
+            Self::StalePrecondition(message)
+            | Self::Unsupported(message)
+            | Self::Refused(message) => GitMutationResponseV1::Refused { message },
+            Self::ExternalChange { message, state } | Self::Failed { message, state } => {
+                GitMutationResponseV1::Failed {
+                    message,
+                    snapshot: state.as_ref().map(|state| state.snapshot.clone()),
+                    status: state.map(|state| state.status),
+                }
+            }
             Self::MissingIdentity(message) => GitMutationResponseV1::MissingIdentity { message },
         }
     }
@@ -110,12 +145,9 @@ async fn verify(
                 .to_string(),
         ));
     }
-    let state = snapshot::read(cmd, root)
-        .await
-        .map_err(|err| MutationFailure::Failed {
-            message: format!("could not read the repository state: {err}"),
-            state: None,
-        })?;
+    let state = snapshot::read(cmd, root).await.map_err(|err| {
+        MutationFailure::Unsupported(format!("could not read the repository state: {err}"))
+    })?;
     authorize(state, expected)
 }
 
@@ -127,14 +159,14 @@ async fn verify(
 /// them (`#4458` SC-02).
 fn authorize(state: SnapshotState, expected: &str) -> Result<SnapshotState, MutationFailure> {
     if state.truncated {
-        return Err(MutationFailure::Refused(format!(
+        return Err(MutationFailure::Unsupported(format!(
             "The repository has more changed paths than this capability can list completely \
              ({} bytes were not read). Narrow the set of changed files before mutating.",
             state.truncated_bytes
         )));
     }
     if let Some(reason) = state.verify_error.as_deref() {
-        return Err(MutationFailure::Refused(format!(
+        return Err(MutationFailure::Unsupported(format!(
             "The repository state cannot be verified completely, so nothing was applied: \
              {reason}. Refresh Git Changes and try again."
         )));
@@ -182,7 +214,7 @@ pub async fn stage(
     // identity the token bound, not against what Git happened to store.
     let current = precondition::worktree_identity(&cmd, root, &path)
         .await
-        .map_err(|err| MutationFailure::Failed {
+        .map_err(|err| MutationFailure::ExternalChange {
             message: format!(
                 "The staging command completed, but `{path}` could not be re-identified, so the \
                  outcome is unknown: {err}"
@@ -190,7 +222,7 @@ pub async fn stage(
             state: Some(Box::new(after.clone())),
         })?;
     if current != *reviewed {
-        return Err(MutationFailure::Failed {
+        return Err(MutationFailure::ExternalChange {
             message: format!(
                 "The staging command completed, but `{path}` changed while it was being staged. \
                  The index may not contain the content that was reviewed. Inspect the repository \
@@ -200,7 +232,7 @@ pub async fn stage(
         });
     }
     if still_unstaged(&after.status, &path) {
-        return Err(MutationFailure::Failed {
+        return Err(MutationFailure::ExternalChange {
             message: format!(
                 "The staging command completed, but `{path}` is still reported as unstaged. The \
                  outcome does not match the review; inspect the repository before retrying."
@@ -217,13 +249,13 @@ fn reviewed_identity<'a>(
     path: &str,
 ) -> Result<&'a WorktreeIdentity, MutationFailure> {
     let identity = state.worktree.get(path).ok_or_else(|| {
-        MutationFailure::Refused(format!(
+        MutationFailure::Unsupported(format!(
             "The reviewed state did not include a content identity for `{path}`, so staging it \
              cannot be verified. Refresh Git Changes and try again."
         ))
     })?;
     if !identity.is_supported() {
-        return Err(MutationFailure::Refused(format!(
+        return Err(MutationFailure::Unsupported(format!(
             "`{path}` cannot be identified safely for staging (symbolic-link targets, regular \
              files and deletions are supported). Nothing was applied."
         )));
@@ -295,14 +327,14 @@ pub async fn unstage(
     let before_entries = match precondition::index_entries(&cmd, &watch_paths).await {
         Ok(Some(entries)) => entries,
         Ok(None) => {
-            return Err(MutationFailure::Refused(
+            return Err(MutationFailure::Unsupported(
                 "The staged index entries for this path could not be read completely, so \
                  unstaging it cannot be verified."
                     .to_string(),
             ))
         }
         Err(err) => {
-            return Err(MutationFailure::Refused(format!(
+            return Err(MutationFailure::Unsupported(format!(
                 "The staged index entries for this path could not be read: {err}"
             )))
         }
@@ -335,7 +367,7 @@ pub async fn unstage(
     let after = reconcile_required(&cmd, root, "unstage").await?;
 
     if after.snapshot.head != reviewed_head {
-        return Err(MutationFailure::Failed {
+        return Err(MutationFailure::ExternalChange {
             message: "The unstage command completed, but HEAD changed while it ran. The index was \
                       restored from a different baseline than the one that was reviewed; inspect \
                       the repository before retrying."
@@ -345,7 +377,7 @@ pub async fn unstage(
     }
     let after_worktree = precondition::worktree_identity(&cmd, root, &path)
         .await
-        .map_err(|err| MutationFailure::Failed {
+        .map_err(|err| MutationFailure::ExternalChange {
             message: format!(
                 "The unstage command completed, but `{path}` could not be re-identified, so the \
                  worktree outcome is unknown: {err}"
@@ -353,7 +385,7 @@ pub async fn unstage(
             state: Some(Box::new(after.clone())),
         })?;
     if after_worktree != before_worktree {
-        return Err(MutationFailure::Failed {
+        return Err(MutationFailure::ExternalChange {
             message: format!(
                 "The unstage command completed, but `{path}` changed in the worktree while it ran. \
                  Unstaging must never discard worktree content; inspect the repository before \
@@ -363,7 +395,7 @@ pub async fn unstage(
         });
     }
     if still_staged(&after.status, &path) {
-        return Err(MutationFailure::Failed {
+        return Err(MutationFailure::ExternalChange {
             message: format!(
                 "The unstage command completed, but `{path}` is still reported as staged. The \
                  outcome does not match the review; inspect the repository before retrying."
@@ -451,13 +483,13 @@ pub async fn create_commit(
     let reviewed_index = match precondition::index_digest(&cmd).await {
         Ok(IndexDigest::Complete(digest)) => digest,
         Ok(IndexDigest::CannotVerify(reason)) => {
-            return Err(MutationFailure::Refused(format!(
+            return Err(MutationFailure::Unsupported(format!(
                 "The staged index cannot be verified completely, so nothing was committed: \
                  {reason}."
             )))
         }
         Err(err) => {
-            return Err(MutationFailure::Refused(format!(
+            return Err(MutationFailure::Unsupported(format!(
                 "The staged index could not be read, so nothing was committed: {err}"
             )))
         }
@@ -474,7 +506,7 @@ pub async fn create_commit(
 
     let new_state = reconcile_required(&cmd, root, "commit").await?;
     let Some(oid) = new_state.snapshot.head.clone() else {
-        return Err(MutationFailure::Failed {
+        return Err(MutationFailure::ExternalChange {
             message: "Git reported a successful commit but HEAD could not be read. The repository \
                       needs inspection."
                 .to_string(),
@@ -482,7 +514,7 @@ pub async fn create_commit(
         });
     };
     if Some(oid.as_str()) == state.snapshot.head.as_deref() {
-        return Err(MutationFailure::Failed {
+        return Err(MutationFailure::ExternalChange {
             message: "Git reported a successful commit but HEAD did not move. The repository \
                       needs inspection."
                 .to_string(),
@@ -496,7 +528,7 @@ pub async fn create_commit(
     match precondition::index_digest(&cmd).await {
         Ok(IndexDigest::Complete(digest)) if digest == reviewed_index => {}
         Ok(IndexDigest::Complete(_)) => {
-            return Err(MutationFailure::Failed {
+            return Err(MutationFailure::ExternalChange {
                 message: "The commit command completed, but the index changed while it ran. The \
                           created commit may not contain exactly the staged content that was \
                           reviewed. Inspect the repository before retrying."
@@ -505,7 +537,7 @@ pub async fn create_commit(
             })
         }
         Ok(IndexDigest::CannotVerify(reason)) => {
-            return Err(MutationFailure::Failed {
+            return Err(MutationFailure::ExternalChange {
                 message: format!(
                     "The commit command completed, but the resulting index could not be verified \
                      ({reason}), so whether the commit matches the reviewed content is unknown. \
@@ -515,7 +547,7 @@ pub async fn create_commit(
             })
         }
         Err(err) => {
-            return Err(MutationFailure::Failed {
+            return Err(MutationFailure::ExternalChange {
                 message: format!(
                     "The commit command completed, but the resulting index could not be read \
                      ({err}), so whether the commit matches the reviewed content is unknown. \
@@ -1025,7 +1057,7 @@ mod tests {
     #[test]
     fn a_truncated_listing_cannot_authorize_a_write() {
         match authorize(synthetic_state(true, None), "reviewed-token") {
-            Err(MutationFailure::Refused(message)) => {
+            Err(MutationFailure::Unsupported(message)) => {
                 assert!(message.contains("list completely"), "got {message}");
             }
             other => panic!("expected a truncation refusal, got {other:?}"),
@@ -1041,7 +1073,7 @@ mod tests {
             ),
             "reviewed-token",
         ) {
-            Err(MutationFailure::Refused(message)) => {
+            Err(MutationFailure::Unsupported(message)) => {
                 assert!(
                     message.contains("cannot be verified completely"),
                     "got {message}"

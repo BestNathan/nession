@@ -129,6 +129,12 @@ divergence as a failure with the actual post-attempt state and an explicit
 "outcome unknown" message, never as success. `runtime/mutate.rs` owns those
 comparisons.
 
+The failure classes are typed rather than recovered from message text, and
+match the telemetry conflict vocabulary that #4459 emits:
+`repository_changed`, `stale_precondition`, `external_change`,
+`missing_identity`, `unsupported`. An ordinary validation refusal and a
+command's own failure are not precondition conflicts and carry no reason.
+
 ### Commit replay
 
 Commit answers are replayed from a bounded in-memory map keyed by
