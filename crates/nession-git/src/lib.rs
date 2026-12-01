@@ -47,7 +47,6 @@
 
 pub mod agent;
 pub mod execution;
-pub mod invalidation;
 pub mod protocol;
 pub mod runtime;
 pub mod telemetry;
@@ -61,7 +60,7 @@ pub use runtime::{
     branches, cmd, context, diff, log, mutate, preview, security, snapshot, status, worktrees,
 };
 
-pub use agent::{GitAgentExtension, WorkdirResolver};
+pub use agent::GitAgentExtension;
 pub use cmd::{GitCmd, GitOutput};
 pub use context::{
     GitRemote, PathIdentity, RepositoryContext, RepositoryFileIdentity, RepositoryResourceIdentity,

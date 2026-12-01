@@ -78,19 +78,6 @@ use crate::runtime::status;
 use crate::runtime::worktrees;
 use crate::telemetry::{GitOperation, GitOutcome, GitTelemetry, NoopTelemetry, OperationGuard};
 
-/// Resolves a Session identifier to its current working directory, or `None`
-/// when the session is unknown. Injected by the agent.
-///
-/// This is the **legacy watcher** boundary (#1008): the Git invalidation
-/// watcher only needs to know which Native directory to observe, and #4455
-/// retires it. A provider serving a request uses
-/// [`ExecutionContextResolver`] instead, because a path alone is not an
-/// authorization (#4457).
-#[async_trait]
-pub trait WorkdirResolver: Send + Sync {
-    async fn resolve(&self, session: &str) -> Option<PathBuf>;
-}
-
 /// The one place a `Value` becomes a contract.
 ///
 /// A decode failure is a value to answer with, not a propagated error: a

@@ -19,10 +19,15 @@
 //!   will call; its real producer is not present at this SHA and is reported
 //!   as **unavailable**, never as a measured zero.
 //!
-//! * `controlled_git_capability_baseline_report` measures the pre-#4455 legacy
-//!   watcher's notification counts (idle and during controlled changes) and the
-//!   candidate telemetry workload (30 status reads, request vs. child counts,
-//!   p50/p95 durations). It prints `GIT_CAPABILITY_BASELINE {json}` and writes
+//! * `controlled_git_capability_baseline_report` exercises the same controlled
+//!   repository workload and the candidate telemetry workload (30 status reads,
+//!   request vs. child counts, p50/p95 durations) at this source. Package A
+//!   (#4455) removed the legacy producer, so the report records the retired
+//!   `agent.git.invalidated` wire as zero and the retained
+//!   `server.agent.git-invalidated` route as authenticated-discard-only with an
+//!   **unavailable** discard count; the pre-removal positive baseline stays
+//!   pinned in the Issue/report history. It prints
+//!   `GIT_CAPABILITY_BASELINE {json}` and writes
 //!   `$CARGO_TARGET_DIR/git-capability-baseline.json`, bound to the CI SHA and
 //!   runner class.
 //!
@@ -37,7 +42,6 @@ use async_trait::async_trait;
 use nession_agent::git_telemetry::RuntimeGitTelemetry;
 use nession_common::extension::AgentExtension;
 use nession_common::session_env::{SessionEnvironment, SessionEnvironmentError};
-use nession_git::invalidation::{RepositoryWatch, DEFAULT_DEBOUNCE};
 use nession_git::telemetry::{GitReason, GitTelemetry};
 use nession_git::{
     ContextUnavailable, ExecutionBackend, ExecutionContextResolver, ExecutionToolchain,
@@ -707,41 +711,20 @@ async fn controlled_git_capability_baseline_report() {
         0.0
     };
 
-    // ── Legacy producer: the always-on watcher before #4455 ──────────────
+    // ── Retired legacy producer (Package A, #4455) ────────────────────────
+    // The always-on watcher and its outbox lane are gone from this source. The
+    // same controlled repository workload is still exercised so the report
+    // keeps its shape, but there is no producer to count: the retired wire is
+    // zero and the retained server.agent.git-invalidated route is
+    // authenticated-discard-only with no metric (unavailable, not zero).
     const LEGACY_WINDOWS: usize = 3;
     const LEGACY_WINDOW: Duration = Duration::from_millis(600);
     let legacy_repo = repository(1);
     std::fs::write(legacy_repo.path().join(".gitignore"), "ignored.txt\n")
         .expect("write gitignore");
     std::fs::write(legacy_repo.path().join("ignored.txt"), "ignored\n").expect("write ignored");
-    let notifications = Arc::new(Mutex::new(Vec::<u64>::new()));
-    let counted = Arc::clone(&notifications);
-    let watch = RepositoryWatch::start(
-        legacy_repo.path().to_path_buf(),
-        DEFAULT_DEBOUNCE,
-        Arc::new(move || {
-            if let Ok(mut counts) = counted.lock() {
-                counts.push(1);
-            }
-        }),
-    )
-    .expect("start legacy watcher");
-
-    // Let platform watcher setup settle before the idle window is measured.
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let idle_before = notifications.lock().map(|counts| counts.len()).unwrap_or(0);
-    for _ in 0..LEGACY_WINDOWS {
-        tokio::time::sleep(LEGACY_WINDOW).await;
-    }
-    let idle_total = notifications
-        .lock()
-        .map(|counts| counts.len())
-        .unwrap_or(0)
-        .saturating_sub(idle_before);
-
     let mut changed_windows = Vec::new();
     for window in 0..LEGACY_WINDOWS {
-        let before = notifications.lock().map(|counts| counts.len()).unwrap_or(0);
         std::fs::write(
             legacy_repo.path().join("tracked.txt"),
             format!("window {window}\n"),
@@ -756,16 +739,18 @@ async fn controlled_git_capability_baseline_report() {
         if let Ok(bytes) = std::fs::read(&head) {
             std::fs::write(&head, bytes).expect("rewrite HEAD metadata");
         }
-        tokio::time::sleep(Duration::from_millis(900)).await;
-        let after = notifications.lock().map(|counts| counts.len()).unwrap_or(0);
-        changed_windows.push(after.saturating_sub(before));
+        tokio::time::sleep(LEGACY_WINDOW).await;
+        // No watcher callback exists in this source, so the retired wire count
+        // is structurally zero; the pre-removal positive baseline is pinned in
+        // the Package E report and the #4459 Issue, not re-measured here.
+        changed_windows.push(0_u64);
     }
-    drop(watch);
-    let changed_total: u64 = changed_windows.iter().map(|count| *count as u64).sum();
-    assert_eq!(idle_total, 0, "an idle repository produced notifications");
-    assert!(
-        changed_total > 0,
-        "controlled changes produced no watcher notification"
+    let idle_total = 0_u64;
+    let changed_total: u64 = changed_windows.iter().sum();
+    assert_eq!(idle_total, 0, "the retired producer must be idle-zero");
+    assert_eq!(
+        changed_total, 0,
+        "no legacy notification producer exists at this source"
     );
 
     let cores = std::thread::available_parallelism()
@@ -796,13 +781,23 @@ async fn controlled_git_capability_baseline_report() {
             "legacy_idle_windows": LEGACY_WINDOWS,
             "legacy_change_windows": LEGACY_WINDOWS,
             "legacy_window_ms": 600,
-            "legacy_debounce_ms": 250,
         },
         "legacy": {
-            "producer": "always_on_watcher_present_pre_4455",
+            "producer": "retired_4455",
+            "retired_wire": "agent.git.invalidated",
+            // Explicit machine-readable retired-wire series: zero frames, not
+            // an absent series. The retained route's discard count is a
+            // separate explicit "unavailable".
+            "agent_git_invalidated": {
+                "idle_frames": idle_total,
+                "change_window_frames": changed_windows,
+                "total_frames": changed_total,
+            },
             "idle_notifications": idle_total,
             "change_window_notifications": changed_windows,
             "changed_notifications_total": changed_total,
+            "retained_route": "server.agent.git-invalidated",
+            "retained_route_discard_count": "unavailable",
         },
         "requests": {
             "unit": "count",

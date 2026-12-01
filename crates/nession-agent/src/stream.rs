@@ -130,8 +130,7 @@ pub fn classify_wire(msg_type: &str) -> WireClass {
         "control.heartbeat"
         | "control.pong"
         | "server.agent.address-update"
-        | "server.agent.session-update"
-        | "server.agent.git-invalidated" => WireClass::LatestState,
+        | "server.agent.session-update" => WireClass::LatestState,
 
         // Dependency-carrying control. A *recorded* authoritative resize is an
         // ordered timeline event and is sent on the ordered-output lane by the
