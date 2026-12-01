@@ -36,6 +36,8 @@ jobs:
           (
             github.event.workflow_run.name == format('Convergence Full main@{0}', github.event.workflow_run.head_sha) ||
             github.event.workflow_run.display_title == format('Convergence Full main@{0}', github.event.workflow_run.head_sha) ||
+            github.event.workflow_run.name == format('Manual Admission main@{0}', github.event.workflow_run.head_sha) ||
+            github.event.workflow_run.display_title == format('Manual Admission main@{0}', github.event.workflow_run.head_sha) ||
             github.event.workflow_run.name == format('Full Regression main@{0}', github.event.workflow_run.head_sha) ||
             github.event.workflow_run.display_title == format('Full Regression main@{0}', github.event.workflow_run.head_sha)
           )
