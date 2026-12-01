@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "9c9f1741c50b339fef7f7ce46b4848de6a30b31a",
+  "run_id": 46641079126,
+  "run_attempt": 1,
+  "plan_digest": "3fb8278d21e102e42dd6c13875357dbf2d9306a0a7afe98c9b2045c3046d42c9",
+  "artifact_digest": "sha256:2a378fca10b5013880afac49081fe194c8b16c047c44b6df9aab21de04156957",
+  "results": [
+    {
+      "id": "fixture-git",
+      "result": "Pass",
+      "discovered": 17,
+      "passed": 17,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 226
+    }
+  ]
+}
