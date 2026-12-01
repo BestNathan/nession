@@ -41,10 +41,15 @@ on:
   # #3674: wake on successful GHCR-driven Staging GitOps deploy push only after
   # release proof exists. This is NEVER approval; reconcile independently
   # re-attests exact HEAD checks, deployment and all source acceptance.
+  # #4798: a completed Deploy / Identity observation (success, failure or
+  # cancellation) and its verified Ingest are hints only. The controller
+  # independently re-reads the newest four-role receipt and current GitOps
+  # target; a late receipt wakes promotion, a newer failure revokes stale
+  # qualification. Schedule/push remain the missing-delivery backstop.
   # Wake only on completed checks for repository-owned immutable sync heads;
   # the trusted controller still revalidates every source and receipt.
   workflow_run:
-    workflows: ['CI / Quality Gate', 'Acceptance / Case Smoke', 'E2E / Tests', 'Deploy / Staging GHCR']
+    workflows: ['CI / Quality Gate', 'Acceptance / Case Smoke', 'E2E / Tests', 'Deploy / Staging GHCR', 'Deploy / Identity', 'Deploy / Identity Ingest']
     types: [completed]
 
 permissions:
@@ -166,6 +171,30 @@ jobs:
               github.event.workflow_run.path == '.github/workflows/deploy-staging-ghcr.yml' &&
               github.event.workflow_run.name == 'Deploy / Staging GHCR' &&
               github.event.workflow_run.repository.full_name == github.repository
+            ) ||
+            (
+              (
+                (
+                  (
+                    github.event.workflow_run.name == 'Deploy / Identity' ||
+                    github.event.workflow_run.name == 'Deploy / Identity (staging)' ||
+                    github.event.workflow_run.name == 'Deploy / Identity (staging-01)'
+                  ) &&
+                  (
+                    github.event.workflow_run.path == '.github/workflows/deploy-identity.yml' ||
+                    github.event.workflow_run.path == '.github/workflows/deploy-identity.yml@refs/heads/main'
+                  )
+                ) ||
+                (
+                  github.event.workflow_run.name == 'Deploy / Identity Ingest' &&
+                  (
+                    github.event.workflow_run.path == '.github/workflows/deploy-identity-ingest.yml' ||
+                    github.event.workflow_run.path == '.github/workflows/deploy-identity-ingest.yml@refs/heads/main'
+                  )
+                )
+              ) &&
+              github.event.workflow_run.head_branch == 'main' &&
+              github.event.workflow_run.repository.full_name == github.repository
             )
           )
         )
@@ -221,6 +250,7 @@ jobs:
           node scripts/staging-branch-convergence.mjs self-test
           node scripts/staging-convergence-automerge.mjs self-test
           node scripts/staging-convergence-batch.mjs self-test
+          node scripts/deployment-promotion-identity.mjs self-test
 
       - name: Discover actual auto-deploy branch sources and plan exact refs
         id: plan
@@ -245,6 +275,43 @@ jobs:
             echo '| Deploy-eligible branch | Ahead main | Behind main | Planned actions |'
             echo '|---|---:|---:|---|'
             jq -r '.branches[] | "| `" + .branch + "` | " + (.ahead|tostring) + " | " + (.behind|tostring) + " | " + (.actions|join(", ")) + " |"' "$RUNNER_TEMP/convergence-plan.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # #4798: read-only evidence, never a merge authority. This uses the same
+      # canonical identity evaluator as promotion and records the current
+      # four-role receipt/digests even when the lane has no promotion PR.
+      - name: Read-only deployment identity readback for deploy-eligible lanes
+        if: steps.plan.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          READ_GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          {
+            echo
+            echo '### Deployment identity readback (#4798)'
+            echo
+            echo '| Lane | Candidate SHA | Current GitOps | Identity run/attempt | Receipt | Roles | Digests | Decision |'
+            echo '|---|---|---|---|---|---|---|---|'
+            jq -r '.branches[] | select(.branch == "staging") | [.branch, .sha] | @tsv' \
+              "$RUNNER_TEMP/convergence-plan.json" |
+            while IFS=$'\t' read -r branch sha; do
+              [[ -n "$sha" ]] || continue
+              node scripts/staging-convergence-readiness.mjs identity-readback \
+                "$sha" "$branch" > "$RUNNER_TEMP/identity-readback.json"
+              # Bounded log receipt for human/Agent readback; the summary row
+              # below is the presentation. Neither grants merge authority.
+              printf 'DEPLOYMENT_IDENTITY_READBACK_V1 %s\n' \
+                "$(cat "$RUNNER_TEMP/identity-readback.json")" >&2
+              jq -r --arg lane "$branch" '
+                "| `" + $lane + "` | `" + .source_sha + "` | `" + (.current_gitops_revision // "-") + "` | " +
+                (if .source_run_id then "`" + (.source_run_id|tostring) + "/" + (.source_run_attempt|tostring) + "`" else "-" end) + " | " +
+                (if .execution_id then "`" + .execution_id + "`" else "-" end) + " | " +
+                (if .roles then (.roles|join(",")) else "-" end) + " | " +
+                (if .image_digests then ([.image_digests|to_entries[]|.key+"="+.value]|join(",")) else "-" end) + " | " +
+                .reason + (if .message then ": " + .message else "" end) + " |"
+              ' "$RUNNER_TEMP/identity-readback.json"
+            done
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Mint existing repository Publisher App identity for PR creation
@@ -312,7 +379,7 @@ jobs:
           {
             echo
             echo '### Pull requests'
-            jq -r '.[] | "- " + .direction + ": " + .url + " (" + .action + "; " + .outcome + (if .reason then "; " + .reason else "" end) + (if .issue_number then "; Issue #" + (.issue_number|tostring) else "" end) + (if .integration_head then "; integration " + .integration_head else "" end) + ")"' "$RUNNER_TEMP/convergence-results.json"
+            jq -r '.[] | "- " + .direction + ": " + .url + " (" + .action + "; " + .outcome + (if .reason then "; " + .reason else "" end) + (if .issue_number then "; Issue #" + (.issue_number|tostring) else "" end) + (if .integration_head then "; integration " + .integration_head else "" end) + (if .identity then "; identity " + .identity.environment_id + " " + .identity.source_sha + " gitops " + .identity.current_gitops_revision + " receipt " + .identity.execution_id + " run " + (.identity.source_run_id|tostring) + "/" + (.identity.source_run_attempt|tostring) + " roles " + (.identity.roles|join(",")) + " digests " + ([.identity.image_digests|to_entries[]|.key+"="+.value]|join(",")) else "" end) + ")"' "$RUNNER_TEMP/convergence-results.json"
             echo
             if [[ "${NESSION_CONVERGENCE_NATIVE_AUTO_MERGE}" == 'true' ]]; then
               echo 'Native Auto-merge requested: strict required qualification on both protected targets must be proven. GitHub owns the merge.'

@@ -1,5 +1,10 @@
 name: Deploy / Identity
 
+# Stable run display identity lets the convergence controller attribute a
+# failed/duplicate observation to its lane without reading secrets. The
+# workflow name and path remain the GitHub identity matched by workflow_run.
+run-name: Deploy / Identity (${{ github.event.inputs.environment || 'staging' }})
+
 # Read-only deployment identity attestation (#1616, consumed by #2323).
 # This workflow never deploys, restarts or mutates a cluster. It attests that
 # the source SHA currently deployed on an isolated staging lane matches the
@@ -106,6 +111,23 @@ jobs:
             grep -Eq "newTag: ${role}-${SHORT}[[:space:]]*$" "$RUNNER_TEMP/overlay.yaml" \
               || { echo "::error::overlay role tags do not share $SHORT"; exit 1; }
           done
+          # #4798: Staging deploys a separately registered MCP workload from
+          # the same pinned GitOps revision. Resolve it from the trusted
+          # overlay/deployment files; never infer a workload name.
+          MCP_OVERLAY_PATH=""
+          MCP_DEPLOYMENT_PATH=""
+          if [[ "$ENVIRONMENT" == "staging" ]]; then
+            MCP_OVERLAY_PATH="environments/staging/mcp/kustomization.yaml"
+            MCP_DEPLOYMENT_PATH="environments/staging/mcp/deployment.yaml"
+            for path in "$MCP_OVERLAY_PATH" "$MCP_DEPLOYMENT_PATH"; do
+              git cat-file -e "origin/gitops:$path" 2>/dev/null \
+                || { echo "::error::missing registered Staging MCP overlay: $path"; exit 1; }
+            done
+            git show "origin/gitops:$MCP_OVERLAY_PATH" > "$RUNNER_TEMP/mcp-overlay.yaml"
+            git show "origin/gitops:$MCP_DEPLOYMENT_PATH" > "$RUNNER_TEMP/mcp-deployment.yaml"
+            grep -Eq "newTag: mcp-${SHORT}[[:space:]]*$" "$RUNNER_TEMP/mcp-overlay.yaml" \
+              || { echo "::error::MCP overlay tag does not share $SHORT"; exit 1; }
+          fi
           FULL=$(git rev-parse --verify --quiet "${SHORT}^{commit}") \
             || { echo "::error::deployed short SHA is not uniquely resolvable: $SHORT"; exit 1; }
           [[ "$FULL" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::resolved SHA is invalid"; exit 1; }
@@ -122,6 +144,10 @@ jobs:
             echo "OVERLAY_PATH=$OVERLAY_PATH"
             echo "DEPLOYED_SHORT=$SHORT"
             echo "DEPLOYED_SHA=$FULL"
+            if [[ -n "$MCP_OVERLAY_PATH" ]]; then
+              echo "MCP_OVERLAY_PATH=$MCP_OVERLAY_PATH"
+              echo "MCP_DEPLOYMENT_PATH=$MCP_DEPLOYMENT_PATH"
+            fi
           } >> "$GITHUB_ENV"
           echo "GitOps $(cat "$RUNNER_TEMP/gitops-revision") desires $ENVIRONMENT at $SHORT ($FULL)"
 
@@ -188,7 +214,7 @@ jobs:
           kubectl --request-timeout=20s -n "$NAMESPACE" get deployments -o json > "$RUNNER_TEMP/deployments.json"
           kubectl --request-timeout=20s -n "$NAMESPACE" get pods -o json > "$RUNNER_TEMP/pods.json"
 
-      - name: Download trusted build provenance for the deployed source SHA
+      - name: Authenticate and download trusted build provenance for the deployed source SHA
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
@@ -217,6 +243,11 @@ jobs:
           done
           [[ -n "$RUN_ID" ]] ||
             { echo "::error::no trusted provenance source for $DEPLOYED_SHA"; exit 1; }
+          # Independently authenticate the selected source run's workflow,
+          # merge/provenance jobs and exactly one unexpired artifact before its
+          # bytes are allowed to authorize any image digest (#4798).
+          node scripts/deployment-identity-trigger.mjs verify-provenance \
+            "$RUN_ID" "$DEPLOYED_SHA" "$RUNNER_TEMP/build-source.json"
           mkdir -p "$RUNNER_TEMP/provenance"
           gh run download "$RUN_ID" -R "$REPO" -n nession-build-provenance -D "$RUNNER_TEMP/provenance"
           echo "Downloaded provenance from trusted run $RUN_ID (attempt identity is in the run URL)."
@@ -233,6 +264,27 @@ jobs:
           attempts=18
           attested=false
           rm -f "$RUNNER_TEMP/deployment-attestation.json"
+          collector_args=(
+            --overlay-path "$OVERLAY_PATH"
+            --overlay "$RUNNER_TEMP/overlay.yaml"
+            --gitops-revision "$(cat "$RUNNER_TEMP/gitops-revision")"
+            --provenance "$RUNNER_TEMP/provenance/nession-build-provenance.json"
+            --build-source "$RUNNER_TEMP/build-source.json"
+            --environment "$ENVIRONMENT"
+            --cluster-context "$CLUSTER_CONTEXT"
+            --observed-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            --deployments "$RUNNER_TEMP/deployments.json"
+            --pods "$RUNNER_TEMP/pods.json"
+            --out "$RUNNER_TEMP/deployment-attestation.json"
+          )
+          if [[ -n "${MCP_OVERLAY_PATH:-}" ]]; then
+            collector_args+=(
+              --mcp-overlay-path "$MCP_OVERLAY_PATH"
+              --mcp-overlay "$RUNNER_TEMP/mcp-overlay.yaml"
+              --mcp-deployment-path "$MCP_DEPLOYMENT_PATH"
+              --mcp-deployment "$RUNNER_TEMP/mcp-deployment.yaml"
+            )
+          fi
           for attempt in $(seq 1 "$attempts"); do
             if (( attempt > 1 )); then
               kubectl --request-timeout=20s -n "$NAMESPACE" get deployments -o json \
@@ -242,16 +294,7 @@ jobs:
             fi
             status=0
             node scripts/deployment-identity-collect.mjs attest \
-              --overlay-path "$OVERLAY_PATH" \
-              --overlay "$RUNNER_TEMP/overlay.yaml" \
-              --gitops-revision "$(cat "$RUNNER_TEMP/gitops-revision")" \
-              --provenance "$RUNNER_TEMP/provenance/nession-build-provenance.json" \
-              --environment "$ENVIRONMENT" \
-              --cluster-context "$CLUSTER_CONTEXT" \
-              --observed-at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-              --deployments "$RUNNER_TEMP/deployments.json" \
-              --pods "$RUNNER_TEMP/pods.json" \
-              --out "$RUNNER_TEMP/deployment-attestation.json" \
+              "${collector_args[@]}" \
               > "$RUNNER_TEMP/deployment-attempt.stdout" \
               2> "$RUNNER_TEMP/deployment-attempt.stderr" || status=$?
             if (( status == 0 )); then
@@ -313,14 +356,24 @@ jobs:
           KUBECONFIG: ${{ runner.temp }}/nession-ci-kubeconfig
         run: |
           set -euo pipefail
-          node scripts/remote-staging-observe.mjs run \
-            --profile remote-staging \
-            --attestation "$RUNNER_TEMP/deployment-attestation.json" \
-            --overlay-path "$OVERLAY_PATH" \
-            --overlay "$RUNNER_TEMP/overlay.yaml" \
-            --gitops-revision "$(cat "$RUNNER_TEMP/gitops-revision")" \
-            --provenance "$RUNNER_TEMP/provenance/nession-build-provenance.json" \
+          remote_args=(
+            --profile remote-staging
+            --attestation "$RUNNER_TEMP/deployment-attestation.json"
+            --overlay-path "$OVERLAY_PATH"
+            --overlay "$RUNNER_TEMP/overlay.yaml"
+            --gitops-revision "$(cat "$RUNNER_TEMP/gitops-revision")"
+            --provenance "$RUNNER_TEMP/provenance/nession-build-provenance.json"
             --out "$RUNNER_TEMP/deployment-attestation.json"
+          )
+          if [[ -n "${MCP_OVERLAY_PATH:-}" ]]; then
+            remote_args+=(
+              --mcp-overlay-path "$MCP_OVERLAY_PATH"
+              --mcp-overlay "$RUNNER_TEMP/mcp-overlay.yaml"
+              --mcp-deployment-path "$MCP_DEPLOYMENT_PATH"
+              --mcp-deployment "$RUNNER_TEMP/mcp-deployment.yaml"
+            )
+          fi
+          node scripts/remote-staging-observe.mjs run "${remote_args[@]}"
           # A remote observation is a zero-verdict identity/readiness fact, not
           # an Acceptance Case Pass. Trust/source provenance is bound on ingest.
           echo "Two real read-only Staging snapshots observed; Acceptance evaluation remains null." >> "$GITHUB_STEP_SUMMARY"

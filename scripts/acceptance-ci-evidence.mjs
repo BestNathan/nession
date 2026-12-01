@@ -905,7 +905,8 @@ export async function collectLaneEvidenceReceipts(repo, request = githubGet,
     html_url: String(run.html_url ?? ''),
   });
   for (const run of await candidates('deploy-identity.yml',
-    (run) => run.event === 'workflow_dispatch' && run.head_branch === 'main')) {
+    (run) => ['workflow_dispatch', 'workflow_run'].includes(run.event) &&
+      run.head_branch === 'main')) {
     const receipt = await receiptFrom(run, 'attest', parseDeploymentAttestationReceipt);
     if (receipt) result.deployment_attestation_receipts.push(bind(run, receipt));
   }
@@ -2293,6 +2294,8 @@ async function selfTestLaneEvidenceReceipts() {
   const deployRun = { id: 11, run_attempt: 1, path: '.github/workflows/deploy-identity.yml',
     event: 'workflow_dispatch', head_branch: 'main', head_sha: mainSha,
     status: 'completed', conclusion: 'success', html_url: 'https://x/11' };
+  const automaticDeployRun = { ...deployRun, id: 12, event: 'workflow_run',
+    display_title: 'Deploy / Identity (staging)', html_url: 'https://x/12' };
   const laneRun = { id: 22, run_attempt: 2, path: '.github/workflows/e2e-staging-lanes.yml',
     event: 'schedule', head_branch: 'main', head_sha: mainSha,
     status: 'completed', conclusion: 'success', html_url: 'https://x/22' };
@@ -2317,20 +2320,24 @@ async function selfTestLaneEvidenceReceipts() {
     ],
   });
   const request = async (path) => {
-    if (path.includes('/workflows/deploy-identity.yml/runs')) return { workflow_runs: [deployRun] };
+    if (path.includes('/workflows/deploy-identity.yml/runs')) return { workflow_runs: [deployRun, automaticDeployRun] };
     if (path.includes('/workflows/e2e-staging-lanes.yml/runs')) return { workflow_runs: [laneRun] };
     if (path.includes('/actions/runs/11/jobs')) return { jobs: [{ id: 101, name: 'attest' }] };
+    if (path.includes('/actions/runs/12/jobs')) return { jobs: [{ id: 102, name: 'attest' }] };
     if (path.includes('/actions/runs/22/jobs')) return { jobs: [{ id: 202, name: 'admit' }] };
     throw new Error('unexpected request ' + path);
   };
   const getText = async (path) => {
     if (path.endsWith('/101/logs')) return 'noise\n' + deployLine + '\n';
+    if (path.endsWith('/102/logs')) return 'noise\n' + deployLine + '\n';
     if (path.endsWith('/202/logs')) return 'noise\n' + laneLine + '\n';
     throw new Error('unexpected log ' + path);
   };
   const evidence = await collectLaneEvidenceReceipts(repo, request, getText);
-  assert.equal(evidence.deployment_attestation_receipts.length, 1);
-  assert.equal(evidence.deployment_attestation_receipts[0].run_id, 11);
+  assert.equal(evidence.deployment_attestation_receipts.length, 2);
+  assert.equal(evidence.deployment_attestation_receipts[0].run_id, 12);
+  assert.equal(evidence.deployment_attestation_receipts[0].event, 'workflow_run');
+  assert.equal(evidence.deployment_attestation_receipts[1].run_id, 11);
   assert.equal(evidence.deployment_attestation_receipts[0].environment_id, 'staging-01');
   assert.equal(evidence.deployment_attestation_receipts[0].source_sha, deployed);
   assert.equal(evidence.staging_lane_admission_receipts.length, 1);
@@ -2354,7 +2361,7 @@ async function selfTestLaneEvidenceReceipts() {
   const normalized = normalizeCiEvidence({ targetSha: mainSha,
     deploymentAttestationReceipts: evidence.deployment_attestation_receipts,
     stagingLaneAdmissionReceipts: evidence.staging_lane_admission_receipts });
-  assert.equal(normalized.deployment_attestation_receipts.length, 1);
+  assert.equal(normalized.deployment_attestation_receipts.length, 2);
   assert.equal(normalized.staging_lane_admission_receipts.length, 1);
   console.log('acceptance CI evidence: lane receipt collection fixtures passed');
 }

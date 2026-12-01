@@ -384,6 +384,35 @@ export function collectPromotionIdentityForQualification({
   }
 }
 
+// Read-only evidence for the Convergence summary. It uses the canonical
+// collector/evaluator, never publishes a status or authorizes a merge. A
+// non-qualified reason is a fact about the current identity, not an error.
+export function promotionIdentityReadback({
+  laneSha,environmentId=PROMOTION_ENVIRONMENT,readFn=read,gitFn=git,
+}){
+  const collected=collectPromotionIdentityForQualification(
+    {laneSha,environmentId,readFn,gitFn});
+  if(collected.ready===false)
+    return {laneSha,environmentId,reason:collected.reason,
+      source_sha:laneSha,receipt:null};
+  const result=evaluateCollectedPromotionIdentity(collected);
+  return {
+    laneSha,environmentId,
+    reason:result.reason,
+    ...(result.message?{message:result.message}:{}),
+    ...(result.ok?{verified:true,source_sha:result.evidence.source_sha,
+      current_gitops_revision:result.evidence.current_gitops_revision,
+      receipt_gitops_revision:result.evidence.receipt_gitops_revision,
+      source_run_id:result.evidence.source_run_id,
+      source_run_attempt:result.evidence.source_run_attempt,
+      execution_id:result.evidence.execution_id,
+      observed_at:result.evidence.observed_at,
+      roles:result.evidence.roles,
+      image_digests:result.evidence.image_digests}:{
+      verified:false,source_sha:laneSha,receipt:null}),
+  };
+}
+
 // Final read before publishing a required qualification status or merging.
 // The same receipt and current GitOps revision must still be the newest
 // authenticated evidence; otherwise a stale success is never published.
@@ -718,6 +747,10 @@ function selfTest(){
   assert.match(collectPromotionIdentityForQualification({laneSha:b,
     readFn:()=>{throw Error('HTTP 503');},gitFn:()=>''}).reason,
     /^INFRA_UNAVAILABLE/);
+  assert.match(promotionIdentityReadback({laneSha:b,
+    readFn:()=>{throw Error('HTTP 503');},gitFn:()=>''}).reason,
+    /^INFRA_UNAVAILABLE/,
+    'read-only identity readback reports infra failure without authorizing merge');
   // Development velocity is not an authorization boundary. A history with
   // >90 source-bound merges must pass, while one missing proof or provenance
   // record must still prevent promotion.
@@ -873,5 +906,9 @@ if(process.argv[1]?.endsWith('/staging-convergence-readiness.mjs')){
     console.log(JSON.stringify(qualify({action,prNumber:Number(num),mainSha,laneSha,branch,
       syncRef:syncRef||null,syncHeadSha:syncHeadSha||null,
       deployment_workflows:deployList.split(',').filter(Boolean)})));
-  }else throw Error('usage: self-test | qualify <action> <pr> <main-sha> <lane-sha> <branch> [deploy-workflows] [sync-ref] [sync-head-sha]');
+  }else if(process.argv[2]==='identity-readback'){
+    const [laneSha,branch]=process.argv.slice(3);
+    console.log(JSON.stringify(promotionIdentityReadback({
+      laneSha,environmentId:branch||PROMOTION_ENVIRONMENT})));
+  }else throw Error('usage: self-test | qualify <action> <pr> <main-sha> <lane-sha> <branch> [deploy-workflows] [sync-ref] [sync-head-sha] | identity-readback <lane-sha> <branch>');
 }
