@@ -1403,6 +1403,7 @@ function selfTest() {
   try {
     const reviewArgs = ['BestNathan/nession', { number: 4077 }, 'analyze',
       { main_sha: 'a'.repeat(40) }, { branch: 'staging', sha: 'b'.repeat(40) }];
+    const scopedReviewCalls = [];
     const unbounded = dispatchConflictReview(...reviewArgs, (args) => {
       scopedReviewCalls.push(args);
       return projectRuns({ total_count: 101, workflow_runs: fullRuns });
