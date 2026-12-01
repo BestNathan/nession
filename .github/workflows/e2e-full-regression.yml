@@ -3,19 +3,33 @@ name: E2E / Full Regression
 # Trusted dispatch source identity is visible on REST Workflow Runs. The
 # checked 'full' job still independently pins and verifies this exact commit.
 run-name: >-
-  ${{ inputs.source_comment_id &&
+  ${{ inputs.mode == 'admission' &&
+      format('Manual Admission main@{0}', github.sha) ||
+      (inputs.source_comment_id &&
       format('Comment E2E #{0} comment:{1}', inputs.source_pr_number, inputs.source_comment_id) ||
       (github.event_name == 'workflow_dispatch' &&
       format('Convergence Full {0}@{1}', inputs.target_ref,
         inputs.target_sha || (inputs.target_ref == 'main' && github.sha) || 'tip') ||
-      format('Full Regression {0}@{1}', github.ref_name, github.sha)) }}
+      format('Full Regression {0}@{1}', github.ref_name, github.sha))) }}
 
 # #3465: periodic Main diagnostics are never merge / release admission.
 # Default cadence every 12h via GitHub Vars; manual investigations remain
 # available, but Main pushes and convergence PRs do not auto-dispatch Full.
+# #4042: an explicit manual admission (mode=admission, dispatched on main)
+# reuses the same canonical cadence/overlap/target policy when GitHub drops
+# schedule deliveries. It is recorded as a manual Main source, never a schedule
+# receipt, and cannot accept target/comment inputs that could bypass Main.
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: 'full (existing manual target) or admission (trusted Main admission; ref main, no target/source inputs)'
+        required: false
+        default: full
+        type: choice
+        options:
+          - full
+          - admission
       target_ref:
         description: Existing source branch (pin to immutable SHA)
         required: true
@@ -50,7 +64,9 @@ concurrency:
 
 jobs:
   admit:
-    if: github.event_name == 'schedule'
+    if: >-
+      github.event_name == 'schedule' ||
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'admission')
     concurrency:
       group: e2e-full-regression-admission
       cancel-in-progress: false
@@ -73,6 +89,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Validate manual admission request
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          MODE: ${{ inputs.mode }}
+          REQUESTED_REF: ${{ inputs.target_ref }}
+          REQUESTED_SHA: ${{ inputs.target_sha }}
+          SOURCE_COMMENT_ID: ${{ inputs.source_comment_id }}
+          SOURCE_PR_NUMBER: ${{ inputs.source_pr_number }}
+          EVENT_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          [[ "$MODE" == 'admission' ]]
+          [[ "$EVENT_REF" == 'refs/heads/main' ]]
+          [[ -z "$REQUESTED_SHA" && -z "$SOURCE_COMMENT_ID" && -z "$SOURCE_PR_NUMBER" ]]
+          [[ -z "$REQUESTED_REF" || "$REQUESTED_REF" == 'main' ]]
       - name: Validate configurable Main Full interval
         id: decide
         env:
@@ -83,6 +114,15 @@ jobs:
         run: |
           node scripts/e2e-regression-policy.mjs self-test
           node scripts/e2e-regression-policy.mjs admit-main-history
+      - name: Summarize manual admission
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          {
+            echo '### Manual Main Full admission'
+            echo "- Event: \`$GITHUB_EVENT_NAME\` on \`$GITHUB_REF\`"
+            echo "- Dispatch SHA: \`$GITHUB_SHA\`"
+            echo '- Uses the canonical Main cadence/overlap/target policy; this is not a schedule receipt and does not reset schedule cadence.'
+          } >> "$GITHUB_STEP_SUMMARY"
 
   full:
     needs: [admit]
@@ -91,8 +131,10 @@ jobs:
       cancel-in-progress: false
     if: >-
       ${{ always() &&
-          (github.event_name == 'workflow_dispatch' ||
-           (github.event_name == 'schedule' &&
+          ((github.event_name == 'workflow_dispatch' && inputs.mode != 'admission') ||
+           ((github.event_name == 'schedule' ||
+             (github.event_name == 'workflow_dispatch' && inputs.mode == 'admission' &&
+              github.ref == 'refs/heads/main')) &&
             needs.admit.result == 'success' &&
             needs.admit.outputs.run == 'true')) }}
     runs-on: ubuntu-24.04
@@ -131,11 +173,11 @@ jobs:
         id: pin
         env:
           REQUESTED_REF: ${{ inputs.target_ref }}
-          # Scheduled Full and default manual Main runs pin the immutable
-          # event SHA even if Main advances before the runner starts (#3465).
+          # Scheduled Full and explicit manual admission pin the immutable
+          # dispatch SHA even if Main advances before the runner starts.
           # An explicitly supplied SHA stays explicit; manual non-Main refs
           # without SHA still select the live ref tip for investigation.
-          REQUESTED_SHA: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.target_ref == 'main' && inputs.target_sha == '')) && github.sha || inputs.target_sha }}
+          REQUESTED_SHA: ${{ (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'admission') || (github.event_name == 'workflow_dispatch' && inputs.target_ref == 'main' && inputs.target_sha == '')) && github.sha || inputs.target_sha }}
         run: |
           set -euo pipefail
           ref="$REQUESTED_REF"
