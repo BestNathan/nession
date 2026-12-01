@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "a81c085cc88549cc8a85f14154fef7014a954b7b2a801da494f97fbaa4340b34",
+  "run_id": 46701332611,
+  "run_attempt": 1,
+  "issue": 4825,
+  "criterion": "SC-02",
+  "criterion_text": "In isolated authenticated staging protocol/runtime Case(s), a new Server with actual release-pinned v1.1.0 and candidate Agents online in both registration orders serves unchanged Claude status/enter/submit contracts to their named targets (use isolated safe sessions and bounded prompts if needed; no external provider credential required for the routing assertion, record actual verified executor response or controlled local CLI fixture), refuses changed get/list on incompatible targets before dispatch, serves changed tools on new compatible targets, does not expose removed get_transcript, preserves core calls and Skills, and does not reroute/replay a rejected or stale mutation. Reconnect/upgrade and generation-race probes demonstrate per-Agent re-evaluation and unaffected tool continuity across Server/standalone/Agent-hosted modes, with exact source/artifact and actual broker/response assertions.",
+  "stage": "staging",
+  "target_sha": "74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f",
+  "contract_sha256": "8873744e448ed43e702830f3b039fd3a42b866af247a8e20cb97aa08ebdf2ea4",
+  "case_revision": "74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f",
+  "case_tree_sha": "834bd5ee87e63d84ea7981503b265d9f5e103cd6",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-01T17:21:53.810Z",
+  "finished_at": "2026-12-01T17:29:06.343Z",
+  "duration_ms": 432532,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify-release-agent.cjs",
+      "result": "Pass",
+      "summary": "The actual released v1.1.0 Agent binary was fetched and checksum-verified at the exact acceptance SHA.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f: downloaded the public release asset nession-1.1.0-linux-amd64.tar.gz for linux-x64 and proved its SHA-256 equals the pinned v1.1.0 checksum d7c3b03ba5b85a19aeed61e1250f2aee42870a0a8513de0fb2aa6a18b82dc666 before extracting ./nession-agent into an isolated temporary directory"
+        }
+      ],
+      "duration_ms": 2622,
+      "exit_code": 0
+    },
+    {
+      "type": "runtime",
+      "entry": "verify-build-candidate.cjs",
+      "result": "Pass",
+      "summary": "Built the candidate Agent binary from the exact target SHA.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f: cargo build produced the candidate nession-agent binary from this exact checkout at /home/runner/work/nession/nession/workspace/target/debug/nession-agent"
+        }
+      ],
+      "duration_ms": 105675,
+      "exit_code": 0
+    },
+    {
+      "type": "runtime",
+      "entry": "verify-mixed-version.cjs",
+      "result": "Pass",
+      "summary": "The actual released v1.1.0 Agent and the candidate Agent coexisted under one new Server with per-Tool, per-target compatibility in both registration orders and across reconnect, upgrade and downgrade.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f: a new Server with the checksum-verified v1.1.0 Agent (nession-1.1.0-linux-amd64.tar.gz) and the candidate Agent online executed the unchanged status Tool on both targets and reached the v1.1.0 submit executor with its typed reply; status/enter/submit stayed catalogued and contract-compatible. Changed get/list were refused only on the v1.1.0 target before dispatch and both were served on the candidate; get_transcript stayed out of the catalog and the core Agent Session route was intact, in both registration orders"
+        },
+        {
+          "type": "runtime",
+          "value": "74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f: reconnecting the v1.1.0 Agent kept its same facts, upgrading that identity to the candidate made the changed Tools routable without a Server restart, and downgrading it returned to the explicit tool_contract_incompatible refusal"
+        }
+      ],
+      "duration_ms": 123581,
+      "exit_code": 0
+    },
+    {
+      "type": "runtime",
+      "entry": "verify-hosts.cjs",
+      "result": "Pass",
+      "summary": "The release-pinned descriptor matrix, the registration-generation fence and the standalone/Agent-hosted routing paths all match the per-Tool compatibility contract.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f: the captured v1.1.0 registration manifest is the checked-in fixture; the release-pinned matrix kept unchanged contracts compatible and refused changed input/output/routing/owner claims, while a malformed claim did not displace another Agent's valid capability"
+        },
+        {
+          "type": "runtime",
+          "value": "74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f: a superseded capability generation was refused before dispatch and a matching generation dispatched exactly once; standalone Server-routed, Agent-embedded and direct-Agent P2P hosts served the named owner and refused a foreign agent_id or an unadvertised Tool"
+        }
+      ],
+      "duration_ms": 183065,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46701332611,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46701332611",
+    "record_path": "runs/2026-12-01/46701332611-1/4825/SC-02.json",
+    "source_result_sha256": "45bcdd34a4fcf63f4c3029a4646d4c0ac7c60ecff7e9fe0db01e264de8e29d1e"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46701332611-1",
+    "sha256": "45bcdd34a4fcf63f4c3029a4646d4c0ac7c60ecff7e9fe0db01e264de8e29d1e",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46701332611",
+    "durability": "time-limited; object archival not configured"
+  }
+}

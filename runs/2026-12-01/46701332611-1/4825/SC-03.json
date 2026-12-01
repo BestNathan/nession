@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "7c76b50691aa596d4675d9ee51f34b0c6dfa862f783b1567bd40c8cfc88f5e1f",
+  "run_id": 46701332611,
+  "run_attempt": 1,
+  "issue": 4825,
+  "criterion": "SC-03",
+  "criterion_text": "Across real isolated multi-Agent resource routing, identical conversation ID on two nodes yields ambiguous source candidates; explicit target never falls back; unique/partial, all-not-found/complete, no-match-with-unsupported/offline/error, all-unsupported, and pending cases return the specified state plus truthful coverage (including legacy projections), and route-level missing Tool is never resource absence. Stable fully covered list pagination preserves deterministic order and source-qualified IDs without duplicates/omissions; unsupported/timeout/recovery/revision and crafted cursor cases obey coverage, bounded retry/restart and authorization rules. Use trusted staging protocol/runtime Case receipts with observed JSON responses, recorded Agent versions/contracts, and bounded fanout evidence.",
+  "stage": "staging",
+  "target_sha": "74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f",
+  "contract_sha256": "8873744e448ed43e702830f3b039fd3a42b866af247a8e20cb97aa08ebdf2ea4",
+  "case_revision": "74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f",
+  "case_tree_sha": "392e04bd39caa079a2a5c658547c790de15acb29",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-01T17:29:06.345Z",
+  "finished_at": "2026-12-01T17:32:37.082Z",
+  "duration_ms": 210737,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify-search.cjs",
+      "result": "Pass",
+      "summary": "Distributed search reports truthful per-Agent coverage and never converts a missing Tool, an offline node or an incomplete fan-out into a global not_found.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f: a unique match keeps its source and complete coverage; the same id on two Agents is ambiguous with source-qualified candidates; all-not-found with complete coverage is not_found; unsupported routes and all-unsupported candidates are typed incomplete answers; an offline Agent, an owner pending/error, a rejected argument and a missing fan-out outcome each stay distinct and never become authoritative absence"
+        }
+      ],
+      "duration_ms": 136199,
+      "exit_code": 0
+    },
+    {
+      "type": "runtime",
+      "entry": "verify-list.cjs",
+      "result": "Pass",
+      "summary": "Distributed list pagination is bounded, source-qualified and coverage-truthful; unsupported, revision and cursor cases obey the contract instead of inventing completeness.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f: a fully searched empty listing was ready and complete; an unsupported source was a typed gap, not an empty inventory and not a continuation cursor; only-unsupported was unavailable with coverage; merged pages kept (agent_id, resource_id) identity, newest-first deterministic order and no duplicates or losses; a provider revision change and a crafted/foreign cursor were refused, and a permanently unavailable source stayed recorded instead of becoming done"
+        }
+      ],
+      "duration_ms": 376,
+      "exit_code": 0
+    },
+    {
+      "type": "runtime",
+      "entry": "verify-server.cjs",
+      "result": "Pass",
+      "summary": "The real multi-Agent Server wire proves the same coverage, ambiguity, explicit-target and pagination contract the distributed unit tests state.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f: a real Server MCP endpoint coordinated conversation reads across two registered Agent protocol connections: an id present on both nodes was ambiguous with both sources, an explicit Agent never fell back, an incomplete scope stayed incomplete, and the merged listing was stable and source-scoped with observed JSON responses"
+        },
+        {
+          "type": "runtime",
+          "value": "74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f: a registered Agent routed one contributed Tool call through the Server to the explicitly named owner; the Server did not substitute another Agent for the target"
+        }
+      ],
+      "duration_ms": 56442,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46701332611,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46701332611",
+    "record_path": "runs/2026-12-01/46701332611-1/4825/SC-03.json",
+    "source_result_sha256": "b17e278da38c9dc3bb6db1c56cb0e7c7eba07a202d50e2a8c235ae0c99f6e0c1"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46701332611-1",
+    "sha256": "b17e278da38c9dc3bb6db1c56cb0e7c7eba07a202d50e2a8c235ae0c99f6e0c1",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46701332611",
+    "durability": "time-limited; object archival not configured"
+  }
+}
