@@ -26,6 +26,7 @@ function makeSession(): Session {
     status: 'active',
     window_count: 3,
     attached_clients: 1,
+    instance_id: 'instance-1',
     last_activity: new Date().toISOString(),
   };
 }
@@ -146,7 +147,7 @@ describe('KillConfirmDialog', () => {
 
     await typeSessionName(user);
     await user.click(screen.getByRole('button', { name: 'Kill Session' }));
-    expect(killSessionMock).toHaveBeenCalledWith('agent-1:my-session');
+    expect(killSessionMock).toHaveBeenCalledWith('agent-1:my-session', 'instance-1');
   });
 
   it('shows error when killSession returns success=false', async () => {
@@ -363,7 +364,7 @@ describe('KillConfirmDialog', () => {
       await typeSessionName(user, '  my-session  ');
       await user.click(screen.getByRole('button', { name: 'Kill Session' }));
 
-      expect(killSessionMock).toHaveBeenCalledWith('agent-1:my-session');
+      expect(killSessionMock).toHaveBeenCalledWith('agent-1:my-session', 'instance-1');
     });
 
     it('submits on Enter when the name matches', async () => {
@@ -373,7 +374,7 @@ describe('KillConfirmDialog', () => {
       await typeSessionName(user);
       await user.keyboard('{Enter}');
 
-      expect(killSessionMock).toHaveBeenCalledWith('agent-1:my-session');
+      expect(killSessionMock).toHaveBeenCalledWith('agent-1:my-session', 'instance-1');
     });
 
     it('ignores Enter when the name does not match', async () => {

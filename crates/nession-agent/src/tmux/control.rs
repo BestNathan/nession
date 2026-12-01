@@ -281,6 +281,10 @@ pub struct ControlModeSession {
     /// because [`Drop`] cannot await, and a client attached to one addressing
     /// must be detached from the same one (#991 step 6).
     tmux: TmuxDep,
+    /// This client belongs to an endpoint Nession does not own: the
+    /// last-resort `Drop` detach uses the observing form, which never unlinks
+    /// a stale foreign socket.
+    observing: bool,
 }
 
 impl ControlModeSession {
@@ -317,12 +321,54 @@ impl ControlModeSession {
         watch::Receiver<(u16, u16)>,
         Option<Vec<u8>>,
     )> {
+        Self::attach_mode(tmux, session_name, width, height, capture_lines, false).await
+    }
+
+    /// Attach without any healing command on the endpoint.
+    ///
+    /// The pre-attach resize is still sent — it is part of making the Session
+    /// render at the requested size — but a failed resize is reported and the
+    /// socket is never unlinked, because a foreign server is not ours to heal.
+    pub async fn attach_observing(
+        tmux: &TmuxDep,
+        session_name: &str,
+        width: u16,
+        height: u16,
+        capture_lines: Option<u32>,
+    ) -> Result<(
+        Self,
+        OutputStream,
+        watch::Receiver<(u16, u16)>,
+        Option<Vec<u8>>,
+    )> {
+        Self::attach_mode(tmux, session_name, width, height, capture_lines, true).await
+    }
+
+    async fn attach_mode(
+        tmux: &TmuxDep,
+        session_name: &str,
+        width: u16,
+        height: u16,
+        capture_lines: Option<u32>,
+        observing: bool,
+    ) -> Result<(
+        Self,
+        OutputStream,
+        watch::Receiver<(u16, u16)>,
+        Option<Vec<u8>>,
+    )> {
         // Resize the window before attaching so tmux renders at the right
         // dimensions from the first frame. Through the operation owner, not a
         // locally built argv (#991).
-        tmux.ops()
-            .resize_window(session_name, width, height)
-            .await?;
+        if observing {
+            tmux.ops()
+                .resize_window_observing(session_name, width, height)
+                .await?;
+        } else {
+            tmux.ops()
+                .resize_window(session_name, width, height)
+                .await?;
+        }
 
         // The Control Mode client lives in `nession-tmux`; this adapter hands
         // it the Agent's configured addressing (private socket + server
@@ -379,6 +425,7 @@ impl ControlModeSession {
                 observed,
                 forwarder: Some(forwarder),
                 tmux: tmux.clone(),
+                observing,
             },
             output_rx,
             resize_rx,
@@ -509,7 +556,11 @@ impl Drop for ControlModeSession {
     /// unchanged.
     fn drop(&mut self) {
         if let Some(pid) = self.client.child_pid() {
-            let _ = self.tmux.ops().detach_client_by_pid_blocking(pid);
+            if self.observing {
+                let _ = self.tmux.ops().detach_client_by_pid_blocking_observing(pid);
+            } else {
+                let _ = self.tmux.ops().detach_client_by_pid_blocking(pid);
+            }
         }
     }
 }

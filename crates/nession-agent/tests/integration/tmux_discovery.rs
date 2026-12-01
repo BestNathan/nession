@@ -32,7 +32,7 @@ impl FixtureServer {
     fn start_in(dir: tempfile::TempDir, name: &str) -> Self {
         let socket = dir.path().join("tmux.sock");
         let output = TmuxCommand::new("tmux", &socket)
-            .output_blocking(&["new-session", "-d", "-s", name, "sleep 30"])
+            .output_blocking(&["new-session", "-d", "-s", name, "sleep 300"])
             .expect("spawn tmux fixture");
         assert!(
             output.status.success(),
@@ -220,7 +220,7 @@ async fn identities_are_stable_across_scans_and_replacement_is_a_new_instance() 
         std::thread::sleep(Duration::from_millis(20));
     }
     let output = TmuxCommand::new("tmux", &first.socket)
-        .output_blocking(&["new-session", "-d", "-s", "discovery-stable", "sleep 30"])
+        .output_blocking(&["new-session", "-d", "-s", "discovery-stable", "sleep 300"])
         .expect("restart fixture");
     assert!(output.status.success());
 
@@ -344,4 +344,243 @@ async fn an_excluded_real_test_server_canary_is_never_probed_or_changed() {
         ])
         .expect("canary list");
     assert_eq!(canary_sessions.stdout, after_sessions.stdout);
+}
+
+fn admitted_policy(
+    primary: Option<PathBuf>,
+    extra: Vec<PathBuf>,
+    allow: Vec<PathBuf>,
+    namespace: PathBuf,
+) -> DiscoveryPolicy {
+    let mut policy =
+        DiscoveryPolicy::explicit(primary, extra, TmuxDiscoveryAdmission::Allowlist, allow);
+    policy.bounds = nession_tmux::discover::DiscoveryBounds {
+        max_candidates: 16,
+        max_concurrent_probes: 2,
+        probe_timeout: Duration::from_secs(2),
+        scan_budget: Duration::from_secs(10),
+    };
+    policy.with_fixture_namespace(namespace)
+}
+
+fn tmux_output(socket: &PathBuf, args: &[&str]) -> String {
+    let output = TmuxCommand::new("tmux", socket)
+        .output_blocking(args)
+        .expect("tmux query");
+    assert!(
+        output.status.success(),
+        "tmux {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8_lossy(&output.stdout).trim().to_string()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn admitted_external_sessions_get_stable_name_free_ids_and_a_guarded_kill() {
+    use nession_agent::tmux::external;
+    use nession_protocol::contracts::session::v1::{decode_session_id, DecodedSessionId};
+
+    let namespace_dir = tempfile::tempdir().expect("namespace");
+    let primary = FixtureServer::start_in(
+        tempfile::Builder::new()
+            .prefix("primary-")
+            .tempdir_in(namespace_dir.path())
+            .expect("primary dir"),
+        "shared-name",
+    );
+    let external = FixtureServer::start_in(
+        tempfile::Builder::new()
+            .prefix("external-")
+            .tempdir_in(namespace_dir.path())
+            .expect("external dir"),
+        "shared-name",
+    );
+    // A keeper Session keeps the external server process alive across the
+    // kill/recreate of the Session under test; tmux exits when its last
+    // Session is killed, and that would be a new server instance.
+    tmux_output(
+        &external.socket,
+        &["new-session", "-d", "-s", "keeper", "sleep 300"],
+    );
+    let namespace = namespace_dir.path().canonicalize().expect("canonical");
+    let registry = TmuxServerRegistry::new(admitted_policy(
+        Some(primary.socket.clone()),
+        vec![external.socket.clone()],
+        vec![external.socket.clone()],
+        namespace,
+    ))
+    .expect("registry");
+    let report = scan_until(&registry, Duration::from_secs(15), |records, report| {
+        report.summary.coverage == Coverage::Complete
+            && records.admitted_external_servers().len() == 1
+    })
+    .await;
+    assert_eq!(report.summary.coverage, Coverage::Complete);
+
+    let external_record = registry
+        .admitted_external_servers()
+        .into_iter()
+        .find(|record| record.preferred_socket.ends_with("tmux.sock"))
+        .expect("the allowlisted external server is admitted");
+    let agent_id = "discovery-agent";
+    let server_id = external_record.instance_id.as_str().to_string();
+    let native_id = tmux_output(
+        &external.socket,
+        &[
+            "display-message",
+            "-p",
+            "-t",
+            "shared-name",
+            "#{session_id}",
+        ],
+    );
+
+    let sessions = external::list(&registry, agent_id, &server_id)
+        .await
+        .expect("admitted inventory");
+    let first = sessions
+        .iter()
+        .find(|session| session.name == "shared-name")
+        .expect("the shared-name Session");
+    assert_eq!(first.name, "shared-name");
+    assert_eq!(first.native_session_id, native_id);
+    assert_eq!(first.server_instance_id, server_id);
+    assert!(first.session_id.starts_with("s1_"));
+    assert!(
+        !first.session_id.contains("shared-name"),
+        "the scoped id must not embed the display name"
+    );
+    let DecodedSessionId::Scoped(identity) =
+        decode_session_id(&first.session_id).expect("scoped id decodes")
+    else {
+        panic!("expected a scoped id");
+    };
+    assert_eq!(identity.agent_id, agent_id);
+    assert_eq!(identity.server_instance_id, server_id);
+    assert_eq!(identity.native_session_id, native_id);
+    assert_eq!(identity.session_instance_id, first.session_instance_id);
+
+    // The primary server's equal-named Session is a different identity.
+    let primary_id = format!("{agent_id}:shared-name");
+    assert_ne!(primary_id, first.session_id);
+
+    // A rename keeps native id and identity; only the display name moves.
+    tmux_output(
+        &external.socket,
+        &["rename-session", "-t", &native_id, "renamed"],
+    );
+    let after_rename = external::list(&registry, agent_id, &server_id)
+        .await
+        .expect("inventory after rename");
+    let renamed = after_rename
+        .iter()
+        .find(|session| session.name == "renamed")
+        .expect("the renamed Session");
+    assert_eq!(renamed.session_id, first.session_id);
+    assert_eq!(renamed.session_instance_id, first.session_instance_id);
+
+    // A kill/recreate of the same native id is a new incarnation: the old
+    // opaque id is refused, never rebound.
+    tmux_output(&external.socket, &["kill-session", "-t", &native_id]);
+    tmux_output(
+        &external.socket,
+        &["new-session", "-d", "-s", "shared-name", "sleep 300"],
+    );
+    let recreated = external::list(&registry, agent_id, &server_id)
+        .await
+        .expect("inventory after recreate");
+    let recreated = recreated
+        .iter()
+        .find(|session| session.name == "shared-name")
+        .expect("the recreated Session");
+    assert_ne!(recreated.session_instance_id, first.session_instance_id);
+    assert_ne!(recreated.session_id, first.session_id);
+    assert!(
+        external::resolve(&registry, agent_id, &first.session_id)
+            .await
+            .is_err(),
+        "a stale scoped id must be refused"
+    );
+
+    // Resolve and kill only the recreated Session. The server process and the
+    // primary server's equal-named Session survive.
+    let target = external::resolve(&registry, agent_id, &recreated.session_id)
+        .await
+        .expect("current scoped id resolves");
+    // tmux does not reuse the killed native id, and the incarnation is new.
+    assert_eq!(target.native_session_id, recreated.native_session_id);
+    assert_ne!(target.session_instance_id, first.session_instance_id);
+    external::kill(&registry, agent_id, &recreated.session_id)
+        .await
+        .expect("guarded kill");
+    let after_kill = external::list(&registry, agent_id, &server_id)
+        .await
+        .expect("the surviving keeper Session is a successful answer");
+    assert!(after_kill
+        .iter()
+        .all(|session| session.name != "shared-name"));
+    assert!(after_kill.iter().any(|session| session.name == "keeper"));
+    assert!(nession_tmux::discover::process_state(external_record.pid)
+        .process_identity()
+        .is_some());
+    assert_eq!(
+        tmux_output(&primary.socket, &["list-sessions", "-F", "#{session_name}"]),
+        "shared-name"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unenrolled_external_server_is_never_listable_or_resolvable() {
+    use nession_agent::tmux::external;
+
+    let namespace_dir = tempfile::tempdir().expect("namespace");
+    let primary = FixtureServer::start_in(
+        tempfile::Builder::new()
+            .prefix("primary-")
+            .tempdir_in(namespace_dir.path())
+            .expect("primary dir"),
+        "primary-session",
+    );
+    let external = FixtureServer::start_in(
+        tempfile::Builder::new()
+            .prefix("external-")
+            .tempdir_in(namespace_dir.path())
+            .expect("external dir"),
+        "external-session",
+    );
+    let namespace = namespace_dir.path().canonicalize().expect("canonical");
+    let registry = TmuxServerRegistry::new(policy(
+        Some(primary.socket.clone()),
+        vec![external.socket.clone()],
+        namespace,
+    ))
+    .expect("registry");
+    scan_until(&registry, Duration::from_secs(15), |records, _| {
+        records
+            .records()
+            .iter()
+            .any(|record| record.class == ServerClass::DiscoveredExternal)
+            && records
+                .records()
+                .iter()
+                .any(|record| record.state == ServerState::Available)
+    })
+    .await;
+
+    let external_record = registry
+        .records()
+        .into_iter()
+        .find(|record| record.class == ServerClass::DiscoveredExternal)
+        .expect("the external server is observed");
+    assert_eq!(external_record.state, ServerState::Verified);
+    assert!(registry.admitted_external_servers().is_empty());
+    let error = external::list(
+        &registry,
+        "discovery-agent",
+        external_record.instance_id.as_str(),
+    )
+    .await
+    .expect_err("an unenrolled server is not routable");
+    assert!(error.to_string().contains("not admitted"), "{error}");
 }

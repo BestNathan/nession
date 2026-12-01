@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import {
   attachInfoAtom, manualOverrideAtom,
-  orderedUrlsAtom, sessionIdAtom, sessionNameAtom,
+  orderedUrlsAtom, sessionIdAtom, sessionNameAtom, sessionWireNameAtom,
 } from '@/product/session/state';
 import { routeIntentEpochAtom } from '@/platform/attach/state';
 import { sessionsApi } from '@/product/session';
@@ -254,6 +254,7 @@ function useRuntimeConnectionSync(opts: {
 export function useSessionRuntime(options: UseSessionRuntimeOptions): UseSessionRuntimeResult {
   const [sessionId] = useAtom(sessionIdAtom);
   const [sessionName] = useAtom(sessionNameAtom);
+  const [sessionWireName] = useAtom(sessionWireNameAtom);
   const [attachInfo, setAttachInfo] = useAtom(attachInfoAtom);
   const [orderedUrls] = useAtom(orderedUrlsAtom);
   const [manualOverride] = useAtom(manualOverrideAtom);
@@ -281,7 +282,10 @@ export function useSessionRuntime(options: UseSessionRuntimeOptions): UseSession
     }
     return {
       sessionId,
-      sessionName,
+      // The terminal protocol addresses the Agent-side identity: a legacy
+      // Session's bare name or a scoped Session's opaque id (#4601). The
+      // display name stays in `sessionNameAtom` for UI.
+      sessionName: sessionWireName || sessionName,
       attachInfo,
       orderedUrls,
       manualOverride,
@@ -314,6 +318,7 @@ export function useSessionRuntime(options: UseSessionRuntimeOptions): UseSession
   }, [
     sessionId,
     sessionName,
+    sessionWireName,
     attachInfo,
     orderedUrls,
     manualOverride,

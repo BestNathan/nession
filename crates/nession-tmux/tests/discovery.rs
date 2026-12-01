@@ -243,6 +243,39 @@ async fn socket_directories_are_enumerated_without_recursion() {
     assert_eq!(sockets, vec![fixture.socket.clone()]);
 }
 
+/// Observation-mode operations never heal or unlink a stale socket.
+///
+/// An external attach uses these forms for capture, size and the pre-attach
+/// resize; a failed query must stay a failure, not removal of someone else's
+/// socket (#4601).
+#[tokio::test]
+async fn observing_operations_leave_a_stale_socket_untouched() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let socket = dir.path().join("tmux.sock");
+    drop(std::os::unix::net::UnixListener::bind(&socket).expect("bind"));
+    let ops = nession_tmux::TmuxOps::new(TmuxCommand::new("tmux", &socket)).with_timeouts(
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+        Duration::from_secs(2),
+    );
+
+    assert!(ops.capture_pane_observing("$0", 10).await.is_err());
+    assert!(ops.window_size_observing("$0").await.is_err());
+    assert!(ops.resize_window_observing("$0", 80, 24).await.is_err());
+    assert!(
+        ops.detach_client_by_pid_observing(1).await.is_err(),
+        "no client answers on a stale socket"
+    );
+    assert!(
+        ops.detach_client_by_pid_blocking_observing(1).is_err(),
+        "the blocking observing detach reports the same failure"
+    );
+    assert!(
+        std::fs::symlink_metadata(&socket).is_ok(),
+        "an observing operation must not unlink a socket it does not own"
+    );
+}
+
 #[tokio::test]
 async fn a_probe_never_heals_a_stale_socket_by_spawning_a_server() {
     // A path that once held a server but has no listener must stay absent:

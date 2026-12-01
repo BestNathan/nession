@@ -285,10 +285,21 @@ export class SessionsPlugin implements TransportPlugin {
     );
   }
 
-  /** Kill a tmux session (`"agentId:sessionName"`). */
-  async killSession(sessionId: string): Promise<KillSessionResponse> {
+  /**
+   * Kill a tmux Session.
+   *
+   * `expectedInstanceId` is the incarnation the caller observed. A scoped
+   * Session requires it (the Server refuses an unguarded externally
+   * discovered Session); a legacy Session gains the guarded precondition when
+   * it is supplied (#4302, #4601).
+   */
+  async killSession(
+    sessionId: string,
+    expectedInstanceId?: string | null,
+  ): Promise<KillSessionResponse> {
     return this.requireConnection().request<KillSessionResponse>(SESSION_KILL_WIRE, {
       session_id: sessionId,
+      ...(expectedInstanceId ? { expected_instance_id: expectedInstanceId } : {}),
     });
   }
 

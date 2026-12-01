@@ -11,10 +11,11 @@ wire/database compatibility rules. It does not own the tmux server probe (that
 is the Agent `TmuxServerRegistry` and the SDK's read-only discovery) or the
 per-server runtime routing (a later slice of #4601).
 
-Status: slice B implemented — typed route, canonical codec, Agent/Server
-resolver use, additive protocol fields and additive database columns. An
-external discovered Session is **not published or routable** in this slice; the
-existing primary `agent_id:session_name` projection is unchanged.
+Status: slices B/C implemented — typed route, canonical codec, Agent/Server
+resolver use, additive protocol fields and database columns. An admitted
+external Session is published under its opaque scoped id and is attachable
+through the verified registry (#4811); the legacy primary
+`agent_id:session_name` projection is unchanged for primary Sessions.
 
 ## The route
 
@@ -67,13 +68,21 @@ must not `split(':')` for routing.
 - The legacy alias resolves only the primary scope (`is_primary_alias_for`);
   it never falls back to a same-name foreign server.
 
-The Agent adapter (`nession-agent` `session::identity`) resolves legacy ids and
-refuses scoped ids until the per-server runtime can route them. The legacy
-`extract_session_name` handler adapter uses it, refuses a scoped id as the
-empty name (the handler answers "not found" instead of inventing a target), and
-keeps the pre-existing bare-name tolerance for internal callers that already
-hold a tmux name. The Server's `session_agent_and_name` uses the same codec and refuses
-scoped ids until the routing slice lands.
+The Agent adapter (`nession-agent` `session::identity`) resolves legacy ids.
+
+A scoped id is never converted to a name by splitting. `agent.attach` and the
+guarded kill resolve it through `tmux::external::resolve`, which:
+re-reads the admitted registry record by instance id, re-runs mandatory test
+exclusion, re-probes the server read-only, requires the same verified server
+instance, and matches the encoded native id **and** derived incarnation against
+a fresh inventory. The terminal lease is keyed by the opaque id, so two
+servers' equal names cannot share a stream, controller or input sequence. The
+legacy `extract_session_name` handler adapter still refuses a scoped id as the
+empty name (legacy surfaces answer "not found" instead of inventing a target)
+and keeps the bare-name tolerance for internal callers that already hold a tmux
+name. The Server resolves attach/relay/kill from the admitted registry row, not
+from `split(':')`; it forwards the opaque id to the Agent as the attach
+identity.
 
 ## Protocol compatibility
 
@@ -96,17 +105,25 @@ The compatibility matrix is proven by fixtures in
 `a_new_peer_omitting_the_fields_keeps_the_legacy_meaning_on_the_wire`.
 Older peers ignore unknown optional fields; older Agents omit them. Generated
 Web bindings are regenerated from the Rust contracts (`just codegen`), not
-edited by hand. **This slice does not admit scoped inventory**: the Server
-refuses an inventory/`gone` frame carrying either scope field (and skips such
-rows in a force refresh) until the per-server routing slice, because the
-registry is still keyed by the legacy alias and two servers' same-name rows
-would collapse. The scope pair is validated atomically; a half-scope is
-normalized to none and never recombined across frames. The Server preserves a
-known scope on a same-incarnation frame that omits it and inherits nothing
-across a replacement incarnation; a forced refresh does the same. An Activity
-level that names a server scope is applied only to that exact scope — including
-a level held before its inventory row is admitted (the hold is keyed by scope);
-a legacy/primary level keeps the existing incarnation fence.
+edited by hand.
+
+The Server admits a scoped inventory/`gone` frame by deriving the canonical id
+from the frame's `(agent_id, display name, server_instance_id,
+native_session_id, instance_id)` through the codec. The display name is not in
+the id; the incarnation is required. The scope pair is validated atomically and
+a half-scope is refused whole — a partial row is worse than none. A legacy
+frame keeps the alias key. Two servers' equal-name rows therefore stay distinct
+rows in the registry and in the DB (the `session_id` primary key holds the
+opaque id). The Agent's outbox coalesces each row under its opaque id, not its
+display name, so equal-name rows cannot supersede each other.
+
+A primary-only force-refresh reply (`agent.session.report`) covers only the
+primary scope: scoped rows it does not mention are preserved in memory and in
+the DB instead of being deleted. Their own server's complete enumeration or a
+scoped `gone` frame is what removes them. An Activity level that names a server
+scope is applied only to that exact scope — including a level held before its
+inventory row is admitted; a legacy/primary level keeps the existing
+incarnation fence.
 
 ## Database compatibility
 
@@ -130,16 +147,17 @@ runtime key. That migration is the consumer slice of #4601. Audit baseline:
 
 | Owner | Key today | Status |
 |---|---|---|
-| Agent `SessionRegistry` map, attach/input/resize | Session name | later slice: typed route key |
-| Agent `SessionWatcher` previous/activity/generation maps | Session name | later slice |
+| Agent `SessionRegistry` map, attach/input/resize | opaque id for a scoped Session, name for a legacy one | migrated for admitted external servers; Activity stays primary-only |
+| Agent `SessionWatcher` previous/external maps | Session name (primary), opaque scoped id (external) | migrated; per-server enumeration is authoritative only for its server |
+| Agent outbox Session inventory key | name (primary), opaque scoped id (external) | migrated |
 | Agent `EnvManager` state directories | sanitized Session name | later slice; ambiguous legacy dirs stay read-only |
 | Session metadata store | `@nession_instance_id` UUID | already instance-fenced |
 | Claude binding/history files | Session name + instance UUID | already instance-fenced |
-| Server `SessionRegistry` / DB primary key | `agent_id:session_name` | preserved for primary; scope columns additive; scoped inventory refused until slice C |
+| Server `SessionRegistry` / DB primary key | legacy alias for a primary Session, opaque `s1_…` for a scoped one | migrated; scope columns additive; primary-only refresh preserves scoped rows |
 | Server Activity commit/pending | `(session_id, instance_id, scope?)` + `ActivityFence` | scope fence added; held levels are scope-keyed |
-| Server raw `split_once(':')` resolvers | attach, relay begin, env query, project set, kill, capture-preview, processes, sandbox/metadata targets, create fallback | **unmigrated** (slice D); they never see a scoped id before slice C |
+| Server raw `split_once(':')` resolvers | attach, relay begin, kill migrated; env query, project set, capture-preview, processes, sandbox/metadata targets, create fallback | consumer slice (#4601 Slice D); a scoped id reaching an unmigrated resolver is refused, not rebound |
 | Agent id construction | `format!("{agent_id}:{name}")` in websocket list/resize/create, activity, Server MCP | **unmigrated** (slice D) |
-| Web metadata/cache/runtime registry | `session_id` + `instance_id` | primary safe; scoped ids use the codec in the consumer slice |
+| Web runtime/terminal protocol name | opaque scoped id (`sessionWireNameAtom`), display name for UI | migrated for attach/input/resize/detach/relay |
 | CLI/MCP attach/kill/status | legacy `agent:name` parsing | consumer slice |
 | Terminal stream/relay/P2P payloads | bare Session name | consumer slice |
 
@@ -154,6 +172,17 @@ The scoped id contains no path field, and unknown fields are refused.
   path/PID/socket field in the route JSON.
 - `crates/nession-agent/src/session/identity.rs` — Agent legacy adapter,
   scoped refusal, primary alias.
+- `crates/nession-agent/src/tmux/external.rs` — admitted inventory,
+  deterministic incarnation, rename stability, stale-id refusal and guarded
+  kill; proven by `tests/integration/tmux_discovery.rs`.
+- `crates/nession-agent/tests/integration/server.rs` —
+  `integration_scoped_attach_targets_only_the_admitted_external_server`
+  (real disposable servers, input to the external pane, detach does not kill,
+  equal-named primary untouched).
+- `crates/nession-server/src/server/handler/tests/server_agent_session_update_v1.rs`
+  — two same-name scopes stay distinct rows; half-scope refused.
+- `crates/nession-server/src/registry/session.rs` — primary-only refresh
+  preserves scoped rows.
 - `crates/nession-server/tests/integration/db.rs` — scope round trip, legacy
   `NULL`, migration reopen idempotence.
 - `crates/nession-server/tests/integration/session_registry.rs` —

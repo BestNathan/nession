@@ -35,6 +35,10 @@ Nession never relies on the user's default tmux server.
   environment or an alias. Discovery is not ownership or admission; external
   servers are not routable without an explicit enrollment policy, and no
   discovery path may write server config, kill a server or install a hook.
+  `tmux::external` is the only admitted-external target owner: it re-verifies
+  the server instance and the Session's derived incarnation before every
+  operation, addresses native `$N` only, and never adopts env, Sandbox,
+  Project or managed capabilities onto an external Session.
 
 ## Session parent association (#4729)
 

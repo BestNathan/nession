@@ -308,3 +308,126 @@ async fn a_non_gone_update_keeps_the_desired_environment_binding() {
     );
     assert!(h.session_registry.get("a1:dev").await.is_none());
 }
+
+async fn register_a1(h: &mut ConnectionHandler) {
+    h.handle_message(proto_msg(
+        "server.agent.register",
+        json!({
+            "agent_id": "a1",
+            "hostname": "host",
+            "ip_address": "1.2.3.4",
+            "port": 19091,
+            "auth_token": "",
+            "protocol_manifest": {"provider": "test-agent", "protocols": {"git.status": {"versions": [1], "wire": ["git.status"]}}},
+            "addresses": [],
+            "connect_url": null,
+            "metadata": { "tmux_version": "3.3", "os_version": "linux", "nession_version": "0.1" },
+        }),
+    ))
+    .await
+    .unwrap();
+}
+
+fn scoped_id(name: &str, server: &str, native: &str, instance: &str) -> String {
+    use nession_protocol::contracts::session::v1::{encode_session_id, SessionRoute};
+    encode_session_id(&SessionRoute::scoped(
+        "a1",
+        name,
+        server,
+        native,
+        Some(instance.to_string()),
+    ))
+    .expect("valid scoped route")
+}
+
+#[tokio::test]
+async fn scoped_session_updates_keep_same_name_rows_distinct() {
+    let mut h = test_handler("").await;
+    register_a1(&mut h).await;
+
+    let instance_a = "11111111-1111-4111-8111-111111111111";
+    let instance_b = "22222222-2222-4222-8222-222222222222";
+    let server_a = "srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let server_b = "srv_bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    for (server, instance) in [(server_a, instance_a), (server_b, instance_b)] {
+        h.handle_message(proto_msg(
+            "server.agent.session-update",
+            json!({
+                "agent_id": "a1",
+                "session_name": "work",
+                "status": "detached",
+                "window_count": 1,
+                "attached_clients": 0,
+                "instance_id": instance,
+                "server_instance_id": server,
+                "native_session_id": "$1",
+            }),
+        ))
+        .await
+        .unwrap();
+    }
+
+    let id_a = scoped_id("work", server_a, "$1", instance_a);
+    let id_b = scoped_id("work", server_b, "$1", instance_b);
+    assert_ne!(id_a, id_b);
+    let row_a = h.session_registry.get(&id_a).await.expect("server A row");
+    let row_b = h.session_registry.get(&id_b).await.expect("server B row");
+    assert_eq!(row_a.session_name, "work");
+    assert_eq!(row_b.session_name, "work");
+    assert_eq!(row_a.server_instance_id.as_deref(), Some(server_a));
+    assert_eq!(row_b.server_instance_id.as_deref(), Some(server_b));
+    assert_eq!(row_a.native_session_id.as_deref(), Some("$1"));
+    assert_eq!(row_b.native_session_id.as_deref(), Some("$1"));
+    assert!(
+        h.session_registry.get("a1:work").await.is_none(),
+        "a scoped row must not occupy the legacy name key"
+    );
+
+    // A gone frame removes exactly its scope.
+    h.handle_message(proto_msg(
+        "server.agent.session-update",
+        json!({
+            "agent_id": "a1",
+            "session_name": "work",
+            "status": "gone",
+            "instance_id": instance_a,
+            "server_instance_id": server_a,
+            "native_session_id": "$1",
+        }),
+    ))
+    .await
+    .unwrap();
+    assert!(h.session_registry.get(&id_a).await.is_none());
+    assert!(h.session_registry.get(&id_b).await.is_some());
+}
+
+#[tokio::test]
+async fn a_half_scoped_session_update_is_refused_without_creating_a_row() {
+    let mut h = test_handler("").await;
+    register_a1(&mut h).await;
+
+    h.handle_message(proto_msg(
+        "server.agent.session-update",
+        json!({
+            "agent_id": "a1",
+            "session_name": "work",
+            "status": "detached",
+            "window_count": 1,
+            "attached_clients": 0,
+            "instance_id": "11111111-1111-4111-8111-111111111111",
+            "server_instance_id": "srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        }),
+    ))
+    .await
+    .unwrap();
+
+    assert!(h.session_registry.get("a1:work").await.is_none());
+    assert!(
+        h.session_registry
+            .list()
+            .await
+            .iter()
+            .all(|row| row.session_name != "work"),
+        "a half-scoped frame creates no row"
+    );
+}

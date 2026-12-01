@@ -39,7 +39,7 @@ pub use client::{
 };
 pub use ops::{
     NewSession, NewSessionOutcome, NewWindow, NewWindowOutcome, PaneModeFlags, PaneSummary,
-    SessionSummary, TmuxOps,
+    SessionIdentitySummary, SessionSummary, TmuxOps,
 };
 pub use parser::{parse_control_line, parse_control_line_bytes, ControlMessage};
 pub use process::{heal_stale_socket, TmuxCommand};

@@ -90,6 +90,8 @@ async fn start_server_with_terminal_cols(
             )),
             terminal_cols,
             handshake_policy: Default::default(),
+            #[cfg(unix)]
+            discovery: None,
         },
     )?;
     let (handle, addr) = server.start().await?;
@@ -115,7 +117,15 @@ async fn round_trip<Req: Serialize, Resp: serde::de::DeserializeOwned>(
                 // background tasks.
                 let raw: serde_json::Value = serde_json::from_str(&text)?;
                 if raw.get("id").and_then(|v| v.as_str()) == Some(&request_id) {
-                    return Ok(serde_json::from_value(raw)?);
+                    // A refusal is a normal, correlated frame whose payload is
+                    // an error object; without this check the expected response
+                    // type reports only "missing field ..." and hides why the
+                    // request was refused.
+                    if raw.get("type").and_then(|v| v.as_str()) == Some(msg_types::ERROR) {
+                        anyhow::bail!("request {request_id} failed: {text}");
+                    }
+                    return serde_json::from_value(raw)
+                        .with_context(|| format!("decode response to {request_id}: {text}"));
                 }
             }
             _ => continue,
@@ -3207,6 +3217,8 @@ async fn start_server_with_file_root() -> anyhow::Result<(
             )),
             terminal_cols: nession_common::config::DEFAULT_TERMINAL_COLS,
             handshake_policy: Default::default(),
+            #[cfg(unix)]
+            discovery: None,
         },
     )?;
     let (handle, addr) = server.start().await?;
@@ -5666,6 +5678,301 @@ async fn integration_a_plain_backend_eof_retires_the_stream() {
         fresh.payload.stream_epoch,
         Some(old_epoch),
         "the retired generation was handed to a reconnect"
+    );
+
+    handle.shutdown().await.ok();
+}
+
+/// A disposable tmux server under this test's own tempdir (#4601).
+#[cfg(unix)]
+struct ScopedFixture {
+    _dir: tempfile::TempDir,
+    socket: std::path::PathBuf,
+}
+
+#[cfg(unix)]
+impl ScopedFixture {
+    fn start(dir: tempfile::TempDir, name: &str) -> Self {
+        let socket = dir.path().join("tmux.sock");
+        let output = match nession_tmux::TmuxCommand::new("tmux", &socket).output_blocking(&[
+            "new-session",
+            "-d",
+            "-s",
+            name,
+            "sleep 300",
+        ]) {
+            Ok(output) => output,
+            Err(error) => panic!("start fixture tmux: {error}"),
+        };
+        assert!(
+            output.status.success(),
+            "fixture failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        Self { _dir: dir, socket }
+    }
+
+    fn query(&self, args: &[&str]) -> String {
+        let output =
+            match nession_tmux::TmuxCommand::new("tmux", &self.socket).output_blocking(args) {
+                Ok(output) => output,
+                Err(error) => panic!("fixture tmux query: {error}"),
+            };
+        assert!(
+            output.status.success(),
+            "fixture query failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+}
+
+#[cfg(unix)]
+impl Drop for ScopedFixture {
+    fn drop(&mut self) {
+        let Ok(output) = nession_tmux::TmuxCommand::new("tmux", &self.socket).output_blocking(&[
+            "display-message",
+            "-p",
+            "#{socket_path}",
+        ]) else {
+            return;
+        };
+        if String::from_utf8_lossy(&output.stdout).trim() == self.socket.to_string_lossy() {
+            let _ = nession_tmux::TmuxCommand::new("tmux", &self.socket)
+                .output_blocking(&["kill-server"]);
+        }
+    }
+}
+
+/// A scoped attach resolves only the admitted external server: input reaches
+/// that Session, the equal-named primary Session and the external server's
+/// other Sessions are untouched, and detach does not kill anything (#4601).
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn integration_scoped_attach_targets_only_the_admitted_external_server() {
+    use base64::Engine;
+    use nession_agent::config::TmuxDiscoveryAdmission;
+    use nession_agent::server::ResizeReporter;
+    use nession_agent::tmux::discovery::{DiscoveryPolicy, TmuxServerRegistry};
+    use nession_agent::tmux::external;
+
+    let namespace = tempfile::tempdir().expect("namespace");
+    let primary = ScopedFixture::start(
+        tempfile::Builder::new()
+            .prefix("primary-")
+            .tempdir_in(namespace.path())
+            .expect("primary dir"),
+        "shared",
+    );
+    let external = ScopedFixture::start(
+        tempfile::Builder::new()
+            .prefix("external-")
+            .tempdir_in(namespace.path())
+            .expect("external dir"),
+        "shared",
+    );
+    // A second external Session keeps the server alive across the attach and
+    // proves the operation is Session-scoped, not server-scoped.
+    let external_second = unique_session_name("scoped-keeper");
+    let output = nession_tmux::TmuxCommand::new("tmux", &external.socket)
+        .output_blocking(&["new-session", "-d", "-s", &external_second, "sleep 300"])
+        .expect("second external session");
+    assert!(output.status.success());
+
+    let mut policy = DiscoveryPolicy::explicit(
+        Some(primary.socket.clone()),
+        vec![external.socket.clone()],
+        TmuxDiscoveryAdmission::Allowlist,
+        vec![external.socket.clone()],
+    );
+    policy.bounds = nession_tmux::discover::DiscoveryBounds {
+        max_candidates: 8,
+        max_concurrent_probes: 2,
+        probe_timeout: Duration::from_secs(2),
+        scan_budget: Duration::from_secs(5),
+    };
+    let policy = policy.with_fixture_namespace(
+        namespace
+            .path()
+            .canonicalize()
+            .expect("canonical namespace"),
+    );
+    let registry = Arc::new(TmuxServerRegistry::new(policy).expect("registry"));
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while registry.admitted_external_servers().is_empty() && std::time::Instant::now() < deadline {
+        registry.scan().await;
+        if registry.admitted_external_servers().is_empty() {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+    let record = registry
+        .admitted_external_servers()
+        .into_iter()
+        .next()
+        .expect("allowed external server is admitted");
+    let rows = external::list(&registry, TEST_AGENT_ID, record.instance_id.as_str())
+        .await
+        .expect("external inventory");
+    let shared = rows
+        .iter()
+        .find(|row| row.name == "shared")
+        .expect("the shared-name external Session");
+    let scoped_id = shared.session_id.clone();
+    let native_id = shared.native_session_id.clone();
+    assert!(scoped_id.starts_with("s1_"));
+
+    let primary_before = primary.query(&[
+        "list-sessions",
+        "-F",
+        "#{session_name}:#{session_id}:#{pane_pid}",
+    ]);
+    let external_pid = external.query(&["display-message", "-p", "#{pid}"]);
+    // The foreign Session's tmux presentation is not Nession's to change: a
+    // Plain attach must not write its `status` option.
+    let status_before = nession_tmux::TmuxCommand::new("tmux", &external.socket)
+        .output_blocking(&["show-options", "-t", &native_id, "status"])
+        .expect("read the foreign Session status option");
+    let status_before = (
+        status_before.status.success(),
+        String::from_utf8_lossy(&status_before.stdout)
+            .trim()
+            .to_string(),
+    );
+
+    let tmp = Box::leak(Box::new(tempfile::tempdir().expect("server dir")));
+    let (resize, _resize_updates) = ResizeReporter::new();
+    let auth = Arc::new(P2pAuth::new(TEST_AGENT_TOKEN));
+    let primary_manager = SessionManager::new();
+    let server = AgentServer::new(
+        "127.0.0.1:0",
+        TEST_AGENT_ID,
+        None,
+        "/tmp".to_string(),
+        tmp.path().to_string_lossy().as_ref(),
+        AttachMode::Plain,
+        AgentServerContext {
+            resize,
+            auth: Arc::clone(&auth),
+            mutations: nession_agent::execution::mutation_scheduler(),
+            tmux: Arc::new(primary_manager),
+            session_metadata: Arc::new(SessionMetadataStore::with_root(
+                Arc::new(SessionManager::new()),
+                tmp.path().join("sessions"),
+            )),
+            terminal_cols: nession_common::config::DEFAULT_TERMINAL_COLS,
+            handshake_policy: Default::default(),
+            discovery: Some(Arc::clone(&registry)),
+        },
+    )
+    .expect("server");
+    let (handle, addr) = server.start().await.expect("start");
+    let (mut sink, mut stream) = connect(&auth, addr).await.expect("connect");
+
+    let attach = ClientAttachPayload {
+        session_name: scoped_id.clone(),
+        width: 100,
+        height: 30,
+        size_known: Some(true),
+        env_snapshots: Vec::new(),
+        needs_bootstrap: Some(false),
+        subscription_id: None,
+    };
+    let req = new_message(msg_types::CLIENT_ATTACH, attach);
+    let resp: nession_agent::server::websocket::Message<ClientAttachResponse> =
+        round_trip(&mut sink, &mut stream, &req)
+            .await
+            .expect("attach");
+    assert_eq!(
+        resp.payload.session_name, scoped_id,
+        "the Agent answers under the scoped identity"
+    );
+
+    let marker = unique_session_name("scoped-marker");
+    let input = base64::engine::general_purpose::STANDARD.encode(format!("printf '{marker}\\n'\n"));
+    let payload = nession_agent::server::websocket::TerminalInputPayload {
+        session_name: scoped_id.clone(),
+        data: input,
+        control_generation: None,
+        input_epoch: None,
+        seq_start: None,
+        seq_end: None,
+    };
+    let req = new_message(msg_types::TERMINAL_INPUT, payload);
+    let ok: nession_agent::server::websocket::Message<OkPayload> =
+        round_trip(&mut sink, &mut stream, &req)
+            .await
+            .expect("input");
+    assert_eq!(ok.msg_type, msg_types::OK);
+
+    let mut got_marker = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    while tokio::time::Instant::now() < deadline {
+        let Ok(Some(Ok(WsMessage::Text(text)))) =
+            tokio::time::timeout(Duration::from_secs(2), stream.next()).await
+        else {
+            continue;
+        };
+        let msg: nession_agent::server::websocket::Message<serde_json::Value> =
+            serde_json::from_str(&text).expect("frame");
+        if msg.msg_type != msg_types::TERMINAL_OUTPUT {
+            continue;
+        }
+        let Some(data) = msg.payload.get("data").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .expect("base64");
+        if String::from_utf8_lossy(&decoded).contains(&marker) {
+            got_marker = true;
+            break;
+        }
+    }
+    assert!(got_marker, "input reached the external Session's terminal");
+
+    let detach = ClientDetachPayload {
+        session_name: scoped_id.clone(),
+    };
+    let req = new_message(msg_types::CLIENT_DETACH, detach);
+    let _: nession_agent::server::websocket::Message<serde_json::Value> =
+        round_trip(&mut sink, &mut stream, &req)
+            .await
+            .expect("detach");
+
+    // Detach is not a kill: every Session and both servers survive, and the
+    // equal-named primary Session was never addressed.
+    assert_eq!(
+        external.query(&["display-message", "-p", "#{pid}"]),
+        external_pid
+    );
+    assert!(external
+        .query(&["list-sessions", "-F", "#{session_id}"])
+        .lines()
+        .any(|id| id == native_id));
+    assert!(external
+        .query(&["list-sessions", "-F", "#{session_name}"])
+        .lines()
+        .any(|name| name == external_second));
+    assert_eq!(
+        primary.query(&[
+            "list-sessions",
+            "-F",
+            "#{session_name}:#{session_id}:#{pane_pid}",
+        ]),
+        primary_before
+    );
+    let status_after = nession_tmux::TmuxCommand::new("tmux", &external.socket)
+        .output_blocking(&["show-options", "-t", &native_id, "status"])
+        .expect("read the foreign Session status option after attach");
+    assert_eq!(
+        (
+            status_after.status.success(),
+            String::from_utf8_lossy(&status_after.stdout)
+                .trim()
+                .to_string()
+        ),
+        status_before,
+        "an external attach must not write the foreign Session's options"
     );
 
     handle.shutdown().await.ok();

@@ -392,6 +392,10 @@ pub const AGENT_FIELDS: &[FieldSpec] = &[
         kind: FieldKind::StringList,
     },
     FieldSpec {
+        key: "tmux.discovery.scan_standard_directories",
+        kind: FieldKind::Bool,
+    },
+    FieldSpec {
         key: "tmux.discovery.admission",
         kind: FieldKind::DiscoveryAdmission,
     },

@@ -193,10 +193,14 @@ impl DiscoveryPolicy {
     pub fn from_config(config: &TmuxDiscoveryConfig, primary_socket: Option<PathBuf>) -> Self {
         // SAFETY: `geteuid` has no preconditions and touches no memory.
         let uid = unsafe { libc::geteuid() };
-        let standard_socket_dirs = nession_common::test_runtime::temp_roots()
-            .into_iter()
-            .map(|root| root.join(format!("tmux-{uid}")))
-            .collect();
+        let standard_socket_dirs = if config.scan_standard_directories {
+            nession_common::test_runtime::temp_roots()
+                .into_iter()
+                .map(|root| root.join(format!("tmux-{uid}")))
+                .collect()
+        } else {
+            Vec::new()
+        };
         Self {
             bounds: DiscoveryBounds {
                 max_candidates: config.max_candidates,
@@ -343,6 +347,15 @@ impl DiscoveryPolicy {
         self.primary_socket.as_deref().map(canonical_address)
     }
 
+    /// Whether an address is still enrolled by the current admission policy.
+    ///
+    /// Used for a row persisted by a previous Agent process whose server
+    /// record no longer exists: the address still being on the allowlist is
+    /// what distinguishes "temporarily unobservable" from "unenrolled".
+    pub fn is_enrolled_address(&self, address: &Path) -> bool {
+        self.is_allowed(&canonical_address(address))
+    }
+
     fn is_allowed(&self, address: &Path) -> bool {
         self.admission == TmuxDiscoveryAdmission::Allowlist
             && self
@@ -351,8 +364,14 @@ impl DiscoveryPolicy {
                 .any(|allowed| path_matches_or_contains(&canonical_address(allowed), address))
     }
 
-    /// Why `path` must not be probed, if it must not.
-    fn exclusion_reason(&self, path: &Path) -> Option<ExclusionReason> {
+    /// Why `path` must not be probed or operated on, if it must not.
+    ///
+    /// One predicate decides both admission and every later admitted-external
+    /// operation: configured exclusions and the mandatory Test Runtime fence
+    /// apply, while the test-only fixture namespace keeps its own sockets
+    /// eligible. Operations must not re-implement this rule and drift from the
+    /// decision that admitted the record (#4601).
+    pub fn exclusion_reason(&self, path: &Path) -> Option<ExclusionReason> {
         let address = canonical_address(path);
         if self
             .exclude_socket_paths
@@ -1143,6 +1162,50 @@ impl TmuxServerRegistry {
             .cloned()
             .collect()
     }
+
+    /// One record by its verified opaque instance id.
+    ///
+    /// The returned record is a snapshot: an operation must still re-verify
+    /// the live server identity before mutating anything.
+    pub fn record_by_instance_id(&self, instance_id: &str) -> Option<ServerRecord> {
+        self.records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .find(|record| record.instance_id.as_str() == instance_id)
+            .cloned()
+    }
+
+    /// External servers this Agent's policy has explicitly admitted.
+    ///
+    /// Admission is the policy's decision, not discovery's: a verified but
+    /// unlisted server stays diagnostic-only and is never returned here.
+    pub fn admitted_external_servers(&self) -> Vec<ServerRecord> {
+        self.records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .filter(|record| {
+                record.class == ServerClass::DiscoveredExternal
+                    && record.state == ServerState::Admitted
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Every known external record, in any lifecycle state.
+    ///
+    /// A consumer distinguishes "not admitted" (no routing) from "not proven
+    /// gone": an `Unavailable` record keeps its previously published rows.
+    pub fn known_external_servers(&self) -> Vec<ServerRecord> {
+        self.records
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .filter(|record| record.class == ServerClass::DiscoveredExternal)
+            .cloned()
+            .collect()
+    }
 }
 
 /// What the record's own process state means for retirement.
@@ -1424,6 +1487,26 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn standard_directory_scan_can_be_narrowed_but_not_widened() {
+        use crate::config::TmuxDiscoveryConfig;
+        let mut config = TmuxDiscoveryConfig::default();
+        assert!(config.scan_standard_directories);
+        let policy = DiscoveryPolicy::from_config(&config, None);
+        assert!(
+            !policy.standard_socket_dirs.is_empty(),
+            "the default view includes the standard same-UID directories"
+        );
+
+        config.scan_standard_directories = false;
+        let policy = DiscoveryPolicy::from_config(&config, None);
+        assert!(
+            policy.standard_socket_dirs.is_empty(),
+            "a fixture can reduce the view to its named candidates"
+        );
+    }
+
     fn policy(primary: Option<&str>, extra: &[&str]) -> DiscoveryPolicy {
         let mut policy = DiscoveryPolicy::explicit(
             primary.map(PathBuf::from),
@@ -1508,6 +1591,26 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].state, ServerState::Verified);
         assert_eq!(records[0].class, ServerClass::DiscoveredExternal);
+    }
+
+    #[tokio::test]
+    async fn the_operation_fence_uses_the_admission_exclusion_rule() {
+        // A CI run root is itself a reserved Test Runtime path, so a fixture
+        // created under it looks foreign to the raw mandatory fence. The
+        // policy that admitted the fixture through its namespace is the same
+        // policy an admitted-external operation must consult; re-running only
+        // the raw fence there would refuse the fixture on CI while passing on
+        // a developer machine (#4601).
+        let (_dir, root) = fixture();
+        let reserved = root.join("nession-test-runtime.operation-fence");
+        std::fs::create_dir_all(&reserved).expect("reserved dir");
+        let socket = reserved.join("tmux.sock");
+        assert_eq!(
+            policy(None, &[]).exclusion_reason(&socket),
+            Some(ExclusionReason::TestRun)
+        );
+        let admitted = policy(None, &[]).with_fixture_namespace(reserved);
+        assert_eq!(admitted.exclusion_reason(&socket), None);
     }
 
     #[tokio::test]

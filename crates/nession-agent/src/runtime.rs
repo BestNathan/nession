@@ -310,6 +310,27 @@ pub async fn run(
         Arc::clone(&tmux_for_client),
     ));
 
+    // 6b. The read-only server registry (#4601) is shared by the discovery
+    // loop and the watcher's per-server inventory. It is constructed only
+    // when discovery is enabled; a disabled or invalid policy leaves the
+    // watcher primary-only. This registry never starts, heals or mutates a
+    // server.
+    #[cfg(unix)]
+    let discovery_registry = if config.tmux.discovery.enabled {
+        match TmuxServerRegistry::new(DiscoveryPolicy::from_config(
+            &config.tmux.discovery,
+            Some(tmux_socket.clone()),
+        )) {
+            Ok(registry) => Some(Arc::new(registry)),
+            Err(error) => {
+                warn!("tmux server discovery is disabled: {error}");
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let mut agent_server = AgentServer::new(
         &config.listen_address,
         &agent_id,
@@ -331,6 +352,10 @@ pub async fn run(
             // bounded pending handshakes plus a finite deadline, owned by the
             // listener rather than tunable from the config for now.
             handshake_policy: Default::default(),
+            // The verified server registry (#4601) is built once and shared
+            // by the P2P attach resolver, the watcher and the discovery loop.
+            #[cfg(unix)]
+            discovery: discovery_registry.clone(),
         },
     )
     .context("failed to create agent server")?;
@@ -500,6 +525,11 @@ pub async fn run(
         )
         .with_session_metadata(session_metadata)
         .with_session_created_hook(session_created);
+        #[cfg(unix)]
+        let server_client = match &discovery_registry {
+            Some(registry) => server_client.with_discovery(Arc::clone(registry)),
+            None => server_client,
+        };
         let server_client = match mcp_tools {
             Some((catalog, context)) => server_client.with_mcp_tools(catalog, context),
             None => server_client,
@@ -596,6 +626,36 @@ pub async fn run(
             Some(activity) => watcher.with_activity(activity),
             None => watcher,
         };
+        #[cfg(unix)]
+        let watcher = match &discovery_registry {
+            Some(registry) => {
+                let watcher = watcher.with_discovery(Arc::clone(registry));
+                match nession_common::paths::ensure_runtime_dir() {
+                    Ok(dir) => {
+                        // Key the durable rows by Agent identity: two Agents
+                        // sharing a runtime home must not overwrite each
+                        // other's published scopes.
+                        use sha2::{Digest, Sha256};
+                        let mut hasher = Sha256::new();
+                        hasher.update(agent_id.as_bytes());
+                        let digest = hasher.finalize();
+                        let mut suffix = String::with_capacity(16);
+                        for byte in digest.iter().take(8) {
+                            use std::fmt::Write as _;
+                            let _ = write!(suffix, "{byte:02x}");
+                        }
+                        watcher.with_external_state(
+                            dir.join(format!("external-sessions-{suffix}.json")),
+                        )
+                    }
+                    Err(error) => {
+                        warn!("external Session state is not durable: {error}");
+                        watcher
+                    }
+                }
+            }
+            None => watcher,
+        };
         let shutdown_handle = watcher.shutdown_handle();
         tokio::spawn(async move {
             if let Err(e) = watcher.run().await {
@@ -612,61 +672,49 @@ pub async fn run(
     };
 
     // 7b. Read-only multi-server discovery (#4601). It never starts, heals,
-    // reconfigures or kills a server, and it publishes nothing: the only
-    // output is a 0600 local diagnostic snapshot. The primary endpoint keeps
-    // its existing management path regardless of this task.
+    // reconfigures or kills a server. The scan feeds the shared registry the
+    // watcher publishes from and a 0600 local diagnostic snapshot; the
+    // primary endpoint keeps its existing management path regardless.
     #[cfg(unix)]
-    let discovery_shutdown = if config.tmux.discovery.enabled {
-        match TmuxServerRegistry::new(DiscoveryPolicy::from_config(
-            &config.tmux.discovery,
-            Some(tmux_socket.clone()),
-        )) {
-            Ok(registry) => {
-                let registry = Arc::new(registry);
-                let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
-                tokio::spawn(async move {
-                    loop {
-                        let report = registry.scan().await;
-                        if let Ok(dir) = nession_common::paths::ensure_runtime_dir() {
-                            let path = dir.join("tmux-servers.json");
-                            let snapshot_registry = Arc::clone(&registry);
-                            // The write is small but synchronous; keep it off
-                            // the async worker that also serves the scan.
-                            match tokio::task::spawn_blocking(move || {
-                                snapshot_registry.write_snapshot(&path)
-                            })
-                            .await
-                            {
-                                Ok(Ok(())) => {}
-                                Ok(Err(error)) => tracing::debug!(
-                                    "could not publish the tmux discovery snapshot: {error}"
-                                ),
-                                Err(error) => tracing::debug!(
-                                    "the tmux discovery snapshot task failed: {error}"
-                                ),
-                            }
-                        }
-                        tracing::debug!(
-                            candidates = report.summary.candidate_count,
-                            probed = report.summary.probed,
-                            excluded = report.summary.excluded.len(),
-                            complete = report.summary.coverage.is_complete(),
-                            "tmux discovery pass"
-                        );
-                        let delay = registry.next_scan_delay();
-                        tokio::select! {
-                            _ = tokio::time::sleep(delay) => {}
-                            _ = shutdown_rx.changed() => break,
+    let discovery_shutdown = if let Some(registry) = discovery_registry {
+        let (shutdown_tx, mut shutdown_rx) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            loop {
+                let report = registry.scan().await;
+                if let Ok(dir) = nession_common::paths::ensure_runtime_dir() {
+                    let path = dir.join("tmux-servers.json");
+                    let snapshot_registry = Arc::clone(&registry);
+                    // The write is small but synchronous; keep it off
+                    // the async worker that also serves the scan.
+                    match tokio::task::spawn_blocking(move || {
+                        snapshot_registry.write_snapshot(&path)
+                    })
+                    .await
+                    {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => tracing::debug!(
+                            "could not publish the tmux discovery snapshot: {error}"
+                        ),
+                        Err(error) => {
+                            tracing::debug!("the tmux discovery snapshot task failed: {error}")
                         }
                     }
-                });
-                Some(shutdown_tx)
+                }
+                tracing::debug!(
+                    candidates = report.summary.candidate_count,
+                    probed = report.summary.probed,
+                    excluded = report.summary.excluded.len(),
+                    complete = report.summary.coverage.is_complete(),
+                    "tmux discovery pass"
+                );
+                let delay = registry.next_scan_delay();
+                tokio::select! {
+                    _ = tokio::time::sleep(delay) => {}
+                    _ = shutdown_rx.changed() => break,
+                }
             }
-            Err(error) => {
-                warn!("tmux server discovery is disabled: {error}");
-                None
-            }
-        }
+        });
+        Some(shutdown_tx)
     } else {
         None
     };

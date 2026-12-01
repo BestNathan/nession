@@ -629,12 +629,39 @@ pub struct SessionSummary {
     pub parent_session_instance_id: Option<String>,
 }
 
+/// One `list-sessions` row carrying the native tmux Session id.
+///
+/// The native `$N` is only meaningful on the server that returned it; it is
+/// paired with a verified server instance by the caller. Unlike
+/// [`SessionSummary`] this row never reads a Nession user option, so it is
+/// safe on a server Nession does not own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionIdentitySummary {
+    /// tmux's native Session id (`$N`), scoped to its server.
+    pub native_id: String,
+    pub name: String,
+    pub created_at: u64,
+    pub window_count: u32,
+    pub attached_clients: u32,
+    pub width: u16,
+    pub height: u16,
+    pub working_dir: Option<String>,
+    pub foreground_command: Option<String>,
+}
+
 /// The `list-sessions -F` format `list_sessions` parses.
 ///
 /// `|` is the delimiter because tmux converts tab characters in format strings
 /// to underscores. `pane_current_command` is last and the split is capped, so a
 /// `|` inside it stays part of the command instead of shifting the row.
 const SESSION_LIST_FORMAT: &str = "#{session_name}|#{@nession_instance_id}|#{@nession_parent_session_id}|#{@nession_parent_session_instance_id}|#{session_created}|#{session_windows}|#{session_attached}|#{window_width}|#{window_height}|#{pane_current_path}|#{pane_current_command}";
+
+/// The `list-sessions -F` format for a server Nession does not own.
+///
+/// It reads the native Session id instead of Nession's user option: an
+/// external server has no Nession metadata and discovery must not create any
+/// by asking for it.
+const SESSION_IDENTITY_LIST_FORMAT: &str = "#{session_id}|#{session_name}|#{session_created}|#{session_windows}|#{session_attached}|#{window_width}|#{window_height}|#{pane_current_path}|#{pane_current_command}";
 
 /// Whether a failed `list-sessions` just means "there are no sessions".
 ///
@@ -671,6 +698,41 @@ fn session_summary_from_line(line: &str) -> Option<SessionSummary> {
         parent_session_id: (!parent_session_id.is_empty()).then(|| parent_session_id.to_string()),
         parent_session_instance_id: (!parent_session_instance_id.is_empty())
             .then(|| parent_session_instance_id.to_string()),
+    })
+}
+
+/// Whether `value` is a native tmux Session target (`$N`).
+fn is_native_session_id(value: &str) -> bool {
+    value
+        .strip_prefix('$')
+        .is_some_and(|digits| !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Parse one [`SESSION_IDENTITY_LIST_FORMAT`] row.
+///
+/// A row whose native id is not the `$N` form is skipped: it cannot be
+/// addressed exactly, and an invented target is worse than a missing row.
+fn session_identity_summary_from_line(line: &str) -> Option<SessionIdentitySummary> {
+    let parts: Vec<&str> = line.splitn(9, '|').collect();
+    if parts.len() != 9 {
+        return None;
+    }
+    let native_id = parts.first().copied().unwrap_or_default();
+    if !is_native_session_id(native_id) {
+        return None;
+    }
+    let working_dir = parts.get(7).copied().unwrap_or_default();
+    let foreground = parts.get(8).copied().unwrap_or_default();
+    Some(SessionIdentitySummary {
+        native_id: native_id.to_string(),
+        name: parts.get(1).copied().unwrap_or_default().to_string(),
+        created_at: parts.get(2).and_then(|s| s.parse().ok())?,
+        window_count: parts.get(3).and_then(|s| s.parse().ok())?,
+        attached_clients: parts.get(4).and_then(|s| s.parse().ok())?,
+        width: parts.get(5).and_then(|s| s.parse().ok())?,
+        height: parts.get(6).and_then(|s| s.parse().ok())?,
+        working_dir: (!working_dir.is_empty()).then(|| working_dir.to_string()),
+        foreground_command: (!foreground.is_empty()).then(|| foreground.to_string()),
     })
 }
 
@@ -799,6 +861,19 @@ impl TmuxOps {
         self.kill_timeout = kill;
         self.create_timeout = create;
         self
+    }
+
+    /// Run one query with or without the stale-socket heal.
+    async fn output_args(
+        &self,
+        args: &[&str],
+        observing: bool,
+    ) -> std::io::Result<std::process::Output> {
+        if observing {
+            self.command.output_observing(args).await
+        } else {
+            self.command.output(args).await
+        }
     }
 
     /// The process addressing these operations run on.
@@ -976,9 +1051,20 @@ impl TmuxOps {
     /// which is what lets the `BestEffort` caller fall back to its default and
     /// keeps the `Required` caller from reading an empty answer as a size.
     pub async fn window_size(&self, session: &str) -> Result<(u16, u16)> {
+        self.window_size_mode(session, false).await
+    }
+
+    /// [`window_size`](Self::window_size) without the stale-socket heal.
+    ///
+    /// A server Nession does not own must not be unlinked because a query
+    /// failed; the caller treats the error as unverified, never as absence.
+    pub async fn window_size_observing(&self, session: &str) -> Result<(u16, u16)> {
+        self.window_size_mode(session, true).await
+    }
+
+    async fn window_size_mode(&self, session: &str, observing: bool) -> Result<(u16, u16)> {
         let output = self
-            .command
-            .output(&window_size_args(session))
+            .output_args(&window_size_args(session), observing)
             .await
             .with_context(|| format!("failed to spawn tmux display-message for {session}"))?;
         if !output.status.success() {
@@ -1013,9 +1099,17 @@ impl TmuxOps {
     /// set" from "tmux did not answer". The bootstrap's caller decides what a
     /// missing answer costs — see `send_bootstrap`.
     pub async fn pane_mode_flags(&self, session: &str) -> Result<PaneModeFlags> {
+        self.pane_mode_flags_mode(session, false).await
+    }
+
+    /// [`pane_mode_flags`](Self::pane_mode_flags) without the stale-socket heal.
+    pub async fn pane_mode_flags_observing(&self, session: &str) -> Result<PaneModeFlags> {
+        self.pane_mode_flags_mode(session, true).await
+    }
+
+    async fn pane_mode_flags_mode(&self, session: &str, observing: bool) -> Result<PaneModeFlags> {
         let output = self
-            .command
-            .output(&pane_mode_args(session))
+            .output_args(&pane_mode_args(session), observing)
             .await
             .with_context(|| format!("failed to spawn tmux display-message for {session}"))?;
         if !output.status.success() {
@@ -1050,9 +1144,17 @@ impl TmuxOps {
     /// and the coordinates describe one instant; the caller decides whether
     /// the answer is coherent enough to emit (see `send_bootstrap`).
     pub async fn pane_cursor(&self, session: &str) -> Result<(u16, u16, u16)> {
+        self.pane_cursor_mode(session, false).await
+    }
+
+    /// [`pane_cursor`](Self::pane_cursor) without the stale-socket heal.
+    pub async fn pane_cursor_observing(&self, session: &str) -> Result<(u16, u16, u16)> {
+        self.pane_cursor_mode(session, true).await
+    }
+
+    async fn pane_cursor_mode(&self, session: &str, observing: bool) -> Result<(u16, u16, u16)> {
         let output = self
-            .command
-            .output(&pane_cursor_args(session))
+            .output_args(&pane_cursor_args(session), observing)
             .await
             .with_context(|| format!("failed to spawn tmux display-message for {session}"))?;
         if !output.status.success() {
@@ -1078,11 +1180,28 @@ impl TmuxOps {
     /// transport that adapter uses afterwards. Same subcommand, same target,
     /// two routes — the split is the transport, not the grammar.
     pub async fn resize_window(&self, session: &str, cols: u16, rows: u16) -> Result<()> {
+        self.resize_window_mode(session, cols, rows, false).await
+    }
+
+    /// [`resize_window`](Self::resize_window) without the stale-socket heal.
+    ///
+    /// Used for an external endpoint: a failed resize is reported, and its
+    /// socket is never removed on the way.
+    pub async fn resize_window_observing(&self, session: &str, cols: u16, rows: u16) -> Result<()> {
+        self.resize_window_mode(session, cols, rows, true).await
+    }
+
+    async fn resize_window_mode(
+        &self,
+        session: &str,
+        cols: u16,
+        rows: u16,
+        observing: bool,
+    ) -> Result<()> {
         let cols = cols.to_string();
         let rows = rows.to_string();
         let output = self
-            .command
-            .output(&resize_window_args(session, &cols, &rows))
+            .output_args(&resize_window_args(session, &cols, &rows), observing)
             .await
             .with_context(|| format!("failed to spawn tmux resize-window for session {session}"))?;
         if output.status.success() {
@@ -1184,10 +1303,27 @@ impl TmuxOps {
     /// to read it means; `util::capture_scrollback` is the one caller that
     /// wants both and it says there why it falls back rather than propagating.
     pub async fn capture_pane(&self, session: &str, lines: u32) -> Result<Option<Vec<u8>>> {
+        self.capture_pane_mode(session, lines, false).await
+    }
+
+    /// [`capture_pane`](Self::capture_pane) without the stale-socket heal.
+    pub async fn capture_pane_observing(
+        &self,
+        session: &str,
+        lines: u32,
+    ) -> Result<Option<Vec<u8>>> {
+        self.capture_pane_mode(session, lines, true).await
+    }
+
+    async fn capture_pane_mode(
+        &self,
+        session: &str,
+        lines: u32,
+        observing: bool,
+    ) -> Result<Option<Vec<u8>>> {
         let from = format!("-{lines}");
         let output = self
-            .command
-            .output(&capture_pane_args(session, &from))
+            .output_args(&capture_pane_args(session, &from), observing)
             .await
             .with_context(|| format!("failed to spawn tmux capture-pane for {session}"))?;
         if !output.status.success() {
@@ -1258,6 +1394,78 @@ impl TmuxOps {
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         )
+    }
+
+    /// [`detach_client_by_pid`](Self::detach_client_by_pid) without the
+    /// stale-socket heal, for a client attached to a foreign server.
+    pub async fn detach_client_by_pid_observing(&self, pid: u32) -> Result<bool> {
+        let Some(client) = self.client_name_for_pid_observing(pid).await? else {
+            return Ok(false);
+        };
+        let output = self
+            .command
+            .output_observing(&detach_client_args(&client))
+            .await
+            .with_context(|| format!("failed to spawn tmux detach-client for {client}"))?;
+        if output.status.success() {
+            return Ok(true);
+        }
+        anyhow::bail!(
+            "tmux detach-client -t {client} failed: {} ({})",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+    }
+
+    /// [`detach_client_by_pid_blocking`](Self::detach_client_by_pid_blocking)
+    /// without the stale-socket heal.
+    pub fn detach_client_by_pid_blocking_observing(&self, pid: u32) -> Result<bool> {
+        let Some(client) = self.client_name_for_pid_blocking_observing(pid)? else {
+            return Ok(false);
+        };
+        let output = self
+            .command
+            .output_blocking_observing(&detach_client_args(&client))
+            .with_context(|| format!("failed to spawn tmux detach-client for {client}"))?;
+        if output.status.success() {
+            return Ok(true);
+        }
+        anyhow::bail!(
+            "tmux detach-client -t {client} failed: {} ({})",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+    }
+
+    async fn client_name_for_pid_observing(&self, pid: u32) -> Result<Option<String>> {
+        let output = self
+            .command
+            .output_observing(&list_clients_args())
+            .await
+            .with_context(|| format!("failed to spawn tmux list-clients to resolve pid {pid}"))?;
+        if !output.status.success() {
+            anyhow::bail!(
+                "tmux list-clients failed: {} ({})",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(client_name_for_pid_in(&output.stdout, pid))
+    }
+
+    fn client_name_for_pid_blocking_observing(&self, pid: u32) -> Result<Option<String>> {
+        let output = self
+            .command
+            .output_blocking_observing(&list_clients_args())
+            .with_context(|| format!("failed to spawn tmux list-clients to resolve pid {pid}"))?;
+        if !output.status.success() {
+            anyhow::bail!(
+                "tmux list-clients failed: {} ({})",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(client_name_for_pid_in(&output.stdout, pid))
     }
 
     /// The name of the client whose process is `pid`; `None` when no client
@@ -1555,6 +1763,63 @@ impl TmuxOps {
             .collect())
     }
 
+    /// List one server's Sessions **without** the #1225 stale-socket heal.
+    ///
+    /// Discovery/inventory of a server Nession does not own must never unlink
+    /// a candidate socket. Unlike [`Self::list_sessions`], a server that is not
+    /// running is an error here rather than an empty list: the caller is
+    /// observing a server it believed live and must not read "could not ask"
+    /// as "no Sessions".
+    pub async fn list_sessions_observing(&self) -> Result<Vec<SessionSummary>> {
+        let output = tokio::time::timeout(
+            self.list_timeout,
+            self.command
+                .output_observing(&["list-sessions", "-F", SESSION_LIST_FORMAT]),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("tmux command timed out after {:?}", self.list_timeout))??;
+        if !output.status.success() {
+            anyhow::bail!(
+                "tmux list-sessions failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(stdout
+            .lines()
+            .filter_map(session_summary_from_line)
+            .collect())
+    }
+
+    /// List one server's Sessions with their native ids, read-only.
+    ///
+    /// This is the identity query for a server Nession does not own (#4601):
+    /// it never reads or writes Nession user options, never starts a server
+    /// and never heals a stale socket. Any failure is an error; only a
+    /// successful answer can be evidence of a Session list.
+    pub async fn list_sessions_with_ids_observing(&self) -> Result<Vec<SessionIdentitySummary>> {
+        let output = tokio::time::timeout(
+            self.list_timeout,
+            self.command
+                .output_observing(&["list-sessions", "-F", SESSION_IDENTITY_LIST_FORMAT]),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("tmux command timed out after {:?}", self.list_timeout))??;
+        if !output.status.success() {
+            anyhow::bail!(
+                "tmux list-sessions failed ({}): {}",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        Ok(stdout
+            .lines()
+            .filter_map(session_identity_summary_from_line)
+            .collect())
+    }
+
     /// Every Pane the server knows, one row per Session→Window membership.
     ///
     /// This is the identity half of process discovery (#2514): stable Session,
@@ -1645,6 +1910,11 @@ impl TmuxOps {
 
     /// Kill one session. The error carries tmux's own words and exit status.
     pub async fn kill_session(&self, name: &str) -> Result<()> {
+        // tmux treats an empty target as "the current session"; a caller with
+        // no exact target must never kill whatever happens to be current.
+        if name.is_empty() {
+            anyhow::bail!("refusing to kill an empty tmux Session target");
+        }
         let output = tokio::time::timeout(
             self.kill_timeout,
             self.command.output(&["kill-session", "-t", name]),
@@ -1654,6 +1924,33 @@ impl TmuxOps {
         if !output.status.success() {
             anyhow::bail!(
                 "Failed to kill session {name}: {} ({})",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(())
+    }
+
+    /// Kill exactly one Session by its native `$N` id, without the stale-socket
+    /// heal.
+    ///
+    /// The caller owns the admission decision; this only refuses a malformed
+    /// id, so a display name can never be reinterpreted as a native target.
+    /// The `$N` form is tmux's exact Session id, not a name-prefix match.
+    pub async fn kill_session_id_observing(&self, native_id: &str) -> Result<()> {
+        if !is_native_session_id(native_id) {
+            anyhow::bail!("refusing a non-native tmux session target");
+        }
+        let output = tokio::time::timeout(
+            self.kill_timeout,
+            self.command
+                .output_observing(&["kill-session", "-t", native_id]),
+        )
+        .await
+        .map_err(|_| anyhow::anyhow!("tmux command timed out after {:?}", self.kill_timeout))??;
+        if !output.status.success() {
+            anyhow::bail!(
+                "Failed to kill session {native_id}: {} ({})",
                 output.status,
                 String::from_utf8_lossy(&output.stderr).trim()
             );

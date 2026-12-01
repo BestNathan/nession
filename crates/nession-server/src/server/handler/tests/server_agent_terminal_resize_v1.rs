@@ -95,3 +95,57 @@ async fn agent_terminal_resize_invalid_payload() {
         .unwrap();
     assert!(matches!(action, HandlerAction::Reply(None)));
 }
+
+#[tokio::test]
+async fn agent_terminal_resize_broadcasts_a_scoped_session_under_its_opaque_id() {
+    use crate::server::outbound::WsMessageSender;
+
+    let mut h = test_handler("").await;
+    register_agent_connection(&mut h, "a1").await;
+    let (_sender, _rx) = claim_control_channel(&h).await;
+
+    let scoped = nession_protocol::contracts::session::v1::encode_session_id(
+        &nession_protocol::contracts::session::v1::SessionRoute::scoped(
+            "a1",
+            "work",
+            "srv_0123456789abcdef0123456789abcdef",
+            "$1",
+            Some("0f14a5f7-6f2e-4f4b-9a4c-2d3f6c1b8e90".to_string()),
+        ),
+    )
+    .expect("scoped id");
+
+    let client_registry = Arc::clone(&h.client_registry);
+    let (sender_scoped, mut rx_scoped) = WsMessageSender::new();
+    let (sender_full, mut rx_full) = WsMessageSender::new();
+    client_registry
+        .register(&scoped, "c-scope", sender_scoped)
+        .await;
+    client_registry
+        .register(&format!("a1:{scoped}"), "c-full", sender_full)
+        .await;
+
+    let action = h
+        .handle_message(proto_msg(
+            "server.agent.terminal-resize",
+            json!({
+                "session_id": format!("a1:{scoped}"),
+                "cols": 100,
+                "rows": 30,
+            }),
+        ))
+        .await
+        .unwrap();
+    assert!(matches!(action, HandlerAction::Reply(None)));
+
+    let msg = rx_scoped
+        .try_recv()
+        .expect("the opaque-keyed relay observer receives the resize");
+    let parsed: serde_json::Value = serde_json::from_str(msg.message.to_text().unwrap()).unwrap();
+    assert_eq!(parsed["msg_type"], "agent.terminal.resize");
+    assert_eq!(parsed["payload"]["session_name"], scoped);
+    assert!(
+        rx_full.try_recv().is_err(),
+        "the full agent:scoped id is not a browser subscription key"
+    );
+}

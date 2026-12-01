@@ -634,6 +634,8 @@ async fn p2p_and_server_create_materialize_the_same_binding() {
             )),
             terminal_cols: nession_common::config::DEFAULT_TERMINAL_COLS,
             handshake_policy: Default::default(),
+            #[cfg(unix)]
+            discovery: None,
         },
     )
     .unwrap();

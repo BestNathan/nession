@@ -18,10 +18,10 @@ Status of the implementation slices:
 
 | Slice | Scope | State |
 |---|---|---|
-| A | SDK read-only probe, Agent registry, mandatory test exclusion, diagnostics, metrics | implemented in #4601 slice A |
-| B | typed server/session identity, resolver, protocol/DB additive compatibility | planned |
-| C | per-server runtime/watch/reconcile, enrollment, authorization | planned |
-| D | CLI/MCP/Web/P2P consumer migration, rollout flag, full-stack Cases | planned |
+| A | SDK read-only probe, Agent registry, mandatory test exclusion, diagnostics, metrics | merged to staging (#4793) |
+| B | typed server/session identity, resolver, protocol/DB additive compatibility | merged to staging (#4794) |
+| C | per-server runtime/watch/reconcile, enrollment, authorization | implemented (`feat/4601-per-server-runtime`, #4811): admitted external inventory, scoped publish/attach/kill, durable published-scope state |
+| D | CLI/MCP/Web/P2P consumer migration, rollout flag, full-stack Cases | implemented for Web terminal routing and the issue Cases; CLI/MCP inventory audit and consumer capability negotiation remain follow-ups |
 
 ## Ownership
 
@@ -118,8 +118,9 @@ Configuration (`AgentConfig.tmux.discovery`, TOML `[tmux.discovery]`):
 enabled = true                     # read-only local diagnostics
 extra_socket_paths = []            # additional absolute candidates
 exclude_socket_paths = []          # additional exclusions (never removable)
+scan_standard_directories = true   # false: only the paths named here
 admission = "none"                 # "none" | "allowlist"
-allow_socket_paths = []            # enrollment allowlist (slice C routing)
+allow_socket_paths = []            # explicit enrollment allowlist
 scan_interval_secs = 15
 inventory_interval_secs = 2
 max_candidates = 128
@@ -139,10 +140,11 @@ Candidate sources, in priority order:
 2. configured `extra_socket_paths`;
 3. every previously observed alias (so disappearance is re-probed rather than
    inferred);
-4. direct Unix sockets in the standard same-UID tmux directories
-   (`/tmp/tmux-<uid>`, `$TMPDIR/tmux-<uid>`, `$TMUX_TMPDIR/tmux-<uid>` — the
-   last two are hints, never `-S` addressing), one directory level, no
-   recursion, no symlinks.
+4. when `scan_standard_directories` is true, direct Unix sockets in the
+   standard same-UID tmux directories (`/tmp/tmux-<uid>`,
+   `$TMPDIR/tmux-<uid>`, `$TMUX_TMPDIR/tmux-<uid>` — the last two are hints,
+   never `-S` addressing), one directory level, no recursion, no symlinks.
+   Turning it off narrows the view; it never widens it.
 
 State model per server record:
 
@@ -182,8 +184,9 @@ and repeated partial passes back off (doubling, capped at 60 s).
 
 `admission = "none"` (the default) means an external verified server is
 diagnostic only: it is `Verified`, never admitted. `allowlist` records a
-verified external server whose address is explicitly enrolled as `Admitted`;
-actual routing, create-on-external and destructive operations remain slice C.
+verified external server whose address is explicitly enrolled as `Admitted`,
+which makes it visible and attachable through the scoped route described above.
+Creating a Session on an external server remains unsupported.
 
 ## Diagnostics and metrics
 
@@ -200,13 +203,58 @@ timeouts/denials/unavailability, exclusions, alias dedup, partial/budget
 counters, verified/unavailable/retired totals. Raw socket paths and Session
 names are never metric labels.
 
+## Admission and scoped routing (Slice C)
+
+Admission is an operator decision, not discovery's. `admission = "allowlist"`
+plus an exact `allow_socket_paths` entry is the only way an external record
+becomes `Admitted`. `tmux::external` is the only module that turns an admitted
+server into a routable target:
+
+- Every address comes from the registry record, never a caller-supplied path.
+  A scoped id carries no filesystem, PID or socket field.
+- Each operation re-runs mandatory test exclusion, re-probes the socket
+  read-only and requires the same verified `srv_…` instance. A replaced
+  server, retired record or unenrolled path is refused.
+- Sessions are addressed by native `$N` only. The display name is never a
+  target.
+- The external incarnation is derived from the verified server instance, the
+  native id and tmux's `session_created`, not a wall clock. Re-observing the
+  same Session recomputes it; a rename keeps it; a kill/recreate changes it.
+  A scoped id whose incarnation no longer matches is refused, not rebound.
+- The watcher enumerates each admitted server separately. A failed query keeps
+  that server's previous rows, and a known-but-unavailable record (socket
+  unlinked, server temporarily unverifiable) keeps them too: only a verified
+  retirement or unenrollment removes the rows. The Agent persists its last
+  published external rows (0600, atomic, keyed by Agent identity) and restores
+  them after a process restart; a full reconnect re-sync restates them, so a
+  lost Server projection cannot drop them while the address stays enrolled.
+  Removal is visibility, not a Session kill.
+- `agent.attach` and the guarded kill resolve a scoped id through this module
+  before touching state; the terminal lease is keyed by the opaque id.
+- Attach-time env snapshots, Sandbox policy, project adoption and managed
+  capabilities are never applied to an external Session. Since the external
+  server is not ours, `apply_attach_env` refuses a non-empty snapshot list,
+  the Plain backend skips its status-bar write, every query/resize on the
+  endpoint uses the observing operation form, and teardown uses the observing
+  detach form (a failed command never unlinks the socket).
+- A foreign command is fenced as tightly as the tmux CLI allows: the
+  inventory is re-probed after listing, `agent.attach` re-resolves the target
+  after the backend exists and before binding a subscriber, and a kill
+  re-verifies a server that still answers. A same-UID socket replacement in
+  the remaining narrow window is the documented residual risk; there is no
+  atomic peer-credential fence on a one-shot tmux command.
+
+The Server derives the scoped row id from the agent frame's scope fields
+through the canonical codec and preserves those rows across a primary-only
+force refresh. See [session-identity.md](session-identity.md).
+
 ## Permission boundary (current slice)
 
 | Target | Allowed now |
 |---|---|
 | Primary (`tmux_socket_path`) | existing create/list/attach/input/resize/kill policy |
 | Verified external (admission `none`) | diagnostics only |
-| Admitted external (allowlist) | recorded as admitted; no routing until slice C |
+| Admitted external (allowlist) | list, attach, input, resize, detach; guarded Session kill with explicit incarnation in the AI/MCP path; no env/sandbox/project adoption |
 | Test-run, excluded, unverified, rejected | never probed or routed; no attach, mutation, secrets or raw paths |
 
 No discovery path writes server configuration, sets global options, installs
@@ -231,7 +279,13 @@ does not kill a tmux server; discovery has no code path that could.
   unit tests with a scripted probe backend.
 - `crates/nession-agent/tests/integration/tmux_discovery.rs` — native
   two-server, identity stability/replacement, reserved-root exclusion and a
-  protected real test-server canary (same PID/inode/Sessions before and after).
+  protected real test-server canary (same PID/inode/Sessions before and after);
+  admitted external inventory (name-free ids, rename stability, stale-id
+  refusal, guarded kill leaving the server and the equal-named primary intact).
+- `crates/nession-agent/tests/integration/server.rs` — scoped attach through
+  the real P2P listener: input reaches the external pane, detach does not kill,
+  the equal-named primary Session and the external server's other Sessions are
+  untouched.
 - `crates/nession-common/src/test_runtime.rs` — canonical exclusion patterns
   and verified-manifest evidence.
 - `scripts/check-tmux-socket.sh` (`tmux-socket-isolation`),

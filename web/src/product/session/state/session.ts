@@ -11,6 +11,14 @@ import { routeIntentEpochAtom } from '@/platform/attach/state/transport';
 
 export const sessionIdAtom = atom('');
 export const sessionNameAtom = atom('');
+/**
+ * The identity the Agent-side terminal protocol addresses (#4601).
+ *
+ * A legacy Session keeps its bare tmux name. A scoped Session is addressed by
+ * its opaque `session_id`: two servers can hold the same display name, and the
+ * bare name is not routable. Display UI keeps using `sessionNameAtom`.
+ */
+export const sessionWireNameAtom = atom('');
 export const attachInfoAtom = atom<AttachInfo | null>(null);
 export const orderedUrlsAtom = atom<string[]>([]);
 export const manualOverrideAtom = atom<string | null>(null);
@@ -65,6 +73,10 @@ export const attachToSessionAtom = atom(
     }
     set(sessionIdAtom, session.session_id);
     set(sessionNameAtom, session.session_name);
+    set(
+      sessionWireNameAtom,
+      session.server_instance_id ? session.session_id : session.session_name,
+    );
     set(attachInfoAtom, choice.attachInfo);
     set(orderedUrlsAtom, choice.orderedUrls);
     set(rendererAtom, choice.renderer);
@@ -80,6 +92,7 @@ export const disconnectAtom = atom(
   (_get, set, navigate: (path: string) => void) => {
     set(sessionIdAtom, '');
     set(sessionNameAtom, '');
+    set(sessionWireNameAtom, '');
     set(attachInfoAtom, null);
     set(orderedUrlsAtom, []);
     set(manualOverrideAtom, null);

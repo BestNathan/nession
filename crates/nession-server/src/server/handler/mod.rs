@@ -769,17 +769,22 @@ impl ConnectionHandler {
         live
     }
 
-    /// Split a wire session id into the Agent and the bare tmux name.
+    /// Split a legacy wire session id into the Agent and the bare tmux name.
+    ///
+    /// This is the compatibility resolver for name-addressed operations that
+    /// have not migrated to the typed route yet (environment bindings,
+    /// Sandbox targets, process/file projections). A scoped id is refused
+    /// truthfully rather than split or rebound: those operations have no
+    /// verified external target on this path (#4601 Slice D owns their
+    /// migration).
     fn session_agent_and_name(session_id: &str) -> Result<(String, String), String> {
-        // One canonical codec (#4601). A legacy `agent_id:session_name` splits
-        // on the first colon only; a scoped opaque id is decoded by its owner
-        // and is not routable on this Server until the per-server slice lands.
         use nession_protocol::contracts::session::v1::{decode_session_id, DecodedSessionId};
         match decode_session_id(session_id) {
             Ok(DecodedSessionId::Legacy(route)) => Ok((route.agent_id, route.session_name)),
-            Ok(DecodedSessionId::Scoped(_)) => {
-                Err("scoped Session routes are not routable yet".to_string())
-            }
+            Ok(DecodedSessionId::Scoped(_)) => Err(format!(
+                "this operation is name-addressed and is not available for a scoped \
+                 (externally discovered) Session: {session_id}"
+            )),
             Err(error) => Err(format!("Invalid session_id: {error}")),
         }
     }
@@ -1498,10 +1503,12 @@ fn parse_agent_sessions(
                     if name.is_empty() {
                         return None;
                     }
-                    // Scoped inventory is not admitted until per-server routing
-                    // (#4601): skip the row rather than collapse two servers
-                    // under one legacy key. The Agent re-reports after the
-                    // routing slice enables it.
+                    // The force-refresh reply enumerates the primary endpoint
+                    // only. A scoped row here would come from a source that
+                    // never verified the external server, so it is skipped;
+                    // the watcher publishes scoped inventory on its own
+                    // verified path (#4601), and the registry preserves rows
+                    // this primary-only reply does not cover.
                     if s.get("server_instance_id").is_some()
                         || s.get("native_session_id").is_some()
                     {

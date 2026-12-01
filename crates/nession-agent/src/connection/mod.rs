@@ -24,5 +24,6 @@ pub mod sync_intent;
 // describes need that module's private state; it is re-exported here so callers
 // composing the manifest name it without opening the module.
 pub use server_client::{
-    core_descriptors, msg_types, ServerClient, ServerClientHandle, SessionUpdateIdentity,
+    core_descriptors, msg_types, ServerClient, ServerClientHandle, SessionInventory,
+    SessionUpdateIdentity,
 };

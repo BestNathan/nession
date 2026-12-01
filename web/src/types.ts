@@ -79,9 +79,9 @@ export interface Session {
    * Verified tmux server instance hosting this Session (#4601).
    *
    * An opaque `srv_…` id, never a socket path or PID. Absent from a legacy
-   * Agent or a primary-only inventory; when present, `session_id` is still the
-   * legacy primary alias for this release. Scoped ids are decoded by the
-   * canonical protocol codec, never by splitting on `:`.
+   * Agent or a primary-only inventory; when present, `session_id` is the
+   * opaque scoped id for the verified server/native incarnation. Scoped ids
+   * are decoded by the canonical protocol codec, never by splitting on `:`.
    */
   server_instance_id?: string | null;
   /**

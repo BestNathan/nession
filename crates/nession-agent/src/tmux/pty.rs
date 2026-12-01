@@ -35,6 +35,9 @@ pub struct PtySession {
     /// that was attached with one addressing must be detached from the same
     /// one (#991 step 6).
     tmux: TmuxDep,
+    /// This backend belongs to an endpoint Nession does not own: teardown uses
+    /// the observing detach form, which never unlinks a stale foreign socket.
+    observing: bool,
 }
 
 impl PtySession {
@@ -52,6 +55,30 @@ impl PtySession {
         session_name: &str,
         cols: u16,
         rows: u16,
+    ) -> Result<(Self, mpsc::Receiver<Vec<u8>>)> {
+        Self::attach_mode(tmux, session_name, cols, rows, true)
+    }
+
+    /// Attach without writing any option on the Session.
+    ///
+    /// A Session on a server Nession does not own keeps its own tmux UI:
+    /// the status-bar suppression below is a Nession presentation choice, not
+    /// a property of a foreign Session.
+    pub fn attach_observing(
+        tmux: &TmuxDep,
+        session_name: &str,
+        cols: u16,
+        rows: u16,
+    ) -> Result<(Self, mpsc::Receiver<Vec<u8>>)> {
+        Self::attach_mode(tmux, session_name, cols, rows, false)
+    }
+
+    fn attach_mode(
+        tmux: &TmuxDep,
+        session_name: &str,
+        cols: u16,
+        rows: u16,
+        configure_status: bool,
     ) -> Result<(Self, mpsc::Receiver<Vec<u8>>)> {
         let pty_system = native_pty_system();
         let pty = pty_system
@@ -82,19 +109,21 @@ impl PtySession {
         // policy"): the failure names the option and carries tmux's stderr.
         // `.output()` rather than `.status()`, because a status-only
         // call has no pipes to carry tmux's reason.
-        match tmux
-            .cmd()
-            .output_blocking(&["set-option", "-t", session_name, "status", "off"])
-        {
+        if configure_status {
+            match tmux
+                .cmd()
+                .output_blocking(&["set-option", "-t", session_name, "status", "off"])
+            {
             Ok(out) if out.status.success() => {}
             Ok(out) => tracing::warn!(
                 "best-effort `set-option status off` for session {session_name} failed ({}): {}",
                 out.status,
                 String::from_utf8_lossy(&out.stderr).trim()
             ),
-            Err(e) => tracing::warn!(
-                "best-effort `set-option status off` for session {session_name} failed to spawn: {e}"
-            ),
+                Err(e) => tracing::warn!(
+                    "best-effort `set-option status off` for session {session_name} failed to spawn: {e}"
+                ),
+            }
         }
 
         // Build the command using portable-pty's CommandBuilder
@@ -152,6 +181,9 @@ impl PtySession {
                 master: pty.master,
                 viewport: (cols, rows),
                 tmux: tmux.clone(),
+                // `configure_status` is the primary presentation write; its
+                // absence is exactly the foreign/observing mode.
+                observing: !configure_status,
             },
             rx,
         ))
@@ -220,7 +252,11 @@ impl Drop for PtySession {
         // reaps the client, `Drop` can report nothing anyway, and warning on
         // every teardown would be an alarm nobody can act on here.
         if let Some(pid) = self.child.process_id() {
-            let _ = self.tmux.ops().detach_client_by_pid_blocking(pid);
+            if self.observing {
+                let _ = self.tmux.ops().detach_client_by_pid_blocking_observing(pid);
+            } else {
+                let _ = self.tmux.ops().detach_client_by_pid_blocking(pid);
+            }
         }
         // Reap the PTY child. Not a tmux call: this is `portable_pty::Child`,
         // the `tmux attach` process this backend spawned, so no tmux
@@ -269,7 +305,12 @@ impl super::session::TmuxSession for PtySession {
         // would say, not in the class, so only the `Err` is worth recording and
         // even that is not worth an alarm — see the class note above.
         if let Some(pid) = self.child.process_id() {
-            if let Err(e) = self.tmux.ops().detach_client_by_pid(pid).await {
+            let detached = if self.observing {
+                self.tmux.ops().detach_client_by_pid_observing(pid).await
+            } else {
+                self.tmux.ops().detach_client_by_pid(pid).await
+            };
+            if let Err(e) = detached {
                 tracing::debug!(
                     "session {}: detach did not complete: {e:#}",
                     self.session_name
@@ -336,6 +377,46 @@ mod tests {
             .stderr(std::process::Stdio::null())
             .status()
             .is_ok()
+    }
+
+    /// Closing an observing backend must not heal (unlink) a dead foreign
+    /// socket. The server is SIGKILLed so its socket file survives; the
+    /// ordinary teardown would run the healing detach and remove it.
+    #[tokio::test]
+    async fn observing_close_leaves_a_dead_foreign_socket() {
+        use crate::tmux::session::TmuxSession;
+        if !tmux_available() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("tmux.sock");
+        let start = nession_tmux::TmuxCommand::new("tmux", &socket)
+            .output_blocking(&["new-session", "-d", "-s", "foreign", "sleep", "30"])
+            .expect("start fixture");
+        assert!(start.status.success());
+        let pid = nession_tmux::TmuxCommand::new("tmux", &socket)
+            .output_blocking(&["display-message", "-p", "#{pid}"])
+            .expect("fixture pid");
+        let pid: u32 = String::from_utf8_lossy(&pid.stdout)
+            .trim()
+            .parse()
+            .expect("server pid");
+        let dep = TmuxDep::injected(cmd::TmuxCmd::bare("tmux", &socket));
+        let (mut session, _rx) =
+            PtySession::attach_observing(&dep, "foreign", 80, 24).expect("observing attach");
+
+        // No cleanup handler runs on SIGKILL, so the socket file remains.
+        unsafe { libc::kill(pid as i32, libc::SIGKILL) };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while nession_tmux::discover::process_identity(pid).is_some() && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        session.close().await.expect("close");
+        assert!(
+            std::fs::symlink_metadata(&socket).is_ok(),
+            "an observing teardown must not unlink a dead foreign socket"
+        );
     }
 
     #[test]
