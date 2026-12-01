@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 46643041270,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "feat/4459-git-telemetry",
+    "target_sha": "612effddb2f382ac034096e3d88a9def2816b674",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/46643041270",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "ff352eef5639d0577a62ac4e8779afa85234407e124a596544d57c799a9fdd88"
+  },
+  "record": "runs/2026-12-01/46643041270-1/scenario/terminal-attach-resume-1.json",
+  "execution_id": "5d06b0aa51b8d0c4add908046771b49de58cb5c059996fa2e40d1e61db268cb3"
+}
