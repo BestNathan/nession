@@ -1288,7 +1288,10 @@ fn resolve_project_location(path: Option<&str>, lower_digests: &[&str]) -> Resul
 
 /// The Session's active Pane: the one row tmux marks as both the current
 /// Window and that Window's active Pane.
-fn active_pane_of(panes: &[PaneSummary], session_name: &str) -> Option<PaneSummary> {
+///
+/// Shared with the Git execution resolver (#4457), so both capabilities agree
+/// on which Pane "the Session" means.
+pub(crate) fn active_pane_of(panes: &[PaneSummary], session_name: &str) -> Option<PaneSummary> {
     panes
         .iter()
         .find(|pane| pane.session_name == session_name && pane.window_active && pane.pane_active)

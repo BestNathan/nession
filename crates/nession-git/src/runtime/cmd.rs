@@ -51,6 +51,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::time::Instant;
 
+use crate::execution::{ExecutionBackend, SessionExecution};
+use crate::protocol::GitFailure;
 use crate::runtime::security::MAX_LINE_BYTES;
 use crate::telemetry::{GitCommandClass, GitOutcome, GitTelemetry, NoopTelemetry, SubprocessGuard};
 
@@ -149,7 +151,13 @@ enum Access {
 }
 
 /// A git binary bound to the working directory every command will address.
-#[derive(Debug, Clone)]
+///
+/// The `execution` half is the authorization (#4457): a command bound to a
+/// Shell Session carries the Agent-resolved execution generation, so a caller
+/// can revalidate that the Session/Pane/execution it admitted is still the one
+/// the command would address. A command bound to a Sandbox execution is never
+/// constructed — [`GitCmd::bind`] refuses it.
+#[derive(Clone)]
 pub struct GitCmd {
     bin: String,
     workdir: PathBuf,
@@ -158,14 +166,36 @@ pub struct GitCmd {
     /// command serves (#4080). Applied on top of the inherited Agent
     /// environment, *before* Nession's own safety variables below.
     environment: std::collections::BTreeMap<String, String>,
+    /// The authorized execution this command was bound to, when it came from a
+    /// provider request rather than a crate-local fixture.
+    execution: Option<SessionExecution>,
     /// Observation hook for the business/child metrics (#4459). The default is
     /// the no-op; the Agent injects its runtime adapter. It never changes the
     /// command, its deadline or its output.
     telemetry: TelemetryHandle,
 }
 
+impl std::fmt::Debug for GitCmd {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Environment values can be credentials; the keys are the useful
+        // diagnostic. `SessionExecution` redacts its own environment.
+        formatter
+            .debug_struct("GitCmd")
+            .field("bin", &self.bin)
+            .field("workdir", &self.workdir)
+            .field("timeout", &self.timeout)
+            .field(
+                "environment_keys",
+                &self.environment.keys().collect::<Vec<_>>(),
+            )
+            .field("execution", &self.execution)
+            .field("telemetry", &self.telemetry)
+            .finish()
+    }
+}
+
 /// `Arc<dyn GitTelemetry>` behind a `Debug` that names the seam rather than
-/// the (non-Debug) trait object. `GitCmd` keeps its `Debug` derive.
+/// the (non-Debug) trait object.
 #[derive(Clone)]
 struct TelemetryHandle(Arc<dyn GitTelemetry>);
 
@@ -202,12 +232,17 @@ impl GitOutput {
 
 impl GitCmd {
     /// Bind a git binary to a working directory. Does not touch the filesystem.
+    ///
+    /// This is the low-level constructor for crate-local fixtures and for the
+    /// watcher's native-only path. A provider serving a Session request must
+    /// use [`GitCmd::bind`], which carries the execution authorization.
     pub fn new(bin: impl Into<String>, workdir: impl Into<PathBuf>) -> Self {
         Self {
             bin: bin.into(),
             workdir: workdir.into(),
             timeout: DEFAULT_TIMEOUT,
             environment: std::collections::BTreeMap::new(),
+            execution: None,
             telemetry: TelemetryHandle::default(),
         }
     }
@@ -222,18 +257,56 @@ impl GitCmd {
         self
     }
 
-    /// Apply this Session's explicit Environment Binding values to the child
-    /// (#4080).
+    /// Bind a command to an Agent-resolved execution (#4457).
     ///
-    /// These are overrides, not a replacement environment: every other
-    /// variable is inherited from the Agent as before. They are applied ahead
-    /// of the module's fixed rules, so the repository variables scrubbed
-    /// below and Nession's forced prompt/locale policy still win — a Session
-    /// binding cannot redirect the repository a read-only call addresses.
-    pub fn with_environment(
-        mut self,
-        environment: std::collections::BTreeMap<String, String>,
-    ) -> Self {
+    /// Native is the unchanged host spawn: the working directory is the host
+    /// path the resolver observed and the Session's explicit environment
+    /// overrides are applied exactly as before.
+    ///
+    /// A Sandbox execution is refused with a typed unavailable answer. There is
+    /// no approved in-Sandbox command executor in this package's slice, and
+    /// running host Git against the visible path would read the host's
+    /// repository with the host's tools — precisely the fallback this
+    /// constructor exists to prevent. The refusal happens before a child is
+    /// constructed, so no process can run.
+    pub fn bind(execution: SessionExecution, bin: impl Into<String>) -> Result<Self, GitFailure> {
+        match execution.backend() {
+            ExecutionBackend::Native => {}
+            ExecutionBackend::Sandbox(sandbox) => {
+                return Err(GitFailure::Unavailable {
+                    reason: "sandbox_execution_unsupported".to_string(),
+                    message: format!(
+                        "Git is not yet executable inside Sandbox execution {}; \
+                         the Agent will not fall back to host Git.",
+                        sandbox.execution_id
+                    ),
+                });
+            }
+        }
+        Ok(Self {
+            bin: bin.into(),
+            workdir: execution.working_dir().to_path_buf(),
+            timeout: DEFAULT_TIMEOUT,
+            environment: execution.environment().clone(),
+            execution: Some(execution),
+            telemetry: TelemetryHandle::default(),
+        })
+    }
+
+    /// The execution this command is authorized to address, when bound.
+    pub fn execution(&self) -> Option<&SessionExecution> {
+        self.execution.as_ref()
+    }
+
+    /// Apply explicit environment overrides to an unbound command, for the
+    /// crate's own construction tests.
+    ///
+    /// A provider must not use this: a bound command's environment is part of
+    /// the [`SessionExecution`] its generation covers, and mutating it here
+    /// would let the child see a value the authorized context never named.
+    /// `GitCmd::bind` is the only production path that carries Session values.
+    #[cfg(test)]
+    fn with_environment(mut self, environment: std::collections::BTreeMap<String, String>) -> Self {
         self.environment = environment;
         self
     }
@@ -624,16 +697,18 @@ fn trim_ident(raw: &str) -> String {
     }
 }
 
-/// Whether a git failure means "this is not a repository".
+/// Whether a git failure means "there is no work tree here".
 ///
 /// Git has no exit code for this — it uses 128 for every `fatal:` — so the
 /// message is the only signal available. Matching text is fragile in general;
-/// here the alternative is worse, because treating all of 128 as "not a
-/// repository" would report a permission error as "no repository here" and send
-/// the user looking in the wrong place. The phrase is git's own and stable
-/// across the versions this targets.
+/// here the alternative is worse, because treating all of 128 as "no work
+/// tree" would report a permission error as "no repository here" and send the
+/// user looking in the wrong place. Both phrases are git's own and stable
+/// across the versions this targets: `--show-toplevel` refuses a bare
+/// repository with the second one, and a bare repository is deliberately not a
+/// supported worktree (#4457).
 fn is_not_a_repository(stderr: &str) -> bool {
-    stderr.contains("not a git repository")
+    stderr.contains("not a git repository") || stderr.contains("must be run in a work tree")
 }
 
 #[cfg(test)]
@@ -703,6 +778,112 @@ mod tests {
         }
     }
 
+    /// #4457: a Sandbox execution has no approved in-Sandbox Git executor, and
+    /// constructing a host command from its visible path would silently read
+    /// the host repository. Binding refuses before any process exists.
+    #[test]
+    fn binding_a_sandbox_execution_refuses_instead_of_using_host_git() {
+        use crate::execution::{
+            ExecutionBackend, ExecutionToolchain, SandboxExecution, SessionExecution,
+            ToolchainSource,
+        };
+        let execution = SessionExecution::new(
+            "agent1:dev",
+            "instance-1",
+            "%3",
+            Some(4242),
+            ExecutionBackend::Sandbox(SandboxExecution {
+                execution_id: "e1".to_string(),
+                backend: "bwrap".to_string(),
+                policy_digest: "sha256:abc".to_string(),
+            }),
+            "/workspace",
+            std::collections::BTreeMap::new(),
+            ExecutionToolchain {
+                identity: "sandbox:sha256:abc".to_string(),
+                source: ToolchainSource::SandboxComposition,
+            },
+        );
+        let failure = GitCmd::bind(execution, "git").expect_err("Sandbox must refuse");
+        match failure {
+            GitFailure::Unavailable { reason, message } => {
+                assert_eq!(reason, "sandbox_execution_unsupported");
+                assert!(message.contains("e1"));
+                assert!(message.contains("will not fall back to host Git"));
+            }
+            other => panic!("expected unavailable, got {other:?}"),
+        }
+    }
+
+    /// A Native binding carries the execution environment and authority into
+    /// the child, exactly as the provider resolved them.
+    #[test]
+    fn binding_a_native_execution_carries_its_environment_and_generation() {
+        use crate::execution::{
+            ExecutionBackend, ExecutionToolchain, SessionExecution, ToolchainSource,
+        };
+        let environment = std::collections::BTreeMap::from([(
+            "GIT_AUTHOR_NAME".to_string(),
+            "Session Author".to_string(),
+        )]);
+        let execution = SessionExecution::new(
+            "agent1:dev",
+            "instance-1",
+            "%3",
+            Some(4242),
+            ExecutionBackend::Native,
+            "/repo",
+            environment.clone(),
+            ExecutionToolchain {
+                identity: "native-host".to_string(),
+                source: ToolchainSource::NativeHost,
+            },
+        );
+        let generation = execution.generation().to_string();
+        let command = GitCmd::bind(execution, "git").expect("Native binds");
+        assert_eq!(command.workdir(), Path::new("/repo"));
+        assert_eq!(command.execution().unwrap().generation(), generation);
+        assert_eq!(command.execution().unwrap().environment(), &environment);
+        let built = command
+            .build(&["status"])
+            .expect("read-only status is allowed")
+            .as_std()
+            .get_envs()
+            .map(|(key, value)| (key.to_os_string(), value.map(OsStr::to_os_string)))
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(
+            built.get(OsStr::new("GIT_AUTHOR_NAME")),
+            Some(&Some(std::ffi::OsString::from("Session Author")))
+        );
+    }
+
+    #[test]
+    fn debug_output_redacts_environment_values() {
+        use crate::execution::{
+            ExecutionBackend, ExecutionToolchain, SessionExecution, ToolchainSource,
+        };
+        let execution = SessionExecution::new(
+            "agent1:dev",
+            "instance-1",
+            "%3",
+            None,
+            ExecutionBackend::Native,
+            "/repo",
+            std::collections::BTreeMap::from([(
+                "GITHUB_TOKEN".to_string(),
+                "secret-value".to_string(),
+            )]),
+            ExecutionToolchain {
+                identity: "native-host".to_string(),
+                source: ToolchainSource::NativeHost,
+            },
+        );
+        let command = GitCmd::bind(execution, "git").unwrap();
+        let debug = format!("{command:?}");
+        assert!(debug.contains("GITHUB_TOKEN"));
+        assert!(!debug.contains("secret-value"));
+    }
+
     /// #4080: explicit Session values reach the child, but the module's fixed
     /// repository scrubs and prompt/locale policy still win over any binding.
     #[test]
@@ -756,6 +937,9 @@ mod tests {
     fn recognises_gits_not_a_repository_message() {
         assert!(is_not_a_repository(
             "`git rev-parse --is-inside-work-tree` failed (exit status: 128): fatal: not a git repository (or any of the parent directories): .git"
+        ));
+        assert!(is_not_a_repository(
+            "`git rev-parse --show-toplevel` failed (exit status: 128): fatal: this operation must be run in a work tree"
         ));
     }
 
