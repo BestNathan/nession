@@ -3,6 +3,7 @@
 mod connection;
 mod control_mode;
 mod full_chain; // ← e2e_test.rs renamed (spec: Rust has no E2E layer)
+mod git_telemetry;
 mod mcp;
 mod server;
 mod session_env_4080;
