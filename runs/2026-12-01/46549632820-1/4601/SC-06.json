@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "11e3c658e75da0ee010e32ac5ff7a4abbbe265bf990053afc8da87b50fb87503",
+  "run_id": 46549632820,
+  "run_attempt": 1,
+  "issue": 4601,
+  "criterion": "SC-06",
+  "criterion_text": "Per-server inventory failure, timeout, socket unlink/rebind, lost outbound update and Agent reconnect never publish another server's sessions as gone or drop their ENV/Project/metadata; only verified authoritative absence/death retires exact instances; generation-fenced replay is idempotent. Unenrollment is distinct from session termination.",
+  "stage": "staging",
+  "target_sha": "49c576e479c47598a24267736ab5798aa778b94e",
+  "contract_sha256": "6459c37d2ab34baeef2f5b88a078c96dbdb9eb59b1608c5e49ed478f8ec2edff",
+  "case_revision": "49c576e479c47598a24267736ab5798aa778b94e",
+  "case_tree_sha": "7259d8a57a881f387f558762017926a0b460597e",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-01T01:04:28.420Z",
+  "finished_at": "2026-12-01T01:05:15.542Z",
+  "duration_ms": 47122,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "A server failure retires only its own rows; unavailable rows persist, unenrollment removes visibility without killing, and re-enrolment restores the same identity.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "SC-06 @ 49c576e479c47598a24267736ab5798aa778b94e: a dead server retires only its own rows; the surviving server row is stable in every sample; unenrollment removes visibility without killing the Session; re-enrollment restores the same scoped identity; a live server with an unlinked socket keeps its rows; the unavailable row returns after the Server lost its registry"
+        }
+      ],
+      "duration_ms": 41250,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46549632820,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "49c576e479c47598a24267736ab5798aa778b94e",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46549632820",
+    "record_path": "runs/2026-12-01/46549632820-1/4601/SC-06.json",
+    "source_result_sha256": "6efb6a844de0569ac7a09585e2edd3f4609414948415250eb27b12f10355f1e3"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46549632820-1",
+    "sha256": "6efb6a844de0569ac7a09585e2edd3f4609414948415250eb27b12f10355f1e3",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46549632820",
+    "durability": "time-limited; object archival not configured"
+  }
+}

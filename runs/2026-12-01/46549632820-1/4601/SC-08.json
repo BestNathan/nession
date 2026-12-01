@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "b61c27ee38a2e9ea3d1f1aaf99407cc905cd89a9e83ffd083c6d94bee6b7d638",
+  "run_id": 46549632820,
+  "run_attempt": 1,
+  "issue": 4601,
+  "criterion": "SC-08",
+  "criterion_text": "With the existing bounded local runtime harness, a finite configured scan/probe budget, concurrency ceiling, cancellation and per-server metrics are observable under many candidate sockets and one hung server; one server failure does not block primary operations or leak workers. Diagnostic inventory reports partial coverage and exclusions without raw credentials or exposing socket paths to unauthorized clients.",
+  "stage": "staging",
+  "target_sha": "49c576e479c47598a24267736ab5798aa778b94e",
+  "contract_sha256": "6459c37d2ab34baeef2f5b88a078c96dbdb9eb59b1608c5e49ed478f8ec2edff",
+  "case_revision": "49c576e479c47598a24267736ab5798aa778b94e",
+  "case_tree_sha": "27e945fc0aec58946c3a21a9b4b460e76abed10c",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-01T01:05:15.542Z",
+  "finished_at": "2026-12-01T01:05:24.499Z",
+  "duration_ms": 8957,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "A bounded discovery pass under many candidates and a hung peer reports partial coverage, stays within its ceiling, and keeps primary operations responsive.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "SC-08 @ 49c576e479c47598a24267736ab5798aa778b94e: partial coverage with probe_timeout under a hung peer; candidate/concurrency/budget ceiling keeps probed == candidate_count; primary P2P auth and inventory stay responsive; excluded candidate never registered; second pass bounded; snapshot 0600 without credentials; {\"scans\":2,\"probe_timeouts\":2,\"max_scan_duration_ms\":327}"
+        }
+      ],
+      "duration_ms": 3086,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46549632820,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "49c576e479c47598a24267736ab5798aa778b94e",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46549632820",
+    "record_path": "runs/2026-12-01/46549632820-1/4601/SC-08.json",
+    "source_result_sha256": "f9f877e5e0fbdf2453e9b4bd4ac940325370ed696a981678349bb21f9fc4acff"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46549632820-1",
+    "sha256": "f9f877e5e0fbdf2453e9b4bd4ac940325370ed696a981678349bb21f9fc4acff",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46549632820",
+    "durability": "time-limited; object archival not configured"
+  }
+}

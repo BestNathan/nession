@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "129f6f610d2f6f35d1be9babfd9c7e0a467bc9d1b67c16ba0dad09676d4acbf1",
+  "run_id": 46549632820,
+  "run_attempt": 1,
+  "issue": 4601,
+  "criterion": "SC-01",
+  "criterion_text": "Discovery uses explicit absolute socket targets, discovers the current primary, legacy default and named/custom same-UID live servers visible to its OS namespace, deduplicates aliases by verified process/socket identity, and reports partial/unsupported discovery without creating or healing foreign servers. Linux and macOS native evidence is separate.",
+  "stage": "staging",
+  "target_sha": "49c576e479c47598a24267736ab5798aa778b94e",
+  "contract_sha256": "6459c37d2ab34baeef2f5b88a078c96dbdb9eb59b1608c5e49ed478f8ec2edff",
+  "case_revision": "49c576e479c47598a24267736ab5798aa778b94e",
+  "case_tree_sha": "d63d530bf7ead89de75faa93567232edabac2543",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-01T01:03:36.993Z",
+  "finished_at": "2026-12-01T01:03:44.857Z",
+  "duration_ms": 7864,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Read-only discovery finds the configured primary, a legacy-default and a named external server, deduplicates aliases, and leaves foreign servers untouched.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "SC-01 @ 49c576e479c47598a24267736ab5798aa778b94e: primary discovered with srv_ identity; aliases deduplicated to one external instance; legacy-default standard-directory server discovered; no file created beside foreign servers; identity stable across passes; servers unchanged"
+        }
+      ],
+      "duration_ms": 1533,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46549632820,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "49c576e479c47598a24267736ab5798aa778b94e",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46549632820",
+    "record_path": "runs/2026-12-01/46549632820-1/4601/SC-01.json",
+    "source_result_sha256": "fb4411bf86d77f9be1bb1331ae7a4894bb4893e378e07e7abefe25f5fcd02ffd"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46549632820-1",
+    "sha256": "fb4411bf86d77f9be1bb1331ae7a4894bb4893e378e07e7abefe25f5fcd02ffd",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46549632820",
+    "durability": "time-limited; object archival not configured"
+  }
+}

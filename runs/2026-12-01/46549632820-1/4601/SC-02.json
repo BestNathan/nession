@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "7ee27013ecd3881b239bb66f0eb6b7a8dc2bbaf5c48d994ac27c0823a965a376",
+  "run_id": 46549632820,
+  "run_attempt": 1,
+  "issue": 4601,
+  "criterion": "SC-02",
+  "criterion_text": "Mandatory test-root, legacy test-path and Test Runtime ownership exclusions run before every discovery probe/registration/operation, cannot be overridden by config or socket aliases, and block known test servers even with misleading session names; ambiguous/unverified mixed legacy test sessions are quarantined without destructive cleanup. A disposable protected canary remains byte/PID-identical.",
+  "stage": "staging",
+  "target_sha": "49c576e479c47598a24267736ab5798aa778b94e",
+  "contract_sha256": "6459c37d2ab34baeef2f5b88a078c96dbdb9eb59b1608c5e49ed478f8ec2edff",
+  "case_revision": "49c576e479c47598a24267736ab5798aa778b94e",
+  "case_tree_sha": "2febe43186ff7899fc12aa51bc742d3588e35ac6",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-01T01:03:44.857Z",
+  "finished_at": "2026-12-01T01:03:51.298Z",
+  "duration_ms": 6441,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Mandatory test-run and legacy test-path exclusions run before registration, cannot be overridden by configuration, and leave the canaries identical.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "SC-02 @ 49c576e479c47598a24267736ab5798aa778b94e: canonical test-run root excluded before registration; legacy nession-e2e test path excluded before registration; misleading production Session name does not matter; configured override refused at startup; canary PID/inode/sessions unchanged for both roots; [{\"label\":\"canonical\",\"socket\":\"/tmp/nession-mock-4601-sc02-qGgfMu/nession-test-runtime.case-4601-canary/tmux-1001/canary.sock\",\"sessions\":\"prod-looking-workload:$0:9651\"},{\"label\":\"legacy\",\"socket\":\"/tmp/nession-mock-4601-sc02-qGgfMu/nession-e2e-tmux-case-4601-canary/tmux-1001/canary.sock\",\"sessions\":\"prod-looking-workload:$0:9688\"}]"
+        }
+      ],
+      "duration_ms": 573,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46549632820,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "49c576e479c47598a24267736ab5798aa778b94e",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46549632820",
+    "record_path": "runs/2026-12-01/46549632820-1/4601/SC-02.json",
+    "source_result_sha256": "821171ce5e880875fc6b0761adf8506caf620b841ea9dcc8fba76941e6c23964"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46549632820-1",
+    "sha256": "821171ce5e880875fc6b0761adf8506caf620b841ea9dcc8fba76941e6c23964",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46549632820",
+    "durability": "time-limited; object archival not configured"
+  }
+}
