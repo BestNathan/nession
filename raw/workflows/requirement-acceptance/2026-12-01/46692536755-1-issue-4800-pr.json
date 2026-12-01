@@ -1,0 +1,112 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "requirement-acceptance",
+    "github_workflow": "Acceptance / Orchestrator",
+    "github_run_id": 46692536755,
+    "github_run_attempt": 1,
+    "job": "execute",
+    "repository": "BestNathan/nession",
+    "event": "pull_request_target",
+    "unique_run_name": "46692536755-1-issue-4800-pr"
+  },
+  "task": {
+    "id": "issue-4800-pr",
+    "type": "acceptance",
+    "issue": 4800,
+    "stage": "pr",
+    "target_ref": "b198014898a8f60103c51285da6af3c05decd190",
+    "deployment": null
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "legacy-acceptance-claude-code",
+    "role": "acceptor",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus",
+      "backend_mapping": "qwen-configured-gateway"
+    },
+    "run_id": "e02bee2a-915f-4bcc-a870-e7fe495c14bc",
+    "request_id": null,
+    "status": "finished",
+    "prompt": {
+      "id": "acceptance",
+      "version": "v5",
+      "sha256": "9da8575e30bf05998f02d18cc1461f6a00535da3ab1880a73fa32ca5411d9e4e"
+    }
+  },
+  "execution": {
+    "turns": 53,
+    "model_requests": null,
+    "tools": {
+      "observed": false,
+      "total": null,
+      "unique": null,
+      "by_name": null
+    }
+  },
+  "tokens": {
+    "input": 240,
+    "output": 13580,
+    "cache_read": 1998662,
+    "cache_write": 64629,
+    "reasoning": null,
+    "total": 2077111
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-12-01T16:39:06.089Z",
+    "finished_at": "2026-12-01T16:42:47.415Z",
+    "agent_duration_ms": 219615,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "completed",
+    "pass": 3,
+    "pending": 0,
+    "fail": 0,
+    "na": 0
+  },
+  "attempts": [
+    {
+      "attempt": 1,
+      "status": "invalid-result",
+      "error": "invalid criterion id: (empty)",
+      "started_at": "2026-12-01T16:34:20.039Z",
+      "finished_at": "2026-12-01T16:39:06.089Z",
+      "turns": 3,
+      "tokens": {
+        "input": 12,
+        "output": 4932,
+        "cache_read": 57750,
+        "cache_write": 14572,
+        "reasoning": null,
+        "total": null
+      }
+    },
+    {
+      "attempt": 2,
+      "status": "valid",
+      "error": null,
+      "started_at": "2026-12-01T16:39:06.089Z",
+      "finished_at": "2026-12-01T16:42:47.415Z",
+      "turns": 53,
+      "tokens": {
+        "input": 228,
+        "output": 8648,
+        "cache_read": 1940912,
+        "cache_write": 50057,
+        "reasoning": null,
+        "total": null
+      }
+    }
+  ]
+}
