@@ -252,7 +252,7 @@ fn an_authorized_commit_keeps_the_hooks_normal_pathspec_semantics() -> Result<()
     std::fs::create_dir_all(&hooks)?;
     install_script(
         &hooks.join("pre-commit"),
-        "#!/bin/sh\ngit add -- '*.txt'\nexit 0\n",
+        "#!/bin/sh\nset -e\ngit add -- '*.txt'\nexit 0\n",
     )?;
     std::fs::write(root.join("tracked.txt"), "committed\n")?;
 

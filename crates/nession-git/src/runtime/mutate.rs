@@ -547,7 +547,10 @@ pub async fn create_commit(
             state: Some(Box::new(new_state.clone())),
         })?;
     let base_matches = match state.snapshot.head.as_deref() {
-        Some(base) => parents.first().map(String::as_str) == Some(base),
+        // Exactly one parent: an external MERGE_HEAD written between the
+        // marker check and the command would make `git commit` create a merge
+        // commit whose *first* parent is still the reviewed HEAD.
+        Some(base) => parents.len() == 1 && parents.first().map(String::as_str) == Some(base),
         None => parents.is_empty(),
     };
     if !base_matches {

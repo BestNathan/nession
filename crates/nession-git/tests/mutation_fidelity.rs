@@ -765,6 +765,72 @@ fn an_external_commit_at_the_commit_barrier_is_reported_as_unknown() -> Result<(
     Ok(())
 }
 
+/// A MERGE_HEAD written *after* the static marker check (inside the git
+/// invocation) makes `git commit` create a merge commit whose first parent is
+/// still the reviewed HEAD. The post-check must require exactly one parent.
+#[cfg(unix)]
+#[test]
+fn a_merge_commit_created_at_the_barrier_is_reported_as_unknown() -> Result<()> {
+    let dir = repo()?;
+    let root = std::fs::canonicalize(dir.path())?;
+    std::fs::write(root.join("tracked.txt"), "committed\n")?;
+
+    let real = real_git()?;
+    // An unrelated root commit (no parent), not a descendant of HEAD: only
+    // that shape makes `git commit` create a true two-parent merge.
+    let other = git_output(&root, &["commit-tree", "HEAD^{tree}", "-m", "other"])?;
+    ensure!(other.status.success(), "commit-tree failed");
+    let other = String::from_utf8_lossy(&other.stdout).trim().to_string();
+
+    let wrapper = root.join("git-wrapper");
+    let script = format!(
+        "#!/bin/sh\nfor arg in \"$@\"; do\n  if [ \"$arg\" = \"commit\" ]; then\n    \
+         printf '%s\\n' '{other}' > '{root}/.git/MERGE_HEAD'\n    break\n  fi\ndone\n\
+         exec '{real}' \"$@\"\n",
+        other = other,
+        root = root.display(),
+        real = real.display()
+    );
+    install_script(&wrapper, &script)?;
+
+    let cmd = GitCmd::new(wrapper.to_string_lossy(), &root);
+    let before_stage = state(&cmd, &root)?;
+    runtime()?
+        .block_on(async {
+            mutate::stage(&cmd, &root, "tracked.txt", &before_stage.snapshot.token).await
+        })
+        .expect("staging succeeds");
+    let reviewed = state(&cmd, &root)?;
+
+    match runtime()?.block_on(async {
+        mutate::create_commit(
+            &cmd,
+            &root,
+            "feat: merge at barrier",
+            &reviewed.snapshot.token,
+        )
+        .await
+    }) {
+        Err(MutationFailure::ExternalChange { message, state }) => {
+            assert!(
+                message.contains("not a single commit on the reviewed HEAD"),
+                "the answer must refuse a barrier merge commit, got: {message}"
+            );
+            let state = state.context("the actual post-attempt state is returned")?;
+            let head = state.snapshot.head.context("HEAD moved")?;
+            let parents = git_output(&root, &["show", "-s", "--format=%P", &head])?;
+            let parents = String::from_utf8_lossy(&parents.stdout);
+            assert_eq!(
+                parents.split_whitespace().count(),
+                2,
+                "the fixture really created a merge commit"
+            );
+        }
+        other => panic!("a barrier merge commit must not produce success, got {other:?}"),
+    }
+    Ok(())
+}
+
 /// The capability creates normal commits only; a merge/cherry-pick/revert/
 /// rebase state changes what the same argv would create, so refuse it.
 #[test]

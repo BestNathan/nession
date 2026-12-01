@@ -1639,7 +1639,7 @@
       "file": "crates/nession-git/src/runtime/mutate.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 626
+      "line": 629
     },
     {
       "file": "crates/nession-git/src/runtime/precondition.rs",
@@ -14044,7 +14044,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/mutate.rs",
-      "line": 637,
+      "line": 640,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14053,7 +14053,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/mutate.rs",
-      "line": 662,
+      "line": 665,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
