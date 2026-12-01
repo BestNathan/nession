@@ -1,5 +1,10 @@
 //! Unit tests for the platform-independent halves of process discovery.
 
+#[cfg(unix)]
+use std::path::Path;
+#[cfg(unix)]
+use std::time::Instant;
+
 use super::*;
 use nession_tmux::PaneSummary;
 
@@ -37,6 +42,35 @@ fn facts(ppid: u32) -> ProcessFacts {
         rss_bytes: Some(2 * 1024 * 1024),
         threads: Some(4),
     }
+}
+
+/// Project one synthetic process whose table facts carry `rss_bytes`.
+///
+/// Injecting the raw byte count isolates the conversion and state contract
+/// from any live OS observation.
+fn sampled_process_with_rss(rss_bytes: Option<u64>) -> DiscoveredProcess {
+    let table: HashMap<u32, ProcessFacts> = [(
+        42,
+        ProcessFacts {
+            rss_bytes,
+            ..facts(1)
+        },
+    )]
+    .into_iter()
+    .collect();
+    let details = HashMap::from([(42, ProcessDetails::default())]);
+    let alive = |cpu_ns| Sample {
+        cpu_ns: Some(cpu_ns),
+        io_read_bytes: Some(0),
+        io_write_bytes: Some(0),
+        alive: true,
+    };
+    let first = HashMap::from([(42, alive(0))]);
+    let second = HashMap::from([(42, alive(0))]);
+
+    build_processes(&[42], Some(&table), &details, &first, &second, 61_000)
+        .remove(&42)
+        .expect("the synthetic process is in the snapshot")
 }
 
 #[test]
@@ -229,6 +263,37 @@ fn sampled_metrics_keep_their_units_and_missing_ones_keep_their_reason() {
     assert_eq!(process.io_write_kib_per_s.value, Some(0.0));
 }
 
+/// #4797: zero resident bytes is an honest sample, not a missing one.
+///
+/// A forked Darwin child reports `pti_resident_size == 0` until its new image
+/// is accounted, while `KERN_PROCARGS2` may already expose the new argv. The
+/// wire contract says "sampled zero", never "we could not read it".
+#[test]
+fn a_zero_resident_size_is_a_sampled_value_not_unavailable() {
+    let process = sampled_process_with_rss(Some(0));
+    assert_eq!(process.rss_mib.state, ProcessMetricState::Sampled);
+    assert_eq!(process.rss_mib.value, Some(0.0));
+    assert_eq!(process.rss_mib.reason, None);
+}
+
+/// #4797: an unreadable resident size stays explicitly unavailable.
+#[test]
+fn an_unreadable_resident_size_is_unavailable_with_its_reason() {
+    let process = sampled_process_with_rss(None);
+    assert_eq!(process.rss_mib.state, ProcessMetricState::Unsupported);
+    assert_eq!(process.rss_mib.value, None);
+    assert_eq!(process.rss_mib.reason.as_deref(), Some("no_rss_available"));
+}
+
+/// #4797: raw resident bytes convert to binary MiB, including fractions.
+#[test]
+fn resident_size_converts_raw_bytes_to_binary_mib() {
+    // 3.5 MiB exactly; a decimal-MB conversion or truncation would not say 3.5.
+    let process = sampled_process_with_rss(Some(3_670_016));
+    assert_eq!(process.rss_mib.state, ProcessMetricState::Sampled);
+    assert_eq!(process.rss_mib.value, Some(3.5));
+}
+
 /// #3018 SC-02: the value after a recognized sensitive flag is redacted even
 /// when it begins with `-`, and the serialized snapshot carries only the
 /// sanitized command.
@@ -385,12 +450,115 @@ fn a_process_that_exited_during_the_window_is_stale_not_zero() {
     assert_eq!(process.cpu_percent.value, None);
 }
 
+/// Resident allocation the readiness child touches and wires before publishing
+/// its marker. Every page is written, so the allocation is real resident memory;
+/// wiring it keeps it resident for the whole observation window.
+#[cfg(unix)]
+const RESIDENT_PROBE_BYTES: usize = 16 * 1024 * 1024;
+/// Page stride for touching the allocation. Apple silicon uses 16 KiB pages;
+/// touching every 4 KiB still faults in every page.
+#[cfg(unix)]
+const RESIDENT_PROBE_PAGE_BYTES: usize = 4096;
+/// Bound on the readiness-marker wait; the child only touches memory first.
+#[cfg(unix)]
+const RESIDENT_PROBE_DEADLINE: Duration = Duration::from_secs(30);
+
+/// Test-owned isolated tmux Session and the readiness child it launched.
+///
+/// Cleanup is RAII: a failed assertion still kills the Session and signals the
+/// exact child this test observed (PID plus sampled start time), never a
+/// recycled PID.
+#[cfg(unix)]
+struct IsolatedTmuxSession<'a> {
+    runtime: &'a tokio::runtime::Runtime,
+    ops: &'a nession_tmux::TmuxOps,
+    name: String,
+    child: Option<(u32, i64)>,
+}
+
+#[cfg(unix)]
+impl<'a> IsolatedTmuxSession<'a> {
+    fn new(
+        runtime: &'a tokio::runtime::Runtime,
+        ops: &'a nession_tmux::TmuxOps,
+        name: String,
+    ) -> Self {
+        Self {
+            runtime,
+            ops,
+            name,
+            child: None,
+        }
+    }
+
+    /// Remember the child identity from an OS observation so Drop can prove it
+    /// is still the same process before signalling it.
+    fn track_child(&mut self, pid: u32, start_time_ms: i64) {
+        self.child = Some((pid, start_time_ms));
+    }
+}
+
+#[cfg(unix)]
+impl Drop for IsolatedTmuxSession<'_> {
+    fn drop(&mut self) {
+        let _ = self.runtime.block_on(self.ops.kill_session(&self.name));
+        let Some((pid, start_time_ms)) = self.child else {
+            return;
+        };
+        let still_the_same_process = platform_table().is_some_and(|table| {
+            table
+                .get(&pid)
+                .is_some_and(|facts| facts.start_time_ms == Some(start_time_ms))
+        });
+        if still_the_same_process {
+            // SAFETY: kill has no pointer arguments, and the identity check
+            // above guarantees a recycled PID is never signalled.
+            let _ = unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
+        }
+    }
+}
+
+/// POSIX single-quote `value` for the Pane shell's command line.
+#[cfg(unix)]
+fn shell_quote(value: &Path) -> String {
+    format!("'{}'", value.to_string_lossy().replace('\'', "'\\''"))
+}
+
+/// Block until the readiness child publishes its PID.
+///
+/// The marker appears only after the child touched its allocation, so this is
+/// a readiness barrier, not a fixed delay; the bound covers process startup.
+#[cfg(unix)]
+fn wait_for_ready_pid(marker: &Path) -> u32 {
+    let deadline = Instant::now() + RESIDENT_PROBE_DEADLINE;
+    loop {
+        if let Ok(text) = std::fs::read_to_string(marker) {
+            if let Ok(pid) = text.trim().parse::<u32>() {
+                return pid;
+            }
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the readiness child did not publish {} within {:?}",
+            marker.display(),
+            RESIDENT_PROBE_DEADLINE
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 /// A real isolated tmux server, through the SDK, on this platform.
 ///
-/// The Pane root is a shell; a background `sleep` is a descendant whose argv,
-/// identity and metrics the snapshot must report. This is the end-to-end proof
-/// that the platform readers, the Pane query and the projection agree — the
-/// unit tests above can only prove each half.
+/// The Pane root is a shell; a readiness child touches and wires a controlled
+/// resident allocation, publishes its PID through a marker file and stays
+/// alive. The snapshot must report that same PID/start identity as a member
+/// with the commanded argv and at least the allocation that an independent OS
+/// observation also sees.
+///
+/// The marker, not command visibility, is the readiness barrier: on Darwin a
+/// forked child can report `pti_resident_size == 0` while its new argv is
+/// already visible, so waiting for the command alone can sample the transient
+/// zero (#4797).
 #[cfg(unix)]
 #[test]
 fn a_real_isolated_session_reports_its_pane_and_descendants() {
@@ -400,6 +568,7 @@ fn a_real_isolated_session_reports_its_pane_and_descendants() {
     let socket = dir.path().join("tmux.sock");
     let ops = TmuxOps::new(TmuxCommand::new("tmux", socket));
     let name = format!("process-discovery-{}", std::process::id());
+    let ready = dir.path().join("resident-ready");
 
     let runtime = tokio::runtime::Runtime::new().expect("runtime");
     runtime.block_on(async {
@@ -413,43 +582,70 @@ fn a_real_isolated_session_reports_its_pane_and_descendants() {
         })
         .await
         .expect("create a real isolated session");
-        ops.send_keys(&name, "sleep 30 &")
+    });
+    let mut session = IsolatedTmuxSession::new(&runtime, &ops, name.clone());
+
+    // Launch the readiness child inside the Pane. Re-executing this test binary
+    // keeps the allocation and readiness protocol under this test's control.
+    let exe = std::env::current_exe().expect("current test executable");
+    let command = format!(
+        "NESION_RESIDENT_PROBE_READY={} {} --exact session::process_discovery::tests::resident_allocation_probe_child &",
+        shell_quote(&ready),
+        shell_quote(&exe)
+    );
+    runtime.block_on(async {
+        ops.send_keys(&name, &command)
             .await
-            .expect("type the background child");
+            .expect("type the readiness child");
         ops.send_keys(&name, "Enter")
             .await
-            .expect("submit the command");
+            .expect("submit the readiness child");
     });
 
-    // The child appears asynchronously. Poll a bounded number of times instead
-    // of assuming one scheduling point is enough.
-    let mut snapshot = None;
-    for _ in 0..50 {
-        let panes = runtime
-            .block_on(ops.list_panes())
-            .expect("list panes on the real server");
-        let candidate = discover_panes(
-            &name,
-            panes
-                .into_iter()
-                .filter(|pane| pane.session_name == name)
-                .collect(),
+    let pid = wait_for_ready_pid(&ready);
+    let table = platform_table().expect("this platform reads a process table");
+    let observed = table
+        .get(&pid)
+        .unwrap_or_else(|| panic!("the readiness child {pid} must be in the process table"));
+    let start_time_ms = observed
+        .start_time_ms
+        .expect("a sampled process has a start time");
+    session.track_child(pid, start_time_ms);
+    let observed_bytes = observed.rss_bytes.unwrap_or_else(|| {
+        panic!(
+            "the OS must sample the readiness child's resident size (pid {pid}, start {start_time_ms})"
         )
-        .expect("the session exists");
-        let saw_sleep = candidate.panes.iter().any(|pane| {
-            pane.processes
-                .iter()
-                .any(|process| process.command.starts_with("sleep 30"))
-        });
-        if saw_sleep {
-            snapshot = Some(candidate);
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    });
+    assert!(
+        observed_bytes >= RESIDENT_PROBE_BYTES as u64,
+        "the readiness child touched {RESIDENT_PROBE_BYTES} bytes, so the independent process-table read must observe at least that resident: {observed_bytes}"
+    );
+
+    // A second OS interface must sample the same living identity. The wired
+    // allocation is resident for both, so both must observe at least it. Their
+    // totals may differ: only the wired pages are guaranteed not to be
+    // reclaimed, and the two interfaces account for the rest independently.
+    #[cfg(target_os = "macos")]
+    {
+        let independent = super::macos::resident_bytes(pid)
+            .expect("proc_pid_rusage V4 samples the same-user readiness child");
+        assert!(
+            independent >= RESIDENT_PROBE_BYTES as u64,
+            "RUSAGE_INFO_V4 must observe the wired allocation too: {independent}"
+        );
     }
 
-    let result = snapshot.expect("the background child is discovered");
-    runtime.block_on(ops.kill_session(&name)).ok();
+    let panes = runtime
+        .block_on(ops.list_panes())
+        .expect("list panes on the real server");
+    let result = discover_panes(
+        &name,
+        panes
+            .into_iter()
+            .filter(|pane| pane.session_name == name)
+            .collect(),
+    )
+    .expect("the session exists");
 
     assert_eq!(result.session_name, name);
     assert_eq!(result.panes.len(), 1);
@@ -490,20 +686,90 @@ fn a_real_isolated_session_reports_its_pane_and_descendants() {
         .flat_map(|pane| pane.processes.iter())
         .find(|process| process.pid == pane.pane_pid.unwrap())
         .expect("the Pane root is in its own membership");
-    let sleep = result
+    let child = result
         .panes
         .iter()
         .flat_map(|pane| pane.processes.iter())
-        .find(|process| process.command.starts_with("sleep 30"))
-        .expect("the background child");
-    assert_eq!(sleep.parent_pid, Some(root.pid));
-    assert!(sleep.start_time_ms.is_some());
-    assert_eq!(sleep.command_state, ProcessMetricState::Sampled);
-    assert!(!sleep.redacted);
-    assert_eq!(sleep.rss_mib.state, ProcessMetricState::Sampled);
-    assert!(sleep.rss_mib.value.unwrap() > 0.0);
-    assert_eq!(sleep.elapsed_ms.state, ProcessMetricState::Sampled);
-    assert_eq!(sleep.cpu_percent.state, ProcessMetricState::Sampled);
+        .find(|process| process.pid == pid)
+        .unwrap_or_else(|| {
+            panic!(
+                "the readiness child {pid} (start {start_time_ms}) is a member of the Pane snapshot: {:?}",
+                result.panes
+            )
+        });
+    assert_eq!(child.parent_pid, Some(root.pid));
+    assert_eq!(
+        child.start_time_ms,
+        Some(start_time_ms),
+        "the snapshot must report the same living process identity"
+    );
+    assert!(
+        child.command.contains("--exact"),
+        "the readiness child's command is sampled: {:?}",
+        child.command
+    );
+    assert_eq!(child.command_state, ProcessMetricState::Sampled);
+    assert!(!child.redacted);
+    assert_eq!(child.rss_mib.state, ProcessMetricState::Sampled);
+    assert_eq!(child.rss_mib.reason, None);
+    let rss_mib = child.rss_mib.value.expect("a sampled rss has a value");
+    let discovered_bytes = rss_mib * 1024.0 * 1024.0;
+    assert!(
+        discovered_bytes >= RESIDENT_PROBE_BYTES as f64,
+        "the snapshot must report at least the wired allocation: discovered {rss_mib} MiB ({discovered_bytes} B) for pid {pid} (start {start_time_ms}), independent table read {observed_bytes} B"
+    );
+    assert!(
+        rss_mib > 0.0,
+        "a process holding a wired {RESIDENT_PROBE_BYTES} byte allocation reports positive RSS (pid {pid})"
+    );
+    assert_eq!(child.elapsed_ms.state, ProcessMetricState::Sampled);
+    assert_eq!(child.cpu_percent.state, ProcessMetricState::Sampled);
+}
+
+/// Readiness child for [`a_real_isolated_session_reports_its_pane_and_descendants`].
+///
+/// In a normal suite run `NESION_RESIDENT_PROBE_READY` is absent and this
+/// returns immediately. Launched inside the real Pane, it touches a controlled
+/// allocation (wiring it on Darwin), publishes its PID, and stays alive for
+/// the parent's snapshot.
+#[cfg(unix)]
+#[test]
+fn resident_allocation_probe_child() {
+    let Some(marker) = std::env::var_os("NESION_RESIDENT_PROBE_READY") else {
+        return;
+    };
+    // Write every page so the allocation is resident, not a lazily mapped
+    // zero range whose pages the kernel could still account as absent.
+    let mut touched = vec![0u8; RESIDENT_PROBE_BYTES];
+    for page in touched.chunks_mut(RESIDENT_PROBE_PAGE_BYTES) {
+        page[0] = 0xA5;
+    }
+    // On Darwin the kernel may compress or reclaim resident anonymous pages
+    // under memory pressure between the parent's independent observations and
+    // its snapshot, so an unwired allocation makes the cross-interface checks
+    // observe a moving target. Wired pages stay resident for the observation
+    // window. Linux does not compress anonymous pages under the CI workload,
+    // and its default memlock limit is not ours to assume.
+    #[cfg(target_os = "macos")]
+    {
+        // SAFETY: the pointer and length describe the live allocation for the
+        // duration of the call.
+        let wired = unsafe { libc::mlock(touched.as_ptr().cast(), touched.len()) };
+        assert_eq!(
+            wired,
+            0,
+            "wire the probe allocation: {}",
+            std::io::Error::last_os_error()
+        );
+    }
+    std::hint::black_box(&touched);
+    // Publish atomically: the parent waits for the final path, so it never
+    // reads a partially written PID.
+    let staging = std::path::PathBuf::from(&marker).with_extension("staging");
+    std::fs::write(&staging, std::process::id().to_string()).expect("stage the readiness marker");
+    std::fs::rename(&staging, &marker).expect("publish the readiness marker");
+    std::thread::sleep(RESIDENT_PROBE_DEADLINE);
+    std::hint::black_box(&touched);
 }
 
 /// #3018 SC-02: a real isolated tmux Session whose child carries a
@@ -532,6 +798,9 @@ fn a_real_isolated_session_redacts_a_leading_hyphen_secret_in_its_snapshot() {
         })
         .await
         .expect("create a real isolated session");
+    });
+    let _session = IsolatedTmuxSession::new(&runtime, &ops, name.clone());
+    runtime.block_on(async {
         ops.send_keys(&name, &format!("sh -c 'sleep 30; :' --token {secret} &"))
             .await
             .expect("type the secret-bearing child");
@@ -566,7 +835,6 @@ fn a_real_isolated_session_redacts_a_leading_hyphen_secret_in_its_snapshot() {
     }
 
     let result = snapshot.expect("the secret-bearing child is discovered");
-    runtime.block_on(ops.kill_session(&name)).ok();
 
     let serialized = serde_json::to_string(&result).expect("snapshot serializes");
     assert!(
