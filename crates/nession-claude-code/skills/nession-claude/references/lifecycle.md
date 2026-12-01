@@ -15,7 +15,7 @@ one owner; a client consumes that owner's answer and never replaces it.
 |---|---|---|
 | `nession-claude-code` (this Extension) | The five Tool contracts, target/selector validation, Workspace Trust preparation, authorized-root conversation reading, the Claude CLI process predicate | tmux, the Session, the endpoint |
 | The **Agent** that hosts it | Execution authority: its private tmux Sessions, process discovery, the live Session environment, on-demand CLI observation | Agent discovery, authorization |
-| The **Server** | Agent registry, authorization, routing of a contributed call, the validated Tool manifest, its own `/mcp` endpoint | What is happening on an Agent node |
+| The **Server** | Agent registry, authorization, routing of a contributed call, per-Agent capability facts and the canonical public contract selection, its own `/mcp` endpoint | What is happening on an Agent node |
 | `nession-mcp` | MCP protocol, catalog generations, auth, deadlines, result/error shape | Any Claude-specific semantics |
 | Claude Code itself | Its conversations, transcripts, config, permission prompts, its own Skills | Nession Session lifecycle |
 
@@ -40,12 +40,20 @@ one owner; a client consumes that owner's answer and never replaces it.
    The raw transcript Tool is not registered and cannot be resurrected by a
    client: its name is absent from the catalog and an obsolete call is
    `unknown tool`.
-4. The Server validates the manifest and merges it into its own catalog generation.
-   A refused manifest leaves the **previous** generation live; the Agent still
-   registers and serves its Sessions.
-5. Only an explicit manifest install/removal or host reconfiguration advances the
-   monotonic revision, exposed as `_meta["nession/catalogRevision"]`. A Session
-   appearing, Claude going busy or idle, or a reconnect is **not** a catalog change.
+4. The Server validates the envelope (supported version, bounded sizes, names,
+   descriptor shape, typed output schema, routable `agent_id`) and records one
+   capability fact per Agent and connection generation. Each Tool is evaluated
+   separately against the owner's source-pinned canonical contract: a changed but
+   well-formed contribution is retained as `incompatible` for that target, not
+   treated as a failed registration; a malformed entry is isolated; an unreadable
+   manifest makes the target unvalidated. The Agent still registers and serves its
+   Sessions either way.
+5. Only an explicit public definition install/removal or host reconfiguration
+   advances the monotonic catalog revision, exposed as
+   `_meta["nession/catalogRevision"]`. A compatibility-only change (a target
+   becoming incompatible or compatible again), a Session appearing, Claude going
+   busy or idle, or a reconnect is **not** a public catalog change; the per-Agent
+   capability revision changes instead.
 
 Separately, on every Agent start the Agent writes and registers a Claude-side
 integration plugin (`PLUGIN_NAME` = `nession-agent`, `MARKETPLACE_NAME` =
@@ -88,13 +96,19 @@ answer. A missing `conversation_id` is `None` — never the newest transcript.
 catalog is stable and the Tool's identity never changes. `tools/call` then answers
 truthfully for the named Agent:
 
-- `unavailable` — `Agent '<agent_id>' is offline` (or `is degraded`);
-- `not_found` — `Agent '<agent_id>' is not in the registry`, `Agent '<agent_id>'
-  advertises no validated MCP Tool manifest`, or `Agent '<agent_id>' does not
-  advertise contributed Tool \`<tool>\``.
+- `unavailable` — `Agent '<agent_id>' is offline` (or `is degraded`), or
+  `agent_unknown` for a contributed call to an Agent missing from the registry;
+- `unsupported` with a stable `reason` — the target has no validated manifest
+  (`manifest_unvalidated`), advertises a changed contract
+  (`tool_contract_incompatible`), does not advertise the Tool
+  (`tool_not_advertised`), or claims a retired/unapproved name;
+- `not_found` — a direct-Agent (P2P) call reached that Agent's own catalog and the
+  Tool is absent there, or the core Agent Session routes cannot find the Agent.
 
 A registered Tool therefore means *this Agent owns this contract*, not *Claude is
-running*. Establish liveness with `nession_claude_status` before any mutation.
+running*; a compatible Tool means *this Agent serves the approved contract*, not
+*that every Agent in the cluster does*. Establish liveness with
+`nession_claude_status` before any mutation.
 
 ## Start, enter, resume, stop
 
@@ -155,12 +169,13 @@ Read in this repository: `crates/nession-claude-code/src/tools/mod.rs`,
 `crates/nession-claude-code/src/conversation_resource.rs`,
 `crates/nession-claude-code/src/control.rs`, `crates/nession-claude-code/src/plugin.rs`,
 `crates/nession-claude-code/src/skill_assets.rs`, `crates/nession-claude-code/src/workspace_trust.rs`,
-`crates/nession-mcp/src/{provider.rs,catalog.rs,skills.rs,registry.rs,backend.rs}`,
+`crates/nession-mcp/src/{provider.rs,catalog.rs,canonical.rs,skills.rs,registry.rs,backend.rs}`,
+`crates/nession-mcp/catalog/mcp-owner-contracts.v1.json`,
 `crates/nession-agent/src/runtime.rs`, `crates/nession-agent/src/claude_control.rs`,
 `crates/nession-server/src/server/extension_tools.rs`,
 `docs/architecture/mcp.md`, `docs/architecture/claude-agent-view.md`,
 `docs/architecture/claude-workspace-trust.md`, `docs/architecture/claude-code-mcp.md`.
 
-Workspace version 1.1.0 (`Cargo.toml`); latest release tag `v1.1.0`. This reference
+Workspace version 1.2.0 (`Cargo.toml`); latest release tag `v1.2.0`. This reference
 describes that build only: a deployed endpoint may ship fewer Tools, and the
 authoritative set is always what `tools/list` advertises.

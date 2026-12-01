@@ -25,6 +25,15 @@ use crate::control::{
 /// The exact MCP Tool name.
 pub const NAME: &str = "nession_claude_submit";
 
+/// The approved Tool description (`#4825`).
+pub const DESCRIPTION: &str = "Send one prompt line to the verified idle Claude conversation in \
+     one named Nession Session. Returns the actual verified conversation id and a truthful \
+     delivery phase: `input_sent` only after the prompt's submission is confirmed by read-back \
+     (the exact user message in the addressed conversation); `unknown` with read-back guidance \
+     when delivery could not be confirmed; never a fabricated execution result. A stale \
+     conversation id, a busy/waiting/unknown Claude, an unready or non-empty composer, or a \
+     concurrent writer is refused without sending.";
+
 /// The Tool's typed arguments.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -81,13 +90,7 @@ impl ToolHandler for NessionClaudeSubmit {
     }
 
     fn description(&self) -> &str {
-        "Send one prompt line to the verified idle Claude conversation in one named Nession \
-         Session. Returns the actual verified conversation id and a truthful delivery phase: \
-         `input_sent` only after the prompt's submission is confirmed by read-back (the exact \
-         user message in the addressed conversation); `unknown` with read-back guidance when \
-         delivery could not be confirmed; never a fabricated execution result. A stale \
-         conversation id, a busy/waiting/unknown Claude, an unready or non-empty composer, or \
-         a concurrent writer is refused without sending."
+        DESCRIPTION
     }
 
     fn input_schema(&self) -> Map<String, Value> {
@@ -141,6 +144,19 @@ fn output(agent_id: String, session_id: String, outcome: SubmitOutcome) -> Claud
         observation: outcome.observation,
         detail: outcome.detail,
         observed_at: outcome.observed_at,
+    }
+}
+
+/// The approved descriptor, derived from the same constants and schemas the
+/// handler publishes (`#4825`).
+pub fn descriptor(provider: &str) -> nession_protocol::contracts::mcp::v1::McpToolDescriptor {
+    nession_protocol::contracts::mcp::v1::McpToolDescriptor {
+        name: NAME.to_string(),
+        provider: provider.to_string(),
+        description: DESCRIPTION.to_string(),
+        input_schema: Value::Object(schema_for::<ClaudeSubmitInput>()),
+        output_schema: Value::Object(schema_for::<ClaudeSubmitOutput>()),
+        routing: nession_protocol::contracts::mcp::v1::McpToolRouting::Agent,
     }
 }
 

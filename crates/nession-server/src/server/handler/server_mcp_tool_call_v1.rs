@@ -65,9 +65,21 @@ impl ConnectionHandler {
                 "this Server does not host Extension-contributed Tools",
             );
         };
-        match tools.call(&call.agent_id, &call.tool, arguments).await {
+        match tools
+            .call_with_contract(
+                &call.agent_id,
+                &call.tool,
+                call.contract.as_deref(),
+                arguments,
+            )
+            .await
+        {
             Ok(result) => McpToolCallReply::success(result),
-            Err(error) => McpToolCallReply::failure(error.kind.as_str(), error.message),
+            Err(error) => McpToolCallReply::failure_with_reason(
+                error.kind.as_str(),
+                error.reason,
+                error.message,
+            ),
         }
     }
 }

@@ -783,12 +783,14 @@ fn tool_result(value: &Value) -> CallToolResult {
 
 /// The stable structured error shape for a tool-level failure.
 fn tool_error_result(error: &ToolError) -> CallToolResult {
-    let payload = json!({
-        "error": {
-            "kind": error.kind.as_str(),
-            "message": error.message,
-        }
+    let mut error_payload = json!({
+        "kind": error.kind.as_str(),
+        "message": error.message,
     });
+    if let (Some(reason), Some(object)) = (&error.reason, error_payload.as_object_mut()) {
+        object.insert("reason".to_string(), Value::String(reason.clone()));
+    }
+    let payload = json!({ "error": error_payload });
     let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| error.message.clone());
     CallToolResult::error(vec![ContentBlock::text(text)])
 }

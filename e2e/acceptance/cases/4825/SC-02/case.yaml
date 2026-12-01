@@ -1,0 +1,16 @@
+schema_version: 1
+issue: 4825
+criterion: SC-02
+stage: staging
+runtime: full-stack-local
+isolation: isolated
+verifiers:
+  - type: runtime
+    entry: verify-release-agent.cjs
+  - type: runtime
+    entry: verify-build-candidate.cjs
+  - type: runtime
+    entry: verify-mixed-version.cjs
+  - type: runtime
+    entry: verify-hosts.cjs
+result_policy: all-pass

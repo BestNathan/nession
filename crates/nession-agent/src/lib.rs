@@ -20,6 +20,7 @@ pub mod fs;
 pub mod git_workdir;
 pub mod identity;
 pub mod managed_session;
+pub mod mcp_call;
 pub mod memory;
 pub mod netdetect;
 pub mod netwatch;

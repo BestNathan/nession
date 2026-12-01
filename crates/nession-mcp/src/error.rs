@@ -19,6 +19,11 @@ pub enum ToolErrorKind {
     /// A precondition the caller supplied no longer matches the owner's
     /// current state (a stale revision or a replaced Session incarnation).
     Conflict,
+    /// The target is confirmed unable to serve the requested contract
+    /// (`#4825`): the Tool is not advertised, its contract changed, or its
+    /// manifest was not validated. This is not an argument error and not an
+    /// absence of the resource.
+    Unsupported,
     /// The backend answered with a refusal.
     Backend,
 }
@@ -32,6 +37,7 @@ impl ToolErrorKind {
             Self::Unavailable => "unavailable",
             Self::Timeout => "timeout",
             Self::Conflict => "conflict",
+            Self::Unsupported => "unsupported",
             Self::Backend => "backend",
         }
     }
@@ -47,6 +53,7 @@ impl ToolErrorKind {
             "unavailable" => Self::Unavailable,
             "timeout" => Self::Timeout,
             "conflict" => Self::Conflict,
+            "unsupported" => Self::Unsupported,
             _ => Self::Backend,
         }
     }
@@ -58,6 +65,10 @@ impl ToolErrorKind {
 pub struct ToolError {
     /// The stable classification.
     pub kind: ToolErrorKind,
+    /// A stable bounded machine-readable reason for `unsupported` and
+    /// generation-refusal outcomes (`#4825`), e.g.
+    /// `tool_contract_incompatible`.
+    pub reason: Option<String>,
     /// The sentence a model or operator reads. Never contains a credential.
     pub message: String,
 }
@@ -67,6 +78,20 @@ impl ToolError {
     pub fn new(kind: ToolErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
+            reason: None,
+            message: message.into(),
+        }
+    }
+
+    /// Build one with a stable reason.
+    pub fn with_reason(
+        kind: ToolErrorKind,
+        reason: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            kind,
+            reason: Some(reason.into()),
             message: message.into(),
         }
     }
@@ -96,6 +121,14 @@ impl ToolError {
         Self::new(ToolErrorKind::Conflict, message)
     }
 
+    /// The target cannot serve the requested contract.
+    ///
+    /// `reason` is one of the stable capability reasons (`tool_not_advertised`,
+    /// `tool_contract_incompatible`, `manifest_unvalidated`, ...).
+    pub fn unsupported(reason: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::with_reason(ToolErrorKind::Unsupported, reason, message)
+    }
+
     /// The backend answered with a refusal.
     pub fn backend(message: impl Into<String>) -> Self {
         Self::new(ToolErrorKind::Backend, message)
@@ -114,6 +147,7 @@ mod tests {
             ToolErrorKind::Unavailable,
             ToolErrorKind::Timeout,
             ToolErrorKind::Conflict,
+            ToolErrorKind::Unsupported,
             ToolErrorKind::Backend,
         ] {
             assert_eq!(ToolErrorKind::from_wire(kind.as_str()), kind);

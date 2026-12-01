@@ -4000,8 +4000,9 @@ p2p_routes! { ctx, msg_type, payload_value;
             // One Extension-contributed MCP Tool call on the direct P2P
             // surface (#3778). Same owner rules as the Server-relayed route:
             // the named Agent must be this one, the Tool must be advertised by
-            // this Agent's composed catalog, and execution uses the same
-            // context its embedded MCP endpoint uses.
+            // this Agent's composed catalog, and an explicitly expected
+            // contract must match before the handler runs. Both surfaces share
+            // that admission sequence in `crate::mcp_call` (#4825).
             "agent.mcp.tool.call" => "agent.mcp.tool.call" => 1 => P2pAccess::Authenticated => Query => {
                 let call: McpToolCallPayload = match serde_json::from_value(payload_value) {
                     Ok(call) => call,
@@ -4009,46 +4010,13 @@ p2p_routes! { ctx, msg_type, payload_value;
                 };
                 let reply = match (ctx.mcp_catalog, ctx.mcp_tool_context) {
                     (Some(catalog), Some(context)) => {
-                        if call.agent_id != ctx.agent_id {
-                            McpToolCallReply::failure(
-                                "invalid_argument",
-                                format!(
-                                    "this Agent is '{}', not '{}'",
-                                    ctx.agent_id, call.agent_id
-                                ),
-                            )
-                        } else {
-                            let snapshot = catalog.snapshot();
-                            if !snapshot
-                                .contributions()
-                                .iter()
-                                .any(|tool| tool.name == call.tool)
-                            {
-                                McpToolCallReply::failure(
-                                    "not_found",
-                                    format!(
-                                        "this Agent does not advertise contributed Tool `{}`",
-                                        call.tool
-                                    ),
-                                )
-                            } else {
-                                match call.arguments.as_object().cloned() {
-                                    Some(arguments) => {
-                                        match snapshot.call(context, &call.tool, Some(arguments)).await {
-                                            Ok(value) => McpToolCallReply::success(value),
-                                            Err(error) => McpToolCallReply::failure(
-                                                error.kind.as_str(),
-                                                error.message,
-                                            ),
-                                        }
-                                    }
-                                    None => McpToolCallReply::failure(
-                                        "invalid_argument",
-                                        "`arguments` must be an object",
-                                    ),
-                                }
-                            }
-                        }
+                        crate::mcp_call::execute_contributed_tool(
+                            catalog,
+                            context,
+                            ctx.agent_id,
+                            &call,
+                        )
+                        .await
                     }
                     _ => McpToolCallReply::failure(
                         "unavailable",

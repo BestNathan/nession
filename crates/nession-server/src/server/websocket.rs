@@ -64,6 +64,39 @@ pub struct WebSocketServer {
 
 impl WebSocketServer {
     pub async fn new(config: ServerConfig, db: Arc<Database>) -> anyhow::Result<Self> {
+        let canonical = nession_mcp::canonical::CanonicalOwnerCatalog::builtin()
+            .context("the built-in canonical owner-contract inventory is invalid")?;
+        Self::with_canonical(config, db, canonical).await
+    }
+
+    /// Construct with an explicit approved owner-contract inventory (`#4825`).
+    ///
+    /// The document has the same schema as the checked-in
+    /// `mcp-owner-contracts.v1.json` and is *added* to the source-pinned
+    /// built-in inventory: this is the explicit ownership seam for a host that
+    /// embeds an additional capability owner, while ordinary [`Self::new`]
+    /// keeps serving exactly the built-in inventory. A malformed, colliding or
+    /// conflicting document stops startup instead of silently publishing an
+    /// unapproved contract.
+    pub async fn with_owner_contracts(
+        config: ServerConfig,
+        db: Arc<Database>,
+        owner_contracts: &str,
+    ) -> anyhow::Result<Self> {
+        let canonical = nession_mcp::canonical::CanonicalOwnerCatalog::builtin()
+            .context("the built-in canonical owner-contract inventory is invalid")?
+            .with_additional_json(owner_contracts)
+            .map_err(|error| {
+                anyhow::anyhow!("the supplied owner-contract inventory is invalid: {error}")
+            })?;
+        Self::with_canonical(config, db, canonical).await
+    }
+
+    async fn with_canonical(
+        config: ServerConfig,
+        db: Arc<Database>,
+        canonical: nession_mcp::canonical::CanonicalOwnerCatalog,
+    ) -> anyhow::Result<Self> {
         // The bind is the exposed boundary: validate the effective config here
         // as well as in `runtime::run`, so a caller that constructs the
         // listener directly cannot bind an unauthenticated remote control
@@ -86,10 +119,13 @@ impl WebSocketServer {
         // One owner for Extension-contributed MCP Tool manifests (#3778):
         // registration writes it, the MCP endpoint and the routing unit read
         // it, and a rejected manifest leaves the previous generation intact.
-        let extension_tools = Arc::new(super::extension_tools::ExtensionToolCatalog::new(
-            Arc::clone(&agent_registry),
-            Arc::clone(&command_broker),
-        )?);
+        let extension_tools = Arc::new(
+            super::extension_tools::ExtensionToolCatalog::with_canonical(
+                Arc::clone(&agent_registry),
+                Arc::clone(&command_broker),
+                canonical,
+            )?,
+        );
         let client_registry = Arc::new(ClientRegistry::new());
         let web_client_registry = Arc::new(WebClientRegistry::new());
 

@@ -21,20 +21,24 @@ impl ConnectionHandler {
                 .to_string(),
             ))));
         }
-        // Liveness is deliberately absent: an offline Agent's Tools stay listed
-        // and execution answers the truth for the named target. A Server that
-        // cannot host contributions (test wiring only) answers an empty
-        // manifest rather than failing the discovery call.
-        let manifest = match self.extension_tools.as_ref() {
-            Some(tools) => tools.manifest(),
-            None => McpToolManifest::new(Vec::new()),
+        // Liveness is deliberately absent from the capability fingerprint: an
+        // offline Agent's Tools stay listed and execution answers the truth for
+        // the named target. A Server that cannot host contributions (test
+        // wiring only) answers an empty manifest rather than failing discovery.
+        let response = match self.extension_tools.as_ref() {
+            Some(tools) => tools.tools_list_response().await,
+            None => McpToolsListResponse {
+                manifest: McpToolManifest::new(Vec::new()),
+                capabilities: Vec::new(),
+                capability_revision: None,
+            },
         };
         Ok(HandlerAction::Reply(Some(WsFrame::Text(
             json!({
                 "msg_type": "server.mcp.tools.list",
                 "id": msg.id,
                 "timestamp": current_timestamp(),
-                "payload": McpToolsListResponse { manifest },
+                "payload": response,
             })
             .to_string(),
         ))))

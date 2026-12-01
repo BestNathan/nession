@@ -17,7 +17,7 @@
 use std::sync::Arc;
 
 use nession_common::config::ServerConfig;
-use nession_mcp::backend::{ClusterBackend, NodeBackend};
+use nession_mcp::backend::{ClusterBackend, McpCapabilitySnapshot, NodeBackend};
 use nession_mcp::error::{ToolError, ToolErrorKind};
 use nession_mcp::pending_mutation::PendingMutation;
 use nession_mcp::tools::nession_agent_create_session::SessionCreatedOutput;
@@ -96,6 +96,7 @@ pub(crate) fn build(
 
     let cluster = Arc::new(ServerClusterBackend {
         handler: handler.clone(),
+        extension_tools: Arc::clone(&extension_tools),
     });
     let node = Arc::new(ServerNodeBackend {
         handler,
@@ -140,6 +141,9 @@ pub(crate) fn build(
 
 struct ServerClusterBackend {
     handler: ConnectionHandler,
+    /// The Server's capability evidence used to classify distributed
+    /// candidates (#4825).
+    extension_tools: Arc<crate::server::extension_tools::ExtensionToolCatalog>,
 }
 
 /// Route one unit through the Server's real handler table.
@@ -217,6 +221,14 @@ async fn list_sessions_via(
 
 #[async_trait::async_trait]
 impl ClusterBackend for ServerClusterBackend {
+    async fn mcp_capabilities(&self) -> Result<Option<McpCapabilitySnapshot>, ToolError> {
+        let (agents, revision) = self.extension_tools.capability_snapshot().await?;
+        Ok(Some(McpCapabilitySnapshot {
+            agents,
+            revision: Some(revision),
+        }))
+    }
+
     async fn list_agents(&self) -> Result<WebAgentsListResponse, ToolError> {
         match dispatch_typed::<AgentListReply>(self.handler.clone(), "server.agent.list", json!({}))
             .await?
