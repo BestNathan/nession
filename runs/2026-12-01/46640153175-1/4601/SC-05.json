@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "93c865eda46d5bb80fcbf77735f7b8689822761e94294fed972908ed1fa335b6",
+  "run_id": 46640153175,
+  "run_attempt": 1,
+  "issue": 4601,
+  "criterion": "SC-05",
+  "criterion_text": "Attach, input, resize, detach, metadata/env/activity and guarded kill operate only on the resolved server/session incarnation, with two same-name sessions and overlapping native IDs; stale socket replacement/identity and ambiguous references are refused before mutation, no cross-server state/terminal stream changes; externally owned capability restrictions are enforced on CLI/MCP/P2P/relay.",
+  "stage": "staging",
+  "target_sha": "c49de756092ec22149456be821ac5a58a8376e5d",
+  "contract_sha256": "6459c37d2ab34baeef2f5b88a078c96dbdb9eb59b1608c5e49ed478f8ec2edff",
+  "case_revision": "c49de756092ec22149456be821ac5a58a8376e5d",
+  "case_tree_sha": "bcf90c345321a677e43885c6213ec4fe0b61be14",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-01T11:53:54.804Z",
+  "finished_at": "2026-12-01T11:54:12.116Z",
+  "duration_ms": 17312,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Two same-name $0 Sessions keep distinct opaque identities; input/resize/detach/env guard/kill/stale-id are scoped to the resolved incarnation.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "SC-05 @ c49de756092ec22149456be821ac5a58a8376e5d: two same-name $0 Sessions keep distinct opaque identities; input/resize are isolated to the attached server; detach kills neither Session nor server; external Session refuses env snapshots; unguarded kill refused; guarded kill removes only the exact incarnation; a replaced Session refuses the stale scoped id"
+        }
+      ],
+      "duration_ms": 11432,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46640153175,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "c49de756092ec22149456be821ac5a58a8376e5d",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46640153175",
+    "record_path": "runs/2026-12-01/46640153175-1/4601/SC-05.json",
+    "source_result_sha256": "6ae5e3290b265eafbb275c33a48a92ea9a450db574c37424c02a6f0a63bfab47"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46640153175-1",
+    "sha256": "6ae5e3290b265eafbb275c33a48a92ea9a450db574c37424c02a6f0a63bfab47",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46640153175",
+    "durability": "time-limited; object archival not configured"
+  }
+}
