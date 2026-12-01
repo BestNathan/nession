@@ -17436,7 +17436,7 @@
     },
     {
       "file": "e2e/tests/browser/terminal-io.spec.ts",
-      "line": 781,
+      "line": 782,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
