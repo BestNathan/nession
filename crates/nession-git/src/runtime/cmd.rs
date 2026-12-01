@@ -170,26 +170,6 @@ pub const CLEANUP_ALLOWANCE: Duration = Duration::from_secs(2);
 /// held.
 const MAX_MUTATION_BYTES: usize = 64 * 1024;
 
-/// Ceiling on four resolved repository paths. Paths are bounded strings; this
-/// is generous for four of them and still refuses a pathological answer.
-const MAX_PATHS_BYTES: usize = 64 * 1024;
-
-/// The resolved administrative paths of the repository a command addresses.
-///
-/// `root` is the work tree; `git_dir` is this worktree's administrative
-/// directory; `common_dir` is the shared one (equal to `git_dir` in the main
-/// worktree, different in a linked worktree); `index` is this worktree's index.
-/// Together they name the actual resources a mutation must not share with a
-/// different checkout of the same repository (#4458 SC-03), without guessing
-/// from a root path.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RepositoryPaths {
-    pub root: PathBuf,
-    pub git_dir: PathBuf,
-    pub common_dir: PathBuf,
-    pub index: PathBuf,
-}
-
 /// Output ceiling for a commit. Hooks are allowed to be chatty; the answer is
 /// diagnostics, never repository content.
 const MAX_COMMIT_BYTES: usize = 256 * 1024;
@@ -702,44 +682,6 @@ impl GitCmd {
     pub async fn diff_cached_raw(&self, cap: usize) -> Result<GitOutput> {
         self.run(&["diff", "--cached", "--raw", "-z", "--no-renames"], cap)
             .await
-    }
-
-    /// The repository's resolved administrative paths, absolute.
-    ///
-    /// One invocation answers all four questions; `--path-format=absolute`
-    /// keeps them independent of the process cwd. These paths are the
-    /// resource identity a mutation serializes on (#4458 SC-03).
-    pub async fn repository_paths(&self) -> Result<RepositoryPaths> {
-        let out = self
-            .run(
-                &[
-                    "rev-parse",
-                    "--path-format=absolute",
-                    "--show-toplevel",
-                    "--git-dir",
-                    "--git-common-dir",
-                    "--git-path",
-                    "index",
-                ],
-                MAX_PATHS_BYTES,
-            )
-            .await?;
-        let text = out.stdout_string();
-        let mut lines = text.lines();
-        let (Some(root), Some(git_dir), Some(common_dir), Some(index)) =
-            (lines.next(), lines.next(), lines.next(), lines.next())
-        else {
-            anyhow::bail!("git rev-parse returned fewer repository paths than requested");
-        };
-        if lines.next().is_some() {
-            anyhow::bail!("git rev-parse returned more repository paths than requested");
-        }
-        Ok(RepositoryPaths {
-            root: PathBuf::from(root),
-            git_dir: PathBuf::from(git_dir),
-            common_dir: PathBuf::from(common_dir),
-            index: PathBuf::from(index),
-        })
     }
 
     /// Exact index entries for `paths`, as `mode oid stage<TAB>path` records.

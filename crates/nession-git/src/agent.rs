@@ -624,7 +624,21 @@ impl GitAgentExtension {
                     .to_string(),
             }));
         }
-        let directories = context::probe_directories(&target.cmd)
+        // Re-resolve from the Session's *current* directory, not the admitted
+        // root: a repository that appeared or disappeared between the cwd and
+        // the admitted work tree changes what the Session now addresses, and
+        // the write must not be applied against the older target.
+        let fresh = GitCmd::bind(current, self.bin.clone())?;
+        let fresh_root = self.ready(&fresh).await?;
+        if fresh_root != target.root {
+            return Err(MutationReadyError::StalePrecondition(
+                "The Session's repository changed while this write waited for its turn; \
+                 nothing was applied. Refresh Git Changes and try again."
+                    .to_string(),
+            ));
+        }
+        let fresh_cmd = fresh.with_workdir(&fresh_root);
+        let directories = context::probe_directories(&fresh_cmd)
             .await
             .map_err(|err| {
                 MutationReadyError::Failure(GitFailure::Error {
@@ -833,19 +847,25 @@ impl GitAgentExtension {
     /// runtime opens it component-by-component without following links.
     async fn worktree_preview(&self, payload: Value) -> Result<PreviewOkV1, GitFailure> {
         let request: PreviewRequestV1 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        let root = self.ready(&cmd).await?;
-        let cmd = cmd.with_workdir(&root);
+        let session = request.target.session.clone();
+        let want = request.want.unwrap_or_default();
+        let path = request.path;
+        let expected = request.expected;
+        self.read_in_context(&session, |cmd| async move {
+            let root = self.ready(&cmd).await?;
+            let cmd = cmd.with_workdir(&root);
 
-        let preview = match request.want.unwrap_or_default() {
-            PreviewWantV1::Text => {
-                preview_runtime::file_preview(&cmd, &root, &request.path, request.expected).await?
-            }
-            PreviewWantV1::Media => {
-                preview_runtime::file_media(&cmd, &root, &request.path, request.expected).await?
-            }
-        };
-        Ok(PreviewOkV1 { preview })
+            let preview = match want {
+                PreviewWantV1::Text => {
+                    preview_runtime::file_preview(&cmd, &root, &path, expected).await?
+                }
+                PreviewWantV1::Media => {
+                    preview_runtime::file_media(&cmd, &root, &path, expected).await?
+                }
+            };
+            Ok(PreviewOkV1 { preview })
+        })
+        .await
     }
 
     /// Recent commits on the current branch (#826 §4: History).
@@ -856,50 +876,60 @@ impl GitAgentExtension {
     /// to the default.
     async fn history(&self, payload: Value) -> Result<LogOkV1, GitFailure> {
         let request: LogRequestV1 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        let root = self.ready(&cmd).await?;
-        let cmd = cmd.with_workdir(&root);
-
+        let session = request.target.session.clone();
         let limit = request.limit.and_then(|n| usize::try_from(n).ok());
-        Ok(LogOkV1 {
-            history: log::history(&cmd, limit, request.before.as_deref()).await?,
+        let before = request.before;
+        self.read_in_context(&session, |cmd| async move {
+            let root = self.ready(&cmd).await?;
+            let cmd = cmd.with_workdir(&root);
+            Ok(LogOkV1 {
+                history: log::history(&cmd, limit, before.as_deref()).await?,
+            })
         })
+        .await
     }
 
     async fn commit_detail(&self, payload: Value) -> Result<CommitOkV1, GitFailure> {
         let request: CommitRequestV1 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        let root = self.ready(&cmd).await?;
-        let cmd = cmd.with_workdir(&root);
-
-        Ok(CommitOkV1 {
-            commit: commit::commit_detail(&cmd, &request.oid).await?,
+        let session = request.target.session.clone();
+        let oid = request.oid;
+        self.read_in_context(&session, |cmd| async move {
+            let root = self.ready(&cmd).await?;
+            let cmd = cmd.with_workdir(&root);
+            Ok(CommitOkV1 {
+                commit: commit::commit_detail(&cmd, &oid).await?,
+            })
         })
+        .await
     }
 
     /// Local branches and their tracking state (#846).
     async fn local_branches(&self, payload: Value) -> Result<BranchesOkV1, GitFailure> {
         let request: BranchesRequestV1 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        let root = self.ready(&cmd).await?;
-        let cmd = cmd.with_workdir(&root);
-
+        let session = request.target.session.clone();
         let limit = request.limit.and_then(|n| usize::try_from(n).ok());
-        Ok(BranchesOkV1 {
-            branches: branches::branches(&cmd, limit).await?,
+        self.read_in_context(&session, |cmd| async move {
+            let root = self.ready(&cmd).await?;
+            let cmd = cmd.with_workdir(&root);
+            Ok(BranchesOkV1 {
+                branches: branches::branches(&cmd, limit).await?,
+            })
         })
+        .await
     }
 
     /// The repository's worktrees, with the Session's own marked (#846).
     async fn repository_worktrees(&self, payload: Value) -> Result<WorktreesOkV1, GitFailure> {
         let request: WorktreesRequestV1 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        let root = self.ready(&cmd).await?;
-        let cmd = cmd.with_workdir(&root);
-
-        Ok(WorktreesOkV1 {
-            worktrees: worktrees::worktrees(&cmd, &root).await?,
+        let session = request.target.session.clone();
+        self.read_in_context(&session, |cmd| async move {
+            let root = self.ready(&cmd).await?;
+            let cmd = cmd.with_workdir(&root);
+            Ok(WorktreesOkV1 {
+                worktrees: worktrees::worktrees(&cmd, &root).await?,
+            })
         })
+        .await
     }
 
     /// The work tree root on its own, for a caller that wants the address and
@@ -907,12 +937,14 @@ impl GitAgentExtension {
     /// repo/worktree context without re-fetching the status).
     async fn repository_root(&self, payload: Value) -> Result<RootOkV1, GitFailure> {
         let request: RootRequestV1 = decode(payload)?;
-        let cmd = self.cmd_for(&request.target.session).await?;
-        let root = self.ready(&cmd).await?;
-
-        Ok(RootOkV1 {
-            root: root.to_string_lossy().to_string(),
+        let session = request.target.session.clone();
+        self.read_in_context(&session, |cmd| async move {
+            let root = self.ready(&cmd).await?;
+            Ok(RootOkV1 {
+                root: root.to_string_lossy().to_string(),
+            })
         })
+        .await
     }
 
     // ── The erased boundary ──────────────────────────────────────────────

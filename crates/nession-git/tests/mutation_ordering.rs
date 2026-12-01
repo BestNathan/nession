@@ -6,7 +6,7 @@
 //! that makes a race observable instead of timing-dependent.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -30,6 +30,35 @@ impl ExecutionContextResolver for MapResolver {
             ContextUnavailable::new("session_not_found", "No live Session matches this request.")
         })
     }
+}
+
+/// Keeps the execution identity but replaces the repository at its path on the
+/// second resolution, modelling a checkout rebuilt while the write waited.
+struct ReplacingResolver {
+    execution: SessionExecution,
+    root: PathBuf,
+    calls: AtomicUsize,
+}
+
+#[async_trait]
+impl ExecutionContextResolver for ReplacingResolver {
+    async fn resolve(&self, _session: &str) -> Result<SessionExecution, ContextUnavailable> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) > 0 {
+            replace_repository(&self.root)
+                .map_err(|err| ContextUnavailable::new("fixture", err.to_string()))?;
+        }
+        Ok(self.execution.clone())
+    }
+}
+
+fn replace_repository(root: &Path) -> Result<()> {
+    std::fs::remove_dir_all(root.join(".git"))?;
+    let out = git_output(root, &["init", "--quiet"])?;
+    ensure!(
+        out.status.success(),
+        "fixture `git init` failed to replace the repo"
+    );
+    Ok(())
 }
 
 /// Answers the first resolution with one directory and every later one with
@@ -289,6 +318,39 @@ fn distinct_repositories_do_not_collide() -> Result<()> {
     assert_eq!(b["state"], "ok", "second repository committed: {b:?}");
     assert_eq!(head_count(first.path())?, "2");
     assert_eq!(head_count(second.path())?, "2");
+    Ok(())
+}
+
+/// An execution that still resolves but now names a different physical
+/// repository (same path, replaced checkout) is a stale precondition: the
+/// write must not be applied against the resource the user did not review.
+#[test]
+fn a_repository_replaced_while_waiting_is_a_stale_precondition() -> Result<()> {
+    let dir = repo()?;
+    std::fs::write(dir.path().join("a.txt"), "reviewed\n")?;
+    let cmd = GitCmd::new("git", dir.path());
+    let reviewed =
+        runtime()?.block_on(async { nession_git::snapshot::read(&cmd, dir.path()).await })?;
+    let token = reviewed.snapshot.token;
+
+    let ext = GitAgentExtension::new(
+        "git",
+        Arc::new(ReplacingResolver {
+            execution: native("agent:s", "instance-1", dir.path()),
+            root: dir.path().to_path_buf(),
+            calls: AtomicUsize::new(0),
+        }),
+    );
+
+    let response = stage(&ext, "agent:s", "a.txt", &token)?;
+    assert_eq!(response["state"], "refused", "got {response}");
+    assert!(
+        response["message"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("repository changed while this write waited"),
+        "the refusal must name the stale repository: {response}"
+    );
     Ok(())
 }
 

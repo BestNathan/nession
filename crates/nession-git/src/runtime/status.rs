@@ -203,23 +203,6 @@ pub fn parse_with_truncation(bytes: &[u8], truncated: bool) -> anyhow::Result<Re
 
 /// `# branch.oid <id>` from porcelain v2, with `(initial)` meaning unborn.
 ///
-/// The status stream already carries HEAD when `--branch` is requested, so the
-/// snapshot and the repository context read it from the same observation
-/// instead of spawning a second `rev-parse`.
-pub fn head_from_status(raw: &[u8]) -> Option<String> {
-    let text = String::from_utf8_lossy(raw);
-    text.split('\0').find_map(|record| {
-        record.strip_prefix("# branch.oid ").and_then(|oid| {
-            let oid = oid.trim();
-            if oid == "(initial)" || oid.is_empty() {
-                None
-            } else {
-                Some(oid.to_string())
-            }
-        })
-    })
-}
-
 fn apply_header(status: &mut RepoStatus, header: &str) {
     if let Some(rest) = header.strip_prefix("branch.head ") {
         // `(detached)` is what porcelain reports instead of a branch name.

@@ -26,6 +26,7 @@ use crate::protocol::create_commit::v1::CommitCreatedV1;
 use crate::protocol::status::v1::RepoStatus;
 use crate::protocol::{GitMutationResponseV1, MutationStateOkV1};
 use crate::runtime::cmd::GitCmd;
+use crate::runtime::context;
 use crate::runtime::precondition::{self, IndexDigest, WorktreeIdentity};
 use crate::runtime::security::{validate_repo_relative_path, MAX_COMMIT_MESSAGE_BYTES};
 use crate::runtime::snapshot::{self, SnapshotState};
@@ -469,11 +470,23 @@ pub async fn create_commit(
     // This capability creates only a *normal* commit. A merge, cherry-pick,
     // revert or rebase state would make `git commit` create a different kind
     // of commit from the same argv, so refuse before running it.
-    let resources = cmd.repository_paths().await.map_err(|err| {
-        MutationFailure::Unsupported(format!(
-            "The repository's administrative paths could not be read: {err}"
-        ))
-    })?;
+    // The per-worktree git dir, resolved by the same Git-native probe the
+    // repository context uses; it deliberately avoids `--path-format=absolute`
+    // so a Git version that predates that option can still commit (#4458).
+    let directories = context::probe_directories(&cmd)
+        .await
+        .map_err(|err| {
+            MutationFailure::Unsupported(format!(
+                "The repository's administrative paths could not be read: {err}"
+            ))
+        })?
+        .ok_or_else(|| {
+            MutationFailure::Unsupported(
+                "The repository's administrative paths could not be read: the work tree root \
+                 is not available."
+                    .to_string(),
+            )
+        })?;
     for marker in [
         "MERGE_HEAD",
         "CHERRY_PICK_HEAD",
@@ -481,7 +494,7 @@ pub async fn create_commit(
         "rebase-merge",
         "rebase-apply",
     ] {
-        if resources.git_dir.join(marker).exists() {
+        if directories.git_dir.join(marker).exists() {
             return Err(MutationFailure::Refused(format!(
                 "A merge, cherry-pick, revert or rebase is in progress ({marker}). Finish or                  abort it before creating a normal commit."
             )));

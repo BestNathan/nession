@@ -214,6 +214,44 @@ async fn a_mutation_revalidates_after_the_lock_and_does_not_apply() {
     );
 }
 
+/// #4458 merge regression: every read unit revalidates the execution before it
+/// publishes, not only `git.status`. The sequence models the Pane being
+/// recreated while each read's child was running.
+#[tokio::test]
+async fn every_read_unit_refuses_a_successor_execution_after_the_read() {
+    let dir = repository();
+    std::fs::write(dir.path().join("new.txt"), "new").unwrap();
+    let head = String::from_utf8_lossy(&git(dir.path(), &["rev-parse", "HEAD"]).stdout)
+        .trim()
+        .to_string();
+    let requests = [
+        (
+            "git.preview",
+            json!({"session": "agent1:dev", "path": "new.txt", "expected": "untracked"}),
+        ),
+        ("git.root", json!({"session": "agent1:dev"})),
+        ("git.log", json!({"session": "agent1:dev"})),
+        ("git.commit", json!({"session": "agent1:dev", "oid": head})),
+        ("git.branches", json!({"session": "agent1:dev"})),
+        ("git.worktrees", json!({"session": "agent1:dev"})),
+    ];
+    for (command, payload) in requests {
+        let resolver = Arc::new(SequenceResolver::new(vec![
+            native("instance-1", dir.path()),
+            native("instance-2", dir.path()),
+        ]));
+        let response = extension(resolver)
+            .handle_command(command, payload)
+            .await
+            .unwrap();
+        assert_eq!(response["state"], "unavailable", "{command}: {response}");
+        assert_eq!(
+            response["reason"], "execution_context_changed",
+            "{command}: {response}"
+        );
+    }
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn an_unsupported_sandbox_context_never_spawns_host_git() {
