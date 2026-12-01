@@ -1808,8 +1808,15 @@ async fn legacy_git_invalidation_is_authenticated_and_discarded_without_fanout()
     )
     .await;
 
+    // A delivered broadcast crosses a spawned forwarder task, so a bare
+    // `try_recv` on a current-thread runtime can run before that task is
+    // polled and would pass even if the handler still broadcast. A timed
+    // receive gives the forwarder its chance: `Ok(_)` means a frame arrived
+    // (or the channel closed), which is exactly the fanout this test forbids.
     assert!(
-        client_rx.try_recv().is_err(),
+        tokio::time::timeout(std::time::Duration::from_millis(200), client_rx.recv())
+            .await
+            .is_err(),
         "the retired Git invalidation must not fan out to Web clients"
     );
 
@@ -1825,7 +1832,9 @@ async fn legacy_git_invalidation_is_authenticated_and_discarded_without_fanout()
     )
     .await;
     assert!(
-        client_rx.try_recv().is_err(),
+        tokio::time::timeout(std::time::Duration::from_millis(200), client_rx.recv())
+            .await
+            .is_err(),
         "an unauthenticated legacy frame must not reach Web clients"
     );
 }

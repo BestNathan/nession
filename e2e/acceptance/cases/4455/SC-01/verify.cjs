@@ -144,6 +144,19 @@ async function authenticated(url) {
   }
 }
 
+async function waitForAgent(stack) {
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    const list = await request(stack, 'server.agent.list', {});
+    const agents = Array.isArray(list?.agents) ? list.agents : [];
+    if (agents.some((agent) => agent.agent_id === AGENT_ID && agent.status !== 'offline')) {
+      return;
+    }
+    await sleep(250);
+  }
+  throw new Error('the real Agent did not register with the Server');
+}
+
 async function createSession(stack, name, workingDir) {
   const reply = await request(stack, 'server.session.create', {
     agent_id: AGENT_ID,
@@ -184,7 +197,10 @@ async function createSession(stack, name, workingDir) {
 }
 
 /** Record every text frame a client receives, tagged with the socket's name. */
-function recordFrames(socket, source, frames) {
+function recordFrames(socket, source, frames, liveness) {
+  socket.addEventListener('close', () => {
+    liveness.closed += 1;
+  });
   socket.addEventListener('message', (event) => {
     let parsed;
     try {
@@ -266,10 +282,14 @@ async function main() {
   const first = await authenticated(url);
   const second = await authenticated(url);
   const frames = [];
-  recordFrames(first, 'client-1', frames);
-  recordFrames(second, 'client-2', frames);
+  const liveness = { closed: 0 };
+  recordFrames(first, 'client-1', frames, liveness);
+  recordFrames(second, 'client-2', frames, liveness);
 
   try {
+    // `server.session.create` refuses an Agent that has not registered with
+    // the Server yet; the runtime has only proved its P2P listener is up.
+    await waitForAgent(first);
     const sessionId = await createSession(first, 'idle-git', repo);
 
     // Everything up to here is setup, not evidence: start the observation
@@ -285,15 +305,28 @@ async function main() {
       git(repo, ['add', '-A']);
       git(repo, ['commit', '-qm', 'idle window ' + window]);
 
-      await sleep(WINDOW_MS);
+      const childSamples = [];
+      for (let sample = 0; sample < WINDOW_MS / 1_000; sample += 1) {
+        // Sample the Agent's children across the window, not only at its end:
+        // a short-lived periodic `git` child must not evade the query half.
+        await sleep(1_000);
+        childSamples.push(
+          childProcessNames(runtime.agent_pid).filter((name) => name === 'git').length,
+        );
+      }
       const invalidations = frames.filter(
         (frame) => frame.msg_type === 'agent.git.invalidated',
       ).length;
       const gitWires = frames.filter((frame) => frame.msg_type.startsWith('git.')).length;
-      const gitChildren = childProcessNames(runtime.agent_pid).filter(
-        (name) => name === 'git',
-      ).length;
-      perWindow.push({ window, invalidations, gitWires, gitChildren, frames: frames.length });
+      const gitChildren = childSamples.reduce((total, count) => total + count, 0);
+      perWindow.push({
+        window,
+        invalidations,
+        gitWires,
+        gitChildren,
+        childSamples,
+        frames: frames.length,
+      });
     }
 
     const invalidations = frames.filter(
@@ -304,6 +337,9 @@ async function main() {
     assert.equal(invalidations, 0, 'idle Git emitted ' + invalidations + ' invalidation frames');
     assert.equal(gitWires, 0, 'idle Git emitted ' + gitWires + ' git query/reply frames');
     assert.equal(gitChildren, 0, 'idle Agent spawned ' + gitChildren + ' git child processes');
+    assert.equal(liveness.closed, 0, 'a client socket closed during the observation window');
+    assert.equal(first.readyState, WebSocket.OPEN, 'client-1 must stay connected');
+    assert.equal(second.readyState, WebSocket.OPEN, 'client-2 must stay connected');
 
     // No always-on Git watcher: the Agent process must hold no inotify watch
     // on the repository, its Git directory, HEAD, the index or refs.
@@ -340,7 +376,7 @@ async function main() {
           type: 'protocol',
           value:
             'target_sha=' + runtime.target_sha + ' session=' + sessionId +
-            ' clients=2 windows=' + perWindow.map(
+            ' clients=2 open closes=' + liveness.closed + ' windows=' + perWindow.map(
               (entry) => entry.window + ':inv=' + entry.invalidations +
                 ',git=' + entry.gitWires + ',children=' + entry.gitChildren +
                 ',frames=' + entry.frames,
@@ -360,7 +396,7 @@ async function main() {
           value:
             'agent_pid=' + runtime.agent_pid + ' inotify_fds=' + scanning.inotifyFds +
             ' repository watches=0 (checked inodes for ' + [...repoInodes.keys()].join(',') + ')' +
-            ' git_children=0 across ' + WINDOWS + ' window samples',
+            ' git_children=0 across ' + WINDOWS + ' windows (5 samples per window)',
         },
       ],
     };

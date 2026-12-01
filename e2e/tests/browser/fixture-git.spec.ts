@@ -822,9 +822,10 @@ test('Git reads on open, depth change, Refresh and reconnect only (#4455 SC-02)'
   await demandEmitConnection(page, 'connected');
   await expect.poll(async () => (await demandCounts(page))['git.status'] ?? 0).toBe(3);
 
-  // Nothing reads on its own after the triggers have settled.
+  // Nothing reads on its own after the triggers have settled. The wait
+  // exceeds the former 5 s polling cadence, so a re-added timer would show.
   const settled = await demandCounts(page);
-  await page.waitForTimeout(1200);
+  await page.waitForTimeout(6000);
   expect(await demandCounts(page), 'idle Git makes no background request').toEqual(settled);
 });
 
@@ -843,7 +844,7 @@ test('leaving Git stops reads; a terminal change appears at the next explicit re
   // stands in for a terminal-side edit; there is no invalidation event and the
   // Agent has no watcher, so the only possible read is an explicit one.
   await demandAddUntracked(page, 'from-terminal.txt');
-  await page.waitForTimeout(1200);
+  await page.waitForTimeout(6000);
   expect(await demandCounts(page), 'unmounted Git makes no request').toEqual({});
 
   // Re-entry is an explicit demand read, and it sees the changed repository.

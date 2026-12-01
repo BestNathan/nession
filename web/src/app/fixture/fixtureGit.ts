@@ -288,49 +288,6 @@ function mutateFixtureRepository(
 }
 
 /**
- * A canned git backend for the fixture route.
- *
- * The fixture is offline, so the git capability has nothing to talk to. This
- * stands in for the agent's `git.*` answers with deterministic data,
- * which is what lets the canonical route render the view at all — and therefore
- * what lets e2e assert the Git Changes surface against real DOM rather
- * than against a jsdom mock.
- *
- * What it varies is the *repository*, never the component's state: a route
- * cannot ask for "the truncated view" or "the failure view" directly, only for
- * a repository that produces one. A fixture that could name a state would let a
- * test assert a rendering the app never decided on.
- *
- * Answers must be shapes the real agent can produce. A field the agent derives
- * from a request or a default is copied from *there* — its default count, its
- * clamping — not derived from this file's own sample data, because a fixture
- * that invents an answer makes the view render a state the product never has.
- *
- *   /#/fixture/workspace?capability=git              → a repository with changes
- *   /#/fixture/workspace?capability=git&git=clean    → a clean working tree
- *   /#/fixture/workspace?capability=git&git=many     → a long change list, for
- *     end-of-scroll geometry (#4115)
- *   /#/fixture/workspace?capability=git&git=diff-states → one file of each diff
- *     state the renderer owns: ordinary, binary, mode-only, empty, truncated,
- *     malformed/raw-fallback, and one longer than the pane
- *   /#/fixture/workspace?capability=git&git=long-lists → enough branches and
- *     worktrees to overflow the nested App sections (#4188)
- *   /#/fixture/workspace?capability=git&git=preview-states → untracked,
- *     conflicted, binary, truncated, missing and changed previews
- *   /#/fixture/workspace?capability=git&git=overlap  → the first status read is
- *     held until the Case releases it, so a manual Refresh can answer first
- *     with the newer repository state (#2787)
- *   /#/fixture/workspace?capability=git&git=history-overlap → two Sessions with
- *     distinct pageable histories; the first older page is held until the Case
- *     releases it, after a Session move or a replaced first page (#3751), and
- *     can be released as a rejection so a continuation failure is observable
- *     (#4116)
- *   /#/fixture/workspace?capability=git&git=demand → the demand-only lifecycle
- *     (#4455): per-wire request counts, a mutable untracked row standing in for
- *     a terminal-side change, and a controllable connection state, so a Case
- *     can prove mount/depth/Refresh/reconnect reads and unmounted silence
- */
-/**
  * Deterministic controls the `git=demand` scenario exposes to its Case (#4455).
  *
  * The route is the demand-only lifecycle: reads happen on mount, target or
@@ -455,6 +412,49 @@ function demandGitSurface(): PluginSurface {
   };
 }
 
+/**
+ * A canned git backend for the fixture route.
+ *
+ * The fixture is offline, so the git capability has nothing to talk to. This
+ * stands in for the agent's `git.*` answers with deterministic data,
+ * which is what lets the canonical route render the view at all — and therefore
+ * what lets e2e assert the Git Changes surface against real DOM rather
+ * than against a jsdom mock.
+ *
+ * What it varies is the *repository*, never the component's state: a route
+ * cannot ask for "the truncated view" or "the failure view" directly, only for
+ * a repository that produces one. A fixture that could name a state would let a
+ * test assert a rendering the app never decided on.
+ *
+ * Answers must be shapes the real agent can produce. A field the agent derives
+ * from a request or a default is copied from *there* — its default count, its
+ * clamping — not derived from this file's own sample data, because a fixture
+ * that invents an answer makes the view render a state the product never has.
+ *
+ *   /#/fixture/workspace?capability=git              → a repository with changes
+ *   /#/fixture/workspace?capability=git&git=clean    → a clean working tree
+ *   /#/fixture/workspace?capability=git&git=many     → a long change list, for
+ *     end-of-scroll geometry (#4115)
+ *   /#/fixture/workspace?capability=git&git=diff-states → one file of each diff
+ *     state the renderer owns: ordinary, binary, mode-only, empty, truncated,
+ *     malformed/raw-fallback, and one longer than the pane
+ *   /#/fixture/workspace?capability=git&git=long-lists → enough branches and
+ *     worktrees to overflow the nested App sections (#4188)
+ *   /#/fixture/workspace?capability=git&git=preview-states → untracked,
+ *     conflicted, binary, truncated, missing and changed previews
+ *   /#/fixture/workspace?capability=git&git=overlap  → the first status read is
+ *     held until the Case releases it, so a manual Refresh can answer first
+ *     with the newer repository state (#2787)
+ *   /#/fixture/workspace?capability=git&git=history-overlap → two Sessions with
+ *     distinct pageable histories; the first older page is held until the Case
+ *     releases it, after a Session move or a replaced first page (#3751), and
+ *     can be released as a rejection so a continuation failure is observable
+ *     (#4116)
+ *   /#/fixture/workspace?capability=git&git=demand → the demand-only lifecycle
+ *     (#4455): per-wire request counts, a mutable untracked row standing in for
+ *     a terminal-side change, and a controllable connection state, so a Case
+ *     can prove mount/depth/Refresh/reconnect reads and unmounted silence
+ */
 export function fixtureGitSurface(search: string): PluginSurface {
   const scenario = new URLSearchParams(search).get('git') ?? 'changed';
   if (scenario === 'demand') {
