@@ -33,6 +33,15 @@ kept next to the executable owner that consumes them.
   is a Nession parent contract; #4588 still owns the actual hostname/TLS
   retirement.
 
+- [`4796-terminal-io-stability.md`](4796-terminal-io-stability.md) — **present
+  (2026-12-01).** Focused repeat-run evidence for
+  [#4796](https://github.com/BestNathan/nession/issues/4796) SC-02: the 20/20
+  and 10/10 `--retries=0` runs, the four-test file-reference group, and the
+  seven existing file-link Acceptance Cases at
+  `bb870536040d4351fad9f75403cb0028f4feffab`. Consumed by the PR-stage
+  `Acceptance / Orchestrator` Agent; it is developer evidence, not a trusted
+  CI receipt.
+
 Rules: receipts contain public facts only (revisions, gateway identity,
 certificate serial/SAN/expiry, probe outcomes, Run/Attempt). Never record tokens,
 private keys or sealed material. A receipt is a point-in-time attestation; when

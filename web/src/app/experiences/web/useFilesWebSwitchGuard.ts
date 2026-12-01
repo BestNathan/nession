@@ -24,6 +24,22 @@ function sameFile(a: FilesWebSelection | null, b: FilesWebSelection): boolean {
 }
 
 /**
+ * A same-file Terminal activation at a new location is a view move, not a file
+ * switch: keep the selection identity and let the mounted viewer reposition
+ * from initialLine/initialColumn (#3187 SC-04). The same object is returned
+ * when the location is unchanged, so React bails out without a render.
+ */
+function sameFileLocation(
+  current: FilesWebSelection | null,
+  next: FilesWebSelection,
+): FilesWebSelection | null {
+  if (!current || (current.line === next.line && current.column === next.column)) {
+    return current;
+  }
+  return { ...current, line: next.line, column: next.column };
+}
+
+/**
  * Apply the viewer's guarded-save outcome to the pending decision (#3171,
  * #3959). Only a save that committed the current draft may open the target;
  * a successful write of an older snapshot while newer edits remain keeps A
@@ -125,6 +141,7 @@ export function useFilesWebSwitchGuard(resetKey: unknown) {
 
   const requestFile = useCallback((next: FilesWebSelection): boolean => {
     if (sameFile(selected, next)) {
+      setSelected(sameFileLocation(selected, next));
       return true;
     }
     if (!dirtyRef.current) {

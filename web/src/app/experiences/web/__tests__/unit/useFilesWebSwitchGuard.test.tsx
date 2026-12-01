@@ -25,6 +25,32 @@ describe('useFilesWebSwitchGuard (#3171)', () => {
     expect(result.current.switchState.pending).toBeNull();
   });
 
+  it('repositions a same-file selection at a new Terminal location without a switch', () => {
+    const { result } = renderHook(() => useFilesWebSwitchGuard('source-1'));
+    // #3187 SC-04: a plain path opens at the start, then the same document is
+    // activated at a new line/column. The mounted viewer repositions from
+    // initialLine/initialColumn; this must not be treated as a same-file no-op.
+    act(() => result.current.requestFile(file('a.txt')));
+    expect(result.current.selected?.line).toBeUndefined();
+
+    act(() => result.current.onDirtyChange(true));
+    act(() => result.current.requestFile({ ...file('a.txt'), line: 12, column: 4 }));
+    expect(result.current.selected?.ref.path).toBe('a.txt');
+    expect(result.current.selected?.line).toBe(12);
+    expect(result.current.selected?.column).toBe(4);
+    // A view move on the same document keeps the draft and creates no switch.
+    expect(result.current.switchState.pending).toBeNull();
+
+    act(() => result.current.requestFile({ ...file('a.txt'), line: 3, column: 2 }));
+    expect(result.current.selected?.line).toBe(3);
+    expect(result.current.selected?.column).toBe(2);
+
+    // #3171's guard still owns a real different-file switch from the draft.
+    act(() => result.current.requestFile(file('b.txt')));
+    expect(result.current.switchState.pending?.ref.path).toBe('b.txt');
+    expect(result.current.selected?.ref.path).toBe('a.txt');
+  });
+
   it('keeps A and its draft on cancel; only discard opens B', () => {
     const { result } = renderHook(() => useFilesWebSwitchGuard('source-1'));
     act(() => result.current.requestFile(file('a.txt')));
