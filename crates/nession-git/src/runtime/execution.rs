@@ -42,6 +42,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 use crate::protocol::GitFailure;
+use crate::telemetry::{GitReason, GitTelemetry, NoopTelemetry};
 
 /// Default Agent-wide cap on simultaneous git child processes.
 pub const DEFAULT_MAX_CHILD_PROCESSES: usize = 8;
@@ -230,7 +231,6 @@ pub struct GitExecutionStats {
 }
 
 /// The Agent-wide execution budget for one Git capability composition.
-#[derive(Debug)]
 pub struct GitExecutionManager {
     limits: GitExecutionLimits,
     outstanding: Arc<Semaphore>,
@@ -238,23 +238,66 @@ pub struct GitExecutionManager {
     /// Weak values so a worktree's semaphore disappears once no operation is
     /// using it; the table only remembers recently active worktrees.
     worktree_reads: Mutex<HashMap<PathBuf, Weak<Semaphore>>>,
+    /// Observation hook for admission decisions (#4459). Replaceable after
+    /// composition because the Agent adapter is injected on the provider.
+    telemetry: Mutex<Arc<dyn GitTelemetry>>,
     waiting_operations: AtomicU64,
     timed_out_operations: AtomicU64,
     overloaded_operations: AtomicU64,
 }
 
+impl std::fmt::Debug for GitExecutionManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GitExecutionManager")
+            .field("limits", &self.limits)
+            .field("children_in_use", &self.stats().children_in_use)
+            .field(
+                "outstanding_operations",
+                &self.stats().outstanding_operations,
+            )
+            .field("telemetry", &"GitTelemetry")
+            .finish()
+    }
+}
+
 impl GitExecutionManager {
     pub fn new(limits: GitExecutionLimits) -> Arc<Self> {
+        Self::new_with_telemetry(limits, Arc::new(NoopTelemetry))
+    }
+
+    /// Compose the budget with the Agent's metric adapter (#4459).
+    pub fn new_with_telemetry(
+        limits: GitExecutionLimits,
+        telemetry: Arc<dyn GitTelemetry>,
+    ) -> Arc<Self> {
         let limits = limits.normalized();
         Arc::new(Self {
             outstanding: Arc::new(Semaphore::new(limits.max_outstanding_operations)),
             children: Arc::new(Semaphore::new(limits.max_child_processes)),
             limits,
             worktree_reads: Mutex::new(HashMap::new()),
+            telemetry: Mutex::new(telemetry),
             waiting_operations: AtomicU64::new(0),
             timed_out_operations: AtomicU64::new(0),
             overloaded_operations: AtomicU64::new(0),
         })
+    }
+
+    /// Attach the Agent's metric adapter after composition (#4459).
+    pub fn set_telemetry(&self, telemetry: Arc<dyn GitTelemetry>) {
+        *self
+            .telemetry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = telemetry;
+    }
+
+    fn telemetry(&self) -> Arc<dyn GitTelemetry> {
+        Arc::clone(
+            &self
+                .telemetry
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     pub fn limits(&self) -> GitExecutionLimits {
@@ -271,6 +314,7 @@ impl GitExecutionManager {
     ) -> Result<GitOperation, GitExecutionError> {
         let permit = self.outstanding.clone().try_acquire_owned().map_err(|_| {
             self.overloaded_operations.fetch_add(1, Ordering::Relaxed);
+            self.telemetry().admission_rejected(GitReason::Overload);
             GitExecutionError::Overloaded {
                 limit: self.limits.max_outstanding_operations,
             }
@@ -313,26 +357,34 @@ impl GitExecutionManager {
         deadline: Instant,
     ) -> Result<OwnedSemaphorePermit, GitExecutionError> {
         let semaphore = self.worktree_read_semaphore(workdir);
-        acquire_before(
+        let result = acquire_before(
             &semaphore,
             deadline,
             &self.timed_out_operations,
             &self.waiting_operations,
         )
-        .await
+        .await;
+        if matches!(result, Err(GitExecutionError::QueueDeadline)) {
+            self.telemetry().admission_rejected(GitReason::Deadline);
+        }
+        result
     }
 
     async fn acquire_child_slot(
         &self,
         deadline: Instant,
     ) -> Result<OwnedSemaphorePermit, GitExecutionError> {
-        acquire_before(
+        let result = acquire_before(
             &self.children,
             deadline,
             &self.timed_out_operations,
             &self.waiting_operations,
         )
-        .await
+        .await;
+        if matches!(result, Err(GitExecutionError::QueueDeadline)) {
+            self.telemetry().admission_rejected(GitReason::Deadline);
+        }
+        result
     }
 
     fn worktree_read_semaphore(&self, workdir: &Path) -> Arc<Semaphore> {
@@ -437,19 +489,42 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct CaptureAdmission {
+        reasons: std::sync::Mutex<Vec<GitReason>>,
+    }
+
+    impl GitTelemetry for CaptureAdmission {
+        fn admission_rejected(&self, reason: GitReason) {
+            self.reasons
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(reason);
+        }
+    }
+
     #[tokio::test]
     async fn admission_fails_explicitly_when_saturated() {
-        let manager = GitExecutionManager::new(limits());
+        let capture = Arc::new(CaptureAdmission::default());
+        let manager = GitExecutionManager::new_with_telemetry(limits(), capture.clone());
         let _first = manager.begin(GitOperationKind::Read).unwrap();
         let _second = manager.begin(GitOperationKind::Mutation).unwrap();
         let third = manager.begin(GitOperationKind::Read).unwrap_err();
         assert!(matches!(third, GitExecutionError::Overloaded { limit: 2 }));
         assert_eq!(manager.stats().overloaded_operations, 1);
+        assert_eq!(
+            *capture
+                .reasons
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            vec![GitReason::Overload]
+        );
     }
 
     #[tokio::test]
     async fn a_child_slot_is_bounded_and_released_on_drop() {
-        let manager = GitExecutionManager::new(limits());
+        let capture = Arc::new(CaptureAdmission::default());
+        let manager = GitExecutionManager::new_with_telemetry(limits(), capture.clone());
         let operation = manager.begin(GitOperationKind::Read).unwrap();
         let first = operation.acquire_child(Path::new("/repo")).await.unwrap();
         assert_eq!(manager.stats().children_in_use, 1);
@@ -460,6 +535,13 @@ mod tests {
         let second = operation.acquire_child(Path::new("/repo")).await;
         assert!(matches!(second, Err(GitExecutionError::QueueDeadline)));
         assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(
+            *capture
+                .reasons
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            vec![GitReason::Deadline]
+        );
 
         drop(first);
         assert_eq!(manager.stats().children_in_use, 0);

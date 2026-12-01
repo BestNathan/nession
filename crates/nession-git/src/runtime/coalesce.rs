@@ -30,19 +30,32 @@
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use futures_util::future::{BoxFuture, Shared, WeakShared};
 use futures_util::FutureExt;
 use serde_json::Value;
 
+use crate::telemetry::{GitLayer, GitTelemetry, NoopTelemetry};
+
 /// The maximum number of concurrent in-flight read groups.
 pub const MAX_IN_FLIGHT_READS: usize = 128;
 
-#[derive(Default)]
 pub struct ReadCoalescer {
     flights: Mutex<HashMap<String, WeakShared<BoxFuture<'static, Value>>>>,
     joined: AtomicU64,
+    /// Observation hook for the Agent-layer coalescing metric (#4459).
+    telemetry: Mutex<Arc<dyn GitTelemetry>>,
+}
+
+impl Default for ReadCoalescer {
+    fn default() -> Self {
+        Self {
+            flights: Mutex::new(HashMap::new()),
+            joined: AtomicU64::new(0),
+            telemetry: Mutex::new(Arc::new(NoopTelemetry)),
+        }
+    }
 }
 
 enum Role {
@@ -56,6 +69,23 @@ enum Role {
 impl ReadCoalescer {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Attach the Agent's metric adapter (#4459).
+    pub fn set_telemetry(&self, telemetry: Arc<dyn GitTelemetry>) {
+        *self
+            .telemetry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = telemetry;
+    }
+
+    fn telemetry(&self) -> Arc<dyn GitTelemetry> {
+        Arc::clone(
+            &self
+                .telemetry
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        )
     }
 
     /// Run `work` once for `key` while the flight is current, and share its
@@ -95,6 +125,7 @@ impl ReadCoalescer {
         match role {
             Role::Join(shared) => {
                 self.joined.fetch_add(1, Ordering::Relaxed);
+                self.telemetry().query_coalesced(GitLayer::Agent);
                 shared.await
             }
             Role::Produce { shared, tracked } => {
@@ -280,6 +311,51 @@ mod tests {
             .await;
         assert_eq!(fresh["stale"], false);
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[derive(Default)]
+    struct CaptureCoalescing {
+        layers: std::sync::Mutex<Vec<GitLayer>>,
+    }
+
+    impl GitTelemetry for CaptureCoalescing {
+        fn query_coalesced(&self, layer: GitLayer) {
+            self.layers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(layer);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_joined_read_is_reported_as_an_agent_layer_coalescence() {
+        let capture = Arc::new(CaptureCoalescing::default());
+        let coalescer = Arc::new(ReadCoalescer::new());
+        coalescer.set_telemetry(capture.clone());
+        let first = {
+            let coalescer = Arc::clone(&coalescer);
+            tokio::spawn(async move {
+                coalescer
+                    .coalesce("key".to_string(), move || async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                        json("{\"ok\":true}")
+                    })
+                    .await
+            })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        let second = coalescer
+            .coalesce("key".to_string(), || async { json("{}") })
+            .await;
+        assert_eq!(second["ok"], true);
+        let _ = first.await.expect("producer joins");
+        assert_eq!(
+            *capture
+                .layers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            vec![GitLayer::Agent]
+        );
     }
 
     #[test]

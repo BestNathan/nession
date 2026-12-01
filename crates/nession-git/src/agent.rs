@@ -91,7 +91,9 @@ use crate::runtime::security::MAX_STATUS_BYTES;
 use crate::runtime::snapshot;
 use crate::runtime::status;
 use crate::runtime::worktrees;
-
+use crate::telemetry::{
+    GitOperation as TelemetryOperation, GitOutcome, GitTelemetry, NoopTelemetry, OperationGuard,
+};
 /// Resolves a Session identifier to its current working directory, or `None`
 /// when the session is unknown. Injected by the agent.
 ///
@@ -208,6 +210,8 @@ pub struct GitAgentExtension {
     availability: Arc<GitAvailabilityCache>,
     /// In-flight identical reads (#4456). Never a result cache.
     reads: ReadCoalescer,
+    /// Business/child observation hook (#4459). The default is the no-op.
+    telemetry: Arc<dyn GitTelemetry>,
 }
 
 /// How long a commit outcome is remembered, by request id.
@@ -244,6 +248,7 @@ struct PreparedTarget {
     fingerprint: String,
     execution: Arc<GitExecutionManager>,
     availability: Arc<GitAvailabilityCache>,
+    telemetry: Arc<dyn GitTelemetry>,
 }
 
 impl PreparedTarget {
@@ -252,6 +257,7 @@ impl PreparedTarget {
             .with_environment(self.environment.clone())
             .with_operation(operation)
             .with_availability(Arc::clone(&self.availability))
+            .with_telemetry(Arc::clone(&self.telemetry))
     }
 
     /// Admit one operation and bind it to a command.
@@ -306,6 +312,26 @@ impl GitAgentExtension {
             execution,
             availability: Arc::new(GitAvailabilityCache::new()),
             reads: ReadCoalescer::new(),
+            telemetry: Arc::new(NoopTelemetry),
+        }
+    }
+
+    /// Attach the Agent's metric adapter (#4459). Optional: without one the
+    /// provider behaves exactly as before.
+    pub fn with_telemetry(mut self, telemetry: Arc<dyn GitTelemetry>) -> Self {
+        self.telemetry = Arc::clone(&telemetry);
+        self.execution.set_telemetry(Arc::clone(&telemetry));
+        self.reads.set_telemetry(telemetry);
+        self
+    }
+
+    /// Report a mutation refusal that is a precondition conflict rather than a
+    /// generic error. Only the typed variant is interpreted; messages are
+    /// never parsed, so no repository text can reach a label.
+    fn record_mutation_failure(&self, failure: &mutate::MutationFailure) {
+        if let mutate::MutationFailure::RepositoryChanged(_) = failure {
+            self.telemetry
+                .mutation_conflict(crate::telemetry::GitReason::RepositoryChanged);
         }
     }
 
@@ -387,6 +413,7 @@ impl GitAgentExtension {
             fingerprint,
             execution: Arc::clone(&self.execution),
             availability: Arc::clone(&self.availability),
+            telemetry: Arc::clone(&self.telemetry),
         })
     }
 
@@ -462,7 +489,10 @@ impl GitAgentExtension {
         };
         match mutate::stage(&cmd, &root, &request.path, &request.expected_snapshot).await {
             Ok(state) => GitMutationResponseV1::Ok { data: state.into() },
-            Err(failure) => failure.into_response(),
+            Err(failure) => {
+                self.record_mutation_failure(&failure);
+                failure.into_response()
+            }
         }
     }
 
@@ -473,7 +503,10 @@ impl GitAgentExtension {
         };
         match mutate::unstage(&cmd, &root, &request.path, &request.expected_snapshot).await {
             Ok(state) => GitMutationResponseV1::Ok { data: state.into() },
-            Err(failure) => failure.into_response(),
+            Err(failure) => {
+                self.record_mutation_failure(&failure);
+                failure.into_response()
+            }
         }
     }
 
@@ -534,6 +567,9 @@ impl GitAgentExtension {
 
         let outcome =
             mutate::create_commit(&cmd, &root, &request.message, &request.expected_snapshot).await;
+        if let Err(failure) = &outcome {
+            self.record_mutation_failure(failure);
+        }
         // A refusal before Git ran is not an outcome to replay: the caller may
         // legitimately fix its state and retry with the same id. An attempt that
         // reached Git is, because a lost response must not repeat it — except a
@@ -950,6 +986,24 @@ async fn read_root(cmd: GitCmd, _request: RootRequestV1) -> Result<RootOkV1, Git
     })
 }
 
+/// The request-metric identity of one routed command (#4459).
+fn operation_for(command: &str) -> Option<TelemetryOperation> {
+    match command {
+        protocol::status::ID => Some(TelemetryOperation::Status),
+        protocol::diff::ID => Some(TelemetryOperation::Diff),
+        protocol::preview::ID => Some(TelemetryOperation::Preview),
+        protocol::root::ID => Some(TelemetryOperation::Root),
+        protocol::log::ID => Some(TelemetryOperation::Log),
+        protocol::commit::ID => Some(TelemetryOperation::Commit),
+        protocol::branches::ID => Some(TelemetryOperation::Branches),
+        protocol::worktrees::ID => Some(TelemetryOperation::Worktrees),
+        protocol::stage::ID => Some(TelemetryOperation::Stage),
+        protocol::unstage::ID => Some(TelemetryOperation::Unstage),
+        protocol::create_commit::ID => Some(TelemetryOperation::CreateCommit),
+        _ => None,
+    }
+}
+
 #[async_trait]
 impl AgentExtension for GitAgentExtension {
     fn name(&self) -> &'static str {
@@ -992,7 +1046,15 @@ impl AgentExtension for GitAgentExtension {
         // Matching on the contracts' ids rather than re-spelled strings: the
         // registry hands the wire over verbatim and the wire *is* the
         // ProtocolId, which is the relation asserted by the test module below.
-        match command {
+        //
+        // The request metric is emitted around this one dispatch point, so a
+        // new arm cannot forget it (#4459). A dropped/cancelled future reports
+        // `cancelled` from the guard; a typed failure is `error`.
+        let Some(operation) = operation_for(command) else {
+            anyhow::bail!("unknown git command: {command}");
+        };
+        let mut telemetry = OperationGuard::new(Arc::clone(&self.telemetry), operation);
+        let result = match command {
             protocol::status::ID => self.handle_status(payload).await,
             protocol::diff::ID => self.handle_diff(payload).await,
             protocol::preview::ID => self.handle_preview(payload).await,
@@ -1005,7 +1067,15 @@ impl AgentExtension for GitAgentExtension {
             protocol::unstage::ID => self.handle_unstage(payload).await,
             protocol::create_commit::ID => self.handle_create_commit(payload).await,
             other => anyhow::bail!("unknown git command: {other}"),
-        }
+        };
+        let outcome = match &result {
+            Ok(value) if value.get("state").and_then(Value::as_str) == Some("ok") => {
+                GitOutcome::Success
+            }
+            _ => GitOutcome::Error,
+        };
+        telemetry.finish(outcome);
+        result
     }
 }
 
@@ -1092,6 +1162,19 @@ mod tests {
         assert!(extension.name() == "git");
     }
 
+    /// #4459: every advertised unit has a bounded operation label, so the
+    /// request metric cannot silently lose an arm.
+    #[test]
+    fn every_advertised_type_has_a_telemetry_operation() {
+        for (wire, _) in contracts() {
+            assert!(
+                operation_for(wire).is_some(),
+                "`{wire}` has no operation label"
+            );
+        }
+        assert!(operation_for("git.nonexistent").is_none());
+    }
+
     /// The set `handle_command` matches, spelled once for the test above.
     ///
     /// A `match` cannot be introspected, so the arms are mirrored here — the
@@ -1145,6 +1228,7 @@ mod tests {
             fingerprint: fingerprint.to_string(),
             execution: GitExecutionManager::new(Default::default()),
             availability: Arc::new(GitAvailabilityCache::new()),
+            telemetry: Arc::new(NoopTelemetry),
         };
         let payload = serde_json::json!({"session": "s", "path": "a.txt"});
         let first = target("/repo/a", "env-a").coalescing_key("git.diff", 3, &payload);
