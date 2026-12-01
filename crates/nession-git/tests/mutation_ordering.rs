@@ -52,7 +52,13 @@ impl ExecutionContextResolver for ReplacingResolver {
 }
 
 fn replace_repository(root: &Path) -> Result<()> {
-    std::fs::remove_dir_all(root.join(".git"))?;
+    // Move the old checkout aside instead of deleting its `.git`: Linux
+    // filesystems reuse the just-freed inode for the replacement, which would
+    // make the physical identity accidentally identical. Keeping the old tree
+    // alive guarantees the new worktree/git-dir identity differs.
+    let displaced = root.with_extension("replaced");
+    std::fs::rename(root, &displaced)?;
+    std::fs::create_dir(root)?;
     let out = git_output(root, &["init", "--quiet"])?;
     ensure!(
         out.status.success(),

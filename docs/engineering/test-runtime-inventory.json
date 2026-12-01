@@ -5,7 +5,7 @@
   "summary": {
     "crates": 16,
     "entries": 2001,
-    "references": 1152,
+    "references": 1151,
     "unresolved": 0
   },
   "crates": [
@@ -14363,16 +14363,7 @@
     },
     {
       "file": "crates/nession-git/tests/mutation_ordering.rs",
-      "line": 55,
-      "kind": "delete",
-      "effect": "delete",
-      "disposition": "test-runtime-root",
-      "reference": "std::fs::remove_dir_all(root.join(\".git\"))?;",
-      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
-    },
-    {
-      "file": "crates/nession-git/tests/mutation_ordering.rs",
-      "line": 122,
+      "line": 128,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14381,7 +14372,7 @@
     },
     {
       "file": "crates/nession-git/tests/mutation_ordering.rs",
-      "line": 231,
+      "line": 237,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14390,7 +14381,7 @@
     },
     {
       "file": "crates/nession-git/tests/mutation_ordering.rs",
-      "line": 232,
+      "line": 238,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
