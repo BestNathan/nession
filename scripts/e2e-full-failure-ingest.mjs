@@ -208,6 +208,10 @@ function selfTest() {
   assert.equal(verify({...input,run:{...run,event:'workflow_dispatch',
     name:WORKFLOW_NAME,display_title:'Convergence Full main@'+sha}}).record.source.event,
     'workflow_dispatch','dynamic display_title authenticates a Main manual source');
+  assert.equal(verify({...input,run:{...run,event:'workflow_dispatch',
+    name:'Manual Admission main@'+sha,
+    display_title:'Manual Admission main@'+sha}}).record.source.event,
+    'workflow_dispatch','explicit manual admission is a trusted Main source');
   // The workflow guard is the first hop of the same policy. Keep it in parity
   // with the executable owner instead of silently dropping a route.
   const guard = fs.readFileSync(
@@ -220,6 +224,8 @@ function selfTest() {
     'workflow must not reject REST dynamic Main schedule names');
   assert.ok(guard.includes("format('Convergence Full main@{0}'"),
     'manual Main Full must be source-SHA bound in intake routing');
+  assert.ok(guard.includes("format('Manual Admission main@{0}'"),
+    'explicit manual admission must be source-SHA bound in intake routing');
   assert.ok(guard.includes('github.event.workflow_run.display_title == format('),
     'workflow guard must authenticate the REST display_title shape');
   // #3465 real regression: workflow_dispatch with default target_ref=main
@@ -235,6 +241,10 @@ function selfTest() {
   assert.ok(producer.includes(
     "github.event_name == 'workflow_dispatch' && inputs.target_ref == 'main' && inputs.target_sha == ''"),
     'manual Main default checkout must pin the same immutable dispatch SHA');
+  assert.ok(producer.includes("format('Manual Admission main@{0}', github.sha)"),
+    'explicit manual admission run-name must bind the dispatch SHA');
+  assert.ok(producer.includes("inputs.mode == 'admission'"),
+    'explicit manual admission must be an opt-in workflow mode');
   assert.ok(producer.includes("github.event_name == 'schedule'"),
     'Main schedule still pins the immutable event SHA');
   assert.ok(!/\n  push:\s*\n\s*branches: \[main\]/.test(producer),
@@ -257,6 +267,16 @@ function selfTest() {
       name:'Convergence Full staging@'+sha, display_title:'Convergence Full main@'+sha } },
     { ...input, run: { ...run, event:'workflow_dispatch',
       name:'Comment E2E #1 comment:2', display_title:'Comment E2E #1 comment:2' } },
+    // Explicit manual admission is Main-only and dispatch-SHA bound.
+    { ...input, run: { ...run, event:'workflow_dispatch',
+      name:'Manual Admission staging@'+sha,
+      display_title:'Manual Admission staging@'+sha } },
+    { ...input, run: { ...run, event:'workflow_dispatch',
+      name:'Manual Admission main@'+'c'.repeat(40),
+      display_title:'Manual Admission main@'+'c'.repeat(40) } },
+    { ...input, run: { ...run, event:'workflow_dispatch',
+      name:'Manual Admission main@'+sha,
+      display_title:'Convergence Full main@'+sha } },
     { ...input, run: { ...run, head_sha: 'c'.repeat(40) } },
     { ...input, archiveSha256: '0'.repeat(64) },
     { ...input, artifacts: { artifacts: [{ ...artifact, workflow_run: { id: 999, head_sha: sha } }] } },
@@ -266,6 +286,10 @@ function selfTest() {
   // Admission-only classification: the failed scheduled run exposes a skipped
   // `full` job and no artifact, so it is a non-test failure, never a Bug/Pass.
   assert.equal(classifyFailureSource(run, { jobs: [job] }).classification, 'test_failure');
+  assert.equal(classifyFailureSource({ ...run, event: 'workflow_dispatch',
+    name: 'Manual Admission main@'+sha,
+    display_title: 'Manual Admission main@'+sha },
+    { jobs: [job] }).classification, 'test_failure');
   assert.equal(classifyFailureSource({ ...run, event: 'workflow_dispatch',
     name: 'Convergence Full main@'+sha, display_title: 'Convergence Full main@'+sha },
     { jobs: [{ ...job, conclusion: 'skipped' }] }).classification, 'admission_only');
