@@ -1,6 +1,6 @@
 ---
 name: nession
-description: Diagnose a Nession failure by finding the boundary that actually broke: how to connect and authenticate, the six stable tool error kinds and what each one means for a retry, the verbatim refusals you will see, and the safe recovery order.
+description: Diagnose a Nession failure by finding the boundary that actually broke: how to connect and authenticate, the seven stable tool error kinds and what each one means for a retry, the verbatim refusals you will see, and the safe recovery order.
 ---
 
 # Troubleshooting
@@ -27,7 +27,7 @@ Skipping step 1 is what turns a stale token into a deleted Session.
 | Host rejected | host allowlist | the `Host` header is not in the derived or configured list; a public ingress must state `allowed_hosts` explicitly |
 | Connects, but a Tool errors | catalog/target | the endpoint is fine; go read state |
 
-## The six stable error kinds
+## The seven stable error kinds
 
 A failed Tool call returns a structured refusal, not a transport failure:
 
@@ -41,11 +41,20 @@ carries a different retry decision:
 | `kind` | Meaning | Retry? |
 |---|---|---|
 | `invalid_argument` | the arguments do not satisfy the Tool's contract | no — fix the arguments |
-| `not_found` | the named target does not exist / is not advertised | no — re-discover the target |
+| `not_found` | the named resource (or the target of a baseline `nession_agent_*` Tool) does not exist | no — re-discover the target |
 | `unavailable` | the target exists but cannot answer right now | yes, after the condition clears |
+| `unsupported` | the named contributed-Tool target cannot serve this Tool under the approved public contract | no — name a compatible target or wait for an approved upgrade |
 | `timeout` | the deadline passed **without an answer** | **inspect state first** |
 | `conflict` | your view is stale: a revision or Session incarnation changed | no — re-read, then decide |
 | `backend` | the owner refused, or answered outside its contract | depends on the message |
+
+`unsupported` carries a stable `reason`: `tool_not_advertised` (the target did
+not claim the name), `tool_contract_incompatible` (same name, different
+semantic input/output/routing/owner contract), `manifest_unvalidated` (no
+validated manifest for that target), `tool_retired` (the owner retired the
+name), or `tool_not_approved` (a foreign owner claimed a public name). It is a
+per-target capability answer, never a missing resource: do not retry it against
+the same target, and never treat it as `not_found`.
 
 An unrecognized wire spelling is classified `backend` — never a success and never
 silently dropped. So a `backend` refusal can mean "the owner said no" *or* "the
@@ -80,18 +89,39 @@ condition: the endpoint is at its concurrency bound (`max_concurrent_calls`, def
 
 **Manifest and routing.**
 
-- "Agent '{id}' advertises no validated MCP Tool manifest" — the Agent exists but
-  never advertised the capability, so its Tool is unroutable.
-- "Agent '{id}' does not advertise contributed Tool `{tool}`" — the Tool is not in
-  that Agent's validated manifest.
-- "Agent '{id}' is not in the registry" — `not_found`, the Agent is gone.
-- "Agent '{id}' is offline" — `unavailable`. The capability stays advertised and will
-  answer when the Agent returns; an offline Agent is a connectivity state, not a
-  removed one. The status vocabulary also carries `degraded`, which this build
-  projects but does not currently produce, so treat `offline` as the state you will
-  actually observe.
-- "Agent '{id}' disconnected before answering" / "did not answer `{tool}` in time" —
-  the owner vanished mid-call or exceeded its own deadline.
+- "Agent '{id}' advertised an MCP Tool manifest this Server could not validate" —
+  `unsupported` (`manifest_unvalidated`); the Agent itself still registered and
+  serves its Sessions, but its contributed Tools are unroutable.
+- "Agent '{id}' cannot serve `{tool}` under the approved contract (…)" —
+  `unsupported`; the parenthesized target state and the `reason` say whether the
+  Tool is not advertised by that target (`tool_not_advertised`) or advertised
+  with a different semantic contract (`tool_contract_incompatible`). This is a
+  per-target capability refusal, not a missing resource.
+- "Agent '{id}' is not in the registry" — for a **contributed Tool** call this is
+  `unavailable` (`agent_unknown`); the baseline `nession_agent_*` route, which
+  uses a different owner, still reports `not_found` for an unknown Agent. Check
+  which Tool you called before interpreting the kind.
+- "Agent '{id}' is offline" — `unavailable` (`agent_offline`). The capability stays
+  advertised and will answer when the Agent returns; an offline Agent is a
+  connectivity state, not a removed one. The status vocabulary also carries
+  `degraded`, which this build projects but does not currently produce, so treat
+  `offline` as the state you will actually observe.
+- "Agent '{id}' has no control connection to receive `{tool}`" — `unavailable`
+  (`agent_unavailable`); the target is registered but its channel is gone.
+- "Agent '{id}' replaced the registration that advertised `{tool}` before the
+  call was dispatched; it was not executed" — `unavailable`
+  (`capability_generation_changed`); re-read the target's capability and decide,
+  and never assume a mutation happened.
+- "Agent '{id}' disconnected before answering" — `unavailable`; "Agent '{id}' did
+  not answer `{tool}` in time" — `timeout`. The owner vanished mid-call or
+  exceeded its deadline; inspect state before retrying, and never replay a
+  mutation blindly.
+- "MCP Tool `{tool}` has been retired by its owner and is never routed" —
+  `unsupported` (`tool_retired`); the name must not return to service through an
+  old Agent's manifest.
+- "MCP Tool `{tool}` is not in the approved public catalog" — `unsupported`
+  (`tool_not_approved`); only the source-pinned owner inventory can approve a
+  public name.
 - "MCP Tool manifest version {n} is not supported by this host" — a version mismatch
   between a peer and this build: upgrade the older side rather than guessing.
 
@@ -146,17 +176,20 @@ revision — not the token.
 
 ## Provenance and version scope
 
-Verified against `17243f7f1` on `main` (workspace version `1.1.0`) at:
+Verified against workspace version `1.2.0` (`Cargo.toml:23`), newest observed
+release tag `v1.2.0`, at:
 `crates/nession-mcp/src/error.rs` (`ToolErrorKind::as_str`, `from_wire`),
 `crates/nession-mcp/src/service.rs` (the stable result shape,
 `execution_timeout`, the saturation and credential-refusal log lines,
 the Skills refusals), `crates/nession-mcp/src/backend.rs`,
-`crates/nession-mcp/src/provider.rs` and `crates/nession-mcp/src/remote.rs`
+`crates/nession-mcp/src/provider.rs`, `crates/nession-mcp/src/remote.rs` and
+`crates/nession-mcp/src/distributed.rs`
 (routing refusals), `crates/nession-mcp/src/catalog.rs`
 (`UnsupportedManifest`), `crates/nession-claude-code/src/tools/mod.rs`
 (`validate_target` messages), `crates/nession-server/src/server/extension_tools.rs`
-(per-Agent manifest and liveness refusals), `crates/nession-agent/src/server/mcp.rs`
-and `crates/nession-mcp/src/standalone.rs` (the standalone cluster message), and
+(per-Agent manifest, capability and liveness refusals, `#4825`), and
+`crates/nession-agent/src/server/mcp.rs` and
+`crates/nession-mcp/src/standalone.rs` (the standalone cluster message), and
 `crates/nession-common/src/{config.rs,paths.rs,logging.rs}` (startup refusals, log
 and runtime layout). Quoted strings are verbatim from this build; a later release
 may reword them, so match on `kind` rather than on prose.
