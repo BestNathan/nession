@@ -1,12 +1,12 @@
 ---
 title: "Git capability local repository and read-only GitHub hosting context ownership"
-description: "One Git capability with two providers: nession-git owns GitCmd, the bounded query execution budget and read coalescing, local mutation preconditions and repository resource ordering, nession-github owns typed read-only GitHub identity/client/auth/failures, and the Workspace groups Repository and GitHub without a second capability or Git Peek"
+description: "One Git capability with two providers: nession-git owns GitCmd, the bounded query execution budget, read coalescing, local mutation preconditions and repository resource ordering under demand-only freshness, nession-github owns typed read-only GitHub identity/client/auth/failures, execution telemetry uses the existing runtime metrics owner with bounded labels and an exact-head baseline, and the Workspace groups Repository and GitHub without a second capability or Git Peek"
 topic: web
-categories: ["git", "github", "architecture", "ownership", "protocol", "security", "read-only", "web", "mutation", "concurrency", "safety", "performance"]
+categories: ["git", "github", "architecture", "ownership", "protocol", "security", "read-only", "web", "mutation", "concurrency", "safety", "performance", "telemetry", "freshness"]
 status: verified
 created_at: 2026-11-11T18:25:00Z
-updated_at: 2026-12-01T22:45:00Z
-sources: ["https://github.com/BestNathan/nession/issues/1290", "https://github.com/BestNathan/nession/pull/3317", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/docs/architecture/git-capability.md", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-github/src/runtime/client.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-github/src/runtime/remote.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-github/src/agent.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-git/src/runtime/context.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/web/src/capabilities/git/components/GitWorkspace.tsx", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/web/src/capabilities/git/components/GithubHostingView.tsx", "https://github.com/BestNathan/nession/issues/4458", "https://github.com/BestNathan/nession/pull/4834", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/docs/architecture/git-capability.md", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/crates/nession-git/src/runtime/snapshot.rs", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/crates/nession-git/src/runtime/mutate.rs", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/crates/nession-git/src/agent.rs", "https://github.com/BestNathan/nession/issues/4456", "https://github.com/BestNathan/nession/pull/4839", "https://github.com/BestNathan/nession/pull/4857", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/docs/architecture/git-capability.md", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-git/src/runtime/execution.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-git/src/runtime/coalesce.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-git/src/runtime/availability.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-git/src/agent.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-git/src/runtime/cmd.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-git/src/runtime/context.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/web/src/capabilities/git/requestFlight.ts"]
+updated_at: 2026-12-01T23:04:58Z
+sources: ["https://github.com/BestNathan/nession/issues/1290", "https://github.com/BestNathan/nession/pull/3317", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/docs/architecture/git-capability.md", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-github/src/runtime/client.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-github/src/runtime/remote.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-github/src/agent.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-git/src/runtime/context.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/web/src/capabilities/git/components/GitWorkspace.tsx", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/web/src/capabilities/git/components/GithubHostingView.tsx", "https://github.com/BestNathan/nession/issues/4458", "https://github.com/BestNathan/nession/pull/4834", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/docs/architecture/git-capability.md", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/crates/nession-git/src/runtime/snapshot.rs", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/crates/nession-git/src/runtime/mutate.rs", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/crates/nession-git/src/agent.rs", "https://github.com/BestNathan/nession/issues/4456", "https://github.com/BestNathan/nession/pull/4839", "https://github.com/BestNathan/nession/pull/4857", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/docs/architecture/git-capability.md", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-git/src/runtime/execution.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-git/src/runtime/coalesce.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-git/src/runtime/availability.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-git/src/agent.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-git/src/runtime/cmd.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-git/src/runtime/context.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/web/src/capabilities/git/requestFlight.ts", "https://github.com/BestNathan/nession/issues/4455", "https://github.com/BestNathan/nession/pull/4838", "https://github.com/BestNathan/nession/issues/4459", "https://github.com/BestNathan/nession/pull/4836", "https://github.com/BestNathan/nession/pull/4855", "https://github.com/BestNathan/nession/pull/4856", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-runtime/src/metrics.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-runtime/assets/git-capability-dashboards.json", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-agent/src/git_telemetry.rs", "https://github.com/BestNathan/nession/blob/4570dd36783f41ca90f981d324788f11ec8eab5a/crates/nession-agent/tests/integration/git_telemetry.rs"]
 ---
 
 # Git capability local repository and read-only GitHub hosting context ownership
@@ -141,6 +141,59 @@ completion publishes only the current target/generation/request, an unmount
 suppresses the trailing read, and an adopted mutation post-state wins. There is
 no persistent result cache and no synthetic Git event.
 
+## Demand-only freshness (#4455)
+
+Git is query-oriented, not a Stream. The always-on invalidation path is retired:
+the Agent no longer starts a per-Session repository watcher, the Server no
+longer fans a Git-only notification out to every Web connection, and Web no
+longer owns an invalidation subscription/epoch. A Git depth reads when it is
+opened, when the target changes, on explicit Refresh, when a visible target
+reconnects, and after a Nession-owned mutation; hidden/unmounted depths issue no
+request and there is no interval polling or filesystem watcher.
+
+A new Agent emits no legacy `agent.git.invalidated` wire. The retained
+`server.agent.git-invalidated` input is authenticated and discarded without
+fanout during the documented compatibility window, and its discard count is not
+an emitted metric (unavailable, not zero). A terminal-side change becomes
+visible at the next explicit read; the capability does not claim live freshness.
+Known-good data stays visible with an honest refresh/error state.
+
+## Execution telemetry and baseline (#4459)
+
+Telemetry uses the existing runtime owner, `nession_runtime::metrics`
+(#975/#4437): one versioned catalog, closed label enums and an optional sink
+that never blocks the request path. There is no second exporter, Git-only
+control channel or dashboard service. Git business metrics supplement Protocol
+Unit and WS runtime metrics rather than duplicating frame totals.
+
+The bounded families are: request count/duration by operation and result; child
+invocation count/active/duration by command class and result; admission
+rejections by reason; coalesced queries by layer; mutation conflicts by reason;
+and GitHub cache/API operations with result and duration. Labels are enums only:
+operation, command class, layer, result and reason. A Session/Agent/request id,
+repository or path, argv, remote URL, branch, token or arbitrary error string
+cannot become a label. Provider crates emit closed-enum events through their own
+observer seam; the Agent adapter is the only translation into the runtime labels.
+
+Emitters are the real owners: the Git/GitHub request dispatch guards, the single
+`GitCmd` spawn owner (including timeout and cancellation settlement), the
+Package B execution budget (`overload`/`deadline`), its read coalescer (Agent
+layer joins), the typed Package D mutation failures (repository_changed,
+stale_precondition, external_change, missing_identity, unsupported), and the
+GitHub auth-scoped cache/client. The dashboard inventory at
+`crates/nession-runtime/assets/git-capability-dashboards.json` is validated
+against the catalog, pins each metric's bounded `group_by` labels and declares
+`absent_series: unavailable`: no series is unavailable, not a measured zero.
+
+The exact-head fixture in
+`crates/nession-agent/tests/integration/git_telemetry.rs` exercises real provider
+paths and proves success/error/timeout/cancellation, a real saturated budget,
+real coalescing, cache hit/miss, the typed conflict counter, a settled active
+gauge and identifier-free labels. Its controlled baseline report carries the
+exact event PR-head SHA, Run/job identity and runner, sample counts, units,
+p50/p95, the retired-wire zero and an explicit available-vs-unavailable
+distinction. Numbers are controlled-fixture measurements, not a production SLO.
+
 ## Read-only GitHub v1
 
 Six independently versioned units answer the hosting questions:
@@ -237,6 +290,21 @@ admitted by the read allowlist, and `exit status: 1` matched as a substring of
 assertions) at that head (run 46741316485). The pinned 30-cold/30-warm fixture
 measurements record runner, toolchain, sample counts and p50/p95 command
 counts; they are device-local evidence, not production SLO claims.
+
+Demand-only freshness is [#4455](https://github.com/BestNathan/nession/issues/4455),
+PR [#4838](https://github.com/BestNathan/nession/pull/4838), merged to staging at
+`15f2a857a`; the pre-removal baseline was pinned at `5758f9340` and the
+controlled report records the retired wire as zero afterward.
+
+Execution telemetry is [#4459](https://github.com/BestNathan/nession/issues/4459),
+PRs [#4836](https://github.com/BestNathan/nession/pull/4836),
+[#4855](https://github.com/BestNathan/nession/pull/4855) and
+[#4856](https://github.com/BestNathan/nession/pull/4856), merged to staging at
+`fcc38577158de11f03eca472a83834e003907d40`. SC-01/02/03 passed at final PR head
+`b7429fcccd1802f2c16a6d0c358b1ad8200de731` (Acceptance run 46751955303), with
+exact-head Quality run 46747474444 and a green staging GHCR/artifacts/E2E/ACR
+lane. Knowledge publication follows the trusted ledger; this article is the
+aligned source, not a second acceptance record.
 
 The client was proven against a local HTTP fixture server, not a live GitHub
 account. Enterprise identity/auth, proxy support, comments, PR files/reviews and

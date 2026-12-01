@@ -456,7 +456,7 @@
       },
       {
         "title": "Git capability local repository and read-only GitHub hosting context ownership",
-        "description": "One Git capability with two providers: nession-git owns GitCmd, the bounded query execution budget and read coalescing, local mutation preconditions and repository resource ordering, nession-github owns typed read-only GitHub identity/client/auth/failures, and the Workspace groups Repository and GitHub without a second capability or Git Peek",
+        "description": "One Git capability with two providers: nession-git owns GitCmd, the bounded query execution budget, read coalescing, local mutation preconditions and repository resource ordering under demand-only freshness, nession-github owns typed read-only GitHub identity/client/auth/failures, execution telemetry uses the existing runtime metrics owner with bounded labels and an exact-head baseline, and the Workspace groups Repository and GitHub without a second capability or Git Peek",
         "path": "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md",
         "status": "verified",
         "categories": [
@@ -471,9 +471,11 @@
           "mutation",
           "concurrency",
           "safety",
-          "performance"
+          "performance",
+          "telemetry",
+          "freshness"
         ],
-        "updated_at": "2026-12-01T22:45:00Z"
+        "updated_at": "2026-12-01T23:04:58Z"
       },
       {
         "title": "Git Changes read-only worktree preview and repository-scoped file read authority",
@@ -742,6 +744,9 @@
       "topics/web/files-capability-identity-creation-context-and-safe-mutation-ownership.md",
       "topics/web/git-changes-read-only-worktree-preview-and-repository-scoped-file-read-authority.md"
     ],
+    "freshness": [
+      "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md"
+    ],
     "git": [
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md",
       "topics/web/git-changes-read-only-worktree-preview-and-repository-scoped-file-read-authority.md"
@@ -972,7 +977,8 @@
       "topics/engineering/websocket-stream-delivery-and-recovery.md"
     ],
     "telemetry": [
-      "topics/engineering/websocket-runtime-observability-and-reliability.md"
+      "topics/engineering/websocket-runtime-observability-and-reliability.md",
+      "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md"
     ],
     "terminal": [
       "topics/app/app-mobile-spatial-navigation-and-terminal-touch-ownership.md",

@@ -1276,3 +1276,10 @@
 - Categories: git, github, architecture, ownership, protocol, security, read-only, web, mutation, concurrency, safety, performance
 - Reason: Record #4456's bounded query execution budget, absolute operation deadline, coalesced reads, status-free identity, diff v3 and the #4857 review fixes
 - Source: https://github.com/BestNathan/nession/pull/4839
+
+## 2026-12-01T23:04:58Z | update | Git capability local repository and read-only GitHub hosting context ownership
+- Path: topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md
+- Topic: web
+- Categories: git, github, architecture, ownership, protocol, security, read-only, web, mutation, concurrency, safety, performance, telemetry, freshness
+- Reason: Add demand-only freshness/retired invalidation and the Package E telemetry contract/baseline with bounded labels, unavailable-vs-zero semantics and exact-SHA evidence
+- Source: https://github.com/BestNathan/nession/issues/4459
