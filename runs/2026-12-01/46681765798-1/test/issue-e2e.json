@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "8ed29f6ccfa097516a247152a720c9acc2f90bbc",
+  "run_id": 46681765798,
+  "run_attempt": 1,
+  "plan_digest": "bea266beef8577585d60cbdb648efb9e152fd13d2fa2ae69ce46d9c37284bb78",
+  "artifact_digest": "sha256:063333e9e885fc4e70f22af9d787d88a51f48f44b843e0614583cc9e124584c1",
+  "results": [
+    {
+      "id": "git-github-context",
+      "result": "Pass",
+      "discovered": 9,
+      "passed": 9,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 68
+    }
+  ]
+}
