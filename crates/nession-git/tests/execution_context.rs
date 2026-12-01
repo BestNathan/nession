@@ -44,10 +44,14 @@ fn repository() -> tempfile::TempDir {
 }
 
 fn native(instance: &str, workdir: &Path) -> SessionExecution {
+    native_pane(instance, "%3", workdir)
+}
+
+fn native_pane(instance: &str, pane: &str, workdir: &Path) -> SessionExecution {
     SessionExecution::new(
         "agent1:dev",
         instance,
-        "%3",
+        pane,
         Some(4242),
         ExecutionBackend::Native,
         workdir,
@@ -134,6 +138,24 @@ async fn a_read_whose_execution_changed_before_publishing_is_refused() {
     let resolver = Arc::new(SequenceResolver::new(vec![
         native("instance-1", dir.path()),
         native("instance-2", dir.path()),
+    ]));
+    let response = extension(resolver)
+        .handle_command("git.status", json!({"session": "agent1:dev"}))
+        .await
+        .unwrap();
+    assert_eq!(response["state"], "unavailable", "{response}");
+    assert_eq!(
+        response["reason"], "execution_context_changed",
+        "{response}"
+    );
+}
+
+#[tokio::test]
+async fn a_pane_generation_change_within_one_instance_is_refused() {
+    let dir = repository();
+    let resolver = Arc::new(SequenceResolver::new(vec![
+        native_pane("instance-1", "%3", dir.path()),
+        native_pane("instance-1", "%4", dir.path()),
     ]));
     let response = extension(resolver)
         .handle_command("git.status", json!({"session": "agent1:dev"}))

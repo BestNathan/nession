@@ -165,6 +165,12 @@ impl RepositoryFileIdentity {
 /// namespace. Device/inode make the identity survive a path alias; where the
 /// platform has no stable identity the canonical path is the fallback. The
 /// index file identity is the reviewed-index/path building block (#4458).
+///
+/// This host-view identity is the **Native** execution's identity. A future
+/// in-Sandbox executor must supply identity discovered *inside* the execution
+/// before Sandbox mutation support is enabled; until then `GitCmd::bind`
+/// refuses Sandbox contexts, so two Sandboxes that both use `/workspace` can
+/// never reach this key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RepositoryResourceIdentity {
     pub worktree: PathIdentity,
@@ -431,13 +437,16 @@ pub fn parse_remotes(text: &str) -> Vec<GitRemote> {
     remotes
 }
 
-/// Remove userinfo from a remote URL before it participates in a key.
+/// Remove userinfo, query and fragment from a remote URL before it
+/// participates in a key or a redacted diagnostic.
 ///
-/// `https://user:token@host/path` → `https://host/path`; the scp-like
-/// `user@host:path` → `host:path`. This is deliberately conservative: a value
-/// that cannot be recognised is returned unchanged, but it is only used for a
-/// digest, never displayed.
+/// `https://user:token@host/path?access_token=secret` →
+/// `https://host/path`; the scp-like `user@host:path` → `host:path`. Query
+/// parameters are dropped because tokens commonly ride there (`?access_token=`,
+/// `#token`), and the remaining host/path is the identity a key needs. A value
+/// that cannot be recognised is returned unchanged.
 fn credential_stripped(url: &str) -> String {
+    let url = url.split(['?', '#']).next().unwrap_or(url);
     if let Some(scheme_end) = url.find("://") {
         let authority_start = scheme_end + 3;
         let authority_end = url[authority_start..]
@@ -640,18 +649,28 @@ mod tests {
             credential_stripped("https://github.com/o/r.git"),
             "https://github.com/o/r.git"
         );
+        assert_eq!(
+            credential_stripped("https://github.com/o/r.git?access_token=SECRET"),
+            "https://github.com/o/r.git"
+        );
+        assert_eq!(
+            credential_stripped("https://user:token@github.com/o/r.git#SECRET"),
+            "https://github.com/o/r.git"
+        );
     }
 
     #[test]
     fn debug_output_redacts_credentials_in_remote_urls() {
         let remote = GitRemote {
             name: "origin".to_string(),
-            fetch_url: "https://user:secret-token@github.com/o/r.git".to_string(),
+            fetch_url: "https://user:secret-token@github.com/o/r.git?access_token=query-secret"
+                .to_string(),
             push_url: "git@github.com:o/r.git".to_string(),
         };
         let debug = format!("{remote:?}");
         assert!(debug.contains("origin"));
         assert!(!debug.contains("secret-token"));
+        assert!(!debug.contains("query-secret"));
         assert!(!debug.contains("user:"));
     }
 

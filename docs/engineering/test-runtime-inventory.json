@@ -115,7 +115,7 @@
       "file": "crates/nession-agent/src/git_execution.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 234
+      "line": 247
     },
     {
       "file": "crates/nession-agent/src/identity.rs",
@@ -1633,7 +1633,7 @@
       "file": "crates/nession-git/src/runtime/context.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 476
+      "line": 485
     },
     {
       "file": "crates/nession-git/src/runtime/diff.rs",
@@ -1711,7 +1711,7 @@
       "file": "crates/nession-github/src/agent.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 503
+      "line": 544
     },
     {
       "file": "crates/nession-github/src/lib.rs",
@@ -14020,7 +14020,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/context.rs",
-      "line": 501,
+      "line": 510,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14128,7 +14128,7 @@
     },
     {
       "file": "crates/nession-github/src/agent.rs",
-      "line": 667,
+      "line": 815,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

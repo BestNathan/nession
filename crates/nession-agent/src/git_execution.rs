@@ -21,6 +21,19 @@
 //!   its visible path is exactly the fallback #4457 forbids.
 //! - A verified Sandbox execution resolves to the Sandbox backend; `GitCmd`
 //!   refuses to bind it until an approved in-Sandbox executor exists.
+//!
+//! ## Classification authority and its limit
+//!
+//! The Pane-keyed durable execution record owned by
+//! [`crate::sandbox_runtime::SandboxRuntime`] (#3124) decides whether the
+//! active Pane is inside a verified execution. A Pane with no tracked record is
+//! Native, which is also how the Sandbox context capability classifies it.
+//! Known limitation: if that owner cannot be observed (poisoned in-process map,
+//! failed startup reconciliation) or Sandbox Panes outlive an Agent restart
+//! without their records, absence of a record cannot be distinguished from
+//! "not tracked". A strict fix needs a fallible classification API from the
+//! Sandbox owner; this module deliberately does not add a second probe or a
+//! guessed launcher check.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
