@@ -262,18 +262,15 @@ impl GitCmd {
         self.execution.as_ref()
     }
 
-    /// Apply this Session's explicit Environment Binding values to the child
-    /// (#4080).
+    /// Apply explicit environment overrides to an unbound command, for the
+    /// crate's own construction tests.
     ///
-    /// These are overrides, not a replacement environment: every other
-    /// variable is inherited from the Agent as before. They are applied ahead
-    /// of the module's fixed rules, so the repository variables scrubbed
-    /// below and Nession's forced prompt/locale policy still win — a Session
-    /// binding cannot redirect the repository a read-only call addresses.
-    pub fn with_environment(
-        mut self,
-        environment: std::collections::BTreeMap<String, String>,
-    ) -> Self {
+    /// A provider must not use this: a bound command's environment is part of
+    /// the [`SessionExecution`] its generation covers, and mutating it here
+    /// would let the child see a value the authorized context never named.
+    /// `GitCmd::bind` is the only production path that carries Session values.
+    #[cfg(test)]
+    fn with_environment(mut self, environment: std::collections::BTreeMap<String, String>) -> Self {
         self.environment = environment;
         self
     }
