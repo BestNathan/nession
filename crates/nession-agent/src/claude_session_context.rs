@@ -6,8 +6,8 @@
 //!
 //! ## The session id is normalised the same way git's resolver normalises it
 //!
-//! [`extract_session_name`] turns `agent:name` into `name`, and
-//! `git_workdir.rs` uses it for exactly this. Using it here too is not tidiness:
+//! [`extract_session_name`] turns `agent:name` into `name`, and every
+//! Session-addressed provider uses it. Using it here too is not tidiness:
 //! if this file normalised differently, a conversation request and a git request
 //! carrying the same id would address *different sessions*, and the capability
 //! would show one session's Claude conversation beside another's repository —

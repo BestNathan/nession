@@ -31,6 +31,15 @@ agent_id: string,
  */
 tool: string, 
 /**
+ * The approved public contract the caller expects this target to serve
+ * (#4825).
+ *
+ * Optional and additive: a pre-#4825 peer ignores it, and a new target
+ * that receives it refuses a changed contract before executing. The
+ * Server's own manifest comparison remains authoritative for the route.
+ */
+contract?: string | null, 
+/**
  * The Tool's arguments, validated by its owner.
  */
 arguments: unknown, };
@@ -53,6 +62,11 @@ export type McpToolCallError = {
  */
 kind: string, 
 /**
+ * A stable bounded reason for an `unsupported` refusal (#4825), e.g.
+ * `tool_contract_incompatible` or `tool_not_advertised`.
+ */
+reason?: string | null, 
+/**
  * The owner's message; never contains a credential.
  */
 message: string, };
@@ -69,6 +83,15 @@ agent_id: string,
  * The contributed Tool name.
  */
 tool: string, 
+/**
+ * The approved public contract the caller expects this target to serve
+ * (#4825).
+ *
+ * Optional and additive: a pre-#4825 peer ignores it, and a new target
+ * that receives it refuses a changed contract before executing. The
+ * Server's own manifest comparison remains authoritative for the route.
+ */
+contract?: string | null, 
 /**
  * The Tool's arguments, validated by its owner.
  */

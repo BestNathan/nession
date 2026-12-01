@@ -1,6 +1,6 @@
 ---
 name: nession
-description: Nession's component model for an MCP caller — what the Server owns, what each Agent owns, where Sessions, Projects and environments live, how the shared MCP layer serves three hosting modes with one contract, and which parts of the product model are shipped in 1.1.0 versus the 1.x design target.
+description: Nession's component model for an MCP caller — what the Server owns, what each Agent owns, where Sessions, Projects and environments live, how the shared MCP layer serves three hosting modes with one contract, and which parts of the product model are shipped in 1.2.0 versus the 1.x design target.
 ---
 
 # Architecture
@@ -95,10 +95,16 @@ Two consequences worth internalising:
 An Extension registered on an Agent can contribute MCP Tools
 (`crates/nession-mcp/src/provider.rs:1-34`). Contributions are composed into one
 immutable catalog generation with the baseline Tools, and only an explicit host
-reconfiguration changes that generation
+reconfiguration — including a change to the advertised canonical name set —
+changes that generation; an Agent reconnecting, going idle, or merely becoming
+compatible/incompatible with a Tool is not a catalog event
 (`crates/nession-mcp/src/catalog.rs:1-21`). A contributed Tool is required to
 carry a **mandatory top-level `agent_id` string argument** — otherwise it cannot
 enter the catalog at all (`crates/nession-mcp/src/catalog.rs:82-91,138-152`).
+Each public Tool name has one source-pinned canonical contract; a target either
+serves that contract or the call is refused with an explicit `unsupported`
+target answer, never by publishing a different schema or falling back to another
+Agent (`crates/nession-mcp/src/canonical.rs`; `docs/architecture/mcp.md:491-572`).
 An Extension's capability set is published to the Server as a typed Tool manifest
 that declares its owner and version
 (`crates/nession-protocol/src/contracts/mcp/v1.rs:69-105`;
@@ -111,12 +117,12 @@ re-verify and cache those exact bytes over the internal capability-distribution
 lanes, so a host needs no capability-specific build and no source checkout. See
 `references/mcp.md`.
 
-## Shipped in 1.1.0 versus the 1.x target
+## Shipped in 1.2.0 versus the 1.x target
 
 `PRODUCT.md:11-15` defines two product generations and states plainly that the
 1.x line is "**In development**; target, not a released product claim", and that
 "the repository can continue shipping 0.x releases while designing and building
-1.x". Workspace version here is `1.1.0` (`Cargo.toml:23`), newest tag `v1.1.0`.
+1.x". Workspace version here is `1.2.0` (`Cargo.toml:23`), newest tag `v1.2.0`.
 
 **Shipped today** (this endpoint can be relied on for all of it):
 
@@ -163,16 +169,18 @@ lanes, so a host needs no capability-specific build and no source checkout. See
 
 ## Provenance and version scope
 
-Read in the Nession repository (`main`, after the `#4768` distribution work):
-`crates/nession-mcp/src/lib.rs`, `backend.rs`, `catalog.rs`, `provider.rs`,
-`skills.rs`, `remote.rs`, `standalone.rs`, `error.rs`, `tools/mod.rs`,
-`crates/nession-server/src/server/{extension_tools,skill_distribution}.rs`,
+Read in the Nession repository (`main`, after the `#4768` distribution work and
+the `#4825` per-Agent capability work):
+`crates/nession-mcp/src/lib.rs`, `backend.rs`, `catalog.rs`, `canonical.rs`,
+`provider.rs`, `skills.rs`, `remote.rs`, `standalone.rs`, `error.rs`,
+`tools/mod.rs`, `crates/nession-server/src/server/{extension_tools,skill_distribution}.rs`,
 `crates/nession-protocol/src/contracts/mcp/v1.rs`,
 `crates/nession-agent/src/server/mcp.rs`, `docs/architecture/mcp.md`,
 `docs/design/product-model.md`, `PRODUCT.md`, `VISION.md`, `Cargo.toml`.
 
-Version verified against: workspace version `1.1.0` (`Cargo.toml:23`), newest
-observed release tag `v1.1.0`. The seventeen-baseline Tool set and the Skills
-surface described here are the ones in this build; the 1.x product-generation
-statements are `PRODUCT.md:12` and `docs/design/product-model.md:170-172`
-verbatim targets, not released-product claims.
+Version verified against: workspace version `1.2.0` (`Cargo.toml:23`), newest
+observed release tag `v1.2.0`. The seventeen-baseline Tool set, the canonical
+owner catalog and the Skills surface described here are the ones in this build;
+the 1.x product-generation statements are `PRODUCT.md:12` and
+`docs/design/product-model.md:170-172` verbatim targets, not released-product
+claims.

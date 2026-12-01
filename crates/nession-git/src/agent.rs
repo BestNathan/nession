@@ -32,33 +32,36 @@
 //!
 //! ## Reads are coalesced and budgeted; mutations only ordered (#4456)
 //!
-//! Every read first resolves the target (workdir + explicit environment), then
-//! joins an in-flight group keyed by that resolved context, the unit, its
-//! version and the normalized parameters. Identical concurrent reads share one
-//! execution; different contexts never share. The shared execution holds one
-//! [`GitOperation`](crate::runtime::execution::GitOperation) — its absolute
-//! deadline covers queueing and every subprocess — and `GitCmd` acquires the
-//! Agent's bounded process slots for each child.
+//! Every read first resolves the target (execution + explicit environment),
+//! then joins an in-flight group keyed by that resolved generation, the unit,
+//! its version and the normalized parameters. Identical concurrent reads share
+//! one execution; different contexts never share. The shared execution holds
+//! one [`GitOperation`] — its absolute deadline covers queueing and every
+//! subprocess — and `GitCmd` acquires the Agent's bounded process slots for
+//! each child. Before the shared answer is published the execution is
+//! revalidated, so a result admitted for a predecessor is refused rather than
+//! returned for its successor (#4457).
 //!
-//! Mutations are never coalesced and never replayed. They keep their repository
-//! lock and snapshot preconditions; the operation deadline only decides how long
-//! the attempt may take, and a deadline during the command is reported as an
-//! **unconfirmed** attempt, never as "nothing changed".
+//! Mutations are never coalesced and never replayed as reads. They keep their
+//! repository lock and snapshot preconditions; the operation deadline only
+//! decides how long the attempt may take, and a deadline during the command is
+//! reported as an **unconfirmed** attempt, never as "nothing changed".
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::future::Future;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
 use async_trait::async_trait;
 use nession_common::extension::{AgentExtension, ExtensionUnitPolicy};
-use nession_common::session_env::SessionEnvironment;
 use nession_protocol::{IdentityError, ProtocolDescriptor};
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tracing::debug;
 
+use crate::execution::{ContextUnavailable, ExecutionContextResolver, SessionExecution};
 use crate::protocol::branches::{BranchesOkV1, BranchesRequestV1};
 use crate::protocol::commit::{CommitOkV1, CommitRequestV1};
 use crate::protocol::create_commit::v1::{
@@ -77,15 +80,17 @@ use crate::protocol::status::{StatusOkV1, StatusRequestV1};
 use crate::protocol::unstage::v1::{UnstageRequestV1, UnstageResponseV1};
 use crate::protocol::worktrees::{WorktreesOkV1, WorktreesRequestV1};
 use crate::protocol::{self, GitFailure, GitMutationResponseV1, GitResponseV1};
-use crate::runtime::availability::{environment_fingerprint, GitAvailabilityCache};
+use crate::runtime::availability::GitAvailabilityCache;
 use crate::runtime::branches;
 use crate::runtime::cmd::GitCmd;
 use crate::runtime::coalesce::{canonical_json, ReadCoalescer};
 use crate::runtime::commit;
+use crate::runtime::context::{self, RepositoryDirectories};
 use crate::runtime::diff;
 use crate::runtime::execution::{GitExecutionManager, GitOperation, GitOperationKind};
 use crate::runtime::log;
 use crate::runtime::mutate;
+use crate::runtime::precondition;
 use crate::runtime::preview as preview_runtime;
 use crate::runtime::security::MAX_STATUS_BYTES;
 use crate::runtime::snapshot;
@@ -94,17 +99,6 @@ use crate::runtime::worktrees;
 use crate::telemetry::{
     GitOperation as TelemetryOperation, GitOutcome, GitTelemetry, NoopTelemetry, OperationGuard,
 };
-/// Resolves a Session identifier to its current working directory, or `None`
-/// when the session is unknown. Injected by the agent.
-///
-/// Async because the real implementation asks tmux, and the tmux chokepoint is
-/// async. Keeping it a trait rather than a closure means this crate states the
-/// contract — "given a session, where is its shell?" — without knowing that the
-/// answer involves a socket.
-#[async_trait]
-pub trait WorkdirResolver: Send + Sync {
-    async fn resolve(&self, session: &str) -> Option<PathBuf>;
-}
 
 /// The one place a `Value` becomes a contract.
 ///
@@ -132,9 +126,10 @@ fn named_version(payload: &Value) -> u64 {
 
 /// Wrap an operation's typed outcome into the erased boundary's shape.
 ///
-/// The single mapper every `handle_*` goes through, so the operations cannot
-/// come to disagree about what a failure looks like on the wire. `T` is pinned
-/// by the `Ok` arm, which is why the failure arm needs no annotation.
+/// The single mapper the provider tests go through, so the operations cannot
+/// come to disagree about what a failure looks like on the wire. Production
+/// reads use [`encoded_outcome`] because their answer is shared; this is the
+/// direct, typed form.
 #[cfg(test)]
 fn respond_with<T: Serialize>(outcome: Result<T, GitFailure>) -> anyhow::Result<Value> {
     let response = match outcome {
@@ -183,27 +178,26 @@ fn encoded_outcome<T: Serialize>(outcome: Result<T, GitFailure>) -> Result<Value
 
 pub struct GitAgentExtension {
     bin: String,
-    resolve_workdir: Arc<dyn WorkdirResolver>,
-    /// One async mutex per resolved repository root.
+    /// The Agent-owned authority that resolves a Session to its admitted
+    /// execution (#4457). Every command is bound to it, so a request cannot
+    /// address a different Session/Pane/backend than the one admitted.
+    resolve_execution: Arc<dyn ExecutionContextResolver>,
+    /// One async mutex per actual mutation resource key.
     ///
-    /// The keyed execution lane serializes mutations of one Session; the same
-    /// repository can be reachable from two Sessions, and Git's index lock is a
-    /// process-global failure waiting to happen rather than an ordering policy.
-    /// This is the provider-owned part of #845's concurrency rule; the lane is
-    /// the runtime-owned part.
-    repo_locks: Mutex<HashMap<PathBuf, Weak<tokio::sync::Mutex<()>>>>,
-    /// Bounded replay of commit outcomes by `(repository, request id)`.
+    /// A key names the physical worktree/index or the shared common directory,
+    /// scoped by the execution authority — never a bare root path, so two
+    /// executions cannot collide merely because their roots spell the same
+    /// string (#4458 SC-03). The keyed execution lane serializes one Session;
+    /// this provider lock serializes the *resource*, which two Sessions can
+    /// share.
+    repo_locks: Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
+    /// Bounded replay of commit outcomes by authority + repository instance +
+    /// request id, with the normalized request fingerprint beside each entry.
     ///
     /// A response lost after a successful commit must not turn a transport
-    /// retry into a second commit (#845 SC-09). The snapshot check alone makes
-    /// a retry fail rather than duplicate; replaying the original answer makes
-    /// it truthful as well.
+    /// retry into a second commit (#845 SC-09). Reusing an id for a *different*
+    /// request is refused rather than replayed or repeated (#4458 SC-03).
     commit_results: Mutex<CommitResults>,
-    /// How this host resolves a Session's explicit environment overrides
-    /// (#4080). Every child this provider launches is Session-addressed, so
-    /// its explicit values are applied on top of the inherited Agent
-    /// environment.
-    session_env: Arc<dyn SessionEnvironment>,
     /// The Agent-wide execution budget this provider acquires from (#4456).
     execution: Arc<GitExecutionManager>,
     /// `git --version`, cached per execution context (#4456).
@@ -217,25 +211,154 @@ pub struct GitAgentExtension {
 /// How long a commit outcome is remembered, by request id.
 const MAX_REMEMBERED_COMMITS: usize = 128;
 
+/// The longest request id accepted. An id is an opaque client token, not a
+/// document; an unbounded string would become an unbounded map key.
+const MAX_REQUEST_ID_BYTES: usize = 256;
+
+/// The replay identity of one commit intent.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct CommitReplayKey {
+    /// The authority that asked: one Session cannot replay another's intent.
+    session: String,
+    /// The repository/worktree instance the request addressed.
+    worktree: String,
+    request_id: String,
+}
+
+/// A remembered answer plus the request fingerprint it belongs to.
+#[derive(Debug, Clone)]
+struct CommitReplayEntry {
+    fingerprint: String,
+    response: Value,
+}
+
 #[derive(Default)]
 struct CommitResults {
-    entries: HashMap<(String, String), Value>,
-    order: VecDeque<(String, String)>,
+    entries: HashMap<CommitReplayKey, CommitReplayEntry>,
+    order: VecDeque<CommitReplayKey>,
 }
 
 impl CommitResults {
-    fn get(&self, key: &(String, String)) -> Option<Value> {
+    fn get(&self, key: &CommitReplayKey) -> Option<CommitReplayEntry> {
         self.entries.get(key).cloned()
     }
 
-    fn insert(&mut self, key: (String, String), value: Value) {
+    fn insert(&mut self, key: CommitReplayKey, entry: CommitReplayEntry) {
         while self.order.len() >= MAX_REMEMBERED_COMMITS {
             if let Some(oldest) = self.order.pop_front() {
                 self.entries.remove(&oldest);
             }
         }
-        self.order.push_back(key.clone());
-        self.entries.insert(key, value);
+        // A re-insert of the same key (after an eviction-retained order entry
+        // cannot happen, but an explicit overwrite can) must not leave a
+        // duplicate order slot.
+        if self.entries.insert(key.clone(), entry).is_none() {
+            self.order.push_back(key);
+        }
+    }
+}
+
+/// Why a mutation could not obtain a verified target.
+///
+/// `StalePrecondition` is typed rather than a generic failure because it is a
+/// precondition conflict the telemetry owner classifies as
+/// `stale_precondition` (#4459); the wire answer is still `refused`.
+enum MutationReadyError {
+    Failure(GitFailure),
+    StalePrecondition(String),
+}
+
+impl From<GitFailure> for MutationReadyError {
+    fn from(failure: GitFailure) -> Self {
+        Self::Failure(failure)
+    }
+}
+
+/// A resolved mutation target: the command bound to the canonical work-tree
+/// root, the admitted execution and the physical repository it names.
+struct MutationTarget {
+    cmd: GitCmd,
+    root: PathBuf,
+    execution: SessionExecution,
+    directories: RepositoryDirectories,
+}
+
+/// The repository/worktree instance a replay entry belongs to.
+///
+/// The execution authority and the physical resource identity both participate:
+/// a reused request id in a different execution or a rebuilt checkout is a
+/// different intent (#4457, #4458).
+fn resource_instance(target: &MutationTarget) -> String {
+    format!(
+        "{}|{}",
+        target.execution.identity().key(),
+        target.directories.resource.lock_key()
+    )
+}
+
+/// The lock key for the shared ref/object store of an admitted execution.
+///
+/// A commit updates references in the common directory. Two linked worktrees
+/// have different worktree/git-dir identities, so their commits would not
+/// otherwise serialize on the shared store; this physical key adds that
+/// ordering while the per-worktree resource key keeps their independent index
+/// edits parallel. It deliberately carries no execution generation: two
+/// Sessions that name the same physical store must order together, and the
+/// authority is revalidated separately.
+fn common_lock_key(target: &MutationTarget) -> String {
+    format!(
+        "git-common:{}",
+        target.directories.resource.common_git_dir.path
+    )
+}
+
+/// A normalized fingerprint of the request a replay entry answers.
+fn request_fingerprint(message: &str, expected_snapshot: &str) -> String {
+    let mut hasher = Sha256::new();
+    precondition::feed(&mut hasher, "message", message.as_bytes());
+    precondition::feed(
+        &mut hasher,
+        "expected-snapshot",
+        expected_snapshot.as_bytes(),
+    );
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// A request id is an opaque client token, bounded and free of control bytes.
+fn validate_request_id(request_id: &str) -> Result<(), String> {
+    if request_id.is_empty() {
+        return Err("A commit needs a non-empty request id.".to_string());
+    }
+    if request_id.len() > MAX_REQUEST_ID_BYTES {
+        return Err(format!(
+            "The commit request id is longer than the {MAX_REQUEST_ID_BYTES}-byte limit."
+        ));
+    }
+    if request_id.chars().any(char::is_control) {
+        return Err("The commit request id must not contain control characters.".to_string());
+    }
+    Ok(())
+}
+
+fn commit_refused(message: String) -> Value {
+    serde_json::to_value(GitMutationResponseV1::<CreateCommitOkV1>::Refused { message })
+        .unwrap_or_default()
+}
+
+/// Replay a remembered answer only for the same normalized request.
+fn replay_or_conflict(previous: CommitReplayEntry, fingerprint: &str) -> Value {
+    if previous.fingerprint == fingerprint {
+        previous.response
+    } else {
+        commit_refused(
+            "This commit request id was already used for a different commit request. Nothing \
+             was applied; use a new request id."
+                .to_string(),
+        )
     }
 }
 
@@ -243,38 +366,31 @@ impl CommitResults {
 /// not), captured once before the in-flight registry is consulted.
 struct PreparedTarget {
     bin: String,
-    workdir: PathBuf,
-    environment: BTreeMap<String, String>,
-    fingerprint: String,
-    execution: Arc<GitExecutionManager>,
+    execution: SessionExecution,
+    resolver: Arc<dyn ExecutionContextResolver>,
+    manager: Arc<GitExecutionManager>,
     availability: Arc<GitAvailabilityCache>,
     telemetry: Arc<dyn GitTelemetry>,
 }
 
 impl PreparedTarget {
-    fn command(&self, operation: Arc<GitOperation>) -> GitCmd {
-        GitCmd::new(self.bin.clone(), self.workdir.clone())
-            .with_environment(self.environment.clone())
+    /// Bind the admitted operation to this execution's one command.
+    fn command(&self, operation: Arc<GitOperation>) -> Result<GitCmd, GitFailure> {
+        Ok(GitCmd::bind(self.execution.clone(), self.bin.clone())?
             .with_operation(operation)
             .with_availability(Arc::clone(&self.availability))
-            .with_telemetry(Arc::clone(&self.telemetry))
+            .with_telemetry(Arc::clone(&self.telemetry)))
     }
 
-    /// Admit one operation and bind it to a command.
-    ///
-    /// Admission is the point where an overloaded Agent answers `busy`; it
-    /// happens per real execution, not per duplicate that joins an in-flight
-    /// read.
-    fn begin(&self, kind: GitOperationKind) -> Result<GitCmd, GitFailure> {
-        let operation = self.execution.begin(kind).map_err(GitFailure::from)?;
-        Ok(self.command(Arc::new(operation)))
-    }
-
+    /// The in-flight identity: the execution generation covers the Session
+    /// instance, Pane, backend, working directory, environment fingerprint and
+    /// toolchain, so two reads share only when everything the child observes is
+    /// identical (#4457). The unit, its contract version and the canonical
+    /// parameters complete the key, so v2 and v3 or two files never collide.
     fn coalescing_key(&self, unit: &str, version: u64, payload: &Value) -> String {
         format!(
-            "{}\u{0}{}\u{0}{}\u{0}{}\u{0}{}",
-            self.fingerprint,
-            self.workdir.to_string_lossy(),
+            "{}\u{0}{}\u{0}{}\u{0}{}",
+            self.execution.generation(),
             unit,
             version,
             canonical_json(payload)
@@ -282,33 +398,62 @@ impl PreparedTarget {
     }
 }
 
+/// Refuse to publish a result whose admitted execution is no longer current.
+///
+/// One revalidation per coalesced flight covers every caller that joined it:
+/// they joined under the same generation, so the same authority check answers
+/// for all of them.
+async fn revalidate(
+    resolver: &Arc<dyn ExecutionContextResolver>,
+    admitted: &SessionExecution,
+) -> Result<(), GitFailure> {
+    let current =
+        resolver
+            .resolve(admitted.session_id())
+            .await
+            .map_err(|error: ContextUnavailable| GitFailure::Unavailable {
+                reason: error.reason().to_string(),
+                message: error.message().to_string(),
+            })?;
+    if current.same_authority(admitted) {
+        Ok(())
+    } else {
+        Err(GitFailure::Unavailable {
+            reason: "execution_context_changed".to_string(),
+            message: "This Session's execution changed while the request was in flight; retry \
+                      against the current Session."
+                .to_string(),
+        })
+    }
+}
+
 impl GitAgentExtension {
     pub fn new(
         bin: impl Into<String>,
-        resolve_workdir: Arc<dyn WorkdirResolver>,
-        session_env: Arc<dyn SessionEnvironment>,
+        resolve_execution: Arc<dyn ExecutionContextResolver>,
     ) -> Self {
         Self::with_execution(
             bin,
-            resolve_workdir,
-            session_env,
+            resolve_execution,
             GitExecutionManager::new(Default::default()),
         )
     }
 
     /// Compose with the Agent's configured execution budget (#4456).
+    ///
+    /// One manager is shared by every provider that spawns Git, so the local
+    /// capability and the GitHub hosting context account against the same
+    /// process bound.
     pub fn with_execution(
         bin: impl Into<String>,
-        resolve_workdir: Arc<dyn WorkdirResolver>,
-        session_env: Arc<dyn SessionEnvironment>,
+        resolve_execution: Arc<dyn ExecutionContextResolver>,
         execution: Arc<GitExecutionManager>,
     ) -> Self {
         Self {
             bin: bin.into(),
-            resolve_workdir,
+            resolve_execution,
             repo_locks: Mutex::new(HashMap::new()),
             commit_results: Mutex::new(CommitResults::default()),
-            session_env,
             execution,
             availability: Arc::new(GitAvailabilityCache::new()),
             reads: ReadCoalescer::new(),
@@ -325,16 +470,6 @@ impl GitAgentExtension {
         self
     }
 
-    /// Report a mutation refusal that is a precondition conflict rather than a
-    /// generic error. Only the typed variant is interpreted; messages are
-    /// never parsed, so no repository text can reach a label.
-    fn record_mutation_failure(&self, failure: &mutate::MutationFailure) {
-        if let mutate::MutationFailure::RepositoryChanged(_) = failure {
-            self.telemetry
-                .mutation_conflict(crate::telemetry::GitReason::RepositoryChanged);
-        }
-    }
-
     /// The execution budget this provider is bound to, for telemetry (#4459).
     pub fn execution_stats(&self) -> crate::runtime::execution::GitExecutionStats {
         self.execution.stats()
@@ -346,78 +481,104 @@ impl GitAgentExtension {
         self.reads.joined()
     }
 
-    /// The per-repository lock, created on first use and forgotten once no
-    /// mutation holds it.
-    fn repository_lock(&self, root: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    /// Report a mutation refusal that is a precondition conflict rather than a
+    /// generic error. Only the typed variant is interpreted; messages are
+    /// never parsed, so no repository text can reach a label.
+    fn record_mutation_failure(&self, failure: &mutate::MutationFailure) {
+        use crate::telemetry::GitReason;
+        let reason = match failure {
+            mutate::MutationFailure::RepositoryChanged(_) => Some(GitReason::RepositoryChanged),
+            mutate::MutationFailure::StalePrecondition(_) => Some(GitReason::StalePrecondition),
+            mutate::MutationFailure::ExternalChange { .. } => Some(GitReason::ExternalChange),
+            mutate::MutationFailure::MissingIdentity(_) => Some(GitReason::MissingIdentity),
+            mutate::MutationFailure::Unsupported(_) => Some(GitReason::Unsupported),
+            mutate::MutationFailure::Refused(_)
+            | mutate::MutationFailure::Failed { .. }
+            | mutate::MutationFailure::Unconfirmed { .. } => None,
+        };
+        if let Some(reason) = reason {
+            self.telemetry.mutation_conflict(reason);
+        }
+    }
+
+    /// The lock for one actual resource key, created on first use and
+    /// forgotten once no mutation holds it.
+    fn repository_lock(&self, key: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut locks = self
             .repo_locks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(existing) = locks.get(root).and_then(Weak::upgrade) {
+        if let Some(existing) = locks.get(key).and_then(Weak::upgrade) {
             return existing;
         }
         if locks.len() >= 64 {
             locks.retain(|_, weak| weak.strong_count() > 0);
         }
         let lock = Arc::new(tokio::sync::Mutex::new(()));
-        locks.insert(root.to_path_buf(), Arc::downgrade(&lock));
+        locks.insert(key.to_string(), Arc::downgrade(&lock));
         lock
     }
 
-    fn remembered_commit(&self, key: &(String, String)) -> Option<Value> {
+    fn remembered_commit(&self, key: &CommitReplayKey) -> Option<CommitReplayEntry> {
         self.commit_results
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(key)
     }
 
-    fn remember_commit(&self, key: (String, String), value: Value) {
+    fn remember_commit(&self, key: CommitReplayKey, entry: CommitReplayEntry) {
         self.commit_results
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(key, value);
+            .insert(key, entry);
     }
 
-    /// Resolve the session's directory and explicit environment once.
-    ///
-    /// The `Err` case is a failure every operation maps in one place, and it
-    /// differs by reason: an unknown Session is not an empty environment, and an
-    /// unverifiable binding is not "no overrides" (#4080).
-    async fn prepare(&self, session: &str) -> Result<PreparedTarget, GitFailure> {
-        let workdir =
-            self.resolve_workdir
-                .resolve(session)
-                .await
-                .ok_or_else(|| GitFailure::Unavailable {
-                    reason: "session_workdir_unknown".to_string(),
-                    message: "Could not resolve this Session's working directory.".to_string(),
-                })?;
-
-        let environment = self
-            .session_env
-            .session_overrides(session, None)
+    /// Resolve a Session's execution or map the typed refusal.
+    async fn resolve_execution(&self, session: &str) -> Result<SessionExecution, GitFailure> {
+        self.resolve_execution
+            .resolve(session)
             .await
-            .map_err(|error| GitFailure::Unavailable {
-                reason: "session_environment_unavailable".to_string(),
-                message: format!(
-                    "Could not resolve this Session's environment: {}",
-                    error.message()
-                ),
-            })?;
-        let fingerprint = environment_fingerprint(&environment);
+            .map_err(|error: ContextUnavailable| GitFailure::Unavailable {
+                reason: error.reason().to_string(),
+                message: error.message().to_string(),
+            })
+    }
 
+    /// Admit one mutation before anything else is resolved.
+    ///
+    /// The one absolute deadline therefore includes environment resolution,
+    /// repository probing and any wait behind the repository lock (#4456). A
+    /// deadline reached before the mutating command runs is reported as a
+    /// refusal — nothing was applied.
+    fn admit_mutation(&self) -> Result<Arc<GitOperation>, GitFailure> {
+        self.execution
+            .begin(GitOperationKind::Mutation)
+            .map(Arc::new)
+            .map_err(GitFailure::from)
+    }
+
+    /// Resolve the session's execution and explicit environment once.
+    ///
+    /// The admission itself happens per real execution inside
+    /// [`Self::coalesced_read`], so a duplicate that joins an in-flight read
+    /// does not consume a second operation slot.
+    async fn prepare(&self, session: &str) -> Result<PreparedTarget, GitFailure> {
+        let execution = self.resolve_execution(session).await?;
         Ok(PreparedTarget {
             bin: self.bin.clone(),
-            workdir,
-            environment,
-            fingerprint,
-            execution: Arc::clone(&self.execution),
+            execution,
+            resolver: Arc::clone(&self.resolve_execution),
+            manager: Arc::clone(&self.execution),
             availability: Arc::clone(&self.availability),
             telemetry: Arc::clone(&self.telemetry),
         })
     }
 
     /// Run one authorized read, sharing the execution with identical readers.
+    ///
+    /// Every failure — unresolved context, admission overload, a command error,
+    /// or a stale execution fence — is encoded as this provider's wire failure,
+    /// so a joiner receives the same answer the producer would have.
     async fn coalesced_read<F, Fut>(
         &self,
         session: &str,
@@ -435,59 +596,177 @@ impl GitAgentExtension {
             Err(failure) => return Ok(encoded_failure(failure)),
         };
         let key = prepared.coalescing_key(unit, version, payload);
-        let value = self
+        Ok(self
             .reads
             .coalesce(key, move || async move {
-                let outcome = match prepared.begin(GitOperationKind::Read) {
-                    Ok(cmd) => run(cmd).await,
-                    Err(failure) => Err(failure),
-                };
-                match outcome {
-                    Ok(value) => value,
-                    Err(failure) => encoded_failure(failure),
+                let admitted = prepared.execution.clone();
+                let resolver = Arc::clone(&prepared.resolver);
+                match prepared.manager.begin(GitOperationKind::Read) {
+                    Ok(operation) => match prepared.command(Arc::new(operation)) {
+                        Ok(cmd) => match run(cmd).await {
+                            Ok(value) => match revalidate(&resolver, &admitted).await {
+                                Ok(()) => value,
+                                Err(failure) => encoded_failure(failure),
+                            },
+                            Err(failure) => encoded_failure(failure),
+                        },
+                        Err(failure) => encoded_failure(failure),
+                    },
+                    Err(error) => encoded_failure(GitFailure::from(error)),
                 }
             })
-            .await;
-        Ok(value)
+            .await)
     }
 
-    // ── The operations ───────────────────────────────────────────────────
-    //
-    // Each returns its typed success value or a typed failure, so `?` reads as
-    // what it is and the erased mapping happens once, in the `handle_*` line
-    // beneath each one.
+    // ── Mutations (#845, #4458) ──────────────────────────────────────────
 
-    // ── Mutations (#845) ─────────────────────────────────────────────────
-
-    /// The checks and the repository lock every mutation shares.
+    /// Resolve the Session's repository and its actual mutation resources.
     ///
-    /// The operation is admitted **before** the target is resolved, so the one
-    /// absolute deadline includes environment resolution, repository probing
-    /// and any wait behind the repository lock (#4456). A deadline reached
-    /// before the mutating command runs is reported as a refusal — nothing was
-    /// applied.
-    async fn mutation_ready(
+    /// The command is rebound to the resolved work-tree root: Git reports
+    /// status paths root-relative but resolves path arguments relative to the
+    /// process cwd, so a Session sitting in a subdirectory must not mutate
+    /// through the subdirectory (#4458 SC-01). The physical identity comes from
+    /// the #4457 execution-bound probe, not from the visible path.
+    async fn mutation_target(
         &self,
         session: &str,
-    ) -> Result<(GitCmd, PathBuf, tokio::sync::OwnedMutexGuard<()>), GitFailure> {
-        let operation = self
-            .execution
-            .begin(GitOperationKind::Mutation)
-            .map_err(GitFailure::from)?;
-        let prepared = self.prepare(session).await?;
-        let cmd = prepared.command(Arc::new(operation));
+        operation: Arc<GitOperation>,
+    ) -> Result<MutationTarget, GitFailure> {
+        let execution = self.resolve_execution(session).await?;
+        let cmd = GitCmd::bind(execution.clone(), self.bin.clone())?
+            .with_operation(operation)
+            .with_availability(Arc::clone(&self.availability))
+            .with_telemetry(Arc::clone(&self.telemetry));
         let (cmd, root) = ready(cmd).await?;
-        let lock = self.repository_lock(&root);
-        let guard = lock.lock_owned().await;
-        Ok((cmd, root, guard))
+        let directories = context::probe_directories(&cmd)
+            .await
+            .map_err(|err| GitFailure::Error {
+                message: format!("Could not resolve the repository's mutation resources: {err}"),
+            })?
+            .ok_or_else(|| GitFailure::NotARepository {
+                message: "This Session's working directory is not a git repository.".to_string(),
+            })?;
+        Ok(MutationTarget {
+            cmd,
+            root,
+            execution,
+            directories,
+        })
+    }
+
+    /// Acquire the actual resources in a fixed order, then prove the target is
+    /// still the one the lock was taken for.
+    ///
+    /// Lock order is shared **common dir** before this worktree's **index**;
+    /// stage/unstage take only the index. Two worktrees of one repository
+    /// therefore serialize their commits without serializing their independent
+    /// index edits, and no acquisition order can form a cycle.
+    ///
+    /// Revalidation is deliberately *after* acquisition: the Session may have
+    /// been recreated, or the checkout replaced, while this request waited.
+    /// The admitted execution generation and the physical resource identity
+    /// are both compared, so a successor cannot inherit this write (#4457).
+    async fn lock_and_revalidate(
+        &self,
+        session: &str,
+        target: &MutationTarget,
+        operation: &Arc<GitOperation>,
+        needs_common_dir: bool,
+    ) -> Result<Vec<tokio::sync::OwnedMutexGuard<()>>, MutationReadyError> {
+        let mut guards = Vec::new();
+        if needs_common_dir {
+            let lock = self.repository_lock(&common_lock_key(target));
+            guards.push(lock.lock_owned().await);
+        }
+        let lock = self.repository_lock(&target.directories.resource.lock_key());
+        guards.push(lock.lock_owned().await);
+
+        let current = self.resolve_execution(session).await?;
+        if !current.same_authority(&target.execution) {
+            // The execution contract (#4457) owns this answer: a successor
+            // instance/Pane is a typed unavailable, not a repository change.
+            // Nothing has been applied at this point.
+            return Err(MutationReadyError::Failure(GitFailure::Unavailable {
+                reason: "execution_context_changed".to_string(),
+                message: "This Session's execution changed while the write waited for its \
+                          turn; nothing was applied. Refresh Git Changes and try again."
+                    .to_string(),
+            }));
+        }
+        // Re-resolve from the Session's *current* directory, not the admitted
+        // root: a repository that appeared or disappeared between the cwd and
+        // the admitted work tree changes what the Session now addresses, and
+        // the write must not be applied against the older target. The probe
+        // shares the mutation's one absolute deadline (#4456).
+        let fresh = GitCmd::bind(current, self.bin.clone())?
+            .with_operation(Arc::clone(operation))
+            .with_availability(Arc::clone(&self.availability))
+            .with_telemetry(Arc::clone(&self.telemetry));
+        let (fresh_cmd, fresh_root) = ready(fresh).await.map_err(MutationReadyError::Failure)?;
+        if fresh_root != target.root {
+            return Err(MutationReadyError::StalePrecondition(
+                "The Session's repository changed while this write waited for its turn; \
+                 nothing was applied. Refresh Git Changes and try again."
+                    .to_string(),
+            ));
+        }
+        let directories = context::probe_directories(&fresh_cmd)
+            .await
+            .map_err(|err| {
+                MutationReadyError::Failure(GitFailure::Error {
+                    message: format!(
+                        "Could not re-resolve the repository's mutation resources: {err}"
+                    ),
+                })
+            })?;
+        match directories {
+            Some(directories)
+                if directories.resource.lock_key() == target.directories.resource.lock_key() => {}
+            _ => {
+                return Err(MutationReadyError::StalePrecondition(
+                    "The Session's repository changed while this write waited for its turn; \
+                     nothing was applied. Refresh Git Changes and try again."
+                        .to_string(),
+                ))
+            }
+        }
+        Ok(guards)
     }
 
     async fn stage_operation(&self, request: StageRequestV1) -> StageResponseV1 {
-        let (cmd, root, _guard) = match self.mutation_ready(&request.target.session).await {
-            Ok(ready) => ready,
+        let operation = match self.admit_mutation() {
+            Ok(operation) => operation,
             Err(failure) => return GitMutationResponseV1::from_failure(failure),
         };
-        match mutate::stage(&cmd, &root, &request.path, &request.expected_snapshot).await {
+        let target = match self
+            .mutation_target(&request.target.session, Arc::clone(&operation))
+            .await
+        {
+            Ok(target) => target,
+            Err(failure) => return GitMutationResponseV1::from_failure(failure),
+        };
+        let _guards = match self
+            .lock_and_revalidate(&request.target.session, &target, &operation, false)
+            .await
+        {
+            Ok(ready) => ready,
+            Err(MutationReadyError::Failure(failure)) => {
+                return GitMutationResponseV1::from_failure(failure)
+            }
+            Err(MutationReadyError::StalePrecondition(message)) => {
+                let failure = mutate::MutationFailure::StalePrecondition(message);
+                self.record_mutation_failure(&failure);
+                return failure.into_response();
+            }
+        };
+        match mutate::stage(
+            &target.cmd,
+            &target.root,
+            &request.path,
+            &request.expected_snapshot,
+        )
+        .await
+        {
             Ok(state) => GitMutationResponseV1::Ok { data: state.into() },
             Err(failure) => {
                 self.record_mutation_failure(&failure);
@@ -497,11 +776,39 @@ impl GitAgentExtension {
     }
 
     async fn unstage_operation(&self, request: UnstageRequestV1) -> UnstageResponseV1 {
-        let (cmd, root, _guard) = match self.mutation_ready(&request.target.session).await {
-            Ok(ready) => ready,
+        let operation = match self.admit_mutation() {
+            Ok(operation) => operation,
             Err(failure) => return GitMutationResponseV1::from_failure(failure),
         };
-        match mutate::unstage(&cmd, &root, &request.path, &request.expected_snapshot).await {
+        let target = match self
+            .mutation_target(&request.target.session, Arc::clone(&operation))
+            .await
+        {
+            Ok(target) => target,
+            Err(failure) => return GitMutationResponseV1::from_failure(failure),
+        };
+        let _guards = match self
+            .lock_and_revalidate(&request.target.session, &target, &operation, false)
+            .await
+        {
+            Ok(ready) => ready,
+            Err(MutationReadyError::Failure(failure)) => {
+                return GitMutationResponseV1::from_failure(failure)
+            }
+            Err(MutationReadyError::StalePrecondition(message)) => {
+                let failure = mutate::MutationFailure::StalePrecondition(message);
+                self.record_mutation_failure(&failure);
+                return failure.into_response();
+            }
+        };
+        match mutate::unstage(
+            &target.cmd,
+            &target.root,
+            &request.path,
+            &request.expected_snapshot,
+        )
+        .await
+        {
             Ok(state) => GitMutationResponseV1::Ok { data: state.into() },
             Err(failure) => {
                 self.record_mutation_failure(&failure);
@@ -510,75 +817,98 @@ impl GitAgentExtension {
         }
     }
 
-    /// Create a commit, replaying a repeated `request_id` instead of repeating
-    /// the commit.
+    /// Create a commit, replaying a repeated request identity instead of
+    /// repeating the commit.
     ///
-    /// A retry refused by admission (`busy`) has not run anything and does not
-    /// consume the id: the same id may be submitted again once capacity
-    /// returns.
+    /// The replay identity is `(authority, repository/worktree instance,
+    /// request id)`, and the stored answer is bound to a fingerprint of the
+    /// normalized request. The same id with a different message or reviewed
+    /// snapshot is refused rather than replayed or executed. Entries are
+    /// in-memory and bounded; eviction or a restart leaves the stale-snapshot
+    /// check in `mutate::create_commit` as the guard, which cannot create a
+    /// second commit blindly.
     async fn create_commit_operation(&self, request: CreateCommitRequestV1) -> Value {
-        let operation = match self.execution.begin(GitOperationKind::Mutation) {
-            Ok(operation) => Arc::new(operation),
-            Err(error) => {
-                return serde_json::to_value(
-                    GitMutationResponseV1::<CreateCommitOkV1>::from_failure(GitFailure::from(
-                        error,
-                    )),
-                )
-                .unwrap_or_default()
-            }
-        };
-        let prepared = match self.prepare(&request.target.session).await {
-            Ok(prepared) => prepared,
-            Err(failure) => {
-                return serde_json::to_value(
-                    GitMutationResponseV1::<CreateCommitOkV1>::from_failure(failure),
-                )
-                .unwrap_or_default()
-            }
-        };
-        let cmd = prepared.command(operation);
-        let (cmd, root) = match ready(cmd).await {
-            Ok(ready) => ready,
-            Err(failure) => {
-                return serde_json::to_value(
-                    GitMutationResponseV1::<CreateCommitOkV1>::from_failure(failure),
-                )
-                .unwrap_or_default()
-            }
-        };
-
-        let key = (
-            root.to_string_lossy().to_string(),
-            request.request_id.clone(),
-        );
-        if let Some(previous) = self.remembered_commit(&key) {
-            return previous;
+        if let Err(message) = validate_request_id(&request.request_id) {
+            return commit_refused(message);
         }
 
-        let lock = self.repository_lock(&root);
-        let _guard = lock.lock_owned().await;
+        let operation = match self.admit_mutation() {
+            Ok(operation) => operation,
+            Err(failure) => {
+                return serde_json::to_value(
+                    GitMutationResponseV1::<CreateCommitOkV1>::from_failure(failure),
+                )
+                .unwrap_or_default()
+            }
+        };
+        let target = match self
+            .mutation_target(&request.target.session, Arc::clone(&operation))
+            .await
+        {
+            Ok(target) => target,
+            Err(failure) => {
+                return serde_json::to_value(
+                    GitMutationResponseV1::<CreateCommitOkV1>::from_failure(failure),
+                )
+                .unwrap_or_default()
+            }
+        };
+
+        let key = CommitReplayKey {
+            session: request.target.session.clone(),
+            worktree: resource_instance(&target),
+            request_id: request.request_id.clone(),
+        };
+        let fingerprint = request_fingerprint(&request.message, &request.expected_snapshot);
+        if let Some(previous) = self.remembered_commit(&key) {
+            return replay_or_conflict(previous, &fingerprint);
+        }
+
+        let _guards = match self
+            .lock_and_revalidate(&request.target.session, &target, &operation, true)
+            .await
+        {
+            Ok(ready) => ready,
+            Err(MutationReadyError::Failure(failure)) => {
+                return serde_json::to_value(
+                    GitMutationResponseV1::<CreateCommitOkV1>::from_failure(failure),
+                )
+                .unwrap_or_default()
+            }
+            Err(MutationReadyError::StalePrecondition(message)) => {
+                let failure = mutate::MutationFailure::StalePrecondition(message);
+                self.record_mutation_failure(&failure);
+                let response: CreateCommitResponseV1 = failure.into_response();
+                return serde_json::to_value(response).unwrap_or_default();
+            }
+        };
 
         // The first attempt may have finished between the lookup above and this
         // lock; replaying it here closes that window.
         if let Some(previous) = self.remembered_commit(&key) {
-            return previous;
+            return replay_or_conflict(previous, &fingerprint);
         }
 
-        let outcome =
-            mutate::create_commit(&cmd, &root, &request.message, &request.expected_snapshot).await;
+        let outcome = mutate::create_commit(
+            &target.cmd,
+            &target.root,
+            &request.message,
+            &request.expected_snapshot,
+        )
+        .await;
         if let Err(failure) = &outcome {
             self.record_mutation_failure(failure);
         }
         // A refusal before Git ran is not an outcome to replay: the caller may
-        // legitimately fix its state and retry with the same id. An attempt that
-        // reached Git is, because a lost response must not repeat it — except a
-        // deadline-truncated attempt, whose outcome is unknown (see
+        // legitimately fix its state and retry with the same id. An attempt
+        // that reached Git is, because a lost response must not repeat it —
+        // except a deadline-truncated attempt, whose outcome is unknown (see
         // `MutationFailure::Unconfirmed`).
         let replayable = match &outcome {
             Ok(_) => true,
             Err(failure) => failure.should_replay(),
         };
+
         let response: CreateCommitResponseV1 = match outcome {
             Ok(applied) => GitMutationResponseV1::Ok {
                 data: CreateCommitOkV1 {
@@ -596,7 +926,13 @@ impl GitAgentExtension {
             }
         };
         if replayable {
-            self.remember_commit(key, value.clone());
+            self.remember_commit(
+                key,
+                CommitReplayEntry {
+                    fingerprint,
+                    response: value.clone(),
+                },
+            );
         }
         value
     }
@@ -808,7 +1144,17 @@ impl GitAgentExtension {
 // Free functions so a coalesced flight can own its command and run detached
 // from the extension borrow. They use no provider state beyond the command.
 
-/// The readiness probe every operation shares.
+/// The readiness probe every operation shares: is git here at all, and is this
+/// directory a repository? #750 requires these be reported separately — "no
+/// git installed" and "not a repository" are different problems with different
+/// fixes.
+///
+/// The answer is cached per execution context (#4456), and the command is
+/// rebound to the real work tree, so from here on the per-worktree read slots
+/// are shared by every Session inside this repository rather than by each raw
+/// cwd string. Rebinding to the root also keeps a Session sitting in a
+/// subdirectory from addressing root-relative paths through the subdirectory
+/// (#4458 SC-01).
 async fn ready(cmd: GitCmd) -> Result<(GitCmd, PathBuf), GitFailure> {
     match cmd.ensure_available().await {
         Ok(true) => {}
@@ -821,10 +1167,10 @@ async fn ready(cmd: GitCmd) -> Result<(GitCmd, PathBuf), GitFailure> {
         Err(error) => return Err(GitFailure::from(error)),
     }
     match cmd.resolve_root().await {
-        // Rebind the command to the real work tree: from here on the
-        // per-worktree read slots are shared by every Session inside this
-        // repository, not by each raw cwd string (#4456 review).
-        Ok(Some(root)) => Ok((cmd.with_worktree_root(root.clone()), root)),
+        Ok(Some(root)) => Ok((
+            cmd.with_worktree_root(root.clone()).with_workdir(&root),
+            root,
+        )),
         Ok(None) => Err(GitFailure::NotARepository {
             message: "This Session's working directory is not a git repository.".to_string(),
         }),
@@ -840,7 +1186,7 @@ async fn read_status(cmd: GitCmd, _request: StatusRequestV1) -> Result<StatusOkV
             MAX_STATUS_BYTES,
         )
         .await?;
-    let parsed = status::parse(&out.stdout)?;
+    let parsed = status::parse_with_truncation(&out.stdout, out.truncated())?;
 
     debug!(
         branch = parsed.branch.as_deref().unwrap_or("(detached)"),
@@ -855,6 +1201,7 @@ async fn read_status(cmd: GitCmd, _request: StatusRequestV1) -> Result<StatusOkV
         // header shows it, so it rides along rather than costing a second
         // request.
         root: root.to_string_lossy().to_string(),
+        // So a partial listing is never presented as a whole one.
         truncated: out.truncated(),
         truncated_bytes: out.truncated_bytes,
     })
@@ -880,7 +1227,7 @@ async fn read_diff(cmd: GitCmd, request: DiffRequestV1) -> Result<DiffOkV1, GitF
     })
 }
 
-/// v2: the patch plus the state it was read from.
+/// v2: the patch plus the state it was read from, from a typed source.
 ///
 /// The snapshot is read **before** the patch, so the token can only be older
 /// than the bytes the client sees. The reverse order would let a token describe
@@ -986,24 +1333,6 @@ async fn read_root(cmd: GitCmd, _request: RootRequestV1) -> Result<RootOkV1, Git
     })
 }
 
-/// The request-metric identity of one routed command (#4459).
-fn operation_for(command: &str) -> Option<TelemetryOperation> {
-    match command {
-        protocol::status::ID => Some(TelemetryOperation::Status),
-        protocol::diff::ID => Some(TelemetryOperation::Diff),
-        protocol::preview::ID => Some(TelemetryOperation::Preview),
-        protocol::root::ID => Some(TelemetryOperation::Root),
-        protocol::log::ID => Some(TelemetryOperation::Log),
-        protocol::commit::ID => Some(TelemetryOperation::Commit),
-        protocol::branches::ID => Some(TelemetryOperation::Branches),
-        protocol::worktrees::ID => Some(TelemetryOperation::Worktrees),
-        protocol::stage::ID => Some(TelemetryOperation::Stage),
-        protocol::unstage::ID => Some(TelemetryOperation::Unstage),
-        protocol::create_commit::ID => Some(TelemetryOperation::CreateCommit),
-        _ => None,
-    }
-}
-
 #[async_trait]
 impl AgentExtension for GitAgentExtension {
     fn name(&self) -> &'static str {
@@ -1079,6 +1408,27 @@ impl AgentExtension for GitAgentExtension {
     }
 }
 
+/// The bounded operation a wire name serves (#4459).
+///
+/// The set is the provider's own Protocol Units; the request metric can only
+/// name one of them. An unknown command is refused before any metric or child.
+fn operation_for(command: &str) -> Option<TelemetryOperation> {
+    match command {
+        protocol::status::ID => Some(TelemetryOperation::Status),
+        protocol::diff::ID => Some(TelemetryOperation::Diff),
+        protocol::preview::ID => Some(TelemetryOperation::Preview),
+        protocol::root::ID => Some(TelemetryOperation::Root),
+        protocol::log::ID => Some(TelemetryOperation::Log),
+        protocol::commit::ID => Some(TelemetryOperation::Commit),
+        protocol::branches::ID => Some(TelemetryOperation::Branches),
+        protocol::worktrees::ID => Some(TelemetryOperation::Worktrees),
+        protocol::stage::ID => Some(TelemetryOperation::Stage),
+        protocol::unstage::ID => Some(TelemetryOperation::Unstage),
+        protocol::create_commit::ID => Some(TelemetryOperation::CreateCommit),
+        _ => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1107,7 +1457,7 @@ mod tests {
     }
 
     fn extension() -> GitAgentExtension {
-        GitAgentExtension::new("git", Arc::new(NoResolver), Arc::new(NoEnvironment))
+        GitAgentExtension::new("git", Arc::new(NoExecution))
     }
 
     #[test]
@@ -1153,6 +1503,9 @@ mod tests {
         // someone called it.
         let extension = extension();
         for (wire, _) in contracts() {
+            // No strip here: the wire *is* the command `handle_command` matches
+            // on, so `is_known_command` is asked about the advertised name
+            // itself rather than about a namespace-stripped copy of it.
             assert!(
                 is_known_command(wire),
                 "`{wire}` is advertised but no match arm handles it"
@@ -1219,69 +1572,86 @@ mod tests {
         assert_eq!(request.target.session, "s");
     }
 
+    /// #4456: two reads share a flight only when the admitted execution — its
+    /// generation covers Session instance, Pane, backend, working directory,
+    /// environment and toolchain — and the unit/version/parameters are equal.
     #[test]
-    fn a_coalescing_key_separates_contexts_and_parameters() {
-        let target = |workdir: &str, fingerprint: &str| PreparedTarget {
-            bin: "git".to_string(),
-            workdir: PathBuf::from(workdir),
-            environment: BTreeMap::new(),
-            fingerprint: fingerprint.to_string(),
-            execution: GitExecutionManager::new(Default::default()),
-            availability: Arc::new(GitAvailabilityCache::new()),
-            telemetry: Arc::new(NoopTelemetry),
-        };
+    fn a_coalescing_key_separates_executions_and_parameters() {
+        use crate::execution::{ExecutionBackend, ExecutionToolchain, ToolchainSource};
+        use std::collections::BTreeMap;
+
+        fn target(workdir: &str, environment: &str) -> PreparedTarget {
+            PreparedTarget {
+                bin: "git".to_string(),
+                execution: SessionExecution::new(
+                    "agent1:dev",
+                    "instance-1",
+                    "%1",
+                    Some(1234),
+                    ExecutionBackend::Native,
+                    workdir,
+                    BTreeMap::from([("GIT_AUTHOR_NAME".to_string(), environment.to_string())]),
+                    ExecutionToolchain {
+                        identity: "native-host".to_string(),
+                        source: ToolchainSource::NativeHost,
+                    },
+                ),
+                resolver: Arc::new(NoExecution),
+                manager: GitExecutionManager::new(Default::default()),
+                availability: Arc::new(GitAvailabilityCache::new()),
+                telemetry: Arc::new(NoopTelemetry),
+            }
+        }
+
         let payload = serde_json::json!({"session": "s", "path": "a.txt"});
-        let first = target("/repo/a", "env-a").coalescing_key("git.diff", 3, &payload);
+        let first = target("/repo/a", "author-a").coalescing_key(protocol::diff::ID, 3, &payload);
         assert_eq!(
             first,
-            target("/repo/a", "env-a").coalescing_key("git.diff", 3, &payload),
-            "identical context and parameters coalesce"
+            target("/repo/a", "author-a").coalescing_key(protocol::diff::ID, 3, &payload),
+            "identical context, unit, version and parameters coalesce"
         );
         assert_ne!(
             first,
-            target("/repo/b", "env-a").coalescing_key("git.diff", 3, &payload),
+            target("/repo/b", "author-a").coalescing_key(protocol::diff::ID, 3, &payload),
             "different worktrees never share"
         );
         assert_ne!(
             first,
-            target("/repo/a", "env-b").coalescing_key("git.diff", 3, &payload),
+            target("/repo/a", "author-b").coalescing_key(protocol::diff::ID, 3, &payload),
             "different credential/environment scopes never share"
         );
         assert_ne!(
             first,
-            target("/repo/a", "env-a").coalescing_key("git.diff", 2, &payload),
+            target("/repo/a", "author-a").coalescing_key(protocol::diff::ID, 2, &payload),
             "different contract generations never share"
+        );
+        assert_ne!(
+            first,
+            target("/repo/a", "author-a").coalescing_key(protocol::status::ID, 3, &payload),
+            "different units never share"
+        );
+        assert_ne!(
+            first,
+            target("/repo/a", "author-a").coalescing_key(
+                protocol::diff::ID,
+                3,
+                &serde_json::json!({"session": "s", "path": "b.txt"})
+            ),
+            "different parameters never share"
         );
     }
 
     /// A resolver that knows no session, so the tests above can build the
     /// extension without tmux.
-    struct NoResolver;
+    struct NoExecution;
 
     #[async_trait]
-    impl WorkdirResolver for NoResolver {
-        async fn resolve(&self, _session: &str) -> Option<PathBuf> {
-            None
-        }
-    }
-
-    /// A host environment with no explicit Session overrides and no Agent
-    /// values — sufficient for the contract-routing tests above.
-    struct NoEnvironment;
-
-    #[async_trait]
-    impl SessionEnvironment for NoEnvironment {
-        async fn session_overrides(
-            &self,
-            _session: &str,
-            _keys: Option<&[&str]>,
-        ) -> Result<BTreeMap<String, String>, nession_common::session_env::SessionEnvironmentError>
-        {
-            Ok(BTreeMap::new())
-        }
-
-        fn agent_variable(&self, _key: &str) -> Option<String> {
-            None
+    impl ExecutionContextResolver for NoExecution {
+        async fn resolve(&self, _session: &str) -> Result<SessionExecution, ContextUnavailable> {
+            Err(ContextUnavailable::new(
+                "session_not_found",
+                "No live Session matches this request.",
+            ))
         }
     }
 }

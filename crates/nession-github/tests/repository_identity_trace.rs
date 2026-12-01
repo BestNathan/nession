@@ -15,7 +15,10 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use nession_common::extension::AgentExtension;
 use nession_common::session_env::{SessionEnvironment, SessionEnvironmentError};
-use nession_git::{GitExecutionManager, WorkdirResolver};
+use nession_git::{
+    ContextUnavailable, ExecutionBackend, ExecutionContextResolver, ExecutionToolchain,
+    GitExecutionManager, SessionExecution, ToolchainSource,
+};
 use nession_github::agent::GithubAgentExtension;
 use nession_github::runtime::client::GithubClient;
 use serde_json::json;
@@ -83,12 +86,24 @@ fn git(root: &Path, args: &[&str]) {
     );
 }
 
-struct StaticWorkdir(PathBuf);
+struct StaticExecution(PathBuf);
 
 #[async_trait]
-impl WorkdirResolver for StaticWorkdir {
-    async fn resolve(&self, _session: &str) -> Option<PathBuf> {
-        Some(self.0.clone())
+impl ExecutionContextResolver for StaticExecution {
+    async fn resolve(&self, session: &str) -> Result<SessionExecution, ContextUnavailable> {
+        Ok(SessionExecution::new(
+            session,
+            "instance-1",
+            "%1",
+            Some(1234),
+            ExecutionBackend::Native,
+            self.0.clone(),
+            BTreeMap::new(),
+            ExecutionToolchain {
+                identity: "native-host".to_string(),
+                source: ToolchainSource::NativeHost,
+            },
+        ))
     }
 }
 
@@ -130,9 +145,9 @@ fn github_repository_identity_never_scans_the_worktree() {
     );
 
     let (wrapper, log) = logging_git(instrumentation.path());
-    let extension = GithubAgentExtension::new(
+    let extension = GithubAgentExtension::with_execution(
         wrapper.to_string_lossy(),
-        Arc::new(StaticWorkdir(repo.path().to_path_buf())),
+        Arc::new(StaticExecution(repo.path().to_path_buf())),
         Arc::new(GithubClient::new(
             reqwest::Url::parse("http://127.0.0.1:9/").expect("url"),
             None,

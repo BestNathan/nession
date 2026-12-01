@@ -24,6 +24,14 @@ use crate::control::{
 /// The exact MCP Tool name.
 pub const NAME: &str = "nession_claude_status";
 
+/// The approved Tool description.
+///
+/// One constant feeds the handler and the generated owner-contract inventory
+/// (`#4825`), so the two cannot disagree.
+pub const DESCRIPTION: &str = "Observe one Nession Session's live Claude state on demand: \
+     process, busy/waiting/idle activity, waiting reason and the verified conversation id. \
+     Unknown or unobservable state is reported as such, never guessed.";
+
 /// The Tool's typed arguments.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -80,9 +88,7 @@ impl ToolHandler for NessionClaudeStatus {
     }
 
     fn description(&self) -> &str {
-        "Observe one Nession Session's live Claude state on demand: process, \
-         busy/waiting/idle activity, waiting reason and the verified conversation id. \
-         Unknown or unobservable state is reported as such, never guessed."
+        DESCRIPTION
     }
 
     fn input_schema(&self) -> Map<String, Value> {
@@ -103,6 +109,19 @@ impl ToolHandler for NessionClaudeStatus {
             super::validate_target(&self.local_agent_id, &input.agent_id, &input.session_id)?;
         let status = self.control.status(&target).await;
         reply_value(&output(target.agent_id, target.session_id, status))
+    }
+}
+
+/// The approved descriptor, derived from the same constants and schemas the
+/// handler publishes (`#4825`).
+pub fn descriptor(provider: &str) -> nession_protocol::contracts::mcp::v1::McpToolDescriptor {
+    nession_protocol::contracts::mcp::v1::McpToolDescriptor {
+        name: NAME.to_string(),
+        provider: provider.to_string(),
+        description: DESCRIPTION.to_string(),
+        input_schema: Value::Object(schema_for::<ClaudeStatusInput>()),
+        output_schema: Value::Object(schema_for::<ClaudeStatusOutput>()),
+        routing: nession_protocol::contracts::mcp::v1::McpToolRouting::Agent,
     }
 }
 

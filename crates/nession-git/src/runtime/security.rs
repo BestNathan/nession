@@ -104,15 +104,17 @@ pub fn validate_object_name(candidate: &str) -> Result<String> {
 }
 
 pub fn validate_repo_relative_path(candidate: &str) -> Result<String> {
-    let trimmed = candidate.trim();
-    if trimmed.is_empty() {
+    // Deliberately no trimming: leading and trailing whitespace are part of a
+    // Git pathname, and the parser round-trips them exactly. Trimming here
+    // would retarget `notes.md\n` to the sibling `notes.md` (#4458 SC-01).
+    if candidate.is_empty() {
         bail!("path is empty");
     }
-    if trimmed.contains('\0') {
+    if candidate.contains('\0') {
         bail!("path contains a NUL byte");
     }
 
-    let path = Path::new(trimmed);
+    let path = Path::new(candidate);
     if path.is_absolute() {
         bail!("path must be relative to the repository, got an absolute path");
     }
@@ -141,6 +143,18 @@ pub fn validate_repo_relative_path(candidate: &str) -> Result<String> {
         bail!("path does not name a file");
     }
     Ok(parts.join("/"))
+}
+
+/// Spell a validated repository-relative path as a literal Git pathspec.
+///
+/// The literal rule is applied **per argument** with pathspec magic, not with
+/// `--literal-pathspecs` or `GIT_LITERAL_PATHSPECS`. That environment is
+/// inherited by commit hooks and clean/smudge filters, and would silently
+/// change their legitimate glob semantics — measured: a pre-commit hook's
+/// `git add '*.txt'` fails when the flag leaks into it. `:(literal)` affects
+/// only the argument this capability constructs.
+pub fn literal_pathspec(path: &str) -> String {
+    format!(":(literal){path}")
 }
 
 /// Join a relative path onto the repository root, asserting the result is
@@ -193,7 +207,7 @@ mod tests {
 
     #[test]
     fn rejects_escapes_and_absolutes() {
-        for bad in ["/etc/passwd", "../outside", "a/../../b", "", "   ", "a\0b"] {
+        for bad in ["/etc/passwd", "../outside", "a/../../b", "", "a\0b"] {
             assert!(
                 validate_repo_relative_path(bad).is_err(),
                 "expected {bad:?} to be rejected"
@@ -202,11 +216,40 @@ mod tests {
     }
 
     #[test]
+    fn leading_and_trailing_whitespace_are_part_of_the_path() {
+        // The status parser keeps these exactly; validation must not retarget
+        // them to a sibling with the whitespace stripped.
+        assert_eq!(
+            validate_repo_relative_path(" notes.md").unwrap(),
+            " notes.md"
+        );
+        assert_eq!(
+            validate_repo_relative_path("notes.md\n").unwrap(),
+            "notes.md\n"
+        );
+        assert_eq!(
+            validate_repo_relative_path("notes.md ").unwrap(),
+            "notes.md "
+        );
+        assert_eq!(validate_repo_relative_path("   ").unwrap(), "   ");
+    }
+
+    #[test]
     fn non_ascii_names_survive() {
         // Paths are handed to git as bytes, not re-encoded; a name that is not
         // ASCII must come back unchanged rather than lossily converted.
         let name = "文档/笔记.md";
         assert_eq!(validate_repo_relative_path(name).unwrap(), name);
+    }
+
+    #[test]
+    fn a_literal_pathspec_does_not_treat_metacharacters_as_patterns() {
+        assert_eq!(
+            literal_pathspec("star*name?.txt"),
+            ":(literal)star*name?.txt"
+        );
+        assert_eq!(literal_pathspec("a file.txt"), ":(literal)a file.txt");
+        assert_eq!(literal_pathspec("-dash"), ":(literal)-dash");
     }
 
     #[test]

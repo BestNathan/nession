@@ -35,8 +35,10 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use nession_common::extension::AgentExtension;
-use nession_common::session_env::{SessionEnvironment, SessionEnvironmentError};
-use nession_git::{GitAgentExtension, WorkdirResolver};
+use nession_git::{
+    ContextUnavailable, ExecutionBackend, ExecutionContextResolver, ExecutionToolchain,
+    GitAgentExtension, SessionExecution, ToolchainSource,
+};
 use serde_json::{json, Value};
 
 const SAMPLES: usize = 30;
@@ -114,29 +116,24 @@ fn fixture(file_count: usize) -> tempfile::TempDir {
     dir
 }
 
-struct FixedResolver(PathBuf);
+struct FixedExecution(PathBuf);
 
 #[async_trait]
-impl WorkdirResolver for FixedResolver {
-    async fn resolve(&self, _session: &str) -> Option<PathBuf> {
-        Some(self.0.clone())
-    }
-}
-
-struct NoEnvironment;
-
-#[async_trait]
-impl SessionEnvironment for NoEnvironment {
-    async fn session_overrides(
-        &self,
-        _session: &str,
-        _keys: Option<&[&str]>,
-    ) -> Result<BTreeMap<String, String>, SessionEnvironmentError> {
-        Ok(BTreeMap::new())
-    }
-
-    fn agent_variable(&self, _key: &str) -> Option<String> {
-        None
+impl ExecutionContextResolver for FixedExecution {
+    async fn resolve(&self, session: &str) -> Result<SessionExecution, ContextUnavailable> {
+        Ok(SessionExecution::new(
+            session,
+            "instance-1",
+            "%1",
+            Some(1234),
+            ExecutionBackend::Native,
+            self.0.clone(),
+            BTreeMap::new(),
+            ExecutionToolchain {
+                identity: "native-host".to_string(),
+                source: ToolchainSource::NativeHost,
+            },
+        ))
     }
 }
 
@@ -258,8 +255,7 @@ fn run_once(extension: &GitAgentExtension, log: &Path, operation: &str, request:
 fn extension(git_bin: &Path, repo: &Path) -> GitAgentExtension {
     GitAgentExtension::new(
         git_bin.to_string_lossy(),
-        Arc::new(FixedResolver(repo.to_path_buf())),
-        Arc::new(NoEnvironment),
+        Arc::new(FixedExecution(repo.to_path_buf())),
     )
 }
 

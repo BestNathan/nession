@@ -22,8 +22,10 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use nession_common::extension::AgentExtension;
-use nession_common::session_env::{SessionEnvironment, SessionEnvironmentError};
-use nession_git::{GitAgentExtension, WorkdirResolver};
+use nession_git::{
+    ContextUnavailable, ExecutionBackend, ExecutionContextResolver, ExecutionToolchain,
+    GitAgentExtension, SessionExecution, ToolchainSource,
+};
 use serde_json::{json, Value};
 
 /// Install an executable through a child, avoiding the ETXTBSY race (#3504).
@@ -133,37 +135,31 @@ fn repository() -> tempfile::TempDir {
     dir
 }
 
-struct FixedResolver(PathBuf);
+struct FixedExecution(PathBuf);
 
 #[async_trait]
-impl WorkdirResolver for FixedResolver {
-    async fn resolve(&self, _session: &str) -> Option<PathBuf> {
-        Some(self.0.clone())
-    }
-}
-
-struct NoEnvironment;
-
-#[async_trait]
-impl SessionEnvironment for NoEnvironment {
-    async fn session_overrides(
-        &self,
-        _session: &str,
-        _keys: Option<&[&str]>,
-    ) -> Result<BTreeMap<String, String>, SessionEnvironmentError> {
-        Ok(BTreeMap::new())
-    }
-
-    fn agent_variable(&self, _key: &str) -> Option<String> {
-        None
+impl ExecutionContextResolver for FixedExecution {
+    async fn resolve(&self, session: &str) -> Result<SessionExecution, ContextUnavailable> {
+        Ok(SessionExecution::new(
+            session,
+            "instance-1",
+            "%1",
+            Some(1234),
+            ExecutionBackend::Native,
+            self.0.clone(),
+            BTreeMap::new(),
+            ExecutionToolchain {
+                identity: "native-host".to_string(),
+                source: ToolchainSource::NativeHost,
+            },
+        ))
     }
 }
 
 fn extension(git_bin: &Path, repo: &Path) -> GitAgentExtension {
     GitAgentExtension::new(
         git_bin.to_string_lossy(),
-        Arc::new(FixedResolver(repo.to_path_buf())),
-        Arc::new(NoEnvironment),
+        Arc::new(FixedExecution(repo.to_path_buf())),
     )
 }
 
@@ -194,7 +190,23 @@ fn repository_identity_never_scans_the_worktree() {
 fn github_repository_context_uses_ref_queries_not_status() {
     let dir = repository();
     let (_instrumentation, wrapper, log) = logging_git();
-    let cmd = nession_git::GitCmd::new(wrapper.to_string_lossy(), dir.path());
+    // The hosting context is read through the execution-authorized binding, so
+    // the trace proves the production path (#4457), not a crate-local fixture
+    // that could address a different execution.
+    let execution = SessionExecution::new(
+        "agent:s",
+        "instance-1",
+        "%1",
+        Some(1234),
+        ExecutionBackend::Native,
+        dir.path(),
+        BTreeMap::new(),
+        ExecutionToolchain {
+            identity: "native-host".to_string(),
+            source: ToolchainSource::NativeHost,
+        },
+    );
+    let cmd = nession_git::GitCmd::bind(execution, wrapper.to_string_lossy()).expect("bind");
 
     let context = tokio::runtime::Runtime::new()
         .expect("tokio runtime")
@@ -212,7 +224,7 @@ fn github_repository_context_uses_ref_queries_not_status() {
         "GitHub identity resolution must not run `git status`: {recorded:?}"
     );
     assert!(
-        has_subcommand(&recorded, "branch") && has_subcommand(&recorded, "for-each-ref"),
+        has_subcommand(&recorded, "rev-parse") && has_subcommand(&recorded, "for-each-ref"),
         "identity reads the branch and upstream through ref queries: {recorded:?}"
     );
 }

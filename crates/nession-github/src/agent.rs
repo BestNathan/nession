@@ -1,8 +1,11 @@
 //! The Agent-side extension that serves the six `github.*` units.
 //!
-//! Every request re-resolves the Session's live working directory and its Git
-//! remotes. The client accepts only the resolved identity; it never accepts a
-//! host, owner, repo or path from the Web.
+//! Every request re-resolves the Session's live execution and its Git remotes
+//! (#4457). The client accepts only the resolved identity; it never accepts a
+//! host, owner, repo or path from the Web. A Sandbox execution is explicitly
+//! unavailable: GitHub reads must not use the Agent host's Git or host network
+//! when the Session is isolated, and there is no approved in-Sandbox executor
+//! yet.
 
 use std::sync::Arc;
 
@@ -12,7 +15,8 @@ use nession_common::extension::AgentExtension;
 use nession_common::session_env::SessionEnvironment;
 use nession_git::telemetry::{GitOutcome, GitTelemetry, NoopTelemetry};
 use nession_git::{
-    GitCmd, GitExecutionError, GitExecutionManager, GitOperationKind, WorkdirResolver,
+    ExecutionBackend, ExecutionContextResolver, GitCmd, GitExecutionError, GitExecutionManager,
+    GitOperationKind, SessionExecution,
 };
 use nession_protocol::{IdentityError, ProtocolDescriptor};
 use serde::de::DeserializeOwned;
@@ -35,14 +39,50 @@ use crate::telemetry::{
     RequestGuard,
 };
 
+/// Why a resolved execution cannot serve a GitHub read.
+///
+/// Sandbox is not "unsupported by GitHub"; it is unsupported for *this read*
+/// because the Agent cannot execute Git or HTTP inside the isolated execution
+/// yet. Saying so explicitly is the contract: there is no host fallback.
+fn sandbox_unavailable(execution: &SessionExecution) -> GithubError {
+    let execution_id = match execution.backend() {
+        ExecutionBackend::Sandbox(sandbox) => sandbox.execution_id.as_str(),
+        ExecutionBackend::Native => "",
+    };
+    GithubError::new(
+        GithubErrorCodeV1::ClientUnavailable,
+        format!(
+            "GitHub reads are unavailable inside Sandbox execution {execution_id}: \
+             this Agent has no approved in-Sandbox Git or network executor and will \
+             not use host Git or the host network."
+        ),
+    )
+}
+
+/// A Git execution-budget failure, in this provider's vocabulary.
+///
+/// Overload is an unavailable host; a deadline is a timeout. The message says
+/// which Git operation was refused, and never contains repository content.
+fn execution_error(error: GitExecutionError) -> GithubError {
+    let code = match error {
+        GitExecutionError::Overloaded { .. } => GithubErrorCodeV1::ClientUnavailable,
+        GitExecutionError::QueueDeadline | GitExecutionError::CommandDeadline { .. } => {
+            GithubErrorCodeV1::Timeout
+        }
+    };
+    GithubError::new(code, error.to_string())
+}
+
 pub struct GithubAgentExtension {
     bin: String,
-    resolve_workdir: Arc<dyn WorkdirResolver>,
+    resolve_execution: Arc<dyn ExecutionContextResolver>,
     /// The API origin and HTTP pool. The credential is attached per request
     /// (#4080) — freezing the Agent's process environment here would give
     /// every Session the Agent's identity.
     transport: Arc<GithubClient>,
-    /// How this host resolves a Session's explicit environment overrides.
+    /// The Agent's inherited environment, the fallback for a credential a
+    /// Session does not override. Explicit Session values arrive in the
+    /// resolved execution context (#4457).
     session_env: Arc<dyn SessionEnvironment>,
     /// The Agent-wide Git execution budget shared with the local provider
     /// (#4456). The GitHub context resolves through `GitCmd`, so its children
@@ -60,14 +100,33 @@ pub struct GithubAgentExtension {
 impl GithubAgentExtension {
     pub fn new(
         bin: impl Into<String>,
-        resolve_workdir: Arc<dyn WorkdirResolver>,
+        resolve_execution: Arc<dyn ExecutionContextResolver>,
+        transport: Arc<GithubClient>,
+        session_env: Arc<dyn SessionEnvironment>,
+    ) -> Self {
+        Self::with_execution(
+            bin,
+            resolve_execution,
+            transport,
+            session_env,
+            GitExecutionManager::new(Default::default()),
+        )
+    }
+
+    /// Compose with the Agent's configured execution budget (#4456).
+    ///
+    /// The local Git provider and this hosting context share one manager, so
+    /// the two providers cannot each spawn up to the configured bound.
+    pub fn with_execution(
+        bin: impl Into<String>,
+        resolve_execution: Arc<dyn ExecutionContextResolver>,
         transport: Arc<GithubClient>,
         session_env: Arc<dyn SessionEnvironment>,
         execution: Arc<GitExecutionManager>,
     ) -> Self {
         Self {
             bin: bin.into(),
-            resolve_workdir,
+            resolve_execution,
             transport,
             session_env,
             execution,
@@ -84,6 +143,7 @@ impl GithubAgentExtension {
         git_telemetry: Arc<dyn GitTelemetry>,
         telemetry: Arc<dyn GithubTelemetry>,
     ) -> Self {
+        self.execution.set_telemetry(Arc::clone(&git_telemetry));
         self.git_telemetry = git_telemetry;
         self.telemetry = Arc::clone(&telemetry);
         self.cache.set_telemetry(telemetry);
@@ -91,43 +151,39 @@ impl GithubAgentExtension {
     }
 
     async fn resolve(&self, target: &SessionTargetV1) -> Result<Resolved, GithubError> {
-        let workdir = self
-            .resolve_workdir
+        let execution = self
+            .resolve_execution
             .resolve(&target.session)
-            .await
-            .ok_or_else(|| {
-                GithubError::new(
-                    GithubErrorCodeV1::NotARepository,
-                    "this Session has no live working directory",
-                )
-            })?;
-        // The Session's explicit overrides, materialized by its Environment
-        // Binding. Failing to verify them is not "no overrides": a Session
-        // that bound `GITHUB_TOKEN` must never silently fall back to the
-        // Agent's credential because its binding record was unreadable.
-        let overrides = self
-            .session_env
-            .session_overrides(&target.session, None)
             .await
             .map_err(|error| {
                 GithubError::new(
                     GithubErrorCodeV1::ClientUnavailable,
                     format!(
-                        "this Session's environment could not be verified: {}",
+                        "this Session's execution could not be verified: {}",
                         error.message()
                     ),
                 )
             })?;
-        // Admission covers the four bounded Git-native identity queries below
-        // (#4456). The HTTP client is not part of this budget.
+        if !execution.backend().is_native() {
+            return Err(sandbox_unavailable(&execution));
+        }
+        // Admission covers the bounded Git-native identity read below (#4456).
+        // The HTTP client is not part of this budget. The same manager is
+        // shared with the local provider, so one Agent-wide bound holds.
         let operation = self
             .execution
             .begin(GitOperationKind::Read)
-            .map_err(execution_error)
-            .map(Arc::new)?;
-        let cmd = GitCmd::new(self.bin.clone(), workdir)
-            .with_environment(overrides.clone())
-            .with_operation(operation)
+            .map_err(execution_error)?;
+        let cmd = GitCmd::bind(execution.clone(), self.bin.clone())
+            .map_err(|failure| {
+                // Native binding is the only branch that reaches here; a refusal
+                // is still reported rather than retried another way.
+                GithubError::new(
+                    GithubErrorCodeV1::ClientUnavailable,
+                    format!("this Session's Git execution is unavailable: {failure:?}"),
+                )
+            })?
+            .with_operation(Arc::new(operation))
             .with_telemetry(Arc::clone(&self.git_telemetry));
         let context = read_repository_context(&cmd).await.map_err(|error| {
             error
@@ -147,6 +203,10 @@ impl GithubAgentExtension {
                 "this Session is not in a Git repository",
             ));
         };
+        // The Session's explicit overrides, materialized by the resolver in the
+        // same snapshot as the execution. A binding that cannot be verified is
+        // never "no overrides": the resolver refuses the context instead.
+        let overrides = execution.environment().clone();
         let selection = select_remote(&context, target.remote_name.as_deref());
         let remotes = crate::runtime::remote::discover(&context);
         // Scope precedence precedes alias precedence over the *explicit*
@@ -156,11 +216,45 @@ impl GithubAgentExtension {
             .transport
             .with_token(effective_token(&overrides, self.session_env.as_ref()));
         Ok(Resolved {
+            execution,
             context,
             selection,
             remotes,
             client,
         })
+    }
+
+    /// Refuse to publish a result whose execution is no longer current.
+    ///
+    /// A GitHub read can take up to the HTTP ceiling. The answer was admitted
+    /// for one Session instance/Pane/execution; if that execution was replaced
+    /// while the fetch ran, the result belongs to a predecessor and must not be
+    /// returned for the successor that reuses the Session id (#4457). The cache
+    /// is generation-scoped, so a refused result is never served to the new
+    /// execution either.
+    async fn fence(&self, admitted: &SessionExecution) -> Result<(), GithubError> {
+        let current = self
+            .resolve_execution
+            .resolve(admitted.session_id())
+            .await
+            .map_err(|error| {
+                GithubError::new(
+                    GithubErrorCodeV1::ClientUnavailable,
+                    format!(
+                        "this Session's execution could not be verified: {}",
+                        error.message()
+                    ),
+                )
+            })?;
+        if current.same_authority(admitted) {
+            Ok(())
+        } else {
+            Err(GithubError::new(
+                GithubErrorCodeV1::ClientUnavailable,
+                "this Session's execution changed while the request was running; \
+                 retry against the current Session",
+            ))
+        }
     }
 
     fn response<T: serde::Serialize>(outcome: Result<T, GithubError>) -> Value {
@@ -216,25 +310,15 @@ impl GithubAgentExtension {
 }
 
 struct Resolved {
+    /// The authorized execution this request resolved. The cache key carries
+    /// its generation so a cached answer can never cross into a successor
+    /// Session/Pane/execution (#4457).
+    execution: SessionExecution,
     context: nession_git::RepositoryContext,
     selection: Selection,
     remotes: Vec<GithubRemote>,
     /// The client authenticated for *this* Session's effective credential.
     client: GithubClient,
-}
-
-/// A Git execution-budget failure, in this provider's vocabulary.
-///
-/// Overload is an unavailable host; a deadline is a timeout. The message says
-/// which Git operation was refused, and never contains repository content.
-fn execution_error(error: GitExecutionError) -> GithubError {
-    let code = match error {
-        GitExecutionError::Overloaded { .. } => GithubErrorCodeV1::ClientUnavailable,
-        GitExecutionError::QueueDeadline | GitExecutionError::CommandDeadline { .. } => {
-            GithubErrorCodeV1::Timeout
-        }
-    };
-    GithubError::new(code, error.to_string())
 }
 
 fn decode<T: DeserializeOwned>(payload: Value) -> Result<T, GithubError> {
@@ -266,7 +350,10 @@ impl AgentExtension for GithubAgentExtension {
         let response = match command {
             "github.repository" => match decode::<RepositoryRequestV1>(payload) {
                 Ok(request) => match self.resolve(&request.target).await {
-                    Ok(resolved) => Self::response(Ok(self.repository_answer(&resolved))),
+                    Ok(resolved) => match self.fence(&resolved.execution).await {
+                        Ok(()) => Self::response(Ok(self.repository_answer(&resolved))),
+                        Err(error) => Self::response::<Value>(Err(error)),
+                    },
                     Err(error) => Self::response::<Value>(Err(error)),
                 },
                 Err(error) => Self::response::<Value>(Err(error)),
@@ -365,22 +452,30 @@ impl GithubAgentExtension {
         Ok((resolved, remote))
     }
 
+    /// The cache key for one resolved execution and repository identity.
+    ///
+    /// It carries the execution generation and the repository's context cache
+    /// identity, so two Sessions on the same repository — or the same Session
+    /// after a Pane/execution change — never share an answer. The credential
+    /// contributes only its fingerprint. Refresh and request parameters are
+    /// the caller's half of the key.
     fn key(
         &self,
-        target: &SessionTargetV1,
+        resolved: &Resolved,
         remote: &GithubRemote,
         branch: Option<&str>,
-        client: &GithubClient,
         op: &str,
         params: &str,
     ) -> String {
         format!(
-            "{}\n{}\n{}\n{}\n{}\n{}\n{}",
-            target.session,
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            resolved.execution.session_id(),
+            resolved.execution.generation(),
+            resolved.context.cache_identity(),
             remote.remote_name,
             remote.identity.source_url(),
             branch.unwrap_or(""),
-            client.auth_fingerprint(),
+            resolved.client.auth_fingerprint(),
             op,
             params
         )
@@ -393,10 +488,9 @@ impl GithubAgentExtension {
         let (resolved, remote) = self.target(&request.target).await?;
         let branch = resolved.context.branch.as_deref();
         let key = self.key(
-            &request.target,
+            &resolved,
             &remote,
             branch,
-            &resolved.client,
             "issues",
             &serde_json::json!({"state": request.state, "limit": request.limit, "cursor": request.cursor}).to_string(),
         );
@@ -423,6 +517,7 @@ impl GithubAgentExtension {
                 })
             })
             .await?;
+        self.fence(&resolved.execution).await?;
         serde_json::from_value(value).map_err(|_| {
             GithubError::new(
                 GithubErrorCodeV1::MalformedResponse,
@@ -444,6 +539,7 @@ impl GithubAgentExtension {
                     .issue_detail(&remote.identity, request.number),
             )
             .await?;
+        self.fence(&resolved.execution).await?;
         data.repository = remote.identity.reference(&remote.remote_name);
         Ok(data)
     }
@@ -455,10 +551,9 @@ impl GithubAgentExtension {
         let (resolved, remote) = self.target(&request.target).await?;
         let branch = resolved.context.branch.as_deref();
         let key = self.key(
-            &request.target,
+            &resolved,
             &remote,
             branch,
-            &resolved.client,
             "pull_requests",
             &serde_json::json!({"state": request.state, "limit": request.limit, "cursor": request.cursor}).to_string(),
         );
@@ -486,6 +581,7 @@ impl GithubAgentExtension {
                 })
             })
             .await?;
+        self.fence(&resolved.execution).await?;
         serde_json::from_value(value).map_err(|_| {
             GithubError::new(
                 GithubErrorCodeV1::MalformedResponse,
@@ -507,6 +603,7 @@ impl GithubAgentExtension {
                     .pull_request_detail(&remote.identity, request.number),
             )
             .await?;
+        self.fence(&resolved.execution).await?;
         data.repository = remote.identity.reference(&remote.remote_name);
         Ok(data)
     }
@@ -518,10 +615,9 @@ impl GithubAgentExtension {
         let (resolved, remote) = self.target(&request.target).await?;
         let branch = resolved.context.branch.as_deref();
         let key = self.key(
-            &request.target,
+            &resolved,
             &remote,
             branch,
-            &resolved.client,
             "workflows",
             &serde_json::json!({"scope": request.scope, "limit": request.limit, "cursor": request.cursor}).to_string(),
         );
@@ -549,6 +645,7 @@ impl GithubAgentExtension {
                 })
             })
             .await?;
+        self.fence(&resolved.execution).await?;
         serde_json::from_value(value).map_err(|_| {
             GithubError::new(
                 GithubErrorCodeV1::MalformedResponse,
@@ -564,18 +661,191 @@ mod tests {
     use crate::test_support::{fake_github, FakeResponse};
     use async_trait::async_trait;
     use nession_common::session_env::SessionEnvironmentError;
+    use nession_git::ContextUnavailable;
     use serde_json::json;
     use std::collections::BTreeMap;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Mutex;
 
-    struct StaticWorkdir(PathBuf);
+    /// A Native execution over a real temporary repository. Each Session gets
+    /// its own instance generation, so cache isolation across Sessions is
+    /// exercised rather than assumed.
+    struct StaticExecution {
+        dir: PathBuf,
+        environment: Arc<FakeSessionEnvironment>,
+    }
 
     #[async_trait]
-    impl WorkdirResolver for StaticWorkdir {
-        async fn resolve(&self, _session: &str) -> Option<PathBuf> {
-            Some(self.0.clone())
+    impl ExecutionContextResolver for StaticExecution {
+        async fn resolve(
+            &self,
+            session: &str,
+        ) -> Result<nession_git::SessionExecution, ContextUnavailable> {
+            let environment = self
+                .environment
+                .session_overrides(session, None)
+                .await
+                .map_err(|error| {
+                    ContextUnavailable::new(
+                        "session_environment_unavailable",
+                        format!(
+                            "this Session's environment could not be verified: {}",
+                            error.message()
+                        ),
+                    )
+                })?;
+            Ok(nession_git::SessionExecution::new(
+                session,
+                format!("instance:{session}"),
+                "%1",
+                Some(1),
+                nession_git::ExecutionBackend::Native,
+                &self.dir,
+                environment,
+                nession_git::ExecutionToolchain {
+                    identity: "native-host".to_string(),
+                    source: nession_git::ToolchainSource::NativeHost,
+                },
+            ))
         }
+    }
+
+    /// A resolver reporting a verified Sandbox execution for every Session.
+    struct SandboxExecutionResolver {
+        dir: PathBuf,
+    }
+
+    #[async_trait]
+    impl ExecutionContextResolver for SandboxExecutionResolver {
+        async fn resolve(
+            &self,
+            session: &str,
+        ) -> Result<nession_git::SessionExecution, ContextUnavailable> {
+            Ok(nession_git::SessionExecution::new(
+                session,
+                "instance-1",
+                "%1",
+                Some(1),
+                nession_git::ExecutionBackend::Sandbox(nession_git::SandboxExecution {
+                    execution_id: "exec-1".to_string(),
+                    backend: "bwrap".to_string(),
+                    policy_digest: "sha256:abc".to_string(),
+                }),
+                &self.dir,
+                BTreeMap::new(),
+                nession_git::ExecutionToolchain {
+                    identity: "sandbox:sha256:abc".to_string(),
+                    source: nession_git::ToolchainSource::SandboxComposition,
+                },
+            ))
+        }
+    }
+
+    /// A resolver that answers with a fixed sequence, repeating the last
+    /// entry. GitHub resolves once for admission and once to fence the answer,
+    /// so a two-entry sequence models "the execution changed mid request".
+    struct SequenceExecution {
+        calls: AtomicUsize,
+        contexts: Vec<nession_git::SessionExecution>,
+    }
+
+    #[async_trait]
+    impl ExecutionContextResolver for SequenceExecution {
+        async fn resolve(
+            &self,
+            _session: &str,
+        ) -> Result<nession_git::SessionExecution, ContextUnavailable> {
+            let index = self
+                .calls
+                .fetch_add(1, Ordering::SeqCst)
+                .min(self.contexts.len().saturating_sub(1));
+            self.contexts
+                .get(index)
+                .cloned()
+                .ok_or_else(|| ContextUnavailable::new("test_empty", "no context"))
+        }
+    }
+
+    /// A resolver whose instance generation is read from an epoch the test
+    /// changes between requests. Both resolutions of one request see the same
+    /// epoch, so the fence passes while cache scoping can be exercised.
+    struct EpochExecution {
+        dir: PathBuf,
+        epoch: Arc<AtomicUsize>,
+        environment: Arc<FakeSessionEnvironment>,
+    }
+
+    #[async_trait]
+    impl ExecutionContextResolver for EpochExecution {
+        async fn resolve(
+            &self,
+            session: &str,
+        ) -> Result<nession_git::SessionExecution, ContextUnavailable> {
+            let epoch = self.epoch.load(Ordering::SeqCst);
+            let environment = self
+                .environment
+                .session_overrides(session, None)
+                .await
+                .map_err(|error| {
+                    ContextUnavailable::new(
+                        "session_environment_unavailable",
+                        error.message().to_string(),
+                    )
+                })?;
+            Ok(test_execution(
+                &self.dir,
+                session,
+                &format!("instance-{epoch}"),
+                environment,
+            ))
+        }
+    }
+
+    /// A resolver that maps Session ids to repositories and carries its own
+    /// explicit environment, independently of [`FakeSessionEnvironment`].
+    struct MappedExecution {
+        sessions: BTreeMap<String, PathBuf>,
+        overrides: BTreeMap<String, String>,
+    }
+
+    #[async_trait]
+    impl ExecutionContextResolver for MappedExecution {
+        async fn resolve(
+            &self,
+            session: &str,
+        ) -> Result<nession_git::SessionExecution, ContextUnavailable> {
+            let dir = self.sessions.get(session).ok_or_else(|| {
+                ContextUnavailable::new("session_workdir_unknown", "no repository for this Session")
+            })?;
+            Ok(test_execution(
+                dir,
+                session,
+                "instance-1",
+                self.overrides.clone(),
+            ))
+        }
+    }
+
+    fn test_execution(
+        dir: &Path,
+        session: &str,
+        instance: &str,
+        environment: BTreeMap<String, String>,
+    ) -> nession_git::SessionExecution {
+        nession_git::SessionExecution::new(
+            session,
+            instance,
+            "%1",
+            Some(1),
+            nession_git::ExecutionBackend::Native,
+            dir,
+            environment,
+            nession_git::ExecutionToolchain {
+                identity: "native-host".to_string(),
+                source: nession_git::ToolchainSource::NativeHost,
+            },
+        )
     }
 
     /// A fake host environment: an Agent baseline plus per-Session explicit
@@ -678,10 +948,12 @@ mod tests {
     ) -> GithubAgentExtension {
         GithubAgentExtension::new(
             "git",
-            Arc::new(StaticWorkdir(dir.path().to_path_buf())),
+            Arc::new(StaticExecution {
+                dir: dir.path().to_path_buf(),
+                environment: Arc::clone(&environment),
+            }),
             Arc::new(GithubClient::new(base, None)),
             environment,
-            GitExecutionManager::new(Default::default()),
         )
     }
 
@@ -1051,5 +1323,302 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(unbound["authenticated"], false, "{unbound}");
+    }
+
+    /// SC-03: a Sandbox execution has no approved Git/network executor. GitHub
+    /// reads must answer an explicit unavailable state — never host Git and
+    /// never the host network.
+    #[tokio::test]
+    async fn a_sandbox_execution_is_explicitly_unavailable_without_host_fallback() {
+        let server = fake_github(vec![FakeResponse::json(200, json!([]))]).await;
+        let dir = repository(Some("https://github.com/acme/repo.git"));
+        let extension = GithubAgentExtension::new(
+            "git",
+            Arc::new(SandboxExecutionResolver {
+                dir: dir.path().to_path_buf(),
+            }),
+            Arc::new(GithubClient::new(server.base.clone(), None)),
+            Arc::new(FakeSessionEnvironment::with_agent_token("agent-token")),
+        );
+        for operation in ["github.repository", "github.issues"] {
+            let response = extension
+                .handle_command(operation, json!({"session": "a1:dev"}))
+                .await
+                .unwrap();
+            assert_eq!(response["state"], "error", "{operation}: {response}");
+            assert_eq!(response["code"], "client_unavailable", "{operation}");
+            let message = response["message"].as_str().unwrap();
+            assert!(message.contains("Sandbox execution exec-1"), "{message}");
+            assert!(message.contains("will not use host Git"), "{message}");
+        }
+        assert!(
+            server.recorded().is_empty(),
+            "no request may fall back to the host network: {:?}",
+            server.recorded()
+        );
+    }
+
+    /// SC-03: the cache identity follows the resolved execution. Two Sessions
+    /// (or two executions of one Session) on the same repository and the same
+    /// credential do not share an answer; a repeat within one execution is a
+    /// cache hit.
+    #[tokio::test]
+    async fn cache_identity_follows_the_execution_not_just_the_repository() {
+        let server = fake_github(vec![
+            FakeResponse::json(
+                200,
+                json!([{
+                    "number": 11,
+                    "title": "one",
+                    "state": "open",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "html_url": "https://github.com/acme/repo/issues/11"
+                }]),
+            ),
+            FakeResponse::json(
+                200,
+                json!([{
+                    "number": 22,
+                    "title": "two",
+                    "state": "open",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "html_url": "https://github.com/acme/repo/issues/22"
+                }]),
+            ),
+        ])
+        .await;
+        let dir = repository(Some("https://github.com/acme/repo.git"));
+        let environment = Arc::new(FakeSessionEnvironment::with_agent_token("shared-token"));
+        let extension = extension_with(&dir, server.base.clone(), environment);
+
+        let first = extension
+            .handle_command("github.issues", json!({"session": "a1:one"}))
+            .await
+            .unwrap();
+        let second = extension
+            .handle_command("github.issues", json!({"session": "a1:two"}))
+            .await
+            .unwrap();
+        assert_eq!(first["issues"][0]["number"], 11, "{first}");
+        assert_eq!(second["issues"][0]["number"], 22, "{second}");
+        assert_eq!(
+            server.recorded().len(),
+            2,
+            "distinct executions must not share a cached answer"
+        );
+
+        let repeated = extension
+            .handle_command("github.issues", json!({"session": "a1:one"}))
+            .await
+            .unwrap();
+        assert_eq!(repeated["issues"][0]["number"], 11, "{repeated}");
+        assert_eq!(
+            server.recorded().len(),
+            2,
+            "the same execution and parameters are a cache hit"
+        );
+    }
+
+    /// SC-03: a credential embedded in a remote URL is recognised, stripped and
+    /// never emitted in the response or diagnostics.
+    #[tokio::test]
+    async fn credential_bearing_remote_never_reaches_the_response() {
+        let dir = repository(Some("https://user:secret-token@github.com/acme/repo.git"));
+        let response = extension(&dir, None)
+            .handle_command("github.repository", json!({"session": "a1:dev"}))
+            .await
+            .unwrap();
+        assert_eq!(response["state"], "ok", "{response}");
+        assert_eq!(response["repository"]["owner"], "acme");
+        assert_eq!(
+            response["repository"]["source_url"],
+            "https://github.com/acme/repo"
+        );
+        let serialized = serde_json::to_string(&response).unwrap();
+        assert!(!serialized.contains("secret-token"), "{serialized}");
+        assert!(!serialized.contains("user:"), "{serialized}");
+    }
+
+    /// SC-03/#4457: a GitHub read admitted for one execution must not publish
+    /// after the Session/Pane/execution changed while the fetch ran. The fence
+    /// runs after the network read, so the fetch itself is expected.
+    #[tokio::test]
+    async fn a_read_whose_execution_changed_before_publishing_is_refused() {
+        let server = fake_github(vec![FakeResponse::json(200, json!([]))]).await;
+        let dir = repository(Some("https://github.com/acme/repo.git"));
+        let environment = Arc::new(FakeSessionEnvironment::with_agent_token("token"));
+        let resolver = Arc::new(SequenceExecution {
+            calls: AtomicUsize::new(0),
+            contexts: vec![
+                test_execution(dir.path(), "a1:dev", "instance-1", BTreeMap::new()),
+                test_execution(dir.path(), "a1:dev", "instance-2", BTreeMap::new()),
+            ],
+        });
+        let extension = GithubAgentExtension::new(
+            "git",
+            resolver,
+            Arc::new(GithubClient::new(server.base.clone(), None)),
+            environment,
+        );
+        let response = extension
+            .handle_command("github.issues", json!({"session": "a1:dev"}))
+            .await
+            .unwrap();
+        assert_eq!(response["state"], "error", "{response}");
+        assert_eq!(response["code"], "client_unavailable", "{response}");
+        assert!(
+            response["message"]
+                .as_str()
+                .unwrap()
+                .contains("execution changed"),
+            "{response}"
+        );
+        assert_eq!(
+            server.recorded().len(),
+            1,
+            "the fence must run after the fetch, not replace it"
+        );
+    }
+
+    /// SC-03: the cache is scoped to the execution generation, not only the
+    /// Session id. A new generation for the same Session misses the old answer.
+    #[tokio::test]
+    async fn cache_identity_follows_the_generation_within_one_session() {
+        let server = fake_github(vec![
+            FakeResponse::json(
+                200,
+                json!([{
+                    "number": 11,
+                    "title": "one",
+                    "state": "open",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "html_url": "https://github.com/acme/repo/issues/11"
+                }]),
+            ),
+            FakeResponse::json(
+                200,
+                json!([{
+                    "number": 22,
+                    "title": "two",
+                    "state": "open",
+                    "updated_at": "2026-01-01T00:00:00Z",
+                    "created_at": "2026-01-01T00:00:00Z",
+                    "html_url": "https://github.com/acme/repo/issues/22"
+                }]),
+            ),
+        ])
+        .await;
+        let dir = repository(Some("https://github.com/acme/repo.git"));
+        let environment = Arc::new(FakeSessionEnvironment::with_agent_token("token"));
+        let epoch = Arc::new(AtomicUsize::new(0));
+        let extension = GithubAgentExtension::new(
+            "git",
+            Arc::new(EpochExecution {
+                dir: dir.path().to_path_buf(),
+                epoch: Arc::clone(&epoch),
+                environment: Arc::clone(&environment),
+            }),
+            Arc::new(GithubClient::new(server.base.clone(), None)),
+            environment,
+        );
+
+        let first = extension
+            .handle_command("github.issues", json!({"session": "a1:dev"}))
+            .await
+            .unwrap();
+        assert_eq!(first["issues"][0]["number"], 11, "{first}");
+
+        epoch.store(1, Ordering::SeqCst);
+        let second = extension
+            .handle_command("github.issues", json!({"session": "a1:dev"}))
+            .await
+            .unwrap();
+        assert_eq!(second["issues"][0]["number"], 22, "{second}");
+        assert_eq!(
+            server.recorded().len(),
+            2,
+            "a new generation for the same Session must miss the cache"
+        );
+
+        let repeated = extension
+            .handle_command("github.issues", json!({"session": "a1:dev"}))
+            .await
+            .unwrap();
+        assert_eq!(repeated["issues"][0]["number"], 22, "{repeated}");
+        assert_eq!(
+            server.recorded().len(),
+            2,
+            "the same generation and parameters are a cache hit"
+        );
+    }
+
+    /// SC-03: the resolved execution's materialized environment is the
+    /// credential authority; the provider must not re-read the binding through
+    /// a second path that can disagree with the authorized context.
+    #[tokio::test]
+    async fn the_resolved_environment_is_the_credential_authority() {
+        let server = fake_github(vec![FakeResponse::json(200, json!([]))]).await;
+        let dir = repository(Some("https://github.com/acme/repo.git"));
+        let environment = Arc::new(FakeSessionEnvironment::default());
+        environment.set_session_token("a1:dev", "GITHUB_TOKEN", "binding-token");
+        let extension = GithubAgentExtension::new(
+            "git",
+            Arc::new(MappedExecution {
+                sessions: BTreeMap::from([("a1:dev".to_string(), dir.path().to_path_buf())]),
+                overrides: BTreeMap::from([(
+                    "GITHUB_TOKEN".to_string(),
+                    "resolver-token".to_string(),
+                )]),
+            }),
+            Arc::new(GithubClient::new(server.base.clone(), None)),
+            environment,
+        );
+        let response = extension
+            .handle_command("github.issues", json!({"session": "a1:dev"}))
+            .await
+            .unwrap();
+        assert_eq!(response["state"], "ok", "{response}");
+        assert_eq!(
+            authorization(&server.recorded()),
+            vec!["authorization: Bearer resolver-token".to_string()],
+            "the context's environment must win; a second binding read must not"
+        );
+    }
+
+    /// SC-03: the repository context follows the resolved execution. Two
+    /// Sessions mapped to different repositories answer different identities.
+    #[tokio::test]
+    async fn different_executions_resolve_different_repositories() {
+        let first = repository(Some("https://github.com/one/repo.git"));
+        let second = repository(Some("https://github.com/two/repo.git"));
+        let environment = Arc::new(FakeSessionEnvironment::default());
+        let extension = GithubAgentExtension::new(
+            "git",
+            Arc::new(MappedExecution {
+                sessions: BTreeMap::from([
+                    ("a1:one".to_string(), first.path().to_path_buf()),
+                    ("a1:two".to_string(), second.path().to_path_buf()),
+                ]),
+                overrides: BTreeMap::new(),
+            }),
+            Arc::new(GithubClient::new(
+                reqwest::Url::parse("http://127.0.0.1:9/").unwrap(),
+                None,
+            )),
+            environment,
+        );
+        let one = extension
+            .handle_command("github.repository", json!({"session": "a1:one"}))
+            .await
+            .unwrap();
+        let two = extension
+            .handle_command("github.repository", json!({"session": "a1:two"}))
+            .await
+            .unwrap();
+        assert_eq!(one["repository"]["owner"], "one", "{one}");
+        assert_eq!(two["repository"]["owner"], "two", "{two}");
     }
 }

@@ -43,7 +43,10 @@ use nession_agent::git_telemetry::RuntimeGitTelemetry;
 use nession_common::extension::AgentExtension;
 use nession_common::session_env::{SessionEnvironment, SessionEnvironmentError};
 use nession_git::telemetry::{GitReason, GitTelemetry};
-use nession_git::{GitAgentExtension, GitCmd, WorkdirResolver};
+use nession_git::{
+    ContextUnavailable, ExecutionBackend, ExecutionContextResolver, ExecutionToolchain,
+    GitAgentExtension, GitCmd, SessionExecution, ToolchainSource,
+};
 use nession_github::telemetry::GithubTelemetry;
 use nession_github::{GithubAgentExtension, GithubClient};
 use nession_runtime::metrics::{self, Metric, MetricSink};
@@ -143,29 +146,24 @@ fn assert_no_identifiers(capture: &Capture, forbidden: &[&str]) {
     }
 }
 
-struct FixedWorkdir(std::path::PathBuf);
+struct FixedExecution(std::path::PathBuf);
 
 #[async_trait]
-impl WorkdirResolver for FixedWorkdir {
-    async fn resolve(&self, _session: &str) -> Option<std::path::PathBuf> {
-        Some(self.0.clone())
-    }
-}
-
-struct NoEnvironment;
-
-#[async_trait]
-impl SessionEnvironment for NoEnvironment {
-    async fn session_overrides(
-        &self,
-        _session: &str,
-        _keys: Option<&[&str]>,
-    ) -> Result<BTreeMap<String, String>, SessionEnvironmentError> {
-        Ok(BTreeMap::new())
-    }
-
-    fn agent_variable(&self, _key: &str) -> Option<String> {
-        None
+impl ExecutionContextResolver for FixedExecution {
+    async fn resolve(&self, session: &str) -> Result<SessionExecution, ContextUnavailable> {
+        Ok(SessionExecution::new(
+            session,
+            "fixture-instance",
+            "%1",
+            Some(1),
+            ExecutionBackend::Native,
+            &self.0,
+            BTreeMap::new(),
+            ExecutionToolchain {
+                identity: "native-host".to_string(),
+                source: ToolchainSource::NativeHost,
+            },
+        ))
     }
 }
 
@@ -318,12 +316,9 @@ async fn exact_head_telemetry_fixture_proves_bounded_metrics() {
     let repo = repository(4);
     std::fs::write(repo.path().join("file-0.txt"), "changed\n").expect("modify");
     let session = "fixture-session";
-    let extension = GitAgentExtension::new(
-        "git",
-        Arc::new(FixedWorkdir(repo.path().to_path_buf())),
-        Arc::new(NoEnvironment),
-    )
-    .with_telemetry(Arc::clone(&runtime) as Arc<dyn GitTelemetry>);
+    let extension =
+        GitAgentExtension::new("git", Arc::new(FixedExecution(repo.path().to_path_buf())))
+            .with_telemetry(Arc::clone(&runtime) as Arc<dyn GitTelemetry>);
 
     let status = extension
         .handle_command("git.status", json!({"session": session}))
@@ -374,6 +369,48 @@ async fn exact_head_telemetry_fixture_proves_bounded_metrics() {
             "nession_git_subprocess_total",
             &[("command_class", "status"), ("result", "success")]
         ) >= 1.0
+    );
+
+    // ── Real typed mutation conflict (Package D, #4458) ──────────────────
+    // Review a v2 snapshot, change the repository behind it, and ask to stage
+    // with the stale token: the typed `repository_changed` refusal must reach
+    // `nession_git_mutation_conflicts_total{reason=repository_changed}`.
+    let reviewed = extension
+        .handle_command(
+            "git.status",
+            json!({"session": session, "contract_version": 2}),
+        )
+        .await
+        .expect("dispatch review status");
+    assert_eq!(reviewed["state"], "ok", "review status failed: {reviewed}");
+    let reviewed_token = reviewed["snapshot"]["token"]
+        .as_str()
+        .expect("v2 status carries a snapshot token")
+        .to_string();
+    std::fs::write(repo.path().join("file-1.txt"), "changed after review\n")
+        .expect("modify after review");
+    let conflict = extension
+        .handle_command(
+            "git.stage",
+            json!({
+                "session": session,
+                "path": "file-0.txt",
+                "expected_snapshot": reviewed_token,
+            }),
+        )
+        .await
+        .expect("dispatch stale stage");
+    assert_eq!(
+        conflict["state"], "repository_changed",
+        "stale review must be refused: {conflict}"
+    );
+    assert_eq!(
+        counter_sum(
+            &capture,
+            "nession_git_mutation_conflicts_total",
+            &[("reason", "repository_changed")]
+        ),
+        1.0
     );
 
     // ── Admission rejection boundary (#4456 owns the real policy) ────────
@@ -430,8 +467,7 @@ async fn exact_head_telemetry_fixture_proves_bounded_metrics() {
     let cancellable = Arc::new(
         GitAgentExtension::new(
             request_bin,
-            Arc::new(FixedWorkdir(repo.path().to_path_buf())),
-            Arc::new(NoEnvironment),
+            Arc::new(FixedExecution(repo.path().to_path_buf())),
         )
         .with_telemetry(Arc::clone(&runtime) as Arc<dyn GitTelemetry>),
     );
@@ -458,9 +494,9 @@ async fn exact_head_telemetry_fixture_proves_bounded_metrics() {
     // ── GitHub cache hit/miss, real API, real in-flight coalescing ───────
     let base = fake_github(2, Duration::from_millis(2000)).await;
     let github = Arc::new(
-        GithubAgentExtension::new(
+        GithubAgentExtension::with_execution(
             "git",
-            Arc::new(FixedWorkdir(repo.path().to_path_buf())),
+            Arc::new(FixedExecution(repo.path().to_path_buf())),
             Arc::new(GithubClient::new(base, Some("fixture-token".to_string()))),
             Arc::new(FixtureEnvironment {
                 github_token: Some("fixture-token".to_string()),
@@ -675,12 +711,9 @@ async fn controlled_git_capability_baseline_report() {
     for n in 0..20 {
         std::fs::write(repo.path().join(format!("file-{n}.txt")), "changed\n").expect("modify");
     }
-    let extension = GitAgentExtension::new(
-        "git",
-        Arc::new(FixedWorkdir(repo.path().to_path_buf())),
-        Arc::new(NoEnvironment),
-    )
-    .with_telemetry(Arc::clone(&runtime) as Arc<dyn GitTelemetry>);
+    let extension =
+        GitAgentExtension::new("git", Arc::new(FixedExecution(repo.path().to_path_buf())))
+            .with_telemetry(Arc::clone(&runtime) as Arc<dyn GitTelemetry>);
     for _ in 0..SAMPLES {
         let answer = extension
             .handle_command("git.status", json!({"session": "baseline"}))

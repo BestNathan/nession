@@ -35,8 +35,12 @@ run(({ evidence }) => {
     'mcp::agent_p2p_mcp_tool_call_executes_its_own_contribution',
   ]);
 
-  // The Server's manifest validator keeps the last valid generation when a
-  // candidate is incompatible or stale.
+  // The Server's manifest validator evaluates every target independently: an
+  // incompatible same-name contract is isolated to that Agent, an unsupported
+  // manifest version becomes an explicitly unvalidated target, a superseded
+  // registration cannot replace newer facts, and no-manifest calls fail closed
+  // (#4825 supersedes the whole-candidate conflict rule while keeping this
+  // ownership property).
   const validator = crateTests(
     'nession-server',
     ['--lib', 'extension_tools::'],
@@ -44,10 +48,11 @@ run(({ evidence }) => {
     env,
   );
   assertRan(validator, [
-    'server::extension_tools::tests::two_agents_cannot_advertise_one_name_with_different_contracts',
-    'server::extension_tools::tests::an_unsupported_manifest_version_is_refused_without_changing_the_catalog',
+    'server::extension_tools::tests::an_incompatible_contract_is_published_but_not_routed_to_that_agent',
+    'server::extension_tools::tests::an_unsupported_manifest_version_is_installed_as_unvalidated',
     'server::extension_tools::tests::a_call_for_an_agent_without_a_manifest_fails_closed',
-    'server::extension_tools::tests::identical_same_name_tools_from_two_agents_merge_into_one_definition',
+    'server::extension_tools::tests::identical_same_name_tools_from_two_agents_publish_one_definition',
+    'server::extension_tools::tests::a_superseded_generation_cannot_replace_a_newer_capability_fact',
   ]);
 
   evidence.push({

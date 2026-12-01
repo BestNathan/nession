@@ -40,7 +40,7 @@ pub enum RegistryError {
 /// empty object, `{ "type": "object" }`, and fields that say nothing about
 /// their value) without pretending to re-implement a schema validator in the
 /// Registry.
-fn output_schema_problem(schema: &Map<String, Value>) -> Option<&'static str> {
+pub(crate) fn output_schema_problem(schema: &Map<String, Value>) -> Option<&'static str> {
     if schema.get("type").and_then(Value::as_str) != Some("object") {
         return Some("the schema does not describe an object");
     }

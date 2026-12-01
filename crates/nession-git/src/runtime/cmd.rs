@@ -23,13 +23,15 @@
 //!
 //! ## Read-only is enforced, not assumed
 //!
-//! The read path ([`GitCmd::run`]) never runs a mutating subcommand (see
-//! `MUTATING_SUBCOMMANDS`, which it refuses). `GIT_OPTIONAL_LOCKS=0`
-//! additionally stops git from taking the index lock for commands that only
-//! refresh it — `git status` would otherwise rewrite `.git/index` as a side
-//! effect of being asked to look. `GIT_TERMINAL_PROMPT=0` keeps a credential
-//! prompt from hanging the agent forever on a repository with a remote that
-//! wants auth.
+//! The read path ([`GitCmd::run`]) dispatches only the closed set in
+//! `READ_ONLY_SUBCOMMANDS`, narrows the two names that also have a write form,
+//! and refuses options that write files or run configured programs. This is an
+//! allowlist rather than a denylist so a future git command fails closed.
+//! `GIT_OPTIONAL_LOCKS=0` additionally stops git from taking the index lock for
+//! commands that only refresh it — `git status` would otherwise rewrite
+//! `.git/index` as a side effect of being asked to look. `GIT_TERMINAL_PROMPT=0`
+//! keeps a credential prompt from hanging the agent forever on a repository
+//! with a remote that wants auth.
 //!
 //! ## The write boundary is narrow, typed and still one place
 //!
@@ -40,7 +42,6 @@
 //! only from those methods. That is the difference between "the denylist was
 //! deleted" and "the allowed forms are enumerated".
 
-use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -52,61 +53,112 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::time::Instant;
 
+use crate::execution::{ExecutionBackend, SessionExecution};
+use crate::protocol::GitFailure;
 use crate::runtime::availability::{AvailabilityKey, GitAvailabilityCache};
 use crate::runtime::execution::{GitExecutionError, GitOperation};
-use crate::runtime::security::MAX_LINE_BYTES;
+use crate::runtime::security::{literal_pathspec, MAX_LINE_BYTES};
 use crate::telemetry::{GitCommandClass, GitOutcome, GitTelemetry, NoopTelemetry, SubprocessGuard};
+
 /// Environment variables that describe a repository we are not addressing.
 /// Stripped from every child so behaviour never depends on inheritance.
-const INHERITED_REPO_VARS: [&str; 6] = [
+///
+/// The config-injection variables are here for a different reason: they can
+/// smuggle repository/behaviour configuration into a child that never asked
+/// for it. `GIT_CONFIG_COUNT` is the gate for the indexed
+/// `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` family, so removing the count
+/// neutralizes the whole family without needing to enumerate an unbounded set
+/// of names. `GIT_ATTR_SOURCE` can redirect the attributes a read sees.
+const INHERITED_REPO_VARS: [&str; 13] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_CEILING_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_ATTR_SOURCE",
+    // Path arguments are made literal individually (`:(literal)`). An
+    // inherited literal-pathspec environment would change the pathspec
+    // semantics of hooks and filters this child starts.
+    "GIT_LITERAL_PATHSPECS",
 ];
 
-/// Subcommands that write. The read path refuses them outright rather than
-/// relying on review. Three typed mutation forms are the deliberate exception
-/// (#845); they construct their argv inside this module and never pass through
-/// the read path's checks.
-const MUTATING_SUBCOMMANDS: [&str; 15] = [
-    "add",
-    "am",
-    "apply",
-    "checkout",
-    "cherry-pick",
-    "clean",
-    "commit",
-    "fetch",
-    "merge",
-    "pull",
-    "push",
-    "rebase",
-    "reset",
-    "restore",
-    // `rm` mutates the index; the typed unstage form is the only caller that
-    // needs it, and it does not travel through the read path.
-    "rm",
+/// Subcommands the read path is allowed to dispatch.
+///
+/// This list is **closed**: a subcommand that is not named here is refused,
+/// so a future git command that writes fails closed instead of passing because
+/// nobody remembered to add it to a denylist. Every entry is a question this
+/// capability actually asks — see the modules that construct them — and the
+/// pair of names that also have a write form are narrowed further by
+/// [`READ_ONLY_SUBCOMMAND_FORMS`].
+///
+/// `branch` is deliberately absent: the branch listing is asked for through
+/// `for-each-ref`, which has no write form at all. Choosing the command that
+/// cannot write beats teaching this module to tell two spellings apart — and
+/// `for-each-ref` is what git documents for exactly this. `symbolic-ref` is
+/// present only for the current-branch read (`-q HEAD`), where `for-each-ref`
+/// has no answer: an unborn branch has no ref to list, yet its HEAD symref
+/// still names the branch.
+const READ_ONLY_SUBCOMMANDS: [&str; 15] = [
+    "diff",
+    "diff-index",
+    "diff-tree",
+    "for-each-ref",
+    "hash-object",
+    "log",
+    "ls-files",
+    "ls-tree",
+    "remote",
+    "rev-parse",
+    "show",
+    "status",
+    "symbolic-ref",
+    "var",
+    "worktree",
 ];
 
 /// Subcommands that have a read form and a write form under the **same name**.
 ///
-/// `MUTATING_SUBCOMMANDS` matches the first argument, which is the whole story
-/// for `commit` or `push` — but `git worktree add` and `git worktree list` begin
-/// with the same word, so a list of subcommand names cannot see the difference.
-/// For these, the second argument decides, and only the forms named here are
-/// reads: anything else fails closed rather than open, because the read set is
-/// one word and closed and a denylist would have to anticipate every future
-/// write.
+/// The first argument is the whole story for `commit` or `push`, but
+/// `git worktree add` and `git worktree list` begin with the same word, so a
+/// list of subcommand names cannot see the difference. For these, the second
+/// argument decides, and only the forms named here are reads: anything else
+/// fails closed rather than open.
 ///
-/// The branch listing is asked for through `for-each-ref`, which has no write
-/// form at all. The one `branch` spelling this capability uses is
-/// `--show-current`, which only prints the symbolic ref; naming it here keeps
-/// `branch -D`, `branch -m` and the rest unreachable from the read path.
+/// `remote` is the same shape and the same danger: `git remote add` and
+/// `git remote set-url` are writes, and the provider only ever asks for `-v`.
+///
 const READ_ONLY_SUBCOMMAND_FORMS: [(&str, &[&str]); 2] =
-    [("worktree", &["list"]), ("branch", &["--show-current"])];
+    [("worktree", &["list"]), ("remote", &["-v"])];
+
+/// The one admitted `symbolic-ref` invocation.
+///
+/// `symbolic-ref <name> <ref>` writes the symref and `--delete` removes it, so
+/// "the second argument is `-q`" is not enough: `symbolic-ref -q HEAD refs/x`
+/// is still a write. The whole argv is fixed instead, and every other shape
+/// fails closed.
+const SYMBOLIC_REF_READ_FORM: [&str; 3] = ["symbolic-ref", "-q", "HEAD"];
+
+/// Read-path options that write a file, run a repository-configured program,
+/// or read outside the repository.
+///
+/// These are refused before spawn even under an allowed subcommand, because
+/// "read-only subcommand" is not the same guarantee as "read-only invocation":
+/// `git diff --output=x` writes, `--ext-diff`/`--textconv` execute configuration
+/// programs, and `--no-index` reads arbitrary paths. `--path` is refused for
+/// `hash-object`, where it selects attributes/filters for stdin content.
+const UNSAFE_READ_OPTIONS: [&str; 5] = [
+    "--output",
+    "--ext-diff",
+    "--textconv",
+    "--no-index",
+    "--path",
+];
 
 /// Flags that turn an otherwise read-only subcommand into a write.
 ///
@@ -151,7 +203,13 @@ enum Access {
 }
 
 /// A git binary bound to the working directory every command will address.
-#[derive(Debug, Clone)]
+///
+/// The `execution` half is the authorization (#4457): a command bound to a
+/// Shell Session carries the Agent-resolved execution generation, so a caller
+/// can revalidate that the Session/Pane/execution it admitted is still the one
+/// the command would address. A command bound to a Sandbox execution is never
+/// constructed — [`GitCmd::bind`] refuses it.
+#[derive(Clone)]
 pub struct GitCmd {
     bin: String,
     workdir: PathBuf,
@@ -159,32 +217,52 @@ pub struct GitCmd {
     /// Explicit Session Environment Binding values for the Session this
     /// command serves (#4080). Applied on top of the inherited Agent
     /// environment, *before* Nession's own safety variables below.
-    environment: BTreeMap<String, String>,
-    /// The absolute operation budget this invocation belongs to (#4456).
-    ///
-    /// `None` keeps the standalone per-process timeout below, which is what
-    /// direct `GitCmd` users and the existing lifetime tests use. Every
-    /// Agent-served operation attaches one, so production subprocess timeouts
-    /// are derived from the operation deadline instead of resetting per call.
-    operation: Option<Arc<GitOperation>>,
-    /// Cached `git --version` answer for this command's execution context
-    /// (#4456). `None` probes on every call, as before.
-    availability: Option<Arc<GitAvailabilityCache>>,
-    /// The resolved work-tree root once the readiness probe has it (#4456).
-    ///
-    /// The per-worktree read bound is keyed on the real work tree, not on the
-    /// Session's raw cwd: two Sessions (or one Session after a `cd`) inside the
-    /// same repository must share the two read slots. Before root resolution —
-    /// the cheap identity probe itself — the cwd is the only key available.
-    worktree_root: Option<PathBuf>,
+    environment: std::collections::BTreeMap<String, String>,
+    /// The authorized execution this command was bound to, when it came from a
+    /// provider request rather than a crate-local fixture.
+    execution: Option<SessionExecution>,
     /// Observation hook for the business/child metrics (#4459). The default is
     /// the no-op; the Agent injects its runtime adapter. It never changes the
     /// command, its deadline or its output.
     telemetry: TelemetryHandle,
+    /// The absolute operation budget this invocation belongs to (#4456).
+    ///
+    /// `None` keeps the standalone per-process timeout, which is what direct
+    /// `GitCmd` fixtures use. Every Agent-served operation attaches one, so
+    /// production subprocess timeouts derive from the operation deadline
+    /// instead of resetting per call.
+    operation: Option<Arc<GitOperation>>,
+    /// Cached `git --version` answer for this command's execution context
+    /// (#4456). `None` probes on every call.
+    availability: Option<Arc<GitAvailabilityCache>>,
+    /// The resolved work-tree root once the readiness probe has it (#4456).
+    ///
+    /// The per-worktree read bound follows the real work tree, not the raw
+    /// Session cwd, so two Sessions inside one repository share the slots.
+    worktree_root: Option<PathBuf>,
+}
+
+impl std::fmt::Debug for GitCmd {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // Environment values can be credentials; the keys are the useful
+        // diagnostic. `SessionExecution` redacts its own environment.
+        formatter
+            .debug_struct("GitCmd")
+            .field("bin", &self.bin)
+            .field("workdir", &self.workdir)
+            .field("timeout", &self.timeout)
+            .field(
+                "environment_keys",
+                &self.environment.keys().collect::<Vec<_>>(),
+            )
+            .field("execution", &self.execution)
+            .field("telemetry", &self.telemetry)
+            .finish()
+    }
 }
 
 /// `Arc<dyn GitTelemetry>` behind a `Debug` that names the seam rather than
-/// the (non-Debug) trait object. `GitCmd` keeps its `Debug` derive.
+/// the (non-Debug) trait object.
 #[derive(Clone)]
 struct TelemetryHandle(Arc<dyn GitTelemetry>);
 
@@ -221,38 +299,22 @@ impl GitOutput {
 
 impl GitCmd {
     /// Bind a git binary to a working directory. Does not touch the filesystem.
+    ///
+    /// This is the low-level constructor for crate-local fixtures and for the
+    /// watcher's native-only path. A provider serving a Session request must
+    /// use [`GitCmd::bind`], which carries the execution authorization.
     pub fn new(bin: impl Into<String>, workdir: impl Into<PathBuf>) -> Self {
         Self {
             bin: bin.into(),
             workdir: workdir.into(),
             timeout: DEFAULT_TIMEOUT,
-            environment: BTreeMap::new(),
+            environment: std::collections::BTreeMap::new(),
+            execution: None,
+            telemetry: TelemetryHandle::default(),
             operation: None,
             availability: None,
             worktree_root: None,
-            telemetry: TelemetryHandle::default(),
         }
-    }
-
-    /// Bind this command to the resolved work tree, so the per-worktree read
-    /// slots follow the repository rather than the raw Session cwd (#4456).
-    pub fn with_worktree_root(mut self, root: impl Into<PathBuf>) -> Self {
-        self.worktree_root = Some(root.into());
-        self
-    }
-
-    /// Attach the operation whose deadline every subprocess of this command
-    /// shares (#4456). Each `run` derives the remaining budget from it.
-    pub fn with_operation(mut self, operation: Arc<GitOperation>) -> Self {
-        self.operation = Some(operation);
-        self
-    }
-
-    /// Attach the Agent's availability cache (#4456). Without one, every
-    /// readiness check probes `git --version`.
-    pub fn with_availability(mut self, availability: Arc<GitAvailabilityCache>) -> Self {
-        self.availability = Some(availability);
-        self
     }
 
     /// Attach the Agent's telemetry adapter (#4459).
@@ -265,21 +327,59 @@ impl GitCmd {
         self
     }
 
-    /// The identity the availability cache keys on: binary, working context and
-    /// environment fingerprint. Values are never stored in the cache.
-    pub(crate) fn availability_key(&self) -> AvailabilityKey {
-        AvailabilityKey::new(&self.bin, &self.workdir, &self.environment)
+    /// Bind a command to an Agent-resolved execution (#4457).
+    ///
+    /// Native is the unchanged host spawn: the working directory is the host
+    /// path the resolver observed and the Session's explicit environment
+    /// overrides are applied exactly as before.
+    ///
+    /// A Sandbox execution is refused with a typed unavailable answer. There is
+    /// no approved in-Sandbox command executor in this package's slice, and
+    /// running host Git against the visible path would read the host's
+    /// repository with the host's tools — precisely the fallback this
+    /// constructor exists to prevent. The refusal happens before a child is
+    /// constructed, so no process can run.
+    pub fn bind(execution: SessionExecution, bin: impl Into<String>) -> Result<Self, GitFailure> {
+        match execution.backend() {
+            ExecutionBackend::Native => {}
+            ExecutionBackend::Sandbox(sandbox) => {
+                return Err(GitFailure::Unavailable {
+                    reason: "sandbox_execution_unsupported".to_string(),
+                    message: format!(
+                        "Git is not yet executable inside Sandbox execution {}; \
+                         the Agent will not fall back to host Git.",
+                        sandbox.execution_id
+                    ),
+                });
+            }
+        }
+        Ok(Self {
+            bin: bin.into(),
+            workdir: execution.working_dir().to_path_buf(),
+            timeout: DEFAULT_TIMEOUT,
+            environment: execution.environment().clone(),
+            execution: Some(execution),
+            telemetry: TelemetryHandle::default(),
+            operation: None,
+            availability: None,
+            worktree_root: None,
+        })
     }
 
-    /// Apply this Session's explicit Environment Binding values to the child
-    /// (#4080).
+    /// The execution this command is authorized to address, when bound.
+    pub fn execution(&self) -> Option<&SessionExecution> {
+        self.execution.as_ref()
+    }
+
+    /// Apply explicit environment overrides to an unbound command, for the
+    /// crate's own construction tests.
     ///
-    /// These are overrides, not a replacement environment: every other
-    /// variable is inherited from the Agent as before. They are applied ahead
-    /// of the module's fixed rules, so the repository variables scrubbed
-    /// below and Nession's forced prompt/locale policy still win — a Session
-    /// binding cannot redirect the repository a read-only call addresses.
-    pub fn with_environment(
+    /// A provider must not use this: a bound command's environment is part of
+    /// the [`SessionExecution`] its generation covers, and mutating it here
+    /// would let the child see a value the authorized context never named.
+    /// `GitCmd::bind` is the only production path that carries Session values.
+    #[cfg(test)]
+    pub(crate) fn with_environment(
         mut self,
         environment: std::collections::BTreeMap<String, String>,
     ) -> Self {
@@ -289,6 +389,71 @@ impl GitCmd {
 
     pub fn workdir(&self) -> &Path {
         &self.workdir
+    }
+
+    /// Bind the same binary, timeout and environment to another working
+    /// directory.
+    ///
+    /// A Session's shell can `cd` at any time, so the directory that resolved
+    /// *which repository this is* is not necessarily the directory that should
+    /// address its paths. Git reports `status` paths relative to the work-tree
+    /// root but resolves `add`/`reset` paths relative to the process cwd, so
+    /// operations and preconditions run bound to the resolved root (#4458
+    /// SC-01). Rebinding keeps the fixed policy in `build_with` — it is the
+    /// same command, pointed at the repository it already named.
+    #[must_use]
+    pub fn with_workdir(&self, workdir: impl Into<PathBuf>) -> Self {
+        Self {
+            bin: self.bin.clone(),
+            workdir: workdir.into(),
+            timeout: self.timeout,
+            environment: self.environment.clone(),
+            execution: self.execution.clone(),
+            telemetry: self.telemetry.clone(),
+            operation: self.operation.clone(),
+            availability: self.availability.clone(),
+            worktree_root: self.worktree_root.clone(),
+        }
+    }
+
+    /// Attach the operation whose deadline every subprocess of this command
+    /// shares (#4456). Each `run` derives the remaining budget from it.
+    pub fn with_operation(mut self, operation: Arc<GitOperation>) -> Self {
+        self.operation = Some(operation);
+        self
+    }
+
+    /// Attach the Agent's availability cache (#4456).
+    pub fn with_availability(mut self, availability: Arc<GitAvailabilityCache>) -> Self {
+        self.availability = Some(availability);
+        self
+    }
+
+    /// Bind this command to the resolved work tree, so the per-worktree read
+    /// slots follow the repository rather than the raw Session cwd (#4456).
+    pub fn with_worktree_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.worktree_root = Some(root.into());
+        self
+    }
+
+    /// The identity the availability cache keys on: binary, working context
+    /// and environment fingerprint. Values are never stored in the cache.
+    pub(crate) fn availability_key(&self) -> AvailabilityKey {
+        AvailabilityKey::new(&self.bin, &self.workdir, &self.environment)
+    }
+
+    /// The raw availability probe, so a caller can tell "git is missing" from
+    /// "the probe itself could not run" (#4456).
+    pub(crate) async fn probe_available(&self) -> Result<()> {
+        self.run_line(&["--version"]).await.map(|_| ())
+    }
+
+    /// Whether git runs at all, from the Agent cache when attached.
+    pub(crate) async fn ensure_available(&self) -> Result<bool> {
+        match &self.availability {
+            Some(cache) => cache.ensure_available(self).await,
+            None => Ok(self.probe_available().await.is_ok()),
+        }
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -318,16 +483,23 @@ impl GitCmd {
     fn build_with(&self, args: &[&str], access: Access) -> Result<Command> {
         let subcommand = args.first().copied().unwrap_or_default();
         if access == Access::ReadOnly {
-            if MUTATING_SUBCOMMANDS.contains(&subcommand) {
+            // `--version` is a question about the tool, not about a repository,
+            // and it is the one read that has no subcommand at all.
+            if subcommand == "--version" {
+                // Allowed below.
+            } else if !READ_ONLY_SUBCOMMANDS.contains(&subcommand) {
+                // A closed allowlist, not a denylist: a subcommand nobody has
+                // taught this module about is not a read by default (#4458
+                // SC-04).
                 anyhow::bail!(
-                    "refusing mutating git subcommand `{subcommand}`: this path is read-only"
+                    "refusing non-read git subcommand `{subcommand}`: this path is read-only"
                 );
             }
 
             // The other half of the same guarantee. A subcommand whose name is
             // also a write is only a read in the listed forms; `worktree add`
-            // reaches here with `subcommand == "worktree"`, which the check
-            // above cannot see.
+            // and `remote add` reach here with the first word only, which the
+            // check above cannot see.
             if let Some((_, forms)) = READ_ONLY_SUBCOMMAND_FORMS
                 .iter()
                 .find(|(name, _)| *name == subcommand)
@@ -339,13 +511,26 @@ impl GitCmd {
                         forms.join(" or ")
                     );
                 }
-                // `branch` is the one form with no legitimate trailing
-                // argument: anything after `--show-current` is outside the
-                // enumerated read surface and fails closed (#4456 review).
-                if subcommand == "branch" && args.len() != 2 {
-                    anyhow::bail!(
-                        "refusing `git branch` with trailing arguments: only `git branch --show-current` is a read here"
-                    );
+            }
+
+            // `symbolic-ref` can write with a trailing ref argument even after
+            // `-q`, so its admitted read is one exact argv, not a form prefix.
+            if subcommand == "symbolic-ref" && args != SYMBOLIC_REF_READ_FORM.as_slice() {
+                anyhow::bail!(
+                    "refusing `git symbolic-ref {args:?}`: only `git symbolic-ref -q HEAD` is a read"
+                );
+            }
+
+            // Options are checked up to `--`; after it every argument is a
+            // pathname and a file may legitimately be named `--output`.
+            for arg in args.iter().skip(1).take_while(|arg| **arg != "--") {
+                for option in UNSAFE_READ_OPTIONS {
+                    if *arg == option || arg.starts_with(&format!("{option}=")) {
+                        anyhow::bail!(
+                            "refusing `git {subcommand} {arg}`: `{option}` writes a file, runs a \
+                             configured program, or reads outside the repository"
+                        );
+                    }
                 }
             }
 
@@ -372,6 +557,12 @@ impl GitCmd {
             // parse back out is wrong for any file with a non-ASCII name.
             .arg("-c")
             .arg("core.quotepath=false")
+            // `core.fsmonitor` runs a repository-configured program as a side
+            // effect of asking `git status` what changed. Disabling it for
+            // every child keeps a read from executing configuration; command
+            // line `-c` wins over every config file (#4458 SC-04).
+            .arg("-c")
+            .arg("core.fsmonitor=false")
             .arg("-C")
             .arg(&self.workdir)
             .args(args)
@@ -438,7 +629,6 @@ impl GitCmd {
         // duration includes them; the guard itself is created only after a
         // successful spawn (#4459).
         let started = Instant::now();
-
         // Admission first, so the deadline charges the wait for a process slot
         // to the same operation budget as the child itself (#4456). A read
         // holds a per-worktree slot while it runs; a mutation does not, so its
@@ -449,7 +639,7 @@ impl GitCmd {
                 let slot = operation.acquire_child(resource).await?;
                 (operation.deadline(), Some(slot))
             }
-            None => (Instant::now() + self.timeout, None),
+            None => (started + self.timeout, None),
         };
         if Instant::now() >= deadline {
             return Err(if self.operation.is_some() {
@@ -586,21 +776,108 @@ impl GitCmd {
         Ok(out.stdout_string().trim().to_string())
     }
 
+    // ── Typed read forms (#4458 SC-04) ───────────────────────────────────
+    //
+    // The operations below are the questions the write precondition asks. They
+    // construct their own argv here, so the callers in `snapshot`, `context`
+    // and `mutate` cannot accidentally spell a variant that writes, enables
+    // an external program, or forgets a framing flag.
+
+    /// `git status --porcelain=v2 --branch -z`, optionally expanding untracked
+    /// directories to individual files.
+    pub async fn status_porcelain_v2(&self, untracked_all: bool, cap: usize) -> Result<GitOutput> {
+        let mut args = vec!["status", "--porcelain=v2", "--branch", "-z"];
+        if untracked_all {
+            args.push("--untracked-files=all");
+        }
+        self.run(&args, cap).await
+    }
+
+    /// The index's changed entries with their blob ids, one per path.
+    ///
+    /// `--no-renames` keeps this a per-path identity instead of a similarity
+    /// guess, and `--raw` carries the index object ids the write precondition
+    /// compares.
+    pub async fn diff_cached_raw(&self, cap: usize) -> Result<GitOutput> {
+        self.run(&["diff", "--cached", "--raw", "-z", "--no-renames"], cap)
+            .await
+    }
+
+    /// Exact index entries for `paths`, as `mode oid stage<TAB>path` records.
+    ///
+    /// `--stage` reports the blob identity the index holds, which is what an
+    /// unstage review and a commit precondition compare. An empty answer means
+    /// none of the paths has an index entry.
+    pub async fn ls_files_stage(&self, paths: &[&str], cap: usize) -> Result<GitOutput> {
+        let mut args: Vec<String> = vec![
+            "ls-files".to_string(),
+            "--stage".to_string(),
+            "-z".to_string(),
+            "--".to_string(),
+        ];
+        args.extend(paths.iter().map(|path| literal_pathspec(path)));
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.run(&refs, cap).await
+    }
+
+    /// Native blob ids for worktree paths without applying repository filters.
+    ///
+    /// `--no-filters` is the safety half: hashing a path normally applies the
+    /// repository's clean filter, which can start a configured program. A read
+    /// must not execute configuration, so the identity is computed over the
+    /// exact bytes on disk. Callers pass one path per line; a pathname that
+    /// contains a newline cannot use this form and is hashed individually.
+    pub async fn hash_worktree_paths(&self, newline_joined: &str, cap: usize) -> Result<GitOutput> {
+        self.run_with(
+            &["hash-object", "--no-filters", "--stdin-paths"],
+            cap,
+            Access::ReadOnly,
+            Some(newline_joined.as_bytes()),
+        )
+        .await
+    }
+
+    /// The native blob id of one worktree path, without filters.
+    pub async fn hash_worktree_path(&self, path: &str) -> Result<String> {
+        let out = self
+            .run(&["hash-object", "--no-filters", "--", path], MAX_LINE_BYTES)
+            .await?;
+        Ok(out.stdout_string().trim().to_string())
+    }
+
+    /// The parent object ids of one commit, first parent first.
+    ///
+    /// Empty for a root commit. A normal commit has exactly one parent, which
+    /// the create-commit precondition compares with the reviewed HEAD.
+    pub async fn commit_parents(&self, oid: &str) -> Result<Vec<String>> {
+        let out = self
+            .run(&["show", "-s", "--format=%P", oid], MAX_LINE_BYTES)
+            .await?;
+        Ok(out
+            .stdout_string()
+            .split_whitespace()
+            .map(std::string::ToString::to_string)
+            .collect())
+    }
+
     // ── Narrowly typed mutations (#845 §8) ───────────────────────────────
     //
     // The allowed argv is constructed here, from already-validated paths. No
     // method takes a raw command or arbitrary arguments, so opening the write
     // boundary did not turn this module into an argv passthrough.
 
-    /// Stage one repository-relative path, including its deletion.
-    pub async fn stage_path(&self, path: &str) -> Result<GitOutput> {
-        self.run_with(
-            &["add", "-A", "--", path],
-            MAX_MUTATION_BYTES,
-            Access::Mutation,
-            None,
-        )
-        .await
+    /// Stage each repository-relative path, including its deletion.
+    ///
+    /// A worktree rename is two paths (the new one and the deleted original)
+    /// and one reviewed state; the caller passes both. Each path follows `--`
+    /// as `:(literal)`, so a name that looks like a pattern is still one path
+    /// and the environment hooks inherit is unchanged.
+    pub async fn stage_paths(&self, paths: &[&str]) -> Result<GitOutput> {
+        let mut args: Vec<String> = vec!["add".to_string(), "-A".to_string(), "--".to_string()];
+        args.extend(paths.iter().map(|path| literal_pathspec(path)));
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.run_with(&refs, MAX_MUTATION_BYTES, Access::Mutation, None)
+            .await
     }
 
     /// Restore the index entry of each path without touching worktree bytes.
@@ -609,13 +886,14 @@ impl GitCmd {
     /// nothing to restore from, so the index entry is removed instead — the
     /// same index mutation, expressed for the one state that has no baseline.
     pub async fn unstage_paths(&self, paths: &[&str], has_head: bool) -> Result<GitOutput> {
-        let mut args: Vec<&str> = if has_head {
-            vec!["reset", "-q", "HEAD", "--"]
+        let mut args: Vec<String> = if has_head {
+            vec!["reset".into(), "-q".into(), "HEAD".into(), "--".into()]
         } else {
-            vec!["rm", "--cached", "-q", "--"]
+            vec!["rm".into(), "--cached".into(), "-q".into(), "--".into()]
         };
-        args.extend_from_slice(paths);
-        self.run_with(&args, MAX_MUTATION_BYTES, Access::Mutation, None)
+        args.extend(paths.iter().map(|path| literal_pathspec(path)));
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.run_with(&refs, MAX_MUTATION_BYTES, Access::Mutation, None)
             .await
     }
 
@@ -649,22 +927,7 @@ impl GitCmd {
     /// Whether `git` runs at all. Distinguishes "no git installed" from "not a
     /// repository", which #750 requires be reported separately.
     pub async fn available(&self) -> bool {
-        self.probe_available().await.is_ok()
-    }
-
-    /// The raw availability probe, so a caller can tell "git is missing" from
-    /// "the probe itself could not run" (#4456).
-    pub(crate) async fn probe_available(&self) -> Result<()> {
-        self.run_line(&["--version"]).await.map(|_| ())
-    }
-
-    /// The availability answer, from the Agent's cache when this command has
-    /// one attached (#4456).
-    pub(crate) async fn ensure_available(&self) -> Result<bool> {
-        match &self.availability {
-            Some(cache) => cache.ensure_available(self).await,
-            None => Ok(self.available().await),
-        }
+        self.run_line(&["--version"]).await.is_ok()
     }
 
     /// Whether `workdir` is inside a work tree, and the root of it when it is.
@@ -726,16 +989,18 @@ fn trim_ident(raw: &str) -> String {
     }
 }
 
-/// Whether a git failure means "this is not a repository".
+/// Whether a git failure means "there is no work tree here".
 ///
 /// Git has no exit code for this — it uses 128 for every `fatal:` — so the
 /// message is the only signal available. Matching text is fragile in general;
-/// here the alternative is worse, because treating all of 128 as "not a
-/// repository" would report a permission error as "no repository here" and send
-/// the user looking in the wrong place. The phrase is git's own and stable
-/// across the versions this targets.
+/// here the alternative is worse, because treating all of 128 as "no work
+/// tree" would report a permission error as "no repository here" and send the
+/// user looking in the wrong place. Both phrases are git's own and stable
+/// across the versions this targets: `--show-toplevel` refuses a bare
+/// repository with the second one, and a bare repository is deliberately not a
+/// supported worktree (#4457).
 fn is_not_a_repository(stderr: &str) -> bool {
-    stderr.contains("not a git repository")
+    stderr.contains("not a git repository") || stderr.contains("must be run in a work tree")
 }
 
 #[cfg(test)]
@@ -762,20 +1027,6 @@ mod tests {
         // `git worktree list` and `git worktree add` share their first argument,
         // so the name is not enough — this is the check that tells them apart.
         assert!(guard(&["worktree", "list", "--porcelain"]).is_ok());
-        // The identity read asks only for the symbolic ref; every other
-        // `branch` spelling stays on the write side of the boundary.
-        assert!(guard(&["branch", "--show-current"]).is_ok());
-        for args in [
-            vec!["branch", "-D", "main"],
-            vec!["branch", "--delete", "main"],
-            vec!["branch", "-m", "old", "new"],
-            // Only the exact read form is enumerated; trailing arguments are
-            // outside the read surface (#4456 review).
-            vec!["branch", "--show-current", "--force"],
-            vec!["branch", "--show-current", "extra"],
-        ] {
-            assert!(guard(&args).is_err(), "expected {args:?} to be refused");
-        }
     }
 
     #[test]
@@ -806,6 +1057,137 @@ mod tests {
     }
 
     #[test]
+    fn refuses_commands_outside_the_closed_read_set() {
+        // A denylist would pass `update-ref` until someone added it. The
+        // allowlist refuses every write command this crate has never heard of
+        // (#4458 SC-04).
+        for args in [
+            vec!["update-ref", "refs/heads/x", "HEAD"],
+            // `symbolic-ref` is allowed only as its exact quiet HEAD read;
+            // its write shapes are refused by the dedicated form test.
+            vec!["update-index", "--add", "x"],
+            vec!["stash"],
+            vec!["tag", "v1"],
+            vec!["config", "user.name", "x"],
+            vec!["notes", "add", "-m", "x"],
+            vec!["gc"],
+            vec!["reflog", "expire", "--all"],
+            vec!["credential", "fill"],
+            vec!["apply", "patch"],
+            vec!["fetch"],
+        ] {
+            let error = guard(&args).expect_err("a non-read command must be refused");
+            assert!(
+                error.to_string().contains("read-only"),
+                "the refusal should say why, got: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_other_two_sided_subcommand_is_read_only_only_as_its_listed_form() {
+        assert!(guard(&["remote", "-v"]).is_ok());
+        for args in [
+            vec!["remote", "add", "origin", "https://example.com/r.git"],
+            vec!["remote", "set-url", "origin", "https://example.com/x.git"],
+            vec!["remote", "remove", "origin"],
+            vec!["remote"],
+        ] {
+            assert!(guard(&args).is_err(), "expected {args:?} to be refused");
+        }
+    }
+
+    /// #4456: the unborn-branch identity needs `symbolic-ref`, which is also a
+    /// write command. Only the exact quiet HEAD print is admitted, because a
+    /// trailing ref argument after `-q` would still write the symref.
+    #[test]
+    fn symbolic_ref_is_read_only_as_the_exact_quiet_head_print() {
+        assert!(guard(&["symbolic-ref", "-q", "HEAD"]).is_ok());
+        for args in [
+            vec!["symbolic-ref", "HEAD"],
+            vec!["symbolic-ref", "HEAD", "refs/heads/other"],
+            vec!["symbolic-ref", "-q", "HEAD", "refs/heads/other"],
+            vec!["symbolic-ref", "--delete", "HEAD"],
+            vec!["symbolic-ref", "-q"],
+        ] {
+            let error = guard(&args).expect_err("a symref write must be refused");
+            assert!(
+                error.to_string().contains("symbolic-ref"),
+                "the refusal should name the command, got: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn options_that_write_or_execute_are_refused_even_under_a_read_subcommand() {
+        for args in [
+            vec!["diff", "--output=/tmp/x", "HEAD"],
+            vec!["diff", "--ext-diff"],
+            vec!["diff", "--textconv", "--", "a.txt"],
+            vec!["diff", "--no-index", "/etc/passwd", "/etc/hosts"],
+            vec!["log", "--output=/tmp/x"],
+            vec!["show", "--ext-diff", "HEAD"],
+            vec!["hash-object", "--path=.gitattributes", "--stdin"],
+        ] {
+            let error = guard(&args).expect_err("unsafe read option must be refused");
+            assert!(
+                error.to_string().contains("writes a file")
+                    || error.to_string().contains("configured program"),
+                "the refusal should say why, got: {error}"
+            );
+        }
+        // After `--`, every token is a pathname — a file really may be named
+        // `--output=x`, and refusing it would hide a real path.
+        assert!(guard(&["diff", "--", "--output=x"]).is_ok());
+    }
+
+    #[test]
+    fn the_tool_version_is_a_read_with_no_subcommand() {
+        assert!(guard(&["--version"]).is_ok());
+    }
+
+    #[test]
+    fn the_child_carries_the_fsmonitor_policy_without_changing_hook_pathspecs() {
+        let command = GitCmd::new("git", "/repo")
+            .build(&["status"])
+            .expect("status is a read");
+        let std_command = command.as_std();
+        let argv: Vec<_> = std_command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            !argv.iter().any(|arg| arg == "--literal-pathspecs"),
+            "the literal rule is per argument; a global flag leaks into hooks: {argv:?}"
+        );
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["-c", "core.fsmonitor=false"]),
+            "fsmonitor can execute repository configuration during a read: {argv:?}"
+        );
+
+        let envs: std::collections::HashMap<_, _> = std_command
+            .get_envs()
+            .map(|(key, value)| (key.to_os_string(), value.map(OsStr::to_os_string)))
+            .collect();
+        assert_eq!(
+            envs.get(OsStr::new("GIT_LITERAL_PATHSPECS")),
+            Some(&None),
+            "an inherited literal-pathspec environment would change hook semantics"
+        );
+        assert_eq!(
+            envs.get(OsStr::new("GIT_EXTERNAL_DIFF")),
+            Some(&None),
+            "an inherited external-diff program must not reach a read"
+        );
+        assert_eq!(
+            envs.get(OsStr::new("GIT_CONFIG_COUNT")),
+            Some(&None),
+            "config injection through the environment must not pass"
+        );
+    }
+
+    #[test]
     fn the_read_path_still_refuses_the_mutation_subcommands() {
         // Opening the typed write forms must not have opened the read path:
         // `stage_path` constructs its argv inside this module, but a caller
@@ -817,6 +1199,112 @@ mod tests {
         ] {
             assert!(guard(&args).is_err(), "expected {args:?} to be refused");
         }
+    }
+
+    /// #4457: a Sandbox execution has no approved in-Sandbox Git executor, and
+    /// constructing a host command from its visible path would silently read
+    /// the host repository. Binding refuses before any process exists.
+    #[test]
+    fn binding_a_sandbox_execution_refuses_instead_of_using_host_git() {
+        use crate::execution::{
+            ExecutionBackend, ExecutionToolchain, SandboxExecution, SessionExecution,
+            ToolchainSource,
+        };
+        let execution = SessionExecution::new(
+            "agent1:dev",
+            "instance-1",
+            "%3",
+            Some(4242),
+            ExecutionBackend::Sandbox(SandboxExecution {
+                execution_id: "e1".to_string(),
+                backend: "bwrap".to_string(),
+                policy_digest: "sha256:abc".to_string(),
+            }),
+            "/workspace",
+            std::collections::BTreeMap::new(),
+            ExecutionToolchain {
+                identity: "sandbox:sha256:abc".to_string(),
+                source: ToolchainSource::SandboxComposition,
+            },
+        );
+        let failure = GitCmd::bind(execution, "git").expect_err("Sandbox must refuse");
+        match failure {
+            GitFailure::Unavailable { reason, message } => {
+                assert_eq!(reason, "sandbox_execution_unsupported");
+                assert!(message.contains("e1"));
+                assert!(message.contains("will not fall back to host Git"));
+            }
+            other => panic!("expected unavailable, got {other:?}"),
+        }
+    }
+
+    /// A Native binding carries the execution environment and authority into
+    /// the child, exactly as the provider resolved them.
+    #[test]
+    fn binding_a_native_execution_carries_its_environment_and_generation() {
+        use crate::execution::{
+            ExecutionBackend, ExecutionToolchain, SessionExecution, ToolchainSource,
+        };
+        let environment = std::collections::BTreeMap::from([(
+            "GIT_AUTHOR_NAME".to_string(),
+            "Session Author".to_string(),
+        )]);
+        let execution = SessionExecution::new(
+            "agent1:dev",
+            "instance-1",
+            "%3",
+            Some(4242),
+            ExecutionBackend::Native,
+            "/repo",
+            environment.clone(),
+            ExecutionToolchain {
+                identity: "native-host".to_string(),
+                source: ToolchainSource::NativeHost,
+            },
+        );
+        let generation = execution.generation().to_string();
+        let command = GitCmd::bind(execution, "git").expect("Native binds");
+        assert_eq!(command.workdir(), Path::new("/repo"));
+        assert_eq!(command.execution().unwrap().generation(), generation);
+        assert_eq!(command.execution().unwrap().environment(), &environment);
+        let built = command
+            .build(&["status"])
+            .expect("read-only status is allowed")
+            .as_std()
+            .get_envs()
+            .map(|(key, value)| (key.to_os_string(), value.map(OsStr::to_os_string)))
+            .collect::<std::collections::HashMap<_, _>>();
+        assert_eq!(
+            built.get(OsStr::new("GIT_AUTHOR_NAME")),
+            Some(&Some(std::ffi::OsString::from("Session Author")))
+        );
+    }
+
+    #[test]
+    fn debug_output_redacts_environment_values() {
+        use crate::execution::{
+            ExecutionBackend, ExecutionToolchain, SessionExecution, ToolchainSource,
+        };
+        let execution = SessionExecution::new(
+            "agent1:dev",
+            "instance-1",
+            "%3",
+            None,
+            ExecutionBackend::Native,
+            "/repo",
+            std::collections::BTreeMap::from([(
+                "GITHUB_TOKEN".to_string(),
+                "secret-value".to_string(),
+            )]),
+            ExecutionToolchain {
+                identity: "native-host".to_string(),
+                source: ToolchainSource::NativeHost,
+            },
+        );
+        let command = GitCmd::bind(execution, "git").unwrap();
+        let debug = format!("{command:?}");
+        assert!(debug.contains("GITHUB_TOKEN"));
+        assert!(!debug.contains("secret-value"));
     }
 
     /// #4080: explicit Session values reach the child, but the module's fixed
@@ -872,6 +1360,9 @@ mod tests {
     fn recognises_gits_not_a_repository_message() {
         assert!(is_not_a_repository(
             "`git rev-parse --is-inside-work-tree` failed (exit status: 128): fatal: not a git repository (or any of the parent directories): .git"
+        ));
+        assert!(is_not_a_repository(
+            "`git rev-parse --show-toplevel` failed (exit status: 128): fatal: this operation must be run in a work tree"
         ));
     }
 

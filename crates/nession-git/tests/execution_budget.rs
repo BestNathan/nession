@@ -26,8 +26,10 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use nession_common::extension::AgentExtension;
-use nession_common::session_env::{SessionEnvironment, SessionEnvironmentError};
-use nession_git::{GitAgentExtension, GitExecutionLimits, GitExecutionManager, WorkdirResolver};
+use nession_git::{
+    ContextUnavailable, ExecutionBackend, ExecutionContextResolver, ExecutionToolchain,
+    GitAgentExtension, GitExecutionLimits, GitExecutionManager, SessionExecution, ToolchainSource,
+};
 use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
@@ -140,11 +142,6 @@ impl Harness {
         self
     }
 
-    fn with_status_xy(mut self, xy: &str) -> Self {
-        self.status_xy = xy.to_string();
-        self
-    }
-
     /// Two Session cwds that resolve to the same repository root.
     fn with_shared_root(mut self) -> Self {
         for root in self.roots.values_mut() {
@@ -201,13 +198,19 @@ impl Harness {
     }
 
     fn extension(&self, limits: GitExecutionLimits) -> Arc<GitAgentExtension> {
+        self.extension_with(self.environment_table(), limits)
+    }
+
+    fn extension_with(
+        &self,
+        environments: BTreeMap<String, BTreeMap<String, String>>,
+        limits: GitExecutionLimits,
+    ) -> Arc<GitAgentExtension> {
         GitAgentExtension::with_execution(
             self.bin.to_string_lossy(),
-            Arc::new(MapResolver {
+            Arc::new(MapExecution {
                 workdirs: self.workdirs.clone(),
-            }),
-            Arc::new(MapEnvironment {
-                harness: self.environment_table(),
+                environments,
             }),
             GitExecutionManager::new(limits),
         )
@@ -220,69 +223,35 @@ impl Harness {
             .map(|session| (session.clone(), self.environment(session)))
             .collect()
     }
-
-    /// A token from the same fixture but with blocking disabled.
-    ///
-    /// The snapshot token is a pure function of the workdir, the status output
-    /// and the index path; the block policy only changes timing. Taking it
-    /// through a separate extension keeps the test's own budget untouched.
-    async fn snapshot_token(&self) -> String {
-        let mut environment = self.environment_table();
-        for overrides in environment.values_mut() {
-            overrides.insert("NESS_TEST_BLOCK".to_string(), String::new());
-        }
-        let extension = GitAgentExtension::with_execution(
-            self.bin.to_string_lossy(),
-            Arc::new(MapResolver {
-                workdirs: self.workdirs.clone(),
-            }),
-            Arc::new(MapEnvironment {
-                harness: environment,
-            }),
-            GitExecutionManager::new(limits()),
-        );
-        let response = extension
-            .handle_command(
-                "git.status",
-                json!({"session": "s0", "contract_version": 2}),
-            )
-            .await
-            .expect("status answers");
-        assert_eq!(response["state"], "ok", "got {response}");
-        response["snapshot"]["token"]
-            .as_str()
-            .expect("snapshot token")
-            .to_string()
-    }
 }
 
-struct MapResolver {
+struct MapExecution {
     workdirs: BTreeMap<String, PathBuf>,
+    environments: BTreeMap<String, BTreeMap<String, String>>,
 }
 
 #[async_trait]
-impl WorkdirResolver for MapResolver {
-    async fn resolve(&self, session: &str) -> Option<PathBuf> {
-        self.workdirs.get(session).cloned()
-    }
-}
-
-struct MapEnvironment {
-    harness: BTreeMap<String, BTreeMap<String, String>>,
-}
-
-#[async_trait]
-impl SessionEnvironment for MapEnvironment {
-    async fn session_overrides(
-        &self,
-        session: &str,
-        _keys: Option<&[&str]>,
-    ) -> Result<BTreeMap<String, String>, SessionEnvironmentError> {
-        Ok(self.harness.get(session).cloned().unwrap_or_default())
-    }
-
-    fn agent_variable(&self, _key: &str) -> Option<String> {
-        None
+impl ExecutionContextResolver for MapExecution {
+    async fn resolve(&self, session: &str) -> Result<SessionExecution, ContextUnavailable> {
+        let Some(workdir) = self.workdirs.get(session) else {
+            return Err(ContextUnavailable::new(
+                "session_not_found",
+                "No live Session matches this request.",
+            ));
+        };
+        Ok(SessionExecution::new(
+            session,
+            "instance-1",
+            "%1",
+            Some(1234),
+            ExecutionBackend::Native,
+            workdir.clone(),
+            self.environments.get(session).cloned().unwrap_or_default(),
+            ExecutionToolchain {
+                identity: "native-host".to_string(),
+                source: ToolchainSource::NativeHost,
+            },
+        ))
     }
 }
 
@@ -634,30 +603,210 @@ async fn overload_is_an_explicit_busy_answer() {
 
 // ── mutation deadline and replay (#4456 review finding 3) ─────────────────
 
+/// A real Git repository behind a wrapper that records argv and blocks on the
+/// named subcommands.
+///
+/// The mutation path's snapshot and precondition reads are themselves Git
+/// queries; faking them would test the fake, not the mutation. Only the
+/// mutating command is blocked, so readiness, snapshot and identity reads run
+/// against real Git and the deadline lands exactly where the test intends.
+struct RealHarness {
+    _instrumentation: tempfile::TempDir,
+    bin: PathBuf,
+    log: PathBuf,
+    release: PathBuf,
+    repo: tempfile::TempDir,
+}
+
+impl RealHarness {
+    fn new() -> Self {
+        let instrumentation = tempfile::tempdir().expect("instrumentation tempdir");
+        let log = instrumentation.path().join("invocations.log");
+        let release = instrumentation.path().join("release");
+        let real = real_git();
+        let bin = instrumentation.path().join("git-blocking");
+        install_script(
+            &bin,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$NESS_TEST_LOG\"\n\
+                 blocked=0\n\
+                 for arg in \"$@\"; do\n\
+                   case \",$NESS_TEST_BLOCK,\" in\n\
+                     *\",$arg,\"*) blocked=1;;\n\
+                   esac\n\
+                 done\n\
+                 if [ \"$blocked\" = 1 ]; then\n\
+                   while [ ! -f \"$NESS_TEST_RELEASE\" ]; do sleep 0.01; done\n\
+                 fi\n\
+                 exec '{real}' \"$@\"\n",
+                real = real.to_string_lossy().replace('\'', "'\\''")
+            ),
+        );
+        let repo = tempfile::tempdir().expect("repo tempdir");
+        git(repo.path(), &["init", "-q", "-b", "main"]);
+        git(repo.path(), &["config", "user.name", "Nession Test"]);
+        git(repo.path(), &["config", "user.email", "test@example.com"]);
+        std::fs::write(repo.path().join("target.txt"), "one\n").expect("write");
+        git(repo.path(), &["add", "target.txt"]);
+        git(repo.path(), &["commit", "-qm", "initial"]);
+        // The reviewed change: unstaged by default, staged for the commit test.
+        std::fs::write(repo.path().join("target.txt"), "two\n").expect("write");
+        Self {
+            _instrumentation: instrumentation,
+            bin,
+            log,
+            release,
+            repo,
+        }
+    }
+
+    fn with_staged_target(self) -> Self {
+        git(self.repo.path(), &["add", "target.txt"]);
+        self
+    }
+
+    fn environment(&self, block: &str) -> BTreeMap<String, String> {
+        BTreeMap::from([
+            (
+                "NESS_TEST_LOG".to_string(),
+                self.log.to_string_lossy().to_string(),
+            ),
+            (
+                "NESS_TEST_RELEASE".to_string(),
+                self.release.to_string_lossy().to_string(),
+            ),
+            ("NESS_TEST_BLOCK".to_string(), block.to_string()),
+        ])
+    }
+
+    fn release(&self) {
+        std::fs::write(&self.release, b"go").expect("release file");
+    }
+
+    fn count(&self, mode: &str) -> usize {
+        std::fs::read_to_string(&self.log)
+            .map(|text| {
+                text.lines()
+                    .filter(|line| line.split_whitespace().any(|token| token == mode))
+                    .count()
+            })
+            .unwrap_or(0)
+    }
+
+    fn extension(&self, block: &str, limits: GitExecutionLimits) -> Arc<GitAgentExtension> {
+        GitAgentExtension::with_execution(
+            self.bin.to_string_lossy(),
+            Arc::new(SingleExecution {
+                workdir: self.repo.path().to_path_buf(),
+                environment: self.environment(block),
+            }),
+            GitExecutionManager::new(limits),
+        )
+        .into()
+    }
+
+    /// The reviewed snapshot token, from the same extension that will mutate.
+    ///
+    /// The token includes the authorized execution (including its environment
+    /// fingerprint), so it must be read through the identical context; a
+    /// separate fixture context would produce a token the mutation must
+    /// legitimately refuse. `git status` never carries a blocked argv, so
+    /// taking it cannot consume the test's deadline either.
+    async fn token(&self, extension: &GitAgentExtension) -> String {
+        let response = extension
+            .handle_command(
+                "git.status",
+                json!({"session": "s0", "contract_version": 2}),
+            )
+            .await
+            .expect("status answers");
+        assert_eq!(response["state"], "ok", "got {response}");
+        response["snapshot"]["token"]
+            .as_str()
+            .expect("snapshot token")
+            .to_string()
+    }
+}
+
+struct SingleExecution {
+    workdir: PathBuf,
+    environment: BTreeMap<String, String>,
+}
+
+#[async_trait]
+impl ExecutionContextResolver for SingleExecution {
+    async fn resolve(&self, session: &str) -> Result<SessionExecution, ContextUnavailable> {
+        Ok(SessionExecution::new(
+            session,
+            "instance-1",
+            "%1",
+            Some(1234),
+            ExecutionBackend::Native,
+            self.workdir.clone(),
+            self.environment.clone(),
+            ExecutionToolchain {
+                identity: "native-host".to_string(),
+                source: ToolchainSource::NativeHost,
+            },
+        ))
+    }
+}
+
+fn real_git() -> PathBuf {
+    let output = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .expect("git must be discoverable");
+    assert!(output.status.success(), "git must be installed");
+    PathBuf::from(String::from_utf8_lossy(&output.stdout).trim())
+}
+
+/// Run Git where a non-zero exit is expected — and inherited repository
+/// variables must not redirect the command into the caller's checkout.
+fn git(root: &Path, args: &[&str]) {
+    let mut command = Command::new(real_git());
+    command.arg("-C").arg(root).args(args);
+    for var in [
+        "GIT_DIR",
+        "GIT_WORK_TREE",
+        "GIT_INDEX_FILE",
+        "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CEILING_DIRECTORIES",
+    ] {
+        command.env_remove(var);
+    }
+    let output = command.output().expect("git must be installed");
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+fn stage_request(session: &str, token: &str) -> Value {
+    json!({"session": session, "path": "target.txt", "expected_snapshot": token})
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_mutation_overload_is_explicit_and_spawns_nothing() {
-    let harness = Harness::new(&["s0"]).with_block("rev-parse");
-    let ext = harness.extension(GitExecutionLimits {
-        max_outstanding_operations: 2,
-        ..limits()
-    });
-    let token = harness.snapshot_token().await;
-    let baseline = harness.count("rev-parse");
+    let harness = RealHarness::new();
+    let ext = harness.extension(
+        "log",
+        GitExecutionLimits {
+            max_outstanding_operations: 2,
+            ..limits()
+        },
+    );
+    let token = harness.token(&ext).await;
 
     let first = spawn_read(ext.clone(), "git.log", log_request("s0", 1));
     let second = spawn_read(ext.clone(), "git.log", log_request("s0", 2));
-    wait_until(
-        || harness.count("rev-parse") >= baseline + 2,
-        "both slots are held",
-    )
-    .await;
+    wait_until(|| harness.count("log") >= 2, "both slots are held").await;
 
     let started = Instant::now();
     let response = ext
-        .handle_command(
-            "git.stage",
-            json!({"session": "s0", "path": "target.txt", "expected_snapshot": token}),
-        )
+        .handle_command("git.stage", stage_request("s0", &token))
         .await
         .expect("extension answers");
     assert_eq!(response["state"], "unavailable", "got {response}");
@@ -679,29 +828,28 @@ async fn a_mutation_overload_is_explicit_and_spawns_nothing() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_deadline_before_the_mutating_command_refuses_without_spawning() {
-    let harness = Harness::new(&["s0"]).with_block("rev-parse");
-    let ext = harness.extension(GitExecutionLimits {
-        max_child_processes: 1,
-        mutation_deadline: Duration::from_secs(1),
-        ..limits()
-    });
-    let token = harness.snapshot_token().await;
-    let baseline = harness.count("rev-parse");
+    let harness = RealHarness::new();
+    let ext = harness.extension(
+        "log",
+        GitExecutionLimits {
+            max_child_processes: 1,
+            mutation_deadline: Duration::from_secs(1),
+            ..limits()
+        },
+    );
+    let token = harness.token(&ext).await;
 
     // One long read holds the only child slot; the mutation's root probe can
     // never run, so the deadline expires before any mutating command.
     let held = spawn_read(ext.clone(), "git.log", log_request("s0", 1));
     wait_until(
-        || harness.count("rev-parse") > baseline,
+        || harness.count("log") >= 1,
         "the read holds the only child slot",
     )
     .await;
 
     let response = ext
-        .handle_command(
-            "git.stage",
-            json!({"session": "s0", "path": "target.txt", "expected_snapshot": token}),
-        )
+        .handle_command("git.stage", stage_request("s0", &token))
         .await
         .expect("extension answers");
     assert_eq!(response["state"], "unavailable", "got {response}");
@@ -718,19 +866,19 @@ async fn a_deadline_before_the_mutating_command_refuses_without_spawning() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_command_deadline_reports_an_unconfirmed_attempt() {
-    let harness = Harness::new(&["s0"]).with_block("add").with_status_xy(".M");
-    let ext = harness.extension(GitExecutionLimits {
-        mutation_deadline: Duration::from_secs(1),
-        ..limits()
-    });
-    let token = harness.snapshot_token().await;
+    let harness = RealHarness::new();
+    let ext = harness.extension(
+        "add",
+        GitExecutionLimits {
+            mutation_deadline: Duration::from_secs(1),
+            ..limits()
+        },
+    );
+    let token = harness.token(&ext).await;
 
     let started = Instant::now();
     let response = ext
-        .handle_command(
-            "git.stage",
-            json!({"session": "s0", "path": "target.txt", "expected_snapshot": token}),
-        )
+        .handle_command("git.stage", stage_request("s0", &token))
         .await
         .expect("extension answers");
     let elapsed = started.elapsed();
@@ -761,14 +909,15 @@ async fn a_command_deadline_reports_an_unconfirmed_attempt() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_deadline_terminated_commit_is_not_replayed() {
-    let harness = Harness::new(&["s0"])
-        .with_block("commit")
-        .with_status_xy("M.");
-    let ext = harness.extension(GitExecutionLimits {
-        mutation_deadline: Duration::from_secs(1),
-        ..limits()
-    });
-    let token = harness.snapshot_token().await;
+    let harness = RealHarness::new().with_staged_target();
+    let ext = harness.extension(
+        "commit",
+        GitExecutionLimits {
+            mutation_deadline: Duration::from_secs(1),
+            ..limits()
+        },
+    );
+    let token = harness.token(&ext).await;
     let request = json!({
         "session": "s0",
         "message": "feat: unconfirmed",
@@ -790,7 +939,6 @@ async fn a_deadline_terminated_commit_is_not_replayed() {
     assert_eq!(
         harness.count("commit"),
         2,
-        "an unconfirmed attempt must be retried, not replayed from a cache: {:?}",
-        harness.invocations()
+        "an unconfirmed attempt must be retried, not replayed from a cache"
     );
 }

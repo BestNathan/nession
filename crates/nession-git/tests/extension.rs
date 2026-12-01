@@ -15,17 +15,55 @@ use anyhow::{Context, Result};
 use async_trait::async_trait;
 use nession_common::extension::AgentExtension;
 use nession_common::session_env::{SessionEnvironment, SessionEnvironmentError};
-use nession_git::{GitAgentExtension, WorkdirResolver};
+use nession_git::{
+    ContextUnavailable, ExecutionBackend, ExecutionContextResolver, ExecutionToolchain,
+    GitAgentExtension, SessionExecution, ToolchainSource,
+};
 use serde_json::{json, Value};
 
-/// Returns a fixed directory for any session, or `None` when the directory is
-/// absent — standing in for "tmux does not know this session".
-struct FixedResolver(Option<PathBuf>);
+/// Returns a fixed directory for any session, or refuses when the directory is
+/// absent — standing in for "tmux does not know this session". The environment
+/// overrides travel in the same context, as the Agent resolves them.
+struct FixedResolver {
+    dir: Option<PathBuf>,
+    environment: FixedEnvironment,
+}
 
 #[async_trait]
-impl WorkdirResolver for FixedResolver {
-    async fn resolve(&self, _session: &str) -> Option<PathBuf> {
-        self.0.clone()
+impl ExecutionContextResolver for FixedResolver {
+    async fn resolve(&self, session: &str) -> Result<SessionExecution, ContextUnavailable> {
+        let Some(dir) = &self.dir else {
+            return Err(ContextUnavailable::new(
+                "session_workdir_unknown",
+                "Could not resolve this Session's working directory.",
+            ));
+        };
+        let environment = self
+            .environment
+            .session_overrides(session, None)
+            .await
+            .map_err(|error| {
+                ContextUnavailable::new(
+                    "session_environment_unavailable",
+                    format!(
+                        "Could not resolve this Session's environment: {}",
+                        error.message()
+                    ),
+                )
+            })?;
+        Ok(SessionExecution::new(
+            session,
+            "instance-1",
+            "%1",
+            Some(1),
+            ExecutionBackend::Native,
+            dir,
+            environment,
+            ExecutionToolchain {
+                identity: "native-host".to_string(),
+                source: ToolchainSource::NativeHost,
+            },
+        ))
     }
 }
 
@@ -66,7 +104,7 @@ fn extension(dir: Option<PathBuf>) -> GitAgentExtension {
 }
 
 fn extension_with(dir: Option<PathBuf>, environment: FixedEnvironment) -> GitAgentExtension {
-    GitAgentExtension::new("git", Arc::new(FixedResolver(dir)), Arc::new(environment))
+    GitAgentExtension::new("git", Arc::new(FixedResolver { dir, environment }))
 }
 
 fn run(ext: &GitAgentExtension, command: &str, payload: Value) -> Result<Value> {

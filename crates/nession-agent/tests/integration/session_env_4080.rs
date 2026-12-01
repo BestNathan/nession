@@ -18,15 +18,16 @@
 
 #![allow(clippy::expect_used, clippy::indexing_slicing)]
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
-use async_trait::async_trait;
+use nession_agent::git_execution::TmuxExecutionContextResolver;
 use nession_agent::session_env::AgentSessionEnvironment;
 use nession_agent::tmux::cmd;
 use nession_agent::tmux::manager::{SessionBindingInput, SessionManager};
 use nession_common::extension::AgentExtension;
-use nession_github::{GithubAgentExtension, GithubClient, WorkdirResolver};
+use nession_common::session_env::SessionEnvironment;
+use nession_git::ExecutionContextResolver;
+use nession_github::{GithubAgentExtension, GithubClient};
 use nession_protocol::contracts::env::v1::{EnvFileRef, EnvSnapshot, EnvSource, SessionEnvProfile};
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -36,15 +37,6 @@ use tokio::sync::Mutex;
 use crate::unique_session_name;
 
 const BINDING_NAME: &str = "github.env";
-
-struct RepoWorkdir(PathBuf);
-
-#[async_trait]
-impl WorkdirResolver for RepoWorkdir {
-    async fn resolve(&self, _session: &str) -> Option<PathBuf> {
-        Some(self.0.clone())
-    }
-}
 
 fn binding_profile() -> SessionEnvProfile {
     SessionEnvProfile {
@@ -206,12 +198,17 @@ async fn a_real_session_binding_selects_the_github_credential_per_request() {
         .await
         .expect("create the unbound Session");
 
+    let session_env: Arc<dyn SessionEnvironment> =
+        Arc::new(AgentSessionEnvironment::new(Arc::clone(&tmux)));
+    let execution: Arc<dyn ExecutionContextResolver> = Arc::new(TmuxExecutionContextResolver::new(
+        Arc::clone(&tmux),
+        Arc::clone(&session_env),
+    ));
     let extension = GithubAgentExtension::new(
         "git",
-        Arc::new(RepoWorkdir(repo.path().to_path_buf())),
+        execution,
         Arc::new(GithubClient::new(base, None)),
-        Arc::new(AgentSessionEnvironment::new(Arc::clone(&tmux))),
-        nession_git::GitExecutionManager::new(Default::default()),
+        session_env,
     );
 
     let first = extension
