@@ -143,6 +143,18 @@ pub fn validate_repo_relative_path(candidate: &str) -> Result<String> {
     Ok(parts.join("/"))
 }
 
+/// Spell a validated repository-relative path as a literal Git pathspec.
+///
+/// The literal rule is applied **per argument** with pathspec magic, not with
+/// `--literal-pathspecs` or `GIT_LITERAL_PATHSPECS`. That environment is
+/// inherited by commit hooks and clean/smudge filters, and would silently
+/// change their legitimate glob semantics — measured: a pre-commit hook's
+/// `git add '*.txt'` fails when the flag leaks into it. `:(literal)` affects
+/// only the argument this capability constructs.
+pub fn literal_pathspec(path: &str) -> String {
+    format!(":(literal){path}")
+}
+
 /// Join a relative path onto the repository root, asserting the result is
 /// still inside it. Defence in depth: the check above is the real boundary,
 /// this catches a caller that skipped it.
@@ -207,6 +219,16 @@ mod tests {
         // ASCII must come back unchanged rather than lossily converted.
         let name = "文档/笔记.md";
         assert_eq!(validate_repo_relative_path(name).unwrap(), name);
+    }
+
+    #[test]
+    fn a_literal_pathspec_does_not_treat_metacharacters_as_patterns() {
+        assert_eq!(
+            literal_pathspec("star*name?.txt"),
+            ":(literal)star*name?.txt"
+        );
+        assert_eq!(literal_pathspec("a file.txt"), ":(literal)a file.txt");
+        assert_eq!(literal_pathspec("-dash"), ":(literal)-dash");
     }
 
     #[test]

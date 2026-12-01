@@ -103,8 +103,10 @@ reversibly, and U+FFFD would name a different file.
 
 Repository-relative operations are bound to the canonical work-tree root, not
 the Session's current directory: Git reports status paths root-relative but
-resolves path arguments relative to the process cwd. The child always runs with
-`--literal-pathspecs`/`GIT_LITERAL_PATHSPECS=1`, and a parent component that is
+resolves path arguments relative to the process cwd. Every path argument is
+spelled as a literal Git pathspec (`:(literal)`) rather than through the
+inherited `--literal-pathspecs`/`GIT_LITERAL_PATHSPECS` environment, so commit
+hooks and filters keep their own pathspec semantics. A parent component that is
 a symbolic link is not traversed (`runtime/security.rs`,
 `runtime/precondition.rs`).
 

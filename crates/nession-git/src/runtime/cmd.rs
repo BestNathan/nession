@@ -52,7 +52,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::time::Instant;
 
-use crate::runtime::security::MAX_LINE_BYTES;
+use crate::runtime::security::{literal_pathspec, MAX_LINE_BYTES};
 
 /// Environment variables that describe a repository we are not addressing.
 /// Stripped from every child so behaviour never depends on inheritance.
@@ -63,7 +63,7 @@ use crate::runtime::security::MAX_LINE_BYTES;
 /// `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` family, so removing the count
 /// neutralizes the whole family without needing to enumerate an unbounded set
 /// of names. `GIT_ATTR_SOURCE` can redirect the attributes a read sees.
-const INHERITED_REPO_VARS: [&str; 12] = [
+const INHERITED_REPO_VARS: [&str; 13] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -76,6 +76,10 @@ const INHERITED_REPO_VARS: [&str; 12] = [
     "GIT_CONFIG_COUNT",
     "GIT_CONFIG_PARAMETERS",
     "GIT_ATTR_SOURCE",
+    // Path arguments are made literal individually (`:(literal)`). An
+    // inherited literal-pathspec environment would change the pathspec
+    // semantics of hooks and filters this child starts.
+    "GIT_LITERAL_PATHSPECS",
 ];
 
 /// Subcommands the read path is allowed to dispatch.
@@ -369,11 +373,6 @@ impl GitCmd {
         // not-tmux: spawns git; the variable holds a git binary path.
         let mut cmd = Command::new(&self.bin);
         cmd.arg("--no-pager")
-            // A pathname is data, never a pattern. Without this, a file named
-            // `star*.txt` would stage every matching path, and `[x].txt` could
-            // target a different file than the one the client reviewed (#4458
-            // SC-01).
-            .arg("--literal-pathspecs")
             // Reproducible, unquoted paths in `--porcelain` output. Without this
             // git escapes non-ASCII bytes as C-style octal, and every path we
             // parse back out is wrong for any file with a non-ASCII name.
@@ -401,10 +400,6 @@ impl GitCmd {
         }
         cmd.env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_PAGER", "cat")
-            // The argv carries `--literal-pathspecs`; the environment repeats
-            // it so a subprocess a hook or filter starts inherits the same
-            // rule and a Session binding cannot turn it off.
-            .env("GIT_LITERAL_PATHSPECS", "1")
             .env("LC_ALL", "C");
         if access == Access::ReadOnly {
             cmd.env("GIT_OPTIONAL_LOCKS", "0");
@@ -627,9 +622,15 @@ impl GitCmd {
     /// unstage review and a commit precondition compare. An empty answer means
     /// none of the paths has an index entry.
     pub async fn ls_files_stage(&self, paths: &[&str], cap: usize) -> Result<GitOutput> {
-        let mut args = vec!["ls-files", "--stage", "-z", "--"];
-        args.extend_from_slice(paths);
-        self.run(&args, cap).await
+        let mut args: Vec<String> = vec![
+            "ls-files".to_string(),
+            "--stage".to_string(),
+            "-z".to_string(),
+            "--".to_string(),
+        ];
+        args.extend(paths.iter().map(|path| literal_pathspec(path)));
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.run(&refs, cap).await
     }
 
     /// Native blob ids for worktree paths without applying repository filters.
@@ -666,13 +667,14 @@ impl GitCmd {
     /// Stage each repository-relative path, including its deletion.
     ///
     /// A worktree rename is two paths (the new one and the deleted original)
-    /// and one reviewed state; the caller passes both. Every path follows `--`
-    /// and the child runs with literal pathspecs, so a name that looks like a
-    /// pattern is still one path.
+    /// and one reviewed state; the caller passes both. Each path follows `--`
+    /// as `:(literal)`, so a name that looks like a pattern is still one path
+    /// and the environment hooks inherit is unchanged.
     pub async fn stage_paths(&self, paths: &[&str]) -> Result<GitOutput> {
-        let mut args = vec!["add", "-A", "--"];
-        args.extend_from_slice(paths);
-        self.run_with(&args, MAX_MUTATION_BYTES, Access::Mutation, None)
+        let mut args: Vec<String> = vec!["add".to_string(), "-A".to_string(), "--".to_string()];
+        args.extend(paths.iter().map(|path| literal_pathspec(path)));
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.run_with(&refs, MAX_MUTATION_BYTES, Access::Mutation, None)
             .await
     }
 
@@ -682,13 +684,14 @@ impl GitCmd {
     /// nothing to restore from, so the index entry is removed instead — the
     /// same index mutation, expressed for the one state that has no baseline.
     pub async fn unstage_paths(&self, paths: &[&str], has_head: bool) -> Result<GitOutput> {
-        let mut args: Vec<&str> = if has_head {
-            vec!["reset", "-q", "HEAD", "--"]
+        let mut args: Vec<String> = if has_head {
+            vec!["reset".into(), "-q".into(), "HEAD".into(), "--".into()]
         } else {
-            vec!["rm", "--cached", "-q", "--"]
+            vec!["rm".into(), "--cached".into(), "-q".into(), "--".into()]
         };
-        args.extend_from_slice(paths);
-        self.run_with(&args, MAX_MUTATION_BYTES, Access::Mutation, None)
+        args.extend(paths.iter().map(|path| literal_pathspec(path)));
+        let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        self.run_with(&refs, MAX_MUTATION_BYTES, Access::Mutation, None)
             .await
     }
 
@@ -918,7 +921,7 @@ mod tests {
     }
 
     #[test]
-    fn the_child_carries_the_literal_pathspec_and_fsmonitor_policy() {
+    fn the_child_carries_the_fsmonitor_policy_without_changing_hook_pathspecs() {
         let command = GitCmd::new("git", "/repo")
             .build(&["status"])
             .expect("status is a read");
@@ -928,8 +931,8 @@ mod tests {
             .map(|arg| arg.to_string_lossy().into_owned())
             .collect();
         assert!(
-            argv.iter().any(|arg| arg == "--literal-pathspecs"),
-            "a pathname must never be interpreted as a pathspec: {argv:?}"
+            !argv.iter().any(|arg| arg == "--literal-pathspecs"),
+            "the literal rule is per argument; a global flag leaks into hooks: {argv:?}"
         );
         assert!(
             argv.windows(2)
@@ -943,7 +946,8 @@ mod tests {
             .collect();
         assert_eq!(
             envs.get(OsStr::new("GIT_LITERAL_PATHSPECS")),
-            Some(&Some(std::ffi::OsString::from("1")))
+            Some(&None),
+            "an inherited literal-pathspec environment would change hook semantics"
         );
         assert_eq!(
             envs.get(OsStr::new("GIT_EXTERNAL_DIFF")),

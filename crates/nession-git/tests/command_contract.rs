@@ -237,6 +237,46 @@ fn a_read_api_cannot_dispatch_a_mutating_command_for_real() -> Result<()> {
     Ok(())
 }
 
+/// A commit hook keeps the normal pathspec semantics it would have without
+/// Nession. A global `--literal-pathspecs`/`GIT_LITERAL_PATHSPECS` would leak
+/// into the hook and make its `git add -- '*.txt'` match nothing, failing an
+/// otherwise valid commit.
+#[cfg(unix)]
+#[test]
+fn an_authorized_commit_keeps_the_hooks_normal_pathspec_semantics() -> Result<()> {
+    use nession_git::mutate;
+
+    let dir = repo()?;
+    let root = std::fs::canonicalize(dir.path())?;
+    let hooks = root.join(".git/hooks");
+    std::fs::create_dir_all(&hooks)?;
+    install_script(
+        &hooks.join("pre-commit"),
+        "#!/bin/sh\ngit add -- '*.txt'\nexit 0\n",
+    )?;
+    std::fs::write(root.join("tracked.txt"), "committed\n")?;
+
+    let cmd = GitCmd::new("git", &root);
+    let reviewed = runtime()?.block_on(async { snapshot::read(&cmd, &root).await })?;
+    runtime()?
+        .block_on(async {
+            mutate::stage(&cmd, &root, "tracked.txt", &reviewed.snapshot.token).await
+        })
+        .expect("staging succeeds");
+    let staged = runtime()?.block_on(async { snapshot::read(&cmd, &root).await })?;
+    let applied = runtime()?
+        .block_on(async {
+            mutate::create_commit(&cmd, &root, "feat: glob hook", &staged.snapshot.token).await
+        })
+        .expect("a hook with a glob pathspec must still run normally");
+
+    assert_eq!(
+        applied.state.snapshot.head.as_deref(),
+        Some(applied.commit.oid.as_str())
+    );
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn an_authorized_commit_still_runs_real_hooks() -> Result<()> {
