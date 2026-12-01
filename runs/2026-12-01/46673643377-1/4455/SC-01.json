@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "99e80a0047b93ccdf8acb93d2d491bcc2888650b28de15dc4393ccea9103312c",
+  "run_id": 46673643377,
+  "run_attempt": 1,
+  "issue": 4455,
+  "criterion": "SC-01",
+  "criterion_text": "Idle Agent with a real Git Session and two connected clients emits zero Git invalidation frames and initiates zero Git-specific polling/queries across at least three former polling windows while tracked/ignored/metadata files change; no remaining always-on Git watcher is created.",
+  "stage": "staging",
+  "target_sha": "15f2a857aa0b34493330111cb75a57d9a19dd3c0",
+  "contract_sha256": "14f8bb7cc8cb45493fdba807636813dc4b5c5d4e5b65c423d19365ba70e39b15",
+  "case_revision": "15f2a857aa0b34493330111cb75a57d9a19dd3c0",
+  "case_tree_sha": "8dfc085d131feb7be41314e5cd372e46de2ba592",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-01T15:02:47.034Z",
+  "finished_at": "2026-12-01T15:03:18.047Z",
+  "duration_ms": 31013,
+  "verifiers": [
+    {
+      "type": "protocol",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Real Agent + Server + private tmux with a temporary Git repository and two authenticated clients: three former polling windows of tracked, ignored and Git-metadata changes produced zero Git invalidation frames, zero Git query frames and no inotify watch on the repository.",
+      "evidence": [
+        {
+          "type": "protocol",
+          "value": "target_sha=15f2a857aa0b34493330111cb75a57d9a19dd3c0 session=e2e-test-node:idle-git clients=2 open closes=0 windows=0:inv=0,git=0,children=0,frames=6;1:inv=0,git=0,children=0,frames=6;2:inv=0,git=0,children=0,frames=6"
+        },
+        {
+          "type": "protocol",
+          "value": "idle wire totals over 3x5000ms: agent.git.invalidated=0 git.*=0 (observed frames: server.agents.changed,server.sessions.changed)"
+        },
+        {
+          "type": "runtime",
+          "value": "agent_pid=9025 inotify_fds=0 repository watches=0 (checked inodes for worktree,git-dir,HEAD,index,refs) git_children=0 across 3 windows (5 samples per window)"
+        }
+      ],
+      "duration_ms": 20088,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46673643377,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "15f2a857aa0b34493330111cb75a57d9a19dd3c0",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46673643377",
+    "record_path": "runs/2026-12-01/46673643377-1/4455/SC-01.json",
+    "source_result_sha256": "e82ffd004f68caa5f86700d59d60578bbc979352e10f8c7ad71933fb2cc89a9e"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46673643377-1",
+    "sha256": "e82ffd004f68caa5f86700d59d60578bbc979352e10f8c7ad71933fb2cc89a9e",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46673643377",
+    "durability": "time-limited; object archival not configured"
+  }
+}
