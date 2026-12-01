@@ -18,6 +18,10 @@ Related owners:
 - [`agent-process-discovery.md`](agent-process-discovery.md) — the read-only
   Session process-membership contract that consumes `TmuxOps::list_panes`;
   it owns the discovery methods, coverage/fallback truth and redaction.
+- [`tmux-server-discovery.md`](tmux-server-discovery.md) — the read-only
+  multi-server probe, verified server identity, mandatory test exclusion and
+  the Agent's discovery registry (#4601). It extends this ownership chain; it
+  does not change the Session lifecycle authority.
 - [`../engineering/test-runtime-isolation.md`](../engineering/test-runtime-isolation.md)
   — the cross-resource Test Runtime root that owns test HOME/runtime/tool
   config/temp dirs, the private tmux socket and child environment (#4597).
@@ -144,6 +148,8 @@ described at the end of this section.
 | Component | Owner | Responsibility |
 |---|---|---|
 | tmux process construction, framing, parser, persistent client | `nession-tmux` (`crates/nession-tmux/src/process.rs`, `client/`, `parser.rs`) | Explicit `-S`, environment scrubbing, `-C`/`-CC` transports, ordered command/reply, tombstones, bounded ingress, stale-socket healing |
+| read-only server probe and verified identity | `nession-tmux` (`crates/nession-tmux/src/discover.rs`, `discover/platform/`) | Non-starting, non-healing identity probe; OS process/listener evidence; opaque server instance id (#4601) |
+| multi-server discovery policy/state | Agent (`crates/nession-agent/src/tmux/discovery.rs`) | Candidates, mandatory test exclusion, classification, coverage, metrics, local diagnostic snapshot; never starts/heals/kills a server |
 | typed one-shot administration | `nession-tmux::TmuxOps` (`crates/nession-tmux/src/ops.rs`) | create/list/kill, display-message, set-option, capture, clear-history, environment, resize, pane queries, version |
 | Nession socket and server configuration | Agent `crates/nession-agent/src/tmux/cmd.rs` | `configure()` resolves the Nession socket, prepares its directory, writes `nession.conf`, heals a stale socket; `TmuxDep` supplies the SDK command |
 | Session policy and backend construction | `crates/nession-agent/src/session/service.rs` | One `SessionManager`; the only place `PtySession` / `ControlModeSession` are attached |
@@ -161,6 +167,20 @@ separate `SessionManager` instances, tmux process construction in
 `crates/nession-agent/src/tmux/cmd.rs`, and the typed client/operations in the
 Agent crate. Slice 5's ownership documentation is the authoritative statement
 for the delivered layout; the old paths must not be reintroduced.
+
+## Multi-server discovery (#4601)
+
+Discovery extends the chain above without changing its authority. The SDK gains
+a read-only probe (`nession_tmux::discover`) that addresses one explicit socket,
+runs only query commands, never starts or heals a server, and returns a
+verified opaque server identity or a typed unknown. The Agent gains
+`tmux/discovery.rs`, which owns the candidate policy, mandatory test exclusion,
+state/coverage and the local diagnostic snapshot. It does not create, attach,
+kill or reconfigure Sessions; `SessionService` / `SessionRegistry` remain the
+only lifecycle authority. The production primary keeps its existing management
+path, and an external verified server is diagnostic only until an explicit
+operator admission and the later typed-route slices. See
+[`tmux-server-discovery.md`](tmux-server-discovery.md).
 
 ## Call-site inventory
 

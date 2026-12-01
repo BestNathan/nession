@@ -236,3 +236,127 @@ async fn session_kill_reply_is_what_its_contract_says_it_is() {
     assert!(!parsed.success);
     assert!(parsed.error.is_some(), "a bad session_id says why");
 }
+
+fn scoped_work_id() -> String {
+    use nession_protocol::contracts::session::v1::{encode_session_id, SessionRoute};
+    encode_session_id(&SessionRoute::scoped(
+        "a1",
+        "work",
+        "srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "$1",
+        Some("11111111-1111-4111-8111-111111111111".to_string()),
+    ))
+    .expect("valid scoped route")
+}
+
+async fn add_scoped_work_session(h: &mut ConnectionHandler) {
+    h.handle_message(proto_msg(
+        "server.agent.session-update",
+        json!({
+            "agent_id": "a1",
+            "session_name": "work",
+            "status": "detached",
+            "window_count": 1,
+            "attached_clients": 0,
+            "instance_id": "11111111-1111-4111-8111-111111111111",
+            "server_instance_id": "srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "native_session_id": "$1",
+        }),
+    ))
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn scoped_kill_requires_the_incarnation_precondition() {
+    let mut h = handler_with_online_agent().await;
+    add_scoped_work_session(&mut h).await;
+    let id = scoped_work_id();
+
+    let action = h
+        .handle_message(proto_msg(
+            "server.session.kill",
+            json!({ "session_id": id }),
+        ))
+        .await
+        .unwrap();
+    let reply = parse_reply(action);
+    assert_eq!(reply["payload"]["success"], false);
+    assert_eq!(reply["payload"]["error_kind"], "conflict");
+    assert!(
+        h.session_registry.get(&id).await.is_some(),
+        "an unguarded scoped kill must not remove the Session"
+    );
+}
+
+#[tokio::test]
+async fn scoped_kill_forwards_the_opaque_route_and_guarded_incarnation() {
+    let mut h = handler_with_online_agent().await;
+    add_scoped_work_session(&mut h).await;
+    let id = scoped_work_id();
+
+    let (sender, mut rx) = WsMessageSender::new();
+    let generation = h.command_broker.new_connection_generation();
+    h.command_broker.claim_agent("a1", generation, sender).await;
+
+    let broker = Arc::clone(&h.command_broker);
+    let registry = Arc::clone(&h.session_registry);
+    let expected_route = id.clone();
+    let kill = h.handle_message(proto_msg(
+        "server.session.kill",
+        json!({
+            "session_id": id,
+            "expected_instance_id": "11111111-1111-4111-8111-111111111111",
+        }),
+    ));
+    let agent = async move {
+        let wire = rx
+            .recv()
+            .await
+            .expect("the Agent receives the kill command");
+        let request: serde_json::Value =
+            serde_json::from_str(wire.message.to_text().unwrap()).unwrap();
+        assert_eq!(request["msg_type"], "agent.session.kill");
+        assert_eq!(
+            request["payload"]["name"], expected_route,
+            "the Agent receives the opaque route, never the display name"
+        );
+        assert_eq!(
+            request["payload"]["expected_instance_id"],
+            "11111111-1111-4111-8111-111111111111"
+        );
+        let request_id = request["payload"]["request_id"].as_str().unwrap();
+        broker
+            .resolve_command("a1", request_id, json!({ "success": true }))
+            .await;
+    };
+    let (action, ()) = tokio::join!(kill, agent);
+    let reply = parse_reply(action.unwrap());
+    assert_eq!(reply["payload"]["success"], true);
+    assert!(registry.get(&id).await.is_none());
+}
+
+#[tokio::test]
+async fn a_missing_scoped_row_never_takes_the_offline_gone_shortcut() {
+    let mut h = handler_with_online_agent().await;
+    let id = scoped_work_id();
+    // The Agent is offline and the row is absent: a legacy unguarded kill
+    // treats that as "already gone", but a scoped id names an external
+    // Session whose death cannot be verified on an offline Agent (#4601).
+    h.agent_registry.unregister("a1").await;
+
+    let action = h
+        .handle_message(proto_msg(
+            "server.session.kill",
+            json!({ "session_id": id }),
+        ))
+        .await
+        .unwrap();
+    let reply = parse_reply(action);
+    assert_eq!(reply["payload"]["success"], false);
+    assert_eq!(reply["payload"]["error_kind"], "not_found");
+    assert!(reply["payload"]["error"]
+        .as_str()
+        .unwrap()
+        .contains("Agent"));
+}

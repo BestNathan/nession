@@ -51,21 +51,10 @@ impl ConnectionHandler {
             });
 
         let session_id = payload.session_id.as_str();
-        let (agent_id, session_name) = match session_id.split_once(':') {
-            Some((aid, sname)) => (aid.to_string(), sname.to_string()),
-            None => {
-                return Ok(relay_begin_reply(
-                    &msg.id,
-                    SessionRefusal {
-                        status: "error".to_string(),
-                        message: "Invalid session_id format".to_string(),
-                    },
-                ));
-            }
-        };
-
-        let session = self.session_registry.get(session_id).await;
-        if session.is_none() {
+        // Resolve the row first (#4601): a scoped id is opaque and its Agent
+        // and route identity come from the admitted registry row, not from
+        // splitting the string. A legacy id keeps its alias.
+        let Some(session) = self.session_registry.get(session_id).await else {
             return Ok(relay_begin_reply(
                 &msg.id,
                 SessionRefusal {
@@ -73,7 +62,14 @@ impl ConnectionHandler {
                     message: format!("Session not found: {session_id}"),
                 },
             ));
-        }
+        };
+        let agent_id = session.agent_id.clone();
+        let display_name = session.session_name.clone();
+        let session_name = if session.server_instance_id.is_some() {
+            session_id.to_string()
+        } else {
+            display_name.clone()
+        };
 
         let agent = self.agent_registry.get(&agent_id).await;
         let agent = match agent {

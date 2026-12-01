@@ -46,6 +46,11 @@ impl ConnectionHandler {
             .get("instance_id")
             .and_then(serde_json::Value::as_str)
             .unwrap_or("");
+        let server_instance_id = payload
+            .get("server_instance_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|scope| !scope.is_empty())
+            .map(std::string::ToString::to_string);
         let epoch = payload
             .get("epoch")
             .and_then(serde_json::Value::as_str)
@@ -96,7 +101,10 @@ impl ConnectionHandler {
             .update_activity(
                 &agent_id,
                 session_name,
-                instance_id,
+                crate::registry::session::ActivityFence {
+                    instance_id,
+                    server_instance_id: server_instance_id.as_deref(),
+                },
                 epoch,
                 generation,
                 activity,

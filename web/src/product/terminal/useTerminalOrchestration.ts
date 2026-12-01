@@ -11,7 +11,7 @@ import {
   manualOverrideAtom,
   orderedUrlsAtom,
   sessionIdAtom,
-  sessionNameAtom,
+  sessionNameAtom, sessionWireNameAtom,
 } from '@/product/session/state';
 import { terminalServerApi } from '@/product/terminal';
 import { useTerminal } from '@/product/terminal/hooks/useTerminal';
@@ -106,6 +106,11 @@ export function useTerminalOrchestration({
 }: UseTerminalOrchestrationOptions) {
   const [sessionId] = useAtom(sessionIdAtom);
   const [sessionName] = useAtom(sessionNameAtom);
+  const [sessionWireName] = useAtom(sessionWireNameAtom);
+  // Every Agent-side terminal operation addresses the wire identity: a scoped
+  // Session's opaque id, a legacy Session's bare name. The display name is a
+  // label. Control leases in particular are keyed by this value on the Agent.
+  const protocolName = sessionWireName || sessionName;
   const [attachInfo] = useAtom(attachInfoAtom);
   const [manualOverride] = useAtom(manualOverrideAtom);
   const [orderedUrls] = useAtom(orderedUrlsAtom);
@@ -136,7 +141,7 @@ export function useTerminalOrchestration({
   );
   const { agentTerminalApi, connectionState, runtime, snapshot, fileOps } = useP2PAttachTransport({
     attachInfo,
-    sessionName,
+    sessionName: protocolName,
     orderedUrls,
     manualOverride,
     serverConnection: relayServer,
@@ -153,7 +158,7 @@ export function useTerminalOrchestration({
   const controlSource = agentTerminalApi
     ?? (effectiveMode === 'relay' ? terminalServerApi : null);
   const { control: terminalControl, takeControl, adoptControl } = useTerminalControlBridge(
-    sessionName,
+    protocolName,
     controlSource,
   );
 
@@ -208,7 +213,7 @@ export function useTerminalOrchestration({
     controllerRef.current?.adoptControl();
   }, []);
   const { onTerminalGesture } = useTerminalActivation({
-    sessionName,
+    sessionName: protocolName,
     foreground,
     attached: terminalState === 'attached',
     adoptControl,

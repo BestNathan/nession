@@ -172,6 +172,37 @@ impl TmuxCommand {
         retry.output().await
     }
 
+    /// Run one command **without** the stale-socket self-heal.
+    ///
+    /// This is the observation form: discovery must never unlink a candidate
+    /// socket, not even one that provably has no listener, because the caller
+    /// may not own it (#4601). The command itself is still ordinary tmux
+    /// grammar; whether it can start a server is decided by the subcommand the
+    /// caller passes. The identity probe in [`crate::discover`] passes only
+    /// read-only query commands (`display-message`, `list-sessions`).
+    pub async fn output_observing(&self, args: &[&str]) -> std::io::Result<std::process::Output> {
+        self.output_with_observing(|cmd| {
+            cmd.args(args);
+        })
+        .await
+    }
+
+    /// [`output_observing`](Self::output_observing) for an incrementally built
+    /// command.
+    ///
+    /// The child is killed when the future is dropped: the probe's caller
+    /// bounds the wait with `tokio::time::timeout`, and a hung candidate must
+    /// not leave a tmux client behind (#4601 SC-08).
+    pub async fn output_with_observing(
+        &self,
+        build: impl Fn(&mut tokio::process::Command),
+    ) -> std::io::Result<std::process::Output> {
+        let mut command = self.tokio();
+        command.kill_on_drop(true);
+        build(&mut command);
+        command.output().await
+    }
+
     /// The blocking form of [`output`](Self::output), for callers that cannot
     /// await. Same self-heal.
     pub fn output_blocking(&self, args: &[&str]) -> std::io::Result<std::process::Output> {
@@ -179,6 +210,17 @@ impl TmuxCommand {
         if out.status.success() || !heal_stale_socket(&self.socket) {
             return Ok(out);
         }
+        self.std().args(args).output()
+    }
+
+    /// The blocking form of [`output_observing`](Self::output_observing).
+    ///
+    /// No stale-socket heal: a blocking teardown of a client attached to a
+    /// server Nession does not own must not unlink that server's socket.
+    pub fn output_blocking_observing(
+        &self,
+        args: &[&str],
+    ) -> std::io::Result<std::process::Output> {
         self.std().args(args).output()
     }
 

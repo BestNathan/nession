@@ -33,23 +33,52 @@ pub async fn run(server_url: &str, auth_token: &str, agent_id: Option<&str>) -> 
         return Ok(());
     }
 
+    // The declared parent association (#4729) is shown only when some listed
+    // Session has one, so the ordinary table is unchanged. The pair is an
+    // exact incarnation; a same-name replacement is a different reference and
+    // is printed as declared (the CLI never resolves it).
+    let show_parent = sessions.iter().any(|session| session.parent.is_some());
     println!();
     println!("Sessions:");
-    println!(
-        "{:<34}{:<16}{:<14}{:<12}{:<10}ATTACHED",
-        "SESSION ID", "AGENT", "NAME", "STATUS", "WINDOWS"
-    );
+    if show_parent {
+        println!(
+            "{:<34}{:<16}{:<14}{:<12}{:<10}{:<10}PARENT",
+            "SESSION ID", "AGENT", "NAME", "STATUS", "WINDOWS", "ATTACHED"
+        );
+    } else {
+        println!(
+            "{:<34}{:<16}{:<14}{:<12}{:<10}ATTACHED",
+            "SESSION ID", "AGENT", "NAME", "STATUS", "WINDOWS"
+        );
+    }
 
     for session in &sessions {
-        println!(
-            "{:<34}{:<16}{:<14}{:<12}{:<10}{}",
-            session.session_id,
-            session.agent_id,
-            session.session_name,
-            session.status,
-            session.window_count,
-            session.attached_clients,
-        );
+        if show_parent {
+            let parent = session
+                .parent
+                .as_ref()
+                .map(|parent| format!("{}@{}", parent.session_id, parent.instance_id))
+                .unwrap_or_else(|| "-".to_string());
+            println!(
+                "{:<34}{:<16}{:<14}{:<12}{:<10}{:<10}{parent}",
+                session.session_id,
+                session.agent_id,
+                session.session_name,
+                session.status,
+                session.window_count,
+                session.attached_clients,
+            );
+        } else {
+            println!(
+                "{:<34}{:<16}{:<14}{:<12}{:<10}{}",
+                session.session_id,
+                session.agent_id,
+                session.session_name,
+                session.status,
+                session.window_count,
+                session.attached_clients,
+            );
+        }
     }
     println!();
     println!("{} session(s) total", sessions.len());

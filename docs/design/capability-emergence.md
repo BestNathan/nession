@@ -320,6 +320,27 @@ Workspace may now expose:
 
 The exact Git information architecture may evolve independently, but the Terminal-to-Workspace depth boundary must remain.
 
+## Reference flow: Environment (#4711)
+
+Environment follows the same Peek-to-Workspace boundary with a Session-owned
+state:
+
+```text
++ → Environment Peek
+      observed status · ordered profiles · source-changed markers
+      applied revision · managed-key count · bounded applied-key summary
+      Reapply (outdated / recoverable error) · View all variables · Manage binding
+        ↓
+Workspace / Environment
+      applied variables (Agent observation) + ordered binding editor
+      latest-source preview is labeled separately from applied content
+```
+
+The Peek answers “what is this Session actually running, and does it need
+attention?”; the Workspace owns the full variable list and binding management.
+Source freshness (“update available”) is not runtime convergence, and a value
+is shown only when the Agent's explicit allowlist permits that key.
+
 ## Web and App
 
 The semantic progression is shared:

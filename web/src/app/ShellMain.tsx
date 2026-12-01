@@ -87,6 +87,12 @@ export interface ShellMainProps {
   ) => Promise<void>;
   /** App: focus handed from the Terminal layer (#1175). */
   incomingFocus?: CapabilityFocus;
+  /**
+   * App: report a capsule → Workspace focus to the Experience before the
+   * Workspace layer mounts. The Workspace is a sibling `ShellMain` in the App,
+   * so its local focus state cannot receive the handoff on its own (#4711).
+   */
+  onWorkspaceFocus?: (focus: CapabilityFocus) => void;
   onIncomingFocusApplied?: () => void;
   /** App Terminal: open a workspace-relative file in Files. */
   onOpenWorkspaceFile?: (path: string, line?: number, column?: number) => void;
@@ -173,7 +179,7 @@ function NoSessionSurface({
   return (
     <div
       data-testid="session-empty-state"
-      className={cn('flex min-h-0 flex-1 flex-col items-center justify-center gap-2 text-muted-foreground', chromeSansRole('secondary'))}
+      className={cn('flex min-h-0 flex-1 flex-col items-center justify-center gap-[var(--nession-shell-space-2)] text-muted-foreground', chromeSansRole('secondary'))}
     >
       <p>Select a session to start working</p>
       <Button
@@ -385,7 +391,7 @@ function SessionProjectChip({
       data-testid="session-project-chip"
       data-project-id={projectId}
       title="Project"
-      className="min-w-0 max-w-36 px-2 text-muted-foreground hover:text-foreground"
+      className="min-w-0 max-w-[calc(var(--nession-shell-space-5)*6)] px-[var(--nession-shell-space-2)] text-muted-foreground hover:text-foreground"
       onClick={() => (focused.status === 'unavailable' ? context.onAssociate() : onOpen())}
     >
       <span className="truncate">{label}</span>
@@ -444,6 +450,46 @@ function useSessionCapsuleChrome({
   };
 }
 
+/**
+ * Session identity is the **Terminal surface's** navigation bar (#1051).
+ *
+ * The App's Workspace layer mounts its own `ShellMain`, and that one used to
+ * render a second `SessionMainHeader` at the same position — two session titles
+ * drawn on top of each other, neither legible, because the Workspace layer's
+ * own header region is transparent. The Workspace depth's bar is its page
+ * header, which announces what the user opened; Session identity belongs to the
+ * depth they opened it from. Web renders no header on any surface (#748), so
+ * the surface gate is inert there.
+ */
+function TerminalSessionHeader({
+  surface,
+  session,
+  domain,
+  experience,
+  onOpenDrawer,
+  onOpenWorkspace,
+}: {
+  surface: Surface;
+  session: Session | null;
+  domain: DomainState | null;
+  experience: Experience;
+  onOpenDrawer?: () => void;
+  onOpenWorkspace?: () => void;
+}) {
+  if (surface !== 'terminal') {
+    return null;
+  }
+  return (
+    <SessionMainHeader
+      session={session}
+      domain={domain}
+      experience={experience}
+      onOpenDrawer={onOpenDrawer}
+      onOpenWorkspace={onOpenWorkspace}
+    />
+  );
+}
+
 export function ShellMain({
   selectedSession,
   selectedAgent,
@@ -466,13 +512,14 @@ export function ShellMain({
   onOpenWorktreeSession,
   incomingFocus,
   onIncomingFocusApplied,
+  onWorkspaceFocus,
   onOpenWorkspaceFile,
   sessionProject,
   keyboardAvoidanceActive = true,
 }: ShellMainProps) {
   const hasSession = selectedSession !== null && domain !== null;
   const { focus, setFocus, consumeFocus } = useIncomingCapabilityFocus(incomingFocus, onIncomingFocusApplied);
-  const { openTool, openWorkspaceFromCapsule } = useShellMainFocusTooling(setFocus, onToolChange, onSurfaceChange);
+  const { openTool, openWorkspaceFromCapsule } = useShellMainFocusTooling(setFocus, onToolChange, onSurfaceChange, onWorkspaceFocus);
   const { facts, capsuleCapabilities, projection, sessionContextAction } = useSessionCapsuleChrome({
     selectedSession, selectedAgent, agents, domain, fileOps, experience,
     openTool, onSurfaceChange, openWorkspaceFromCapsule, sessionProject,
@@ -481,28 +528,16 @@ export function ShellMain({
   const surfaceAction = hasSession && experience === 'web' ? <WebOpenWorkspaceAction onSurfaceChange={onSurfaceChange} /> : undefined;
   const capsuleZoneRef = useRef<HTMLDivElement>(null);
   useCapsuleMorph(surface, capsuleZoneRef);
-
   return (
     <>
-      {/* Session identity is the **Terminal surface's** navigation bar (#1051).
-          The App's Workspace layer mounts its own `ShellMain`, and that one used
-          to render a second `SessionMainHeader` at the same position — two
-          session titles drawn on top of each other, neither legible, because the
-          Workspace layer's own header region is transparent. The Workspace
-          depth's bar is its page header, which announces what the user opened;
-          Session identity belongs to the depth they opened it from.
-
-          The Web experience is unaffected: it renders no header on any surface
-          (#748), so the gate is inert there. */}
-      {surface === 'terminal' ? (
-        <SessionMainHeader
-          session={selectedSession}
-          domain={domain}
-          experience={experience}
-          onOpenDrawer={onOpenDrawer}
-          onOpenWorkspace={onOpenWorkspace}
-        />
-      ) : null}
+      <TerminalSessionHeader
+        surface={surface}
+        session={selectedSession}
+        domain={domain}
+        experience={experience}
+        onOpenDrawer={onOpenDrawer}
+        onOpenWorkspace={onOpenWorkspace}
+      />
       <div
         ref={capsuleZoneRef}
         data-testid="main-content"

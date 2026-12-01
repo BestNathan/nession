@@ -145,10 +145,21 @@ async function stopProcess(child) {
  * All secrets are synthetic and supplied by the Case. The tmux server is the
  * Case's own private socket; nothing here can address the caller's tmux.
  */
-async function startEndpointStack({ serverToken, agents, standalone = false, serverMcp = false }) {
+async function startEndpointStack({
+  serverToken,
+  agents,
+  standalone = false,
+  serverMcp = false,
+  // Appended verbatim to every Agent config (and every restart). Used by the
+  // #4601 discovery Cases to name their mock servers; other Cases omit it.
+  agentConfigExtra = '',
+  // A Case-owned primary socket (outside the acceptance run root, so discovery
+  // can verify it). Defaults to a socket under this stack's own tmux dir.
+  tmuxSocket: providedTmuxSocket = null,
+}) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-3440-'));
   const tmuxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-3440-tmux-'));
-  const tmuxSocket = path.join(tmuxDir, 'tmux.sock');
+  const tmuxSocket = providedTmuxSocket || path.join(tmuxDir, 'tmux.sock');
   const serverPort = await freePort();
   const env = {
     ...process.env,
@@ -186,7 +197,7 @@ async function startEndpointStack({ serverToken, agents, standalone = false, ser
         listenPort,
         home: agentHome,
         mcp: spec.mcp === true,
-      }),
+      }) + agentConfigExtra,
     );
     const child = spawnManaged(binary('nession-agent'), [configPath], {
       env,
@@ -219,6 +230,7 @@ async function startEndpointStack({ serverToken, agents, standalone = false, ser
       await stopProcess(agent.child);
       const listenPort = changes.reusePort ? agent.port : await freePort();
       const token = changes.agentToken ?? agent.agentToken;
+      const extra = changes.agentConfigExtra ?? agentConfigExtra;
       fs.writeFileSync(
         agent.configPath,
         renderAgentConfig({
@@ -229,7 +241,7 @@ async function startEndpointStack({ serverToken, agents, standalone = false, ser
           listenPort,
           home: agent.home,
           mcp: agent.mcp === true,
-        }),
+        }) + extra,
       );
       const child = spawnManaged(binary('nession-agent'), [agent.configPath], {
         env,

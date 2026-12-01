@@ -1004,6 +1004,7 @@ wires: &["server.agent.register"],
             // is a different claim from "always succeeds".
             decls: vec![
                 decl_of::<nession_protocol::contracts::session::v1::AgentSessionUpdatePayload>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionRef>(cfg),
             ],
             request: Some((
                 "AgentSessionUpdateCall",
@@ -1303,6 +1304,7 @@ wires: &["client.auth"],
                 decl_of::<nession_protocol::contracts::session::v1::ClientSessionsListPayload>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::WebSessionsListResponse>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::WebSessionInfo>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionRef>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionMetadataAvailability>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionMetadataState>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionMetadataSummary>(cfg),
@@ -1347,6 +1349,7 @@ wires: &["client.auth"],
             decls: vec![
                 decl_of::<nession_protocol::contracts::session::v1::WebSessionCreatePayload>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::WebSessionCreateResponse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionRef>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionInitialMetadata>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionMetadata>(cfg),
             ],
@@ -1394,6 +1397,7 @@ wires: &["client.auth"],
                 decl_of::<nession_protocol::contracts::session::v1::ServerSessionListReply>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::WebSessionsListResponse>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::WebSessionInfo>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionRef>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionMetadataAvailability>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionMetadataState>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionMetadataSummary>(cfg),
@@ -1453,6 +1457,7 @@ wires: &["client.auth"],
                 decl_of::<nession_protocol::contracts::session::v1::AgentSessionListPayload>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionListResponse>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionInfo>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionRef>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionMetadataAvailability>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionMetadataState>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionMetadataSummary>(cfg),
@@ -1481,6 +1486,7 @@ wires: &["client.auth"],
                 decl_of::<nession_protocol::contracts::session::v1::ClientSessionCreateResponsePayload>(
                     cfg,
                 ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionRef>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::EnvSelectionMode>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::ClientManagedCreate>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::ManagedToolchainRequest>(cfg),
@@ -1514,6 +1520,7 @@ wires: &["agent.session.create"],
                 decl_of::<nession_protocol::contracts::env::v1::SessionEnvProfile>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionCreatePayload>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionCreateResponse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionRef>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionInitialMetadata>(cfg),
                 decl_of::<nession_protocol::contracts::session::v1::SessionMetadata>(cfg),
             ],
@@ -2190,6 +2197,85 @@ wires: &["agent.session.capture-preview"],
                 nession_protocol::contracts::env::v1::AgentSessionEnvBindingGetResponsePayload::inline,
                 schema_of::<
                     nession_protocol::contracts::env::v1::AgentSessionEnvBindingGetResponsePayload,
+                >,
+            )),
+        },
+        // The value-free effective-environment observation (#4711). It is a
+        // read: the Agent answers from its durable materialization record and
+        // tmux, and never from the latest Profile content.
+        Unit {
+            owner: "core",
+            id: "server.session.env.effective.get",
+            version: 1,
+            wires: &["server.session.env.effective.get"],
+            decls: vec![
+                decl_of::<
+                    nession_protocol::contracts::session::v1::ClientSessionEnvEffectiveGetPayload,
+                >(cfg),
+                decl_of::<
+                    nession_protocol::contracts::session::v1::ClientSessionEnvEffectiveResponsePayload,
+                >(cfg),
+                decl_of::<nession_protocol::contracts::env::v1::SessionEnvEffectiveObservation>(cfg),
+                decl_of::<nession_protocol::contracts::env::v1::SessionEnvEffectiveKey>(cfg),
+                decl_of::<
+                    nession_protocol::contracts::env::v1::SessionEnvEffectiveKeyAvailability,
+                >(cfg),
+                decl_of::<
+                    nession_protocol::contracts::env::v1::SessionEnvEffectiveKeyProvenance,
+                >(cfg),
+                decl_of::<nession_protocol::contracts::env::v1::EnvFileRef>(cfg),
+                decl_of::<nession_protocol::contracts::env::v1::EnvSource>(cfg),
+            ],
+            request: Some((
+                "SessionEnvEffectiveGetCall",
+                nession_protocol::contracts::session::v1::ClientSessionEnvEffectiveGetPayload::inline,
+                schema_of::<
+                    nession_protocol::contracts::session::v1::ClientSessionEnvEffectiveGetPayload,
+                >,
+            )),
+            response: Some((
+                "SessionEnvEffectiveGetReply",
+                nession_protocol::contracts::session::v1::ClientSessionEnvEffectiveResponsePayload::inline,
+                schema_of::<
+                    nession_protocol::contracts::session::v1::ClientSessionEnvEffectiveResponsePayload,
+                >,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.session.env.effective.get",
+            version: 1,
+            wires: &["agent.session.env.effective.get"],
+            decls: vec![
+                decl_of::<
+                    nession_protocol::contracts::env::v1::ServerSessionEnvEffectiveGetPayload,
+                >(cfg),
+                decl_of::<
+                    nession_protocol::contracts::env::v1::AgentSessionEnvEffectiveGetResponsePayload,
+                >(cfg),
+                decl_of::<nession_protocol::contracts::env::v1::SessionEnvEffectiveObservation>(cfg),
+                decl_of::<nession_protocol::contracts::env::v1::SessionEnvEffectiveKey>(cfg),
+                decl_of::<
+                    nession_protocol::contracts::env::v1::SessionEnvEffectiveKeyAvailability,
+                >(cfg),
+                decl_of::<
+                    nession_protocol::contracts::env::v1::SessionEnvEffectiveKeyProvenance,
+                >(cfg),
+                decl_of::<nession_protocol::contracts::env::v1::EnvFileRef>(cfg),
+                decl_of::<nession_protocol::contracts::env::v1::EnvSource>(cfg),
+            ],
+            request: Some((
+                "ServerSessionEnvEffectiveGetCall",
+                nession_protocol::contracts::env::v1::ServerSessionEnvEffectiveGetPayload::inline,
+                schema_of::<
+                    nession_protocol::contracts::env::v1::ServerSessionEnvEffectiveGetPayload,
+                >,
+            )),
+            response: Some((
+                "AgentSessionEnvEffectiveGetReply",
+                nession_protocol::contracts::env::v1::AgentSessionEnvEffectiveGetResponsePayload::inline,
+                schema_of::<
+                    nession_protocol::contracts::env::v1::AgentSessionEnvEffectiveGetResponsePayload,
                 >,
             )),
         },

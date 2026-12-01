@@ -65,6 +65,20 @@ export function useBindingPreview(
   const [loading, setLoading] = useState(false);
   const cache = useRef(new Map<string, FetchedContent>());
   const generation = useRef(0);
+  // A profile write/delete elsewhere invalidates every cached body. The ref
+  // identity of a selection cannot detect a new content revision under the
+  // same name, which is the stale-preview defect this counter closes (#4711).
+  const [contentVersion, setContentVersion] = useState(0);
+
+  useEffect(
+    () =>
+      envApi.subscribeProfileChanges(() => {
+        cache.current.clear();
+        setContents(new Map());
+        setContentVersion((version) => version + 1);
+      }),
+    [],
+  );
 
   // The selection is an ordered list of identities; object identity and a new
   // array each render are not meaningful. The ref carries the latest objects;
@@ -130,7 +144,7 @@ export function useBindingPreview(
     return () => {
       cancelled = true;
     };
-  }, [enabled, signature]);
+  }, [enabled, signature, contentVersion]);
 
   return useMemo(() => {
     if (!enabled) {

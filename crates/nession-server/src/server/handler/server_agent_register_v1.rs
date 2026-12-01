@@ -227,7 +227,7 @@ impl ConnectionHandler {
         // removed here or they linger forever.
         let removed = self
             .session_registry
-            .remove_by_agent(&payload.agent_id)
+            .remove_legacy_by_agent(&payload.agent_id)
             .await;
         if !removed.is_empty() {
             info!(

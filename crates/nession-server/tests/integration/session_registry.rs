@@ -20,12 +20,15 @@ fn make_session(id: &str, agent: &str, name: &str, status: SessionStatus) -> Ses
         foreground_command: None,
         working_dir: None,
         instance_id: None,
+        server_instance_id: None,
+        native_session_id: None,
         metadata: None,
         activity: None,
         activity_epoch: None,
         activity_generation: 0,
         created_at: Utc::now(),
         last_activity: Utc::now(),
+        parent: None,
     }
 }
 
@@ -289,4 +292,289 @@ async fn test_load_from_db_preserves_window_count_and_clients() {
     let loaded = registry.get("a:s").await.unwrap();
     assert_eq!(loaded.window_count, 5);
     assert_eq!(loaded.attached_clients, 3);
+}
+
+// ── Scoped Session identity and Activity fencing (#4601) ────────────────────
+
+fn scoped_session(
+    name: &str,
+    instance: &str,
+    server: Option<&str>,
+    native: Option<&str>,
+) -> SessionInfo {
+    let mut session = make_session(&format!("a1:{name}"), "a1", name, SessionStatus::Detached);
+    session.instance_id = Some(instance.to_string());
+    session.server_instance_id = server.map(str::to_string);
+    session.native_session_id = native.map(str::to_string);
+    session
+}
+
+fn activity(state: &str) -> nession_protocol::contracts::session::v1::SessionActivityView {
+    nession_protocol::contracts::session::v1::SessionActivityView {
+        state: state.to_string(),
+        attention: None,
+        capability_id: Some("shell".to_string()),
+        observed_at_ms: 1_700_000_000_000,
+    }
+}
+
+#[tokio::test]
+async fn a_known_scope_survives_an_inventory_frame_that_omits_it() {
+    let registry = make_registry().await.unwrap();
+    let scoped = scoped_session(
+        "dev",
+        "inc-1",
+        Some("srv_0123456789abcdef0123456789abcdef"),
+        Some("$42"),
+    );
+    registry.update_session(scoped.clone()).await;
+
+    // A later frame for the same incarnation (a legacy/primary-only writer)
+    // must not erase the verified scope.
+    let mut bare = scoped.clone();
+    bare.server_instance_id = None;
+    bare.native_session_id = None;
+    registry.update_session(bare).await;
+    let stored = registry.get("a1:dev").await.expect("session");
+    assert_eq!(
+        stored.server_instance_id.as_deref(),
+        Some("srv_0123456789abcdef0123456789abcdef")
+    );
+    assert_eq!(stored.native_session_id.as_deref(), Some("$42"));
+
+    // A replacement incarnation inherits nothing.
+    let mut replacement = scoped_session("dev", "inc-2", None, None);
+    replacement.session_id = "a1:dev".to_string();
+    registry.update_session(replacement).await;
+    let stored = registry.get("a1:dev").await.expect("session");
+    assert!(stored.server_instance_id.is_none());
+    assert!(stored.native_session_id.is_none());
+}
+
+#[tokio::test]
+async fn an_activity_level_for_another_server_scope_is_refused() {
+    let registry = make_registry().await.unwrap();
+    let scoped = scoped_session(
+        "dev",
+        "inc-1",
+        Some("srv_0123456789abcdef0123456789abcdef"),
+        Some("$42"),
+    );
+    registry.update_session(scoped).await;
+
+    assert!(
+        !registry
+            .update_activity(
+                "a1",
+                "dev",
+                nession_server::registry::session::ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: Some("srv_ffffffffffffffffffffffffffffffff"),
+                },
+                "epoch-1",
+                1,
+                activity("working"),
+            )
+            .await
+    );
+    assert!(
+        registry
+            .update_activity(
+                "a1",
+                "dev",
+                nession_server::registry::session::ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: Some("srv_0123456789abcdef0123456789abcdef"),
+                },
+                "epoch-1",
+                1,
+                activity("working"),
+            )
+            .await
+    );
+    let stored = registry.get("a1:dev").await.expect("session");
+    assert_eq!(stored.activity.expect("activity").state, "working");
+}
+
+#[tokio::test]
+async fn a_held_activity_level_applies_only_to_its_named_server_scope() {
+    let registry = make_registry().await.unwrap();
+    let scope_a = "srv_0123456789abcdef0123456789abcdef";
+    let scope_b = "srv_ffffffffffffffffffffffffffffffff";
+
+    // The level arrives before the inventory row, naming scope A.
+    assert!(
+        !registry
+            .update_activity(
+                "a1",
+                "dev",
+                nession_server::registry::session::ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: Some(scope_a),
+                },
+                "epoch-1",
+                1,
+                activity("working"),
+            )
+            .await
+    );
+
+    // A row for the same name/incarnation on another server must not inherit
+    // the held level.
+    let other_scope = scoped_session("dev", "inc-1", Some(scope_b), Some("$7"));
+    registry.update_session(other_scope).await;
+    assert!(registry
+        .get("a1:dev")
+        .await
+        .expect("session")
+        .activity
+        .is_none());
+
+    // A level naming the admitted scope applies normally.
+    assert!(
+        registry
+            .update_activity(
+                "a1",
+                "dev",
+                nession_server::registry::session::ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: Some(scope_b),
+                },
+                "epoch-2",
+                1,
+                activity("idle"),
+            )
+            .await
+    );
+    let stored = registry.get("a1:dev").await.expect("session");
+    assert_eq!(stored.activity.expect("activity").state, "idle");
+}
+
+#[tokio::test]
+async fn a_half_scope_is_normalized_and_never_recombined() {
+    let scope = "srv_0123456789abcdef0123456789abcdef";
+    let registry = make_registry().await.unwrap();
+    let mut half = scoped_session("dev", "inc-1", Some(scope), None);
+    registry.update_session(half.clone()).await;
+    let stored = registry.get("a1:dev").await.expect("session");
+    assert!(stored.server_instance_id.is_none());
+    assert!(stored.native_session_id.is_none());
+
+    // A later full scope for the same incarnation is preserved normally...
+    registry
+        .update_session(scoped_session("dev", "inc-1", Some(scope), Some("$42")))
+        .await;
+    // ...and a later half-scope frame cannot combine with the known half.
+    half.instance_id = Some("inc-1".to_string());
+    half.server_instance_id = None;
+    half.native_session_id = Some("$99".to_string());
+    registry.update_session(half).await;
+    let stored = registry.get("a1:dev").await.expect("session");
+    assert_eq!(stored.server_instance_id.as_deref(), Some(scope));
+    assert_eq!(
+        stored.native_session_id.as_deref(),
+        Some("$42"),
+        "a half frame must not supply the other half"
+    );
+}
+
+#[tokio::test]
+async fn held_levels_are_keyed_by_scope() {
+    let scope_a = "srv_0123456789abcdef0123456789abcdef";
+    let scope_b = "srv_ffffffffffffffffffffffffffffffff";
+    let registry = make_registry().await.unwrap();
+
+    // Two held levels for the same incarnation but different scopes coexist;
+    // admitting scope A applies A's level, not B's newer arrival.
+    assert!(
+        !registry
+            .update_activity(
+                "a1",
+                "dev",
+                nession_server::registry::session::ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: Some(scope_a),
+                },
+                "epoch-1",
+                1,
+                activity("working"),
+            )
+            .await
+    );
+    assert!(
+        !registry
+            .update_activity(
+                "a1",
+                "dev",
+                nession_server::registry::session::ActivityFence {
+                    instance_id: "inc-1",
+                    server_instance_id: Some(scope_b),
+                },
+                "epoch-1",
+                2,
+                activity("idle"),
+            )
+            .await
+    );
+    registry
+        .update_session(scoped_session("dev", "inc-1", Some(scope_a), Some("$42")))
+        .await;
+    let stored = registry.get("a1:dev").await.expect("session");
+    assert_eq!(stored.activity.expect("activity").state, "working");
+}
+
+#[tokio::test]
+async fn a_held_legacy_level_applies_to_a_scoped_row_but_not_the_reverse() {
+    let scope = "srv_0123456789abcdef0123456789abcdef";
+    let registry = make_registry().await.unwrap();
+
+    // Legacy (no scope) held → scoped admission keeps the incarnation-only rule.
+    assert!(
+        !registry
+            .update_activity(
+                "a1",
+                "dev",
+                nession_server::registry::session::ActivityFence {
+                    instance_id: "inc-legacy",
+                    server_instance_id: None,
+                },
+                "epoch-1",
+                1,
+                activity("working"),
+            )
+            .await
+    );
+    registry
+        .update_session(scoped_session(
+            "dev",
+            "inc-legacy",
+            Some(scope),
+            Some("$42"),
+        ))
+        .await;
+    let stored = registry.get("a1:dev").await.expect("session");
+    assert_eq!(stored.activity.expect("activity").state, "working");
+
+    // Scoped held → legacy admission must not inherit it.
+    let registry = make_registry().await.unwrap();
+    assert!(
+        !registry
+            .update_activity(
+                "a1",
+                "dev2",
+                nession_server::registry::session::ActivityFence {
+                    instance_id: "inc-scoped",
+                    server_instance_id: Some(scope),
+                },
+                "epoch-1",
+                1,
+                activity("idle"),
+            )
+            .await
+    );
+    let mut legacy = scoped_session("dev2", "inc-scoped", None, None);
+    legacy.session_id = "a1:dev2".to_string();
+    registry.update_session(legacy).await;
+    let stored = registry.get("a1:dev2").await.expect("session");
+    assert!(stored.activity.is_none());
 }

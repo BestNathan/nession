@@ -9,7 +9,7 @@
 
 use async_trait::async_trait;
 use nession_protocol::contracts::project::v1::{is_valid_project_id, ProjectValidationError};
-use nession_protocol::contracts::session::v1::WebSessionInfo;
+use nession_protocol::contracts::session::v1::{SessionRef, WebSessionInfo};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -54,6 +54,10 @@ pub struct ProjectSessionSummary {
     /// Durable tmux Session instance identity, when the Agent reported one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
+    /// The explicit parent association of this incarnation (#4729), when the
+    /// create declared one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionRef>,
 }
 
 impl ProjectSessionSummary {
@@ -67,6 +71,7 @@ impl ProjectSessionSummary {
             foreground_command: session.foreground_command.clone(),
             working_dir: session.working_dir.clone(),
             instance_id: session.instance_id.clone(),
+            parent: session.parent.clone(),
         }
     }
 }
@@ -185,6 +190,31 @@ mod tests {
         assert_eq!(
             recorder.calls(),
             vec![Recorded::ListServerSessions(None, false)]
+        );
+    }
+
+    #[tokio::test]
+    async fn it_projects_the_declared_parent_association() {
+        let recorder = Arc::new(Recording::default());
+        let mut row = session("agent-a:project-dev", Some(PROJECT_ID));
+        row["parent"] = json!({
+            "session_id": "agent-b:parent",
+            "instance_id": "11111111-1111-4111-8111-111111111111"
+        });
+        recorder.set_server_sessions(&[row]);
+        let reply = NessionServerProjectSessionList
+            .call(
+                &context(&recorder),
+                arguments(json!({ "project_id": PROJECT_ID })),
+            )
+            .await
+            .expect("reply");
+        assert_eq!(
+            reply["sessions"][0]["parent"],
+            json!({
+                "session_id": "agent-b:parent",
+                "instance_id": "11111111-1111-4111-8111-111111111111"
+            })
         );
     }
 

@@ -175,6 +175,8 @@ async fn start_test_agent_server() -> anyhow::Result<(
             )),
             terminal_cols: nession_common::config::DEFAULT_TERMINAL_COLS,
             handshake_policy: Default::default(),
+            #[cfg(unix)]
+            discovery: None,
         },
     )?;
     let (handle, addr) = server.start().await?;
@@ -634,6 +636,7 @@ async fn test_session_lifecycle() {
         sandbox: None,
         managed: None,
         initial_metadata: None,
+        parent: None,
     };
     let req = new_message(agent_msg_types::SESSION_CREATE, create);
     let json = serde_json::to_string(&req).unwrap();

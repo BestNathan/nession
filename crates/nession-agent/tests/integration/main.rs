@@ -8,6 +8,7 @@ mod server;
 mod session_env_4080;
 mod sync;
 mod tmux;
+mod tmux_discovery;
 
 // ── Shared helpers ───────────────────────────────────────────────────────────
 

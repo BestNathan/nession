@@ -62,7 +62,41 @@ instance_id?: string | null,
  * empty); `unavailable` means the Agent could not read the metadata.
  * Omitted by a legacy Agent that does not report summaries.
  */
-metadata?: SessionMetadataAvailability | null, };
+metadata?: SessionMetadataAvailability | null, 
+/**
+ * Verified tmux server instance hosting this Session (#4601).
+ *
+ * Absent for a legacy Agent that does not report scoped identity and for
+ * the primary-only inventory this release produces. When present it is an
+ * opaque `srv_…` id, not a socket path or PID.
+ */
+server_instance_id?: string | null, 
+/**
+ * Native tmux session id (`$N`) scoped to `server_instance_id` (#4601).
+ *
+ * The display `name` is a label, not identity: two servers can hold the
+ * same name and overlapping native ids. Absent when the Agent has not
+ * observed the native id.
+ */
+native_session_id?: string | null, 
+/**
+ * The explicit parent association committed with this incarnation
+ * (#4729). Absent when the create declared no parent.
+ *
+ * The Agent is the only writer. A same-name replacement reports its own
+ * association — never the prior incarnation's — because the record lives
+ * with the tmux Session's `@nession_parent_*` options.
+ */
+parent?: SessionRef | null, };
+export type SessionRef = { 
+/**
+ * The canonical Session address.
+ */
+session_id: string, 
+/**
+ * The durable tmux Session incarnation (`@nession_instance_id`).
+ */
+instance_id: string, };
 export type SessionMetadataAvailability = { 
 /**
  * `available` when the Agent read the metadata; `unavailable` when the

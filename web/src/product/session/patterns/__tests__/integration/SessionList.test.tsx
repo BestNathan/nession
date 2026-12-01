@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { SessionList } from '@/product/session/patterns/SessionList';
 import type { Agent, Session } from '@/types';
@@ -221,6 +221,138 @@ describe('SessionList', () => {
     );
     for (const meta of screen.getAllByTestId('session-item-meta')) {
       expect(meta.textContent).toMatch(/^claude · .+ · /);
+    }
+  });
+});
+
+describe('SessionList relationship mode (#4729)', () => {
+  const parentInstance = '11111111-1111-4111-8111-111111111111';
+  const childInstance = '22222222-2222-4222-8222-222222222222';
+  const parent: Session = {
+    ...sess,
+    session_id: 'a1:parent',
+    session_name: 'parent',
+    instance_id: parentInstance,
+  };
+  const child: Session = {
+    ...sess,
+    session_id: 'a1:child',
+    session_name: 'child',
+    instance_id: childInstance,
+    parent: { session_id: 'a1:parent', instance_id: parentInstance },
+  };
+
+  function renderList(
+    sessions: Session[],
+    props: {
+      relationshipMode?: boolean;
+      expanded?: string[];
+      isSearchActive?: boolean;
+      onToggle?: (id: string) => void;
+    } = {},
+  ) {
+    return render(
+      <SessionList
+        sessions={sessions}
+        agents={[agent]}
+        staleAgentIds={[]}
+        selectedId={null}
+        clientSessionId=""
+        onSelect={vi.fn()}
+        relationshipMode={props.relationshipMode}
+        expandedSessionIds={props.expanded}
+        onToggleSessionExpanded={props.onToggle}
+        isSearchActive={props.isSearchActive}
+      />,
+    );
+  }
+
+  it('shows one quiet association line only in the flat view', () => {
+    renderList([parent, child]);
+    const hint = screen.getByTestId('session-item-parent');
+    expect(hint).toHaveTextContent('Started from parent');
+    expect(hint).not.toHaveAttribute('data-unavailable');
+    expect(screen.getByTestId('session-item-a1:child')).toBeInTheDocument();
+    expect(screen.queryByTestId('session-item-expander-a1:parent')).toBeNull();
+  });
+
+  it('groups by the exact parent and collapses its descendants', async () => {
+    const onToggle = vi.fn();
+    const { rerender } = renderList([parent, child], {
+      relationshipMode: true,
+      expanded: [],
+      onToggle,
+    });
+    expect(screen.queryByTestId('session-item-a1:child')).toBeNull();
+    expect(
+      screen.getByTestId('session-item-expander-a1:parent'),
+    ).toHaveAttribute('aria-expanded', 'false');
+    await userEvent.click(screen.getByTestId('session-item-expander-a1:parent'));
+    expect(onToggle).toHaveBeenCalledWith('a1:parent');
+
+    rerender(
+      <SessionList
+        sessions={[parent, child]}
+        agents={[agent]}
+        staleAgentIds={[]}
+        selectedId={null}
+        clientSessionId=""
+        onSelect={vi.fn()}
+        relationshipMode
+        expandedSessionIds={['a1:parent']}
+      />,
+    );
+    const childRow = screen
+      .getByTestId('session-item-a1:child')
+      .closest('[data-session-row]');
+    expect(childRow).not.toBeNull();
+    expect(
+      within(childRow as HTMLElement).getByTestId('session-item-indent'),
+    ).toHaveStyle({ width: '14px' });
+    // The structure states the link; the tree row does not repeat it as copy.
+    expect(screen.queryByTestId('session-item-parent')).toBeNull();
+  });
+
+  it('exposes a matching descendant during search even when collapsed', () => {
+    renderList([parent, child], {
+      relationshipMode: true,
+      expanded: [],
+      isSearchActive: true,
+    });
+    expect(screen.getByTestId('session-item-a1:child')).toBeInTheDocument();
+  });
+
+  it('keeps a child visible when its parent instance was replaced', () => {
+    const replacement = { ...parent, instance_id: '33333333-3333-4333-8333-333333333333' };
+    renderList([replacement, child]);
+    const hint = screen.getByTestId('session-item-parent');
+    expect(hint).toHaveTextContent('Parent instance replaced');
+    expect(hint).toHaveAttribute('data-unavailable', 'true');
+  });
+
+  it('renders a cyclic pair as roots without looping', () => {
+    const alpha: Session = {
+      ...sess,
+      session_id: 'a1:alpha',
+      session_name: 'alpha',
+      instance_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      parent: { session_id: 'a1:beta', instance_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' },
+    };
+    const beta: Session = {
+      ...sess,
+      session_id: 'a1:beta',
+      session_name: 'beta',
+      instance_id: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+      parent: { session_id: 'a1:alpha', instance_id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' },
+    };
+    renderList([alpha, beta], {
+      relationshipMode: true,
+      expanded: ['a1:alpha', 'a1:beta'],
+    });
+    expect(screen.getByTestId('session-item-a1:alpha')).toBeInTheDocument();
+    expect(screen.getByTestId('session-item-a1:beta')).toBeInTheDocument();
+    for (const indent of screen.getAllByTestId('session-item-indent')) {
+      expect(indent).toHaveStyle({ width: '0px' });
     }
   });
 });

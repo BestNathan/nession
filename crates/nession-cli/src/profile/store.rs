@@ -105,6 +105,58 @@ pub fn load(loc: &StoreLocation) -> Result<Option<ClientConfigFile>> {
     Ok(Some(file))
 }
 
+/// A serialized multi-step client-store transaction.
+///
+/// [`mutate`] owns a closure-sized change. A credential write also touches an
+/// independent backend before publishing metadata, so it needs the exclusive
+/// store lock across that whole operation: concurrent `set`/`rebind`/`clear`/
+/// `remove` commands must not observe or publish a half-applied credential.
+///
+/// The snapshot loaded at [`begin`](Self::begin) is re-read at commit time; an
+/// off-protocol edit detected while the transaction was open is refused rather
+/// than silently overwritten. The lock is released when this value drops.
+pub struct StoreWriter<'a> {
+    loc: &'a StoreLocation,
+    _lock: StoreLock,
+    snapshot: Option<ClientConfigFile>,
+}
+
+impl<'a> StoreWriter<'a> {
+    /// Lock the store and load the snapshot every change is based on.
+    pub fn begin(loc: &'a StoreLocation) -> Result<Self> {
+        loc.refuse_mutation()?;
+        let lock = StoreLock::acquire(&loc.home)?;
+        let snapshot = load(loc)?;
+        Ok(Self {
+            loc,
+            _lock: lock,
+            snapshot,
+        })
+    }
+
+    /// The store as loaded under the lock (absent when no store exists).
+    pub fn file(&self) -> Option<&ClientConfigFile> {
+        self.snapshot.as_ref()
+    }
+
+    /// Validate and publish the transaction's resulting store.
+    ///
+    /// A store that changed underneath the transaction fails closed; the
+    /// caller must treat the operation as unpublished. Commit borrows the
+    /// writer so the caller can still restore credential bytes under the same
+    /// lock after a failed publish.
+    pub fn commit(&self, file: ClientConfigFile) -> Result<()> {
+        if load(self.loc)? != self.snapshot {
+            bail!(
+                "the client connection store changed while the operation was in progress; \
+                 nothing was published. Re-run the command."
+            );
+        }
+        file.validate()?;
+        write_atomic(&self.loc.config_path(), &toml::to_string_pretty(&file)?)
+    }
+}
+
 /// Apply one mutation under the store lock, then publish atomically.
 ///
 /// The closure sees the freshly loaded store (or an empty one when absent) and
@@ -114,12 +166,10 @@ pub fn mutate<R>(
     loc: &StoreLocation,
     change: impl FnOnce(&mut ClientConfigFile) -> Result<R>,
 ) -> Result<R> {
-    loc.refuse_mutation()?;
-    let _lock = StoreLock::acquire(&loc.home)?;
-    let mut file = load(loc)?.unwrap_or_default();
+    let writer = StoreWriter::begin(loc)?;
+    let mut file = writer.file().cloned().unwrap_or_default();
     let outcome = change(&mut file)?;
-    file.validate()?;
-    write_atomic(&loc.config_path(), &toml::to_string_pretty(&file)?)?;
+    writer.commit(file)?;
     Ok(outcome)
 }
 
@@ -184,6 +234,11 @@ fn write_atomic(path: &Path, text: &str) -> Result<()> {
 /// The same `flock` discipline as the lifecycle lock: blocking acquisition,
 /// released on drop. The lock file is installation-owned runtime state and is
 /// retained in place (never archived) by the snapshot owner.
+///
+/// `flock` is Unix-only. The supported install/release targets are Linux and
+/// macOS (`scripts/install.sh` and the release workflows); on other targets
+/// the store still works but multi-process mutation serialization is not
+/// provided.
 struct StoreLock {
     _file: File,
 }
@@ -382,6 +437,124 @@ mod tests {
             assert_eq!(file.profiles.len(), 1);
             assert_eq!(file.current_profile.as_deref(), Some("agent"));
         }
+    }
+
+    #[test]
+    fn a_store_transaction_refuses_an_external_change_before_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let loc = location(dir.path());
+        add_profile(&loc, "home", "ws://home/ws").unwrap();
+
+        let writer = StoreWriter::begin(&loc).unwrap();
+        let mut intended = writer.file().unwrap().clone();
+        intended.profiles.get_mut("home").unwrap().server_url = "ws://writer/ws".to_string();
+        let mut external = writer.file().unwrap().clone();
+        external.profiles.get_mut("home").unwrap().server_url = "ws://external/ws".to_string();
+        write_atomic(
+            &loc.config_path(),
+            &toml::to_string_pretty(&external).unwrap(),
+        )
+        .unwrap();
+
+        let error = writer.commit(intended).unwrap_err();
+        assert!(format!("{error:#}").contains("changed"), "{error:#}");
+        let loaded = load(&loc).unwrap().unwrap();
+        assert_eq!(
+            loaded.profiles["home"].server_url, "ws://external/ws",
+            "the off-protocol edit is preserved, not overwritten"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_commit_keeps_the_transaction_lock_until_drop() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let loc = location(dir.path());
+        add_profile(&loc, "home", "ws://home/ws").unwrap();
+
+        let writer = StoreWriter::begin(&loc).unwrap();
+        let mut intended = writer.file().unwrap().clone();
+        intended.current_profile = Some("home".to_string());
+        let mut external = writer.file().unwrap().clone();
+        external.current_profile = None;
+        write_atomic(
+            &loc.config_path(),
+            &toml::to_string_pretty(&external).unwrap(),
+        )
+        .unwrap();
+        let error = writer.commit(intended).unwrap_err();
+        assert!(format!("{error:#}").contains("changed"), "{error:#}");
+
+        // The caller must still be able to restore credential bytes under the
+        // same lock after a failed publish.
+        let (tx, rx) = mpsc::channel();
+        let waiting = loc.clone();
+        let handle = std::thread::spawn(move || {
+            let result = mutate(&waiting, |file| {
+                file.current_profile = Some("home".to_string());
+                Ok(())
+            });
+            tx.send(result.is_ok()).unwrap();
+        });
+        assert!(
+            matches!(
+                rx.recv_timeout(Duration::from_millis(300)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ),
+            "the failed transaction must still hold the lock"
+        );
+        drop(writer);
+        assert!(rx.recv_timeout(Duration::from_secs(10)).unwrap());
+        handle.join().unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_mutation_waits_for_an_open_store_transaction() {
+        use std::sync::mpsc;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let loc = location(dir.path());
+        add_profile(&loc, "home", "ws://home/ws").unwrap();
+
+        let writer = StoreWriter::begin(&loc).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let waiting = loc.clone();
+        let handle = std::thread::spawn(move || {
+            let result = mutate(&waiting, |file| {
+                file.profiles.insert(
+                    "late".to_string(),
+                    ProfileEntry {
+                        server_url: "ws://late/ws".to_string(),
+                        credential_ref: None,
+                        credential_backend: None,
+                        no_auth: false,
+                    },
+                );
+                Ok(())
+            });
+            tx.send(result.is_ok()).unwrap();
+        });
+
+        assert!(
+            matches!(
+                rx.recv_timeout(Duration::from_millis(300)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ),
+            "a mutation must block while the credential transaction holds the lock"
+        );
+        drop(writer);
+        assert!(
+            rx.recv_timeout(Duration::from_secs(10)).unwrap(),
+            "the waiting mutation must succeed after the transaction releases"
+        );
+        handle.join().unwrap();
+        let loaded = load(&loc).unwrap().unwrap();
+        assert!(loaded.profiles.contains_key("late"));
     }
 
     #[test]

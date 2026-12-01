@@ -371,13 +371,36 @@ fn now_timestamp() -> u64 {
     chrono::Utc::now().timestamp().unsigned_abs()
 }
 
-/// Extract the tmux session name from a web UI session_id.
-/// Web UI uses "agent_id:session_name" format; strip the prefix if present.
+/// Extract the tmux session name from a legacy web UI session_id.
+///
+/// The canonical codec (#4601) splits on the first colon only and preserves a
+/// name containing colons. A scoped opaque id is **not** a name and is refused
+/// (empty), so the legacy handler answers "not found" instead of guessing a
+/// target; a scoped id is routed only by the per-server slice. A bare value is
+/// the pre-existing tolerance for internal callers that already hold a tmux
+/// name, and is returned unchanged.
 pub(crate) fn extract_session_name(session_id: &str) -> String {
-    session_id
-        .split_once(':')
-        .map(|(_, name)| name.to_string())
-        .unwrap_or_else(|| session_id.to_string())
+    if nession_protocol::contracts::session::v1::is_scoped_session_id(session_id) {
+        return String::new();
+    }
+    crate::session::identity::legacy_session_name(session_id)
+        .unwrap_or_else(|_| session_id.to_string())
+}
+
+/// Resolve a **legacy** wire value to a tmux target name, or refuse a scoped id.
+///
+/// A bare name that merely begins with the scoped prefix is a legal tmux name
+/// (and therefore a legal legacy target); an id that decodes as scoped is not a
+/// name at all. Unlike [`extract_session_name`], this never maps a legal name to
+/// the empty string, which tmux would interpret as the current Session.
+pub(crate) fn legacy_session_target(session_id: &str) -> Option<String> {
+    match nession_protocol::contracts::session::v1::decode_session_id(session_id) {
+        Ok(nession_protocol::contracts::session::v1::DecodedSessionId::Legacy(route)) => {
+            Some(route.session_name)
+        }
+        Ok(nession_protocol::contracts::session::v1::DecodedSessionId::Scoped(_)) => None,
+        Err(_) => Some(session_id.to_string()),
+    }
 }
 
 /// The wire frame for a `terminal.resize`, carrying the stream position it was
@@ -499,8 +522,14 @@ async fn capture_for_bootstrap(
     tmux: &crate::tmux::ops::TmuxDep,
     session_name: &str,
     lines: u32,
+    observing: bool,
 ) -> Option<Vec<u8>> {
-    match tmux.ops().capture_pane(session_name, lines).await {
+    let captured = if observing {
+        tmux.ops().capture_pane_observing(session_name, lines).await
+    } else {
+        tmux.ops().capture_pane(session_name, lines).await
+    };
+    match captured {
         Ok(capture) => capture,
         Err(e) => {
             warn!("bootstrap: capture for {session_name} failed: {e:#}");
@@ -678,8 +707,10 @@ async fn send_bootstrap(
     outbound: &P2pOutbound,
     tmux: &crate::tmux::ops::TmuxDep,
     session_name: &str,
+    wire_name: &str,
     capture: Option<Vec<u8>>,
     cut: BootstrapCut,
+    observing: bool,
 ) -> bool {
     let Some(mut capture) = capture else {
         return true;
@@ -689,7 +720,12 @@ async fn send_bootstrap(
     // fails costs the modes and not the history: a client with the session's
     // text and default modes is strictly better off than one with nothing, and
     // that is the same judgement the capture failure above makes.
-    let (flags, modes, modes_complete) = match tmux.ops().pane_mode_flags(session_name).await {
+    let modes_result = if observing {
+        tmux.ops().pane_mode_flags_observing(session_name).await
+    } else {
+        tmux.ops().pane_mode_flags(session_name).await
+    };
+    let (flags, modes, modes_complete) = match modes_result {
         Ok(flags) => (
             Some(flags),
             crate::server::bootstrap::mode_escapes(&flags),
@@ -704,7 +740,12 @@ async fn send_bootstrap(
     // the capture, so it is emitted only when the projection can carry an
     // absolute position (see `place_cursor` below); a failed query costs the
     // caret, not the text.
-    let cursor = match tmux.ops().pane_cursor(session_name).await {
+    let cursor_result = if observing {
+        tmux.ops().pane_cursor_observing(session_name).await
+    } else {
+        tmux.ops().pane_cursor(session_name).await
+    };
+    let cursor = match cursor_result {
         Ok(position) => Some(position),
         Err(e) => {
             warn!("bootstrap: pane cursor for {session_name} failed: {e:#}");
@@ -718,7 +759,12 @@ async fn send_bootstrap(
     // a later row-shrink reflow drops every line below it — the snapshot's
     // newest history (#2483). A failed read costs the geometry, not the text;
     // the marker then states none rather than a guess.
-    let screen = match tmux.ops().window_size(session_name).await {
+    let screen_result = if observing {
+        tmux.ops().window_size_observing(session_name).await
+    } else {
+        tmux.ops().window_size(session_name).await
+    };
+    let screen = match screen_result {
         Ok(size) => Some(size),
         Err(e) => {
             warn!("bootstrap: pane size for {session_name} failed: {e:#}");
@@ -769,7 +815,7 @@ async fn send_bootstrap(
         truncated: bounded.truncated,
     };
     let payload = bootstrap_payload(
-        session_name,
+        wire_name,
         bounded.bytes,
         bounded.truncated,
         tmux_capture_fidelity(bounded.truncated, modes_complete, place_cursor.is_some()),
@@ -1006,6 +1052,11 @@ pub struct AgentServerContext {
     /// policy, and tests are the only callers that need a smaller bound and a
     /// shorter deadline.
     pub handshake_policy: P2pHandshakePolicy,
+    /// The verified, read-only server registry (#4601). Present when discovery
+    /// is enabled; a scoped attach resolves only through it and fails closed
+    /// when it is absent.
+    #[cfg(unix)]
+    pub discovery: Option<Arc<crate::tmux::discovery::TmuxServerRegistry>>,
 }
 
 pub struct AgentServer {
@@ -1061,6 +1112,9 @@ pub struct AgentServer {
     /// `None` for a directly constructed server (tests), which must not write
     /// external capability state.
     session_created: Option<crate::session_created::SharedSessionCreatedHook>,
+    /// The verified server registry for scoped attach (#4601).
+    #[cfg(unix)]
+    discovery: Option<Arc<crate::tmux::discovery::TmuxServerRegistry>>,
 }
 
 /// Translate a legacy attach-time `env_snapshots` list into the binding model.
@@ -1086,6 +1140,40 @@ async fn apply_legacy_attach_env(
         .apply_binding(session_name, revision, &profiles, snapshots)
         .await
         .map(|_| ())
+}
+
+/// One resolved attach target (#4601).
+///
+/// `key` is the wire/registry identity (a legacy name, or an opaque scoped
+/// id); `native_name` is the tmux name every target command must use. The
+/// endpoint is either the Agent's primary manager or a freshly verified
+/// admitted external server.
+struct AttachTarget {
+    key: String,
+    native_name: String,
+    tmux: crate::tmux::ops::TmuxDep,
+    external: bool,
+}
+
+/// Apply a pre-#170 attach-time snapshot list to the target.
+///
+/// An externally discovered Session is not Nession-owned state: its
+/// environment is never mutated by an attach, so a non-empty snapshot list is
+/// refused rather than silently ignored.
+async fn apply_attach_env(
+    tmux: &SessionManager,
+    target: &AttachTarget,
+    snapshots: &[EnvSnapshot],
+) -> anyhow::Result<()> {
+    if target.external {
+        if !snapshots.is_empty() {
+            anyhow::bail!(
+                "environment snapshots are not supported for an externally discovered Session"
+            );
+        }
+        return Ok(());
+    }
+    apply_legacy_attach_env(tmux, &target.native_name, snapshots).await
 }
 
 /// The size an attach should give the session.
@@ -1114,15 +1202,20 @@ async fn apply_legacy_attach_env(
 /// the error worth surfacing; substituting a size here would only hide which
 /// of the two happened.
 async fn resolve_attach_size(
-    tmux: &SessionManager,
+    tmux: &crate::tmux::ops::TmuxDep,
     session_name: &str,
     payload: &ClientAttachPayload,
     configured_cols: u16,
+    observing: bool,
 ) -> (u16, u16) {
     let authoritative = payload.size_is_authoritative();
     // The pane read is no longer skippable for a measured client: its width is
     // the Session's authority even when the client measured its own viewport.
-    let pane = tmux.tmux_dep().ops().window_size(session_name).await.ok();
+    let pane = if observing {
+        tmux.ops().window_size_observing(session_name).await.ok()
+    } else {
+        tmux.ops().window_size(session_name).await.ok()
+    };
     choose_attach_size(
         authoritative,
         (payload.width, payload.height),
@@ -1255,6 +1348,9 @@ struct AgentIngress {
     /// Capability preparation after a Session is created (`#4073`). `None`
     /// when the runtime did not compose one (direct test constructions).
     session_created: Option<crate::session_created::SharedSessionCreatedHook>,
+    /// The verified server registry for scoped attach (#4601).
+    #[cfg(unix)]
+    discovery: Option<Arc<crate::tmux::discovery::TmuxServerRegistry>>,
 }
 
 /// The connection-lifetime facts one P2P socket is served under.
@@ -1582,9 +1678,86 @@ pub(crate) struct P2pRequest<'a> {
     mcp_tool_context: Option<&'a Arc<nession_mcp::ToolContext>>,
     /// Capability preparation after a Session is created (`#4073`).
     session_created: Option<&'a crate::session_created::SharedSessionCreatedHook>,
+    /// The verified server registry for scoped attach (#4601).
+    #[cfg(unix)]
+    discovery: Option<&'a Arc<crate::tmux::discovery::TmuxServerRegistry>>,
 }
 
 impl P2pRequest<'_> {
+    /// Resolve the attach identity to a verified target (#4601).
+    ///
+    /// A scoped id resolves only through the admitted external registry and
+    /// fails closed when discovery is absent; it never falls back to a
+    /// same-named primary Session. A legacy name keeps the primary endpoint.
+    async fn resolve_attach_target(&self, requested: &str) -> Result<AttachTarget, String> {
+        // Only a value that decodes as the scoped form is routed as one. A
+        // legacy tmux name may legally begin with `s1_`; it must keep
+        // resolving as a primary name (#4601, review P2-6).
+        #[cfg(unix)]
+        if matches!(
+            nession_protocol::contracts::session::v1::decode_session_id(requested),
+            Ok(nession_protocol::contracts::session::v1::DecodedSessionId::Scoped(_))
+        ) {
+            let Some(discovery) = self.discovery else {
+                return Err(
+                    "scoped Session attach is unavailable because discovery is disabled"
+                        .to_string(),
+                );
+            };
+            let target = crate::tmux::external::resolve(discovery, self.agent_id, requested)
+                .await
+                .map_err(|error| format!("{error:#}"))?;
+            return Ok(AttachTarget {
+                key: requested.to_string(),
+                // Exact native target: the display name is a label and may be
+                // reused by a replacement between resolution and use.
+                native_name: target.native_session_id,
+                tmux: crate::tmux::ops::TmuxDep::injected(crate::tmux::cmd::TmuxCmd::bare(
+                    "tmux",
+                    target.socket,
+                )),
+                external: true,
+            });
+        }
+        Ok(AttachTarget {
+            key: requested.to_string(),
+            native_name: requested.to_string(),
+            tmux: self.tmux.tmux_dep(),
+            external: false,
+        })
+    }
+
+    /// Re-verify an external attach target after the backend exists.
+    ///
+    /// The backend's tmux client connects to the socket the resolver verified;
+    /// a server replacement between resolution and backend creation would make
+    /// that client stream the replacement while the lease still names the old
+    /// opaque id. Re-resolving right after creation requires the same verified
+    /// server instance, native id and derived incarnation before any subscriber
+    /// or byte is bound. A changed target is refused; the backend is dropped.
+    async fn verify_attach_target(&self, target: &AttachTarget) -> Result<(), String> {
+        if !target.external {
+            return Ok(());
+        }
+        #[cfg(unix)]
+        {
+            let Some(discovery) = self.discovery else {
+                return Err(
+                    "scoped Session attach is unavailable because discovery is disabled"
+                        .to_string(),
+                );
+            };
+            crate::tmux::external::resolve(discovery, self.agent_id, &target.key)
+                .await
+                .map(|_| ())
+                .map_err(|error| format!("the external Session changed during attach: {error:#}"))
+        }
+        #[cfg(not(unix))]
+        {
+            Err("scoped Session commands are unavailable on this platform".to_string())
+        }
+    }
+
     /// The error reply, which was a closure over `id` before it was a field.
     ///
     /// A method rather than a field holding a closure: a closure field would
@@ -1639,6 +1812,9 @@ struct Connection {
     mcp_tool_context: Option<Arc<nession_mcp::ToolContext>>,
     /// Capability preparation after a Session is created (`#4073`).
     session_created: Option<crate::session_created::SharedSessionCreatedHook>,
+    /// The verified server registry for scoped attach (#4601).
+    #[cfg(unix)]
+    discovery: Option<Arc<crate::tmux::discovery::TmuxServerRegistry>>,
 }
 
 impl Connection {
@@ -1904,6 +2080,8 @@ impl Frame {
             mcp_catalog: connection.mcp_catalog.as_ref(),
             mcp_tool_context: connection.mcp_tool_context.as_ref(),
             session_created: connection.session_created.as_ref(),
+            #[cfg(unix)]
+            discovery: connection.discovery.as_ref(),
         };
 
         let reply = dispatch_p2p(ctx, &msg_type, payload).await;
@@ -2177,6 +2355,18 @@ p2p_routes! { ctx, msg_type, payload_value;
                     },
                     None => None,
                 };
+                // #4729: the declared parent is validated at this owner
+                // boundary before any Session side effect. The Agent cannot
+                // verify a remote parent's incarnation; it preserves the
+                // opaque reference as declared and never resolves a name.
+                let parent = match crate::session::parent::validate_declared_parent(
+                    payload.parent.as_ref(),
+                    ctx.agent_id,
+                    &payload.name,
+                ) {
+                    Ok(parent) => parent,
+                    Err(error) => return ctx.err("invalid_parent", &error),
+                };
                 let initial = initial_metadata.as_ref().map(|metadata| InitialSessionMetadata {
                     store: ctx.session_metadata.as_ref(),
                     metadata,
@@ -2268,6 +2458,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                             binding,
                             &prepared.policy,
                             initial.as_ref(),
+                            parent.as_ref(),
                         )
                         .await
                 } else {
@@ -2280,6 +2471,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                             binding,
                             payload.sandbox.as_ref(),
                             initial.as_ref(),
+                            parent.as_ref(),
                         )
                         .await
                 };
@@ -2306,6 +2498,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                                 .map(|prepared| prepared.workspace.display().to_string()),
                             instance_id: outcome.instance_id,
                             metadata: outcome.metadata,
+                            parent: outcome.parent,
                         };
                         serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
                             .unwrap_or_default()
@@ -2487,16 +2680,23 @@ p2p_routes! { ctx, msg_type, payload_value;
 
                 // All P2P sockets of this Agent share a Session-scoped lease,
                 // event ring and bounded output fan-out (both tmux backends).
-                let session_name = payload.session_name.clone();
+                // A scoped id resolves to a verified external endpoint before
+                // any state is touched; a legacy name keeps the primary.
+                let target = match ctx.resolve_attach_target(&payload.session_name).await {
+                    Ok(target) => target,
+                    Err(error) => return ctx.err("attach_refused", &error),
+                };
+                let session_name = target.key.clone();
+                let native_name = target.native_name.clone();
                 let already_attached = ctx.sessions.is_attached(&session_name);
 
                 if already_attached {
                     // Canonical attaches carry no environment. A pre-#170
                     // client's snapshots are translated into an explicit
                     // binding replacement; they are not an attach-owned layer.
-                    if let Err(e) = apply_legacy_attach_env(
-                        ctx.tmux, &session_name, &payload.env_snapshots,
-                    ).await {
+                    if let Err(e) =
+                        apply_attach_env(ctx.tmux, &target, &payload.env_snapshots).await
+                    {
                         return ctx.err("env_apply_failed", &format!("{e:#}"));
                     }
                     // Session already exists: add a new subscriber. The
@@ -2559,15 +2759,16 @@ p2p_routes! { ctx, msg_type, payload_value;
                                 // output drains only after the snapshot is sent,
                                 // possibly overlapping capture content (never
                                 // treat this as a parser-applied baseline).
-                                let bootstrap_tmux = ctx.tmux.tmux_dep();
+                                let bootstrap_tmux = target.tmux.clone();
                                 let capture = capture_for_bootstrap(
                                     &bootstrap_tmux,
-                                    &session_name,
+                                    &native_name,
                                     crate::tmux::HISTORY_LIMIT_LINES,
+                                    target.external,
                                 ).await;
                                 if !send_bootstrap(
-                                    ctx.outbound, &bootstrap_tmux, &session_name, capture,
-                                    BootstrapCut::Unverified,
+                                    ctx.outbound, &bootstrap_tmux, &native_name, &session_name,
+                                    capture, BootstrapCut::Unverified, target.external,
                                 ).await {
                                     return ctx.err(
                                         "bootstrap_stalled",
@@ -2600,7 +2801,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                     // client's snapshots are translated into an explicit
                     // binding replacement before the backend is created.
                     if let Err(e) =
-                        apply_legacy_attach_env(ctx.tmux, &session_name, &payload.env_snapshots).await
+                        apply_attach_env(ctx.tmux, &target, &payload.env_snapshots).await
                     {
                         warn!("legacy attach env could not be materialized for session {session_name}: {e:#}");
                         return ctx.err("env_apply_failed", &format!("{e:#}"));
@@ -2620,9 +2821,31 @@ p2p_routes! { ctx, msg_type, payload_value;
                     // than resolving the process-wide one, so a substituted
                     // binary reaches the attach too (#991 step 6).
                     let (width, height) =
-                        resolve_attach_size(ctx.tmux, &session_name, &payload, ctx.terminal_cols)
-                            .await;
-                    match ctx.service.attach(&session_name, width, height, None).await {
+                        resolve_attach_size(
+                            &target.tmux,
+                            &native_name,
+                            &payload,
+                            ctx.terminal_cols,
+                            target.external,
+                        )
+                        .await;
+                    let backend = ctx
+                        .service
+                        .attach_on(
+                            &target.tmux,
+                            &native_name,
+                            width,
+                            height,
+                            None,
+                            target.external,
+                        )
+                        .await;
+                    if backend.is_ok() {
+                        if let Err(error) = ctx.verify_attach_target(&target).await {
+                            return ctx.err("attach_refused", &error);
+                        }
+                    }
+                    match backend {
                         Ok(AttachedBackend::Plain {
                             session: pty_session,
                             output: mut output_rx,
@@ -2668,12 +2891,13 @@ p2p_routes! { ctx, msg_type, payload_value;
                             // yes, the same default the Control arm takes. An
                             // explicit `false` is honoured — a client that says
                             // it already has this does.
-                            let bootstrap_tmux = ctx.tmux.tmux_dep();
+                            let bootstrap_tmux = target.tmux.clone();
                             let capture = if payload.needs_bootstrap.unwrap_or(true) {
                                 capture_for_bootstrap(
                                     &bootstrap_tmux,
-                                    &session_name,
+                                    &native_name,
                                     crate::tmux::HISTORY_LIMIT_LINES,
+                                    target.external,
                                 )
                                 .await
                             } else {
@@ -2681,8 +2905,8 @@ p2p_routes! { ctx, msg_type, payload_value;
                             };
                             // A separate-process capture proves no stream cut.
                             if !send_bootstrap(
-                                ctx.outbound, &bootstrap_tmux, &session_name, capture,
-                                BootstrapCut::Unverified,
+                                ctx.outbound, &bootstrap_tmux, &native_name, &session_name,
+                                capture, BootstrapCut::Unverified, target.external,
                             )
                                 .await
                             {
@@ -2767,12 +2991,8 @@ p2p_routes! { ctx, msg_type, payload_value;
 
                     // Apply a pre-#170 client's snapshots as an explicit
                     // binding replacement before control-mode attach.
-                    if let Err(e) = apply_legacy_attach_env(
-                        ctx.tmux,
-                        &payload.session_name,
-                        &payload.env_snapshots,
-                    )
-                    .await
+                    if let Err(e) =
+                        apply_attach_env(ctx.tmux, &target, &payload.env_snapshots).await
                     {
                         warn!(
                             "env set-environment failed for session {}: {e:#}",
@@ -2791,16 +3011,18 @@ p2p_routes! { ctx, msg_type, payload_value;
                     let wants_bootstrap = payload.needs_bootstrap.unwrap_or(true);
                     let (width, height) =
                         resolve_attach_size(
-                            ctx.tmux,
-                            &payload.session_name,
+                            &target.tmux,
+                            &native_name,
                             &payload,
                             ctx.terminal_cols,
+                            target.external,
                         )
                         .await;
-                    match ctx
+                    let backend = ctx
                         .service
-                        .attach(
-                            &payload.session_name,
+                        .attach_on(
+                            &target.tmux,
+                            &native_name,
                             width,
                             height,
                             if wants_bootstrap {
@@ -2808,9 +3030,15 @@ p2p_routes! { ctx, msg_type, payload_value;
                             } else {
                                 None
                             },
+                            target.external,
                         )
-                        .await
-                    {
+                        .await;
+                    if backend.is_ok() {
+                        if let Err(error) = ctx.verify_attach_target(&target).await {
+                            return ctx.err("attach_refused", &error);
+                        }
+                    }
+                    match backend {
                         Ok(AttachedBackend::Control {
                             session,
                             output: mut output_rx,
@@ -2853,10 +3081,11 @@ p2p_routes! { ctx, msg_type, payload_value;
                             // the output stream about to be spawned starts
                             // exactly where this snapshot ends, so the marker
                             // can name the stream cut at position 0 (#2124).
-                            let bootstrap_tmux = ctx.tmux.tmux_dep();
+                            let bootstrap_tmux = target.tmux.clone();
                             if !send_bootstrap(
-                                ctx.outbound, &bootstrap_tmux, &session_name, capture,
-                                BootstrapCut::AtomicEpochStart { stream_epoch },
+                                ctx.outbound, &bootstrap_tmux, &native_name, &session_name,
+                                capture, BootstrapCut::AtomicEpochStart { stream_epoch },
+                                target.external,
                             )
                                 .await
                             {
@@ -3271,6 +3500,15 @@ p2p_routes! { ctx, msg_type, payload_value;
                                 foreground_command: None,
                                 working_dir: None,
                                 instance_id: s.instance_id,
+                                // Scoped identity is a later per-server
+                                // inventory projection (#4601); this direct
+                                // legacy view is primary-only.
+                                server_instance_id: None,
+                                native_session_id: None,
+                                // The explicit parent association is Agent-owned
+                                // and already part of the durable list answer
+                                // (#4729).
+                                parent: s.parent,
                                 // The Agent owns the metadata summary (#4007);
                                 // a direct Agent list answer is the truth here.
                                 metadata: s.metadata,
@@ -3303,7 +3541,19 @@ p2p_routes! { ctx, msg_type, payload_value;
                     Ok(p) => p,
                     Err(e) => return ctx.err("parse_error", &e.to_string()),
                 };
-                let session_name = extract_session_name(&payload.session_id);
+                // A scoped id is already the Agent-facing identity: the attach
+                // that follows resolves it against the admitted registry. A
+                // legacy id keeps the bare-name projection.
+                let session_name = if matches!(
+                    nession_protocol::contracts::session::v1::decode_session_id(
+                        &payload.session_id
+                    ),
+                    Ok(nession_protocol::contracts::session::v1::DecodedSessionId::Scoped(_))
+                ) {
+                    payload.session_id.clone()
+                } else {
+                    legacy_session_target(&payload.session_id).unwrap_or_default()
+                };
                 let resp = WebAttachInfo {
                     mode: "p2p".to_string(),
                     session_id: payload.session_id,
@@ -3324,6 +3574,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                             sandbox: None,
                             instance_id: None,
                             metadata: None,
+                            parent: None,
                         };
                         return serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
                             .unwrap_or_default();
@@ -3342,6 +3593,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                                 sandbox: None,
                                 instance_id: None,
                                 metadata: None,
+                                parent: None,
                             };
                             return serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
                                 .unwrap_or_default();
@@ -3353,6 +3605,28 @@ p2p_routes! { ctx, msg_type, payload_value;
                     store: ctx.session_metadata.as_ref(),
                     metadata,
                 });
+                // #4729: same owner-boundary validation as the Agent P2P
+                // create; this compatibility route is still a canonical create.
+                let parent = match crate::session::parent::validate_declared_parent(
+                    payload.parent.as_ref(),
+                    ctx.agent_id,
+                    &payload.name,
+                ) {
+                    Ok(parent) => parent,
+                    Err(error) => {
+                        let resp = WebSessionCreateResponse {
+                            success: false,
+                            session_id: None,
+                            error: Some(error),
+                            sandbox: None,
+                            instance_id: None,
+                            metadata: None,
+                            parent: None,
+                        };
+                        return serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
+                            .unwrap_or_default();
+                    }
+                };
                 let working_dir = match payload.working_dir.as_deref() {
                     Some(wd) => match SessionManager::validate_initial_working_dir(wd) {
                         Ok(path) => path,
@@ -3364,6 +3638,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                                 sandbox: None,
                                 instance_id: None,
                                 metadata: None,
+                                parent: None,
                             };
                             return serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
                                 .unwrap_or_default();
@@ -3386,6 +3661,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                         None,
                         payload.sandbox.as_ref(),
                         initial.as_ref(),
+                        parent.as_ref(),
                     )
                     .await
                 {
@@ -3410,6 +3686,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                             sandbox: outcome.sandbox,
                             instance_id: outcome.instance_id,
                             metadata: outcome.metadata,
+                            parent: outcome.parent,
                         };
                         serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
                             .unwrap_or_default()
@@ -3422,6 +3699,7 @@ p2p_routes! { ctx, msg_type, payload_value;
                             sandbox: None,
                             instance_id: None,
                             metadata: None,
+                            parent: None,
                         };
                         serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
                             .unwrap_or_default()
@@ -3441,10 +3719,71 @@ p2p_routes! { ctx, msg_type, payload_value;
                             .unwrap_or_default();
                     }
                 };
-                let session_name = extract_session_name(&payload.session_id);
-                // The legacy Web-direct kill stays name-addressed (#4302): the
-                // incarnation precondition is the AI/MCP contract, not this
-                // compatibility surface.
+                // A scoped id names one verified external server/incarnation
+                // (#4601); the id itself is the precondition, and the kill is
+                // refused if the incarnation no longer matches. The legacy
+                // Web-direct kill stays name-addressed on the primary (#4302).
+                if matches!(
+                    nession_protocol::contracts::session::v1::decode_session_id(
+                        &payload.session_id
+                    ),
+                    Ok(nession_protocol::contracts::session::v1::DecodedSessionId::Scoped(_))
+                ) {
+                    #[cfg(unix)]
+                    let result = match ctx.discovery {
+                        None => Err(anyhow::anyhow!(
+                            "scoped Session commands are unavailable because discovery is disabled"
+                        )),
+                        Some(discovery) => {
+                            crate::tmux::external::kill(
+                                discovery,
+                                ctx.agent_id,
+                                &payload.session_id,
+                            )
+                            .await
+                            .map(|_| ())
+                        }
+                    };
+                    #[cfg(not(unix))]
+                    let result: anyhow::Result<()> = Err(anyhow::anyhow!(
+                        "scoped Session commands are unavailable on this platform"
+                    ));
+                    return match result {
+                        Ok(()) => {
+                            ctx.sessions
+                                .retire_session(
+                                    &payload.session_id,
+                                    "the session was killed; create or attach a new one",
+                                )
+                                .await;
+                            let resp = WebSessionKillResponse {
+                                success: true,
+                                error: None,
+                                error_kind: None,
+                            };
+                            serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
+                                .unwrap_or_default()
+                        }
+                        Err(e) => {
+                            let resp = WebSessionKillResponse {
+                                success: false,
+                                error: Some(format!("{e:#}")),
+                                error_kind: None,
+                            };
+                            serde_json::to_string(&make_response(ctx.id, msg_types::OK, resp))
+                                .unwrap_or_default()
+                        }
+                    };
+                }
+                let Some(session_name) = legacy_session_target(&payload.session_id) else {
+                    return ctx.err(
+                        "invalid_session_id",
+                        "a scoped Session id is not a legacy kill target",
+                    );
+                };
+                if session_name.is_empty() {
+                    return ctx.err("invalid_session_id", "empty Session target");
+                }
                 match ctx.tmux.kill_session(&session_name).await {
                     Ok(()) => {
                         ctx.sessions
@@ -3637,7 +3976,15 @@ p2p_routes! { ctx, msg_type, payload_value;
                     Ok(p) => p,
                     Err(e) => return ctx.err("parse_error", &e.to_string()),
                 };
-                let session_name = extract_session_name(&payload.session_id);
+                let Some(session_name) = legacy_session_target(&payload.session_id) else {
+                    return ctx.err(
+                        "not_available",
+                        "file scopes are not available for an externally discovered Session",
+                    );
+                };
+                if session_name.is_empty() {
+                    return ctx.err("invalid_session_id", "empty Session target");
+                }
                 match ctx.tmux.get_session_cwd(&session_name).await {
                     Ok(abs_path) => match ctx.file_ops.relative_path(&abs_path) {
                         Ok(rel_path) => {
@@ -3781,6 +4128,8 @@ impl AgentServer {
             mcp: None,
             registry: None,
             session_created: None,
+            #[cfg(unix)]
+            discovery: context.discovery,
         })
     }
 
@@ -3921,6 +4270,8 @@ impl AgentServer {
             mcp_catalog: self.mcp.as_ref().map(|mcp| mcp.catalog()),
             mcp_tool_context: self.mcp.as_ref().map(|mcp| mcp.tool_context()),
             session_created: self.session_created.clone(),
+            #[cfg(unix)]
+            discovery: self.discovery.clone(),
         };
         let tls_acceptor = self.tls_acceptor;
         let auth = Arc::clone(&self.auth);
@@ -4147,6 +4498,8 @@ impl AgentServer {
             mcp_catalog,
             mcp_tool_context,
             session_created,
+            #[cfg(unix)]
+            discovery,
         } = context;
 
         // Everything a frame of this connection needs, owned once and shared by
@@ -4173,6 +4526,8 @@ impl AgentServer {
             mcp_catalog,
             mcp_tool_context,
             session_created,
+            #[cfg(unix)]
+            discovery,
         });
 
         // The loop owns the connection; keep the outbound handle so the writer
@@ -5851,6 +6206,8 @@ mod tests {
                 ))),
                 terminal_cols: nession_common::config::DEFAULT_TERMINAL_COLS,
                 handshake_policy,
+                #[cfg(unix)]
+                discovery: None,
             },
         )
         .expect("server creation should succeed");
@@ -6183,6 +6540,8 @@ mod tests {
                 ))),
                 terminal_cols: nession_common::config::DEFAULT_TERMINAL_COLS,
                 handshake_policy: Default::default(),
+                #[cfg(unix)]
+                discovery: None,
             },
         )
         .unwrap();
@@ -6641,6 +7000,7 @@ mod tests {
             sandbox: None,
             managed: None,
             initial_metadata: None,
+            parent: None,
         };
         let create_req = new_message(msg_types::SESSION_CREATE, create_payload);
         let create_resp: Message<SessionCreateResponse> =
@@ -7448,8 +7808,28 @@ mod tests {
     }
 
     #[test]
-    fn test_extract_session_name_without_prefix() {
+    fn test_extract_session_name_without_prefix_is_tolerated() {
+        // Internal callers may already hold a tmux name; the scoped-id refusal
+        // is what closes the opaque-id-as-name path.
         assert_eq!(extract_session_name("mysession"), "mysession");
+    }
+
+    #[test]
+    fn test_extract_session_name_refuses_a_scoped_id() {
+        let route = nession_protocol::contracts::session::v1::SessionRoute::scoped(
+            "agent-a",
+            "work",
+            "srv_0123456789abcdef0123456789abcdef",
+            "$42",
+            Some("0f14a5f7-6f2e-4f4b-9a4c-2d3f6c1b8e90".to_string()),
+        );
+        let id =
+            nession_protocol::contracts::session::v1::encode_session_id(&route).expect("encode");
+        assert_eq!(
+            extract_session_name(&id),
+            "",
+            "a scoped id is not a legacy name"
+        );
     }
 
     #[test]
@@ -7723,6 +8103,7 @@ mod tests {
             terminal_cols: None,
             sandbox: None,
             initial_metadata: None,
+            parent: None,
         };
         let create_req = new_message(msg_types::CLIENT_SESSION_CREATE, create_payload);
         let create_resp: Message<WebSessionCreateResponse> =
@@ -7745,6 +8126,92 @@ mod tests {
 
         assert_eq!(kill_resp.msg_type, msg_types::OK);
         assert!(kill_resp.payload.success);
+
+        handle.shutdown().await.ok();
+    }
+
+    /// A legal primary Session named like the scoped prefix is not an opaque
+    /// id: it stays attachable and killable by its bare name (#4601).
+    #[tokio::test]
+    async fn test_primary_session_named_like_a_scoped_id_stays_addressable() {
+        let (addr, handle, auth) = start_test_server_on(18109).await;
+        let (mut sink, mut stream) = connect_client(&auth, addr).await;
+
+        let session_name = format!("s1_lookalike_{}", uuid::Uuid::new_v4().simple());
+        let manager = SessionManager::new();
+        manager
+            .create_session(&session_name, 80, 24, "/tmp", &[])
+            .await
+            .expect("create the lookalike primary Session");
+        assert!(session_name.starts_with("s1_"));
+        // Created after the lookalike, so it is tmux's "current" Session: an
+        // empty kill target would terminate this one instead.
+        let anchor_name = format!("anchor_{}", uuid::Uuid::new_v4().simple());
+        manager
+            .create_session(&anchor_name, 80, 24, "/tmp", &[])
+            .await
+            .expect("create the anchor Session");
+
+        let attach = ClientAttachPayload {
+            session_name: session_name.clone(),
+            width: 80,
+            height: 24,
+            size_known: None,
+            env_snapshots: Vec::new(),
+            needs_bootstrap: None,
+            subscription_id: None,
+        };
+        let attach_req = new_message(msg_types::CLIENT_ATTACH, attach);
+        let attach_resp: Message<ClientAttachResponse> =
+            send_and_receive(&mut sink, &mut stream, &attach_req).await;
+        assert_eq!(attach_resp.msg_type, msg_types::OK);
+        assert_eq!(attach_resp.payload.session_name, session_name);
+
+        let detach_req = new_message(
+            msg_types::CLIENT_DETACH,
+            ClientDetachPayload {
+                session_name: session_name.clone(),
+            },
+        );
+        let _: Message<serde_json::Value> =
+            send_and_receive(&mut sink, &mut stream, &detach_req).await;
+
+        let kill_req = new_message(
+            msg_types::CLIENT_SESSION_KILL,
+            WebSessionKillPayload {
+                session_id: session_name,
+            },
+        );
+        let kill_resp: Message<WebSessionKillResponse> =
+            send_and_receive(&mut sink, &mut stream, &kill_req).await;
+        assert_eq!(kill_resp.msg_type, msg_types::OK);
+        assert!(
+            kill_resp.payload.success,
+            "a legacy-looking name must not be treated as a malformed scoped id: {:?}",
+            kill_resp.payload.error
+        );
+        assert!(
+            manager.get_session_cwd(&anchor_name).await.is_ok(),
+            "the kill targeted the named Session, not tmux's current one"
+        );
+
+        // A malformed scoped id is not a valid id and must not become an
+        // empty target; the anchor survives.
+        let malformed = new_message(
+            msg_types::CLIENT_SESSION_KILL,
+            WebSessionKillPayload {
+                session_id: "s1_!!not-base64".to_string(),
+            },
+        );
+        let malformed_resp: Message<WebSessionKillResponse> =
+            send_and_receive(&mut sink, &mut stream, &malformed).await;
+        assert_eq!(malformed_resp.msg_type, msg_types::OK);
+        assert!(!malformed_resp.payload.success);
+        assert!(
+            manager.get_session_cwd(&anchor_name).await.is_ok(),
+            "a malformed scoped id must not kill the current Session"
+        );
+        manager.kill_session(&anchor_name).await.ok();
 
         handle.shutdown().await.ok();
     }
@@ -7988,6 +8455,8 @@ mod tests {
                 mcp_catalog: None,
                 mcp_tool_context: None,
                 session_created: None,
+                #[cfg(unix)]
+                discovery: None,
             };
             dispatch_p2p(ctx, msg_types::TERMINAL_RESIZE, payload).await
         });

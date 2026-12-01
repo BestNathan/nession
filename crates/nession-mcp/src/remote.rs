@@ -39,7 +39,7 @@ use nession_protocol::contracts::session::v1::{
     ClientSessionEnvBindingGetPayload, ClientSessionEnvBindingReapplyPayload,
     ClientSessionEnvBindingResponsePayload, ClientSessionEnvBindingSetPayload,
     ServerSessionListReply, SessionInitialMetadata, SessionKillResponse,
-    SessionMetadataPatchPayload, SessionMetadataResponse, SessionRefusal,
+    SessionMetadataPatchPayload, SessionMetadataResponse, SessionRef, SessionRefusal,
     WebSessionMetadataPatchPayload, WebSessionsListResponse,
 };
 use serde_json::Map;
@@ -414,13 +414,21 @@ impl NodeBackend for ServerRoutedNodeBackend {
         name: &str,
         working_dir: Option<&str>,
         initial_metadata: Option<&SessionInitialMetadata>,
+        parent: Option<&SessionRef>,
     ) -> Result<SessionCreatedOutput, ToolError> {
         let mut connection = self.connect_to_agent(agent_id).await?;
         // The MCP Tool has no Sandbox parameter; omitting the policy lets the
         // Server's create path apply its default (#2681). Initial metadata
         // rides the same canonical create payload (#4081).
         let reply = connection
-            .create_session_in(agent_id, name, working_dir, None, initial_metadata.cloned())
+            .create_session_in(
+                agent_id,
+                name,
+                working_dir,
+                None,
+                initial_metadata.cloned(),
+                parent.cloned(),
+            )
             .await
             .map_err(map_client_error)?;
         close_server(connection).await;
@@ -438,6 +446,7 @@ impl NodeBackend for ServerRoutedNodeBackend {
             warnings: reply.warnings,
             instance_id: reply.instance_id,
             metadata: reply.metadata,
+            parent: reply.parent,
         })
     }
 
@@ -597,11 +606,17 @@ impl NodeBackend for RemoteNodeBackend {
         name: &str,
         working_dir: Option<&str>,
         initial_metadata: Option<&SessionInitialMetadata>,
+        parent: Option<&SessionRef>,
     ) -> Result<SessionCreatedOutput, ToolError> {
         self.ensure_target(agent_id)?;
         let mut connection = self.connect().await?;
         let reply = connection
-            .create_session(name, working_dir, initial_metadata.cloned())
+            .create_session(
+                name,
+                working_dir,
+                initial_metadata.cloned(),
+                parent.cloned(),
+            )
             .await
             .map_err(map_client_error)?;
         Self::close(connection).await;
@@ -610,6 +625,7 @@ impl NodeBackend for RemoteNodeBackend {
             warnings: reply.warnings,
             instance_id: reply.instance_id,
             metadata: reply.metadata,
+            parent: reply.parent,
         })
     }
 

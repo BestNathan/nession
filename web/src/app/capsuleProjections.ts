@@ -14,6 +14,7 @@ import {
   quickCommandsProjection,
 } from '@/product/terminal/quickCommands/quickCommands';
 import { projectProjection } from '@/capabilities/project';
+import { ENV_CAPABILITY_ID, envProjection } from '@/capabilities/env';
 
 /**
  * How a capability supplies its Terminal projection body.
@@ -44,6 +45,15 @@ export interface CapsuleProjectionBinding {
    * its own.
    */
   icon: LucideIcon;
+  /**
+   * Whether the projection needs a focused Session to exist at all (#4711).
+   *
+   * The Environment capability is available in Workspace without a Session
+   * (its profile library), but a Session Environment projection must not be
+   * offered when there is no Session to project. This is a generic capability
+   * declaration; the capsule host never learns which capability set it.
+   */
+  requiresSession?: boolean;
   /**
    * Whether this projection claims the soft keyboard while it is up (#1034).
    *
@@ -164,6 +174,7 @@ const CAPSULE_PROJECTIONS: readonly CapsuleProjectionBinding[] = [
   claudeCodeProjection,
   terminalKeysProjection,
   projectProjection,
+  envProjection,
   quickCommandsProjection,
 ];
 
@@ -200,4 +211,10 @@ export const CAPSULE_PROJECTION_IDS: readonly CapabilityId[] = CAPSULE_PROJECTIO
   (binding) => binding.id,
 );
 
-export { CLAUDE_CODE_ID, GIT_ID, QUICK_COMMANDS_ID, TERMINAL_KEYS_ID };
+export {
+  CLAUDE_CODE_ID,
+  ENV_CAPABILITY_ID,
+  GIT_ID,
+  QUICK_COMMANDS_ID,
+  TERMINAL_KEYS_ID,
+};

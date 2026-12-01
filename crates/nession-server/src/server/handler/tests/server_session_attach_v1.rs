@@ -537,3 +537,95 @@ async fn relay_begin_accepts_a_manual_endpoint_registered_to_the_agent() {
         _ => panic!("expected Relay action"),
     }
 }
+
+fn scoped_session_id(name: &str, server: &str, native: &str, instance: &str) -> String {
+    use nession_protocol::contracts::session::v1::{encode_session_id, SessionRoute};
+    encode_session_id(&SessionRoute::scoped(
+        "a1",
+        name,
+        server,
+        native,
+        Some(instance.to_string()),
+    ))
+    .expect("valid scoped route")
+}
+
+async fn register_and_report_scoped(h: &mut ConnectionHandler, session_id: &str, name: &str) {
+    h.handle_message(proto_msg(
+        "server.agent.register",
+        json!({
+            "agent_id": "a1",
+            "hostname": "host",
+            "ip_address": "1.2.3.4",
+            "port": 19091,
+            "auth_token": "",
+            "agent_token": AGENT_TOKEN,
+            "protocol_manifest": {"provider": "test-agent", "protocols": {"git.status": {"versions": [1], "wire": ["git.status"]}}},
+            "addresses": [],
+            "connect_url": null,
+            "metadata": { "tmux_version": "3.3", "os_version": "linux", "nession_version": "0.1" },
+        }),
+    ))
+    .await
+    .unwrap();
+    let _ = session_id;
+    h.handle_message(proto_msg(
+        "server.agent.session-update",
+        json!({
+            "agent_id": "a1",
+            "session_name": name,
+            "status": "detached",
+            "window_count": 1,
+            "attached_clients": 0,
+            "instance_id": "11111111-1111-4111-8111-111111111111",
+            "server_instance_id": "srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "native_session_id": "$1",
+        }),
+    ))
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn attach_scoped_session_uses_the_opaque_agent_route() {
+    let id = scoped_session_id(
+        "work",
+        "srv_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "$1",
+        "11111111-1111-4111-8111-111111111111",
+    );
+    let mut h = test_handler("").await;
+    h.authenticated_client = true;
+    register_and_report_scoped(&mut h, &id, "work").await;
+
+    let action = h
+        .handle_message(proto_msg(
+            "server.session.attach",
+            json!({ "session_id": id, "preferred_mode": "p2p" }),
+        ))
+        .await
+        .unwrap();
+    let reply = parse_reply(action);
+    assert_eq!(reply["payload"]["status"], "success");
+    assert_eq!(reply["payload"]["session_id"], id);
+    assert_eq!(
+        reply["payload"]["session_name"], id,
+        "the Agent-side route is opaque, not the display name"
+    );
+    assert_eq!(reply["payload"]["agent_token"], AGENT_TOKEN);
+
+    // The relay leg carries the same opaque route to the Agent.
+    let action = h
+        .handle_message(proto_msg(
+            "server.session.relay.begin",
+            json!({ "session_id": id, "cols": 100, "rows": 30 }),
+        ))
+        .await
+        .unwrap();
+    match action {
+        HandlerAction::Relay { session_name, .. } => {
+            assert_eq!(session_name, id);
+        }
+        _ => panic!("relay.begin did not return a relay action"),
+    }
+}

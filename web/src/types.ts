@@ -42,6 +42,15 @@ export interface Agent {
   protocols?: ProtocolManifest | null;
 }
 
+/**
+ * One Session incarnation: a canonical address plus its durable identity
+ * (#4729). Declared creation-time context, never authority.
+ */
+export interface SessionRef {
+  session_id: string;
+  instance_id: string;
+}
+
 export interface Session {
   session_id: string; // Format: "agent_id:session_name"
   agent_id: string;
@@ -66,6 +75,26 @@ export interface Session {
    * been asked yet — absence is not an incarnation change.
    */
   instance_id?: string | null;
+  /**
+   * Verified tmux server instance hosting this Session (#4601).
+   *
+   * An opaque `srv_…` id, never a socket path or PID. Absent from a legacy
+   * Agent or a primary-only inventory; when present, `session_id` is the
+   * opaque scoped id for the verified server/native incarnation. Scoped ids
+   * are decoded by the canonical protocol codec, never by splitting on `:`.
+   */
+  server_instance_id?: string | null;
+  /**
+   * Native tmux session id (`$N`) scoped to `server_instance_id` (#4601).
+   * It is not a display name and is never used without the server scope.
+   */
+  native_session_id?: string | null;
+  /**
+   * The explicit parent association this incarnation declared at creation
+   * (#4729). Absent means independent, or a legacy peer that does not report
+   * associations — never an inferred link.
+   */
+  parent?: SessionRef | null;
   /** Server-owned explicit Project membership (#3082); absent when unbound. */
   project_id?: string | null;
   /**

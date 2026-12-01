@@ -88,11 +88,34 @@ pub async fn apply_deletions(
             .map_err(|error| {
                 error.context(format!(
                     "the profile metadata was updated, but deleting the stored credential for \
-                     {:?} failed; it is now unreferenced. Restore backend access and re-run the \
-                     operation, or delete it explicitly.",
-                    deletion.profile
+                     {:?} failed; it is now unreferenced. Remove it with the recorded backend's \
+                     own tooling (OS credential store service `{}`, account = the profile name; \
+                     or the private credential file), after restoring that backend's access.",
+                    deletion.profile,
+                    credential_store::KEYRING_SERVICE
                 ))
             })?;
     }
     Ok(())
+}
+
+/// Apply one metadata mutation and its owned credential deletions while
+/// holding the **same** client-store lock.
+///
+/// A credential set/rebind that begins after the metadata commit but before
+/// the byte deletion could otherwise publish a new verified record that the
+/// deferred deletion then destroys. Keeping the transaction lock through the
+/// delete serializes both halves against every other store mutation.
+pub async fn mutate_with_deletions<R>(
+    loc: &StoreLocation,
+    change: impl FnOnce(&mut ClientConfigFile, &mut Vec<CredentialDeletion>) -> Result<R>,
+) -> Result<R> {
+    let writer = store::StoreWriter::begin(loc)?;
+    let mut file = writer.file().cloned().unwrap_or_default();
+    let mut deletions = Vec::new();
+    let outcome = change(&mut file, &mut deletions)?;
+    writer.commit(file)?;
+    apply_deletions(loc, deletions).await?;
+    drop(writer);
+    Ok(outcome)
 }

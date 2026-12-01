@@ -2675,6 +2675,7 @@ dependencies = [
 name = "nession-protocol"
 version = "1.2.0"
 dependencies = [
+ "base64 0.21.7",
  "schemars",
  "serde",
  "serde_json",
@@ -2776,6 +2777,7 @@ dependencies = [
  "futures-util",
  "libc",
  "portable-pty",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror 1.0.69",
  "tokio",

@@ -286,11 +286,23 @@ The first profile added (or imported) becomes current; later adds never change
 the selection. `profile credential set` reads a masked prompt or one line of
 stdin (`--stdin`), stores the secret in the OS credential store when available
 or a private 0600 file fallback otherwise, and binds it to the profile's
-endpoint. Re-running it rotates; `profile credential clear` deletes it;
-`profile set home --no-auth` marks an explicit no-auth Server. Secrets never
-appear in the profile TOML, argv for credential commands, output, logs or
-errors. `list`/`current`/`show` are offline and masked; `test` makes a bounded
-real connection and reports sanitized success/denial/refusal.
+endpoint, reads the profile's own account back before recording success, and
+restores the previous state if that verification fails. Re-running it rotates;
+`profile credential clear` deletes it; `profile set home --no-auth` marks an
+explicit no-auth Server. Secrets never appear in the profile TOML, argv for
+credential commands, output, logs or errors. `list`/`current`/`show` are
+offline and masked, and label a recorded reference as
+`configured (<backend>; unverified)` rather than claiming the bytes are
+present; `test` makes a bounded real connection and reports sanitized
+success/denial/refusal.
+
+If an older build reported a credential as stored but `profile test` says it is
+missing, the bytes may have been written to the reserved availability-probe
+account instead of the profile. They are never migrated or reused
+automatically: re-enter the token with `nession profile credential set <name>`.
+`nession profile credential cleanup-legacy-probe` reports the reserved entry
+(after reconfiguration); add `--yes` to delete only that reserved entry, never
+profile metadata or other credentials.
 
 With no profile, no explicit flag and no environment target, the first remote
 command imports the endpoint from a valid, explicitly configured Agent

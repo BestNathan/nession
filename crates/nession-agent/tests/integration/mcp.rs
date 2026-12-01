@@ -169,6 +169,8 @@ where
             )),
             terminal_cols: nession_common::config::DEFAULT_TERMINAL_COLS,
             handshake_policy: Default::default(),
+            #[cfg(unix)]
+            discovery: None,
         },
     )
     .expect("agent server");
@@ -1217,7 +1219,7 @@ async fn a_queued_guarded_kill_conflicts_after_a_controlled_replacement() {
     // ahead of the queued mutation, the exact ABA ordering of the Issue.
     tmux.kill_session(&name).await.expect("A is terminated");
     let outcome = tmux
-        .create_session_with_options(&name, 80, 24, "/tmp", None, None, None)
+        .create_session_with_options(&name, 80, 24, "/tmp", None, None, None, None)
         .await
         .expect("B is created under the same name");
     let b = outcome.instance_id.expect("B reports its identity");

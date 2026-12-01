@@ -1,7 +1,13 @@
 pub use nession_tmux::client;
 pub mod cmd;
 pub mod control;
+/// Multi-tmux server discovery (#4601); Unix sockets only.
+#[cfg(unix)]
+pub mod discovery;
 pub mod env;
+/// Inventory/operations on admitted external servers (#4601); Unix only.
+#[cfg(unix)]
+pub mod external;
 pub mod manager;
 pub mod ops;
 pub mod sandbox_context;

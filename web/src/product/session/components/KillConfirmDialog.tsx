@@ -54,7 +54,10 @@ export function KillConfirmDialog({
     setLoading(true);
     setError(null);
     try {
-      const result = await sessionsApi.killSession(session.session_id);
+      const result = await sessionsApi.killSession(
+        session.session_id,
+        session.instance_id,
+      );
       if (result.success) {
         onKilled();
         onClose();
@@ -81,7 +84,7 @@ export function KillConfirmDialog({
           </AlertDialogDescription>
         </AlertDialogHeader>
 
-        <div className="space-y-2">
+        <div className="space-y-[var(--nession-shell-space-2)]">
           <Label htmlFor="kill-confirm-name" className={chromeSansRole('body')}>
             Type{' '}
             <span className={cn(chromeMonoRole('primary'), 'text-foreground select-all')}>

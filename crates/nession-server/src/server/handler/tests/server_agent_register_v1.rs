@@ -417,3 +417,60 @@ async fn concurrent_registrations_end_with_the_newest_generation() {
             .await
     );
 }
+
+#[tokio::test]
+async fn re_registration_preserves_scoped_rows_and_clears_legacy_ones() {
+    let deps = TestDeps::new().await;
+    let mut h = deps.handler("");
+    register_agent_connection(&mut h, "a1").await;
+
+    let scoped = nession_protocol::contracts::session::v1::encode_session_id(
+        &nession_protocol::contracts::session::v1::SessionRoute::scoped(
+            "a1",
+            "work",
+            "srv_0123456789abcdef0123456789abcdef",
+            "$1",
+            Some("0f14a5f7-6f2e-4f4b-9a4c-2d3f6c1b8e90".to_string()),
+        ),
+    )
+    .expect("scoped id");
+    for payload in [
+        json!({
+            "agent_id": "a1",
+            "session_name": "work",
+            "status": "detached",
+            "window_count": 1,
+            "attached_clients": 0,
+            "instance_id": "0f14a5f7-6f2e-4f4b-9a4c-2d3f6c1b8e90",
+            "server_instance_id": "srv_0123456789abcdef0123456789abcdef",
+            "native_session_id": "$1",
+        }),
+        json!({
+            "agent_id": "a1",
+            "session_name": "legacy",
+            "status": "detached",
+            "window_count": 1,
+            "attached_clients": 0,
+        }),
+    ] {
+        h.handle_message(proto_msg("server.agent.session-update", payload))
+            .await
+            .unwrap();
+    }
+    assert!(h.session_registry.get(&scoped).await.is_some());
+    assert!(h.session_registry.get("a1:legacy").await.is_some());
+
+    // A second connection (the Agent's reconnect) re-registers the same
+    // identity against the same registries.
+    let mut reconnected = deps.handler("");
+    register_agent_connection(&mut reconnected, "a1").await;
+
+    assert!(
+        h.session_registry.get(&scoped).await.is_some(),
+        "re-registration must not drop a scoped row"
+    );
+    assert!(
+        h.session_registry.get("a1:legacy").await.is_none(),
+        "the legacy row of the previous process is cleared"
+    );
+}

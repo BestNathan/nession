@@ -51,6 +51,8 @@ async fn start_agent() -> Agent {
             )),
             terminal_cols: nession_common::config::DEFAULT_TERMINAL_COLS,
             handshake_policy: Default::default(),
+            #[cfg(unix)]
+            discovery: None,
         },
     )
     .expect("agent server");
@@ -82,7 +84,7 @@ async fn the_agent_connection_lists_creates_and_kills_over_the_agent_token() {
 
     let name = unique_name();
     let created = connection
-        .create_session(&name, None, None)
+        .create_session(&name, None, None, None)
         .await
         .expect("create");
     assert_eq!(created.name, name);

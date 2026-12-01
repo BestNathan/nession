@@ -21,8 +21,8 @@ use async_trait::async_trait;
 use nession_protocol::contracts::env::v1::EnvFileRef;
 use nession_protocol::contracts::project::v1::{is_valid_project_id, ProjectValidationError};
 use nession_protocol::contracts::session::v1::{
-    ClientManagedCreate, ClientSessionCreatePayload, EnvSelectionMode, ManagedToolchainRequest,
-    SessionInitialMetadata, SessionMetadata,
+    validate_session_ref, ClientManagedCreate, ClientSessionCreatePayload, EnvSelectionMode,
+    ManagedToolchainRequest, SessionInitialMetadata, SessionMetadata, SessionRef,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -54,6 +54,13 @@ struct Arguments {
     /// bounds as the metadata update Tools apply.
     #[serde(default)]
     metadata: Option<SessionInitialMetadata>,
+    /// Optional caller-declared parent association (#4729).
+    ///
+    /// The same typed shape as `nession_agent_create_session`: creation-time
+    /// context, never authority. The Server validates it on its canonical
+    /// route and the Agent that owns the create commits it.
+    #[serde(default)]
+    parent: Option<SessionRef>,
 }
 
 /// A Project-context create target, discriminated by `kind`.
@@ -145,6 +152,11 @@ pub struct ProjectSessionCreatedOutput {
     /// request. An unconfirmed commit is a failure, not an omitted field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub metadata: Option<SessionMetadata>,
+    /// The parent association committed with this create (#4729). Present only
+    /// when the request supplied `parent`, and only after the owning Agent
+    /// confirmed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<SessionRef>,
 }
 
 #[async_trait]
@@ -191,6 +203,23 @@ impl ToolHandler for NessionServerProjectSessionCreate {
         // owns the bounds and normalization (#4761). Running it here refuses an
         // invalid request before the Server/Agent is asked to create anything,
         // exactly as the direct-Agent create does (#4081).
+        // #4729: the same shape and self-reference validation as the direct
+        // create. The Server route verifies a known-accessible parent
+        // incarnation; this Tool never resolves a name itself.
+        let parent = match arguments.parent.as_ref() {
+            Some(parent) => {
+                validate_session_ref(parent)
+                    .map_err(|error| ToolError::invalid_argument(error.to_string()))?;
+                let own = format!("{}:{}", arguments.agent_id, arguments.name);
+                if parent.session_id == own || parent.session_id == arguments.name {
+                    return Err(ToolError::invalid_argument(
+                        "a Session cannot declare itself as its parent",
+                    ));
+                }
+                Some(parent.clone())
+            }
+            None => None,
+        };
         let requested_metadata = match arguments.metadata.as_ref() {
             Some(metadata) => {
                 let normalized = metadata
@@ -264,6 +293,7 @@ impl ToolHandler for NessionServerProjectSessionCreate {
             project_id: Some(project_id.clone()),
             managed,
             initial_metadata: requested_metadata.clone(),
+            parent: parent.clone(),
         };
         let reply = context.cluster.create_project_session(payload).await?;
         if !reply.success {
@@ -307,6 +337,16 @@ impl ToolHandler for NessionServerProjectSessionCreate {
             // unrelated peer value (#4081 semantics).
             None => None,
         };
+        // A requested parent is part of the create's success boundary, like
+        // the requested metadata above: an unconfirmed association is an
+        // explicit partial outcome, not a success with the field dropped.
+        if let Some(requested) = parent.as_ref() {
+            if reply.parent.as_ref() != Some(requested) {
+                return Err(ToolError::backend(format!(
+                    "Session '{session_id}' was created with Project '{project_id}', but the requested parent association could not be confirmed. Read the Project's Sessions before retrying; do not create the Session again."
+                )));
+            }
+        }
         reply_value(&ProjectSessionCreatedOutput {
             session_id,
             name,
@@ -314,6 +354,7 @@ impl ToolHandler for NessionServerProjectSessionCreate {
             warnings: reply.warnings,
             instance_id: reply.instance_id,
             metadata,
+            parent: reply.parent,
         })
     }
 }
@@ -871,5 +912,103 @@ mod tests {
             .expect_err("unexpected argument");
         assert_eq!(error.kind, crate::error::ToolErrorKind::InvalidArgument);
         assert!(recorder.calls().is_empty());
+    }
+
+    fn parent_reference() -> Value {
+        json!({
+            "session_id": "b:parent",
+            "instance_id": "11111111-1111-4111-8111-111111111111"
+        })
+    }
+
+    fn parent_create_reply(parent: Value) -> Value {
+        json!({
+            "success": true,
+            "session_id": "agent-1:dev",
+            "project_id": PROJECT_ID,
+            "warnings": [],
+            "instance_id": "instance-4729",
+            "parent": parent
+        })
+    }
+
+    #[test]
+    fn its_schema_accepts_the_same_optional_typed_parent() {
+        let schema = NessionServerProjectSessionCreate.input_schema();
+        let parent = &schema["properties"]["parent"];
+        assert!(parent["anyOf"].is_array(), "{parent}");
+        let definition = &schema["$defs"]["SessionRef"];
+        assert_eq!(definition["additionalProperties"], false);
+        assert_eq!(definition["required"], json!(["session_id", "instance_id"]));
+    }
+
+    #[tokio::test]
+    async fn it_forwards_and_confirms_a_declared_parent() {
+        let recorder = Arc::new(Recording::default());
+        recorder.set_create_project_session_reply(parent_create_reply(parent_reference()));
+        let mut request = existing_arguments();
+        request["parent"] = parent_reference();
+        let reply = NessionServerProjectSessionCreate
+            .call(&context(&recorder), arguments(request))
+            .await
+            .expect("reply");
+        assert_eq!(reply["parent"], parent_reference());
+
+        let payload = created_payload(&recorder);
+        assert_eq!(payload["parent"], parent_reference());
+        assert_eq!(payload["project_id"], PROJECT_ID);
+    }
+
+    #[tokio::test]
+    async fn malformed_and_self_parents_are_refused_before_the_backend() {
+        let recorder = Arc::new(Recording::default());
+        for parent in [
+            json!({ "session_id": "b:parent", "instance_id": "not-a-uuid" }),
+            json!({ "session_id": "b:parent" }),
+            json!({
+                "session_id": "agent-1:dev",
+                "instance_id": "11111111-1111-4111-8111-111111111111"
+            }),
+        ] {
+            let mut request = existing_arguments();
+            request["parent"] = parent;
+            let error = NessionServerProjectSessionCreate
+                .call(&context(&recorder), arguments(request))
+                .await
+                .expect_err("invalid parent");
+            assert_eq!(error.kind, crate::error::ToolErrorKind::InvalidArgument);
+        }
+        assert!(recorder.calls().is_empty(), "no Server backend call");
+    }
+
+    #[tokio::test]
+    async fn an_unconfirmed_parent_is_a_partial_outcome() {
+        let recorder = Arc::new(Recording::default());
+        recorder.set_create_project_session_reply(json!({
+            "success": true,
+            "session_id": "agent-1:dev",
+            "project_id": PROJECT_ID,
+            "warnings": [],
+            "instance_id": "instance-4729"
+        }));
+        let mut request = existing_arguments();
+        request["parent"] = parent_reference();
+        let error = NessionServerProjectSessionCreate
+            .call(&context(&recorder), arguments(request))
+            .await
+            .expect_err("unconfirmed parent");
+        assert_eq!(error.kind, crate::error::ToolErrorKind::Backend);
+        assert!(
+            error
+                .message
+                .contains("parent association could not be confirmed"),
+            "{}",
+            error.message
+        );
+        assert!(
+            error.message.contains("do not create the Session again"),
+            "{}",
+            error.message
+        );
     }
 }

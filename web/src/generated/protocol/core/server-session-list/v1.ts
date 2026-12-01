@@ -68,6 +68,17 @@ instance_id?: string | null,
  */
 metadata?: SessionMetadataAvailability | null, 
 /**
+ * Verified tmux server instance hosting this Session (#4601). Absent for
+ * a legacy Agent or a primary-only inventory; an opaque `srv_…` id, never
+ * a socket path.
+ */
+server_instance_id?: string | null, 
+/**
+ * Native tmux session id (`$N`) scoped to `server_instance_id` (#4601).
+ * Never a display name and never used without the server scope.
+ */
+native_session_id?: string | null, 
+/**
  * The focused Session's Server-owned Project membership (#3082).
  *
  * Absent for a Session with no Project. This is durable membership, not an
@@ -98,7 +109,27 @@ project_revision?: number | null,
  * `working` states the Agent's current observation; a Web client still
  * treats it as unknown when that Agent is offline or stale.
  */
-activity?: SessionActivityView | null, last_activity: string, };
+activity?: SessionActivityView | null, 
+/**
+ * The explicit parent association of this incarnation (#4729).
+ *
+ * Reported by the owning Agent from the Session's durable
+ * `@nession_parent_*` options; absent means no association (or a legacy
+ * Agent that does not report one — never an inferred link). A Web client
+ * must match **both** ids against a visible row before drawing a
+ * relationship: a same-name replacement is a different incarnation and
+ * must render as an unavailable reference, not as the child's parent.
+ */
+parent?: SessionRef | null, last_activity: string, };
+export type SessionRef = { 
+/**
+ * The canonical Session address.
+ */
+session_id: string, 
+/**
+ * The durable tmux Session incarnation (`@nession_instance_id`).
+ */
+instance_id: string, };
 export type SessionMetadataAvailability = { 
 /**
  * `available` when the Agent read the metadata; `unavailable` when the

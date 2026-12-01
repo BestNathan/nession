@@ -223,12 +223,15 @@ async fn add_session_with_binding(
         foreground_command: None,
         working_dir: None,
         instance_id: None,
+        server_instance_id: None,
+        native_session_id: None,
         metadata: None,
         activity: None,
         activity_epoch: None,
         activity_generation: 0,
         created_at: Utc::now(),
         last_activity: Utc::now(),
+        parent: None,
     };
     let session_id = session.session_id.clone();
     f.sessions.update_session(session).await;

@@ -21,3 +21,12 @@ heartbeat_interval_secs = 10
 
 # Interval for polling tmux session changes (seconds)
 session_poll_interval_secs = 5
+
+# Session Environment effective-observation policy (#4711).
+#
+# The applied-environment read is value-free by default: key names, provenance
+# and redaction markers only. A value is included only for an exact key named
+# here and only when the caller asks for values. Exact names only; no prefixes
+# or wildcards.
+[session_env]
+value_allowlist = ["CAPSULE_PUBLIC"]

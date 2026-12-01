@@ -388,7 +388,10 @@ async fn integration_session_update_message_format() {
             5,
             2,
             Some("claude"),
-            Some("instance-1"),
+            nession_agent::connection::SessionUpdateIdentity {
+                instance_id: Some("instance-1"),
+                ..nession_agent::connection::SessionUpdateIdentity::default()
+            },
         )
         .expect("session update failed");
 
@@ -631,6 +634,8 @@ async fn p2p_and_server_create_materialize_the_same_binding() {
             )),
             terminal_cols: nession_common::config::DEFAULT_TERMINAL_COLS,
             handshake_policy: Default::default(),
+            #[cfg(unix)]
+            discovery: None,
         },
     )
     .unwrap();
@@ -650,6 +655,7 @@ async fn p2p_and_server_create_materialize_the_same_binding() {
             sandbox: None,
             managed: None,
             initial_metadata: None,
+            parent: None,
         },
     );
     let reply: ProtocolMessage<SessionCreateResponse> =
@@ -681,6 +687,7 @@ async fn p2p_and_server_create_materialize_the_same_binding() {
             sandbox: None,
             managed: None,
             initial_metadata: None,
+            parent: None,
         })
         .await
         .unwrap();

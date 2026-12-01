@@ -46,7 +46,8 @@ use nession_protocol::contracts::agent::v1::{
 };
 use nession_protocol::contracts::env::v1::{
     AgentSessionEnvBindingReportEntry, AgentSessionEnvBindingReportPayload,
-    ServerSessionEnvBindingGetPayload, ServerSessionEnvBindingSetPayload,
+    AgentSessionEnvEffectiveGetResponsePayload, ServerSessionEnvBindingGetPayload,
+    ServerSessionEnvBindingSetPayload, ServerSessionEnvEffectiveGetPayload,
 };
 use nession_protocol::contracts::mcp::v1::{
     McpSkillFetchPayload, McpSkillPackageFile, McpSkillPackagePayload, McpSkillPackageReply,
@@ -58,7 +59,7 @@ use nession_protocol::contracts::session::v1::{
     ServerSessionSandboxContextPayload, ServerSessionSandboxEnterPayload,
     ServerSessionSandboxFocusPayload, ServerSessionSandboxImagePreparePayload,
     ServerSessionSandboxPreflightPayload, ServerSessionSandboxReturnPayload,
-    SessionMetadataPatchPayload, SessionMetadataUpdatePayload,
+    SessionMetadataPatchPayload, SessionMetadataUpdatePayload, SessionRef,
 };
 use nession_protocol::contracts::workspace::v1::{
     AgentWorkspaceDescriptor, AgentWorkspaceKind, AgentWorkspaceStatus,
@@ -336,6 +337,11 @@ pub struct ServerClient {
     metadata: AgentMetadata,
     /// Tmux manager for handling session commands.
     tmux: Arc<SessionManager>,
+    /// Verified server registry for scoped Session commands (#4601). `None`
+    /// on a build/test without discovery: a scoped command is then refused
+    /// rather than resolved against the primary server.
+    #[cfg(unix)]
+    discovery: Option<Arc<crate::tmux::discovery::TmuxServerRegistry>>,
     /// Session-owned metadata (#2789). The runtime replaces the locally built
     /// store with the one shared with the P2P listener via
     /// [`Self::with_session_metadata`], so both paths hold one per-instance
@@ -358,6 +364,37 @@ pub struct ServerClient {
     /// Shared with the P2P listener so a direct and a relayed create prepare
     /// identically; `None` in direct constructions (tests).
     session_created: Option<crate::session_created::SharedSessionCreatedHook>,
+}
+
+/// The Session identity fields carried by an inventory update (#4601).
+///
+/// Grouped rather than passed as three more positional arguments: the scope is
+/// one identity, and a caller cannot accidentally supply a native id without
+/// its server.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct SessionUpdateIdentity<'a> {
+    pub instance_id: Option<&'a str>,
+    pub server_instance_id: Option<&'a str>,
+    pub native_session_id: Option<&'a str>,
+    /// The declared parent association of this incarnation (#4729). `None`
+    /// means no declared parent (or a legacy Agent that cannot report one).
+    pub parent: Option<&'a SessionRef>,
+}
+
+/// One Session inventory frame to queue.
+///
+/// `key` is the outbox coalescing identity: the display name for a legacy
+/// Session, the opaque scoped id for a scoped one. Two servers can hold equal
+/// display names, and keying both on the name would let one pending frame
+/// supersede the other (#4601).
+pub struct SessionInventory<'a> {
+    pub key: &'a str,
+    pub session_name: &'a str,
+    pub status: &'a str,
+    pub window_count: u32,
+    pub attached_clients: u32,
+    pub foreground_command: Option<&'a str>,
+    pub identity: SessionUpdateIdentity<'a>,
 }
 
 /// Handle to a running [`ServerClient`] for sending messages and shutdown.
@@ -471,6 +508,7 @@ impl ServerClientHandle {
     /// update per session is pending at a time, and a newer one supersedes the
     /// older — the Server upserts by session id, so an intermediate state that
     /// was never sent is not a fact anybody lost.
+    #[allow(clippy::too_many_arguments)] // one wire snapshot: state plus its identity fences
     pub fn send_session_update(
         &self,
         session_name: &str,
@@ -478,25 +516,52 @@ impl ServerClientHandle {
         window_count: u32,
         attached_clients: u32,
         foreground_command: Option<&str>,
-        instance_id: Option<&str>,
+        identity: SessionUpdateIdentity<'_>,
     ) -> Result<()> {
-        let payload = AgentSessionUpdatePayload {
-            agent_id: self.agent_id.clone(),
-            session_name: session_name.to_string(),
-            status: status.to_string(),
+        self.send_session_inventory(SessionInventory {
+            key: session_name,
+            session_name,
+            status,
             window_count,
             attached_clients,
-            foreground_command: foreground_command.map(std::string::ToString::to_string),
-            instance_id: instance_id.map(std::string::ToString::to_string),
+            foreground_command,
+            identity,
+        })
+    }
+
+    /// Queue one Session inventory frame under its canonical coalescing key.
+    pub fn send_session_inventory(&self, inventory: SessionInventory<'_>) -> Result<()> {
+        let payload = AgentSessionUpdatePayload {
+            agent_id: self.agent_id.clone(),
+            session_name: inventory.session_name.to_string(),
+            status: inventory.status.to_string(),
+            window_count: inventory.window_count,
+            attached_clients: inventory.attached_clients,
+            foreground_command: inventory
+                .foreground_command
+                .map(std::string::ToString::to_string),
+            instance_id: inventory
+                .identity
+                .instance_id
+                .map(std::string::ToString::to_string),
+            server_instance_id: inventory
+                .identity
+                .server_instance_id
+                .map(std::string::ToString::to_string),
+            native_session_id: inventory
+                .identity
+                .native_session_id
+                .map(std::string::ToString::to_string),
+            parent: inventory.identity.parent.cloned(),
         };
         let msg = new_message(msg_types::AGENT_SESSION_UPDATE, payload);
         #[cfg(test)]
-        if self.take_session_update_fault(session_name) == Some(true) {
+        if self.take_session_update_fault(inventory.session_name) == Some(true) {
             return Err(anyhow::anyhow!(
                 "injected session-update publication failure"
             ));
         }
-        self.outbox.send_session_update(session_name, frame(&msg)?)
+        self.outbox.send_session_update(inventory.key, frame(&msg)?)
     }
 
     /// Queue one Session's Activity level (#3804).
@@ -734,12 +799,28 @@ impl ServerClient {
             metadata,
             session_metadata: Arc::new(SessionMetadataStore::new(Arc::clone(&tmux))),
             tmux,
+            #[cfg(unix)]
+            discovery: None,
             agent_token,
             mutations,
             env_store: EnvStore::new(env_root),
             session_publish: Arc::new(Mutex::new(None)),
             session_created: None,
         }
+    }
+
+    /// Attach the verified server registry (#4601).
+    ///
+    /// Composed by `runtime.rs` with the same registry the watcher and the P2P
+    /// listener use. Tests leave it unset, which makes a scoped command refuse
+    /// instead of falling back to the primary server.
+    #[cfg(unix)]
+    pub fn with_discovery(
+        mut self,
+        discovery: Arc<crate::tmux::discovery::TmuxServerRegistry>,
+    ) -> Self {
+        self.discovery = Some(discovery);
+        self
     }
 
     /// Attach the post-create preparation hook (`#4073`).
@@ -1907,7 +1988,10 @@ mod tests {
                 3,
                 1,
                 Some("claude"),
-                Some("instance-1"),
+                SessionUpdateIdentity {
+                    instance_id: Some("instance-1"),
+                    ..SessionUpdateIdentity::default()
+                },
             )
             .expect("session update failed");
 
@@ -3845,6 +3929,9 @@ mod tests {
             attached_clients: 1,
             foreground_command: Some("claude".to_string()),
             instance_id: Some("instance-1".to_string()),
+            server_instance_id: None,
+            native_session_id: None,
+            parent: None,
         };
         let json = serde_json::to_value(&payload).unwrap();
         assert_eq!(json["agent_id"], "a1");
@@ -5028,6 +5115,35 @@ core_routes!(agent, msg, responses;
                                 store: agent.session_metadata.as_ref(),
                                 metadata,
                             });
+                    // #4729: the declared parent is this create's immutable
+                    // context. Validate shape and self reference before any
+                    // Session side effect; the reference stays opaque and is
+                    // never resolved against a name.
+                    let declared_parent = match crate::session::parent::validate_declared_parent(
+                        payload.parent.as_ref(),
+                        &agent.agent_id,
+                        &name,
+                    ) {
+                        Ok(parent) => parent,
+                        Err(error) => {
+                            let response = serde_json::json!({
+                                "msg_type": "server.agent.command-response",
+                                "id": uuid::Uuid::new_v4().to_string(),
+                                "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                                "payload": {
+                                    "request_id": request_id,
+                                    "command": "session.create",
+                                    "success": false,
+                                    "error": format!("invalid: {error}"),
+                                    "session_name": null,
+                                    "warnings": [],
+                                    "parent": null,
+                                }
+                            });
+                            responses.send(WsMessage::Text(response.to_string())).await?;
+                            return Ok(());
+                        }
+                    };
                     // A caller that only knows resolved snapshots still gets
                     // the one binding model: the refs are read from the
                     // snapshots, not invented.
@@ -5215,6 +5331,7 @@ core_routes!(agent, msg, responses;
                                 }),
                                 &prepared.policy,
                                 initial.as_ref(),
+                                declared_parent.as_ref(),
                             )
                             .await
                     } else {
@@ -5232,6 +5349,7 @@ core_routes!(agent, msg, responses;
                                 }),
                                 payload.sandbox.as_ref(),
                                 initial.as_ref(),
+                                declared_parent.as_ref(),
                             )
                             .await
                     };
@@ -5243,6 +5361,7 @@ core_routes!(agent, msg, responses;
                         sandbox_report,
                         instance_id,
                         metadata,
+                        parent,
                         workspace,
                     ) = match outcome {
                         Ok(outcome) => {
@@ -5267,6 +5386,7 @@ core_routes!(agent, msg, responses;
                                 outcome.sandbox,
                                 outcome.instance_id,
                                 outcome.metadata,
+                                outcome.parent,
                                 managed
                                     .as_ref()
                                     .map(|prepared| prepared.workspace.display().to_string()),
@@ -5284,6 +5404,7 @@ core_routes!(agent, msg, responses;
                                 Some(format!("{e:#}")),
                                 None,
                                 Vec::new(),
+                                None,
                                 None,
                                 None,
                                 None,
@@ -5324,6 +5445,7 @@ core_routes!(agent, msg, responses;
                             "workspace": workspace,
                             "instance_id": instance_id,
                             "metadata": metadata,
+                            "parent": parent,
                         }
                     });
                     responses.send(WsMessage::Text(response.to_string())).await?;
@@ -5505,6 +5627,39 @@ core_routes!(agent, msg, responses;
                     });
                     responses.send(WsMessage::Text(response.to_string())).await?;
     }
+    "agent.session.env.effective.get" => "agent.session.env.effective.get" => 1 => Query => {
+                    let payload: ServerSessionEnvEffectiveGetPayload =
+                        match serde_json::from_value(msg.payload.clone()) {
+                            Ok(p) => p,
+                            Err(e) => {
+                                warn!("Invalid server.session.env.effective.get payload: {e}");
+                                return Ok(());
+                            }
+                        };
+                    let effective = agent
+                        .tmux
+                        .env()
+                        .observe_effective(&payload.name, payload.include_values)
+                        .await;
+                    let response = AgentSessionEnvEffectiveGetResponsePayload {
+                        request_id: payload.request_id,
+                        effective: Some(effective),
+                        error: None,
+                    };
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": {
+                            "request_id": response.request_id,
+                            "command": "session.env.effective.get",
+                            "success": true,
+                            "error": null,
+                            "effective": response.effective,
+                        }
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
     "agent.session.kill" => "agent.session.kill" => 1 => Key(session_by_name(&msg.payload)) => {
                     let request_id = msg
                         .payload
@@ -5529,14 +5684,73 @@ core_routes!(agent, msg, responses;
                     info!("Server requested session kill: name={}", name);
 
                     let (success, error, error_kind) =
-                        match agent.tmux.kill_session_guarded(&name, expected).await {
-                            Ok(()) => (true, None, None),
-                            Err(e) => {
-                                if expected.is_some() {
-                                    let (kind, detail) = error_kind_and_detail(&e);
-                                    (false, Some(detail), Some(kind.to_string()))
-                                } else {
-                                    (false, Some(e.to_string()), None)
+                        if matches!(
+                            nession_protocol::contracts::session::v1::decode_session_id(&name),
+                            Ok(nession_protocol::contracts::session::v1::DecodedSessionId::Scoped(_))
+                        ) {
+                            // A scoped id names a verified external server and
+                            // incarnation (#4601). Resolve and fence it through
+                            // the admitted registry; never fall back to the
+                            // primary server. A destructive external kill
+                            // requires the caller's explicit incarnation
+                            // precondition.
+                            #[cfg(unix)]
+                            {
+                                match (agent.discovery.as_ref(), expected) {
+                                    (None, _) => (
+                                        false,
+                                        Some(
+                                            "scoped Session commands are unavailable because                                              discovery is disabled"
+                                                .to_string(),
+                                        ),
+                                        Some("unavailable".to_string()),
+                                    ),
+                                    (Some(_), None) => (
+                                        false,
+                                        Some(
+                                            "an externally discovered Session requires                                              expected_instance_id to guard the kill"
+                                                .to_string(),
+                                        ),
+                                        Some("conflict".to_string()),
+                                    ),
+                                    (Some(discovery), Some(_)) => {
+                                        match crate::tmux::external::kill(
+                                            discovery,
+                                            &agent.agent_id,
+                                            &name,
+                                        )
+                                        .await
+                                        {
+                                            Ok(_) => (true, None, None),
+                                            Err(e) => {
+                                                let (kind, detail) = error_kind_and_detail(&e);
+                                                (false, Some(detail), Some(kind.to_string()))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            #[cfg(not(unix))]
+                            {
+                                (
+                                    false,
+                                    Some(
+                                        "scoped Session commands are unavailable on this platform"
+                                            .to_string(),
+                                    ),
+                                    Some("unavailable".to_string()),
+                                )
+                            }
+                        } else {
+                            match agent.tmux.kill_session_guarded(&name, expected).await {
+                                Ok(()) => (true, None, None),
+                                Err(e) => {
+                                    if expected.is_some() {
+                                        let (kind, detail) = error_kind_and_detail(&e);
+                                        (false, Some(detail), Some(kind.to_string()))
+                                    } else {
+                                        (false, Some(e.to_string()), None)
+                                    }
                                 }
                             }
                         };

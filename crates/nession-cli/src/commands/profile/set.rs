@@ -8,7 +8,7 @@
 
 use anyhow::{bail, Result};
 
-use crate::profile::{self, store};
+use crate::profile;
 
 pub async fn run(name: String, server_url: Option<String>, no_auth: bool) -> Result<()> {
     let loc = super::location()?;
@@ -23,39 +23,40 @@ pub async fn run(name: String, server_url: Option<String>, no_auth: bool) -> Res
         profile::validate_server_url(url)?;
     }
 
-    let mut deletions = Vec::new();
-    let (endpoint_changed, credential_invalidated) = store::mutate(&loc, |file| {
-        let Some(entry) = file.profiles.get(&name).cloned() else {
-            bail!(
-                "unknown profile {name:?}; run `nession profile list` to see the stored profiles"
-            );
-        };
-        let new_url = server_url
-            .clone()
-            .map(|url| url.trim().to_string())
-            .unwrap_or_else(|| entry.server_url.clone());
-        let endpoint_changed =
-            profile::canonical_endpoint(&new_url) != profile::canonical_endpoint(&entry.server_url);
-        let had_credential = entry.credential_ref.is_some();
-        if endpoint_changed || no_auth {
-            super::take_credential_reference(file, &name, &mut deletions);
-        }
-        let entry = file
-            .profiles
-            .get_mut(&name)
-            .ok_or_else(|| anyhow::anyhow!("profile {name:?} disappeared while editing it"))?;
-        entry.server_url = new_url;
-        if no_auth {
-            entry.no_auth = true;
-        } else if endpoint_changed {
-            entry.no_auth = false;
-        }
-        Ok((
-            endpoint_changed,
-            had_credential && (endpoint_changed || no_auth),
-        ))
-    })?;
-    super::apply_deletions(&loc, deletions).await?;
+    let (endpoint_changed, credential_invalidated) =
+        super::mutate_with_deletions(&loc, |file, deletions| {
+            let Some(entry) = file.profiles.get(&name).cloned() else {
+                bail!(
+                    "unknown profile {name:?}; run `nession profile list` to see the stored \
+                     profiles"
+                );
+            };
+            let new_url = server_url
+                .clone()
+                .map(|url| url.trim().to_string())
+                .unwrap_or_else(|| entry.server_url.clone());
+            let endpoint_changed = profile::canonical_endpoint(&new_url)
+                != profile::canonical_endpoint(&entry.server_url);
+            let had_credential = entry.credential_ref.is_some();
+            if endpoint_changed || no_auth {
+                super::take_credential_reference(file, &name, deletions);
+            }
+            let entry = file
+                .profiles
+                .get_mut(&name)
+                .ok_or_else(|| anyhow::anyhow!("profile {name:?} disappeared while editing it"))?;
+            entry.server_url = new_url;
+            if no_auth {
+                entry.no_auth = true;
+            } else if endpoint_changed {
+                entry.no_auth = false;
+            }
+            Ok((
+                endpoint_changed,
+                had_credential && (endpoint_changed || no_auth),
+            ))
+        })
+        .await?;
 
     println!("Updated profile '{name}'.");
     if let Some(url) = &server_url {

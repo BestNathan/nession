@@ -38,7 +38,7 @@ use nession_protocol::contracts::session::v1::{
     ClientSessionEnvBindingGetPayload, ClientSessionEnvBindingReapplyPayload,
     ClientSessionEnvBindingResponsePayload, ClientSessionEnvBindingSetPayload,
     SessionInitialMetadata, SessionKillResponse, SessionMetadataPatchPayload,
-    SessionMetadataResponse, WebSessionsListResponse,
+    SessionMetadataResponse, SessionRef, WebSessionsListResponse,
 };
 use rmcp::model::{CallToolRequestParams, ContentBlock, ProtocolVersion};
 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
@@ -266,6 +266,7 @@ impl NodeBackend for Recorder {
         name: &str,
         working_dir: Option<&str>,
         initial_metadata: Option<&SessionInitialMetadata>,
+        _parent: Option<&SessionRef>,
     ) -> Result<SessionCreatedOutput, ToolError> {
         let mut entry = format!("node.create:{agent_id}:{name}:{working_dir:?}");
         if initial_metadata.is_some() {
@@ -341,12 +342,14 @@ impl NodeBackend for SlowNode {
         name: &str,
         _working_dir: Option<&str>,
         _initial_metadata: Option<&SessionInitialMetadata>,
+        _parent: Option<&SessionRef>,
     ) -> Result<SessionCreatedOutput, ToolError> {
         Ok(SessionCreatedOutput {
             name: name.to_string(),
             warnings: Vec::new(),
             instance_id: None,
             metadata: None,
+            parent: None,
         })
     }
 

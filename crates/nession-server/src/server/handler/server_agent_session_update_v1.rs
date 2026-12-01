@@ -8,10 +8,11 @@ impl ConnectionHandler {
     /// one of its tmux sessions.
     ///
     /// The agent it belongs to comes from the connection, not from the payload
-    /// — see `authorized_agent_id`. Session ids are `agent_id:session_name`, so the
-    /// payload's id decides which *namespace* the update writes into; a
-    /// connection registered as `A` reporting for `B` would otherwise rewrite
-    /// another agent's session list.
+    /// — see `authorized_agent_id`. A legacy Session's id is
+    /// `agent_id:session_name`; a scoped Session's id is the opaque codec id
+    /// derived from its verified scope. Either way the connection decides the
+    /// namespace, so a connection registered as `A` reporting for `B` cannot
+    /// rewrite another agent's session list.
     pub(super) async fn handle_agent_session_update(
         &mut self,
         msg: ProtocolMessage<serde_json::Value>,
@@ -34,10 +35,71 @@ impl ConnectionHandler {
             return Ok(HandlerAction::Reply(None));
         }
 
-        let session_id = format!("{agent_id}:{session_name}");
+        // A scoped frame names the verified server and native Session id; its
+        // canonical id is the name-free opaque identity, never the display
+        // name. A primary frame keeps the legacy alias. A half-scope or an
+        // invalid combination is refused whole: a partial row is worse than
+        // no row, and silently falling back to the name would collide two
+        // servers' equal-named Sessions (#4601).
+        let server_scope = payload
+            .get("server_instance_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|scope| !scope.is_empty());
+        let native_scope = payload
+            .get("native_session_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|scope| !scope.is_empty());
+        let instance_id = payload
+            .get("instance_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.is_empty());
+        let session_id = match (server_scope, native_scope) {
+            (None, None) => format!("{agent_id}:{session_name}"),
+            (server_scope, native_scope) => {
+                if nession_protocol::contracts::session::v1::validate_session_scope(
+                    server_scope,
+                    native_scope,
+                )
+                .is_err()
+                {
+                    warn!(
+                        "refusing a half-scoped Session inventory frame for {}:{}",
+                        agent_id, session_name
+                    );
+                    return Ok(HandlerAction::Reply(None));
+                }
+                let (Some(server_scope), Some(native_scope)) = (server_scope, native_scope) else {
+                    return Ok(HandlerAction::Reply(None));
+                };
+                let Some(instance_id) = instance_id else {
+                    warn!(
+                        "refusing a scoped Session inventory frame without an incarnation: {}:{}",
+                        agent_id, session_name
+                    );
+                    return Ok(HandlerAction::Reply(None));
+                };
+                let route = nession_protocol::contracts::session::v1::SessionRoute::scoped(
+                    agent_id.clone(),
+                    session_name.to_string(),
+                    server_scope,
+                    native_scope,
+                    Some(instance_id.to_string()),
+                );
+                match nession_protocol::contracts::session::v1::encode_session_id(&route) {
+                    Ok(id) => id,
+                    Err(error) => {
+                        warn!(
+                            "refusing an invalid scoped Session inventory frame for {}:{}: {}",
+                            agent_id, session_name, error
+                        );
+                        return Ok(HandlerAction::Reply(None));
+                    }
+                }
+            }
+        };
 
         if status_str == "gone" {
-            info!("Session {} removed (agent: {})", session_name, agent_id);
+            info!("Session {} removed (agent: {})", session_id, agent_id);
             self.session_registry.remove(&session_id).await;
             // The Session is gone; its desired binding and observed cache are
             // no longer live claims.
@@ -95,11 +157,30 @@ impl ConnectionHandler {
             working_dir,
             created_at: chrono::Utc::now(),
             last_activity: chrono::Utc::now(),
-            instance_id: payload
-                .get("instance_id")
-                .and_then(serde_json::Value::as_str)
-                .filter(|id| !id.is_empty())
-                .map(std::string::ToString::to_string),
+            instance_id: instance_id.map(std::string::ToString::to_string),
+            server_instance_id: server_scope.map(std::string::ToString::to_string),
+            native_session_id: native_scope.map(std::string::ToString::to_string),
+            // The declared parent association of this incarnation (#4729). An
+            // external/scoped frame never carries one; a malformed legacy
+            // association is dropped rather than allowed to corrupt the cache,
+            // the same-incarnation rule preserves the last valid value, and a
+            // replacement inherits nothing.
+            parent:
+                payload.get("parent").cloned().and_then(|raw| {
+                    match serde_json::from_value::<
+                        nession_protocol::contracts::session::v1::SessionRef,
+                    >(raw)
+                    {
+                        Ok(parent) => Some(parent),
+                        Err(error) => {
+                            warn!(
+                                "Ignoring malformed parent association for {}: {error}",
+                                session_id
+                            );
+                            None
+                        }
+                    }
+                }),
             // An incremental state report carries no metadata summary; the
             // registry preserves the last one for the same incarnation.
             metadata: None,

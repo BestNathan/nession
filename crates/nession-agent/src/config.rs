@@ -32,7 +32,6 @@ pub struct ErofsConfig {
     #[serde(default)]
     pub storage_dir: Option<String>,
 }
-
 impl ErofsConfig {
     /// Validate the declared path without touching the filesystem.
     pub fn validate(&self) -> anyhow::Result<()> {
@@ -62,6 +61,192 @@ impl ErofsConfig {
 /// Default listen address for the agent WebSocket server.
 fn default_listen_address() -> String {
     "0.0.0.0:8080".to_string()
+}
+
+/// How discovered tmux servers may be admitted to the Session surface
+/// (#4601).
+///
+/// Discovery itself is read-only diagnostics by default. Publishing or
+/// attaching Sessions from a discovered server is an explicit administrator
+/// opt-in; `None` is the safe default and `Allowlist` names the sockets an
+/// operator chose to enroll.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TmuxDiscoveryAdmission {
+    /// Discover and report only. Nothing outside the primary is routable.
+    #[default]
+    None,
+    /// Admit explicitly allowlisted socket paths (and only those).
+    Allowlist,
+}
+
+/// Multi-tmux server discovery policy (#4601).
+///
+/// The primary creation target (`tmux_socket_path`) is unaffected by
+/// `enabled = false`: nession keeps managing its own server. Discovery is the
+/// read-only observation of *other* same-UID servers, plus the configured
+/// candidate paths an operator names here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TmuxDiscoveryConfig {
+    /// Observe same-UID live tmux servers into a local diagnostic inventory.
+    ///
+    /// This does not publish or attach anything by itself; see `admission`.
+    pub enabled: bool,
+    /// Additional absolute socket paths to consider as candidates.
+    pub extra_socket_paths: Vec<String>,
+    /// Additional absolute paths to exclude. Mandatory test-run exclusions are
+    /// applied regardless of this list and cannot be removed.
+    pub exclude_socket_paths: Vec<String>,
+    /// Enumerate the standard same-UID tmux socket directories.
+    ///
+    /// Default `true`. An isolated acceptance fixture sets `false` so its
+    /// discovery view contains only the paths it names; standard directories
+    /// are never widened by this switch.
+    pub scan_standard_directories: bool,
+    /// Whether discovered servers may be admitted beyond diagnostics.
+    pub admission: TmuxDiscoveryAdmission,
+    /// Socket paths explicitly enrolled for admission under `allowlist`.
+    pub allow_socket_paths: Vec<String>,
+    /// Interval between discovery passes.
+    pub scan_interval_secs: u64,
+    /// Interval between per-server inventory reads once a server is admitted.
+    pub inventory_interval_secs: u64,
+    /// Maximum candidates one pass may consider.
+    pub max_candidates: usize,
+    /// Maximum concurrent identity probes.
+    pub max_concurrent_probes: usize,
+    /// Deadline for one candidate's identity probe.
+    pub probe_timeout_ms: u64,
+    /// Deadline for one discovery pass.
+    pub scan_budget_ms: u64,
+}
+
+impl Default for TmuxDiscoveryConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            extra_socket_paths: Vec::new(),
+            exclude_socket_paths: Vec::new(),
+            scan_standard_directories: true,
+            admission: TmuxDiscoveryAdmission::None,
+            allow_socket_paths: Vec::new(),
+            scan_interval_secs: 15,
+            inventory_interval_secs: 2,
+            max_candidates: 128,
+            max_concurrent_probes: 4,
+            probe_timeout_ms: 2_000,
+            scan_budget_ms: 10_000,
+        }
+    }
+}
+
+impl TmuxDiscoveryConfig {
+    /// Validate every configured value without touching the filesystem.
+    ///
+    /// Paths are validated as addresses, not probed: a configured extra path
+    /// that does not exist yet is a candidate, not a startup error. A path
+    /// under a canonical test-run root is refused in `extra_socket_paths` and
+    /// `allow_socket_paths` because the mandatory exclusion cannot be
+    /// overridden (#4597 / #4601).
+    pub fn validate(&self) -> anyhow::Result<()> {
+        const MAX_PATHS: usize = 128;
+        for (key, paths) in [
+            (
+                "tmux.discovery.extra_socket_paths",
+                &self.extra_socket_paths,
+            ),
+            (
+                "tmux.discovery.exclude_socket_paths",
+                &self.exclude_socket_paths,
+            ),
+            (
+                "tmux.discovery.allow_socket_paths",
+                &self.allow_socket_paths,
+            ),
+        ] {
+            if paths.len() > MAX_PATHS {
+                anyhow::bail!("{key} may hold at most {MAX_PATHS} entries");
+            }
+            for (index, path) in paths.iter().enumerate() {
+                validate_discovery_socket_path(path, &format!("{key}[{index}]"))?;
+                if key != "tmux.discovery.exclude_socket_paths"
+                    && nession_common::test_runtime::is_reserved_test_path(Path::new(path.trim()))
+                {
+                    anyhow::bail!(
+                        "{key}[{index}] names {}, a canonical test-run path; mandatory test \
+                         exclusion cannot be overridden by configuration",
+                        path.trim()
+                    );
+                }
+            }
+        }
+        if self.admission == TmuxDiscoveryAdmission::Allowlist && self.allow_socket_paths.is_empty()
+        {
+            anyhow::bail!(
+                "tmux.discovery.admission = \"allowlist\" requires at least one \
+                 tmux.discovery.allow_socket_paths entry"
+            );
+        }
+        if !(1..=3600).contains(&self.scan_interval_secs) {
+            anyhow::bail!("tmux.discovery.scan_interval_secs must be between 1 and 3600");
+        }
+        if !(1..=3600).contains(&self.inventory_interval_secs) {
+            anyhow::bail!("tmux.discovery.inventory_interval_secs must be between 1 and 3600");
+        }
+        if !(1..=1024).contains(&self.max_candidates) {
+            anyhow::bail!("tmux.discovery.max_candidates must be between 1 and 1024");
+        }
+        if !(1..=32).contains(&self.max_concurrent_probes) {
+            anyhow::bail!("tmux.discovery.max_concurrent_probes must be between 1 and 32");
+        }
+        if self.max_concurrent_probes > self.max_candidates {
+            anyhow::bail!("tmux.discovery.max_concurrent_probes must not exceed max_candidates");
+        }
+        if !(50..=30_000).contains(&self.probe_timeout_ms) {
+            anyhow::bail!("tmux.discovery.probe_timeout_ms must be between 50 and 30000");
+        }
+        if !(100..=300_000).contains(&self.scan_budget_ms) {
+            anyhow::bail!("tmux.discovery.scan_budget_ms must be between 100 and 300000");
+        }
+        if self.probe_timeout_ms > self.scan_budget_ms {
+            anyhow::bail!("tmux.discovery.probe_timeout_ms must not exceed scan_budget_ms");
+        }
+        Ok(())
+    }
+}
+
+/// One configured discovery address: absolute, no traversal, bounded.
+fn validate_discovery_socket_path(value: &str, key: &str) -> anyhow::Result<()> {
+    let value = value.trim();
+    if value.is_empty() {
+        anyhow::bail!("{key} must not be empty");
+    }
+    if value.chars().any(char::is_control) {
+        anyhow::bail!("{key} contains control characters");
+    }
+    let path = Path::new(value);
+    if !path.is_absolute() {
+        anyhow::bail!("{key} must be an absolute path");
+    }
+    if path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        anyhow::bail!("{key} must not contain '..'");
+    }
+    nession_common::tmux_socket::check_socket_path_len(path)
+        .map_err(|error| anyhow::anyhow!("{key}: {error}"))?;
+    Ok(())
+}
+
+/// The `[tmux]` configuration table.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TmuxConfig {
+    /// Multi-server discovery (#4601). The primary creation target remains
+    /// the top-level `tmux_socket_path`.
+    pub discovery: TmuxDiscoveryConfig,
 }
 
 /// Default heartbeat interval in seconds.
@@ -238,6 +423,21 @@ pub struct AgentRegistryConfig {
     pub enabled: bool,
 }
 
+/// Session Environment Binding observation policy (#4711).
+///
+/// The effective-environment observation is value-free by default. An operator
+/// may explicitly allow an exact key name whose observed value is safe to
+/// display; the Agent then includes it only when the caller asks for values.
+/// There is deliberately no prefix/wildcard or value-shape heuristic: the
+/// allowlist is the security boundary, and a key not named here can never be
+/// revealed through this path.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SessionEnvConfig {
+    /// Exact environment-variable names whose applied values may be displayed.
+    #[serde(default)]
+    pub value_allowlist: Vec<String>,
+}
+
 /// Agent configuration loaded from a TOML file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AgentConfig {
@@ -343,6 +543,10 @@ pub struct AgentConfig {
     #[serde(default)]
     pub tmux_socket_path: Option<String>,
 
+    /// Multi-server discovery and admission policy (#4601).
+    #[serde(default)]
+    pub tmux: TmuxConfig,
+
     /// Durable local EROFS image cache (#3023).
     #[serde(default)]
     pub erofs: ErofsConfig,
@@ -394,6 +598,9 @@ pub struct AgentConfig {
     /// default.
     #[serde(default)]
     pub registry: AgentRegistryConfig,
+    /// Session Environment observation policy (#4711).
+    #[serde(default)]
+    pub session_env: SessionEnvConfig,
 }
 
 impl Default for AgentConfig {
@@ -424,6 +631,7 @@ impl Default for AgentConfig {
             default_working_dir: default_working_dir(),
             file_root: None,
             tmux_socket_path: None,
+            tmux: TmuxConfig::default(),
             erofs: ErofsConfig::default(),
             logging: LoggingConfig::default(),
             memory_threshold_percent: default_memory_threshold_percent(),
@@ -431,6 +639,7 @@ impl Default for AgentConfig {
             sandbox: SandboxConfig::default(),
             mcp: McpConfig::default(),
             registry: AgentRegistryConfig::default(),
+            session_env: SessionEnvConfig::default(),
         }
     }
 }
@@ -477,6 +686,7 @@ impl AgentConfig {
     pub fn validate(&self) -> anyhow::Result<()> {
         validate_terminal_cols(self.terminal_cols).map_err(anyhow::Error::msg)?;
         self.erofs.validate()?;
+        self.tmux.discovery.validate()?;
         // Advertised endpoints are returned to clients verbatim during attach
         // (#4588). Refuse a non-WebSocket scheme or a hostless/credentialed URL
         // before the runtime starts, so a misconfiguration cannot downgrade the
@@ -703,6 +913,136 @@ mod tests {
         assert!(advertise.label.is_none());
         assert_eq!(advertise.network_type, NetworkType::Tunnel);
         assert_eq!(advertise.priority, 0);
+    }
+
+    #[test]
+    fn tmux_discovery_defaults_are_read_only_and_bounded() {
+        let discovery = TmuxDiscoveryConfig::default();
+        assert!(
+            discovery.enabled,
+            "local read-only discovery is on by default"
+        );
+        assert_eq!(discovery.admission, TmuxDiscoveryAdmission::None);
+        assert!(discovery.extra_socket_paths.is_empty());
+        assert!(discovery.allow_socket_paths.is_empty());
+        assert_eq!(discovery.scan_interval_secs, 15);
+        assert_eq!(discovery.inventory_interval_secs, 2);
+        assert_eq!(discovery.max_candidates, 128);
+        assert_eq!(discovery.max_concurrent_probes, 4);
+        assert_eq!(discovery.probe_timeout_ms, 2_000);
+        assert_eq!(discovery.scan_budget_ms, 10_000);
+        discovery.validate().expect("defaults must be valid");
+    }
+
+    #[test]
+    fn tmux_discovery_parses_the_documented_toml_shape() {
+        let config: AgentConfig = toml::from_str(
+            r#"
+server_url = "ws://localhost:8443"
+auth_token = "t"
+
+[tmux.discovery]
+enabled = false
+extra_socket_paths = ["/srv/team/tmux.sock"]
+exclude_socket_paths = ["/srv/team/old.sock"]
+admission = "allowlist"
+allow_socket_paths = ["/srv/team/tmux.sock"]
+scan_interval_secs = 30
+inventory_interval_secs = 3
+max_candidates = 32
+max_concurrent_probes = 2
+probe_timeout_ms = 1500
+scan_budget_ms = 8000
+"#,
+        )
+        .expect("documented discovery config must parse");
+        let discovery = &config.tmux.discovery;
+        assert!(!discovery.enabled);
+        assert_eq!(discovery.admission, TmuxDiscoveryAdmission::Allowlist);
+        assert_eq!(discovery.extra_socket_paths, vec!["/srv/team/tmux.sock"]);
+        assert_eq!(discovery.allow_socket_paths, vec!["/srv/team/tmux.sock"]);
+        config.validate().expect("parsed config must validate");
+        let rendered = toml::to_string(&config).expect("serialize");
+        assert!(rendered.contains("[tmux.discovery]"));
+    }
+
+    #[test]
+    fn tmux_discovery_rejects_a_configured_test_root() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir
+            .path()
+            .join("nession-test-runtime.abc123")
+            .join("tmux.sock")
+            .to_string_lossy()
+            .into_owned();
+        for key in ["extra_socket_paths", "allow_socket_paths"] {
+            let mut config = AgentConfig::default();
+            if key == "extra_socket_paths" {
+                config.tmux.discovery.extra_socket_paths = vec![path.clone()];
+            } else {
+                config.tmux.discovery.admission = TmuxDiscoveryAdmission::Allowlist;
+                config.tmux.discovery.allow_socket_paths = vec![path.clone()];
+            }
+            let error = config
+                .validate()
+                .expect_err("a test-run path must not be configurable");
+            assert!(error.to_string().contains("test-run"), "{error}");
+        }
+        // An exclusion list may name a test root; it only makes it more
+        // excluded.
+        let mut config = AgentConfig::default();
+        config.tmux.discovery.exclude_socket_paths = vec![path];
+        config.validate().expect("excluding a test root is valid");
+    }
+
+    #[test]
+    fn tmux_discovery_rejects_relative_traversal_and_blank_paths() {
+        for path in ["relative/tmux.sock", "/tmp/../etc/tmux.sock", "  "] {
+            let mut config = AgentConfig::default();
+            config.tmux.discovery.extra_socket_paths = vec![path.to_string()];
+            assert!(config.validate().is_err(), "{path:?} must be refused");
+        }
+    }
+
+    #[test]
+    fn tmux_discovery_allowlist_needs_an_entry() {
+        let mut config = AgentConfig::default();
+        config.tmux.discovery.admission = TmuxDiscoveryAdmission::Allowlist;
+        let error = config.validate().expect_err("empty allowlist");
+        assert!(error.to_string().contains("allow_socket_paths"), "{error}");
+    }
+
+    #[test]
+    fn tmux_discovery_bounds_are_finite() {
+        let mut config = AgentConfig::default();
+        config.tmux.discovery.scan_interval_secs = 0;
+        assert!(config.validate().is_err());
+        let mut config = AgentConfig::default();
+        config.tmux.discovery.max_candidates = 0;
+        assert!(config.validate().is_err());
+        let mut config = AgentConfig::default();
+        config.tmux.discovery.max_concurrent_probes = 33;
+        assert!(config.validate().is_err());
+        let mut config = AgentConfig::default();
+        config.tmux.discovery.probe_timeout_ms = 20_000;
+        config.tmux.discovery.scan_budget_ms = 10_000;
+        assert!(config.validate().is_err());
+    }
+
+    #[test]
+    fn disabling_discovery_does_not_change_the_primary_socket() {
+        let mut config = AgentConfig {
+            tmux_socket_path: Some("/tmp/nession-primary/tmux.sock".to_string()),
+            ..AgentConfig::default()
+        };
+        config.tmux.discovery.enabled = false;
+        config
+            .validate()
+            .expect("primary remains valid with discovery off");
+        assert_eq!(
+            config.tmux_socket_path.as_deref(),
+            Some("/tmp/nession-primary/tmux.sock")
+        );
     }
 
     fn config_with_connect_url(url: &str) -> AgentConfig {

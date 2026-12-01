@@ -228,6 +228,8 @@ async fn start_agent_with(
             session_metadata,
             terminal_cols: nession_common::config::DEFAULT_TERMINAL_COLS,
             handshake_policy: Default::default(),
+            #[cfg(unix)]
+            discovery: None,
         },
     )
     .expect("agent server");
@@ -3525,6 +3527,8 @@ async fn start_linked_agent(
             session_metadata: Arc::clone(&store),
             terminal_cols: nession_common::config::DEFAULT_TERMINAL_COLS,
             handshake_policy: Default::default(),
+            #[cfg(unix)]
+            discovery: None,
         },
     )
     .expect("agent server");

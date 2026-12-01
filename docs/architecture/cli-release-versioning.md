@@ -371,7 +371,12 @@ from both the daemon configs and the archive's snapshotted state. Upgrade,
 failed/interrupt-recovered upgrade and archive-only install preserve the
 selection, metadata bytes and credential references; the transaction never
 moves or copies them, and `version recover` never restores them (they are not
-archive entries). The full profile contract lives in
+archive entries). A credential-identity repair is not an upgrade migration:
+stored profile credentials are preserved in place, never copied out of the
+reserved availability-probe entry or reassigned by endpoint, and only the
+explicit profile commands (`credential set`/`clear`, `profile set`/`remove`,
+and `cleanup-legacy-probe`) change credential state (see
+[cli-connection-profiles.md](cli-connection-profiles.md) and #4791). The full profile contract lives in
 [cli-connection-profiles.md](cli-connection-profiles.md).
 
 Archived dispatch rebinds `NESSION_HOME` to the version home, so an archive

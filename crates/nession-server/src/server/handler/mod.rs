@@ -37,7 +37,8 @@ use nession_protocol::contracts::session::v1::{
     ClientSessionCreatePayload, ClientSessionCreateResponsePayload, ClientSessionEnvActivePayload,
     ClientSessionEnvApplyPayload, ClientSessionEnvBindingGetPayload,
     ClientSessionEnvBindingReapplyPayload, ClientSessionEnvBindingResponsePayload,
-    ClientSessionEnvBindingSetPayload, ClientSessionEnvQueryPayload,
+    ClientSessionEnvBindingSetPayload, ClientSessionEnvEffectiveGetPayload,
+    ClientSessionEnvEffectiveResponsePayload, ClientSessionEnvQueryPayload,
     ClientSessionEnvResponsePayload, ClientSessionEnvUnsetPayload, ClientSessionKillPayload,
     ClientSessionProcessesPayload, ClientSessionSandboxContextPayload,
     ClientSessionSandboxEnterPayload, ClientSessionSandboxFocusPayload,
@@ -768,12 +769,24 @@ impl ConnectionHandler {
         live
     }
 
-    /// Split a wire session id into the Agent and the bare tmux name.
+    /// Split a legacy wire session id into the Agent and the bare tmux name.
+    ///
+    /// This is the compatibility resolver for name-addressed operations that
+    /// have not migrated to the typed route yet (environment bindings,
+    /// Sandbox targets, process/file projections). A scoped id is refused
+    /// truthfully rather than split or rebound: those operations have no
+    /// verified external target on this path (#4601 Slice D owns their
+    /// migration).
     fn session_agent_and_name(session_id: &str) -> Result<(String, String), String> {
-        let Some((agent_id, session_name)) = session_id.split_once(':') else {
-            return Err("Invalid session_id".to_string());
-        };
-        Ok((agent_id.to_string(), session_name.to_string()))
+        use nession_protocol::contracts::session::v1::{decode_session_id, DecodedSessionId};
+        match decode_session_id(session_id) {
+            Ok(DecodedSessionId::Legacy(route)) => Ok((route.agent_id, route.session_name)),
+            Ok(DecodedSessionId::Scoped(_)) => Err(format!(
+                "this operation is name-addressed and is not available for a scoped \
+                 (externally discovered) Session: {session_id}"
+            )),
+            Err(error) => Err(format!("Invalid session_id: {error}")),
+        }
     }
 
     /// Replace a Session's whole Environment Binding (#170).
@@ -1283,6 +1296,18 @@ fn session_env_binding_reply(
     )
 }
 
+/// Serialize a `server.session.env.effective.get` reply.
+fn session_env_effective_reply(
+    id: &str,
+    payload: ClientSessionEnvEffectiveResponsePayload,
+) -> HandlerAction {
+    reply_json(
+        id,
+        "server.session.env.effective.get",
+        serde_json::to_value(&payload).unwrap_or(json!({ "success": false })),
+    )
+}
+
 /// Serialize a session env reply — `apply` and `unset` share one response type
 /// and differ only in the wire, so the caller names it.
 fn session_env_reply(
@@ -1432,6 +1457,11 @@ pub(crate) fn session_to_info(
         foreground_command: s.foreground_command.clone(),
         working_dir: s.working_dir.clone(),
         instance_id: s.instance_id.clone(),
+        server_instance_id: s.server_instance_id.clone(),
+        native_session_id: s.native_session_id.clone(),
+        // The explicit parent association of this incarnation (#4729); absent
+        // when none was declared or no current Agent has reported one.
+        parent: s.parent.clone(),
         // The Agent's last reported work-context summary (#4007); omitted when
         // no current Agent has reported one.
         metadata: s.metadata.clone(),
@@ -1471,6 +1501,17 @@ fn parse_agent_sessions(
                 .filter_map(|s| {
                     let name = s.get("name").and_then(|v| v.as_str())?;
                     if name.is_empty() {
+                        return None;
+                    }
+                    // The force-refresh reply enumerates the primary endpoint
+                    // only. A scoped row here would come from a source that
+                    // never verified the external server, so it is skipped;
+                    // the watcher publishes scoped inventory on its own
+                    // verified path (#4601), and the registry preserves rows
+                    // this primary-only reply does not cover.
+                    if s.get("server_instance_id").is_some()
+                        || s.get("native_session_id").is_some()
+                    {
                         return None;
                     }
                     let attached_clients = u32::try_from(
@@ -1519,6 +1560,23 @@ fn parse_agent_sessions(
                             .and_then(serde_json::Value::as_str)
                             .filter(|id| !id.is_empty())
                             .map(std::string::ToString::to_string),
+                        // Scoped frames are skipped above.
+                        server_instance_id: None,
+                        native_session_id: None,
+                        parent: s.get("parent").cloned().and_then(|raw| {
+                            match serde_json::from_value::<
+                                nession_protocol::contracts::session::v1::SessionRef,
+                            >(raw)
+                            {
+                                Ok(parent) => Some(parent),
+                                Err(error) => {
+                                    tracing::warn!(
+                                        "Ignoring malformed parent association from agent {agent_id}: {error}"
+                                    );
+                                    None
+                                }
+                            }
+                        }),
                         metadata: s
                             .get("metadata")
                             .cloned()
@@ -1599,6 +1657,7 @@ mod server_session_env_apply_v1;
 mod server_session_env_binding_get_v1;
 mod server_session_env_binding_reapply_v1;
 mod server_session_env_binding_set_v1;
+mod server_session_env_effective_get_v1;
 mod server_session_env_query_v1;
 mod server_session_env_unset_v1;
 mod server_session_kill_v1;

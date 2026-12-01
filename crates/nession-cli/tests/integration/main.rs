@@ -9,6 +9,8 @@ mod logs;
 mod profile_bootstrap;
 mod profile_commands;
 mod profile_credential;
+#[cfg(target_os = "macos")]
+mod profile_keychain_native;
 mod profile_release;
 mod profile_resolution;
 mod profile_support;

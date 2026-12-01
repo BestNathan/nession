@@ -114,7 +114,7 @@ pub(crate) mod test_support {
         ClientSessionEnvBindingGetPayload, ClientSessionEnvBindingReapplyPayload,
         ClientSessionEnvBindingResponsePayload, ClientSessionEnvBindingSetPayload,
         SessionInitialMetadata, SessionKillResponse, SessionMetadataPatchPayload,
-        SessionMetadataResponse, WebSessionsListResponse,
+        SessionMetadataResponse, SessionRef, WebSessionsListResponse,
     };
 
     /// What one Tool call asked the backend for.
@@ -138,6 +138,7 @@ pub(crate) mod test_support {
             String,
             Option<String>,
             Option<SessionInitialMetadata>,
+            Option<SessionRef>,
         ),
         KillSession(String, String, String),
         GetSessionMetadata(String, String),
@@ -156,6 +157,9 @@ pub(crate) mod test_support {
         /// Optional explicit create reply; `None` echoes the request's
         /// `project_id` as a confirmed association.
         pub create_project_session_reply: Mutex<Option<Value>>,
+        /// Optional explicit direct-create reply; `None` echoes the request
+        /// (including its declared parent).
+        pub create_session_reply: Mutex<Option<Value>>,
         /// Canned reply for the Agent metadata get/update seams.
         pub metadata_reply: Mutex<Value>,
     }
@@ -172,6 +176,7 @@ pub(crate) mod test_support {
                     "project": project_fixture("project-123e4567-e89b-42d3-a456-426614174000")
                 })),
                 create_project_session_reply: Mutex::new(None),
+                create_session_reply: Mutex::new(None),
                 metadata_reply: Mutex::new(json!({
                     "success": true,
                     "metadata": { "revision": 0, "tags": [] },
@@ -228,6 +233,13 @@ pub(crate) mod test_support {
                 .create_project_session_reply
                 .lock()
                 .expect("create project session") = Some(reply);
+        }
+
+        pub fn set_create_session_reply(&self, reply: Value) {
+            *self
+                .create_session_reply
+                .lock()
+                .expect("create session reply") = Some(reply);
         }
 
         pub fn set_metadata_reply(&self, reply: Value) {
@@ -459,6 +471,7 @@ pub(crate) mod test_support {
             name: &str,
             working_dir: Option<&str>,
             initial_metadata: Option<&SessionInitialMetadata>,
+            parent: Option<&SessionRef>,
         ) -> Result<SessionCreatedOutput, ToolError> {
             self.calls
                 .lock()
@@ -468,7 +481,17 @@ pub(crate) mod test_support {
                     name.to_string(),
                     working_dir.map(str::to_owned),
                     initial_metadata.cloned(),
+                    parent.cloned(),
                 ));
+            if let Some(reply) = self
+                .create_session_reply
+                .lock()
+                .expect("create session reply")
+                .clone()
+            {
+                return serde_json::from_value(reply)
+                    .map_err(|error| ToolError::backend(error.to_string()));
+            }
             let metadata = initial_metadata.map(|metadata| {
                 json!({
                     "revision": 1,
@@ -484,6 +507,7 @@ pub(crate) mod test_support {
                 "warnings": [],
                 "instance_id": initial_metadata.map(|_| "instance-fixture"),
                 "metadata": metadata,
+                "parent": parent,
             }))
             .map_err(|error| ToolError::backend(error.to_string()))
         }
