@@ -225,7 +225,7 @@ baseline under the same typed contract (`crates/nession-mcp/src/tools/mod.rs:33-
   (`crates/nession-mcp/catalog/mcp-owner-contracts.v1.json`), independent of
   registration order, node count or Agent version. `tools/list` advertises that
   canonical input/output schema, never a target's copy
-  (`crates/nession-mcp/src/canonical.rs:491`; `docs/architecture/mcp.md:491-520`).
+  (`crates/nession-mcp/src/canonical.rs:121`; `docs/architecture/mcp.md:491-520`).
 - **Compatibility is per Tool, per target.** Same owner, name and routing plus
   input and output schemas equal after normalization (object key order and
   `description`/`title`/`$schema`/`$comment`/`examples` are ignored) is
