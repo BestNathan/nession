@@ -494,13 +494,14 @@ async fn exact_head_telemetry_fixture_proves_bounded_metrics() {
     // ── GitHub cache hit/miss, real API, real in-flight coalescing ───────
     let base = fake_github(2, Duration::from_millis(2000)).await;
     let github = Arc::new(
-        GithubAgentExtension::new(
+        GithubAgentExtension::with_execution(
             "git",
             Arc::new(FixedExecution(repo.path().to_path_buf())),
             Arc::new(GithubClient::new(base, Some("fixture-token".to_string()))),
             Arc::new(FixtureEnvironment {
                 github_token: Some("fixture-token".to_string()),
             }),
+            nession_git::GitExecutionManager::new(Default::default()),
         )
         .with_telemetry(
             Arc::clone(&runtime) as Arc<dyn GitTelemetry>,

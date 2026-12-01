@@ -459,6 +459,30 @@ pub fn units(cfg: &ts_rs::Config) -> Vec<Unit> {
         },
         Unit {
             owner: "git",
+            id: "git.diff",
+            version: 3,
+            wires: &["git.diff"],
+            decls: vec![
+                decl_of::<nession_git::protocol::diff::v3::DiffRequestV3>(cfg),
+                decl_of::<nession_git::protocol::diff::v3::DiffOkV3>(cfg),
+                decl_of::<nession_git::protocol::diff::v2::DiffSourceV2>(cfg),
+                decl_of::<nession_git::protocol::diff::v1::FileDiff>(cfg),
+                decl_of::<nession_git::protocol::GitSnapshotV1>(cfg),
+                decl_of::<nession_git::protocol::SessionTargetV1>(cfg),
+            ],
+            request: Some((
+                "DiffRequest",
+                nession_git::protocol::diff::v3::DiffRequestV3::inline,
+                schema_of::<nession_git::protocol::diff::v3::DiffRequestV3>,
+            )),
+            response: Some((
+                "DiffResponse",
+                nession_git::protocol::diff::v3::DiffResponseV3::inline,
+                schema_of::<nession_git::protocol::diff::v3::DiffResponseV3>,
+            )),
+        },
+        Unit {
+            owner: "git",
             id: "git.stage",
             version: 1,
             wires: &["git.stage"],

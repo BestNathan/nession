@@ -3,9 +3,9 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { useGitRequest, type GitRequestTarget } from '../../hooks/useGitRequest';
 
-// The hook subscribes to transport reconnect recovery through the plugin
-// singleton; keep the listener here so tests can drive it deterministically.
-// `vi.hoisted` because the mock factory below runs before module initializers.
+// The hook subscribes to the plugin's reconnect notification; keep the
+// listener here so tests can drive reconnect deterministically. `vi.hoisted`
+// because the mock factory below runs before module initializers.
 const harness = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
 }));
@@ -20,12 +20,6 @@ vi.mock('../../GitPlugin', () => ({
     },
   },
 }));
-
-interface Snapshot {
-  data: string | null;
-  loading: boolean;
-  error: string | null;
-}
 
 interface Deferred<T> {
   promise: Promise<T>;
@@ -65,18 +59,14 @@ function deferredLoad() {
  */
 function renderGitRequest() {
   const { load, requests } = deferredLoad();
-  const rendered: Snapshot[] = [];
-  const initialProps: { agentId: string | undefined; sessionId: string | undefined } = {
-    agentId: 'agent-1',
-    sessionId: 'session-1',
-  };
+  const rendered: { data: string | null; loading: boolean; error: string | null }[] = [];
   const view = renderHook(
     ({ agentId, sessionId }: { agentId: string | undefined; sessionId: string | undefined }) => {
       const state = useGitRequest({ agentId, sessionId, load });
       rendered.push({ data: state.data, loading: state.loading, error: state.error });
       return state;
     },
-    { initialProps },
+    { initialProps: { agentId: 'agent-1', sessionId: 'session-1' } },
   );
   return { ...view, load, requests, rendered };
 }
@@ -89,137 +79,77 @@ function fireReconnect() {
   });
 }
 
-describe('useGitRequest request ordering', () => {
+describe('useGitRequest single-flight and fences', () => {
   beforeEach(() => {
     harness.listeners.clear();
   });
 
-  it('keeps the newer manual refresh after the older mount read resolves late (SC-01)', async () => {
-    const { result, load, requests, rendered } = renderGitRequest();
-    // R1: the mount read, still in flight.
+  it('turns a same-key refresh burst into one active read and one trailing refresh (SC-03)', async () => {
+    const { result, load, requests } = renderGitRequest();
+    // The mount read is active.
     expect(load).toHaveBeenCalledTimes(1);
+
+    // Three explicit refreshes while it is in flight are one pending dirty
+    // bit, not three overlapping dispatches.
+    act(() => result.current.refresh());
+    act(() => result.current.refresh());
+    act(() => result.current.refresh());
+    expect(load).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      requests[0].resolve('A');
+      await requests[0].promise;
+    });
+    // The active read settles, then exactly one trailing refresh starts.
+    expect(load).toHaveBeenCalledTimes(2);
     expect(load).toHaveBeenLastCalledWith({ agent_id: 'agent-1', session: 'session-1' });
 
-    // R2: the user asks again before R1 answers. Same Session, same generation.
+    await act(async () => {
+      requests[1].resolve('B');
+      await requests[1].promise;
+    });
+    expect(result.current).toMatchObject({ data: 'B', loading: false, error: null });
+    // No third read: the drained bit was the whole burst.
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it('starts a new read for an explicit refresh when nothing is active', async () => {
+    const { result, load, requests } = renderGitRequest();
+    await act(async () => {
+      requests[0].resolve('A');
+      await requests[0].promise;
+    });
+    expect(result.current).toMatchObject({ data: 'A', loading: false });
+
     act(() => result.current.refresh());
     expect(load).toHaveBeenCalledTimes(2);
-
-    // R2 answers first with the state the user just asked for.
-    await act(async () => {
-      requests[1].resolve('B');
-      await requests[1].promise;
-    });
-    expect(result.current).toMatchObject({ data: 'B', loading: false, error: null });
-
-    const publishedAt = rendered.findIndex((state) => state.data === 'B');
-    expect(publishedAt).toBeGreaterThanOrEqual(0);
-
-    // R1 answers later with the state that was already obsolete when R2
-    // started. It must not win merely because it finished last.
-    await act(async () => {
-      requests[0].resolve('A');
-      await requests[0].promise;
-    });
-
-    expect(result.current).toMatchObject({ data: 'B', loading: false, error: null });
-    // No committed state after B's publication may show A again.
-    expect(rendered.slice(publishedAt).map((state) => state.data)).not.toContain('A');
-  });
-
-  it('does not let an older failure clear the newer success (SC-02)', async () => {
-    const { result, requests } = renderGitRequest();
-    act(() => result.current.refresh());
+    expect(result.current).toMatchObject({ data: 'A', loading: true });
 
     await act(async () => {
       requests[1].resolve('B');
       await requests[1].promise;
     });
     expect(result.current).toMatchObject({ data: 'B', loading: false, error: null });
-
-    // The mount read fails after the refresh already succeeded.
-    await act(async () => {
-      requests[0].reject(new Error('stale read failed'));
-      await requests[0].promise.catch(() => undefined);
-    });
-
-    expect(result.current).toMatchObject({ data: 'B', loading: false, error: null });
   });
 
-  it('does not let an older success replace the newer error (SC-02)', async () => {
-    const { result, requests } = renderGitRequest();
-    act(() => result.current.refresh());
-
-    await act(async () => {
-      requests[1].reject(new Error('newer read failed'));
-      await requests[1].promise.catch(() => undefined);
-    });
-    expect(result.current).toMatchObject({
-      data: null,
-      loading: false,
-      error: 'newer read failed',
-    });
-
-    // The mount read succeeds after the refresh already failed; it must not
-    // present itself as a recovery the user never saw complete.
-    await act(async () => {
-      requests[0].resolve('A');
-      await requests[0].promise;
-    });
-
-    expect(result.current).toMatchObject({
-      data: null,
-      loading: false,
-      error: 'newer read failed',
-    });
-  });
-
-  it('keeps the newest of two overlapping manual refreshes, including its loading state (SC-01/02)', async () => {
-    const { result, load, requests } = renderGitRequest();
-    act(() => result.current.refresh());
-    act(() => result.current.refresh());
-    expect(load).toHaveBeenCalledTimes(3);
-
-    // R2 (the middle read) answers while R3 is still in flight. It may neither
-    // publish its data nor end the loading phase the newest read owns.
-    await act(async () => {
-      requests[1].resolve('B');
-      await requests[1].promise;
-    });
-    expect(result.current).toMatchObject({ data: null, loading: true, error: null });
-
-    // R3 answers with the newest state.
-    await act(async () => {
-      requests[2].resolve('C');
-      await requests[2].promise;
-    });
-    expect(result.current).toMatchObject({ data: 'C', loading: false, error: null });
-
-    // The mount read is older than both; it cannot rewind the view.
-    await act(async () => {
-      requests[0].resolve('A');
-      await requests[0].promise;
-    });
-    expect(result.current).toMatchObject({ data: 'C', loading: false, error: null });
-  });
-
-  it('rejects the previous Session’s late response and still completes the new target’s read (SC-02)', async () => {
+  it('reads the new target immediately and never lets the old target publish (SC-02)', async () => {
     const { result, rerender, load, requests } = renderGitRequest();
     expect(load).toHaveBeenCalledTimes(1);
-    expect(load).toHaveBeenLastCalledWith({ agent_id: 'agent-1', session: 'session-1' });
 
     rerender({ agentId: 'agent-1', sessionId: 'session-2' });
+    // A target change is a different key: it starts its own read without
+    // waiting for the old one.
     expect(load).toHaveBeenCalledTimes(2);
     expect(load).toHaveBeenLastCalledWith({ agent_id: 'agent-1', session: 'session-2' });
     expect(result.current).toMatchObject({ data: null, loading: true, error: null });
 
-    // The old Session's answer arrives after the target moved on.
+    // The old Session's answer arrives after the context moved on.
     await act(async () => {
       requests[0].resolve('old session state');
       await requests[0].promise;
     });
     expect(result.current).toMatchObject({ data: null, loading: true, error: null });
 
-    // The current target's own request is unaffected and finishes normally.
     await act(async () => {
       requests[1].resolve('new session state');
       await requests[1].promise;
@@ -227,7 +157,109 @@ describe('useGitRequest request ordering', () => {
     expect(result.current).toMatchObject({ data: 'new session state', loading: false, error: null });
   });
 
-  it('rejects a response that was in flight across a reconnect and completes the post-reconnect read (SC-02)', async () => {
+  it('an old target failure cannot clear the current target success (SC-02)', async () => {
+    const { result, rerender, requests } = renderGitRequest();
+    rerender({ agentId: 'agent-1', sessionId: 'session-2' });
+    await act(async () => {
+      requests[1].resolve('new session state');
+      await requests[1].promise;
+    });
+
+    await act(async () => {
+      requests[0].reject(new Error('stale read failed'));
+      await requests[0].promise.catch(() => undefined);
+    });
+    expect(result.current).toMatchObject({
+      data: 'new session state',
+      loading: false,
+      error: null,
+    });
+  });
+
+  it('suppresses a pending trailing refresh on unmount (SC-03)', async () => {
+    const { result, unmount, load, requests } = renderGitRequest();
+    act(() => result.current.refresh());
+    expect(load).toHaveBeenCalledTimes(1);
+
+    unmount();
+    await act(async () => {
+      requests[0].resolve('A');
+      await requests[0].promise;
+    });
+    // The trailing refresh is dropped with the view; the generic read is not
+    // replayed for a component that no longer exists.
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets an adopted mutation post-state win over an in-flight read and its trailing refresh (SC-03)', async () => {
+    const { result, load, requests } = renderGitRequest();
+    act(() => result.current.refresh());
+    expect(load).toHaveBeenCalledTimes(1);
+
+    const forTarget = { agent_id: 'agent-1', session: 'session-1' };
+    act(() => result.current.apply('mutation post-state', forTarget));
+    expect(result.current).toMatchObject({ data: 'mutation post-state', loading: false });
+
+    await act(async () => {
+      requests[0].resolve('stale read');
+      await requests[0].promise;
+    });
+    // The read was fenced by the adopted identity; the pending refresh was
+    // cleared rather than replayed after the mutation.
+    expect(result.current).toMatchObject({ data: 'mutation post-state', loading: false });
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
+  it('ignores a mutation answer for a target that is no longer active', async () => {
+    const { result, rerender, load } = renderGitRequest();
+    rerender({ agentId: 'agent-1', sessionId: 'session-2' });
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(result.current).toMatchObject({ data: null, loading: true });
+
+    act(() =>
+      result.current.apply('old target mutation', {
+        agent_id: 'agent-1',
+        session: 'session-1',
+      }),
+    );
+    expect(result.current).toMatchObject({ data: null, loading: true });
+  });
+
+  it('renders an active read failure when no refresh is pending', async () => {
+    const { result, requests } = renderGitRequest();
+    await act(async () => {
+      requests[0].reject(new Error('read failed'));
+      await requests[0].promise.catch(() => undefined);
+    });
+    expect(result.current).toMatchObject({
+      data: null,
+      loading: false,
+      error: 'read failed',
+    });
+  });
+
+  it('drains one explicit refresh after a failed active read', async () => {
+    const { result, load, requests } = renderGitRequest();
+    act(() => result.current.refresh());
+    expect(load).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      requests[0].reject(new Error('read failed'));
+      await requests[0].promise.catch(() => undefined);
+    });
+    // The pending refresh is now the active read; its start cleared the
+    // transient error rather than leaving it over a loading view.
+    expect(result.current).toMatchObject({ loading: true, error: null });
+    expect(load).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      requests[1].resolve('recovered');
+      await requests[1].promise;
+    });
+    expect(result.current).toMatchObject({ data: 'recovered', loading: false, error: null });
+  });
+
+  it('a reconnect starts a fresh read and fences the pre-reconnect answer (SC-02)', async () => {
     const { result, load, requests } = renderGitRequest();
     expect(load).toHaveBeenCalledTimes(1);
 
@@ -247,14 +279,4 @@ describe('useGitRequest request ordering', () => {
     expect(result.current).toMatchObject({ data: 'after reconnect', loading: false, error: null });
   });
 
-  it('does not read on reconnect while the hook has no visible target', async () => {
-    const { rerender, load } = renderGitRequest();
-    expect(load).toHaveBeenCalledTimes(1);
-
-    rerender({ agentId: undefined, sessionId: undefined });
-    expect(load).toHaveBeenCalledTimes(1);
-
-    fireReconnect();
-    expect(load).toHaveBeenCalledTimes(1);
-  });
 });

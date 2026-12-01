@@ -432,6 +432,26 @@ pub const AGENT_FIELDS: &[FieldSpec] = &[
         kind: FieldKind::OptionalString,
     },
     FieldSpec {
+        key: "git.max_child_processes",
+        kind: FieldKind::UsizeNonZero,
+    },
+    FieldSpec {
+        key: "git.max_reads_per_worktree",
+        kind: FieldKind::UsizeNonZero,
+    },
+    FieldSpec {
+        key: "git.max_outstanding_operations",
+        kind: FieldKind::UsizeNonZero,
+    },
+    FieldSpec {
+        key: "git.read_deadline_ms",
+        kind: FieldKind::U64,
+    },
+    FieldSpec {
+        key: "git.mutation_deadline_ms",
+        kind: FieldKind::U64,
+    },
+    FieldSpec {
         key: "registry.enabled",
         kind: FieldKind::Bool,
     },
@@ -1198,6 +1218,7 @@ mod tests {
                 && *key != "registry"
                 && *key != "session_env"
                 && *key != "tmux"
+                && *key != "git"
         }) {
             assert!(
                 AGENT_FIELDS.iter().any(|field| field.key == key),
@@ -1243,6 +1264,17 @@ mod tests {
             .expect("agent session_env table");
         for key in agent_session_env.keys() {
             let dotted = format!("session_env.{key}");
+            assert!(
+                AGENT_FIELDS.iter().any(|field| field.key == dotted),
+                "AgentConfig field '{dotted}' is missing from AGENT_FIELDS"
+            );
+        }
+        let agent_git = agent_table
+            .get("git")
+            .and_then(toml::Value::as_table)
+            .expect("agent git table");
+        for key in agent_git.keys() {
+            let dotted = format!("git.{key}");
             assert!(
                 AGENT_FIELDS.iter().any(|field| field.key == dotted),
                 "AgentConfig field '{dotted}' is missing from AGENT_FIELDS"

@@ -28,10 +28,10 @@ import {
 } from '@/generated/protocol/git/status/v2';
 import {
   type DiffRequest,
-  type DiffResponse,
   type DiffSourceV2,
   type FileDiff,
 } from '@/generated/protocol/git/diff/v2';
+import { type DiffResponse } from '@/generated/protocol/git/diff/v3';
 import {
   type StageRequest,
   type StageResponse,

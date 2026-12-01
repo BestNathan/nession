@@ -14,7 +14,10 @@ use async_trait::async_trait;
 use nession_common::extension::AgentExtension;
 use nession_common::session_env::SessionEnvironment;
 use nession_git::telemetry::{GitOutcome, GitTelemetry, NoopTelemetry};
-use nession_git::{ExecutionBackend, ExecutionContextResolver, GitCmd, SessionExecution};
+use nession_git::{
+    ExecutionBackend, ExecutionContextResolver, GitCmd, GitExecutionError, GitExecutionManager,
+    GitOperationKind, SessionExecution,
+};
 use nession_protocol::{IdentityError, ProtocolDescriptor};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -56,6 +59,20 @@ fn sandbox_unavailable(execution: &SessionExecution) -> GithubError {
     )
 }
 
+/// A Git execution-budget failure, in this provider's vocabulary.
+///
+/// Overload is an unavailable host; a deadline is a timeout. The message says
+/// which Git operation was refused, and never contains repository content.
+fn execution_error(error: GitExecutionError) -> GithubError {
+    let code = match error {
+        GitExecutionError::Overloaded { .. } => GithubErrorCodeV1::ClientUnavailable,
+        GitExecutionError::QueueDeadline | GitExecutionError::CommandDeadline { .. } => {
+            GithubErrorCodeV1::Timeout
+        }
+    };
+    GithubError::new(code, error.to_string())
+}
+
 pub struct GithubAgentExtension {
     bin: String,
     resolve_execution: Arc<dyn ExecutionContextResolver>,
@@ -67,6 +84,10 @@ pub struct GithubAgentExtension {
     /// Session does not override. Explicit Session values arrive in the
     /// resolved execution context (#4457).
     session_env: Arc<dyn SessionEnvironment>,
+    /// The Agent-wide Git execution budget shared with the local provider
+    /// (#4456). The GitHub context resolves through `GitCmd`, so its children
+    /// count against the same bound.
+    execution: Arc<GitExecutionManager>,
     cache: GithubCache,
     /// Business/API/cache observations (#4459); no-op unless the Agent
     /// injects its adapter.
@@ -83,11 +104,32 @@ impl GithubAgentExtension {
         transport: Arc<GithubClient>,
         session_env: Arc<dyn SessionEnvironment>,
     ) -> Self {
+        Self::with_execution(
+            bin,
+            resolve_execution,
+            transport,
+            session_env,
+            GitExecutionManager::new(Default::default()),
+        )
+    }
+
+    /// Compose with the Agent's configured execution budget (#4456).
+    ///
+    /// The local Git provider and this hosting context share one manager, so
+    /// the two providers cannot each spawn up to the configured bound.
+    pub fn with_execution(
+        bin: impl Into<String>,
+        resolve_execution: Arc<dyn ExecutionContextResolver>,
+        transport: Arc<GithubClient>,
+        session_env: Arc<dyn SessionEnvironment>,
+        execution: Arc<GitExecutionManager>,
+    ) -> Self {
         Self {
             bin: bin.into(),
             resolve_execution,
             transport,
             session_env,
+            execution,
             cache: GithubCache::new(),
             telemetry: Arc::new(NoopGithubTelemetry),
             git_telemetry: Arc::new(NoopTelemetry),
@@ -101,6 +143,7 @@ impl GithubAgentExtension {
         git_telemetry: Arc<dyn GitTelemetry>,
         telemetry: Arc<dyn GithubTelemetry>,
     ) -> Self {
+        self.execution.set_telemetry(Arc::clone(&git_telemetry));
         self.git_telemetry = git_telemetry;
         self.telemetry = Arc::clone(&telemetry);
         self.cache.set_telemetry(telemetry);
@@ -124,6 +167,13 @@ impl GithubAgentExtension {
         if !execution.backend().is_native() {
             return Err(sandbox_unavailable(&execution));
         }
+        // Admission covers the bounded Git-native identity read below (#4456).
+        // The HTTP client is not part of this budget. The same manager is
+        // shared with the local provider, so one Agent-wide bound holds.
+        let operation = self
+            .execution
+            .begin(GitOperationKind::Read)
+            .map_err(execution_error)?;
         let cmd = GitCmd::bind(execution.clone(), self.bin.clone())
             .map_err(|failure| {
                 // Native binding is the only branch that reaches here; a refusal
@@ -133,12 +183,19 @@ impl GithubAgentExtension {
                     format!("this Session's Git execution is unavailable: {failure:?}"),
                 )
             })?
+            .with_operation(Arc::new(operation))
             .with_telemetry(Arc::clone(&self.git_telemetry));
-        let context = read_repository_context(&cmd).await.map_err(|_| {
-            GithubError::new(
-                GithubErrorCodeV1::ClientUnavailable,
-                "the Session repository could not be read",
-            )
+        let context = read_repository_context(&cmd).await.map_err(|error| {
+            error
+                .downcast_ref::<GitExecutionError>()
+                .cloned()
+                .map(execution_error)
+                .unwrap_or_else(|| {
+                    GithubError::new(
+                        GithubErrorCodeV1::ClientUnavailable,
+                        "the Session repository could not be read",
+                    )
+                })
         })?;
         let Some(context) = context else {
             return Err(GithubError::new(

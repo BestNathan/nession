@@ -227,20 +227,6 @@ impl<T> GitMutationResponseV1<T> {
     }
 }
 
-/// A git invocation that failed is this provider's `error` state.
-///
-/// Only for the *unexpected* kind. The expected outcomes — not a repository, no
-/// workdir, git absent — are constructed as their own variants and never routed
-/// through here, which is what keeps "we could not find your directory" from
-/// reading as "something went wrong".
-impl From<anyhow::Error> for GitFailure {
-    fn from(err: anyhow::Error) -> Self {
-        Self::Error {
-            message: err.to_string(),
-        }
-    }
-}
-
 /// Every contract this provider offers.
 ///
 /// The list is what a runtime derives its manifest from, so a contract that is
@@ -365,8 +351,8 @@ mod tests {
 
     #[test]
     fn a_descriptor_list_is_what_a_manifest_would_advertise() {
-        // One unit per capability, and `git.status` / `git.diff` now answer
-        // two generations each over their one wire — the manifest a composed
+        // One unit per capability, and `git.status` / `git.diff` answer
+        // several generations over their one wire — the manifest a composed
         // git provider produces, and the thing the Server can route without
         // knowing any payload schema.
         let manifest =
@@ -376,14 +362,15 @@ mod tests {
             let id = nession_protocol::ProtocolId::new(id).unwrap();
             assert!(manifest.offers(&id), "manifest is missing {id}");
         }
-        for id in ["git.status", "git.diff"] {
+        let versions = |id: &str| -> Vec<u32> {
             let id = nession_protocol::ProtocolId::new(id).unwrap();
-            let versions: Vec<u32> = manifest.protocols[&id]
+            manifest.protocols[&id]
                 .versions
                 .iter()
                 .map(|version| version.get())
-                .collect();
-            assert_eq!(versions, vec![1, 2], "{id} must offer both generations");
-        }
+                .collect()
+        };
+        assert_eq!(versions("git.status"), vec![1, 2]);
+        assert_eq!(versions("git.diff"), vec![1, 2, 3]);
     }
 }

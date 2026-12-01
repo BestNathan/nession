@@ -27,6 +27,7 @@ use crate::protocol::status::v1::RepoStatus;
 use crate::protocol::{GitMutationResponseV1, MutationStateOkV1};
 use crate::runtime::cmd::GitCmd;
 use crate::runtime::context;
+use crate::runtime::execution::execution_error;
 use crate::runtime::precondition::{self, IndexDigest, WorktreeIdentity};
 use crate::runtime::security::{validate_repo_relative_path, MAX_COMMIT_MESSAGE_BYTES};
 use crate::runtime::snapshot::{self, SnapshotState};
@@ -85,6 +86,16 @@ pub enum MutationFailure {
         message: String,
         state: Option<Box<SnapshotState>>,
     },
+    /// A mutating command was terminated at the operation deadline (#4456).
+    ///
+    /// Git may have applied the change before it was killed, so the outcome is
+    /// unknown. This is deliberately not `Failed` ("it ran and failed") and
+    /// never `Refused` ("nothing ran"): the answer must not read as "the
+    /// repository is unchanged".
+    Unconfirmed {
+        message: String,
+        state: Option<Box<SnapshotState>>,
+    },
     /// Commit could not determine the author identity.
     MissingIdentity(String),
 }
@@ -105,15 +116,26 @@ impl MutationFailure {
             Self::StalePrecondition(message)
             | Self::Unsupported(message)
             | Self::Refused(message) => GitMutationResponseV1::Refused { message },
-            Self::ExternalChange { message, state } | Self::Failed { message, state } => {
-                GitMutationResponseV1::Failed {
-                    message,
-                    snapshot: state.as_ref().map(|state| state.snapshot.clone()),
-                    status: state.map(|state| state.status),
-                }
-            }
+            Self::ExternalChange { message, state }
+            | Self::Failed { message, state }
+            | Self::Unconfirmed { message, state } => GitMutationResponseV1::Failed {
+                message,
+                snapshot: state.as_ref().map(|state| state.snapshot.clone()),
+                status: state.map(|state| state.status),
+            },
             Self::MissingIdentity(message) => GitMutationResponseV1::MissingIdentity { message },
         }
+    }
+
+    /// Whether this outcome may be replayed for the same commit request id.
+    ///
+    /// An attempt that reached Git is replayed so a lost response cannot
+    /// repeat it; a deadline-truncated attempt is **not**, because its outcome
+    /// is unknown and a retry is both safe (the snapshot precondition protects
+    /// the landed case) and necessary (the user must be able to learn what is
+    /// true now).
+    pub fn should_replay(&self) -> bool {
+        matches!(self, Self::Failed { .. } | Self::MissingIdentity(_))
     }
 }
 
@@ -146,9 +168,21 @@ async fn verify(
                 .to_string(),
         ));
     }
-    let state = snapshot::read(cmd, root).await.map_err(|err| {
-        MutationFailure::Unsupported(format!("could not read the repository state: {err}"))
-    })?;
+    let state = match snapshot::read(cmd, root).await {
+        Ok(state) => state,
+        // An execution-budget failure happened before any mutating command
+        // ran, so it is a refusal rather than an attempted change (#4456).
+        Err(err) => {
+            return Err(match execution_error(&err) {
+                Some(execution) => {
+                    MutationFailure::Refused(format!("{execution}; nothing was applied."))
+                }
+                None => MutationFailure::Unsupported(format!(
+                    "could not read the repository state: {err}"
+                )),
+            })
+        }
+    };
     authorize(state, expected)
 }
 
@@ -200,10 +234,7 @@ pub async fn stage(
 
     let cmd = cmd.with_workdir(root);
     if let Err(err) = cmd.stage_paths(&[path.as_str()]).await {
-        return Err(MutationFailure::Failed {
-            message: err.to_string(),
-            state: reconcile(&cmd, root).await.map(Box::new),
-        });
+        return Err(mutation_command_failure(err, &cmd, root, "stage").await);
     }
 
     let after = reconcile_required(&cmd, root, "stage").await?;
@@ -346,10 +377,7 @@ pub async fn unstage(
     }
 
     if let Err(err) = cmd.unstage_paths(&paths, has_head).await {
-        return Err(MutationFailure::Failed {
-            message: err.to_string(),
-            state: reconcile(&cmd, root).await.map(Box::new),
-        });
+        return Err(mutation_command_failure(err, &cmd, root, "unstage").await);
     }
 
     let after = reconcile_required(&cmd, root, "unstage").await?;
@@ -458,12 +486,20 @@ pub async fn create_commit(
     }
 
     // Ask Git for the identity it would use, rather than guessing from config.
-    let author = cmd.author_identity().await.map_err(|err| {
-        MutationFailure::MissingIdentity(format!(
-            "Git could not determine the Agent host's author identity: {err}. Set user.name and \
-             user.email for this repository or host, then try again."
-        ))
-    })?;
+    let author = match cmd.author_identity().await {
+        Ok(author) => author,
+        Err(err) => {
+            return Err(match execution_error(&err) {
+                // The question itself could not be answered before any
+                // mutating command ran; this is not a missing identity.
+                Some(_) => MutationFailure::Refused(format!("{err}; nothing was applied.")),
+                None => MutationFailure::MissingIdentity(format!(
+                    "Git could not determine the Agent host's author identity: {err}. Set \
+                     user.name and user.email for this repository or host, then try again."
+                )),
+            });
+        }
+    };
 
     let cmd = cmd.with_workdir(root);
 
@@ -521,11 +557,9 @@ pub async fn create_commit(
 
     if let Err(err) = cmd.commit_staged(message).await {
         // A hook may have changed the index before failing; report what is
-        // actually there instead of claiming nothing happened.
-        return Err(MutationFailure::Failed {
-            message: err.to_string(),
-            state: reconcile(&cmd, root).await.map(Box::new),
-        });
+        // actually there instead of claiming nothing happened. A deadline
+        // additionally makes the commit's own outcome unknown (#4456).
+        return Err(mutation_command_failure(err, &cmd, root, "commit").await);
     }
 
     let new_state = reconcile_required(&cmd, root, "commit").await?;
@@ -637,6 +671,40 @@ async fn reconcile_required(
 /// Best-effort post-attempt state for a failure answer.
 async fn reconcile(cmd: &GitCmd, root: &Path) -> Option<SnapshotState> {
     snapshot::read(cmd, root).await.ok()
+}
+
+/// A failed mutating command, answered with what is actually knowable.
+///
+/// An execution-budget failure that ran nothing is a refusal. A command
+/// terminated at the deadline is not: Git may have applied it before being
+/// killed, so the answer says the outcome is unknown and reconciles what it
+/// can — it must never read as "the repository is unchanged" (#4456).
+async fn mutation_command_failure(
+    error: anyhow::Error,
+    cmd: &GitCmd,
+    root: &Path,
+    operation: &str,
+) -> MutationFailure {
+    match execution_error(&error) {
+        Some(execution) if execution.ran_nothing() => {
+            MutationFailure::Refused(format!("{execution}; nothing was applied."))
+        }
+        Some(_) => MutationFailure::Unconfirmed {
+            message: format!(
+                "The {operation} command was terminated at the git operation deadline. Whether it \
+                 was applied is unknown, and the post-attempt state could not be read within the \
+                 deadline. Refresh the change list before retrying."
+            ),
+            // This read shares the expired operation, so it normally answers
+            // nothing. Keeping it lets an implementation with remaining budget
+            // still return the truth; it must not be promised in the message.
+            state: reconcile(cmd, root).await.map(Box::new),
+        },
+        None => MutationFailure::Failed {
+            message: error.to_string(),
+            state: reconcile(cmd, root).await.map(Box::new),
+        },
+    }
 }
 
 #[cfg(test)]

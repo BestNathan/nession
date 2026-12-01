@@ -27,7 +27,6 @@ use sha2::{Digest, Sha256};
 
 use crate::execution::ExecutionIdentity;
 use crate::runtime::cmd::GitCmd;
-use crate::runtime::status;
 
 /// A configured Git remote and both of its URL forms.
 ///
@@ -351,9 +350,14 @@ pub async fn probe_directories(cmd: &GitCmd) -> Result<Option<RepositoryDirector
 /// `Ok(None)` is the "not a work tree" answer (including a bare repository),
 /// distinct from a failed read.
 ///
-/// The one `rev-parse` call asks for both Git directories at once; the status
-/// read is the same one the caller would need for branch/upstream/HEAD. No
-/// module outside `GitCmd` spawns a process.
+/// The identity path is status-free (#4456): `probe_directories` supplies the
+/// physical resource identity, `symbolic-ref -q HEAD` supplies the branch
+/// (including an unborn branch, which `rev-parse` cannot resolve),
+/// `for-each-ref` supplies the configured upstream,
+/// `rev-parse --verify HEAD^{commit}` supplies the HEAD object and
+/// `remote -v` supplies the remotes. None of these scans the working tree, so
+/// resolving which GitHub repository a Session addresses does not pay for a
+/// full `git status`.
 pub async fn read(cmd: &GitCmd) -> Result<Option<RepositoryContext>> {
     let Some(execution) = cmd.execution() else {
         anyhow::bail!(
@@ -364,22 +368,49 @@ pub async fn read(cmd: &GitCmd) -> Result<Option<RepositoryContext>> {
     let Some(directories) = probe_directories(cmd).await? else {
         return Ok(None);
     };
-    // Status paths are root-relative, and a Session may sit in a subdirectory;
-    // rebind once so this read and the mutation path agree on the root.
+    // Status paths and mutation paths are root-relative; rebind once so this
+    // read and the mutation path agree on the root.
     let cmd = cmd.with_workdir(&directories.root);
 
-    // One status read supplies branch, upstream and HEAD. Porcelain v2 is the
-    // stable machine form, and the parser already owns the detached/upstream
-    // distinctions. A truncated stream cannot answer either question, and a
-    // HEAD cut by the ceiling is not an object id.
-    let status_out = cmd.status_porcelain_v2(false, 64 * 1024).await?;
-    if status_out.truncated() {
-        anyhow::bail!(
-            "the repository status exceeded its 64 KiB ceiling; the repository context              cannot be read reliably"
-        );
-    }
-    let parsed = status::parse(&status_out.stdout)?;
-    let head = crate::runtime::snapshot::head_from_status(&status_out.stdout, false)?;
+    // `symbolic-ref -q` reads HEAD's symref even when the branch has no commit
+    // yet, which `rev-parse --symbolic-full-name HEAD` cannot: an unborn HEAD
+    // is an ambiguous revision. Detached HEAD exits non-zero quietly, so the
+    // absence of a symref is the whole detached distinction. This is a ref
+    // read, not a worktree scan.
+    let branch = match cmd.run(&["symbolic-ref", "-q", "HEAD"], 4096).await {
+        Ok(out) => {
+            let refname = out.stdout_string().trim().to_string();
+            refname
+                .strip_prefix("refs/heads/")
+                .map(str::to_string)
+                .filter(|branch| !branch.is_empty())
+        }
+        // `symbolic-ref -q` exits 1 for a detached HEAD: that is an answer,
+        // not a failed read. Any other failure still propagates.
+        Err(err) if err.to_string().contains("exit status: 1") => None,
+        Err(err) => return Err(err),
+    };
+    let upstream = match branch.as_deref() {
+        Some(branch) => read_upstream(&cmd, branch).await?,
+        None => None,
+    };
+    // An unborn branch has no commit; that is the expected failure here. The
+    // branch identity above still answers, and no mutation precondition uses
+    // this field.
+    let head = match cmd
+        .run(&["rev-parse", "--verify", "HEAD^{commit}"], 4096)
+        .await
+    {
+        Ok(out) => {
+            let oid = out.stdout_string().trim().to_string();
+            if oid.is_empty() {
+                None
+            } else {
+                Some(oid)
+            }
+        }
+        Err(_) => None,
+    };
 
     let remotes_out = cmd.run(&["remote", "-v"], 64 * 1024).await?;
     let remotes = parse_remotes(&remotes_out.stdout_string());
@@ -390,12 +421,39 @@ pub async fn read(cmd: &GitCmd) -> Result<Option<RepositoryContext>> {
         common_git_dir: directories.resource.common_git_dir.path.clone(),
         index: directories.resource.index.clone(),
         head,
-        branch: parsed.branch,
-        upstream: parsed.upstream,
+        branch,
+        upstream,
         remotes,
         execution: execution.identity(),
         resource: directories.resource,
     }))
+}
+
+/// The configured upstream of one local branch, as a bounded ref query.
+///
+/// The returned refname is compared in full, so a tag that shares the branch
+/// name cannot hide a configured upstream (#4456).
+async fn read_upstream(cmd: &GitCmd, branch: &str) -> Result<Option<String>> {
+    let reference = format!("refs/heads/{branch}");
+    let out = cmd
+        .run(
+            &[
+                "for-each-ref",
+                "--count=1",
+                "--format=%(refname)%09%(upstream:short)",
+                &reference,
+            ],
+            4096,
+        )
+        .await?;
+    let text = out.stdout_string();
+    let Some((name, upstream)) = text.trim_end().split_once('\t') else {
+        return Ok(None);
+    };
+    if name != reference || upstream.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(upstream.to_string()))
 }
 
 /// Parse `git remote -v`.

@@ -55,6 +55,8 @@ use tokio::time::Instant;
 
 use crate::execution::{ExecutionBackend, SessionExecution};
 use crate::protocol::GitFailure;
+use crate::runtime::availability::{AvailabilityKey, GitAvailabilityCache};
+use crate::runtime::execution::{GitExecutionError, GitOperation};
 use crate::runtime::security::{literal_pathspec, MAX_LINE_BYTES};
 use crate::telemetry::{GitCommandClass, GitOutcome, GitTelemetry, NoopTelemetry, SubprocessGuard};
 
@@ -98,8 +100,11 @@ const INHERITED_REPO_VARS: [&str; 13] = [
 /// `branch` is deliberately absent: the branch listing is asked for through
 /// `for-each-ref`, which has no write form at all. Choosing the command that
 /// cannot write beats teaching this module to tell two spellings apart — and
-/// `for-each-ref` is what git documents for exactly this.
-const READ_ONLY_SUBCOMMANDS: [&str; 14] = [
+/// `for-each-ref` is what git documents for exactly this. `symbolic-ref` is
+/// present only for the current-branch read (`-q HEAD`), where `for-each-ref`
+/// has no answer: an unborn branch has no ref to list, yet its HEAD symref
+/// still names the branch.
+const READ_ONLY_SUBCOMMANDS: [&str; 15] = [
     "diff",
     "diff-index",
     "diff-tree",
@@ -112,6 +117,7 @@ const READ_ONLY_SUBCOMMANDS: [&str; 14] = [
     "rev-parse",
     "show",
     "status",
+    "symbolic-ref",
     "var",
     "worktree",
 ];
@@ -126,8 +132,17 @@ const READ_ONLY_SUBCOMMANDS: [&str; 14] = [
 ///
 /// `remote` is the same shape and the same danger: `git remote add` and
 /// `git remote set-url` are writes, and the provider only ever asks for `-v`.
+///
 const READ_ONLY_SUBCOMMAND_FORMS: [(&str, &[&str]); 2] =
     [("worktree", &["list"]), ("remote", &["-v"])];
+
+/// The one admitted `symbolic-ref` invocation.
+///
+/// `symbolic-ref <name> <ref>` writes the symref and `--delete` removes it, so
+/// "the second argument is `-q`" is not enough: `symbolic-ref -q HEAD refs/x`
+/// is still a write. The whole argv is fixed instead, and every other shape
+/// fails closed.
+const SYMBOLIC_REF_READ_FORM: [&str; 3] = ["symbolic-ref", "-q", "HEAD"];
 
 /// Read-path options that write a file, run a repository-configured program,
 /// or read outside the repository.
@@ -210,6 +225,21 @@ pub struct GitCmd {
     /// the no-op; the Agent injects its runtime adapter. It never changes the
     /// command, its deadline or its output.
     telemetry: TelemetryHandle,
+    /// The absolute operation budget this invocation belongs to (#4456).
+    ///
+    /// `None` keeps the standalone per-process timeout, which is what direct
+    /// `GitCmd` fixtures use. Every Agent-served operation attaches one, so
+    /// production subprocess timeouts derive from the operation deadline
+    /// instead of resetting per call.
+    operation: Option<Arc<GitOperation>>,
+    /// Cached `git --version` answer for this command's execution context
+    /// (#4456). `None` probes on every call.
+    availability: Option<Arc<GitAvailabilityCache>>,
+    /// The resolved work-tree root once the readiness probe has it (#4456).
+    ///
+    /// The per-worktree read bound follows the real work tree, not the raw
+    /// Session cwd, so two Sessions inside one repository share the slots.
+    worktree_root: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for GitCmd {
@@ -281,6 +311,9 @@ impl GitCmd {
             environment: std::collections::BTreeMap::new(),
             execution: None,
             telemetry: TelemetryHandle::default(),
+            operation: None,
+            availability: None,
+            worktree_root: None,
         }
     }
 
@@ -327,6 +360,9 @@ impl GitCmd {
             environment: execution.environment().clone(),
             execution: Some(execution),
             telemetry: TelemetryHandle::default(),
+            operation: None,
+            availability: None,
+            worktree_root: None,
         })
     }
 
@@ -343,7 +379,10 @@ impl GitCmd {
     /// would let the child see a value the authorized context never named.
     /// `GitCmd::bind` is the only production path that carries Session values.
     #[cfg(test)]
-    fn with_environment(mut self, environment: std::collections::BTreeMap<String, String>) -> Self {
+    pub(crate) fn with_environment(
+        mut self,
+        environment: std::collections::BTreeMap<String, String>,
+    ) -> Self {
         self.environment = environment;
         self
     }
@@ -371,6 +410,49 @@ impl GitCmd {
             environment: self.environment.clone(),
             execution: self.execution.clone(),
             telemetry: self.telemetry.clone(),
+            operation: self.operation.clone(),
+            availability: self.availability.clone(),
+            worktree_root: self.worktree_root.clone(),
+        }
+    }
+
+    /// Attach the operation whose deadline every subprocess of this command
+    /// shares (#4456). Each `run` derives the remaining budget from it.
+    pub fn with_operation(mut self, operation: Arc<GitOperation>) -> Self {
+        self.operation = Some(operation);
+        self
+    }
+
+    /// Attach the Agent's availability cache (#4456).
+    pub fn with_availability(mut self, availability: Arc<GitAvailabilityCache>) -> Self {
+        self.availability = Some(availability);
+        self
+    }
+
+    /// Bind this command to the resolved work tree, so the per-worktree read
+    /// slots follow the repository rather than the raw Session cwd (#4456).
+    pub fn with_worktree_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.worktree_root = Some(root.into());
+        self
+    }
+
+    /// The identity the availability cache keys on: binary, working context
+    /// and environment fingerprint. Values are never stored in the cache.
+    pub(crate) fn availability_key(&self) -> AvailabilityKey {
+        AvailabilityKey::new(&self.bin, &self.workdir, &self.environment)
+    }
+
+    /// The raw availability probe, so a caller can tell "git is missing" from
+    /// "the probe itself could not run" (#4456).
+    pub(crate) async fn probe_available(&self) -> Result<()> {
+        self.run_line(&["--version"]).await.map(|_| ())
+    }
+
+    /// Whether git runs at all, from the Agent cache when attached.
+    pub(crate) async fn ensure_available(&self) -> Result<bool> {
+        match &self.availability {
+            Some(cache) => cache.ensure_available(self).await,
+            None => Ok(self.probe_available().await.is_ok()),
         }
     }
 
@@ -429,6 +511,14 @@ impl GitCmd {
                         forms.join(" or ")
                     );
                 }
+            }
+
+            // `symbolic-ref` can write with a trailing ref argument even after
+            // `-q`, so its admitted read is one exact argv, not a form prefix.
+            if subcommand == "symbolic-ref" && args != SYMBOLIC_REF_READ_FORM.as_slice() {
+                anyhow::bail!(
+                    "refusing `git symbolic-ref {args:?}`: only `git symbolic-ref -q HEAD` is a read"
+                );
             }
 
             // Options are checked up to `--`; after it every argument is a
@@ -535,11 +625,29 @@ impl GitCmd {
         // nothing after the family is inspected, so no path or message can
         // become a label (#4459).
         let class = GitCommandClass::for_args(args);
-        // Taken before `spawn` so the reported child duration includes it. The
-        // guard is created only after a successful spawn, so the active gauge
-        // never counts a child that never existed.
+        // Taken before the process slot wait and spawn so the reported child
+        // duration includes them; the guard itself is created only after a
+        // successful spawn (#4459).
         let started = Instant::now();
-        let deadline = started + self.timeout;
+        // Admission first, so the deadline charges the wait for a process slot
+        // to the same operation budget as the child itself (#4456). A read
+        // holds a per-worktree slot while it runs; a mutation does not, so its
+        // ordering cannot be starved by read concurrency.
+        let resource = self.worktree_root.as_deref().unwrap_or(&self.workdir);
+        let (deadline, _slot) = match &self.operation {
+            Some(operation) => {
+                let slot = operation.acquire_child(resource).await?;
+                (operation.deadline(), Some(slot))
+            }
+            None => (started + self.timeout, None),
+        };
+        if Instant::now() >= deadline {
+            return Err(if self.operation.is_some() {
+                GitExecutionError::QueueDeadline.into()
+            } else {
+                anyhow::anyhow!("`{display}` timed out after {:?}", self.timeout)
+            });
+        }
 
         let mut child = cmd
             .spawn()
@@ -643,10 +751,21 @@ impl GitCmd {
                 // never touch an unrelated process or a grandchild by guess.
                 terminate_and_reap(&mut child).await;
                 telemetry.finish(GitOutcome::Timeout);
-                Err(anyhow::anyhow!(
-                    "`{display}` timed out after {:?}",
-                    self.timeout
-                ))
+                if let Some(operation) = &self.operation {
+                    operation.record_timeout();
+                    // The child was spawned and then terminated at the
+                    // operation deadline. A mutation must treat this as an
+                    // unknown outcome, never as "nothing changed".
+                    Err(GitExecutionError::CommandDeadline {
+                        command: display.clone(),
+                    }
+                    .into())
+                } else {
+                    Err(anyhow::anyhow!(
+                        "`{display}` timed out after {:?}",
+                        self.timeout
+                    ))
+                }
             }
         }
     }
@@ -944,7 +1063,8 @@ mod tests {
         // (#4458 SC-04).
         for args in [
             vec!["update-ref", "refs/heads/x", "HEAD"],
-            vec!["symbolic-ref", "HEAD", "refs/heads/x"],
+            // `symbolic-ref` is allowed only as its exact quiet HEAD read;
+            // its write shapes are refused by the dedicated form test.
             vec!["update-index", "--add", "x"],
             vec!["stash"],
             vec!["tag", "v1"],
@@ -974,6 +1094,27 @@ mod tests {
             vec!["remote"],
         ] {
             assert!(guard(&args).is_err(), "expected {args:?} to be refused");
+        }
+    }
+
+    /// #4456: the unborn-branch identity needs `symbolic-ref`, which is also a
+    /// write command. Only the exact quiet HEAD print is admitted, because a
+    /// trailing ref argument after `-q` would still write the symref.
+    #[test]
+    fn symbolic_ref_is_read_only_as_the_exact_quiet_head_print() {
+        assert!(guard(&["symbolic-ref", "-q", "HEAD"]).is_ok());
+        for args in [
+            vec!["symbolic-ref", "HEAD"],
+            vec!["symbolic-ref", "HEAD", "refs/heads/other"],
+            vec!["symbolic-ref", "-q", "HEAD", "refs/heads/other"],
+            vec!["symbolic-ref", "--delete", "HEAD"],
+            vec!["symbolic-ref", "-q"],
+        ] {
+            let error = guard(&args).expect_err("a symref write must be refused");
+            assert!(
+                error.to_string().contains("symbolic-ref"),
+                "the refusal should name the command, got: {error}"
+            );
         }
     }
 

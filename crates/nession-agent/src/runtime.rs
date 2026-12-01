@@ -488,6 +488,7 @@ pub async fn run(
             Arc::clone(&tmux_for_client),
             claude_mcp_host(&config, listen_addr),
             Arc::clone(&claude_activity),
+            &config.git,
         )?;
         // Activity providers come from the same composition that serves
         // the protocol routes (#3800), so a capability cannot contribute
@@ -767,6 +768,7 @@ pub fn compose_providers(
     tmux: Arc<SessionManager>,
     claude_mcp_host: McpHostContext,
     claude_activity: Arc<ClaudeActivityProvider>,
+    git_config: &crate::config::GitConfig,
 ) -> Result<Arc<ExtensionRegistry>> {
     // #750/#1290/#4457. The resolver is what keeps Git and GitHub inside the
     // Session's own authorized execution: the client names a session, never a
@@ -790,6 +792,14 @@ pub fn compose_providers(
     let git_telemetry: Arc<dyn nession_git::telemetry::GitTelemetry> = telemetry.clone();
     let github_telemetry: Arc<dyn nession_github::telemetry::GithubTelemetry> = telemetry.clone();
     let git_for_github: Arc<dyn nession_git::telemetry::GitTelemetry> = telemetry;
+    // #4456. One budget for both Git providers: the local provider and the
+    // GitHub hosting context spawn through the same `GitCmd` owner, so they
+    // must account against the same Agent-wide process bound. The manager also
+    // receives the #4459 adapter so admission decisions are observable.
+    let git_execution = nession_git::GitExecutionManager::new_with_telemetry(
+        git_config.execution_limits(),
+        Arc::clone(&git_for_github),
+    );
     let extensions: Vec<Box<dyn AgentExtension>> = vec![
         // #1005. The context is what lets this provider resolve a Session's cwd
         // and whether Claude is running in it — the agent owns session
@@ -802,9 +812,15 @@ pub fn compose_providers(
         ))),
         // #4457. The provider binds every Git command to the Agent-resolved
         // execution; a Sandbox execution is refused rather than downgraded to
-        // host Git. #4459 attaches the one capability telemetry adapter.
+        // host Git. #4459 attaches the one capability telemetry adapter, and
+        // #4456 composes it with the Agent-wide execution budget.
         Box::new(
-            GitAgentExtension::new("git", Arc::clone(&execution)).with_telemetry(git_telemetry),
+            GitAgentExtension::with_execution(
+                "git",
+                Arc::clone(&execution),
+                Arc::clone(&git_execution),
+            )
+            .with_telemetry(git_telemetry),
         ),
         // #1290. One Git capability, two providers: local Git and the
         // read-only GitHub hosting context. The transport is credential-free
@@ -814,11 +830,12 @@ pub fn compose_providers(
         // startup failure. A Sandbox execution is explicitly unavailable
         // rather than using host network (#4457).
         Box::new(
-            GithubAgentExtension::new(
+            GithubAgentExtension::with_execution(
                 "git",
                 execution,
                 Arc::new(GithubClient::api_transport()),
                 session_env,
+                git_execution,
             )
             .with_telemetry(git_for_github, github_telemetry),
         ),
@@ -1090,6 +1107,7 @@ mod tests {
                 "agent-test",
                 Arc::new(SessionManager::new()),
             )),
+            &crate::config::GitConfig::default(),
         )
         .expect("the runtime's own providers must compose");
         let manifest = registry.manifest();
@@ -1118,6 +1136,7 @@ mod tests {
                 "agent-test",
                 Arc::new(SessionManager::new()),
             )),
+            &crate::config::GitConfig::default(),
         )
         .expect("the runtime's own providers must compose");
         let providers = compose_activity_providers(
