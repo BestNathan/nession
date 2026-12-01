@@ -66,13 +66,17 @@ function deferredLoad() {
 function renderGitRequest() {
   const { load, requests } = deferredLoad();
   const rendered: Snapshot[] = [];
+  const initialProps: { agentId: string | undefined; sessionId: string | undefined } = {
+    agentId: 'agent-1',
+    sessionId: 'session-1',
+  };
   const view = renderHook(
     ({ agentId, sessionId }: { agentId: string | undefined; sessionId: string | undefined }) => {
       const state = useGitRequest({ agentId, sessionId, load });
       rendered.push({ data: state.data, loading: state.loading, error: state.error });
       return state;
     },
-    { initialProps: { agentId: 'agent-1', sessionId: 'session-1' } },
+    { initialProps },
   );
   return { ...view, load, requests, rendered };
 }
