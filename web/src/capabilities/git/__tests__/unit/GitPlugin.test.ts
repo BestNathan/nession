@@ -126,6 +126,9 @@ describe('GitPlugin', () => {
         type: 'git.diff',
         payload: diffReq,
       });
+      // This manifest offers only v2, so the fallback must name v2 and the
+      // response is the v2 shape (snapshot mandatory) the client still reads.
+      expect(surface.requests[0]?.payload).toMatchObject({ contract_version: 2 });
 
       surface.resolveNext('git.diff', {
         state: 'ok',

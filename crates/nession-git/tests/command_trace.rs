@@ -294,6 +294,23 @@ fn a_mutable_commit_diff_v3_still_carries_the_reviewed_snapshot() {
         has_subcommand(&recorded, "status"),
         "the mutable-source snapshot is read from a status scan: {recorded:?}"
     );
+    // The token must describe a state at least as old as the patch, so the
+    // index snapshot reads precede the patch itself (#845/#4456 review).
+    let snapshot_read = recorded
+        .iter()
+        .position(|line| line.split_whitespace().any(|token| token == "--cached"))
+        .expect("the snapshot index read");
+    let patch = recorded
+        .iter()
+        .position(|line| {
+            line.split_whitespace().any(|token| token == "diff")
+                && !line.split_whitespace().any(|token| token == "--cached")
+        })
+        .expect("the patch diff");
+    assert!(
+        snapshot_read < patch,
+        "the reviewed snapshot must be read before the patch: {recorded:?}"
+    );
 }
 
 #[test]

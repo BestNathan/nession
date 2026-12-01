@@ -285,7 +285,7 @@ describe('useGitRequest single-flight and fences', () => {
   });
 
   it('ignores stale epochs and invalidations for another Session (SC-02)', async () => {
-    const { load, requests } = renderGitRequest();
+    const { result, load, requests } = renderGitRequest();
     expect(load).toHaveBeenCalledTimes(1);
 
     fireInvalidated({ agent_id: 'agent-1', session: 'session-1', epoch: 1 });
@@ -302,9 +302,15 @@ describe('useGitRequest single-flight and fences', () => {
       requests[0].resolve('before invalidation');
       await requests[0].promise;
     });
+    expect(result.current).toMatchObject({ data: null, loading: true, error: null });
     await act(async () => {
       requests[1].resolve('after invalidation');
       await requests[1].promise;
+    });
+    expect(result.current).toMatchObject({
+      data: 'after invalidation',
+      loading: false,
+      error: null,
     });
     expect(requests).toHaveLength(2);
   });

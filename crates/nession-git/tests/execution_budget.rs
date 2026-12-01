@@ -2,15 +2,18 @@
 //!
 //! Each test drives the real `GitAgentExtension` entry point against a fake
 //! `git` executable that records every invocation and blocks on a release file
-//! the test creates. That makes child-process concurrency, queue time and
-//! cancellation observable without relying on timing luck:
+//! the test creates. That makes child-process concurrency, queue time,
+//! cancellation and mutation outcomes observable without relying on timing
+//! luck:
 //!
 //! - a burst of identical reads executes once;
 //! - different contexts never share an answer;
 //! - the per-worktree, global-child and outstanding-operation bounds hold;
 //! - one absolute deadline covers queueing and subprocess time;
 //! - timeout and cancellation settle every permit and child;
-//! - overload is an explicit `busy` answer rather than unbounded queueing.
+//! - overload is an explicit `busy` answer rather than unbounded queueing;
+//! - a deadline before a mutation refuses without spawning, and a command
+//!   terminated at the deadline is an unconfirmed attempt that is not replayed.
 
 #![cfg(unix)]
 #![allow(clippy::expect_used, clippy::indexing_slicing)]
@@ -29,7 +32,6 @@ use serde_json::{json, Value};
 use tokio::task::JoinHandle;
 
 const BARRIER_TIMEOUT: Duration = Duration::from_secs(10);
-const SETTLE: Duration = Duration::from_millis(400);
 
 /// Install an executable through a child, avoiding the ETXTBSY race (#3504).
 fn install_script(path: &Path, body: &str) {
@@ -50,25 +52,47 @@ fn install_script(path: &Path, body: &str) {
     std::fs::set_permissions(path, permissions).expect("script executable");
 }
 
-/// The fake git: logs its pid and argv, then blocks on the release file for
-/// the modes a read actually waits on.
+/// The fake git.
+///
+/// `NESS_TEST_BLOCK` names the invocation modes that block on the release file.
+/// Reads block on `rev-parse`/`log`; a mutation test blocks only `add`/`commit`
+/// so its readiness and snapshot reads can complete first.
 const FAKE_GIT: &str = r#"#!/bin/sh
 printf 'pid=%s %s\n' "$$" "$*" >> "$NESS_TEST_LOG"
 mode=""
 for arg in "$@"; do
   case "$arg" in
-    --version|rev-parse|log|branch|for-each-ref|remote) mode="$arg"; break;;
+    --version|rev-parse|status|diff|log|branch|for-each-ref|remote|add|commit|var) mode="$arg"; break;;
   esac
 done
+should_block() {
+  case ",$NESS_TEST_BLOCK," in *",$1,"*) return 0;; esac
+  return 1
+}
+wait_release() {
+  while [ ! -f "$NESS_TEST_RELEASE" ]; do sleep 0.01; done
+}
 case "$mode" in
   --version) printf 'git version 9.9.9\n'; exit 0;;
   branch) printf '\n'; exit 0;;
-  for-each-ref) exit 0;;
-  remote) exit 0;;
-  rev-parse|log)
-    while [ ! -f "$NESS_TEST_RELEASE" ]; do sleep 0.01; done
-    if [ "$mode" = "rev-parse" ]; then printf '%s\n' "$NESS_TEST_ROOT"; fi
+  for-each-ref|remote|diff) exit 0;;
+  rev-parse)
+    case "$*" in
+      *--git-path*) printf '%s\n' "$NESS_TEST_ROOT/.git/index"; exit 0;;
+    esac
+    if should_block rev-parse; then wait_release; fi
+    printf '%s\n' "$NESS_TEST_ROOT"; exit 0;;
+  status)
+    xy="${NESS_TEST_STATUS_XY:-.M}"
+    printf '%s\000' '# branch.head main' '# branch.oid 0123456789012345678901234567890123456789' "1 $xy N... 100644 100644 100644 aaa bbb target.txt"
     exit 0;;
+  log)
+    if should_block log; then wait_release; fi
+    exit 0;;
+  add|commit)
+    if should_block "$mode"; then wait_release; fi
+    exit 0;;
+  var) printf 'A U Thor <a@example.com> 1 +0000\n'; exit 0;;
 esac
 exit 0
 "#;
@@ -80,6 +104,8 @@ struct Harness {
     release: PathBuf,
     workdirs: BTreeMap<String, PathBuf>,
     roots: BTreeMap<String, String>,
+    status_xy: String,
+    block: String,
 }
 
 impl Harness {
@@ -104,7 +130,27 @@ impl Harness {
             release,
             workdirs: dirs,
             roots,
+            status_xy: ".M".to_string(),
+            block: "rev-parse,log".to_string(),
         }
+    }
+
+    fn with_block(mut self, block: &str) -> Self {
+        self.block = block.to_string();
+        self
+    }
+
+    fn with_status_xy(mut self, xy: &str) -> Self {
+        self.status_xy = xy.to_string();
+        self
+    }
+
+    /// Two Session cwds that resolve to the same repository root.
+    fn with_shared_root(mut self) -> Self {
+        for root in self.roots.values_mut() {
+            *root = "/fixture/shared".to_string();
+        }
+        self
     }
 
     fn release(&self) {
@@ -122,6 +168,8 @@ impl Harness {
             self.release.to_string_lossy().to_string(),
         );
         overrides.insert("NESS_TEST_ROOT".to_string(), self.roots[session].clone());
+        overrides.insert("NESS_TEST_BLOCK".to_string(), self.block.clone());
+        overrides.insert("NESS_TEST_STATUS_XY".to_string(), self.status_xy.clone());
         overrides
     }
 
@@ -171,6 +219,40 @@ impl Harness {
             .keys()
             .map(|session| (session.clone(), self.environment(session)))
             .collect()
+    }
+
+    /// A token from the same fixture but with blocking disabled.
+    ///
+    /// The snapshot token is a pure function of the workdir, the status output
+    /// and the index path; the block policy only changes timing. Taking it
+    /// through a separate extension keeps the test's own budget untouched.
+    async fn snapshot_token(&self) -> String {
+        let mut environment = self.environment_table();
+        for overrides in environment.values_mut() {
+            overrides.insert("NESS_TEST_BLOCK".to_string(), String::new());
+        }
+        let extension = GitAgentExtension::with_execution(
+            self.bin.to_string_lossy(),
+            Arc::new(MapResolver {
+                workdirs: self.workdirs.clone(),
+            }),
+            Arc::new(MapEnvironment {
+                harness: environment,
+            }),
+            GitExecutionManager::new(limits()),
+        );
+        let response = extension
+            .handle_command(
+                "git.status",
+                json!({"session": "s0", "contract_version": 2}),
+            )
+            .await
+            .expect("status answers");
+        assert_eq!(response["state"], "ok", "got {response}");
+        response["snapshot"]["token"]
+            .as_str()
+            .expect("snapshot token")
+            .to_string()
     }
 }
 
@@ -261,7 +343,13 @@ async fn a_hundred_identical_reads_execute_once() {
         tasks.push(spawn_read(ext.clone(), "git.root", root_request("s0")));
     }
     wait_until(|| harness.count("rev-parse") >= 1, "the one shared read").await;
-    tokio::time::sleep(SETTLE).await;
+    // Every duplicate has joined the flight; the assertion no longer depends on
+    // a sleep guessing that the burst has arrived.
+    wait_until(
+        || ext.coalesced_reads() >= 99,
+        "all 99 duplicates joined the shared flight",
+    )
+    .await;
     assert_eq!(
         harness.count("rev-parse"),
         1,
@@ -318,14 +406,16 @@ async fn reads_are_bounded_per_worktree() {
     for limit in 1..=5 {
         tasks.push(spawn_read(ext.clone(), "git.log", log_request("s0", limit)));
     }
-    wait_until(|| harness.count("rev-parse") >= 2, "two reads start").await;
-    tokio::time::sleep(SETTLE).await;
-    assert_eq!(
-        harness.count("rev-parse"),
-        2,
-        "only two reads per worktree may hold a child: {:?}",
-        harness.invocations()
-    );
+    // Once every admitted operation is either running or waiting, the bound
+    // is observable: two children are in use and three operations wait.
+    wait_until(
+        || {
+            let stats = ext.execution_stats();
+            stats.children_in_use == 2 && stats.waiting_operations >= 3
+        },
+        "two running children and three waiting operations",
+    )
+    .await;
 
     harness.release();
     for task in tasks {
@@ -333,6 +423,45 @@ async fn reads_are_bounded_per_worktree() {
         assert_eq!(response["state"], "ok", "got {response}");
     }
     assert_eq!(harness.count("rev-parse"), 5);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_cwds_in_one_worktree_share_the_read_bound() {
+    // The bound follows the resolved work tree, not the raw Session cwd: two
+    // Sessions at different paths inside one repository must share the two
+    // read slots (#4456 review finding 2).
+    let harness = Harness::new(&["s0", "s1"])
+        .with_shared_root()
+        .with_block("log");
+    let ext = harness.extension(GitExecutionLimits {
+        max_reads_per_worktree: 2,
+        ..limits()
+    });
+
+    let mut tasks = vec![
+        spawn_read(ext.clone(), "git.log", log_request("s0", 1)),
+        spawn_read(ext.clone(), "git.log", log_request("s0", 2)),
+        spawn_read(ext.clone(), "git.log", log_request("s1", 3)),
+        spawn_read(ext.clone(), "git.log", log_request("s1", 4)),
+    ];
+    wait_until(|| harness.count("log") >= 2, "two worktree reads start").await;
+    wait_until(
+        || ext.execution_stats().waiting_operations >= 2,
+        "the other two reads wait on the shared worktree",
+    )
+    .await;
+    assert_eq!(
+        harness.count("log"),
+        2,
+        "two cwds inside one worktree must not double the read bound: {:?}",
+        harness.invocations()
+    );
+
+    harness.release();
+    for task in tasks.drain(..) {
+        task.await.expect("task joins").expect("extension answers");
+    }
+    assert_eq!(harness.count("log"), 4);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -350,13 +479,14 @@ async fn the_global_child_bound_holds_across_worktrees() {
         spawn_read(ext.clone(), "git.log", log_request("s0", 1)),
         spawn_read(ext.clone(), "git.log", log_request("s1", 1)),
     ];
-    wait_until(|| harness.count("rev-parse") >= 3, "three children start").await;
-    tokio::time::sleep(SETTLE).await;
-    assert_eq!(
-        harness.count("rev-parse"),
-        3,
-        "the Agent-wide child bound binds before the per-worktree one"
-    );
+    wait_until(
+        || {
+            let stats = ext.execution_stats();
+            stats.children_in_use == 3 && stats.waiting_operations >= 1
+        },
+        "three running children and one waiting operation",
+    )
+    .await;
 
     harness.release();
     for task in tasks.drain(..) {
@@ -500,4 +630,167 @@ async fn overload_is_an_explicit_busy_answer() {
     harness.release();
     let _ = first.await;
     let _ = second.await;
+}
+
+// ── mutation deadline and replay (#4456 review finding 3) ─────────────────
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_mutation_overload_is_explicit_and_spawns_nothing() {
+    let harness = Harness::new(&["s0"]).with_block("rev-parse");
+    let ext = harness.extension(GitExecutionLimits {
+        max_outstanding_operations: 2,
+        ..limits()
+    });
+    let token = harness.snapshot_token().await;
+    let baseline = harness.count("rev-parse");
+
+    let first = spawn_read(ext.clone(), "git.log", log_request("s0", 1));
+    let second = spawn_read(ext.clone(), "git.log", log_request("s0", 2));
+    wait_until(
+        || harness.count("rev-parse") >= baseline + 2,
+        "both slots are held",
+    )
+    .await;
+
+    let started = Instant::now();
+    let response = ext
+        .handle_command(
+            "git.stage",
+            json!({"session": "s0", "path": "target.txt", "expected_snapshot": token}),
+        )
+        .await
+        .expect("extension answers");
+    assert_eq!(response["state"], "unavailable", "got {response}");
+    assert_eq!(response["reason"], "busy", "got {response}");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "overload answers instead of queueing"
+    );
+    assert_eq!(
+        harness.count("add"),
+        0,
+        "a refused mutation must not spawn a mutating command"
+    );
+
+    harness.release();
+    let _ = first.await;
+    let _ = second.await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deadline_before_the_mutating_command_refuses_without_spawning() {
+    let harness = Harness::new(&["s0"]).with_block("rev-parse");
+    let ext = harness.extension(GitExecutionLimits {
+        max_child_processes: 1,
+        mutation_deadline: Duration::from_secs(1),
+        ..limits()
+    });
+    let token = harness.snapshot_token().await;
+    let baseline = harness.count("rev-parse");
+
+    // One long read holds the only child slot; the mutation's root probe can
+    // never run, so the deadline expires before any mutating command.
+    let held = spawn_read(ext.clone(), "git.log", log_request("s0", 1));
+    wait_until(
+        || harness.count("rev-parse") > baseline,
+        "the read holds the only child slot",
+    )
+    .await;
+
+    let response = ext
+        .handle_command(
+            "git.stage",
+            json!({"session": "s0", "path": "target.txt", "expected_snapshot": token}),
+        )
+        .await
+        .expect("extension answers");
+    assert_eq!(response["state"], "unavailable", "got {response}");
+    assert_eq!(response["reason"], "timeout", "got {response}");
+    assert_eq!(
+        harness.count("add"),
+        0,
+        "a deadline before the command must report a refusal, not an attempt"
+    );
+
+    harness.release();
+    let _ = held.await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_command_deadline_reports_an_unconfirmed_attempt() {
+    let harness = Harness::new(&["s0"]).with_block("add").with_status_xy(".M");
+    let ext = harness.extension(GitExecutionLimits {
+        mutation_deadline: Duration::from_secs(1),
+        ..limits()
+    });
+    let token = harness.snapshot_token().await;
+
+    let started = Instant::now();
+    let response = ext
+        .handle_command(
+            "git.stage",
+            json!({"session": "s0", "path": "target.txt", "expected_snapshot": token}),
+        )
+        .await
+        .expect("extension answers");
+    let elapsed = started.elapsed();
+
+    assert_eq!(response["state"], "failed", "got {response}");
+    let message = response["message"].as_str().unwrap_or_default();
+    assert!(
+        message.contains("unknown"),
+        "the outcome must be reported as unknown: {message}"
+    );
+    assert!(
+        !message.contains("nothing was applied"),
+        "a terminated command must not claim nothing changed: {message}"
+    );
+    assert!(
+        response.get("snapshot").is_none(),
+        "no post-attempt state can be read after the deadline: {response}"
+    );
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "the mutation must stop at its deadline, took {elapsed:?}"
+    );
+    assert!(
+        harness.count("add") >= 1,
+        "the mutating command did run before the deadline"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deadline_terminated_commit_is_not_replayed() {
+    let harness = Harness::new(&["s0"])
+        .with_block("commit")
+        .with_status_xy("M.");
+    let ext = harness.extension(GitExecutionLimits {
+        mutation_deadline: Duration::from_secs(1),
+        ..limits()
+    });
+    let token = harness.snapshot_token().await;
+    let request = json!({
+        "session": "s0",
+        "message": "feat: unconfirmed",
+        "expected_snapshot": token,
+        "request_id": "commit-1",
+    });
+
+    let first = ext
+        .handle_command("git.create-commit", request.clone())
+        .await
+        .expect("extension answers");
+    assert_eq!(first["state"], "failed", "got {first}");
+    let second = ext
+        .handle_command("git.create-commit", request)
+        .await
+        .expect("extension answers");
+    assert_eq!(second["state"], "failed", "got {second}");
+
+    assert_eq!(
+        harness.count("commit"),
+        2,
+        "an unconfirmed attempt must be retried, not replayed from a cache: {:?}",
+        harness.invocations()
+    );
 }

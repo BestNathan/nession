@@ -170,6 +170,13 @@ pub struct GitCmd {
     /// Cached `git --version` answer for this command's execution context
     /// (#4456). `None` probes on every call, as before.
     availability: Option<Arc<GitAvailabilityCache>>,
+    /// The resolved work-tree root once the readiness probe has it (#4456).
+    ///
+    /// The per-worktree read bound is keyed on the real work tree, not on the
+    /// Session's raw cwd: two Sessions (or one Session after a `cd`) inside the
+    /// same repository must share the two read slots. Before root resolution —
+    /// the cheap identity probe itself — the cwd is the only key available.
+    worktree_root: Option<PathBuf>,
 }
 
 /// One completed git invocation.
@@ -201,7 +208,15 @@ impl GitCmd {
             environment: BTreeMap::new(),
             operation: None,
             availability: None,
+            worktree_root: None,
         }
+    }
+
+    /// Bind this command to the resolved work tree, so the per-worktree read
+    /// slots follow the repository rather than the raw Session cwd (#4456).
+    pub fn with_worktree_root(mut self, root: impl Into<PathBuf>) -> Self {
+        self.worktree_root = Some(root.into());
+        self
     }
 
     /// Attach the operation whose deadline every subprocess of this command
@@ -292,6 +307,14 @@ impl GitCmd {
                         forms.join(" or ")
                     );
                 }
+                // `branch` is the one form with no legitimate trailing
+                // argument: anything after `--show-current` is outside the
+                // enumerated read surface and fails closed (#4456 review).
+                if subcommand == "branch" && args.len() != 2 {
+                    anyhow::bail!(
+                        "refusing `git branch` with trailing arguments: only `git branch --show-current` is a read here"
+                    );
+                }
             }
 
             if subcommand == "hash-object"
@@ -380,9 +403,10 @@ impl GitCmd {
         // to the same operation budget as the child itself (#4456). A read
         // holds a per-worktree slot while it runs; a mutation does not, so its
         // ordering cannot be starved by read concurrency.
+        let resource = self.worktree_root.as_deref().unwrap_or(&self.workdir);
         let (deadline, _slot) = match &self.operation {
             Some(operation) => {
-                let slot = operation.acquire_child(&self.workdir).await?;
+                let slot = operation.acquire_child(resource).await?;
                 (operation.deadline(), Some(slot))
             }
             None => (Instant::now() + self.timeout, None),
@@ -696,6 +720,10 @@ mod tests {
             vec!["branch", "-D", "main"],
             vec!["branch", "--delete", "main"],
             vec!["branch", "-m", "old", "new"],
+            // Only the exact read form is enumerated; trailing arguments are
+            // outside the read surface (#4456 review).
+            vec!["branch", "--show-current", "--force"],
+            vec!["branch", "--show-current", "extra"],
         ] {
             assert!(guard(&args).is_err(), "expected {args:?} to be refused");
         }

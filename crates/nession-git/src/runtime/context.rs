@@ -106,7 +106,10 @@ async fn read_upstream(cmd: &GitCmd, branch: &str) -> Result<Option<String>> {
             &[
                 "for-each-ref",
                 "--count=1",
-                "--format=%(refname:short)%09%(upstream:short)",
+                // Full refnames: with a tag sharing the branch name, the short
+                // spelling can be `heads/foo`, and comparing it to `foo` would
+                // silently drop a real upstream (#4456 review).
+                "--format=%(refname)%09%(upstream:short)",
                 &reference,
             ],
             MAX_LINE_BYTES,
@@ -116,7 +119,7 @@ async fn read_upstream(cmd: &GitCmd, branch: &str) -> Result<Option<String>> {
     let Some((name, upstream)) = text.trim_end().split_once('\t') else {
         return Ok(None);
     };
-    if name != branch || upstream.is_empty() {
+    if name != reference || upstream.is_empty() {
         return Ok(None);
     }
     Ok(Some(upstream.to_string()))
@@ -287,6 +290,41 @@ mod tests {
             .unwrap();
         assert_eq!(context.branch.as_deref(), Some("main"));
         assert_eq!(context.upstream, None);
+    }
+
+    #[tokio::test]
+    async fn a_same_named_tag_does_not_hide_the_upstream() {
+        let dir = repository();
+        git(
+            dir.path(),
+            &[
+                "remote",
+                "add",
+                "origin",
+                "https://github.com/acme/repo.git",
+            ],
+        );
+        git(dir.path(), &["checkout", "-q", "-b", "foo"]);
+        git(dir.path(), &["tag", "foo"]);
+        git(
+            dir.path(),
+            &["update-ref", "refs/remotes/origin/foo", "HEAD"],
+        );
+        git(
+            dir.path(),
+            &["branch", "--set-upstream-to=origin/foo", "foo"],
+        );
+
+        let context = read(&GitCmd::new("git", dir.path()))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(context.branch.as_deref(), Some("foo"));
+        assert_eq!(
+            context.upstream.as_deref(),
+            Some("origin/foo"),
+            "a same-named tag must not be mistaken for the branch"
+        );
     }
 
     #[tokio::test]

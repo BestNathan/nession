@@ -68,6 +68,15 @@ pub(crate) struct AvailabilityKey {
 }
 
 impl AvailabilityKey {
+    /// Whether two keys describe the same binary/context, regardless of the
+    /// binary's current filesystem signature. A failed probe evicts this whole
+    /// context, because the signature may be exactly what changed.
+    fn same_context(&self, other: &Self) -> bool {
+        self.bin == other.bin
+            && self.workdir == other.workdir
+            && self.environment == other.environment
+    }
+
     pub(crate) fn new(bin: &str, workdir: &Path, environment: &BTreeMap<String, String>) -> Self {
         Self {
             bin: bin.to_string(),
@@ -135,7 +144,10 @@ impl GitAvailabilityCache {
                 if error.downcast_ref::<GitExecutionError>().is_some() {
                     Err(error)
                 } else {
-                    self.forget(&key);
+                    // The binary signature can be the thing that changed, so
+                    // the failed key need not equal the previously cached one.
+                    // Evict the whole binary/context, not just this spelling.
+                    self.forget_context(&key);
                     Ok(false)
                 }
             }
@@ -169,12 +181,24 @@ impl GitAvailabilityCache {
         state.order.push_back(key);
     }
 
-    fn forget(&self, key: &AvailabilityKey) {
+    fn forget_context(&self, key: &AvailabilityKey) {
         let mut state = self
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.entries.remove(key);
+        state
+            .entries
+            .retain(|candidate, ()| !candidate.same_context(key));
+        state.order.retain(|candidate| !candidate.same_context(key));
+    }
+
+    #[cfg(test)]
+    fn cached_entries(&self) -> usize {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .len()
     }
 }
 
@@ -249,10 +273,14 @@ mod tests {
         let cmd = GitCmd::new(bin.to_string_lossy(), dir.path());
         assert!(cache.ensure_available(&cmd).await.unwrap());
 
+        assert_eq!(cache.cached_entries(), 1);
         // The binary disappears; the next probe must plan for failure instead
         // of answering from a success it can no longer prove.
         std::fs::remove_file(&bin).unwrap();
         assert!(!cache.ensure_available(&cmd).await.unwrap());
+        // The signature changed (Some -> None), so the old success's key no
+        // longer matches; the failure must still evict that context.
+        assert_eq!(cache.cached_entries(), 0);
         // A missing executable cannot append to the log, so the count stays at
         // one; the important assertion is that the cache answered `false`.
         assert_eq!(probe_count(&log), 1);

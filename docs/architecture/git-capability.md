@@ -73,7 +73,13 @@ The identity path is deliberately status-free (#4456): resolving which GitHub
 repository a Session addresses must not pay for a full working-tree scan. A
 detached HEAD has no branch/upstream; an unborn branch has a branch and no
 upstream; a branch without a configured upstream answers `None` rather than a
-guessed value.
+guessed value. The upstream query compares the **full** refname, so a tag that
+shares the branch name cannot hide a configured upstream.
+
+`branch --show-current` requires Git ≥ 2.22 (2019); the Agent packages a
+current Git. On an older host the identity read answers `client_unavailable`
+while the local capability continues to work from `status --porcelain=v2`; such
+a host needs a Git upgrade.
 
 Remote selection: the current branch's upstream remote if it is a valid GitHub
 remote → `origin` if valid → the sole valid GitHub remote → otherwise a typed
@@ -167,8 +173,10 @@ support and per-host credentials are explicit future work.
   cleanup; a subprocess gets the remaining budget, never a fresh one. A read
   that cannot finish answers `unavailable/timeout`; a mutation terminated at
   the deadline reports an **unconfirmed attempt**, never "unchanged".
-- Process bounds: Agent total 8 children, 2 concurrent reads per resolved
-  execution/worktree, 32 outstanding operations (`[git]` in the Agent config).
+- Process bounds: Agent total 8 children, 2 concurrent reads per **resolved
+  work-tree root** (the bound follows the repository, so two Session cwds
+  inside one worktree share it), 32 outstanding operations (`[git]` in the
+  Agent config).
   Reads take a worktree slot then a global slot; mutations take only the global
   slot because their repository lock already orders them. Every permit is
   RAII-settled on success, error, timeout, cancellation and disconnect.

@@ -35,6 +35,19 @@ pub enum MutationFailure {
         message: String,
         state: Option<SnapshotState>,
     },
+    /// The mutating command was started and terminated at the operation
+    /// deadline. Whether it applied is unknown, and the post-attempt state
+    /// could not be read within that deadline.
+    ///
+    /// This is deliberately not replayable: if the command did land, a retry
+    /// fails its snapshot precondition (`repository_changed`) instead of
+    /// duplicating the commit; if it did not, the retry can proceed. Replaying
+    /// a stored "unconfirmed" answer would make the operation unretryable
+    /// without telling the user anything more.
+    Unconfirmed {
+        message: String,
+        state: Option<SnapshotState>,
+    },
     /// Commit could not determine the author identity.
     MissingIdentity(String),
 }
@@ -53,13 +66,26 @@ impl MutationFailure {
                 truncated_bytes: state.truncated_bytes,
             },
             Self::Refused(message) => GitMutationResponseV1::Refused { message },
-            Self::Failed { message, state } => GitMutationResponseV1::Failed {
-                message,
-                snapshot: state.as_ref().map(|state| state.snapshot.clone()),
-                status: state.map(|state| state.status),
-            },
+            Self::Failed { message, state } | Self::Unconfirmed { message, state } => {
+                GitMutationResponseV1::Failed {
+                    message,
+                    snapshot: state.as_ref().map(|state| state.snapshot.clone()),
+                    status: state.map(|state| state.status),
+                }
+            }
             Self::MissingIdentity(message) => GitMutationResponseV1::MissingIdentity { message },
         }
+    }
+
+    /// Whether this outcome may be replayed for the same commit request id.
+    ///
+    /// An attempt that reached Git is replayed so a lost response cannot
+    /// repeat it; a deadline-truncated attempt is **not**, because its outcome
+    /// is unknown and a retry is both safe (the snapshot precondition protects
+    /// the landed case) and necessary (the user must be able to learn what is
+    /// true now).
+    pub fn should_replay(&self) -> bool {
+        matches!(self, Self::Failed { .. } | Self::MissingIdentity(_))
     }
 }
 
@@ -313,11 +339,15 @@ async fn mutation_command_failure(
         Some(execution) if execution.ran_nothing() => {
             MutationFailure::Refused(format!("{execution}; nothing was applied."))
         }
-        Some(_) => MutationFailure::Failed {
+        Some(_) => MutationFailure::Unconfirmed {
             message: format!(
                 "The {operation} command was terminated at the git operation deadline. Whether it \
-                 was applied is unknown; the repository state is being reconciled. ({error})"
+                 was applied is unknown, and the post-attempt state could not be read within the \
+                 deadline. Refresh the change list before retrying."
             ),
+            // This read shares the expired operation, so it normally answers
+            // nothing. Keeping it lets an implementation with remaining budget
+            // still return the truth; it must not be promised in the message.
             state: reconcile(cmd, root).await,
         },
         None => MutationFailure::Failed {

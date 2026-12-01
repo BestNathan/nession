@@ -29,6 +29,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use futures_util::future::{BoxFuture, Shared, WeakShared};
@@ -41,6 +42,7 @@ pub const MAX_IN_FLIGHT_READS: usize = 128;
 #[derive(Default)]
 pub struct ReadCoalescer {
     flights: Mutex<HashMap<String, WeakShared<BoxFuture<'static, Value>>>>,
+    joined: AtomicU64,
 }
 
 enum Role {
@@ -91,7 +93,10 @@ impl ReadCoalescer {
         };
 
         match role {
-            Role::Join(shared) => shared.await,
+            Role::Join(shared) => {
+                self.joined.fetch_add(1, Ordering::Relaxed);
+                shared.await
+            }
             Role::Produce { shared, tracked } => {
                 let value = shared.await;
                 if tracked {
@@ -104,6 +109,11 @@ impl ReadCoalescer {
                 value
             }
         }
+    }
+
+    /// How many callers have joined an in-flight read instead of executing.
+    pub fn joined(&self) -> u64 {
+        self.joined.load(Ordering::Relaxed)
     }
 
     /// How many read groups are currently in flight.
@@ -183,6 +193,7 @@ mod tests {
             assert_eq!(task.await.unwrap()["answer"], 1);
         }
         assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(coalescer.joined(), 7);
         assert_eq!(coalescer.in_flight(), 0);
     }
 

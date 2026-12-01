@@ -314,6 +314,12 @@ impl GitAgentExtension {
         self.execution.stats()
     }
 
+    /// How many identical reads have shared an execution instead of starting
+    /// one of their own. Observability for budget tests and telemetry (#4459).
+    pub fn coalesced_reads(&self) -> u64 {
+        self.reads.joined()
+    }
+
     /// The per-repository lock, created on first use and forgotten once no
     /// mutation holds it.
     fn repository_lock(&self, root: &Path) -> Arc<tokio::sync::Mutex<()>> {
@@ -443,7 +449,7 @@ impl GitAgentExtension {
             .map_err(GitFailure::from)?;
         let prepared = self.prepare(session).await?;
         let cmd = prepared.command(Arc::new(operation));
-        let root = ready(&cmd).await?;
+        let (cmd, root) = ready(cmd).await?;
         let lock = self.repository_lock(&root);
         let guard = lock.lock_owned().await;
         Ok((cmd, root, guard))
@@ -473,6 +479,10 @@ impl GitAgentExtension {
 
     /// Create a commit, replaying a repeated `request_id` instead of repeating
     /// the commit.
+    ///
+    /// A retry refused by admission (`busy`) has not run anything and does not
+    /// consume the id: the same id may be submitted again once capacity
+    /// returns.
     async fn create_commit_operation(&self, request: CreateCommitRequestV1) -> Value {
         let operation = match self.execution.begin(GitOperationKind::Mutation) {
             Ok(operation) => Arc::new(operation),
@@ -495,8 +505,8 @@ impl GitAgentExtension {
             }
         };
         let cmd = prepared.command(operation);
-        let root = match ready(&cmd).await {
-            Ok(root) => root,
+        let (cmd, root) = match ready(cmd).await {
+            Ok(ready) => ready,
             Err(failure) => {
                 return serde_json::to_value(
                     GitMutationResponseV1::<CreateCommitOkV1>::from_failure(failure),
@@ -522,38 +532,35 @@ impl GitAgentExtension {
             return previous;
         }
 
-        let response: CreateCommitResponseV1 =
-            match mutate::create_commit(&cmd, &root, &request.message, &request.expected_snapshot)
-                .await
-            {
-                Ok(applied) => GitMutationResponseV1::Ok {
-                    data: CreateCommitOkV1 {
-                        commit: applied.commit,
-                        state: applied.state.into(),
-                    },
-                },
-                Err(failure) => failure.into_response(),
-            };
-
+        let outcome =
+            mutate::create_commit(&cmd, &root, &request.message, &request.expected_snapshot).await;
         // A refusal before Git ran is not an outcome to replay: the caller may
         // legitimately fix its state and retry with the same id. An attempt that
-        // reached Git is, because a lost response must not repeat it.
+        // reached Git is, because a lost response must not repeat it — except a
+        // deadline-truncated attempt, whose outcome is unknown (see
+        // `MutationFailure::Unconfirmed`).
+        let replayable = match &outcome {
+            Ok(_) => true,
+            Err(failure) => failure.should_replay(),
+        };
+        let response: CreateCommitResponseV1 = match outcome {
+            Ok(applied) => GitMutationResponseV1::Ok {
+                data: CreateCommitOkV1 {
+                    commit: applied.commit,
+                    state: applied.state.into(),
+                },
+            },
+            Err(failure) => failure.into_response(),
+        };
+
         let value = match serde_json::to_value(&response) {
             Ok(value) => value,
             Err(err) => {
                 return serde_json::json!({ "state": "failed", "message": err.to_string() });
             }
         };
-        match &response {
-            GitMutationResponseV1::Ok { .. }
-            | GitMutationResponseV1::Failed { .. }
-            | GitMutationResponseV1::MissingIdentity { .. } => {
-                self.remember_commit(key, value.clone());
-            }
-            GitMutationResponseV1::RepositoryChanged { .. }
-            | GitMutationResponseV1::Refused { .. }
-            | GitMutationResponseV1::Unavailable { .. }
-            | GitMutationResponseV1::NotARepository { .. } => {}
+        if replayable {
+            self.remember_commit(key, value.clone());
         }
         value
     }
@@ -766,7 +773,7 @@ impl GitAgentExtension {
 // from the extension borrow. They use no provider state beyond the command.
 
 /// The readiness probe every operation shares.
-async fn ready(cmd: &GitCmd) -> Result<PathBuf, GitFailure> {
+async fn ready(cmd: GitCmd) -> Result<(GitCmd, PathBuf), GitFailure> {
     match cmd.ensure_available().await {
         Ok(true) => {}
         Ok(false) => {
@@ -778,7 +785,10 @@ async fn ready(cmd: &GitCmd) -> Result<PathBuf, GitFailure> {
         Err(error) => return Err(GitFailure::from(error)),
     }
     match cmd.resolve_root().await {
-        Ok(Some(root)) => Ok(root),
+        // Rebind the command to the real work tree: from here on the
+        // per-worktree read slots are shared by every Session inside this
+        // repository, not by each raw cwd string (#4456 review).
+        Ok(Some(root)) => Ok((cmd.with_worktree_root(root.clone()), root)),
         Ok(None) => Err(GitFailure::NotARepository {
             message: "This Session's working directory is not a git repository.".to_string(),
         }),
@@ -787,7 +797,7 @@ async fn ready(cmd: &GitCmd) -> Result<PathBuf, GitFailure> {
 }
 
 async fn read_status(cmd: GitCmd, _request: StatusRequestV1) -> Result<StatusOkV1, GitFailure> {
-    let root = ready(&cmd).await?;
+    let (cmd, root) = ready(cmd).await?;
     let out = cmd
         .run(
             &["status", "--porcelain=v2", "--branch", "-z"],
@@ -816,7 +826,7 @@ async fn read_status(cmd: GitCmd, _request: StatusRequestV1) -> Result<StatusOkV
 
 /// v2: the listing plus the snapshot it describes, from one observation.
 async fn read_status_v2(cmd: GitCmd, _request: StatusRequestV2) -> Result<StatusOkV2, GitFailure> {
-    let root = ready(&cmd).await?;
+    let (cmd, root) = ready(cmd).await?;
     let state = snapshot::read(&cmd, &root).await?;
     Ok(StatusOkV2 {
         status: state.status,
@@ -828,7 +838,7 @@ async fn read_status_v2(cmd: GitCmd, _request: StatusRequestV2) -> Result<Status
 }
 
 async fn read_diff(cmd: GitCmd, request: DiffRequestV1) -> Result<DiffOkV1, GitFailure> {
-    ready(&cmd).await?;
+    let (cmd, _root) = ready(cmd).await?;
     Ok(DiffOkV1 {
         diff: diff::file_diff(&cmd, &request.path, request.commit.as_deref()).await?,
     })
@@ -840,7 +850,7 @@ async fn read_diff(cmd: GitCmd, request: DiffRequestV1) -> Result<DiffOkV1, GitF
 /// than the bytes the client sees. The reverse order would let a token describe
 /// a state newer than the reviewed patch.
 async fn read_diff_v2(cmd: GitCmd, request: DiffRequestV2) -> Result<DiffOkV2, GitFailure> {
-    let root = ready(&cmd).await?;
+    let (cmd, root) = ready(cmd).await?;
     let state = snapshot::read(&cmd, &root).await?;
     Ok(DiffOkV2 {
         diff: diff::file_diff_scoped(&cmd, &request.path, &request.source).await?,
@@ -854,7 +864,7 @@ async fn read_diff_v2(cmd: GitCmd, request: DiffRequestV2) -> Result<DiffOkV2, G
 /// not scan the working tree and carries no snapshot token. The three mutable
 /// sources keep the v2 precondition: the snapshot is read before the patch.
 async fn read_diff_v3(cmd: GitCmd, request: DiffRequestV3) -> Result<DiffOkV3, GitFailure> {
-    let root = ready(&cmd).await?;
+    let (cmd, root) = ready(cmd).await?;
     if matches!(request.source, DiffSourceV2::Commit { .. }) {
         return Ok(DiffOkV3 {
             diff: diff::file_diff_scoped(&cmd, &request.path, &request.source).await?,
@@ -874,7 +884,7 @@ async fn read_diff_v3(cmd: GitCmd, request: DiffRequestV3) -> Result<DiffOkV3, G
 /// against the selected status kind before and after the read, and the
 /// runtime opens it component-by-component without following links.
 async fn read_preview(cmd: GitCmd, request: PreviewRequestV1) -> Result<PreviewOkV1, GitFailure> {
-    let root = ready(&cmd).await?;
+    let (cmd, root) = ready(cmd).await?;
     let preview = match request.want.unwrap_or_default() {
         PreviewWantV1::Text => {
             preview_runtime::file_preview(&cmd, &root, &request.path, request.expected).await?
@@ -893,7 +903,7 @@ async fn read_preview(cmd: GitCmd, request: PreviewRequestV1) -> Result<PreviewO
 /// "give me four". An unusable number is treated as absent, which falls back
 /// to the default.
 async fn read_log(cmd: GitCmd, request: LogRequestV1) -> Result<LogOkV1, GitFailure> {
-    ready(&cmd).await?;
+    let (cmd, _root) = ready(cmd).await?;
     let limit = request.limit.and_then(|n| usize::try_from(n).ok());
     Ok(LogOkV1 {
         history: log::history(&cmd, limit, request.before.as_deref()).await?,
@@ -901,7 +911,7 @@ async fn read_log(cmd: GitCmd, request: LogRequestV1) -> Result<LogOkV1, GitFail
 }
 
 async fn read_commit(cmd: GitCmd, request: CommitRequestV1) -> Result<CommitOkV1, GitFailure> {
-    ready(&cmd).await?;
+    let (cmd, _root) = ready(cmd).await?;
     Ok(CommitOkV1 {
         commit: commit::commit_detail(&cmd, &request.oid).await?,
     })
@@ -912,7 +922,7 @@ async fn read_branches(
     cmd: GitCmd,
     request: BranchesRequestV1,
 ) -> Result<BranchesOkV1, GitFailure> {
-    ready(&cmd).await?;
+    let (cmd, _root) = ready(cmd).await?;
     let limit = request.limit.and_then(|n| usize::try_from(n).ok());
     Ok(BranchesOkV1 {
         branches: branches::branches(&cmd, limit).await?,
@@ -924,7 +934,7 @@ async fn read_worktrees(
     cmd: GitCmd,
     _request: WorktreesRequestV1,
 ) -> Result<WorktreesOkV1, GitFailure> {
-    let root = ready(&cmd).await?;
+    let (cmd, root) = ready(cmd).await?;
     Ok(WorktreesOkV1 {
         worktrees: worktrees::worktrees(&cmd, &root).await?,
     })
@@ -934,7 +944,7 @@ async fn read_worktrees(
 /// not the listing (#826: entering the Workspace from a Peek preserves
 /// repo/worktree context without re-fetching the status).
 async fn read_root(cmd: GitCmd, _request: RootRequestV1) -> Result<RootOkV1, GitFailure> {
-    let root = ready(&cmd).await?;
+    let (_, root) = ready(cmd).await?;
     Ok(RootOkV1 {
         root: root.to_string_lossy().to_string(),
     })

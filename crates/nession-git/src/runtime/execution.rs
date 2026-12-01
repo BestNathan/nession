@@ -223,6 +223,8 @@ pub struct GitExecutionStats {
     pub children_in_use: usize,
     pub maximum_outstanding_operations: usize,
     pub outstanding_operations: usize,
+    /// Operations currently blocked waiting for a process slot.
+    pub waiting_operations: usize,
     pub timed_out_operations: u64,
     pub overloaded_operations: u64,
 }
@@ -236,6 +238,7 @@ pub struct GitExecutionManager {
     /// Weak values so a worktree's semaphore disappears once no operation is
     /// using it; the table only remembers recently active worktrees.
     worktree_reads: Mutex<HashMap<PathBuf, Weak<Semaphore>>>,
+    waiting_operations: AtomicU64,
     timed_out_operations: AtomicU64,
     overloaded_operations: AtomicU64,
 }
@@ -248,6 +251,7 @@ impl GitExecutionManager {
             children: Arc::new(Semaphore::new(limits.max_child_processes)),
             limits,
             worktree_reads: Mutex::new(HashMap::new()),
+            waiting_operations: AtomicU64::new(0),
             timed_out_operations: AtomicU64::new(0),
             overloaded_operations: AtomicU64::new(0),
         })
@@ -296,6 +300,8 @@ impl GitExecutionManager {
                 .limits
                 .max_outstanding_operations
                 .saturating_sub(self.outstanding.available_permits()),
+            waiting_operations: usize::try_from(self.waiting_operations.load(Ordering::Relaxed))
+                .unwrap_or(usize::MAX),
             timed_out_operations: self.timed_out_operations.load(Ordering::Relaxed),
             overloaded_operations: self.overloaded_operations.load(Ordering::Relaxed),
         }
@@ -307,14 +313,26 @@ impl GitExecutionManager {
         deadline: Instant,
     ) -> Result<OwnedSemaphorePermit, GitExecutionError> {
         let semaphore = self.worktree_read_semaphore(workdir);
-        acquire_before(&semaphore, deadline, &self.timed_out_operations).await
+        acquire_before(
+            &semaphore,
+            deadline,
+            &self.timed_out_operations,
+            &self.waiting_operations,
+        )
+        .await
     }
 
     async fn acquire_child_slot(
         &self,
         deadline: Instant,
     ) -> Result<OwnedSemaphorePermit, GitExecutionError> {
-        acquire_before(&self.children, deadline, &self.timed_out_operations).await
+        acquire_before(
+            &self.children,
+            deadline,
+            &self.timed_out_operations,
+            &self.waiting_operations,
+        )
+        .await
     }
 
     fn worktree_read_semaphore(&self, workdir: &Path) -> Arc<Semaphore> {
@@ -340,7 +358,9 @@ async fn acquire_before(
     semaphore: &Arc<Semaphore>,
     deadline: Instant,
     timed_out: &AtomicU64,
+    waiting: &AtomicU64,
 ) -> Result<OwnedSemaphorePermit, GitExecutionError> {
+    let _waiting = WaitingGuard::new(waiting);
     match tokio::time::timeout_at(deadline, Arc::clone(semaphore).acquire_owned()).await {
         Ok(Ok(permit)) => Ok(permit),
         // The semaphore is never closed by this owner; treating a close as a
@@ -375,6 +395,26 @@ impl From<GitExecutionError> for GitFailure {
             reason: error.reason().to_string(),
             message: error.to_string(),
         }
+    }
+}
+
+/// Counts one operation blocked on a process slot for as long as it waits.
+///
+/// This is the deterministic signal budget tests use instead of a fixed sleep:
+/// once every admitted operation is accounted for as running or waiting, the
+/// concurrency bound is observable rather than inferred from timing.
+struct WaitingGuard<'a>(&'a AtomicU64);
+
+impl<'a> WaitingGuard<'a> {
+    fn new(counter: &'a AtomicU64) -> Self {
+        counter.fetch_add(1, Ordering::Relaxed);
+        Self(counter)
+    }
+}
+
+impl Drop for WaitingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
     }
 }
 
