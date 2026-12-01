@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 46690050679,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "feat/4825-per-agent-mcp-compat",
+    "target_sha": "e74ce77f2d01f71625e7f27c9755d033300b670c",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/46690050679",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "269bbdb7589b421c49544a5ba8e1a5d4fee061e2c1bb8a3204516ea15391155e"
+  },
+  "record": "runs/2026-12-01/46690050679-1/scenario/terminal-attach-resume-2.json",
+  "execution_id": "edbf42f855d13a7a4a874718cb4c3c383d08ccf4db1e7cbf74002b5789531a26"
+}
