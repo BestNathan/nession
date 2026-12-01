@@ -42,6 +42,19 @@ impl std::fmt::Display for ConnectionGeneration {
     }
 }
 
+/// Why a generation-fenced command was not dispatched (`#4825`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum GenerationSendError {
+    /// The Agent has no current control connection, or the command could not
+    /// be inserted for delivery.
+    #[error("the Agent has no control connection that could carry this command")]
+    NoConnection,
+    /// The connection generation that produced the capability fact has been
+    /// superseded. The command must not execute against a newer registration.
+    #[error("the capability registration generation was superseded")]
+    Superseded,
+}
+
 /// The connection currently serving an agent's control channel.
 struct ActiveControl {
     generation: ConnectionGeneration,
@@ -703,13 +716,59 @@ impl CommandBroker {
             "CommandBroker: send_command called for agent {} msg_type {} req {}",
             agent_id, msg_type, request_id
         );
+        match self
+            .send_command_inner(agent_id, None, msg_type, request_id, payload)
+            .await
+        {
+            Ok(receiver) => receiver,
+            Err(refusal) => {
+                warn!(
+                    "CommandBroker: cannot deliver {} to agent {}: {}",
+                    msg_type, agent_id, refusal
+                );
+                // The caller observes the same closed reply a disconnected
+                // agent produces.
+                let (tx, rx) = oneshot::channel();
+                drop(tx);
+                rx
+            }
+        }
+    }
+
+    /// Send one command only while `generation` still owns the Agent's control
+    /// connection (`#4825`).
+    ///
+    /// The capability check that chose this target and the dispatch are
+    /// separate steps. This method re-reads the current owner under the same
+    /// lock that inserts the pending command, so a reconnect between them is a
+    /// typed refusal instead of execution against a superseded registration.
+    pub async fn send_command_for_generation(
+        &self,
+        agent_id: &str,
+        generation: ConnectionGeneration,
+        msg_type: &str,
+        request_id: &str,
+        payload: serde_json::Value,
+    ) -> Result<oneshot::Receiver<serde_json::Value>, GenerationSendError> {
+        self.send_command_inner(agent_id, Some(generation), msg_type, request_id, payload)
+            .await
+    }
+
+    async fn send_command_inner(
+        &self,
+        agent_id: &str,
+        pinned_generation: Option<ConnectionGeneration>,
+        msg_type: &str,
+        request_id: &str,
+        payload: serde_json::Value,
+    ) -> Result<oneshot::Receiver<serde_json::Value>, GenerationSendError> {
         let (tx, rx) = oneshot::channel();
 
         let mut agents = self.agents.write().await;
         let Some(agent) = agents.get_mut(agent_id) else {
             warn!("CommandBroker: agent {} not found in registry", agent_id);
             drop(tx);
-            return rx;
+            return Err(GenerationSendError::NoConnection);
         };
         // Taken here, under the same lock as the check, so the sender that is
         // used below is the one that passed it. A record with no owner is an
@@ -726,8 +785,19 @@ impl CommandBroker {
                 agent_id, msg_type
             );
             drop(tx);
-            return rx;
+            return Err(GenerationSendError::NoConnection);
         };
+        if let Some(pinned) = pinned_generation {
+            if agent.high_water_generation > pinned || generation != pinned {
+                warn!(
+                    "CommandBroker: refusing {} to agent {} — the capability generation {} was \
+                     superseded by {}",
+                    msg_type, agent_id, pinned, generation
+                );
+                drop(tx);
+                return Err(GenerationSendError::Superseded);
+            }
+        }
         info!("CommandBroker: found agent {} in registry", agent_id);
 
         // A waiter whose receiver is gone has been cancelled: its handler task
@@ -747,7 +817,7 @@ impl CommandBroker {
             // same closed reply a disconnected agent produces, and the bound is
             // what keeps a silent agent from growing the map without limit.
             drop(tx);
-            return rx;
+            return Err(GenerationSendError::NoConnection);
         }
 
         // A reused request id is a replacement, not a second waiter: settle the
@@ -784,7 +854,7 @@ impl CommandBroker {
                 warn!("CommandBroker: failed to serialize command: {}", e);
                 agent.pending_commands.remove(request_id);
                 self.pending_counters.note(PendingOutcome::DeliveryFailed);
-                return rx;
+                return Err(GenerationSendError::NoConnection);
             }
         };
 
@@ -828,7 +898,7 @@ impl CommandBroker {
             self.revoke_pending(agent_id, request_id).await;
         }
 
-        rx
+        Ok(rx)
     }
 
     /// Take back a command that this call inserted, so its waiter fails now
@@ -1621,5 +1691,75 @@ mod tests {
             "terminal pending outcomes must be counted: {names:?}"
         );
         nession_runtime::metrics::set_sink(None);
+    }
+
+    /// `#4825`: the capability check that chose a target and the dispatch are
+    /// separate steps. A reconnect between them must be a typed refusal, not a
+    /// command executed against the wrong registration fact.
+    #[tokio::test]
+    async fn a_superseded_capability_generation_is_refused_before_dispatch() {
+        let broker = CommandBroker::new();
+        let stale = broker.new_connection_generation();
+        let (stale_sender, mut stale_rx) = WsMessageSender::new();
+        broker.claim_agent("a1", stale, stale_sender).await;
+        let fresh = broker.new_connection_generation();
+        let (fresh_sender, mut fresh_rx) = WsMessageSender::new();
+        broker.claim_agent("a1", fresh, fresh_sender).await;
+
+        let refusal = broker
+            .send_command_for_generation("a1", stale, "agent.mcp.tool.call", "req-stale", json!({}))
+            .await
+            .expect_err("a superseded generation must not dispatch");
+        assert_eq!(refusal, GenerationSendError::Superseded);
+        assert!(
+            fresh_rx.try_recv().is_err(),
+            "a refused dispatch must not reach the current connection"
+        );
+        assert!(stale_rx.try_recv().is_err());
+        // No pending entry was promised for a command that was never sent.
+        assert_eq!(broker.pending_snapshot("a1").await.0, 0);
+    }
+
+    #[tokio::test]
+    async fn a_matching_capability_generation_dispatches_and_can_be_answered() {
+        let broker = CommandBroker::new();
+        let generation = broker.new_connection_generation();
+        let (sender, mut rx) = WsMessageSender::new();
+        broker.claim_agent("a1", generation, sender).await;
+
+        let reply = broker
+            .send_command_for_generation(
+                "a1",
+                generation,
+                "agent.mcp.tool.call",
+                "req-ok",
+                json!({ "tool": "fixture" }),
+            )
+            .await
+            .expect("the owning generation dispatches");
+        assert!(rx.try_recv().is_ok(), "the command reaches its owner");
+        assert!(
+            broker
+                .resolve_command("a1", "req-ok", json!({ "success": true }))
+                .await
+        );
+        assert_eq!(reply.await.expect("reply")["success"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn a_capability_generation_without_a_connection_is_refused() {
+        let broker = CommandBroker::new();
+        let generation = broker.new_connection_generation();
+        let refusal = broker
+            .send_command_for_generation(
+                "a1",
+                generation,
+                "agent.mcp.tool.call",
+                "req-none",
+                json!({}),
+            )
+            .await
+            .expect_err("no connection");
+        assert_eq!(refusal, GenerationSendError::NoConnection);
     }
 }

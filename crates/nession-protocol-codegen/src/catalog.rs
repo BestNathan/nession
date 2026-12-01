@@ -2600,6 +2600,12 @@ wires: &["server.info"],
                 decl_of::<nession_protocol::contracts::mcp::v1::McpToolDescriptor>(cfg),
                 decl_of::<nession_protocol::contracts::mcp::v1::McpToolRouting>(cfg),
                 decl_of::<nession_protocol::contracts::mcp::v1::McpSkillAnnouncement>(cfg),
+                // Per-Agent capability evidence (#4825): the standalone or
+                // Agent-embedded host classifies candidates from these rows
+                // before fan-out.
+                decl_of::<nession_protocol::contracts::mcp::v1::McpAgentCapability>(cfg),
+                decl_of::<nession_protocol::contracts::mcp::v1::McpToolCapability>(cfg),
+                decl_of::<nession_protocol::contracts::mcp::v1::McpToolCapabilityState>(cfg),
             ],
             request: Some((
                 "McpToolsListCall",

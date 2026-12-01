@@ -1,0 +1,14 @@
+schema_version: 1
+issue: 4825
+criterion: SC-03
+stage: staging
+runtime: full-stack-local
+isolation: isolated
+verifiers:
+  - type: runtime
+    entry: verify-search.cjs
+  - type: runtime
+    entry: verify-list.cjs
+  - type: runtime
+    entry: verify-server.cjs
+result_policy: all-pass

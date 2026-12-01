@@ -124,11 +124,14 @@ exactly one of them:
 - `nession_agent_list_sessions` lists one Agent's Sessions only
   (`…/nession_agent_list_sessions.rs:41-44`).
 - A contributed Tool is advertised by the catalog but executed by the Agent the
-  caller names; an offline owning Agent keeps its Tools listed and answers
-  `unavailable`, an unknown Agent or an unadvertised Tool is `not_found`, and
-  there is **never** a cross-Agent fallback
-  (`docs/architecture/mcp.md:384-390`;
-  `crates/nession-server/src/server/extension_tools.rs:198-215`).
+  caller names. An offline owning Agent keeps its Tools listed and answers
+  `unavailable` (`agent_offline`); an unknown Agent is `unavailable`
+  (`agent_unknown`); a Tool the target does not advertise is `unsupported`
+  (`tool_not_advertised`); a different semantic contract is `unsupported`
+  (`tool_contract_incompatible`); a manifest the host cannot validate is
+  `unsupported` (`manifest_unvalidated`). There is **never** a cross-Agent
+  fallback (`docs/architecture/mcp.md:522-572,607-618`;
+  `crates/nession-server/src/server/extension_tools.rs:974-1140`).
 - The same Agent id is a stable handle across hosts: the same Agent answers
   whether you reached it through the Server-embedded endpoint, the Server's
   routed standalone host, or its own embedded endpoint
@@ -156,8 +159,8 @@ Read in this tree: `crates/nession-mcp/src/tools/nession_server_list_agents.rs`,
 `crates/nession-mcp/src/remote.rs`, `docs/architecture/mcp.md`,
 `docs/design/product-model.md`.
 
-Verified against workspace version `1.1.0` (`Cargo.toml:23`), newest observed
-release tag `v1.1.0`. The seventeen baseline Tools are
+Verified against workspace version `1.2.0` (`Cargo.toml:23`), newest observed
+release tag `v1.2.0`. The seventeen baseline Tools are
 `crates/nession-mcp/src/tools/mod.rs:71-89`; additional Tools you see are
 Extension contributions owned by one Agent. The `degraded` status is declared in
 the contract but has no producer in this build — that statement is version-scoped

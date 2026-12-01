@@ -6626,48 +6626,13 @@ core_routes!(agent, msg, responses;
                     let reply = match (agent.mcp_catalog.as_ref(), agent.mcp_tool_context.as_ref()) {
                         (Some(catalog), Some(context)) => {
                             match serde_json::from_value::<McpToolCallPayload>(msg.payload.clone()) {
-                                Ok(call) if call.agent_id == agent.agent_id => {
-                                    let snapshot = catalog.snapshot();
-                                    if !snapshot
-                                        .contributions()
-                                        .iter()
-                                        .any(|tool| tool.name == call.tool)
-                                    {
-                                        McpToolCallReply::failure(
-                                            "not_found",
-                                            format!(
-                                                "this Agent does not advertise contributed Tool `{}`",
-                                                call.tool
-                                            ),
-                                        )
-                                    } else {
-                                        match call.arguments.as_object().cloned() {
-                                            Some(arguments) => {
-                                                match snapshot
-                                                    .call(context, &call.tool, Some(arguments))
-                                                    .await
-                                                {
-                                                    Ok(value) => McpToolCallReply::success(value),
-                                                    Err(error) => McpToolCallReply::failure(
-                                                        error.kind.as_str(),
-                                                        error.message,
-                                                    ),
-                                                }
-                                            }
-                                            None => McpToolCallReply::failure(
-                                                "invalid_argument",
-                                                "`arguments` must be an object",
-                                            ),
-                                        }
-                                    }
-                                }
-                                Ok(call) => McpToolCallReply::failure(
-                                    "invalid_argument",
-                                    format!(
-                                        "this Agent is '{}', not '{}'",
-                                        agent.agent_id, call.agent_id
-                                    ),
-                                ),
+                                Ok(call) => crate::mcp_call::execute_contributed_tool(
+                                    catalog,
+                                    context,
+                                    &agent.agent_id,
+                                    &call,
+                                )
+                                .await,
                                 Err(error) => McpToolCallReply::failure(
                                     "invalid_argument",
                                     format!("the call does not match its contract: {error}"),

@@ -10,6 +10,7 @@ mod full_stack;
 mod handler;
 mod image_build_restart;
 mod mcp;
+mod mcp_release;
 mod offline_grace;
 mod probe_sweep;
 mod registry_boundary;

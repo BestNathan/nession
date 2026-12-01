@@ -16,6 +16,9 @@ impl ConnectionHandler {
         // transition, not as part of it (#3778). Cloned here because the
         // registration consumes other payload fields below.
         let mcp_tool_manifest = payload.mcp_tool_manifest.clone();
+        // Diagnostic only (#4825): compatibility is decided per Tool contract,
+        // never from this string.
+        let software_version = Some(payload.metadata.nession_version.clone());
 
         // A disabled verifier means no-auth mode: accept any agent. A
         // configured token goes through the same constant-time verifier as
@@ -201,12 +204,21 @@ impl ConnectionHandler {
         };
 
         self.agent_registry.register(agent_info).await;
-        // Install this Agent's Extension-contributed MCP Tool manifest (#3778).
-        // A refused manifest does not fail registration: the Agent still serves
-        // its Sessions, but its contributions are not advertised or routed.
-        // The previous valid generation stays live and the reason is logged.
+        // Install this Agent's Extension-contributed MCP Tool manifest (#3778),
+        // fenced by this connection's registration generation (#4825). A
+        // manifest this Server cannot validate does not fail registration: the
+        // Agent still serves its Sessions, while its contributed Tools are
+        // recorded as unvalidated rather than routed from stale facts.
         if let Some(tools) = self.extension_tools.as_ref() {
-            if let Err(error) = tools.set_manifest(&payload.agent_id, mcp_tool_manifest) {
+            if let Err(error) = tools
+                .install_manifest(
+                    &payload.agent_id,
+                    self.connection_generation,
+                    software_version,
+                    mcp_tool_manifest,
+                )
+                .await
+            {
                 tracing::warn!(
                     agent = %payload.agent_id,
                     "MCP Tool manifest refused; keeping the previous valid catalog: {error}"
