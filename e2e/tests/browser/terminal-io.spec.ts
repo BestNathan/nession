@@ -41,6 +41,7 @@ import {
   activateReference as activateFileReference,
   expectEditorAt as expectFileEditorAt,
   expectFilesSurface as expectFilesAt,
+  markEditor as markFileEditor,
   openShell as openFileLinkShell,
   printReference as printFileReference,
   readEditor as readFileEditor,
@@ -1551,6 +1552,35 @@ test.describe('Terminal file references', () => {
     await expectFilesAt(page, expect, 'web');
     await expectFileEditorAt(page, expect, {
       count: 1, line: 7, column: 3, activeLineText: 'target-line-7',
+    });
+    await returnFromFiles(page, expect, 'web');
+    await expect(page.getByTestId('terminal-surface')).toBeVisible();
+  });
+
+  // #3187 SC-04: a second reference to the already-open file at another
+  // location is a view move, not a same-file no-op. The mounted editor must
+  // reposition without being replaced (the Files Web switch guard owns this
+  // boundary; it regressed when #3171 added the selection dedupe).
+  test('Web: re-activating the same file at another location repositions the mounted editor', async ({ page }) => {
+    test.setTimeout(90_000);
+    test.skip(!process.env.CI, 'real stack available in CI only');
+    const runtime = { server_port: E2E_SERVER_PORT, home: E2E_RUN_DIR };
+    seedTerminalFiles(runtime.home);
+    await openFileLinkShell(page, expect, runtime, 'e2e-3187-reposition');
+    await runFileLinkCommand(page, expect, 'cd src/deep');
+    await printFileReference(page, expect, 'target.py:7:3');
+    await activateFileReference(page, 'target.py:7:3');
+    await expectFilesAt(page, expect, 'web');
+    await expectFileEditorAt(page, expect, {
+      count: 1, line: 7, column: 3, activeLineText: 'target-line-7',
+    });
+    await markFileEditor(page);
+    await returnFromFiles(page, expect, 'web');
+
+    await printFileReference(page, expect, 'target.py:3:2');
+    await activateFileReference(page, 'target.py:3:2');
+    await expectFileEditorAt(page, expect, {
+      count: 1, line: 3, column: 2, activeLineText: 'target-line-3', marker: 'original',
     });
     await returnFromFiles(page, expect, 'web');
     await expect(page.getByTestId('terminal-surface')).toBeVisible();
