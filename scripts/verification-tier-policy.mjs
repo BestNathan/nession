@@ -57,8 +57,10 @@ export function assessChangedPaths(paths) {
     // even though it could not affect E2E (#2478). The root `AGENTS.md` is the
     // same kind of instruction metadata and was the remaining omission. Root
     // ignore rules are the same kind of repository metadata and cannot affect
-    // a browser runtime.
-    if (/^(docs\/|\.claude\/|\.gitignore$|AGENTS\.md$|README\.md$|CHANGELOG\.md$|\.github\/[^/]+\.md$)/.test(p)) continue;
+    // a browser runtime. Product Skill bundles under `skills/` are Markdown
+    // instruction content for the Agent-facing Skill surface, the same kind of
+    // metadata as `.claude/`, not a browser runtime or build input (#4852).
+    if (/^(docs\/|skills\/|\.claude\/|\.gitignore$|AGENTS\.md$|README\.md$|CHANGELOG\.md$|\.github\/[^/]+\.md$)/.test(p)) continue;
     if (/^crates\/nession-(agent|server|protocol|common)\//.test(p)) {
       components.add('agent-server-protocol');
     } else if (/^web\//.test(p)) {
@@ -193,6 +195,14 @@ function selfTest() {
   assert.equal(assessChangedPaths(['AGENTS.md']).needsAudit, false);
   assert.deepEqual(assessChangedPaths(['AGENTS.md']).components, []);
   assert.equal(assessChangedPaths(['AGENTS.md']).floor, VERIFICATION_TIERS[0]);
+  // Product Skill bundles are Markdown instruction content, not a browser
+  // runtime or build input; editing them must not force a merged-SHA E2E audit.
+  assert.equal(assessChangedPaths(['skills/nession/SKILL.md']).needsAudit, false);
+  assert.deepEqual(assessChangedPaths(['skills/nession/SKILL.md']).components, []);
+  assert.equal(assessChangedPaths(['skills/nession/SKILL.md']).floor, VERIFICATION_TIERS[0]);
+  // Only the `skills/` bundle tree is metadata; a look-alike path outside it
+  // must still require an audit.
+  assert.equal(assessChangedPaths(['skills-other/SKILL.md']).needsAudit, true);
   // Only the root file is instruction metadata; the rule must not turn every
   // same-named file in an unmapped directory into a known-safe path.
   assert.equal(assessChangedPaths(['unmapped/AGENTS.md']).needsAudit, true);
