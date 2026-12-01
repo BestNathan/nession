@@ -480,9 +480,15 @@ async fn exact_head_telemetry_fixture_proves_bounded_metrics() {
     assert_eq!(second["state"], "ok", "{second}");
 
     // A fresh key with two concurrent callers: one fetch, one coalesced wait.
+    // Both tasks rendezvous before the call, so the waiter is already in the
+    // cache path when the winner holds the in-flight lock; the loopback server
+    // keeps that window open until the fetch answers.
+    let rendezvous = Arc::new(tokio::sync::Barrier::new(2));
     let a = {
         let github = Arc::clone(&github);
+        let rendezvous = Arc::clone(&rendezvous);
         tokio::spawn(async move {
+            rendezvous.wait().await;
             github
                 .handle_command("github.issues", json!({"session": session, "limit": 25}))
                 .await
@@ -490,7 +496,9 @@ async fn exact_head_telemetry_fixture_proves_bounded_metrics() {
     };
     let b = {
         let github = Arc::clone(&github);
+        let rendezvous = Arc::clone(&rendezvous);
         tokio::spawn(async move {
+            rendezvous.wait().await;
             github
                 .handle_command("github.issues", json!({"session": session, "limit": 25}))
                 .await
