@@ -135,7 +135,15 @@ export function requiresPrToolingEvidence(context) {
 // never receive the aggregate as a proxy for executed test evidence.
 export function requiresPrRequiredQualityEvidence(context) {
   if (context?.stage !== 'pr') return false;
-  return (context.criteria ?? []).some(item =>
+  // The canonical Issue Proof routing may explicitly make exact PR-head
+  // deterministic test/Gate receipts the proof for its PR-stage SCs. That is
+  // the same opt-in as the criterion-text phrase: expose the already-collected,
+  // independently verified aggregate receipt. This never creates a Pass by
+  // itself; the normalizer still requires a valid exact-head receipt for every
+  // PR Pass, and the closure guard re-reads it independently.
+  const proofRouting = /\bexact\s+PR[- ]head\b[^.\n]*\btest\/Gate\s+receipts\b/i
+    .test(String(context.requirement_body ?? ''));
+  return proofRouting || (context.criteria ?? []).some(item =>
     /\baggregate\s+`?pr_required_quality`?\s+receipt\b/i.test(String(item.text ?? '')));
 }
 
@@ -629,6 +637,22 @@ function selfTest() {
   assert.equal(requiresPrRequiredQualityEvidence({ stage: 'staging',
     criteria: [{ text: 'aggregate `pr_required_quality` receipt' }] }), false);
   assert.equal(requiresPrRequiredQualityEvidence({ stage: 'pr', criteria: [] }), false);
+  // The Issue's canonical Proof routing is the same explicit opt-in: a
+  // criterion whose approved proof is exact PR-head deterministic test/Gate
+  // receipts must see the authenticated aggregate receipt rather than Pending
+  // solely because the evidence was collected but hidden.
+  const routedProof = 'SC-03: SCN-01, exact PR-head independent deterministic ' +
+    'test/Gate receipts, agent.';
+  assert.equal(requiresPrRequiredQualityEvidence({ stage: 'pr',
+    requirement_body: routedProof, criteria: [{ text: 'fixtures exist' }] }), true);
+  assert.equal(requiresPrRequiredQualityEvidence({ stage: 'staging',
+    requirement_body: routedProof, criteria: [{ text: 'fixtures exist' }] }), false);
+  assert.equal(requiresPrRequiredQualityEvidence({ stage: 'pr',
+    requirement_body: 'SC-03: source review only.', criteria: [{ text: 'fixtures exist' }] }),
+  false);
+  assert.equal(requiresPrRequiredQualityEvidence({ stage: 'pr',
+    requirement_body: 'unrelated exact PR-head note without the gate receipt phrase',
+    criteria: [{ text: 'fixtures exist' }] }), false);
 
   // #3584 SC-02: the exact-head Rust Quality job is positive evidence; a
   // skipped job is inapplicable (never a failure) and a failed one is Fail.
