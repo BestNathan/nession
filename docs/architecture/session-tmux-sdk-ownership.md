@@ -238,9 +238,8 @@ same `agent.terminal.*` handlers as a direct P2P attach.
 
 `runtime.rs` builds one `SessionManager`, wraps it in one `SessionService` and
 one `SessionRegistry`, and injects them into `AgentServer`, the central
-`ServerClient`, the provider registry, heartbeat, the session watcher, the git
-invalidation watcher and the workdir resolver. No entrypoint constructs its own
-tmux manager.
+`ServerClient`, the provider registry, heartbeat, the session watcher and the
+workdir resolver. No entrypoint constructs its own tmux manager.
 
 ### Test and script owners
 

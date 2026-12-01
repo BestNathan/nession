@@ -7,7 +7,6 @@ import type { GitRow } from '../../state';
 import type {
   GitChangedFile,
   GitCreateCommitResponse,
-  GitInvalidatedEvent,
   GitMutationResponse,
   GitStatusResponse,
 } from '../../types';
@@ -15,7 +14,7 @@ import type {
 // The hooks reach the plugin singleton; keep its transport mocked so every
 // request settles exactly when the test says it does. No timers or guessing.
 const harness = vi.hoisted(() => ({
-  listeners: new Set<(event: GitInvalidatedEvent) => void>(),
+  listeners: new Set<() => void>(),
   status: (target: { agent_id: string; session: string }): Promise<GitStatusResponse> => {
     void target;
     return Promise.reject(new Error('unexpected git.status'));
@@ -36,7 +35,7 @@ const harness = vi.hoisted(() => ({
 
 vi.mock('../../GitPlugin', () => ({
   gitApi: {
-    onInvalidated: (listener: (event: GitInvalidatedEvent) => void) => {
+    onReconnect: (listener: () => void) => {
       harness.listeners.add(listener);
       return () => {
         harness.listeners.delete(listener);
