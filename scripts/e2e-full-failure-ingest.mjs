@@ -7,29 +7,59 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { isTrustedMainFullEvent, TRUSTED_MAIN_FULL_EVENTS } from './e2e-regression-policy.mjs';
+import {
+  FULL_WORKFLOW_NAME, FULL_WORKFLOW_PATH, isTrustedMainFullEvent, parseFullRunTarget,
+  TRUSTED_MAIN_FULL_EVENTS,
+} from './e2e-regression-policy.mjs';
 
 const REPO = 'BestNathan/nession';
-const WORKFLOW_PATH = '.github/workflows/e2e-full-regression.yml';
-const WORKFLOW_NAME = 'E2E / Full Regression';
+const WORKFLOW_PATH = FULL_WORKFLOW_PATH;
+const WORKFLOW_NAME = FULL_WORKFLOW_NAME;
 const SHA40 = /^[a-f0-9]{40}$/;
 const SHA256 = /^[a-f0-9]{64}$/;
 const positive = n => Number.isSafeInteger(n) && n > 0;
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const reject = message => { throw new Error('e2e full-failure ingest rejected: ' + message); };
 
-// GitHub REST may put the run-name in run.name instead of the workflow's
-// static name. Bind the only allowed dynamic titles to the Main source SHA.
-// Manual source-ref dispatches to other branches must never be recorded as
-// failures of Main (their run.head_sha still points at the dispatcher Main).
+// The shared target policy owns title parsing; this consumer only adds the
+// failure-intake requirement that a manual Main source is the exact dispatch
+// SHA. Comment-PR and other-ref dispatches are never Main failures (#4042).
 function canonicalMainFullRunName(run) {
-  const sha=run?.head_sha;
-  if(!SHA40.test(sha??''))return false;
-  if(run.event==='schedule'||run.event==='push')
-    return run.name===WORKFLOW_NAME||run.name==='Full Regression main@'+sha;
-  if(run.event==='workflow_dispatch')
-    return run.name==='Convergence Full main@'+sha;
-  return false;
+  const sha = run?.head_sha;
+  if (!SHA40.test(sha ?? '') || !isTrustedMainFullEvent(run?.event)) return false;
+  const target = parseFullRunTarget(run);
+  if (target.target !== 'main') return false;
+  return target.targetSha === null || target.targetSha === sha;
+}
+
+// Admission-only failures happen before the `full` job can run: the scheduled
+// admit job fails, GitHub marks `full` skipped, and the run produces no
+// full-regression-* artifact. That is not a test observation and must never be
+// routed into Bug/Pass publication. Anything other than the exact skipped-vs-
+// failed Full job split stays fail-closed.
+export function classifyFailureSource(run, jobs) {
+  assert.equal(run?.repository?.full_name, REPO);
+  assert.equal(run?.head_repository?.full_name, REPO);
+  assert.equal(run?.path, WORKFLOW_PATH);
+  assert.ok(canonicalMainFullRunName(run),
+    'run name/event must identify the exact Main Full source SHA');
+  assert.equal(run?.head_branch, 'main');
+  assert.equal(run?.status, 'completed');
+  assert.equal(run?.conclusion, 'failure');
+  assert.ok(positive(run?.id) && positive(run?.run_attempt));
+  const matchingJobs = (jobs?.jobs ?? []).filter(j => j.name === 'full' &&
+    j.run_id === run.id && j.run_attempt === run.run_attempt);
+  assert.equal(matchingJobs.length, 1, 'exact Full Regression job/attempt required');
+  const job = matchingJobs[0];
+  assert.equal(job.status, 'completed');
+  assert.equal(job.head_sha, run.head_sha);
+  if (job.conclusion === 'skipped')
+    return { classification: 'admission_only', test_job: 'skipped',
+      run_id: run.id, run_attempt: run.run_attempt, head_sha: run.head_sha };
+  if (job.conclusion === 'failure')
+    return { classification: 'test_failure', test_job: 'failure',
+      run_id: run.id, run_attempt: run.run_attempt, head_sha: run.head_sha };
+  return reject('ambiguous Full job conclusion ' + job.conclusion + ' for run ' + run.id);
 }
 
 function verify({ event, run, workflow, jobs, artifacts, candidate, archiveSha256 }) {
@@ -170,6 +200,14 @@ function selfTest() {
   }
   assert.equal(verify({...input,run:{...run,name:WORKFLOW_NAME}}).record.source.event,
     'schedule','legacy static-name source remains readable');
+  // REST may report the static workflow name in `name` and the rendered
+  // run-name in `display_title` (both shapes observed for #4042 evidence).
+  assert.equal(verify({...input,run:{...run,event:'schedule',name:WORKFLOW_NAME,
+    display_title:'Full Regression main@'+sha}}).record.source.event,'schedule',
+    'static name plus dynamic display_title remains readable');
+  assert.equal(verify({...input,run:{...run,event:'workflow_dispatch',
+    name:WORKFLOW_NAME,display_title:'Convergence Full main@'+sha}}).record.source.event,
+    'workflow_dispatch','dynamic display_title authenticates a Main manual source');
   // The workflow guard is the first hop of the same policy. Keep it in parity
   // with the executable owner instead of silently dropping a route.
   const guard = fs.readFileSync(
@@ -182,6 +220,8 @@ function selfTest() {
     'workflow must not reject REST dynamic Main schedule names');
   assert.ok(guard.includes("format('Convergence Full main@{0}'"),
     'manual Main Full must be source-SHA bound in intake routing');
+  assert.ok(guard.includes('github.event.workflow_run.display_title == format('),
+    'workflow guard must authenticate the REST display_title shape');
   // #3465 real regression: workflow_dispatch with default target_ref=main
   // and omitted target_sha used to name the run "Convergence Full main@".
   // Intake correctly rejected that name, silently losing failure evidence.
@@ -208,17 +248,67 @@ function selfTest() {
     { ...input, run: { ...run, event:'workflow_dispatch',name:'Convergence Full main@' } },
     { ...input, run: { ...run, event:'workflow_dispatch',
       name:'Convergence Full staging@'+sha } },
+    // #4042: display_title is the authoritative dynamic title. A staging
+    // dispatch must be rejected even when `name` carries the static workflow
+    // name or falsely claims main; conflicting titles are never trusted.
+    { ...input, run: { ...run, event:'workflow_dispatch', name:WORKFLOW_NAME,
+      display_title:'Convergence Full staging@'+sha } },
+    { ...input, run: { ...run, event:'workflow_dispatch',
+      name:'Convergence Full staging@'+sha, display_title:'Convergence Full main@'+sha } },
+    { ...input, run: { ...run, event:'workflow_dispatch',
+      name:'Comment E2E #1 comment:2', display_title:'Comment E2E #1 comment:2' } },
     { ...input, run: { ...run, head_sha: 'c'.repeat(40) } },
     { ...input, archiveSha256: '0'.repeat(64) },
     { ...input, artifacts: { artifacts: [{ ...artifact, workflow_run: { id: 999, head_sha: sha } }] } },
     { ...input, candidate: { ...candidate, target_sha: 'c'.repeat(40) } },
     { ...input, candidate: { ...candidate, results: [candidate.results[0], candidate.results[0]] } },
   ]) assert.throws(() => verify(bad));
+  // Admission-only classification: the failed scheduled run exposes a skipped
+  // `full` job and no artifact, so it is a non-test failure, never a Bug/Pass.
+  assert.equal(classifyFailureSource(run, { jobs: [job] }).classification, 'test_failure');
+  assert.equal(classifyFailureSource({ ...run, event: 'workflow_dispatch',
+    name: 'Convergence Full main@'+sha, display_title: 'Convergence Full main@'+sha },
+    { jobs: [{ ...job, conclusion: 'skipped' }] }).classification, 'admission_only');
+  assert.equal(classifyFailureSource({ ...run, name: WORKFLOW_NAME,
+    display_title: 'Full Regression main@'+sha }, { jobs: [{ ...job,
+      conclusion: 'skipped', started_at: '2026-01-01T00:00:02Z',
+      completed_at: '2026-01-01T00:00:01Z' }] }).classification, 'admission_only');
+  for (const bad of [
+    { jobs: [] },
+    { jobs: [{ ...job, conclusion: 'success' }] },
+    { jobs: [{ ...job, conclusion: 'cancelled' }] },
+    { jobs: [{ ...job, run_attempt: 3 }] },
+    { jobs: [{ ...job }, { ...job, id: 999 }] },
+  ]) assert.throws(() => classifyFailureSource(run, bad));
+  assert.throws(() => classifyFailureSource({ ...run, conclusion: 'success' },
+    { jobs: [job] }));
+  assert.throws(() => classifyFailureSource({ ...run, event: 'workflow_dispatch',
+    name: 'Convergence Full staging@'+sha,
+    display_title: 'Convergence Full staging@'+sha }, { jobs: [{ ...job,
+      conclusion: 'skipped' }] }));
   console.log('e2e-full-failure-ingest self-test: PASS');
 }
 function main() {
   const [command, ...args] = process.argv.slice(2);
   if (command === 'self-test') return selfTest();
+  if (command === 'classify-source' && args.length === 2) {
+    const run = JSON.parse(fs.readFileSync(args[0], 'utf8'));
+    const jobs = JSON.parse(fs.readFileSync(args[1], 'utf8'));
+    const result = classifyFailureSource(run, jobs);
+    if (process.env.GITHUB_OUTPUT) {
+      fs.appendFileSync(process.env.GITHUB_OUTPUT,
+        'classification=' + result.classification + '\n' +
+        'reason=full job ' + result.test_job + '\n');
+    }
+    if (process.env.GITHUB_STEP_SUMMARY) {
+      fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,
+        'Full failure source classification: `' + result.classification + '` (run ' +
+        result.run_id + ' attempt ' + result.run_attempt + ', full job ' +
+        result.test_job + ')\n');
+    }
+    console.log(JSON.stringify(result));
+    return;
+  }
   if (command === 'verify-json' && args.length === 2) {
     const input = JSON.parse(fs.readFileSync(args[0], 'utf8'));
     const result = verify(input);
@@ -228,6 +318,6 @@ function main() {
     console.log(JSON.stringify({ record: result.record_path, index: result.index_path }));
     return;
   }
-  reject('usage: self-test | verify-json INPUT.json OUT_DIR');
+  reject('usage: self-test | classify-source RUN_JSON JOBS_JSON | verify-json INPUT_JSON OUT_DIR');
 }
 try { main(); } catch (e) { console.error(e.stack ?? e); process.exitCode = 2; }

@@ -87,7 +87,68 @@ export function mainScheduleDecision({now,intervalHours,lastFullCompletedAt=null
 }
 
 const REPO='BestNathan/nession';
-const FULL_WORKFLOW_PATH='.github/workflows/e2e-full-regression.yml';
+export const FULL_WORKFLOW_PATH='.github/workflows/e2e-full-regression.yml';
+export const FULL_WORKFLOW_NAME='E2E / Full Regression';
+
+// GitHub exposes the rendered `run-name` through `display_title`; some API
+// shapes also copy it into `name`, while older runs carry the static workflow
+// name. The dynamic title is the only REST evidence of the dispatch target:
+// `head_branch` stays `main` for every workflow_dispatch because it describes
+// the workflow-definition ref, not the ref/PR the Full suite runs against.
+const FULL_TARGET_TITLE=/^(Convergence Full|Full Regression) ([^@\s]+)@([0-9a-f]{40}|tip)$/;
+const COMMENT_FULL_TITLE=/^Comment E2E #[1-9][0-9]* comment:[1-9][0-9]*$/;
+const ACTIVE_FULL_JOB_STATUSES=new Set(['pending','queued','in_progress','waiting','requested']);
+const COMPLETED_FULL_JOB_CONCLUSIONS=new Set(
+  ['success','failure','cancelled','skipped','timed_out','action_required','neutral','stale']);
+
+function fullRunTitle(run){
+  const titles=[run?.display_title,run?.name]
+    .filter(value=>typeof value==='string'&&value!=='');
+  const dynamic=[...new Set(titles.filter(value=>value!==FULL_WORKFLOW_NAME))];
+  if(dynamic.length>1)
+    throw Error('conflicting Full run title evidence for workflow run '+run?.id);
+  return dynamic.length===1?dynamic[0]:null;
+}
+
+// Trusted target authentication for a canonical Main Full source (#4042).
+// A dispatch may name any branch or PR in its run-name while `head_branch`
+// still reads `main`; treating every trusted event on `main` as Main cadence
+// let an in-flight staging Convergence Full abort schedule admission. Unknown
+// or contradictory title evidence is an error, never a silent skip.
+export function parseFullRunTarget(run){
+  if(!isTrustedMainFullEvent(run?.event))
+    throw Error('untrusted Full run event for workflow run '+run?.id);
+  const title=fullRunTitle(run);
+  if(title===null){
+    // Runs created before the dynamic run-name existed have no target title.
+    // Only schedule/push implicitly target Main; a bare dispatch cannot.
+    if(run.event==='schedule'||run.event==='push')
+      return {event:run.event,target:'main',ref:'main',targetSha:null,legacy:true};
+    throw Error('missing Full run target evidence for workflow dispatch run '+run?.id);
+  }
+  if(COMMENT_FULL_TITLE.test(title))
+    return {event:run.event,target:'other',ref:null,targetSha:null,reason:'comment-pr-routed'};
+  if(title.startsWith('Comment E2E '))
+    throw Error('malformed Comment E2E Full run title for workflow run '+run?.id);
+  const match=FULL_TARGET_TITLE.exec(title);
+  if(!match)
+    throw Error('unrecognized Full run title for workflow run '+run?.id);
+  const [,kind,ref,value]=match;
+  const targetSha=value==='tip'?null:value;
+  if(run.event==='schedule'||run.event==='push'){
+    if(kind!=='Full Regression'||ref!=='main'||targetSha===null||targetSha!==run.head_sha)
+      throw Error('conflicting '+run.event+' Full run target evidence for workflow run '+run?.id);
+    return {event:run.event,target:'main',ref,targetSha,legacy:false};
+  }
+  // workflow_dispatch: only an exact `main` target is Main cadence/manual
+  // evidence. Convergence to any other branch and comment-routed PR E2E are
+  // distinct source identities even though the workflow definition ran on main.
+  if(ref!=='main')
+    return {event:run.event,target:'other',ref,targetSha,reason:'dispatched-other-ref'};
+  if(targetSha===null)
+    throw Error('Main Full dispatch title must bind an immutable SHA for workflow run '+run?.id);
+  return {event:run.event,target:'main',ref,targetSha,legacy:kind==='Full Regression'};
+}
 
 function canonicalMainFullRun(run){
   return String(run?.path??'').replace(/@refs\/[^\s]+$/,'')===FULL_WORKFLOW_PATH&&
@@ -95,7 +156,7 @@ function canonicalMainFullRun(run){
     run.head_branch==='main'&&isTrustedMainFullEvent(run.event)&&
     Number.isSafeInteger(run.id)&&run.id>0&&
     Number.isSafeInteger(run.run_attempt)&&run.run_attempt>0&&
-    SHA.test(run.head_sha??'');
+    SHA.test(run.head_sha??'')&&parseFullRunTarget(run).target==='main';
 }
 
 // Only attempt-scoped GitHub job state counts. An admission-only successful
@@ -134,13 +195,17 @@ export async function inspectMainFullHistory({
       const job=matches[0];
       if(job.run_id!==run.id||job.run_attempt!==run.run_attempt||job.head_sha!==run.head_sha)
         throw Error('Full job/run attempt identity mismatch for workflow run '+run.id);
-      // Even a manual/historical Full run blocks overlap while active.
-      if(job.status==='queued'||job.status==='in_progress'){
+      // Even a manual/historical Main Full run blocks overlap while active.
+      // GitHub reports 'pending' for queued runs waiting for a runner (#4042);
+      // every known non-completed status is in-flight, never completed evidence.
+      if(ACTIVE_FULL_JOB_STATUSES.has(job.status)){
         return {lastScheduledFullCompletedAt,fullInFlight:true,
           inFlightRunId:run.id,inFlightRunAttempt:run.run_attempt,
           pagesInspected,runsInspected};
       }
       if(job.status!=='completed')throw Error('unexpected Full job status for workflow run '+run.id);
+      if(!COMPLETED_FULL_JOB_CONCLUSIONS.has(job.conclusion))
+        throw Error('invalid completed Full job conclusion for workflow run '+run.id);
       // Manual workflow_dispatch may target an old SHA: it blocks overlap but
       // does not reset the periodic Main cadence.
       if(run.event!=='schedule'||job.conclusion==='skipped')continue;
@@ -224,15 +289,29 @@ export function countAncestry(mainSha, deployedSha, exec = execFileSync) {
 
 async function historySelfTest(){
   const sha='a'.repeat(40);
+  const otherSha='4'.repeat(40);
+  const scheduleTitle='Full Regression main@'+sha;
   const mkRun=(id,event='schedule',status='completed')=>({
     id,run_attempt:1,status,conclusion:status==='completed'?'success':null,
     path:FULL_WORKFLOW_PATH,event,head_branch:'main',head_sha:sha,
+    name:scheduleTitle,display_title:scheduleTitle,
     repository:{full_name:REPO},head_repository:{full_name:REPO},
   });
+  const mkDispatch=(id,title,status='completed')=>(
+    {...mkRun(id,'workflow_dispatch',status),name:title,display_title:title});
   const mkJob=(id,status='completed',conclusion='skipped',startedAt=null,completedAt=null)=>({
     id:id+1000,name:'full',run_id:id,run_attempt:1,head_sha:sha,status,conclusion,
     started_at:startedAt,completed_at:completedAt,
   });
+  const readRuns=runs=>async(requestPath)=>{
+    const url=new URL(requestPath,'https://api.github.com');
+    if(url.pathname.endsWith('/workflows/e2e-full-regression.yml/runs'))
+      return {workflow_runs:runs};
+    throw Error('non-Main Full history must not reach job inspection');
+  };
+  const inspectRuns=(runs,currentRunId=1000)=>inspectMainFullHistory(
+    {repo:REPO,currentRunId,get:readRuns(runs)});
+
   const firstPage=Array.from({length:20},(_,i)=>mkRun(500-i));
   const fullRun=mkRun(470,'schedule','completed');
   const pages=[],jobReads=[];
@@ -263,7 +342,8 @@ async function historySelfTest(){
   assert.equal(history.runsInspected,21);
   assert.equal(jobReads.length,20);
   assert.equal(jobReads.includes(500),false,'the current admission run is not overlapping Full work');
-  const activeRun=mkRun(900,'workflow_dispatch','in_progress');
+
+  const activeRun=mkDispatch(900,'Convergence Full main@'+sha,'in_progress');
   const active=await inspectMainFullHistory({repo:REPO,currentRunId:901,
     get:async(requestPath)=>{
       const url=new URL(requestPath,'https://api.github.com');
@@ -272,19 +352,139 @@ async function historySelfTest(){
       return {jobs:[mkJob(900,'in_progress',null,'2026-10-24T02:00:00Z',null)]};
     }
   });
-  assert.equal(active.fullInFlight,true,'manual Full jobs also prevent overlap');
+  assert.equal(active.fullInFlight,true,'manual Main Full jobs also prevent overlap');
   assert.equal(active.inFlightRunId,900);
-  const pushed=mkRun(902,'push','in_progress');
+
   const mainPush=await inspectMainFullHistory({repo:REPO,currentRunId:903,
     get:async(requestPath)=>{
       const url=new URL(requestPath,'https://api.github.com');
       if(url.pathname.endsWith('/workflows/e2e-full-regression.yml/runs'))
-        return {workflow_runs:[pushed]};
+        return {workflow_runs:[mkRun(902,'push','in_progress')]};
       return {jobs:[mkJob(902,'in_progress',null,'2026-10-24T02:00:00Z',null)]};
     }
   });
   assert.equal(mainPush.fullInFlight,true,'exact-Main-SHA push Full prevents periodic overlap');
   assert.equal(mainPush.inFlightRunId,902);
+
+  // Reported regression (#4042): a staging-targeted Convergence Full is
+  // pending/in-flight while its run's head_branch is still `main`.
+  const stagingTitle='Convergence Full staging@'+otherSha;
+  for(const [label,shape] of [
+    ['live REST name/display_title', {name:stagingTitle,display_title:stagingTitle}],
+    ['static name and dynamic display_title', {name:FULL_WORKFLOW_NAME,display_title:stagingTitle}],
+  ]){
+    const stagingPendingRun={...mkDispatch(44481564942,stagingTitle,'pending'),...shape};
+    const stagingPending=await inspectRuns([stagingPendingRun],44482825473);
+    assert.equal(stagingPending.fullInFlight,false,
+      'staging-targeted pending Full cannot block Main admission ('+label+')');
+    assert.equal(stagingPending.lastScheduledFullCompletedAt,null,
+      'staging Full cannot reset Main cadence ('+label+')');
+    assert.equal(stagingPending.runsInspected,1,
+      'staging-targeted run is counted but filtered ('+label+')');
+  }
+
+  // PR-comment routing and any other Convergence ref are equally non-Main.
+  const comment=await inspectRuns(
+    [mkDispatch(906,'Comment E2E #4258 comment:7070893312','pending')],907);
+  assert.equal(comment.fullInFlight,false,'comment-routed PR Full cannot block Main admission');
+  assert.equal(comment.runsInspected,1);
+  const otherRef=await inspectRuns(
+    [mkDispatch(908,'Convergence Full chore/staging-sync-staging-dda91af646af@'+otherSha,
+      'in_progress')],909);
+  assert.equal(otherRef.fullInFlight,false,'non-main branch Convergence Full cannot block Main admission');
+  assert.equal(otherRef.runsInspected,1);
+
+  // Main-targeted workflow_dispatch with pending status blocks overlap (#4042).
+  const mainPending=await inspectMainFullHistory({repo:REPO,currentRunId:905,
+    get:async(requestPath)=>{
+      const url=new URL(requestPath,'https://api.github.com');
+      if(url.pathname.endsWith('/workflows/e2e-full-regression.yml/runs'))
+        return {workflow_runs:[mkDispatch(904,'Convergence Full main@'+sha,'pending')]};
+      return {jobs:[mkJob(904,'pending',null,null,null)]};
+    }
+  });
+  assert.equal(mainPending.fullInFlight,true,'pending Main-targeted Full blocks overlap');
+  assert.equal(mainPending.inFlightRunId,904);
+
+  // A completed manual Main Full blocks overlap while running but never
+  // resets the periodic schedule cadence.
+  const manualComplete={...mkDispatch(910,'Convergence Full main@'+sha,'completed'),
+    conclusion:'failure'};
+  const manual=await inspectMainFullHistory({repo:REPO,currentRunId:911,
+    get:async(requestPath)=>{
+      const url=new URL(requestPath,'https://api.github.com');
+      if(url.pathname.endsWith('/workflows/e2e-full-regression.yml/runs'))
+        return {workflow_runs:[manualComplete]};
+      return {jobs:[mkJob(910,'completed','failure',
+        '2026-10-24T02:00:00Z','2026-10-24T03:00:00Z')]};
+    }
+  });
+  assert.equal(manual.fullInFlight,false);
+  assert.equal(manual.lastScheduledFullCompletedAt,null,
+    'manual Main Full never resets periodic cadence');
+
+  // Unknown/conflicting target evidence is an explicit failure, not a skip.
+  const ambiguous={...mkDispatch(920,'Convergence Full main@'+sha),
+    name:FULL_WORKFLOW_NAME,display_title:FULL_WORKFLOW_NAME};
+  await assert.rejects(()=>inspectRuns([ambiguous],921),
+    /missing Full run target evidence/);
+  const conflict={...mkDispatch(922,'Convergence Full staging@'+otherSha),
+    name:'Convergence Full main@'+sha};
+  await assert.rejects(()=>inspectRuns([conflict],923),
+    /conflicting Full run title evidence/);
+  await assert.rejects(()=>inspectRuns([mkDispatch(924,'Convergence Full staging')],925),
+    /unrecognized Full run title/);
+  const badSchedule={...mkRun(926),name:'Convergence Full staging@'+otherSha,
+    display_title:'Convergence Full staging@'+otherSha};
+  await assert.rejects(()=>inspectRuns([badSchedule],927),
+    /conflicting schedule Full run target evidence/);
+  const shaMismatch={...mkRun(928),name:'Full Regression main@'+'b'.repeat(40),
+    display_title:'Full Regression main@'+'b'.repeat(40)};
+  await assert.rejects(()=>inspectRuns([shaMismatch],929),
+    /conflicting schedule Full run target evidence/);
+  const badConclusion=mkRun(930);
+  await assert.rejects(()=>inspectMainFullHistory({repo:REPO,currentRunId:931,
+    get:async(requestPath)=>{
+      const url=new URL(requestPath,'https://api.github.com');
+      if(url.pathname.endsWith('/workflows/e2e-full-regression.yml/runs'))
+        return {workflow_runs:[badConclusion]};
+      return {jobs:[mkJob(930,'completed',null)]};
+    }
+  }),/invalid completed Full job conclusion/);
+  const unknownStatus=mkRun(932);
+  await assert.rejects(()=>inspectMainFullHistory({repo:REPO,currentRunId:933,
+    get:async(requestPath)=>{
+      const url=new URL(requestPath,'https://api.github.com');
+      if(url.pathname.endsWith('/workflows/e2e-full-regression.yml/runs'))
+        return {workflow_runs:[unknownStatus]};
+      return {jobs:[mkJob(932,'mystery',null)]};
+    }
+  }),/unexpected Full job status/);
+  const duplicateJobs=mkRun(934);
+  await assert.rejects(()=>inspectMainFullHistory({repo:REPO,currentRunId:935,
+    get:async(requestPath)=>{
+      const url=new URL(requestPath,'https://api.github.com');
+      if(url.pathname.endsWith('/workflows/e2e-full-regression.yml/runs'))
+        return {workflow_runs:[duplicateJobs]};
+      return {jobs:[mkJob(934,'completed','skipped'),
+        {...mkJob(934,'completed','skipped'),id:9999}]};
+    }
+  }),/ambiguous Full job/);
+
+  // Direct title-policy fixtures for both observed REST shapes.
+  assert.deepEqual(parseFullRunTarget(mkRun(940,'schedule')),
+    {event:'schedule',target:'main',ref:'main',targetSha:sha,legacy:false});
+  assert.deepEqual(parseFullRunTarget({...mkRun(946),
+    name:FULL_WORKFLOW_NAME,display_title:FULL_WORKFLOW_NAME}),
+    {event:'schedule',target:'main',ref:'main',targetSha:null,legacy:true});
+  assert.equal(parseFullRunTarget(mkDispatch(941,stagingTitle)).target,'other');
+  assert.equal(parseFullRunTarget(
+    mkDispatch(942,'Comment E2E #4258 comment:7070893312')).target,'other');
+  assert.equal(parseFullRunTarget(
+    mkDispatch(943,'Full Regression main@'+sha)).target,'main');
+  assert.throws(()=>parseFullRunTarget(mkDispatch(945,'Convergence Full main@tip')),
+    /must bind an immutable SHA/);
+
   // Nine full pages of admission-only successful workflow runs must not be
   // mistaken for the initial no-history state and trigger extra Full work.
   let exhaustedPages=0;
@@ -308,7 +508,7 @@ async function historySelfTest(){
     'a real exhausted API list (rather than scan limit) permits first-run admission');
   await assert.rejects(()=>inspectMainFullHistory({repo:REPO,currentRunId:1,
     get:async()=>({workflow_runs:[]}),pageSize:21}));
-  console.log('Main Full schedule recovery: bounded pagination, skipped admission, failed-attempt cadence, and in-flight exclusion passed');
+  console.log('Main Full schedule recovery: bounded pagination, skipped admission, failed-attempt cadence, in-flight exclusion, and trusted target/title filtering passed');
 }
 
 
