@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { openCapsuleCapability } from '../../helpers/capsule';
 import { waitForShell } from '../../helpers/shell';
-import { E2E_TMUX_SOCKET, E2E_RUN_DIR, E2E_SERVER_PORT, E2E_SERVER_URL } from '../../runtime';
+import { E2E_AGENT_PORT, E2E_TMUX_SOCKET, E2E_RUN_DIR, E2E_SERVER_PORT, E2E_SERVER_URL } from '../../runtime';
 import {
   readTerminalBuffer,
   readBufferType,
@@ -41,6 +41,7 @@ import {
   activateReference as activateFileReference,
   expectEditorAt as expectFileEditorAt,
   expectFilesSurface as expectFilesAt,
+  markEditor as markFileEditor,
   openShell as openFileLinkShell,
   printReference as printFileReference,
   readEditor as readFileEditor,
@@ -1486,10 +1487,100 @@ test.describe('Terminal file references', () => {
     await openFileLinkShell(page, expect, runtime, 'e2e-3187-web');
     await runFileLinkCommand(page, expect, 'cd src/deep');
     await printFileReference(page, expect, 'target.py:7:3');
+    await activateFileReference(page, 'target.py:7:3', {
+      expect,
+      experience: 'web',
+      recoverSourceLoss: true,
+    });
+    await expectFilesAt(page, expect, 'web');
+    await expectFileEditorAt(page, expect, {
+      count: 1, line: 7, column: 3, activeLineText: 'target-line-7',
+    });
+    await returnFromFiles(page, expect, 'web');
+    await expect(page.getByTestId('terminal-surface')).toBeVisible();
+  });
+
+  // #4796: the Full lane shares one Agent between two spec files. A sibling
+  // spec's real Agent restart can close this Session's P2P transport exactly
+  // while a reference is being resolved (Full v1.2.0 run 46297875871 failed
+  // here with `agent.file.list` rejected and the Files source unavailable).
+  // The handoff must state that condition, and this activation must recover
+  // once the link is back — without weakening the same-Session position,
+  // content and return-to-Terminal assertions.
+  test('Web: a reference activated across an agent transport loss recovers', async ({ page, context }) => {
+    test.setTimeout(90_000);
+    test.skip(!process.env.CI, 'real stack available in CI only');
+    const runtime = { server_port: E2E_SERVER_PORT, home: E2E_RUN_DIR };
+    seedTerminalFiles(runtime.home);
+    let armed = false;
+    let dropped = false;
+    // The real P2P Agent socket, with only the one handoff read refused: the
+    // browser sees a transport loss at the exact boundary the v1.2.0 run hit.
+    await context.routeWebSocket(
+      new RegExp(`^ws://127\\.0\\.0\\.1:${E2E_AGENT_PORT}/ws(?:[?#].*)?$`),
+      (route) => {
+        const server = route.connectToServer();
+        route.onMessage((raw) => {
+          if (armed && !dropped && typeof raw === 'string') {
+            let message: { msg_type?: string; payload?: { path?: string } } | null = null;
+            try {
+              message = JSON.parse(raw) as { msg_type?: string; payload?: { path?: string } };
+            } catch {
+              message = null;
+            }
+            if (message?.msg_type === 'agent.file.list' && message.payload?.path === 'src/deep') {
+              dropped = true;
+              void route.close({ code: 1011, reason: 'e2e transport loss' });
+              void server.close({ code: 1011, reason: 'e2e transport loss' });
+              return;
+            }
+          }
+          server.send(raw);
+        });
+      },
+    );
+    await openFileLinkShell(page, expect, runtime, 'e2e-4796-loss');
+    await runFileLinkCommand(page, expect, 'cd src/deep');
+    await printFileReference(page, expect, 'target.py:7:3');
+    armed = true;
+    await activateFileReference(page, 'target.py:7:3', {
+      expect,
+      experience: 'web',
+      recoverSourceLoss: true,
+    });
+    await expect.poll(() => dropped, { timeout: 10_000 }).toBe(true);
+    await expectFilesAt(page, expect, 'web');
+    await expectFileEditorAt(page, expect, {
+      count: 1, line: 7, column: 3, activeLineText: 'target-line-7',
+    });
+    await returnFromFiles(page, expect, 'web');
+    await expect(page.getByTestId('terminal-surface')).toBeVisible();
+  });
+
+  // #3187 SC-04: a second reference to the already-open file at another
+  // location is a view move, not a same-file no-op. The mounted editor must
+  // reposition without being replaced (the Files Web switch guard owns this
+  // boundary; it regressed when #3171 added the selection dedupe).
+  test('Web: re-activating the same file at another location repositions the mounted editor', async ({ page }) => {
+    test.setTimeout(90_000);
+    test.skip(!process.env.CI, 'real stack available in CI only');
+    const runtime = { server_port: E2E_SERVER_PORT, home: E2E_RUN_DIR };
+    seedTerminalFiles(runtime.home);
+    await openFileLinkShell(page, expect, runtime, 'e2e-3187-reposition');
+    await runFileLinkCommand(page, expect, 'cd src/deep');
+    await printFileReference(page, expect, 'target.py:7:3');
     await activateFileReference(page, 'target.py:7:3');
     await expectFilesAt(page, expect, 'web');
     await expectFileEditorAt(page, expect, {
       count: 1, line: 7, column: 3, activeLineText: 'target-line-7',
+    });
+    await markFileEditor(page);
+    await returnFromFiles(page, expect, 'web');
+
+    await printFileReference(page, expect, 'target.py:3:2');
+    await activateFileReference(page, 'target.py:3:2');
+    await expectFileEditorAt(page, expect, {
+      count: 1, line: 3, column: 2, activeLineText: 'target-line-3', marker: 'original',
     });
     await returnFromFiles(page, expect, 'web');
     await expect(page.getByTestId('terminal-surface')).toBeVisible();
