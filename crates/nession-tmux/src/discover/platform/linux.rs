@@ -290,14 +290,21 @@ mod tests {
         // connected row would make every attached server look ambiguous.
         // Two state-01 rows (an unlinked re-bind, #4810) both stay candidates;
         // the held-inode cardinality rule still refuses genuine ambiguity.
-        let table = "\
-Num       RefCount Protocol Flags    Type St Inode Path
-0000000000000000: 00000002 00000000 00010000 0001 01 393729 /tmp/probe-test.sock
-0000000000000000: 00000003 00000000 00000000 0001 03 393731 /tmp/probe-test.sock
-0000000000000000: 00000002 00000000 00010000 0001 01 393740 /tmp/probe-test.sock
-";
+        // The row parser canonicalizes the path it reads, so the fixture must
+        // be a real socket file that canonicalization accepts.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("probe.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&path).expect("bind");
+        let socket = crate::discover::canonical_socket_path(&path).expect("canonical socket");
+        let socket_text = socket.display();
+        let table = format!(
+            "Num       RefCount Protocol Flags    Type St Inode Path\n\
+             0000000000000000: 00000002 00000000 00010000 0001 01 393729 {socket_text}\n\
+             0000000000000000: 00000003 00000000 00000000 0001 03 393731 {socket_text}\n\
+             0000000000000000: 00000002 00000000 00010000 0001 01 393740 {socket_text}\n"
+        );
         assert_eq!(
-            listening_socket_inodes(table, Path::new("/tmp/probe-test.sock")),
+            listening_socket_inodes(&table, &socket),
             vec![393729, 393740],
             "the connected row must not be treated as a bound listener"
         );
