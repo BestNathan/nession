@@ -840,6 +840,21 @@ jobs:
       - name: Native macOS process-discovery regression (release)
         run: |
           cargo test --release -p nession-agent --lib session::process_discovery:: -- --test-threads=1
+      # #4797: the live process-discovery fixture must pass on independent
+      # first attempts. Each iteration is a fresh test process with its own
+      # private tmux socket and readiness child; the loop stops at the first
+      # failure and never retries, so a release candidate cannot advance on a
+      # re-run of a flaky pass.
+      - name: Native macOS process-discovery first-attempt repeat (30x)
+        run: |
+          set -euo pipefail
+          for ((attempt = 1; attempt <= 30; attempt++)); do
+            echo "::group::first attempt ${attempt}/30"
+            cargo test --release -p nession-agent --lib \
+              session::process_discovery::tests::a_real_isolated_session_reports_its_pane_and_descendants \
+              -- --exact --test-threads=1
+            echo "::endgroup::"
+          done
       - name: Build release native binaries
         run: cargo build --release --bin nession --bin nession-agent --bin nession-server
       - name: Native release-mode runtime fixture
