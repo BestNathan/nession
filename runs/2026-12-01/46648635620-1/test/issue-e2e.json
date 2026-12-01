@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "bbf6cd5533ea395b787db69717cb4b8dcd91fe52",
+  "run_id": 46648635620,
+  "run_attempt": 1,
+  "plan_digest": "45590f4a4c9da1c83c87f1aad93f560945ebc0bf6c3532553d5d4378e5d2fda8",
+  "artifact_digest": "sha256:065b09e7ed38824525e9011ba37a210333cd0c64f771e4d9e3640c0978279ab2",
+  "results": [
+    {
+      "id": "fixture-git",
+      "result": "Error",
+      "discovered": 0,
+      "passed": 0,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 0
+    },
+    {
+      "id": "git-github-context",
+      "result": "Error",
+      "discovered": 0,
+      "passed": 0,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 0
+    }
+  ]
+}
