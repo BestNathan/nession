@@ -30,6 +30,7 @@ pub mod context;
 pub mod diff;
 pub mod log;
 pub mod mutate;
+pub mod precondition;
 pub mod preview;
 pub mod security;
 pub mod snapshot;

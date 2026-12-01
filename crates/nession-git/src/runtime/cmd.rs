@@ -23,13 +23,15 @@
 //!
 //! ## Read-only is enforced, not assumed
 //!
-//! The read path ([`GitCmd::run`]) never runs a mutating subcommand (see
-//! `MUTATING_SUBCOMMANDS`, which it refuses). `GIT_OPTIONAL_LOCKS=0`
-//! additionally stops git from taking the index lock for commands that only
-//! refresh it — `git status` would otherwise rewrite `.git/index` as a side
-//! effect of being asked to look. `GIT_TERMINAL_PROMPT=0` keeps a credential
-//! prompt from hanging the agent forever on a repository with a remote that
-//! wants auth.
+//! The read path ([`GitCmd::run`]) dispatches only the closed set in
+//! `READ_ONLY_SUBCOMMANDS`, narrows the two names that also have a write form,
+//! and refuses options that write files or run configured programs. This is an
+//! allowlist rather than a denylist so a future git command fails closed.
+//! `GIT_OPTIONAL_LOCKS=0` additionally stops git from taking the index lock for
+//! commands that only refresh it — `git status` would otherwise rewrite
+//! `.git/index` as a side effect of being asked to look. `GIT_TERMINAL_PROMPT=0`
+//! keeps a credential prompt from hanging the agent forever on a repository
+//! with a remote that wants auth.
 //!
 //! ## The write boundary is narrow, typed and still one place
 //!
@@ -54,55 +56,86 @@ use crate::runtime::security::MAX_LINE_BYTES;
 
 /// Environment variables that describe a repository we are not addressing.
 /// Stripped from every child so behaviour never depends on inheritance.
-const INHERITED_REPO_VARS: [&str; 6] = [
+///
+/// The config-injection variables are here for a different reason: they can
+/// smuggle repository/behaviour configuration into a child that never asked
+/// for it. `GIT_CONFIG_COUNT` is the gate for the indexed
+/// `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` family, so removing the count
+/// neutralizes the whole family without needing to enumerate an unbounded set
+/// of names. `GIT_ATTR_SOURCE` can redirect the attributes a read sees.
+const INHERITED_REPO_VARS: [&str; 12] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
     "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES",
     "GIT_CEILING_DIRECTORIES",
+    "GIT_COMMON_DIR",
+    "GIT_NAMESPACE",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_CONFIG_COUNT",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_ATTR_SOURCE",
 ];
 
-/// Subcommands that write. The read path refuses them outright rather than
-/// relying on review. Three typed mutation forms are the deliberate exception
-/// (#845); they construct their argv inside this module and never pass through
-/// the read path's checks.
-const MUTATING_SUBCOMMANDS: [&str; 15] = [
-    "add",
-    "am",
-    "apply",
-    "checkout",
-    "cherry-pick",
-    "clean",
-    "commit",
-    "fetch",
-    "merge",
-    "pull",
-    "push",
-    "rebase",
-    "reset",
-    "restore",
-    // `rm` mutates the index; the typed unstage form is the only caller that
-    // needs it, and it does not travel through the read path.
-    "rm",
+/// Subcommands the read path is allowed to dispatch.
+///
+/// This list is **closed**: a subcommand that is not named here is refused,
+/// so a future git command that writes fails closed instead of passing because
+/// nobody remembered to add it to a denylist. Every entry is a question this
+/// capability actually asks — see the modules that construct them — and the
+/// pair of names that also have a write form are narrowed further by
+/// [`READ_ONLY_SUBCOMMAND_FORMS`].
+///
+/// `branch` is deliberately absent: the branch listing is asked for through
+/// `for-each-ref`, which has no write form at all. Choosing the command that
+/// cannot write beats teaching this module to tell two spellings apart — and
+/// `for-each-ref` is what git documents for exactly this.
+const READ_ONLY_SUBCOMMANDS: [&str; 14] = [
+    "diff",
+    "diff-index",
+    "diff-tree",
+    "for-each-ref",
+    "hash-object",
+    "log",
+    "ls-files",
+    "ls-tree",
+    "remote",
+    "rev-parse",
+    "show",
+    "status",
+    "var",
+    "worktree",
 ];
 
 /// Subcommands that have a read form and a write form under the **same name**.
 ///
-/// `MUTATING_SUBCOMMANDS` matches the first argument, which is the whole story
-/// for `commit` or `push` — but `git worktree add` and `git worktree list` begin
-/// with the same word, so a list of subcommand names cannot see the difference.
-/// For these, the second argument decides, and only the forms named here are
-/// reads: anything else fails closed rather than open, because the read set is
-/// one word and closed and a denylist would have to anticipate every future
-/// write.
+/// The first argument is the whole story for `commit` or `push`, but
+/// `git worktree add` and `git worktree list` begin with the same word, so a
+/// list of subcommand names cannot see the difference. For these, the second
+/// argument decides, and only the forms named here are reads: anything else
+/// fails closed rather than open.
 ///
-/// `branch` is deliberately absent, and that is the better half of the same
-/// decision: the branch listing is asked for through `for-each-ref`, which has
-/// no write form at all. Choosing the command that cannot write beats teaching
-/// this module to tell two spellings apart — and `for-each-ref` is what git
-/// documents for exactly this.
-const READ_ONLY_SUBCOMMAND_FORMS: [(&str, &[&str]); 1] = [("worktree", &["list"])];
+/// `remote` is the same shape and the same danger: `git remote add` and
+/// `git remote set-url` are writes, and the provider only ever asks for `-v`.
+const READ_ONLY_SUBCOMMAND_FORMS: [(&str, &[&str]); 2] =
+    [("worktree", &["list"]), ("remote", &["-v"])];
+
+/// Read-path options that write a file, run a repository-configured program,
+/// or read outside the repository.
+///
+/// These are refused before spawn even under an allowed subcommand, because
+/// "read-only subcommand" is not the same guarantee as "read-only invocation":
+/// `git diff --output=x` writes, `--ext-diff`/`--textconv` execute configuration
+/// programs, and `--no-index` reads arbitrary paths. `--path` is refused for
+/// `hash-object`, where it selects attributes/filters for stdin content.
+const UNSAFE_READ_OPTIONS: [&str; 5] = [
+    "--output",
+    "--ext-diff",
+    "--textconv",
+    "--no-index",
+    "--path",
+];
 
 /// Flags that turn an otherwise read-only subcommand into a write.
 ///
@@ -128,6 +161,26 @@ pub const CLEANUP_ALLOWANCE: Duration = Duration::from_secs(2);
 /// lines, not diffs, so anything larger is reported as truncation rather than
 /// held.
 const MAX_MUTATION_BYTES: usize = 64 * 1024;
+
+/// Ceiling on four resolved repository paths. Paths are bounded strings; this
+/// is generous for four of them and still refuses a pathological answer.
+const MAX_PATHS_BYTES: usize = 64 * 1024;
+
+/// The resolved administrative paths of the repository a command addresses.
+///
+/// `root` is the work tree; `git_dir` is this worktree's administrative
+/// directory; `common_dir` is the shared one (equal to `git_dir` in the main
+/// worktree, different in a linked worktree); `index` is this worktree's index.
+/// Together they name the actual resources a mutation must not share with a
+/// different checkout of the same repository (#4458 SC-03), without guessing
+/// from a root path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryPaths {
+    pub root: PathBuf,
+    pub git_dir: PathBuf,
+    pub common_dir: PathBuf,
+    pub index: PathBuf,
+}
 
 /// Output ceiling for a commit. Hooks are allowed to be chatty; the answer is
 /// diagnostics, never repository content.
@@ -208,6 +261,26 @@ impl GitCmd {
         &self.workdir
     }
 
+    /// Bind the same binary, timeout and environment to another working
+    /// directory.
+    ///
+    /// A Session's shell can `cd` at any time, so the directory that resolved
+    /// *which repository this is* is not necessarily the directory that should
+    /// address its paths. Git reports `status` paths relative to the work-tree
+    /// root but resolves `add`/`reset` paths relative to the process cwd, so
+    /// operations and preconditions run bound to the resolved root (#4458
+    /// SC-01). Rebinding keeps the fixed policy in `build_with` — it is the
+    /// same command, pointed at the repository it already named.
+    #[must_use]
+    pub fn with_workdir(&self, workdir: impl Into<PathBuf>) -> Self {
+        Self {
+            bin: self.bin.clone(),
+            workdir: workdir.into(),
+            timeout: self.timeout,
+            environment: self.environment.clone(),
+        }
+    }
+
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
@@ -235,16 +308,23 @@ impl GitCmd {
     fn build_with(&self, args: &[&str], access: Access) -> Result<Command> {
         let subcommand = args.first().copied().unwrap_or_default();
         if access == Access::ReadOnly {
-            if MUTATING_SUBCOMMANDS.contains(&subcommand) {
+            // `--version` is a question about the tool, not about a repository,
+            // and it is the one read that has no subcommand at all.
+            if subcommand == "--version" {
+                // Allowed below.
+            } else if !READ_ONLY_SUBCOMMANDS.contains(&subcommand) {
+                // A closed allowlist, not a denylist: a subcommand nobody has
+                // taught this module about is not a read by default (#4458
+                // SC-04).
                 anyhow::bail!(
-                    "refusing mutating git subcommand `{subcommand}`: this path is read-only"
+                    "refusing non-read git subcommand `{subcommand}`: this path is read-only"
                 );
             }
 
             // The other half of the same guarantee. A subcommand whose name is
             // also a write is only a read in the listed forms; `worktree add`
-            // reaches here with `subcommand == "worktree"`, which the check
-            // above cannot see.
+            // and `remote add` reach here with the first word only, which the
+            // check above cannot see.
             if let Some((_, forms)) = READ_ONLY_SUBCOMMAND_FORMS
                 .iter()
                 .find(|(name, _)| *name == subcommand)
@@ -255,6 +335,19 @@ impl GitCmd {
                         "refusing `git {subcommand} {form}`: `git {subcommand}` is read-only only as {}",
                         forms.join(" or ")
                     );
+                }
+            }
+
+            // Options are checked up to `--`; after it every argument is a
+            // pathname and a file may legitimately be named `--output`.
+            for arg in args.iter().skip(1).take_while(|arg| **arg != "--") {
+                for option in UNSAFE_READ_OPTIONS {
+                    if *arg == option || arg.starts_with(&format!("{option}=")) {
+                        anyhow::bail!(
+                            "refusing `git {subcommand} {arg}`: `{option}` writes a file, runs a \
+                             configured program, or reads outside the repository"
+                        );
+                    }
                 }
             }
 
@@ -276,11 +369,22 @@ impl GitCmd {
         // not-tmux: spawns git; the variable holds a git binary path.
         let mut cmd = Command::new(&self.bin);
         cmd.arg("--no-pager")
+            // A pathname is data, never a pattern. Without this, a file named
+            // `star*.txt` would stage every matching path, and `[x].txt` could
+            // target a different file than the one the client reviewed (#4458
+            // SC-01).
+            .arg("--literal-pathspecs")
             // Reproducible, unquoted paths in `--porcelain` output. Without this
             // git escapes non-ASCII bytes as C-style octal, and every path we
             // parse back out is wrong for any file with a non-ASCII name.
             .arg("-c")
             .arg("core.quotepath=false")
+            // `core.fsmonitor` runs a repository-configured program as a side
+            // effect of asking `git status` what changed. Disabling it for
+            // every child keeps a read from executing configuration; command
+            // line `-c` wins over every config file (#4458 SC-04).
+            .arg("-c")
+            .arg("core.fsmonitor=false")
             .arg("-C")
             .arg(&self.workdir)
             .args(args)
@@ -297,6 +401,10 @@ impl GitCmd {
         }
         cmd.env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_PAGER", "cat")
+            // The argv carries `--literal-pathspecs`; the environment repeats
+            // it so a subprocess a hook or filter starts inherits the same
+            // rule and a Session binding cannot turn it off.
+            .env("GIT_LITERAL_PATHSPECS", "1")
             .env("LC_ALL", "C");
         if access == Access::ReadOnly {
             cmd.env("GIT_OPTIONAL_LOCKS", "0");
@@ -448,21 +556,124 @@ impl GitCmd {
         Ok(out.stdout_string().trim().to_string())
     }
 
+    // ── Typed read forms (#4458 SC-04) ───────────────────────────────────
+    //
+    // The operations below are the questions the write precondition asks. They
+    // construct their own argv here, so the callers in `snapshot`, `context`
+    // and `mutate` cannot accidentally spell a variant that writes, enables
+    // an external program, or forgets a framing flag.
+
+    /// `git status --porcelain=v2 --branch -z`, optionally expanding untracked
+    /// directories to individual files.
+    pub async fn status_porcelain_v2(&self, untracked_all: bool, cap: usize) -> Result<GitOutput> {
+        let mut args = vec!["status", "--porcelain=v2", "--branch", "-z"];
+        if untracked_all {
+            args.push("--untracked-files=all");
+        }
+        self.run(&args, cap).await
+    }
+
+    /// The index's changed entries with their blob ids, one per path.
+    ///
+    /// `--no-renames` keeps this a per-path identity instead of a similarity
+    /// guess, and `--raw` carries the index object ids the write precondition
+    /// compares.
+    pub async fn diff_cached_raw(&self, cap: usize) -> Result<GitOutput> {
+        self.run(&["diff", "--cached", "--raw", "-z", "--no-renames"], cap)
+            .await
+    }
+
+    /// The repository's resolved administrative paths, absolute.
+    ///
+    /// One invocation answers all four questions; `--path-format=absolute`
+    /// keeps them independent of the process cwd. These paths are the
+    /// resource identity a mutation serializes on (#4458 SC-03).
+    pub async fn repository_paths(&self) -> Result<RepositoryPaths> {
+        let out = self
+            .run(
+                &[
+                    "rev-parse",
+                    "--path-format=absolute",
+                    "--show-toplevel",
+                    "--git-dir",
+                    "--git-common-dir",
+                    "--git-path",
+                    "index",
+                ],
+                MAX_PATHS_BYTES,
+            )
+            .await?;
+        let text = out.stdout_string();
+        let mut lines = text.lines();
+        let (Some(root), Some(git_dir), Some(common_dir), Some(index)) =
+            (lines.next(), lines.next(), lines.next(), lines.next())
+        else {
+            anyhow::bail!("git rev-parse returned fewer repository paths than requested");
+        };
+        if lines.next().is_some() {
+            anyhow::bail!("git rev-parse returned more repository paths than requested");
+        }
+        Ok(RepositoryPaths {
+            root: PathBuf::from(root),
+            git_dir: PathBuf::from(git_dir),
+            common_dir: PathBuf::from(common_dir),
+            index: PathBuf::from(index),
+        })
+    }
+
+    /// Exact index entries for `paths`, as `mode oid stage<TAB>path` records.
+    ///
+    /// `--stage` reports the blob identity the index holds, which is what an
+    /// unstage review and a commit precondition compare. An empty answer means
+    /// none of the paths has an index entry.
+    pub async fn ls_files_stage(&self, paths: &[&str], cap: usize) -> Result<GitOutput> {
+        let mut args = vec!["ls-files", "--stage", "-z", "--"];
+        args.extend_from_slice(paths);
+        self.run(&args, cap).await
+    }
+
+    /// Native blob ids for worktree paths without applying repository filters.
+    ///
+    /// `--no-filters` is the safety half: hashing a path normally applies the
+    /// repository's clean filter, which can start a configured program. A read
+    /// must not execute configuration, so the identity is computed over the
+    /// exact bytes on disk. Callers pass one path per line; a pathname that
+    /// contains a newline cannot use this form and is hashed individually.
+    pub async fn hash_worktree_paths(&self, newline_joined: &str, cap: usize) -> Result<GitOutput> {
+        self.run_with(
+            &["hash-object", "--no-filters", "--stdin-paths"],
+            cap,
+            Access::ReadOnly,
+            Some(newline_joined.as_bytes()),
+        )
+        .await
+    }
+
+    /// The native blob id of one worktree path, without filters.
+    pub async fn hash_worktree_path(&self, path: &str) -> Result<String> {
+        let out = self
+            .run(&["hash-object", "--no-filters", "--", path], MAX_LINE_BYTES)
+            .await?;
+        Ok(out.stdout_string().trim().to_string())
+    }
+
     // ── Narrowly typed mutations (#845 §8) ───────────────────────────────
     //
     // The allowed argv is constructed here, from already-validated paths. No
     // method takes a raw command or arbitrary arguments, so opening the write
     // boundary did not turn this module into an argv passthrough.
 
-    /// Stage one repository-relative path, including its deletion.
-    pub async fn stage_path(&self, path: &str) -> Result<GitOutput> {
-        self.run_with(
-            &["add", "-A", "--", path],
-            MAX_MUTATION_BYTES,
-            Access::Mutation,
-            None,
-        )
-        .await
+    /// Stage each repository-relative path, including its deletion.
+    ///
+    /// A worktree rename is two paths (the new one and the deleted original)
+    /// and one reviewed state; the caller passes both. Every path follows `--`
+    /// and the child runs with literal pathspecs, so a name that looks like a
+    /// pattern is still one path.
+    pub async fn stage_paths(&self, paths: &[&str]) -> Result<GitOutput> {
+        let mut args = vec!["add", "-A", "--"];
+        args.extend_from_slice(paths);
+        self.run_with(&args, MAX_MUTATION_BYTES, Access::Mutation, None)
+            .await
     }
 
     /// Restore the index entry of each path without touching worktree bytes.
@@ -636,6 +847,114 @@ mod tests {
         ] {
             assert!(guard(&args).is_err(), "expected {args:?} to be refused");
         }
+    }
+
+    #[test]
+    fn refuses_commands_outside_the_closed_read_set() {
+        // A denylist would pass `update-ref` until someone added it. The
+        // allowlist refuses every write command this crate has never heard of
+        // (#4458 SC-04).
+        for args in [
+            vec!["update-ref", "refs/heads/x", "HEAD"],
+            vec!["symbolic-ref", "HEAD", "refs/heads/x"],
+            vec!["update-index", "--add", "x"],
+            vec!["stash"],
+            vec!["tag", "v1"],
+            vec!["config", "user.name", "x"],
+            vec!["notes", "add", "-m", "x"],
+            vec!["gc"],
+            vec!["reflog", "expire", "--all"],
+            vec!["credential", "fill"],
+            vec!["apply", "patch"],
+            vec!["fetch"],
+        ] {
+            let error = guard(&args).expect_err("a non-read command must be refused");
+            assert!(
+                error.to_string().contains("read-only"),
+                "the refusal should say why, got: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_other_two_sided_subcommand_is_read_only_only_as_its_listed_form() {
+        assert!(guard(&["remote", "-v"]).is_ok());
+        for args in [
+            vec!["remote", "add", "origin", "https://example.com/r.git"],
+            vec!["remote", "set-url", "origin", "https://example.com/x.git"],
+            vec!["remote", "remove", "origin"],
+            vec!["remote"],
+        ] {
+            assert!(guard(&args).is_err(), "expected {args:?} to be refused");
+        }
+    }
+
+    #[test]
+    fn options_that_write_or_execute_are_refused_even_under_a_read_subcommand() {
+        for args in [
+            vec!["diff", "--output=/tmp/x", "HEAD"],
+            vec!["diff", "--ext-diff"],
+            vec!["diff", "--textconv", "--", "a.txt"],
+            vec!["diff", "--no-index", "/etc/passwd", "/etc/hosts"],
+            vec!["log", "--output=/tmp/x"],
+            vec!["show", "--ext-diff", "HEAD"],
+            vec!["hash-object", "--path=.gitattributes", "--stdin"],
+        ] {
+            let error = guard(&args).expect_err("unsafe read option must be refused");
+            assert!(
+                error.to_string().contains("writes a file")
+                    || error.to_string().contains("configured program"),
+                "the refusal should say why, got: {error}"
+            );
+        }
+        // After `--`, every token is a pathname — a file really may be named
+        // `--output=x`, and refusing it would hide a real path.
+        assert!(guard(&["diff", "--", "--output=x"]).is_ok());
+    }
+
+    #[test]
+    fn the_tool_version_is_a_read_with_no_subcommand() {
+        assert!(guard(&["--version"]).is_ok());
+    }
+
+    #[test]
+    fn the_child_carries_the_literal_pathspec_and_fsmonitor_policy() {
+        let command = GitCmd::new("git", "/repo")
+            .build(&["status"])
+            .expect("status is a read");
+        let std_command = command.as_std();
+        let argv: Vec<_> = std_command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect();
+        assert!(
+            argv.iter().any(|arg| arg == "--literal-pathspecs"),
+            "a pathname must never be interpreted as a pathspec: {argv:?}"
+        );
+        assert!(
+            argv.windows(2)
+                .any(|pair| pair == ["-c", "core.fsmonitor=false"]),
+            "fsmonitor can execute repository configuration during a read: {argv:?}"
+        );
+
+        let envs: std::collections::HashMap<_, _> = std_command
+            .get_envs()
+            .map(|(key, value)| (key.to_os_string(), value.map(OsStr::to_os_string)))
+            .collect();
+        assert_eq!(
+            envs.get(OsStr::new("GIT_LITERAL_PATHSPECS")),
+            Some(&Some(std::ffi::OsString::from("1")))
+        );
+        assert_eq!(
+            envs.get(OsStr::new("GIT_EXTERNAL_DIFF")),
+            Some(&None),
+            "an inherited external-diff program must not reach a read"
+        );
+        assert_eq!(
+            envs.get(OsStr::new("GIT_CONFIG_COUNT")),
+            Some(&None),
+            "config injection through the environment must not pass"
+        );
     }
 
     #[test]

@@ -10,10 +10,116 @@
 //! upstream, and nothing about a hosting provider; URL interpretation belongs
 //! to the provider that needs it (`nession-github`).
 
+use std::path::{Path, PathBuf};
+
 use anyhow::Result;
 
-use crate::runtime::cmd::GitCmd;
+use crate::runtime::cmd::{GitCmd, RepositoryPaths};
 use crate::runtime::status;
+
+/// The administrative resources of the repository a Session actually
+/// addresses.
+///
+/// This is the narrow identity seam between the Git capability and the
+/// execution-context work (#4457): `root`/`git_dir`/`common_dir`/`index`
+/// identify *which worktree instance and which shared object/ref store* a
+/// mutation touches. `context_key` prefixes them with the execution namespace,
+/// so a future Sandbox context cannot collide with a Native host path that
+/// happens to have the same spelling — keys are not bare paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryResources {
+    pub paths: RepositoryPaths,
+}
+
+impl RepositoryResources {
+    /// Resolve one observation's paths, normalising existing directories so
+    /// two spellings of the same worktree cannot take two different locks.
+    pub fn new(paths: RepositoryPaths) -> Self {
+        Self {
+            paths: RepositoryPaths {
+                root: canonical_or_self(&paths.root),
+                git_dir: canonical_or_self(&paths.git_dir),
+                common_dir: canonical_or_self(&paths.common_dir),
+                index: canonical_or_self(&paths.index),
+            },
+        }
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.paths.root
+    }
+
+    /// The lock key for this worktree's index.
+    ///
+    /// Stage and unstage mutate exactly this resource; two linked worktrees of
+    /// one repository have different indexes and must not serialize each
+    /// other.
+    pub fn index_lock_key(&self) -> String {
+        format!("{}:index:{}", EXECUTION_CONTEXT, self.paths.index.display())
+    }
+
+    /// The lock key for the shared object/ref store.
+    ///
+    /// A commit updates references in the common directory, so commits from
+    /// two linked worktrees serialize here even though their indexes differ.
+    pub fn common_lock_key(&self) -> String {
+        format!(
+            "{}:common:{}",
+            EXECUTION_CONTEXT,
+            self.paths.common_dir.display()
+        )
+    }
+}
+
+/// The execution namespace lock keys are prefixed with.
+///
+/// The current provider executes on the Agent host. #4457 owns the execution
+/// context and will supply this value when a Sandbox adapter exists; until
+/// then a literal tag keeps the seam explicit instead of letting a bare path
+/// imply a context it does not have.
+const EXECUTION_CONTEXT: &str = "native";
+
+fn canonical_or_self(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Read the resolved administrative paths of `cmd`'s repository.
+pub async fn resources(cmd: &GitCmd) -> Result<RepositoryResources> {
+    Ok(RepositoryResources::new(cmd.repository_paths().await?))
+}
+
+/// Read the repository context for `cmd`'s working directory.
+///
+/// `Ok(None)` is the "not a repository" answer, distinct from a failed read:
+/// the caller can say so without confusing it with a missing git or a
+/// permission error.
+///
+/// The command is rebound to the resolved root before the reads. Git reports
+/// status paths relative to the work-tree root while path arguments resolve
+/// relative to the process cwd; a Session whose shell is in a subdirectory
+/// must still get root-relative answers for both (#4458 SC-01).
+pub async fn read(cmd: &GitCmd) -> Result<Option<RepositoryContext>> {
+    let Some(root) = cmd.resolve_root().await? else {
+        return Ok(None);
+    };
+    let cmd = cmd.with_workdir(&root);
+
+    // One status read supplies both branch and upstream. Porcelain v2 is the
+    // stable machine form, and the parser already owns the detached/upstream
+    // distinctions.
+    let status_out = cmd.status_porcelain_v2(false, 64 * 1024).await?;
+    let status = status::parse(&status_out.stdout)?;
+
+    let remotes_out = cmd.run(&["remote", "-v"], 64 * 1024).await?;
+    let remotes = parse_remotes(&remotes_out.stdout_string());
+
+    Ok(Some(RepositoryContext {
+        root: root.to_string_lossy().to_string(),
+        branch: status.branch,
+        upstream: status.upstream,
+        remotes,
+    }))
+}
 
 /// A configured Git remote and both of its URL forms.
 ///
@@ -39,35 +145,6 @@ pub struct RepositoryContext {
     pub upstream: Option<String>,
     /// Configured remotes in `git remote -v` order.
     pub remotes: Vec<GitRemote>,
-}
-
-/// Read the repository context for `cmd`'s working directory.
-///
-/// `Ok(None)` is the "not a repository" answer, distinct from a failed read:
-/// the caller can say so without confusing it with a missing git or a
-/// permission error.
-pub async fn read(cmd: &GitCmd) -> Result<Option<RepositoryContext>> {
-    let Some(root) = cmd.resolve_root().await? else {
-        return Ok(None);
-    };
-
-    // One status read supplies both branch and upstream. Porcelain v2 is the
-    // stable machine form, and the parser already owns the detached/upstream
-    // distinctions.
-    let status_out = cmd
-        .run(&["status", "--porcelain=v2", "--branch", "-z"], 64 * 1024)
-        .await?;
-    let status = status::parse(&status_out.stdout)?;
-
-    let remotes_out = cmd.run(&["remote", "-v"], 64 * 1024).await?;
-    let remotes = parse_remotes(&remotes_out.stdout_string());
-
-    Ok(Some(RepositoryContext {
-        root: root.to_string_lossy().to_string(),
-        branch: status.branch,
-        upstream: status.upstream,
-        remotes,
-    }))
 }
 
 /// Parse `git remote -v`.
