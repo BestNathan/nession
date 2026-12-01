@@ -8,10 +8,12 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use nession_git::telemetry::GitLayer;
 use serde_json::Value;
 use tokio::sync::Mutex;
 
 use crate::runtime::client::GithubError;
+use crate::telemetry::{CacheOutcome, GithubTelemetry, NoopGithubTelemetry};
 
 const TTL: Duration = Duration::from_secs(15);
 const MAX_ENTRIES: usize = 128;
@@ -21,15 +23,38 @@ struct Entry {
     expires: Instant,
 }
 
-#[derive(Default)]
 pub struct GithubCache {
     entries: Mutex<HashMap<String, Entry>>,
     locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Cache/coalescing observations (#4459). No-op unless the Agent injects
+    /// its adapter.
+    telemetry: Arc<dyn GithubTelemetry>,
+}
+
+impl Default for GithubCache {
+    fn default() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+            locks: Mutex::new(HashMap::new()),
+            telemetry: Arc::new(NoopGithubTelemetry),
+        }
+    }
 }
 
 impl GithubCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Attach the Agent's metric adapter (#4459).
+    pub fn with_telemetry(mut self, telemetry: Arc<dyn GithubTelemetry>) -> Self {
+        self.set_telemetry(telemetry);
+        self
+    }
+
+    /// Attach the adapter without replacing the cache's existing entries.
+    pub fn set_telemetry(&mut self, telemetry: Arc<dyn GithubTelemetry>) {
+        self.telemetry = telemetry;
     }
 
     /// Return a cached value, or run `fetch` once for concurrent callers of the
@@ -47,6 +72,7 @@ impl GithubCache {
     {
         if !refresh {
             if let Some(value) = self.read(key).await {
+                self.telemetry.cache_request(CacheOutcome::Hit);
                 return Ok(value);
             }
         }
@@ -62,12 +88,20 @@ impl GithubCache {
 
         // A concurrent caller of the same key may have filled the cache while
         // this one waited. Re-check before making a second network request.
+        // This branch is the real in-flight coalescing the capability has
+        // today: the wait produced the answer another caller's fetch
+        // published, and no second API request was made (#4459).
         if !refresh {
             if let Some(value) = self.read(key).await {
+                self.telemetry.cache_request(CacheOutcome::Hit);
+                self.telemetry.query_coalesced(GitLayer::Agent);
                 return Ok(value);
             }
         }
 
+        // A miss is counted when this caller is about to fetch, so the ratio
+        // against `api_requests` stays honest even when the fetch fails.
+        self.telemetry.cache_request(CacheOutcome::Miss);
         let value = fetch().await?;
         self.write(key, value.clone()).await;
         Ok(value)

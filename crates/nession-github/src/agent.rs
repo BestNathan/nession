@@ -10,6 +10,7 @@ use anyhow::Result;
 use async_trait::async_trait;
 use nession_common::extension::AgentExtension;
 use nession_common::session_env::SessionEnvironment;
+use nession_git::telemetry::{GitOutcome, GitTelemetry, NoopTelemetry};
 use nession_git::{GitCmd, WorkdirResolver};
 use nession_protocol::{IdentityError, ProtocolDescriptor};
 use serde::de::DeserializeOwned;
@@ -27,6 +28,10 @@ use crate::runtime::client::{GithubClient, GithubError};
 use crate::runtime::credentials::effective_token;
 use crate::runtime::remote::{choices, select_remote, GithubRemote, Selection};
 use crate::runtime::repository_context::read_repository_context;
+use crate::telemetry::{
+    outcome_for_error, ApiGuard, GithubOperation, GithubTelemetry, NoopGithubTelemetry,
+    RequestGuard,
+};
 
 pub struct GithubAgentExtension {
     bin: String,
@@ -38,6 +43,12 @@ pub struct GithubAgentExtension {
     /// How this host resolves a Session's explicit environment overrides.
     session_env: Arc<dyn SessionEnvironment>,
     cache: GithubCache,
+    /// Business/API/cache observations (#4459); no-op unless the Agent
+    /// injects its adapter.
+    telemetry: Arc<dyn GithubTelemetry>,
+    /// Git child observations for the repository-context read this provider
+    /// performs through `GitCmd`. Same no-op default.
+    git_telemetry: Arc<dyn GitTelemetry>,
 }
 
 impl GithubAgentExtension {
@@ -53,7 +64,22 @@ impl GithubAgentExtension {
             transport,
             session_env,
             cache: GithubCache::new(),
+            telemetry: Arc::new(NoopGithubTelemetry),
+            git_telemetry: Arc::new(NoopTelemetry),
         }
+    }
+
+    /// Attach the Agent's metric adapters (#4459). Both are optional; without
+    /// them the provider behaves exactly as before.
+    pub fn with_telemetry(
+        mut self,
+        git_telemetry: Arc<dyn GitTelemetry>,
+        telemetry: Arc<dyn GithubTelemetry>,
+    ) -> Self {
+        self.git_telemetry = git_telemetry;
+        self.telemetry = Arc::clone(&telemetry);
+        self.cache.set_telemetry(telemetry);
+        self
     }
 
     async fn resolve(&self, target: &SessionTargetV1) -> Result<Resolved, GithubError> {
@@ -84,7 +110,9 @@ impl GithubAgentExtension {
                     ),
                 )
             })?;
-        let cmd = GitCmd::new(self.bin.clone(), workdir).with_environment(overrides.clone());
+        let cmd = GitCmd::new(self.bin.clone(), workdir)
+            .with_environment(overrides.clone())
+            .with_telemetry(Arc::clone(&self.git_telemetry));
         let context = read_repository_context(&cmd).await.map_err(|_| {
             GithubError::new(
                 GithubErrorCodeV1::ClientUnavailable,
@@ -189,62 +217,72 @@ impl AgentExtension for GithubAgentExtension {
     }
 
     async fn handle_command(&self, command: &str, payload: Value) -> Result<Value> {
+        let Some(operation) = GithubOperation::for_wire(command) else {
+            return Ok(Self::response::<Value>(Err(GithubError::new(
+                GithubErrorCodeV1::ApiError,
+                format!("unsupported GitHub operation `{command}`"),
+            ))));
+        };
+        // One measurement point for every arm (#4459): a decode failure is an
+        // error, a dropped future is `cancelled`, and a typed failure is
+        // `error`. No response is returned before the guard is settled.
+        let mut telemetry = RequestGuard::new(Arc::clone(&self.telemetry), operation);
         let response = match command {
-            "github.repository" => {
-                let request = match decode::<RepositoryRequestV1>(payload) {
-                    Ok(request) => request,
-                    Err(error) => return Ok(Self::response::<Value>(Err(error))),
-                };
-                match self.resolve(&request.target).await {
+            "github.repository" => match decode::<RepositoryRequestV1>(payload) {
+                Ok(request) => match self.resolve(&request.target).await {
                     Ok(resolved) => Self::response(Ok(self.repository_answer(&resolved))),
                     Err(error) => Self::response::<Value>(Err(error)),
-                }
-            }
-            "github.issues" => {
-                let request = match decode::<IssuesRequestV1>(payload) {
-                    Ok(request) => request,
-                    Err(error) => return Ok(Self::response::<Value>(Err(error))),
-                };
-                Self::response(self.issues(request).await)
-            }
-            "github.issue-detail" => {
-                let request = match decode::<IssueDetailRequestV1>(payload) {
-                    Ok(request) => request,
-                    Err(error) => return Ok(Self::response::<Value>(Err(error))),
-                };
-                Self::response(self.issue_detail(request).await)
-            }
-            "github.pull-requests" => {
-                let request = match decode::<PullRequestsRequestV1>(payload) {
-                    Ok(request) => request,
-                    Err(error) => return Ok(Self::response::<Value>(Err(error))),
-                };
-                Self::response(self.pull_requests(request).await)
-            }
-            "github.pull-request-detail" => {
-                let request = match decode::<PullRequestDetailRequestV1>(payload) {
-                    Ok(request) => request,
-                    Err(error) => return Ok(Self::response::<Value>(Err(error))),
-                };
-                Self::response(self.pull_request_detail(request).await)
-            }
-            "github.workflows" => {
-                let request = match decode::<WorkflowsRequestV1>(payload) {
-                    Ok(request) => request,
-                    Err(error) => return Ok(Self::response::<Value>(Err(error))),
-                };
-                Self::response(self.workflows(request).await)
-            }
+                },
+                Err(error) => Self::response::<Value>(Err(error)),
+            },
+            "github.issues" => match decode::<IssuesRequestV1>(payload) {
+                Ok(request) => Self::response(self.issues(request).await),
+                Err(error) => Self::response::<Value>(Err(error)),
+            },
+            "github.issue-detail" => match decode::<IssueDetailRequestV1>(payload) {
+                Ok(request) => Self::response(self.issue_detail(request).await),
+                Err(error) => Self::response::<Value>(Err(error)),
+            },
+            "github.pull-requests" => match decode::<PullRequestsRequestV1>(payload) {
+                Ok(request) => Self::response(self.pull_requests(request).await),
+                Err(error) => Self::response::<Value>(Err(error)),
+            },
+            "github.pull-request-detail" => match decode::<PullRequestDetailRequestV1>(payload) {
+                Ok(request) => Self::response(self.pull_request_detail(request).await),
+                Err(error) => Self::response::<Value>(Err(error)),
+            },
+            "github.workflows" => match decode::<WorkflowsRequestV1>(payload) {
+                Ok(request) => Self::response(self.workflows(request).await),
+                Err(error) => Self::response::<Value>(Err(error)),
+            },
             other => Self::response::<Value>(Err(GithubError::new(
                 GithubErrorCodeV1::ApiError,
                 format!("unsupported GitHub operation `{other}`"),
             ))),
         };
+        let outcome = if response.get("state").and_then(Value::as_str) == Some("ok") {
+            GitOutcome::Success
+        } else {
+            GitOutcome::Error
+        };
+        telemetry.finish(outcome);
         Ok(response)
     }
 }
 
 impl GithubAgentExtension {
+    /// Measure one real API call. The guard reports `cancelled` if the future
+    /// is dropped, and classifies a typed timeout separately from other
+    /// failures.
+    async fn api<T, F>(&self, operation: GithubOperation, request: F) -> Result<T, GithubError>
+    where
+        F: std::future::Future<Output = Result<T, GithubError>>,
+    {
+        let mut guard = ApiGuard::new(Arc::clone(&self.telemetry), operation);
+        let outcome = request.await;
+        guard.finish(outcome_for_error(outcome.as_ref().err()));
+        outcome
+    }
     async fn target(
         &self,
         target: &SessionTargetV1,
@@ -324,13 +362,15 @@ impl GithubAgentExtension {
         let value = self
             .cache
             .get_or_fetch(&key, request.refresh.unwrap_or(false), || async {
-                let mut data = resolved
-                    .client
-                    .issues(
-                        &remote.identity,
-                        request.state,
-                        request.limit,
-                        request.cursor.as_deref(),
+                let mut data = self
+                    .api(
+                        GithubOperation::Issues,
+                        resolved.client.issues(
+                            &remote.identity,
+                            request.state,
+                            request.limit,
+                            request.cursor.as_deref(),
+                        ),
                     )
                     .await?;
                 data.repository = remote.identity.reference(&remote.remote_name);
@@ -355,9 +395,13 @@ impl GithubAgentExtension {
         request: IssueDetailRequestV1,
     ) -> Result<crate::protocol::issue_detail::IssueDetailOkV1, GithubError> {
         let (resolved, remote) = self.target(&request.target).await?;
-        let mut data = resolved
-            .client
-            .issue_detail(&remote.identity, request.number)
+        let mut data = self
+            .api(
+                GithubOperation::IssueDetail,
+                resolved
+                    .client
+                    .issue_detail(&remote.identity, request.number),
+            )
             .await?;
         data.repository = remote.identity.reference(&remote.remote_name);
         Ok(data)
@@ -380,14 +424,16 @@ impl GithubAgentExtension {
         let value = self
             .cache
             .get_or_fetch(&key, request.refresh.unwrap_or(false), || async {
-                let mut data = resolved
-                    .client
-                    .pull_requests(
-                        &remote.identity,
-                        request.state,
-                        request.limit,
-                        request.cursor.as_deref(),
-                        branch,
+                let mut data = self
+                    .api(
+                        GithubOperation::PullRequests,
+                        resolved.client.pull_requests(
+                            &remote.identity,
+                            request.state,
+                            request.limit,
+                            request.cursor.as_deref(),
+                            branch,
+                        ),
                     )
                     .await?;
                 data.repository = remote.identity.reference(&remote.remote_name);
@@ -412,9 +458,13 @@ impl GithubAgentExtension {
         request: PullRequestDetailRequestV1,
     ) -> Result<crate::protocol::pull_request_detail::PullRequestDetailOkV1, GithubError> {
         let (resolved, remote) = self.target(&request.target).await?;
-        let mut data = resolved
-            .client
-            .pull_request_detail(&remote.identity, request.number)
+        let mut data = self
+            .api(
+                GithubOperation::PullRequestDetail,
+                resolved
+                    .client
+                    .pull_request_detail(&remote.identity, request.number),
+            )
             .await?;
         data.repository = remote.identity.reference(&remote.remote_name);
         Ok(data)
@@ -437,14 +487,16 @@ impl GithubAgentExtension {
         let value = self
             .cache
             .get_or_fetch(&key, request.refresh.unwrap_or(false), || async {
-                let mut data = resolved
-                    .client
-                    .workflows(
-                        &remote.identity,
-                        request.scope,
-                        request.limit,
-                        request.cursor.as_deref(),
-                        branch,
+                let mut data = self
+                    .api(
+                        GithubOperation::Workflows,
+                        resolved.client.workflows(
+                            &remote.identity,
+                            request.scope,
+                            request.limit,
+                            request.cursor.as_deref(),
+                            branch,
+                        ),
                     )
                     .await?;
                 data.repository = remote.identity.reference(&remote.remote_name);
