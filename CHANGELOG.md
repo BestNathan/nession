@@ -1262,3 +1262,10 @@
 - Categories: architecture, protocol, agent, ownership, integration
 - Reason: Record that Skill contention stays independent of per-Tool routing compatibility after #4825 merged; the publication, verification, cache and convergence rules are unchanged
 - Source: https://github.com/BestNathan/nession/pull/4849
+
+## 2026-12-01T18:56:41Z | update | Git capability local repository and read-only GitHub hosting context ownership
+- Path: topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md
+- Topic: web
+- Categories: git, github, architecture, ownership, protocol, security, read-only, web, mutation, concurrency, safety
+- Reason: Record #4458's local mutation precondition, physical resource ordering, typed conflict/replay contract and execution-authority revalidation; replace the obsolete WorkdirResolver statement with the Agent-resolved SessionExecution
+- Source: https://github.com/BestNathan/nession/pull/4834

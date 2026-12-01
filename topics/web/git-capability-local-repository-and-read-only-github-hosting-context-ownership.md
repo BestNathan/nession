@@ -1,12 +1,12 @@
 ---
 title: "Git capability local repository and read-only GitHub hosting context ownership"
-description: "One Git capability with two providers: nession-git stays the sole GitCmd and local-repository owner, nession-github owns typed read-only GitHub identity/client/auth/failures, and the Workspace groups Repository and GitHub without a second capability or Git Peek"
+description: "One Git capability with two providers: nession-git owns GitCmd, local mutation preconditions and repository resource ordering, nession-github owns typed read-only GitHub identity/client/auth/failures, and the Workspace groups Repository and GitHub without a second capability or Git Peek"
 topic: web
-categories: ["git", "github", "architecture", "ownership", "protocol", "security", "read-only", "web"]
+categories: ["git", "github", "architecture", "ownership", "protocol", "security", "read-only", "web", "mutation", "concurrency", "safety"]
 status: verified
 created_at: 2026-11-11T18:25:00Z
-updated_at: 2026-11-11T18:25:00Z
-sources: ["https://github.com/BestNathan/nession/issues/1290", "https://github.com/BestNathan/nession/pull/3317", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/docs/architecture/git-capability.md", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-github/src/runtime/client.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-github/src/runtime/remote.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-github/src/agent.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-git/src/runtime/context.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/web/src/capabilities/git/components/GitWorkspace.tsx", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/web/src/capabilities/git/components/GithubHostingView.tsx"]
+updated_at: 2026-12-01T18:56:41Z
+sources: ["https://github.com/BestNathan/nession/issues/1290", "https://github.com/BestNathan/nession/pull/3317", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/docs/architecture/git-capability.md", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-github/src/runtime/client.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-github/src/runtime/remote.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-github/src/agent.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/crates/nession-git/src/runtime/context.rs", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/web/src/capabilities/git/components/GitWorkspace.tsx", "https://github.com/BestNathan/nession/blob/37b6af7ebf81c805c9274e007b9de1b11fdc8851/web/src/capabilities/git/components/GithubHostingView.tsx", "https://github.com/BestNathan/nession/issues/4458", "https://github.com/BestNathan/nession/pull/4834", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/docs/architecture/git-capability.md", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/crates/nession-git/src/runtime/snapshot.rs", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/crates/nession-git/src/runtime/mutate.rs", "https://github.com/BestNathan/nession/blob/45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb/crates/nession-git/src/agent.rs"]
 ---
 
 # Git capability local repository and read-only GitHub hosting context ownership
@@ -33,15 +33,63 @@ Git capability
   HTTPS/SSH/scp remote forms (stripping URL credentials), selects the branch
   upstream → `origin` → sole GitHub remote, and talks to a fixed GitHub GET
   surface. It does not spawn git, touch tmux, or own Web/product presentation.
-- **The Agent owns Session authorization and live cwd.** Both providers receive
-  the same `WorkdirResolver`; a client names a Session and, optionally, an
-  Agent-discovered `remote_name`. Owner, repository, host and path are never
-  client-selected.
+- **The Agent owns Session authorization and execution identity.** Both
+  providers receive an Agent-resolved `SessionExecution`
+  (`ExecutionContextResolver`); `GitCmd::bind` refuses a Sandbox execution until
+  an approved in-Sandbox executor exists and never falls back to host Git. A
+  client names a Session and, optionally, an Agent-discovered `remote_name`.
+  Owner, repository, host and path are never client-selected.
 - **The Server only relays.** It holds no GitHub credential and does not
   interpret GitHub APIs.
 - **Web presents both providers under `web/src/capabilities/git/`.** `github`
   is a transport plugin, not a Product Capability: no GitHub Capsule item and no
   global GitHub application.
+
+## Local mutation precondition and resource ordering (#4458)
+
+The local capability exposes exactly three typed writes: stage one reviewed
+root-relative path, unstage one path without touching worktree bytes (both
+halves of a staged rename), and create one normal local commit. There is no
+arbitrary argv path and no durable write database.
+
+`git.status` v2 is the **display revision**; its opaque `GitSnapshotV1.token`
+is the **operation precondition**. The token binds the authorized execution
+identity, the physical repository resources (canonical worktree/git-dir/
+common-dir plus device/inode where available), HEAD, the staged index as
+`diff --cached --raw`, index-file metadata, and the native content identity
+(`hash-object --no-filters`, symlink-target hash, or explicit deletion) of every
+path the review could stage. A truncated or ambiguous observation sets
+`verify_error`/`truncated` and refuses the write with `cannot_verify`; the
+capability does not degrade to a weaker token.
+
+Stage/unstage take the per-worktree physical resource lock; commit additionally
+takes the shared common-dir lock first, then the worktree resource. Lock keys
+name physical identity, not a visible path, and the execution authority is
+revalidated after acquisition, so two Sessions on the same repository order
+together while a successor Session/Pane cannot inherit the write. Every read
+unit also revalidates the execution before publishing.
+
+The command is bound to the canonical work-tree root and every path argument is
+a literal `:(literal)` pathspec, so a Session in a subdirectory mutates the
+root-relative path it reviewed and commit hooks keep their normal glob
+semantics. Porcelain-v2 parsing uses fixed field counts (ordinary 9, rename 10
+with its NUL original path, unmerged 11), keeps the pathname remainder verbatim,
+and refuses non-UTF-8 bytes explicitly.
+
+Immediately before and after the command, the mutation compares the worktree
+content, index and HEAD it observed. A concurrent external `git` change at the
+barrier is reported as an unknown outcome with the actual post-attempt state,
+never as success: Nession coordinates its own writers and does not claim
+transaction isolation against external Git. Commit replay is an in-memory,
+bounded key of execution identity + physical resource + `request_id` +
+normalized fingerprint; a mismatched reuse is refused, and after restart or
+eviction the stale-snapshot check remains the guard.
+
+`GitCmd`'s read surface is a closed allowlist of read subcommands with narrowed
+dual forms; unsafe options (`--output`, `--ext-diff`, `--textconv`, `--no-index`,
+`--path`) and external-diff/textconv/fsmonitor/config-injection environment are
+refused before spawn. An authorized commit still runs real hooks. See
+`docs/architecture/git-capability.md`.
 
 ## Read-only GitHub v1
 
@@ -118,6 +166,12 @@ mobile push/Back, together with the SC-11/SC-13/SC-22/SC-25 security and
 isolation criteria. E2E run 43074536856 passed the new
 `git-github-context` spec and the `fixture-git`, `fixture-visual` and
 `fixture-visual-app` regressions.
+
+Local mutation hardening is [#4458](https://github.com/BestNathan/nession/issues/4458),
+PR [#4834](https://github.com/BestNathan/nession/pull/4834), merged to staging at
+`45267f7e56baddd5e5ef57d8d6c3525ee9fefbbb`. SC-01..SC-04 passed at PR head
+`6f9fde289c9572e508840ac6c462745f8c9737d9` (Acceptance run 46718849820), and
+`fixture-git` E2E passed at that head (run 46710497359, 20/20).
 
 The client was proven against a local HTTP fixture server, not a live GitHub
 account. Enterprise identity/auth, proxy support, comments, PR files/reviews and

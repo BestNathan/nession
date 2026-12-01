@@ -456,7 +456,7 @@
       },
       {
         "title": "Git capability local repository and read-only GitHub hosting context ownership",
-        "description": "One Git capability with two providers: nession-git stays the sole GitCmd and local-repository owner, nession-github owns typed read-only GitHub identity/client/auth/failures, and the Workspace groups Repository and GitHub without a second capability or Git Peek",
+        "description": "One Git capability with two providers: nession-git owns GitCmd, local mutation preconditions and repository resource ordering, nession-github owns typed read-only GitHub identity/client/auth/failures, and the Workspace groups Repository and GitHub without a second capability or Git Peek",
         "path": "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md",
         "status": "verified",
         "categories": [
@@ -467,9 +467,12 @@
           "protocol",
           "security",
           "read-only",
-          "web"
+          "web",
+          "mutation",
+          "concurrency",
+          "safety"
         ],
-        "updated_at": "2026-11-11T18:25:00Z"
+        "updated_at": "2026-12-01T18:56:41Z"
       },
       {
         "title": "Git Changes read-only worktree preview and repository-scoped file read authority",
@@ -706,6 +709,9 @@
       "topics/engineering/nession-cli-release-versioning-and-single-active-daemons.md",
       "topics/engineering/nession-runtime-directories-and-daemon-process-state-ownership.md"
     ],
+    "concurrency": [
+      "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md"
+    ],
     "delivery": [
       "topics/engineering/nession-canonical-hostname-migration-and-cert-manager-tls-consumption.md",
       "topics/engineering/nession-site-registry-and-split-dns-exposure-contract.md",
@@ -789,6 +795,9 @@
     ],
     "metadata": [
       "topics/engineering/session-metadata-and-display-identity-ownership.md"
+    ],
+    "mutation": [
+      "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md"
     ],
     "navigation": [
       "topics/app/app-mobile-spatial-navigation-and-terminal-touch-ownership.md",
@@ -903,6 +912,7 @@
     ],
     "safety": [
       "topics/web/files-capability-identity-creation-context-and-safe-mutation-ownership.md",
+      "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md",
       "topics/web/git-changes-read-only-worktree-preview-and-repository-scoped-file-read-authority.md"
     ],
     "sandbox": [
