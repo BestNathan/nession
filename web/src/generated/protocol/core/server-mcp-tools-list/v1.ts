@@ -26,7 +26,23 @@ export type McpToolsListResponse = {
 /**
  * The validated merged manifest.
  */
-manifest: McpToolManifest, };
+manifest: McpToolManifest, 
+/**
+ * Per-Agent target capability evidence (#4825).
+ *
+ * Carries every registered Agent's per-Tool compatibility state so a
+ * standalone or Agent-embedded routing host can classify candidates
+ * before a fan-out. A pre-#4825 Server omits it.
+ */
+capabilities?: Array<McpAgentCapability>, 
+/**
+ * A fingerprint of the capability facts these rows describe (#4825).
+ *
+ * Excludes liveness and heartbeat state, so an ordinary offline/reconnect
+ * does not invalidate a listing cursor. A change means at least one
+ * Agent's manifest/contract facts changed.
+ */
+capability_revision?: string | null, };
 export type McpToolManifest = { 
 /**
  * The manifest contract version the sender used.
@@ -100,6 +116,42 @@ file_count: number,
  * The total packaged bytes.
  */
 byte_size: number, };
+export type McpAgentCapability = { 
+/**
+ * The authenticated Agent identity.
+ */
+agent_id: string, 
+/**
+ * Whether this Agent currently has a validated manifest.
+ */
+manifest_valid: boolean, 
+/**
+ * The Agent software version, when the registry knows it. Diagnostic only:
+ * compatibility is decided per Tool contract, never by this string.
+ */
+software_version?: string | null, 
+/**
+ * One row per approved public Tool this Agent was evaluated against.
+ */
+tools: Array<McpToolCapability>, };
+export type McpToolCapability = { 
+/**
+ * The public Tool name.
+ */
+name: string, 
+/**
+ * Whether this target can serve the canonical contract.
+ */
+state: McpToolCapabilityState, 
+/**
+ * A stable bounded reason for a non-compatible state.
+ */
+reason?: string | null, 
+/**
+ * The target's own contract fingerprint, when it advertised the Tool.
+ */
+contract?: string | null, };
+export type McpToolCapabilityState = "compatible" | "incompatible" | "not_advertised" | "retired" | "unapproved" | "invalid";
 
 // ── Operations ──
 
@@ -111,5 +163,21 @@ export type McpToolsListReply = {
 /**
  * The validated merged manifest.
  */
-manifest: McpToolManifest, };
+manifest: McpToolManifest, 
+/**
+ * Per-Agent target capability evidence (#4825).
+ *
+ * Carries every registered Agent's per-Tool compatibility state so a
+ * standalone or Agent-embedded routing host can classify candidates
+ * before a fan-out. A pre-#4825 Server omits it.
+ */
+capabilities?: Array<McpAgentCapability>, 
+/**
+ * A fingerprint of the capability facts these rows describe (#4825).
+ *
+ * Excludes liveness and heartbeat state, so an ordinary offline/reconnect
+ * does not invalidate a listing cursor. A change means at least one
+ * Agent's manifest/contract facts changed.
+ */
+capability_revision?: string | null, };
 

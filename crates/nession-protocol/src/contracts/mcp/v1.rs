@@ -105,7 +105,47 @@ impl McpResourceLocation {
     }
 }
 
-/// How complete a distributed search was (#4767).
+/// One candidate Agent's coverage classification (#4825).
+///
+/// The typed row is authoritative; [`McpSearchCoverage::searched_agents`] and
+/// [`McpSearchCoverage::unavailable_agents`] remain as the pre-#4825
+/// projection for existing clients.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum McpAgentCoverageState {
+    /// The owning Agent answered the resource query (`ready`, `pending`,
+    /// `not_found`, `ambiguous`) or returned a valid listing page.
+    Searched,
+    /// The Agent is confirmed unable to serve this Tool for this query (a
+    /// changed contract, an unadvertised/retired Tool or an unapproved owner).
+    /// This is terminal until the Agent re-registers a compatible contract.
+    Unsupported,
+    /// The Agent is offline, timed out, or its capability contract was not
+    /// validated. Retryable while the cursor remains valid.
+    Unavailable,
+    /// The Agent answered malformed or failed at the executor boundary.
+    Error,
+}
+
+/// One per-Agent coverage row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct McpAgentCoverage {
+    /// The candidate Agent.
+    pub agent_id: String,
+    /// What happened at this Agent.
+    pub state: McpAgentCoverageState,
+    /// A stable bounded reason (`tool_contract_incompatible`,
+    /// `tool_not_advertised`, `manifest_unvalidated`, `offline`, `timeout`,
+    /// `error`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// How complete a distributed search was (#4767, typed rows in #4825).
 ///
 /// `complete` is false when any candidate Agent could not answer. A search
 /// that found nothing while `complete` is false is **not** an authoritative
@@ -117,11 +157,14 @@ pub struct McpSearchCoverage {
     /// Agents that answered this search.
     #[serde(default)]
     pub searched_agents: Vec<String>,
-    /// Agents that could not answer (offline, timeout, unauthorized, error).
+    /// Agents that could not answer (offline, timeout, unsupported, error).
     #[serde(default)]
     pub unavailable_agents: Vec<String>,
     /// Whether every candidate Agent answered.
     pub complete: bool,
+    /// Typed per-Agent rows (#4825). Empty for a pre-#4825 peer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub agents: Vec<McpAgentCoverage>,
 }
 
 impl McpSearchCoverage {
@@ -132,7 +175,14 @@ impl McpSearchCoverage {
             searched_agents: searched,
             unavailable_agents: unavailable,
             complete,
+            agents: Vec::new(),
         }
+    }
+
+    /// The same coverage with typed per-Agent rows.
+    pub fn with_agents(mut self, agents: Vec<McpAgentCoverage>) -> Self {
+        self.agents = agents;
+        self
     }
 
     /// Coverage of a local, single-Agent read: the host answered for itself.
@@ -141,6 +191,7 @@ impl McpSearchCoverage {
             searched_agents: vec![agent_id.into()],
             unavailable_agents: Vec::new(),
             complete: true,
+            agents: Vec::new(),
         }
     }
 }
@@ -290,6 +341,75 @@ pub struct McpToolsListRequest {}
 pub struct McpToolsListResponse {
     /// The validated merged manifest.
     pub manifest: McpToolManifest,
+    /// Per-Agent target capability evidence (#4825).
+    ///
+    /// Carries every registered Agent's per-Tool compatibility state so a
+    /// standalone or Agent-embedded routing host can classify candidates
+    /// before a fan-out. A pre-#4825 Server omits it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<McpAgentCapability>,
+    /// A fingerprint of the capability facts these rows describe (#4825).
+    ///
+    /// Excludes liveness and heartbeat state, so an ordinary offline/reconnect
+    /// does not invalidate a listing cursor. A change means at least one
+    /// Agent's manifest/contract facts changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability_revision: Option<String>,
+}
+
+/// One Agent's validated capability state for the shared catalog (#4825).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct McpAgentCapability {
+    /// The authenticated Agent identity.
+    pub agent_id: String,
+    /// Whether this Agent currently has a validated manifest.
+    pub manifest_valid: bool,
+    /// The Agent software version, when the registry knows it. Diagnostic only:
+    /// compatibility is decided per Tool contract, never by this string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub software_version: Option<String>,
+    /// One row per approved public Tool this Agent was evaluated against.
+    #[serde(default)]
+    pub tools: Vec<McpToolCapability>,
+}
+
+/// One Agent's state for one approved public Tool (#4825).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+pub struct McpToolCapability {
+    /// The public Tool name.
+    pub name: String,
+    /// Whether this target can serve the canonical contract.
+    pub state: McpToolCapabilityState,
+    /// A stable bounded reason for a non-compatible state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The target's own contract fingerprint, when it advertised the Tool.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<String>,
+}
+
+/// How one target relates to the approved public Tool contract (#4825).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum McpToolCapabilityState {
+    /// The target advertises the exact canonical semantic contract.
+    Compatible,
+    /// The target advertises the name with a changed contract.
+    Incompatible,
+    /// The target does not advertise the Tool.
+    NotAdvertised,
+    /// The name is retired by the owner catalog.
+    Retired,
+    /// The target claims the name under an owner not approved for it.
+    Unapproved,
+    /// The target's entry is malformed and was isolated.
+    Invalid,
 }
 
 /// One authorized call of an Extension-contributed Tool.
@@ -305,6 +425,14 @@ pub struct McpToolCallPayload {
     pub agent_id: String,
     /// The contributed Tool name.
     pub tool: String,
+    /// The approved public contract the caller expects this target to serve
+    /// (#4825).
+    ///
+    /// Optional and additive: a pre-#4825 peer ignores it, and a new target
+    /// that receives it refuses a changed contract before executing. The
+    /// Server's own manifest comparison remains authoritative for the route.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contract: Option<String>,
     /// The Tool's arguments, validated by its owner.
     #[cfg_attr(feature = "codegen", ts(type = "unknown"))]
     pub arguments: serde_json::Value,
@@ -337,13 +465,23 @@ impl McpToolCallReply {
     }
 
     /// A refusal with a stable kind (`unavailable`, `not_found`, `timeout`,
-    /// `invalid_argument`, `backend`).
+    /// `invalid_argument`, `unsupported`, `backend`).
     pub fn failure(kind: impl Into<String>, message: impl Into<String>) -> Self {
+        Self::failure_with_reason(kind, None::<String>, message)
+    }
+
+    /// A refusal with a stable kind and a bounded machine-readable reason.
+    pub fn failure_with_reason(
+        kind: impl Into<String>,
+        reason: Option<impl Into<String>>,
+        message: impl Into<String>,
+    ) -> Self {
         Self {
             success: false,
             result: None,
             error: Some(McpToolCallError {
                 kind: kind.into(),
+                reason: reason.map(Into::into),
                 message: message.into(),
             }),
         }
@@ -357,6 +495,10 @@ impl McpToolCallReply {
 pub struct McpToolCallError {
     /// The refusal kind, matching the MCP Tool error vocabulary.
     pub kind: String,
+    /// A stable bounded reason for an `unsupported` refusal (#4825), e.g.
+    /// `tool_contract_incompatible` or `tool_not_advertised`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// The owner's message; never contains a credential.
     pub message: String,
 }
@@ -471,6 +613,7 @@ impl McpSkillPackageReply {
             package: None,
             error: Some(McpToolCallError {
                 kind: kind.into(),
+                reason: None,
                 message: message.into(),
             }),
         }

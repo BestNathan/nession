@@ -51,6 +51,8 @@ rustls-pemfile.workspace = true
 tokio-rustls.workspace = true
 nession-client = { path = "../nession-client", optional = true }
 nession-protocol = { path = "../nession-protocol", features = ["schema"] }
+# Canonical owner-contract fingerprints (#4825).
+sha2.workspace = true
 
 # `#3264`: the official MCP Rust SDK owns the Streamable HTTP protocol and
 # transport grammar the endpoint must speak. Nession still owns the flat

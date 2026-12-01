@@ -21,6 +21,7 @@ pub mod git_execution;
 pub mod git_telemetry;
 pub mod identity;
 pub mod managed_session;
+pub mod mcp_call;
 pub mod memory;
 pub mod netdetect;
 pub mod netwatch;

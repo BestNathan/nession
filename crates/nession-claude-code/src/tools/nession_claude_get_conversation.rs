@@ -51,6 +51,15 @@ use crate::protocol::messages::MessageItemV1;
 /// The exact MCP Tool name.
 pub const NAME: &str = "nession_claude_get_conversation";
 
+/// The approved Tool description (`#4825`).
+pub const DESCRIPTION: &str = "Read the ordered, paged timeline of one Claude conversation. \
+     Select it by `conversation_id` (a persisted resource, readable with no Session, cwd or \
+     binding) or by `session_id` (the Session's current live conversation, resolved through \
+     verified status). `agent_id` is optional: without one the routing host performs a bounded \
+     search across accessible Agents. A legacy call may send both ids; `conversation_id` then \
+     selects and `session_id` is only a deprecated context hint. A current id whose transcript \
+     is not materialized yet is `pending`, never an older conversation.";
+
 /// Which selector form the caller used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -281,13 +290,7 @@ impl ToolHandler for NessionClaudeGetConversation {
     }
 
     fn description(&self) -> &str {
-        "Read the ordered, paged timeline of one Claude conversation. Select it by \
-         `conversation_id` (a persisted resource, readable with no Session, cwd or binding) or \
-         by `session_id` (the Session's current live conversation, resolved through verified \
-         status). `agent_id` is optional: without one the routing host performs a bounded \
-         search across accessible Agents. A legacy call may send both ids; `conversation_id` \
-         then selects and `session_id` is only a deprecated context hint. A current id whose \
-         transcript is not materialized yet is `pending`, never an older conversation."
+        DESCRIPTION
     }
 
     fn input_schema(&self) -> Map<String, Value> {
@@ -579,6 +582,19 @@ fn status_activity(activity: ClaudeActivityState) -> ConversationActivityV1 {
         ClaudeActivityState::Busy | ClaudeActivityState::Waiting => ConversationActivityV1::Active,
         ClaudeActivityState::Idle => ConversationActivityV1::Inactive,
         ClaudeActivityState::Unknown => ConversationActivityV1::Unknown,
+    }
+}
+
+/// The approved descriptor, derived from the same constants and schemas the
+/// handler publishes (`#4825`).
+pub fn descriptor(provider: &str) -> nession_protocol::contracts::mcp::v1::McpToolDescriptor {
+    nession_protocol::contracts::mcp::v1::McpToolDescriptor {
+        name: NAME.to_string(),
+        provider: provider.to_string(),
+        description: DESCRIPTION.to_string(),
+        input_schema: Value::Object(schema_for::<ClaudeGetConversationInput>()),
+        output_schema: Value::Object(schema_for::<ClaudeGetConversationOutput>()),
+        routing: McpToolRouting::ResourceSearch,
     }
 }
 

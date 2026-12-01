@@ -61,8 +61,13 @@ These are answers, not bugs. A refusal means nothing was sent.
   `unavailable`, distinct from a missing conversation.
 - The same id found in more than one authorized root or Agent: `ambiguous` with
   the candidate locations; the Tool never first-match selects.
-- A distributed search where some Agents could not answer: an incomplete-search
-  error or `coverage.complete = false`, never a false `not_found`.
+- A distributed search where some Agents could not answer: a typed incomplete
+  answer (`state: "unavailable"` with `coverage`) or `coverage.complete = false`,
+  never a false `not_found`.
+- A target whose Tool contract changed: `unsupported` with
+  `reason: "tool_contract_incompatible"` (or `tool_not_advertised` /
+  `manifest_unvalidated`), refused before execution and never rerouted to another
+  Agent.
 
 ## Not exposed by Nession at all
 
@@ -119,13 +124,15 @@ Repository paths read for this reference:
 - `crates/nession-claude-code/src/{control,composer,workspace_trust,plugin,memory,resolution,conversation_resource,process}.rs`
 - `crates/nession-agent/src/claude_control.rs` — the observed precondition gates
   and their exact refusal details
-- `crates/nession-mcp/src/{catalog,provider,distributed,skills}.rs`,
+- `crates/nession-mcp/src/{catalog,provider,distributed,skills,canonical}.rs`,
+  `crates/nession-mcp/catalog/mcp-owner-contracts.v1.json`,
   `crates/nession-mcp/src/tools/mod.rs`
 - `docs/architecture/claude-code-mcp.md` (MCP client integration, "Not
-  provided"), `docs/architecture/mcp.md` (extension-contributed Tools)
+  provided"), `docs/architecture/mcp.md` (extension-contributed Tools and
+  per-Agent compatibility)
 - `crates/nession-agent/tests/integration/mcp.rs` — the advertised Tool names
 
-Verified against the workspace at version `1.1.0` (latest release `v1.1.0`). The
+Verified against the workspace at version `1.2.0` (latest release `v1.2.0`). The
 boundary above is this build's boundary: two read Tools (resource-first and the
 Session-filtered compatibility view), three live-control Tools, no raw transcript
 MCP Tool, and no path for interrupt, approval, arbitrary commands, or

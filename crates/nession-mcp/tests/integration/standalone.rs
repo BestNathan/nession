@@ -164,9 +164,10 @@ async fn start_server_with_heartbeat(
     };
     let db = Database::new(":memory:").await.expect("database");
     let db = Arc::new(db);
-    let mut server = WebSocketServer::new(config, Arc::clone(&db))
-        .await
-        .expect("server");
+    let mut server =
+        WebSocketServer::with_owner_contracts(config, Arc::clone(&db), FIXTURE_OWNER_CONTRACTS)
+            .await
+            .expect("server");
     let addr = server.local_addr().expect("address");
     let handle = tokio::spawn(async move {
         let _ = server
@@ -176,6 +177,49 @@ async fn start_server_with_heartbeat(
     tokio::time::sleep(Duration::from_millis(50)).await;
     (addr, handle, db)
 }
+
+/// The approved owner contracts this test Server adds to the built-in
+/// inventory (`#4825`).
+///
+/// A fixture contribution is not in the production source-pinned inventory. The
+/// explicit owner-registration seam lets this integration test approve exactly
+/// this test owner for its own Server, in addition to the built-in owners,
+/// without publishing a fixture Tool to every deployment. The descriptor is the
+/// manifest's own contract, so a participant that announces it is
+/// `compatible`.
+const FIXTURE_OWNER_CONTRACTS: &str = r#"{
+  "schema_version": 1,
+  "owners": [
+    {
+      "owner_id": "fixture-extension",
+      "tools": [
+        {
+          "name": "fixture_extension_echo",
+          "provider": "fixture-extension",
+          "description": "Echo one message.",
+          "routing": "agent",
+          "input_schema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["agent_id", "message", "session_id"],
+            "properties": {
+              "agent_id": { "type": "string", "description": "The owning Agent." },
+              "message": { "type": "string", "description": "The message to echo." },
+              "session_id": { "type": "string", "description": "The owner-specific Session." }
+            }
+          },
+          "output_schema": {
+            "type": "object",
+            "properties": {
+              "message": { "type": "string", "description": "The echoed message." },
+              "agent": { "type": "string", "description": "The answering Agent." }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}"#;
 
 async fn start_agent(
     agent_token: &str,
@@ -2969,6 +3013,16 @@ fn extension_manifest(description: &str, version: u32) -> Value {
     })
 }
 
+/// The same fixture Tool with one semantic input change (`#4825`).
+///
+/// `description`, `title`, `$schema`, `$comment` and `examples` are ignored
+/// annotations, so only a structural change is a contract conflict.
+fn conflicting_extension_manifest() -> Value {
+    let mut manifest = extension_manifest("Echo one message.", 1);
+    manifest["tools"][0]["input_schema"]["properties"]["message"]["type"] = json!("integer");
+    manifest
+}
+
 /// Register a participant that advertises a contribution manifest and answers
 /// the Server's relayed Tool call like the owning Agent would.
 ///
@@ -3168,7 +3222,11 @@ async fn extension_tool_routes_to_the_named_agent_across_hosts() {
     )
     .await;
     assert_eq!(wrong["isError"], true, "{wrong}");
-    assert_eq!(text_of(&wrong)["error"]["kind"], "not_found", "{wrong}");
+    // An Agent that is not in the registry is a discovery fact: unavailable
+    // with an explicit reason, never a missing resource and never a reroute.
+    let wrong_error = text_of(&wrong);
+    assert_eq!(wrong_error["error"]["kind"], "unavailable", "{wrong}");
+    assert_eq!(wrong_error["error"]["reason"], "agent_unknown", "{wrong}");
 
     // Owner-specific addressing is forwarded and the owner decides: an
     // unknown Session is refused by the Agent, never guessed or rerouted.
@@ -3187,13 +3245,49 @@ async fn extension_tool_routes_to_the_named_agent_across_hosts() {
         "{unknown_session}"
     );
 
-    // A second Agent advertising the same name with a different contract is
-    // refused as a manifest. The first contract stays advertised and the second
-    // Agent cannot be routed to it.
-    let (second_agent, _) = register_extension_agent(
+    // An annotation-only difference is not a contract conflict: `description`
+    // is an ignored annotation (`#4825`), so the second Agent is compatible and
+    // answers for its own target while the public catalog keeps the approved
+    // owner description.
+    let (annotation_agent, _) = register_extension_agent(
         server_addr,
-        "second-agent",
-        extension_manifest("Different semantics.", 1),
+        "annotation-agent",
+        extension_manifest("Different wording.", 1),
+    )
+    .await;
+    let after_annotation = tools_of(server_addr, SERVER_TOKEN).await;
+    let tool = after_annotation
+        .as_array()
+        .expect("tools")
+        .iter()
+        .find(|tool| tool["name"] == "fixture_extension_echo")
+        .expect("the contributed Tool is still advertised");
+    assert_eq!(
+        tool["description"], "Echo one message.",
+        "the public catalog keeps the approved owner description"
+    );
+    let annotated = call_tool(
+        server_addr,
+        SERVER_TOKEN,
+        &server_session,
+        "fixture_extension_echo",
+        json!({ "agent_id": "annotation-agent", "message": "hello", "session_id": "s1" }),
+    )
+    .await;
+    assert_eq!(annotated["isError"], false, "{annotated}");
+    assert_eq!(
+        text_of(&annotated),
+        json!({ "message": "hello", "agent": "annotation-agent" }),
+        "an annotation-only difference still serves its own target"
+    );
+
+    // A semantic contract change is refused per target before dispatch. The
+    // approved contract stays advertised and the conflicting Agent cannot be
+    // routed to it.
+    let (conflicting_agent, _) = register_extension_agent(
+        server_addr,
+        "conflicting-agent",
+        conflicting_extension_manifest(),
     )
     .await;
     let after_conflict = tools_of(server_addr, SERVER_TOKEN).await;
@@ -3205,27 +3299,32 @@ async fn extension_tool_routes_to_the_named_agent_across_hosts() {
         .expect("the contributed Tool is still advertised");
     assert_eq!(
         tool["description"], "Echo one message.",
-        "a conflicting manifest must not replace the live contract"
+        "a conflicting manifest must not replace the approved contract"
     );
     let conflicted = call_tool(
         server_addr,
         SERVER_TOKEN,
         &server_session,
         "fixture_extension_echo",
-        json!({ "agent_id": "second-agent", "message": "hello", "session_id": "s1" }),
+        json!({ "agent_id": "conflicting-agent", "message": "hello", "session_id": "s1" }),
     )
     .await;
     assert_eq!(conflicted["isError"], true, "{conflicted}");
+    let conflicted_error = text_of(&conflicted);
     assert_eq!(
-        text_of(&conflicted)["error"]["kind"],
-        "not_found",
-        "the refused Agent's contribution is not routable"
+        conflicted_error["error"]["kind"], "unsupported",
+        "{conflicted}"
+    );
+    assert_eq!(
+        conflicted_error["error"]["reason"], "tool_contract_incompatible",
+        "{conflicted}"
     );
 
-    // An unsupported manifest version is refused the same way.
-    let (third_agent, _) = register_extension_agent(
+    // An unsupported manifest version is an unvalidated capability, not a
+    // missing resource.
+    let (stale_agent, _) = register_extension_agent(
         server_addr,
-        "third-agent",
+        "stale-agent",
         extension_manifest("Stale semantics.", 99),
     )
     .await;
@@ -3234,11 +3333,16 @@ async fn extension_tool_routes_to_the_named_agent_across_hosts() {
         SERVER_TOKEN,
         &server_session,
         "fixture_extension_echo",
-        json!({ "agent_id": "third-agent", "message": "hello", "session_id": "s1" }),
+        json!({ "agent_id": "stale-agent", "message": "hello", "session_id": "s1" }),
     )
     .await;
     assert_eq!(stale["isError"], true, "{stale}");
-    assert_eq!(text_of(&stale)["error"]["kind"], "not_found", "{stale}");
+    let stale_error = text_of(&stale);
+    assert_eq!(stale_error["error"]["kind"], "unsupported", "{stale}");
+    assert_eq!(
+        stale_error["error"]["reason"], "manifest_unvalidated",
+        "{stale}"
+    );
 
     // Standalone reads the Server's validated manifest at startup and invokes
     // the same Tool against the same explicitly named Agent.
@@ -3344,8 +3448,9 @@ async fn extension_tool_routes_to_the_named_agent_across_hosts() {
         "an offline owner keeps its capability advertised: {after_offline}"
     );
 
-    second_agent.abort();
-    third_agent.abort();
+    annotation_agent.abort();
+    conflicting_agent.abort();
+    stale_agent.abort();
     server_task.abort();
 }
 

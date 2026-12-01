@@ -779,6 +779,7 @@ impl ClientConnection {
             McpToolCallPayload {
                 agent_id: agent_id.to_string(),
                 tool: tool.to_string(),
+                contract: None,
                 arguments,
             },
         ))

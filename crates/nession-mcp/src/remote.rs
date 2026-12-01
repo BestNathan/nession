@@ -46,7 +46,7 @@ use serde_json::Map;
 use std::time::Duration;
 use tracing::debug;
 
-use crate::backend::{ClusterBackend, NodeBackend};
+use crate::backend::{ClusterBackend, McpCapabilitySnapshot, NodeBackend};
 use crate::error::{ToolError, ToolErrorKind};
 use crate::tools::nession_agent_create_session::SessionCreatedOutput;
 use crate::tools::nession_agent_list_sessions::SessionListOutput;
@@ -146,6 +146,24 @@ impl ClusterBackend for RemoteClusterBackend {
                 Err(refusal_error(status, message))
             }
         }
+    }
+
+    async fn mcp_capabilities(&self) -> Result<Option<McpCapabilitySnapshot>, ToolError> {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .list_mcp_tools()
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        // A pre-#4825 Server omits the rows; that is "no capability view", not
+        // "every target is unsupported".
+        if reply.capabilities.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(McpCapabilitySnapshot {
+            agents: reply.capabilities,
+            revision: reply.capability_revision,
+        }))
     }
 
     async fn list_sessions(
@@ -703,12 +721,14 @@ fn reply_result(reply: McpToolCallReply) -> Result<serde_json::Value, ToolError>
             .error
             .unwrap_or_else(|| nession_protocol::contracts::mcp::v1::McpToolCallError {
                 kind: "backend".to_string(),
+                reason: None,
                 message: "the owning Agent refused the call without a reason".to_string(),
             });
-    Err(ToolError::new(
-        ToolErrorKind::from_wire(&error.kind),
-        error.message,
-    ))
+    let kind = ToolErrorKind::from_wire(&error.kind);
+    match error.reason {
+        Some(reason) => Err(ToolError::with_reason(kind, reason, error.message)),
+        None => Err(ToolError::new(kind, error.message)),
+    }
 }
 
 /// Map a direct-Agent kill failure (#4302).

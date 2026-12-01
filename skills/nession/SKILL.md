@@ -47,8 +47,11 @@ never claim a capability that is not advertised.
 
 - Every `nession_agent_*` Tool acts on the **explicitly named** Agent. There is no
   fallback to "the host running MCP", even when MCP runs on that host.
-- Extension-contributed Tools (for example a Claude capability) are advertised by
-  one owning Agent and routed to it. They always name their owning Agent too.
+- Extension-contributed Tools (for example a Claude capability) are executed by
+  the Agent they are routed to. A per-Agent Tool requires its owning `agent_id`;
+  a resource-routed read may omit it and be searched across authorized Agents.
+  An explicit target is never substituted, and an incompatible target answers
+  `unsupported`, not `not_found`.
 - A capability being advertised does not mean its runtime is online. Discover the
   real state with a Tool before mutating.
 - This bundle teaches Nession's own product capabilities. It deliberately excludes
