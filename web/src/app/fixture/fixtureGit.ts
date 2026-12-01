@@ -1,5 +1,5 @@
 import { manifestsOf, ProtocolDirectory } from '@/platform/protocol';
-import type { PluginSurface } from '@/platform/socket/types';
+import type { ConnectionState, PluginSurface } from '@/platform/socket/types';
 import type {
   GitBranchesResponse,
   GitCommit,
@@ -325,9 +325,141 @@ function mutateFixtureRepository(
  *     releases it, after a Session move or a replaced first page (#3751), and
  *     can be released as a rejection so a continuation failure is observable
  *     (#4116)
+ *   /#/fixture/workspace?capability=git&git=demand → the demand-only lifecycle
+ *     (#4455): per-wire request counts, a mutable untracked row standing in for
+ *     a terminal-side change, and a controllable connection state, so a Case
+ *     can prove mount/depth/Refresh/reconnect reads and unmounted silence
  */
+/**
+ * Deterministic controls the `git=demand` scenario exposes to its Case (#4455).
+ *
+ * The route is the demand-only lifecycle: reads happen on mount, target or
+ * depth change, explicit Refresh and reconnect — never on a timer or a push.
+ * The controls record per-wire request counts and let the Case change the
+ * repository and the transport state, so "no read while unmounted" and
+ * "a terminal-side change appears at the next explicit read" are observable
+ * facts rather than timing guesses.
+ */
+type FixtureGitDemandWindow = Window & {
+  fixtureGitDemand?: {
+    counts: () => Record<string, number>;
+    reset: () => void;
+    addUntracked: (path: string) => void;
+    emitConnection: (state: ConnectionState) => void;
+    statusTarget: () => { agent_id: string; session: string } | null;
+  };
+};
+
+function demandGitSurface(): PluginSurface {
+  let status: GitStatusResponse = CHANGED_STATUS;
+  const repo = createFixtureRepoState('demand', status);
+  const counts: Record<string, number> = {};
+  const stateListeners = new Set<(state: ConnectionState) => void>();
+  let connectionState: ConnectionState = 'connected';
+  let statusTarget: { agent_id: string; session: string } | null = null;
+
+  const publish = () => {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    (window as FixtureGitDemandWindow).fixtureGitDemand = {
+      counts: () => ({ ...counts }),
+      reset: () => {
+        for (const type of Object.keys(counts)) {
+          delete counts[type];
+        }
+      },
+      addUntracked: (path: string) => {
+        if (status.state !== 'ok' || status.status.untracked.includes(path)) {
+          return;
+        }
+        status = {
+          ...status,
+          status: { ...status.status, untracked: [...status.status.untracked, path] },
+        };
+      },
+      emitConnection: (next: ConnectionState) => {
+        connectionState = next;
+        for (const listener of [...stateListeners]) {
+          listener(next);
+        }
+      },
+      statusTarget: () => statusTarget,
+    };
+  };
+  publish();
+
+  const protocols = new ProtocolDirectory();
+  protocols.publish(manifestsOf(FIXTURE_AGENTS));
+
+  return {
+    get connectionState(): ConnectionState {
+      return connectionState;
+    },
+    protocols,
+    request<T>(type: string, payload: Record<string, unknown>): Promise<T> {
+      counts[type] = (counts[type] ?? 0) + 1;
+      if (type === 'git.status') {
+        statusTarget = {
+          agent_id: String(payload.agent_id ?? ''),
+          session: String(payload.session ?? ''),
+        };
+        return Promise.resolve(status as T);
+      }
+      if (type === 'git.stage' || type === 'git.unstage' || type === 'git.create-commit') {
+        return Promise.resolve(mutateFixtureRepository(repo, type, payload) as T);
+      }
+      if (type === 'git.diff') {
+        return Promise.resolve(diffFor(String(payload.path), 'changed', repo.snapshot) as T);
+      }
+      if (type === 'git.preview') {
+        return Promise.resolve(
+          previewFor(
+            String(payload.path),
+            String(payload.expected),
+            'changed',
+            payload.want === 'media' ? 'media' : 'text',
+          ) as T,
+        );
+      }
+      if (type === 'git.log') {
+        return Promise.resolve(historyFor(payload.limit) as T);
+      }
+      if (type === 'git.commit') {
+        return Promise.resolve(commitDetailFor(String(payload.oid)) as T);
+      }
+      if (type === 'git.branches') {
+        return Promise.resolve(branchesFor(payload.limit) as T);
+      }
+      if (type === 'git.worktrees') {
+        return Promise.resolve(WORKTREES as T);
+      }
+      return Promise.reject(new Error(`fixture git demand surface does not answer ${type}`));
+    },
+    send(): void {},
+    subscribe(): () => void {
+      return () => {};
+    },
+    onBinary(): () => void {
+      return () => {};
+    },
+    waitForConnection(): Promise<void> {
+      return Promise.resolve();
+    },
+    onConnectionStateChange(handler: (state: ConnectionState) => void): () => void {
+      stateListeners.add(handler);
+      return () => {
+        stateListeners.delete(handler);
+      };
+    },
+  };
+}
+
 export function fixtureGitSurface(search: string): PluginSurface {
   const scenario = new URLSearchParams(search).get('git') ?? 'changed';
+  if (scenario === 'demand') {
+    return demandGitSurface();
+  }
   if (scenario === 'selection-overlap') {
     return selectionOverlapGitSurface();
   }

@@ -1775,6 +1775,61 @@ async fn terminal_resize_for_another_agents_session_is_refused() {
     );
 }
 
+// ---- Git invalidation retirement (#4455) ----
+
+/// The retired Git invalidation input is authenticated and discarded.
+///
+/// Git Capability V2 package A removed the Agent producer, the Web push and
+/// the fanout. An older Agent that still runs may send the legacy frame, so
+/// the route stays for a compatibility window: it must be consumed silently
+/// and must never reach a connected Web client. The call site also exercises
+/// the wire so the Protocol Kernel's "nothing calls it" rule does not treat a
+/// deliberately retained legacy input as dead.
+#[tokio::test]
+async fn legacy_git_invalidation_is_authenticated_and_discarded_without_fanout() {
+    use crate::server::outbound::WsMessageSender;
+
+    // One Server, so the unregistered connection below is judged against the
+    // same Web-client registry the first connection's broadcast would reach.
+    let deps = TestDeps::new().await;
+    let mut h = deps.handler("");
+    register_agent_connection(&mut h, "a1").await;
+    let (_sender, _rx) = claim_control_channel(&h).await;
+
+    let (client, mut client_rx) = WsMessageSender::new();
+    let _subscription = h.web_client_registry.subscribe(client);
+
+    report(
+        &mut h,
+        proto_msg(
+            "server.agent.git-invalidated",
+            json!({ "agent_id": "a1", "session": "a1:dev", "epoch": 1 }),
+        ),
+    )
+    .await;
+
+    assert!(
+        client_rx.try_recv().is_err(),
+        "the retired Git invalidation must not fan out to Web clients"
+    );
+
+    // A connection that has not registered an Agent is refused by the same
+    // authenticated-input gate every other agent-originated state uses.
+    let mut unregistered = deps.handler("");
+    report(
+        &mut unregistered,
+        proto_msg(
+            "server.agent.git-invalidated",
+            json!({ "agent_id": "a1", "session": "a1:dev", "epoch": 2 }),
+        ),
+    )
+    .await;
+    assert!(
+        client_rx.try_recv().is_err(),
+        "an unauthenticated legacy frame must not reach Web clients"
+    );
+}
+
 // ---- Quick Commands (issue #95, part 3) ----
 
 #[tokio::test]

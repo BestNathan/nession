@@ -56,7 +56,6 @@ import {
 import { addressedPayload } from '@/platform/protocol';
 import type { TransportPlugin, PluginSurface } from '@/platform/socket/types';
 import type {
-  GitInvalidatedEvent,
   GitBranchesRequest,
   GitBranchesResponse,
   GitDiffRequest,
@@ -136,7 +135,7 @@ export class GitPlugin implements TransportPlugin {
 
   private connection: PluginSurface | null = null;
   private generation = 0;
-  private invalidatedListeners = new Set<(event: GitInvalidatedEvent) => void>();
+  private reconnectListeners = new Set<() => void>();
 
   /**
    * Bind the plugin to a connection. A later install replaces an earlier
@@ -147,27 +146,33 @@ export class GitPlugin implements TransportPlugin {
     const generation = ++this.generation;
     this.connection = connection;
 
-    const unsubInvalidate = connection.subscribe('agent.git.invalidated', (payload) => {
-      const event = payload as GitInvalidatedEvent;
-      if (!event?.agent_id || !event?.session) {
-        return;
-      }
-      for (const listener of this.invalidatedListeners) {
-        listener(event);
-      }
-    });
-
+    // Reconnect recovery is derived from the existing transport state, not
+    // from a synthetic Git event (#4455). The initial connection is not a
+    // reconnect: a plugin installed before the first socket came up would
+    // otherwise double every mount read. Only a return to `connected` after a
+    // previously observed connection notifies. There is no Git invalidation
+    // subscription: Git is demand-only, and no runtime pushes repository
+    // changes.
+    let connectedOnce = connection.connectionState === 'connected';
+    let previous = connection.connectionState;
     const unsubReconnect = connection.onConnectionStateChange((state) => {
-      if (state !== 'connected') {
+      const returned = state === 'connected' && previous !== 'connected';
+      previous = state;
+      if (!returned) {
         return;
       }
-      for (const listener of this.invalidatedListeners) {
-        listener({ agent_id: '', session: '', epoch: 0, reason: 'reconnect' });
+      if (!connectedOnce) {
+        // The first socket this binding sees is the initial connection, even
+        // when the plugin was installed while the transport was still down.
+        connectedOnce = true;
+        return;
+      }
+      for (const listener of this.reconnectListeners) {
+        listener();
       }
     });
 
     return () => {
-      unsubInvalidate();
       unsubReconnect();
       if (this.generation === generation && this.connection === connection) {
         this.connection = null;
@@ -175,11 +180,11 @@ export class GitPlugin implements TransportPlugin {
     };
   }
 
-  /** Register for repository invalidation events (including reconnect recovery). */
-  onInvalidated(listener: (event: GitInvalidatedEvent) => void): () => void {
-    this.invalidatedListeners.add(listener);
+  /** Register for transport reconnect recovery of a visible Git target. */
+  onReconnect(listener: () => void): () => void {
+    this.reconnectListeners.add(listener);
     return () => {
-      this.invalidatedListeners.delete(listener);
+      this.reconnectListeners.delete(listener);
     };
   }
 

@@ -1,6 +1,6 @@
 # Git capability: local repository and read-only GitHub hosting context
 
-Status: current for #1290 v1.
+Status: current for #1290 v1; freshness policy updated by #4455 (Git Capability V2 A).
 
 The Git capability is **one product capability** with two providers. It owns the
 local repository and the hosting-provider context for that same repository; it
@@ -129,17 +129,59 @@ support and per-host credentials are explicit future work.
   sizes (1–50 rows; 20 by default) and an explicit `next_cursor`.
 - Workflows fetch the visible workflow page plus one bounded runs page; latest
   runs are grouped by workflow id. There is no per-workflow N+1 query.
-- No interval polling. A depth reads on entry, explicit Refresh, or filter/page
-  change; hidden depths are unmounted.
-- A short-lived (15 s), bounded (128-entry), auth-scoped in-memory cache dedups
-  identical reads and in-flight requests. Its key includes Session, resolved
-  remote/repository/branch, auth fingerprint, operation and parameters. It is
-  never persisted and never shared across identities. Explicit Refresh bypasses
-  the cache read.
+- HTTPS GitHub reads use a short-lived (15 s), bounded (128-entry), auth-scoped
+  in-memory cache that dedups identical reads and in-flight requests. Its key
+  includes Session, resolved remote/repository/branch, auth fingerprint,
+  operation and parameters. It is never persisted and never shared across
+  identities. Explicit Refresh bypasses the cache read.
 - Every authoritative request re-resolves the live Session repository. A move
   to another cwd/repository/remote/branch changes the key; the Web additionally
   guards generation and request order so an older reply cannot overwrite the
   current identity.
+
+### Demand-only freshness
+
+Git is a query-oriented contextual capability, not a Stream (#4455). There is
+**no** interval poll, filesystem watcher, background focus refresh, global
+notification, or Git invalidation event. The Agent creates no always-on
+repository watcher, publishes no invalidation frames and runs no Git query
+while nobody is reading.
+
+The only initial triggers are:
+
+- opening the Git Workspace (mount / visible capability entry);
+- a target change — Session, or the repository the live Session resolves to;
+- a visible depth change, which reads that depth and no hidden depth;
+- an explicit Refresh, which reads the visible data (including the GitHub
+  surface where applicable);
+- reconnect of a visible target, derived from the existing transport
+  connection state — never from a synthetic Git event;
+- a completed Nession-owned mutation, whose response is the authoritative
+  post-attempt state (a targeted re-read only when that outcome is unavailable;
+  it does not re-read every depth).
+
+Unmounted or background Git makes no request. A change made from the Terminal
+is visible at the next explicit read or re-entry; it is not pushed, and the
+product must not claim live freshness. Known-good data stays on screen with an
+honest refresh/error state rather than being replaced by a silent stale answer.
+
+### Legacy invalidation compatibility
+
+Current Agents do not emit `server.agent.git-invalidated`: the Agent watcher,
+its outbox lane, the Server Web fanout and the Web subscription/epoch state were
+removed by package A (#4455). The Server still **routes** the wire for one
+compatibility window so an Agent binary from before that change can deliver its
+authenticated frame; the handler validates the current connection generation
+and discards the frame without any Web fanout. The route (and its catalog
+entry) stays in the Server's dispatch inventory for that window, but no current
+Agent produces it and no client calls it. A newer Web also ignores a stray
+legacy push from an older Server: it holds no `agent.git.invalidated`
+subscription, so old-Server/new-Web mixing is inert rather than a second
+refresh path. Remove the route, handler, catalog entry and payload shape once
+the supported Agent matrix — the deployed Agent binaries, not a negotiated
+protocol version — can no longer contain a producer. There is no
+software-version comparison and no dormant watcher feature flag: a future
+realtime requirement needs its own evidence-backed design.
 
 ## Failures
 

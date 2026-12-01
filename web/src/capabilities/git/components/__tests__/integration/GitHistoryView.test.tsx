@@ -6,7 +6,6 @@ import { gitApi } from '../../../GitPlugin';
 import type {
   GitCommit,
   GitCommitResponse,
-  GitInvalidatedEvent,
   GitLogResponse,
 } from '../../../types';
 import type { WorkspaceContext } from '@/app/workspace/workspaceContext';
@@ -19,14 +18,14 @@ vi.mock('../../../GitPlugin', () => ({
     gitRoot: vi.fn(),
     gitLog: vi.fn(),
     gitCommit: vi.fn(),
-    onInvalidated: vi.fn(() => () => {}),
+    onReconnect: vi.fn(() => () => {}),
   },
 }));
 
 const mockedLog = vi.mocked(gitApi.gitLog);
 const mockedCommit = vi.mocked(gitApi.gitCommit);
 const mockedDiff = vi.mocked(gitApi.gitDiff);
-const mockedOnInvalidated = vi.mocked(gitApi.onInvalidated);
+const mockedOnReconnect = vi.mocked(gitApi.onReconnect);
 
 const agent = { agent_id: 'a1', hostname: 'devbox' } as Agent;
 const session = { session_id: 'a1:work', agent_id: 'a1', session_name: 'work' } as Session;
@@ -134,7 +133,7 @@ function commitDetailFrom(row: GitCommit) {
 describe('GitHistoryView', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockedOnInvalidated.mockImplementation(() => () => {});
+    mockedOnReconnect.mockImplementation(() => () => {});
     mockedLog.mockResolvedValue(ok([commit()]));
     mockedCommit.mockImplementation(async (req) => {
       const row = commit({ hash: req.oid, short_hash: req.oid.slice(0, 7) });
@@ -418,9 +417,9 @@ describe('GitHistoryView', () => {
     expect(screen.queryByTestId('git-history-load-more')).toBeNull();
   });
 
-  it('an invalidation replaces the first page and fences a held older page (#3751 SC-02)', async () => {
-    const listeners: Array<(event: GitInvalidatedEvent) => void> = [];
-    mockedOnInvalidated.mockImplementation((listener) => {
+  it('a reconnect replaces the first page and fences a held older page (#3751 SC-02)', async () => {
+    const listeners: Array<() => void> = [];
+    mockedOnReconnect.mockImplementation((listener) => {
       listeners.push(listener);
       return () => {};
     });
@@ -440,10 +439,10 @@ describe('GitHistoryView', () => {
     await screen.findByText('a 1');
     await userEvent.click(screen.getByTestId('git-history-load-more'));
 
-    // The agent reports the repository changed; the first page is read again.
+    // The transport reconnects; the visible first page is read again.
     await act(async () => {
       for (const listener of listeners) {
-        listener({ agent_id: 'a1', session: 'a1:work', epoch: 1, reason: 'invalidated' });
+        listener();
       }
     });
     expect(await screen.findByText('g2 1')).toBeInTheDocument();

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { gitApi } from '../GitPlugin';
-import type { GitInvalidatedEvent } from '../types';
 
 /**
  * What a git request is addressed to. `agent_id` is routing, not context — the
@@ -101,14 +100,13 @@ export function useGitRequest<T>({
   // context moved on is dropped rather than written over the new one.
   const generation = useRef(0);
   // Identity of the most recently *started* read. `generation` moves when the
-  // target does — Session change, reconnect, invalidation — but a manual
-  // Refresh starts a read in the generation already in flight. Without this,
-  // two reads for one target are indistinguishable and whichever answers last
-  // wins, which is the stale one. Every started read takes the next number, so
-  // only the latest-started read can publish its terminal state; an older read
-  // can neither overwrite its data, clear its error, nor end its loading.
+  // target does — Session change, reconnect — but a manual Refresh starts a
+  // read in the generation already in flight. Without this, two reads for one
+  // target are indistinguishable and whichever answers last wins, which is the
+  // stale one. Every started read takes the next number, so only the
+  // latest-started read can publish its terminal state; an older read can
+  // neither overwrite its data, clear its error, nor end its loading.
   const requestSequence = useRef(0);
-  const lastInvalidationEpoch = useRef(0);
   const target = useRef<GitRequestTarget | null>(null);
 
   const run = useCallback(
@@ -143,7 +141,6 @@ export function useGitRequest<T>({
 
   useEffect(() => {
     generation.current += 1;
-    lastInvalidationEpoch.current = 0;
     const forGeneration = generation.current;
     target.current = agentId && sessionId ? { agent_id: agentId, session: sessionId } : null;
     setState({ data: null, loading: Boolean(target.current), error: null });
@@ -155,27 +152,17 @@ export function useGitRequest<T>({
   }, [run, agentId, sessionId]);
 
   useEffect(() => {
-    const onInvalidated = (event: GitInvalidatedEvent) => {
-      const current = target.current;
-      if (!current) {
+    // Reconnect recovery uses the transport's existing connection state
+    // (#4455) — there is no Git invalidation event. A read started before the
+    // transport dropped may not publish over the post-reconnect read, so the
+    // generation moves first. An unmounted or target-less hook makes no read.
+    return gitApi.onReconnect(() => {
+      if (!target.current) {
         return;
       }
-      if (event.reason === 'reconnect') {
-        generation.current += 1;
-        void run(generation.current);
-        return;
-      }
-      if (event.agent_id !== current.agent_id || event.session !== current.session) {
-        return;
-      }
-      if (event.epoch <= lastInvalidationEpoch.current) {
-        return;
-      }
-      lastInvalidationEpoch.current = event.epoch;
       generation.current += 1;
       void run(generation.current);
-    };
-    return gitApi.onInvalidated(onInvalidated);
+    });
   }, [run]);
 
   // A manual refresh is a new read, not a replay: `run` gives it the newest

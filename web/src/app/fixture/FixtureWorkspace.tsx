@@ -52,6 +52,7 @@ const fixtureOps = fixtureFileOps();
 /** Routes that expose the Session-switch control while a Git request is in flight. */
 function isGitSessionScenario(scenario: string | null): boolean {
   return (
+    scenario === 'demand' ||
     scenario === 'selection-overlap' ||
     scenario === 'mutation-overlap' ||
     scenario === 'history-overlap'
@@ -167,7 +168,7 @@ export function FixtureWorkspace() {
     <div
       data-testid="shell"
       data-sf-design="polish"
-      className="shell flex h-[100dvh] flex-col bg-background"
+      className="shell flex h-dvh flex-col bg-background"
     >
       <WorkspaceShell
         ctx={ctx}
