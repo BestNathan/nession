@@ -43,7 +43,9 @@ run(({ evidence }) => {
   }
 
   const env = {
-    ...isolatedTmuxEnv('nession-4825-sc02-mixed'),
+    // Short prefix: the Acceptance run root already consumes most of the
+    // platform Unix-socket path limit.
+    ...isolatedTmuxEnv('n4825m'),
     NESSON_V110_AGENT: state.v110Agent,
     NESSON_CANDIDATE_AGENT: candidate,
     // The release test spawns both Agents and starts only isolated Sessions.

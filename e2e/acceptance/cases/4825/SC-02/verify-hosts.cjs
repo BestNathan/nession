@@ -16,7 +16,9 @@ const {
 
 run(({ evidence }) => {
   const sha = targetSha();
-  const env = isolatedTmuxEnv('nession-4825-sc02-hosts');
+  // Short prefix: the Acceptance run root already consumes most of the
+  // platform Unix-socket path limit.
+  const env = isolatedTmuxEnv('n4825h');
 
   const matrix = crateTests(
     'nession-server',
