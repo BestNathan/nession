@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { isTrustedMainFullEvent } from './e2e-regression-policy.mjs';
+import { isTrustedMainFullEvent, parseFullRunTarget } from './e2e-regression-policy.mjs';
 
 const SHA = /^[a-f0-9]{40}$/;
 const positive = value => Number.isSafeInteger(value) && value > 0;
@@ -17,9 +17,11 @@ function reject(reason) {
 export function verifyFullRegressionFailure({ repository, run, artifact, candidate, trustedTargetSha }) {
   if (!repository || repository.full_name !== 'BestNathan/nession') return reject('wrong repository');
   if (!run || typeof run !== 'object') return reject('missing authenticated run metadata');
-  if (run.path !== '.github/workflows/e2e-full-regression.yml' ||
-      run.name !== 'E2E / Full Regression') return reject('workflow is not allowlisted');
+  if (run.path !== '.github/workflows/e2e-full-regression.yml') return reject('workflow is not allowlisted');
   if (!isTrustedMainFullEvent(run.event)) return reject('event is not allowlisted');
+  let target;
+  try { target = parseFullRunTarget(run); } catch { return reject('workflow target is not authenticated'); }
+  if (target.target !== 'main') return reject('workflow run is not a Main Full source');
   if (run.status !== 'completed' || run.conclusion !== 'failure') return reject('run is not a completed failure');
   if (!positive(run.id) || !positive(run.run_attempt)) return reject('exact run and attempt required');
   if (!SHA.test(String(trustedTargetSha ?? ''))) return reject('trusted target SHA missing');
@@ -92,6 +94,20 @@ function selfTest() {
   // source (#2323 SC-12), not only the scheduled cadence.
   assert.equal(verifyFullRegressionFailure({ ...input, run: { ...run, event: 'push' } }).status,
     'AUTHENTICATED_CANDIDATE');
+  // REST run titles are dynamic; the shared target policy authenticates them
+  // without reintroducing a static-name-only allowlist (#4042).
+  assert.equal(verifyFullRegressionFailure({ ...input, run: { ...run, head_sha: target,
+    name: 'Full Regression main@'+target,
+    display_title: 'Full Regression main@'+target } }).status, 'AUTHENTICATED_CANDIDATE');
+  assert.equal(verifyFullRegressionFailure({ ...input, run: { ...run, head_sha: target,
+    event: 'workflow_dispatch', name: 'Convergence Full main@'+target,
+    display_title: 'Convergence Full main@'+target } }).status, 'AUTHENTICATED_CANDIDATE');
+  for (const title of ['Convergence Full staging@'+target,
+    'Comment E2E #1 comment:2']) {
+    assert.equal(verifyFullRegressionFailure({ ...input, run: { ...run,
+      event: 'workflow_dispatch', name: title, display_title: title } }).status,
+    'INELIGIBLE');
+  }
   const negatives = [
     { ...input, repository: { full_name: 'attacker/fork' } },
     { ...input, run: { ...run, path: '.github/workflows/attacker.yml' } },
@@ -105,6 +121,8 @@ function selfTest() {
     { ...input, trustedTargetSha: 'main' },
     { ...input, candidate: { ...candidate, results: [{ ...candidate.results[0], failed: -1 }] } },
     { ...input, candidate: { ...candidate, results: [candidate.results[0], candidate.results[0]] } },
+    { ...input, run: { ...run, name: 'Convergence Full staging@'+target,
+      display_title: 'Convergence Full main@'+target } },
   ];
   for (const bad of negatives) assert.equal(verifyFullRegressionFailure(bad).status, 'INELIGIBLE');
   console.log('e2e-failure-intake-contract self-test: PASS');
