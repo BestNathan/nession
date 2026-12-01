@@ -399,10 +399,13 @@ adapter is the only translation into runtime labels.
   It proves success, error, timeout, cancellation, cache hit/miss, real
   in-flight coalescing, the active gauge returning to baseline, and a bounded
   label vocabulary with no paths or credentials. It prints
-  `GIT_CAPABILITY_BASELINE {json}` and writes
-  `$CARGO_TARGET_DIR/git-capability-baseline.json` with the exact CI SHA,
-  runner class/CPU/OS/arch, workload/sample counts, units, p50/p95 and the
-  legacy idle/change notification counts.
+  `GIT_CAPABILITY_BASELINE {json}`, writes
+  `$CARGO_TARGET_DIR/git-capability-baseline.json`, and appends the same JSON
+  to the exact job's GitHub step summary when CI provides one. The report
+  carries the exact PR-head SHA (the authenticated event's
+  `pull_request.head.sha`, not GitHub's synthetic merge commit), Run
+  ID/attempt/job, runner class/CPU/OS/arch, workload/sample counts, units,
+  p50/p95 and the legacy idle/change notification counts.
 - The baseline harness measures the **pre-#4455** producer. When Package A
   lands, the same workload must report the retired wire as zero (or the
   compatibility window's discarded count) instead of a watcher callback count;

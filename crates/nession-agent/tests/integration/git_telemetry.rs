@@ -594,12 +594,59 @@ fn cpu_model() -> String {
     "unknown".to_string()
 }
 
+/// The exact source under test.
+///
+/// On a `pull_request` run `GITHUB_SHA` is GitHub's synthetic merge commit, not
+/// the PR head; read the authenticated event payload first so the report names
+/// the head the Issue/Acceptance contract asks for. Push runs fall back to the
+/// pushed commit.
 fn source_sha() -> String {
+    if let Ok(path) = std::env::var("GITHUB_EVENT_PATH") {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            if let Ok(event) = serde_json::from_str::<serde_json::Value>(&text) {
+                if let Some(sha) = event["pull_request"]["head"]["sha"].as_str() {
+                    return sha.to_string();
+                }
+                if let Some(sha) = event["after"].as_str() {
+                    return sha.to_string();
+                }
+            }
+        }
+    }
     std::env::var("GITHUB_SHA")
         .ok()
         .or_else(|| std::env::var("CI_COMMIT_SHA").ok())
         .filter(|sha| !sha.is_empty())
         .unwrap_or_else(|| "local".to_string())
+}
+
+fn env_or_absent(name: &str) -> serde_json::Value {
+    std::env::var(name)
+        .ok()
+        .filter(|value| !value.is_empty())
+        .map(serde_json::Value::String)
+        .unwrap_or(serde_json::Value::Null)
+}
+
+/// Publish the report to the exact job's step summary when CI provides one, so
+/// SC-02's measurement is readable from the authenticated Run without parsing
+/// captured test stdout.
+fn publish_summary(encoded: &str) {
+    use std::io::Write;
+    let Ok(path) = std::env::var("GITHUB_STEP_SUMMARY") else {
+        return;
+    };
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    else {
+        return;
+    };
+    let _ = writeln!(
+        file,
+        "### Git capability baseline (#4459)\n\n```json\n{encoded}\n```"
+    );
 }
 
 #[tokio::test]
@@ -735,6 +782,14 @@ async fn controlled_git_capability_baseline_report() {
             "arch": std::env::consts::ARCH,
             "cores": cores,
             "cpu": cpu_model(),
+            "ci": {
+                "run_id": env_or_absent("GITHUB_RUN_ID"),
+                "run_attempt": env_or_absent("GITHUB_RUN_ATTEMPT"),
+                "job": env_or_absent("GITHUB_JOB"),
+                "workflow": env_or_absent("GITHUB_WORKFLOW"),
+                "event_name": env_or_absent("GITHUB_EVENT_NAME"),
+                "step_summary": if std::env::var("GITHUB_STEP_SUMMARY").is_ok() { "recorded" } else { "unavailable" },
+            },
         },
         "workload": {
             "repository_files": 60,
@@ -807,15 +862,14 @@ async fn controlled_git_capability_baseline_report() {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    let encoded = serde_json::to_string(&report).expect("encode report");
     std::fs::write(
         &path,
         serde_json::to_vec_pretty(&report).expect("encode report"),
     )
     .expect("write baseline report");
-    println!(
-        "GIT_CAPABILITY_BASELINE {}",
-        serde_json::to_string(&report).expect("encode report")
-    );
+    println!("GIT_CAPABILITY_BASELINE {encoded}");
+    publish_summary(&encoded);
 
     assert_eq!(
         last_gauge(&capture, "nession_git_subprocess_active"),
