@@ -13,8 +13,9 @@ jobs:
   ingest:
     # Canonical Main Full failures enter #2327 dedup independently of
     # convergence (#3465): periodic schedule, explicit Main manual run, and
-    # historical push receipts. Dynamic run-name must match the exact Main
-    # source SHA; path/repository/attempt/artifact are re-attested by ingest.
+    # historical push receipts. The rendered run-name is the REST target
+    # evidence (`display_title`, also observed in `name`); it must bind the
+    # exact Main source SHA. PR-comment and other-ref dispatches never match.
     if: >-
       github.repository == 'BestNathan/nession' &&
       github.event.workflow_run.repository.full_name == github.repository &&
@@ -26,12 +27,18 @@ jobs:
            github.event.workflow_run.event == 'push') &&
           (
             github.event.workflow_run.name == 'E2E / Full Regression' ||
-            github.event.workflow_run.name == format('Full Regression main@{0}', github.event.workflow_run.head_sha)
+            github.event.workflow_run.name == format('Full Regression main@{0}', github.event.workflow_run.head_sha) ||
+            github.event.workflow_run.display_title == format('Full Regression main@{0}', github.event.workflow_run.head_sha)
           )
         ) ||
         (
           github.event.workflow_run.event == 'workflow_dispatch' &&
-          github.event.workflow_run.name == format('Convergence Full main@{0}', github.event.workflow_run.head_sha)
+          (
+            github.event.workflow_run.name == format('Convergence Full main@{0}', github.event.workflow_run.head_sha) ||
+            github.event.workflow_run.display_title == format('Convergence Full main@{0}', github.event.workflow_run.head_sha) ||
+            github.event.workflow_run.name == format('Full Regression main@{0}', github.event.workflow_run.head_sha) ||
+            github.event.workflow_run.display_title == format('Full Regression main@{0}', github.event.workflow_run.head_sha)
+          )
         )
       ) &&
       github.event.workflow_run.head_branch == 'main' &&
@@ -65,6 +72,39 @@ jobs:
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow_id" > "$RUNNER_TEMP/full-failure-intake/workflow.json"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/attempts/$SOURCE_ATTEMPT/jobs?per_page=100" > "$RUNNER_TEMP/full-failure-intake/jobs.json"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/artifacts?per_page=100" > "$RUNNER_TEMP/full-failure-intake/artifacts.json"
+      - name: Classify source failure before requiring a failure artifact
+        id: classify
+        run: |
+          set -euo pipefail
+          node trusted/scripts/e2e-full-failure-ingest.mjs classify-source \
+            "$RUNNER_TEMP/full-failure-intake/run.json" \
+            "$RUNNER_TEMP/full-failure-intake/jobs.json" \
+            > "$RUNNER_TEMP/full-failure-intake/classification.json"
+          cat "$RUNNER_TEMP/full-failure-intake/classification.json"
+      - name: Record admission-only failure as non-test
+        if: steps.classify.outputs.classification == 'admission_only'
+        env:
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          set -euo pipefail
+          {
+            echo '### E2E Full failure classified as admission-only'
+            echo ''
+            echo 'The Full test job was skipped because admission failed before test execution.'
+            echo 'No failure witness artifact exists; no Store observation, Bug, or Pass was published.'
+            echo ''
+            echo "- Source run: ${SOURCE_RUN_ID} attempt ${SOURCE_ATTEMPT}"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Fetch exact failure artifact and candidate
+        if: steps.classify.outputs.classification == 'test_failure'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
+          SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
           expected="full-regression-$SOURCE_RUN_ID-$SOURCE_ATTEMPT"
           artifact_id="$(jq -er --arg name "$expected" --argjson run "$SOURCE_RUN_ID" '[.artifacts[] | select(.name==$name and .expired==false and .workflow_run.id==$run)] | if length == 1 then .[0].id else empty end' "$RUNNER_TEMP/full-failure-intake/artifacts.json")"
           [[ "$artifact_id" =~ ^[1-9][0-9]*$ ]]
@@ -78,13 +118,14 @@ jobs:
           jq -n --slurpfile event "$GITHUB_EVENT_PATH" --slurpfile run "$RUNNER_TEMP/full-failure-intake/run.json" --slurpfile workflow "$RUNNER_TEMP/full-failure-intake/workflow.json" --slurpfile jobs "$RUNNER_TEMP/full-failure-intake/jobs.json" --slurpfile artifacts "$RUNNER_TEMP/full-failure-intake/artifacts.json" --slurpfile candidate "$RUNNER_TEMP/full-failure-intake/candidate.json" --arg archiveSha "$archive_sha" '{event:$event[0],run:$run[0],workflow:$workflow[0],jobs:$jobs[0],artifacts:$artifacts[0],candidate:$candidate[0],archiveSha256:$archiveSha}' > "$RUNNER_TEMP/full-failure-intake/input.json"
       - name: Authenticate and create immutable observation records
         id: records
+        if: steps.classify.outputs.classification == 'test_failure'
         run: |
           set -euo pipefail
           node trusted/scripts/e2e-full-failure-ingest.mjs verify-json "$RUNNER_TEMP/full-failure-intake/input.json" "$RUNNER_TEMP/full-failure-intake/records" > "$RUNNER_TEMP/full-failure-intake/paths.json"
           echo "record=$(jq -r .record "$RUNNER_TEMP/full-failure-intake/paths.json")" >> "$GITHUB_OUTPUT"
           echo "index=$(jq -r .index "$RUNNER_TEMP/full-failure-intake/paths.json")" >> "$GITHUB_OUTPUT"
       - name: Mint scoped Store writer App token
-        if: (vars.RUN_STORE_WRITER_MODE == '' || vars.RUN_STORE_WRITER_MODE == 'app')
+        if: (vars.RUN_STORE_WRITER_MODE == '' || vars.RUN_STORE_WRITER_MODE == 'app') && steps.classify.outputs.classification == 'test_failure'
         id: store_app
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         with:
@@ -93,6 +134,7 @@ jobs:
           repositories: nession
           permission-contents: write
       - name: Reject unrecognized writer mode or unavailable App token
+        if: steps.classify.outputs.classification == 'test_failure'
         env:
           WRITER_MODE: ${{ vars.RUN_STORE_WRITER_MODE }}
           APP_TOKEN: ${{ steps.store_app.outputs.token }}
@@ -104,6 +146,7 @@ jobs:
             *) echo "::error::Unsupported RUN_STORE_WRITER_MODE" >&2; exit 1 ;;
           esac
       - name: Append authenticated observation to canonical acceptance-results
+        if: steps.classify.outputs.classification == 'test_failure'
         env:
           STORE_PUSH_TOKEN: ${{ vars.RUN_STORE_WRITER_MODE == 'legacy' && secrets.GITHUB_TOKEN || steps.store_app.outputs.token }}
           RECORD_PATH: ${{ steps.records.outputs.record }}
@@ -139,6 +182,7 @@ jobs:
           fi
           echo "Authenticated failed Full Regression observation appended; no Agent dispatch or Pass issued." >> "$GITHUB_STEP_SUMMARY"
       - name: Mint scoped App token for durable Agent Store admission
+        if: steps.classify.outputs.classification == 'test_failure'
         id: agent_store_app
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         with:
@@ -147,6 +191,7 @@ jobs:
           repositories: nession
           permission-contents: write
       - name: CAS-publish per-ID admission observations to existing agent-store
+        if: steps.classify.outputs.classification == 'test_failure'
         env:
           STORE_PUSH_TOKEN: ${{ steps.agent_store_app.outputs.token }}
           RECORD_PATH: ${{ steps.records.outputs.record }}
@@ -181,6 +226,7 @@ jobs:
           echo "Per-ID CAS admission projection published; dispatching one analysis per newly claimed fingerprint." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Dispatch one analysis per newly claimed fingerprint
+        if: steps.classify.outputs.classification == 'test_failure'
         env:
           GH_TOKEN: ${{ github.token }}
           STORE_PUSH_TOKEN: ${{ steps.agent_store_app.outputs.token }}
