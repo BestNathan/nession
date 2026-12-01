@@ -31,8 +31,8 @@ Git capability
 | A | [#4455](https://github.com/BestNathan/nession/issues/4455) | Retire always-on invalidation; demand-driven freshness | **Current** — watcher/outbox/fanout/Web epoch removed; the legacy input is authenticated-discard-only |
 | B | [#4456](https://github.com/BestNathan/nession/issues/4456) | Query budgets, coalescence, operation deadline | **Pending** — `GitCmd` still has a per-process 20 s timeout and no operation deadline |
 | C | [#4457](https://github.com/BestNathan/nession/issues/4457) | Execution context and repository identity (Native/Sandbox) | **Native delivered** — execution context + `RepositoryContext`; isolated Sandbox execution remains Pending the approved in-Sandbox executor |
-| D | [#4458](https://github.com/BestNathan/nession/issues/4458) | Mutation preconditions, resource ordering, path fidelity | **Pending** — the current snapshot/mutex/parser rules below are what run |
-| E | [#4459](https://github.com/BestNathan/nession/issues/4459) | Telemetry and source-aligned knowledge | **This document + metric foundation**; SC-01/02 real-path evidence per the Issue, SC-03 knowledge publication Pending the trusted ledger |
+| D | [#4458](https://github.com/BestNathan/nession/issues/4458) | Mutation preconditions, resource ordering, path fidelity | **Current** — typed precondition/content identity, resource ordering, replay fence, literal path fidelity and the closed command contract landed (#4834) |
+| E | [#4459](https://github.com/BestNathan/nession/issues/4459) | Telemetry and source-aligned knowledge | **Accepted and merged** at `07838c232` (`ee85056e8`); this reconciliation keeps the inventory/docs aligned with landed A–D. Knowledge publication is handed to the trusted ledger owner |
 
 No package is a parent gate for another; the table records what the source can
 support today, not a release order.
@@ -381,44 +381,64 @@ depth candidates, not part of this v1.
 
 ## Mutation preconditions and path fidelity
 
-### Current
+### Current (Package D, #4458, merged)
 
 - Stage/unstage/create-commit are the only writes. Each is conditional on the
   opaque snapshot the client reviewed; a mismatch returns
   `repository_changed` with the current authoritative state, and no mutation is
   applied.
-- `snapshot::read` combines separate status/index/stat reads. A truncated status
-  listing is reported and refused for mutation, but the snapshot is not an
-  atomic repository read; per-path metadata is hashed rather than file content.
-- The mutation mutex is keyed by the resolved worktree and Git directory
-  identity, not a bare path, and coordinates Nession writers only. External Terminal/AI `git` is not subject to it; Git's
-  own index lock is the remaining backstop.
-- The porcelain-v2 parser distinguishes ordinary and rename records. Ordinary
-  path fidelity (spaces, newline, Unicode, leading dash) and nested-cwd path
-  binding are **not hardened at this source**; they are the Package D (#4458)
-  target and remain Pending until that package's negative fixtures are accepted.
+- The porcelain-v2 parser uses fixed field counts (ordinary 9, rename 10,
+  unmerged 11) and keeps the pathname remainder verbatim. Paths with spaces,
+  tabs, newlines, leading dashes, Unicode and pathspec metacharacters
+  round-trip; the rename NUL original path is required; invalid UTF-8 fails the
+  observation explicitly instead of producing a lossy alias. Repository-relative
+  reads and mutations bind the resolved work-tree root, spell every path as a
+  literal pathspec, never traverse a symlinked parent component, and refuse
+  escapes before spawn.
+- The snapshot token binds the authorized execution identity and physical
+  repository resources (canonical root, git dir, common dir, index path plus
+  device/inode where available), HEAD, the staged index, index-file metadata and
+  the content identity of every path the review could stage (native
+  `hash-object --no-filters` blob id, symlink target hash, or an explicit
+  deletion). A truncated listing/index, unhashable path, symlink-escaping parent
+  or content-budget overrun returns an explicit `cannot_verify`; large
+  repositories fail closed rather than producing a weaker token.
+- Stage/unstage/commit compare the state immediately before and after the
+  command. A worktree edit at the stage barrier, a hook that changes the index
+  during commit, or a concurrent HEAD change during unstage returns `failed`
+  with the actual post-attempt state and an explicit unknown outcome — never
+  `ok`.
+- Mutations serialize on the actual resources: this worktree's resource key for
+  stage/unstage, plus the shared common-dir key for commit, in a fixed
+  common-dir → resource order. Keys name canonical physical identity, never a
+  bare visible path; the Agent re-resolves the live execution after lock
+  acquisition, and a changed directory or replaced checkout is a typed stale
+  precondition. Read units also revalidate the execution before publishing.
+- Commit replay is keyed by authority/session + repository/worktree instance +
+  `request_id` with a normalized fingerprint. The same id with a different
+  request is refused; a restart/eviction falls back to the stale-snapshot check
+  and cannot create a second commit blindly. Replay ids are bounded and
+  control-character-free.
+- `GitCmd`'s read path is a closed subcommand allowlist; `worktree` and `remote`
+  are narrowed to their read forms; unsafe options (`--output`, `--ext-diff`,
+  `--textconv`, `--no-index`, `--path`) and `hash-object` write flags are
+  refused before spawn. Children run with `core.fsmonitor=false`, a scrubbed
+  external-diff/config-injection environment, and diff reads pass
+  `--no-ext-diff --no-textconv`; authorized commit hooks still run. The #3462
+  direct-child timeout/cancel/reap contract is unchanged.
 
-### Target (Package D, #4458)
+### Residual constraints (implemented scope)
 
-- Separate the display revision from the opaque operation precondition. Use the
-  actual repository/execution/worktree identity, HEAD, exact relevant index
-  entries and affected path identity/content for reviewed stage/unstage; full
-  staged index/tree plus expected HEAD for commit. Never accept a truncated or
-  ambiguous observation as write proof; return an explicit `cannot_verify`
-  rather than degrading safety.
-- Serialize Nession mutations on the actual index/worktree resource and shared
-  ref/common-dir where applicable, with consistent lock ordering. Revalidate
-  context and precondition after lock acquisition and as close as possible to
-  the mutation. External Git remains outside Nession's mutex; detect observed
-  before/after divergence and return the actual state or an explicit unknown
-  outcome.
-- Bounded commit replay key includes authority/context + repository/worktree
-  instance + request id + normalized request fingerprint. A mismatched reuse
-  fails; a known-success retry cannot create a second commit; ambiguous outcomes
-  require reconciliation, never blind replay.
-- Paths round-trip literally (spaces, leading dash, newline, Unicode, pathspec
-  metacharacters); invalid UTF-8 is byte-safe or explicitly unsupported before
-  mutation. Read forms stay closed and typed at the `GitCmd` owner.
+- External Terminal/AI `git` is not subject to Nession's mutation mutex; a
+  divergence is detected before/after the command and reported as an unknown
+  outcome. Nession does not claim transaction isolation.
+- Sandbox execution is deliberately refused by `GitCmd::bind` until #4457's
+  approved in-Sandbox executor exists; there is no host-Git fallback.
+- Commit replay is in-memory and bounded; after restart/eviction a retry is
+  refused by the stale-snapshot check rather than replayed.
+- Observations beyond the listing (512 KiB), content (32 MiB) or full-index
+  (8 MiB) ceilings refuse writes with `cannot_verify` rather than degrading
+  proof.
 
 ## Authentication and packaging
 
@@ -537,7 +557,7 @@ Git-specific exporter, collector, control channel or dashboard service.
 | `nession_git_subprocess_duration_seconds` | histogram, second | `command_class`, `result` | `GitCmd` | available |
 | `nession_git_admission_rejected_total` | counter, count | `reason` | Agent adapter; policy owner #4456 | **unavailable** until B's policy exists (not a measured zero) |
 | `nession_git_query_coalesced_total` | counter, count | `layer` | GitHub cache in-flight dedup (`layer=agent`); Web/Server reserved | agent layer available; Web/Server pending their owners |
-| `nession_git_mutation_conflicts_total` | counter, count | `reason` | typed mutation failure boundary | `repository_changed` available; wider reasons with D |
+| `nession_git_mutation_conflicts_total` | counter, count | `reason` | typed mutation failure boundary (`record_mutation_failure`) | all five typed reasons available: `repository_changed`, `stale_precondition`, `external_change`, `missing_identity`, `unsupported`; `Refused`/`Failed` are not conflicts |
 | `nession_git_github_cache_requests_total` | counter, count | `result` (`hit`/`miss`) | `GithubCache` | available |
 | `nession_git_github_api_requests_total` | counter, count | `operation`, `result` | `GithubAgentExtension` around each high-level client operation (one or more HTTP GETs) | available |
 | `nession_git_github_api_duration_seconds` | histogram, second | `operation`, `result` | same | available |
@@ -612,10 +632,10 @@ adapter is the only translation into runtime labels.
 |---|---|---|
 | Freshness | demand-only triggers; no watcher/polling (Package A, #4455) | demand-only triggers; no watcher/polling (#4455) |
 | Protocol | current Agent emits no `agent.git.invalidated`; retained input is authenticated-discard-only (Package A, #4455) | new Agent emits none; bounded legacy-input compatibility only (#4455) |
-| Execution context | active-pane cwd on the Agent host | captured execution identity/handle, native or Sandbox; fail closed (#4457) |
-| Query cost | 20 s per-child timeout; full status for identity; overlapping reads allowed | identity/status separation, one operation deadline, bounded coordinator, coalescing (#4456) |
-| Mutation proof | non-atomic snapshot, metadata hashing, worktree-root Nession mutex | exact index/path precondition, resource ordering, replay fence, literal paths (#4458) |
-| Telemetry | contract + emitters + fixtures in this document; legacy producer retired, discard count unavailable; admission/Web coalescing unavailable | consumed by B/C/D owners; legacy counts become retired-wire zero; trusted knowledge publication (#4459) |
+| Execution context | Agent-owned Session execution context + `RepositoryContext`; Native delivered, Sandbox refused until an approved in-Sandbox executor exists (Package C, #4457) | captured execution identity/handle, native or Sandbox; fail closed (#4457) |
+| Query cost | 20 s per-child timeout; full status for identity; overlapping reads allowed (Package B, #4456, pending) | identity/status separation, one operation deadline, bounded coordinator, coalescing (#4456) |
+| Mutation proof | exact execution/index/path content precondition, resource ordering, replay fence, literal path fidelity and closed command contract (Package D, #4458) | exact index/path precondition, resource ordering, replay fence, literal paths (#4458) |
+| Telemetry | E accepted at `07838c232`/merged `ee85056e8`; legacy producer retired (discard count unavailable); mutation-conflict reasons and Agent coalescing available; admission pending B; knowledge handoff sent | consumed by B/C/D owners; legacy counts become retired-wire zero; trusted knowledge publication (#4459) |
 
 ## Knowledge Impact and trusted publication handoff
 
