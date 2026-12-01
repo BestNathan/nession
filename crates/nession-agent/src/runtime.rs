@@ -811,6 +811,13 @@ pub fn compose_providers(
             Arc::clone(&tmux),
             Arc::clone(&session_env),
         ));
+    // #4459. Providers emit closed-enum events; this Agent maps them onto the
+    // canonical metric catalog and optional sink. One adapter for both Git
+    // providers, because both children and requests belong to one capability.
+    let telemetry = Arc::new(crate::git_telemetry::RuntimeGitTelemetry::new());
+    let git_telemetry: Arc<dyn nession_git::telemetry::GitTelemetry> = telemetry.clone();
+    let github_telemetry: Arc<dyn nession_github::telemetry::GithubTelemetry> = telemetry.clone();
+    let git_for_github: Arc<dyn nession_git::telemetry::GitTelemetry> = telemetry;
     let extensions: Vec<Box<dyn AgentExtension>> = vec![
         // #1005. The context is what lets this provider resolve a Session's cwd
         // and whether Claude is running in it — the agent owns session
@@ -823,8 +830,10 @@ pub fn compose_providers(
         ))),
         // #4457. The provider binds every Git command to the Agent-resolved
         // execution; a Sandbox execution is refused rather than downgraded to
-        // host Git.
-        Box::new(GitAgentExtension::new("git", Arc::clone(&execution))),
+        // host Git. #4459 attaches the one capability telemetry adapter.
+        Box::new(
+            GitAgentExtension::new("git", Arc::clone(&execution)).with_telemetry(git_telemetry),
+        ),
         // #1290. One Git capability, two providers: local Git and the
         // read-only GitHub hosting context. The transport is credential-free
         // at composition; each Session-addressed request selects the
@@ -832,12 +841,15 @@ pub fn compose_providers(
         // (#4080). An absent credential is an honest unavailable state, not a
         // startup failure. A Sandbox execution is explicitly unavailable
         // rather than using host network (#4457).
-        Box::new(GithubAgentExtension::new(
-            "git",
-            execution,
-            Arc::new(GithubClient::api_transport()),
-            session_env,
-        )),
+        Box::new(
+            GithubAgentExtension::new(
+                "git",
+                execution,
+                Arc::new(GithubClient::api_transport()),
+                session_env,
+            )
+            .with_telemetry(git_for_github, github_telemetry),
+        ),
     ];
     // The third argument is the other half of what this runtime serves: the
     // Protocol Units whose handlers are the agent's own methods rather than an

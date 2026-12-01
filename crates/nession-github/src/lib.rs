@@ -9,6 +9,7 @@
 pub mod agent;
 pub mod protocol;
 pub mod runtime;
+pub mod telemetry;
 
 #[cfg(test)]
 mod test_support;

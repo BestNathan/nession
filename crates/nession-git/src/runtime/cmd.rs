@@ -43,6 +43,7 @@
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
@@ -53,6 +54,7 @@ use tokio::time::Instant;
 use crate::execution::{ExecutionBackend, SessionExecution};
 use crate::protocol::GitFailure;
 use crate::runtime::security::MAX_LINE_BYTES;
+use crate::telemetry::{GitCommandClass, GitOutcome, GitTelemetry, NoopTelemetry, SubprocessGuard};
 
 /// Environment variables that describe a repository we are not addressing.
 /// Stripped from every child so behaviour never depends on inheritance.
@@ -167,6 +169,10 @@ pub struct GitCmd {
     /// The authorized execution this command was bound to, when it came from a
     /// provider request rather than a crate-local fixture.
     execution: Option<SessionExecution>,
+    /// Observation hook for the business/child metrics (#4459). The default is
+    /// the no-op; the Agent injects its runtime adapter. It never changes the
+    /// command, its deadline or its output.
+    telemetry: TelemetryHandle,
 }
 
 impl std::fmt::Debug for GitCmd {
@@ -183,7 +189,25 @@ impl std::fmt::Debug for GitCmd {
                 &self.environment.keys().collect::<Vec<_>>(),
             )
             .field("execution", &self.execution)
+            .field("telemetry", &self.telemetry)
             .finish()
+    }
+}
+
+/// `Arc<dyn GitTelemetry>` behind a `Debug` that names the seam rather than
+/// the (non-Debug) trait object.
+#[derive(Clone)]
+struct TelemetryHandle(Arc<dyn GitTelemetry>);
+
+impl std::fmt::Debug for TelemetryHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GitTelemetry")
+    }
+}
+
+impl Default for TelemetryHandle {
+    fn default() -> Self {
+        Self(Arc::new(NoopTelemetry))
     }
 }
 
@@ -219,7 +243,18 @@ impl GitCmd {
             timeout: DEFAULT_TIMEOUT,
             environment: std::collections::BTreeMap::new(),
             execution: None,
+            telemetry: TelemetryHandle::default(),
         }
+    }
+
+    /// Attach the Agent's telemetry adapter (#4459).
+    ///
+    /// Optional by construction: a caller that does not attach one gets the
+    /// no-op, so instrumentation can never become a precondition for running
+    /// git.
+    pub fn with_telemetry(mut self, telemetry: Arc<dyn GitTelemetry>) -> Self {
+        self.telemetry = TelemetryHandle(telemetry);
+        self
     }
 
     /// Bind a command to an Agent-resolved execution (#4457).
@@ -254,6 +289,7 @@ impl GitCmd {
             timeout: DEFAULT_TIMEOUT,
             environment: execution.environment().clone(),
             execution: Some(execution),
+            telemetry: TelemetryHandle::default(),
         })
     }
 
@@ -410,11 +446,21 @@ impl GitCmd {
         // proves the reap within a bounded allowance.
         cmd.kill_on_drop(true);
         let display = format!("git {}", args.join(" "));
-        let deadline = Instant::now() + self.timeout;
+        // The class is derived from the same argv the spawn owner validates;
+        // nothing after the family is inspected, so no path or message can
+        // become a label (#4459).
+        let class = GitCommandClass::for_args(args);
+        // Taken before `spawn` so the reported child duration includes it. The
+        // guard is created only after a successful spawn, so the active gauge
+        // never counts a child that never existed.
+        let started = Instant::now();
+        let deadline = started + self.timeout;
 
         let mut child = cmd
             .spawn()
             .with_context(|| format!("failed to spawn `{display}` (is git installed?)"))?;
+        let mut telemetry =
+            SubprocessGuard::started(self.telemetry.0.clone(), class, started.into());
 
         // One wall-clock deadline covers stdin, both output streams and process
         // exit. Writing stdin and draining stdout/stderr happen concurrently
@@ -499,12 +545,19 @@ impl GitCmd {
         .await;
 
         match outcome {
-            Ok(result) => result,
+            Ok(result) => {
+                match &result {
+                    Ok(_) => telemetry.finish(GitOutcome::Success),
+                    Err(_) => telemetry.finish(GitOutcome::Error),
+                }
+                result
+            }
             Err(_) => {
                 // The future is dropped here, so its borrow of `child` ends.
                 // Kill and reap the direct child within the bounded allowance;
                 // never touch an unrelated process or a grandchild by guess.
                 terminate_and_reap(&mut child).await;
+                telemetry.finish(GitOutcome::Timeout);
                 Err(anyhow::anyhow!(
                     "`{display}` timed out after {:?}",
                     self.timeout
@@ -1302,5 +1355,165 @@ mod tests {
         for worker in workers {
             worker.join().expect("a fixture worker must not panic");
         }
+    }
+
+    // ── child telemetry (#4459) ──────────────────────────────────────────
+
+    /// Every provider-level child event, with the active count the test can
+    /// compare to the gauge the Agent adapter derives from it.
+    #[cfg(unix)]
+    #[derive(Default)]
+    struct CaptureTelemetry {
+        events: std::sync::Mutex<Vec<(GitCommandClass, GitOutcome)>>,
+        active: std::sync::atomic::AtomicI64,
+    }
+
+    #[cfg(unix)]
+    impl GitTelemetry for CaptureTelemetry {
+        fn subprocess_started(&self, _class: GitCommandClass) {
+            self.active
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+
+        fn subprocess_finished(
+            &self,
+            class: GitCommandClass,
+            outcome: GitOutcome,
+            _duration: Duration,
+        ) {
+            self.active
+                .fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            if let Ok(mut events) = self.events.lock() {
+                events.push((class, outcome));
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    fn telemetry_script(dir: &Path, name: &str, body: &str) -> PathBuf {
+        let path = dir.join(name);
+        crate::runtime::testing::install_via_a_child(&path, body).expect("install fake git");
+        path
+    }
+
+    #[cfg(unix)]
+    fn captured(telemetry: &CaptureTelemetry) -> Vec<(GitCommandClass, GitOutcome)> {
+        telemetry
+            .events
+            .lock()
+            .map(|events| events.clone())
+            .unwrap_or_default()
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_successful_child_reports_its_command_class_once() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fake = telemetry_script(dir.path(), "git-ok", "#!/bin/sh\nexit 0\n");
+        let telemetry = Arc::new(CaptureTelemetry::default());
+        let cmd = GitCmd::new(fake.to_string_lossy(), dir.path())
+            .with_telemetry(Arc::clone(&telemetry) as Arc<dyn GitTelemetry>);
+        cmd.run(&["status", "--porcelain=v2"], 1024)
+            .await
+            .expect("the fixture exits 0");
+        assert_eq!(
+            captured(&telemetry),
+            vec![(GitCommandClass::Status, GitOutcome::Success)]
+        );
+        assert_eq!(
+            telemetry.active.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_nonzero_child_reports_error() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fake = telemetry_script(dir.path(), "git-fail", "#!/bin/sh\nexit 1\n");
+        let telemetry = Arc::new(CaptureTelemetry::default());
+        let cmd = GitCmd::new(fake.to_string_lossy(), dir.path())
+            .with_telemetry(Arc::clone(&telemetry) as Arc<dyn GitTelemetry>);
+        cmd.run(&["diff", "--stat"], 1024)
+            .await
+            .expect_err("the fixture exits non-zero");
+        assert_eq!(
+            captured(&telemetry),
+            vec![(GitCommandClass::Diff, GitOutcome::Error)]
+        );
+        assert_eq!(
+            telemetry.active.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_child_that_hits_its_deadline_reports_timeout() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let fake = telemetry_script(
+            dir.path(),
+            "git-slow",
+            "#!/bin/sh\nexec sleep 60 >/dev/null 2>&1\n",
+        );
+        let telemetry = Arc::new(CaptureTelemetry::default());
+        let cmd = GitCmd::new(fake.to_string_lossy(), dir.path())
+            .with_timeout(Duration::from_millis(150))
+            .with_telemetry(Arc::clone(&telemetry) as Arc<dyn GitTelemetry>);
+        cmd.run(&["status"], 1024)
+            .await
+            .expect_err("the fixture outlives the deadline");
+        assert_eq!(
+            captured(&telemetry),
+            vec![(GitCommandClass::Status, GitOutcome::Timeout)]
+        );
+        assert_eq!(
+            telemetry.active.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_dropped_child_reports_cancelled_and_settles_the_active_count() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pidfile = dir.path().join("child.pid");
+        let fake = telemetry_script(
+            dir.path(),
+            "git-linger",
+            &format!(
+                "#!/bin/sh\necho $$ > '{}'\nexec sleep 60 >/dev/null 2>&1\n",
+                pidfile.display()
+            ),
+        );
+        let telemetry = Arc::new(CaptureTelemetry::default());
+        let cmd = GitCmd::new(fake.to_string_lossy(), dir.path())
+            .with_timeout(Duration::from_secs(30))
+            .with_telemetry(Arc::clone(&telemetry) as Arc<dyn GitTelemetry>);
+
+        let running = tokio::spawn(async move { cmd.run(&["status"], 1024).await });
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !pidfile.exists() {
+            assert!(
+                !running.is_finished(),
+                "the fixture ended before it started"
+            );
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the fixture never started"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        running.abort();
+        assert!(running.await.is_err(), "the task must be cancelled");
+
+        assert_eq!(
+            captured(&telemetry),
+            vec![(GitCommandClass::Status, GitOutcome::Cancelled)]
+        );
+        assert_eq!(
+            telemetry.active.load(std::sync::atomic::Ordering::SeqCst),
+            0
+        );
     }
 }

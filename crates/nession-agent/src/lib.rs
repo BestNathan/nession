@@ -18,6 +18,7 @@ pub mod execution;
 pub mod extension;
 pub mod fs;
 pub mod git_execution;
+pub mod git_telemetry;
 pub mod git_workdir;
 pub mod identity;
 pub mod managed_session;

@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 16,
-    "entries": 1983,
-    "references": 1116,
+    "entries": 1987,
+    "references": 1124,
     "unresolved": 0
   },
   "crates": [
@@ -118,6 +118,12 @@
       "line": 247
     },
     {
+      "file": "crates/nession-agent/src/git_telemetry.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 259
+    },
+    {
       "file": "crates/nession-agent/src/identity.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
@@ -127,7 +133,7 @@
       "file": "crates/nession-agent/src/lib.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 44
+      "line": 45
     },
     {
       "file": "crates/nession-agent/src/managed_session.rs",
@@ -175,7 +181,7 @@
       "file": "crates/nession-agent/src/runtime.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1085
+      "line": 1097
     },
     {
       "file": "crates/nession-agent/src/sandbox_images.rs",
@@ -425,6 +431,12 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/full_chain.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-agent/tests/integration/git_telemetry.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1
@@ -1507,7 +1519,7 @@
       "file": "crates/nession-git/src/agent.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 812
+      "line": 879
     },
     {
       "file": "crates/nession-git/src/execution.rs",
@@ -1621,7 +1633,7 @@
       "file": "crates/nession-git/src/runtime/cmd.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 661
+      "line": 714
     },
     {
       "file": "crates/nession-git/src/runtime/commit.rs",
@@ -1684,6 +1696,12 @@
       "line": 124
     },
     {
+      "file": "crates/nession-git/src/telemetry.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 269
+    },
+    {
       "file": "crates/nession-git/tests/execution_context.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
@@ -1711,13 +1729,13 @@
       "file": "crates/nession-github/src/agent.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 544
+      "line": 601
     },
     {
       "file": "crates/nession-github/src/lib.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 13
+      "line": 14
     },
     {
       "file": "crates/nession-github/src/protocol/issue_detail/v1.rs",
@@ -1759,7 +1777,7 @@
       "file": "crates/nession-github/src/runtime/cache.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 106
+      "line": 141
     },
     {
       "file": "crates/nession-github/src/runtime/client.rs",
@@ -1778,6 +1796,12 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 246
+    },
+    {
+      "file": "crates/nession-github/src/telemetry.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 163
     },
     {
       "file": "crates/nession-mcp/src/catalog.rs",
@@ -2137,7 +2161,7 @@
       "file": "crates/nession-runtime/src/metrics.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 824
+      "line": 1121
     },
     {
       "file": "crates/nession-runtime/src/outbound.rs",
@@ -11670,8 +11694,71 @@
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
+      "file": "crates/nession-agent/tests/integration/git_telemetry.rs",
+      "line": 202,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let mut command = std::process::Command::new(\"git\");",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/tests/integration/git_telemetry.rs",
+      "line": 258,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/tests/integration/git_telemetry.rs",
+      "line": 405,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let running = tokio::spawn(async move { cancel.run(&[\"status\"], 1024).await });",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/tests/integration/git_telemetry.rs",
+      "line": 430,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/tests/integration/git_telemetry.rs",
+      "line": 484,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/tests/integration/git_telemetry.rs",
+      "line": 494,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-agent/tests/integration/git_telemetry.rs",
+      "line": 586,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "if let Ok(output) = std::process::Command::new(\"sysctl\")",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
       "file": "crates/nession-agent/tests/integration/main.rs",
-      "line": 192,
+      "line": 193,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11680,7 +11767,7 @@
     },
     {
       "file": "crates/nession-agent/tests/integration/main.rs",
-      "line": 193,
+      "line": 194,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -13930,7 +14017,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1112,
+      "line": 1165,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13939,7 +14026,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1142,
+      "line": 1195,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13948,7 +14035,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1158,
+      "line": 1211,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13957,7 +14044,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1232,
+      "line": 1285,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13966,7 +14053,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1238,
+      "line": 1291,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13975,7 +14062,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1244,
+      "line": 1297,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13984,7 +14071,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1254,
+      "line": 1307,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13993,7 +14080,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1268,
+      "line": 1321,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14002,7 +14089,7 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1283,
+      "line": 1336,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14011,11 +14098,20 @@
     },
     {
       "file": "crates/nession-git/src/runtime/cmd.rs",
-      "line": 1293,
+      "line": 1346,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "let output = std::process::Command::new(&fixture)",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-git/src/runtime/cmd.rs",
+      "line": 1494,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let running = tokio::spawn(async move { cmd.run(&[\"status\"], 1024).await });",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
@@ -14128,7 +14224,7 @@
     },
     {
       "file": "crates/nession-github/src/agent.rs",
-      "line": 815,
+      "line": 872,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14137,7 +14233,7 @@
     },
     {
       "file": "crates/nession-github/src/runtime/cache.rs",
-      "line": 138,
+      "line": 173,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14434,7 +14530,7 @@
     },
     {
       "file": "crates/nession-runtime/src/metrics.rs",
-      "line": 1083,
+      "line": 1642,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -14443,7 +14539,7 @@
     },
     {
       "file": "crates/nession-runtime/src/metrics.rs",
-      "line": 1135,
+      "line": 1694,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
