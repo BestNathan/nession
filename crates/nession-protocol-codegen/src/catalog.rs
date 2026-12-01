@@ -1036,9 +1036,10 @@ wires: &["server.agent.register"],
             id: "server.agent.git-invalidated",
             version: 1,
             wires: &["server.agent.git-invalidated"],
-            // One-way (#1008): the agent reports that a Session's git state may
-            // be stale; the server fans out `agent.git.invalidated` and answers
-            // nothing.
+            // Retired Agent input (#1008, retired by #4455): current Agents do
+            // not send it. The route remains for one compatibility window so
+            // an older supported Agent's authenticated frame is consumed and
+            // discarded without fanout; remove this entry with that route.
             decls: vec![decl_of::<
                 nession_protocol::contracts::session::v1::AgentGitInvalidatedPayload,
             >(cfg)],

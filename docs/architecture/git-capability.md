@@ -28,7 +28,7 @@ Git capability
 
 | Package | Issue | Owns | Status at this source |
 |---|---|---|---|
-| A | [#4455](https://github.com/BestNathan/nession/issues/4455) | Retire always-on invalidation; demand-driven freshness | **Pending** — the watcher/outbox/fanout/Web epoch are still present |
+| A | [#4455](https://github.com/BestNathan/nession/issues/4455) | Retire always-on invalidation; demand-driven freshness | **Current** — watcher/outbox/fanout/Web epoch removed; the legacy input is authenticated-discard-only |
 | B | [#4456](https://github.com/BestNathan/nession/issues/4456) | Query budgets, coalescence, operation deadline | **Pending** — `GitCmd` still has a per-process 20 s timeout and no operation deadline |
 | C | [#4457](https://github.com/BestNathan/nession/issues/4457) | Execution context and repository identity (Native/Sandbox) | **Pending** — `TmuxWorkdirResolver` still returns an active-pane cwd |
 | D | [#4458](https://github.com/BestNathan/nession/issues/4458) | Mutation preconditions, resource ordering, path fidelity | **Pending** — the current snapshot/mutex/parser rules below are what run |
@@ -70,40 +70,35 @@ support today, not a release order.
 
 ## Pull triggers and freshness
 
-### Current
+### Current (Package A, #4455, landed with this source)
 
-- `nession-agent` starts a `GitInvalidationWatcher` per connected Server
-  session. It polls tmux for live Sessions and installs a debounced recursive
-  filesystem watch on each repository's worktree and Git metadata
-  (`crates/nession-agent/src/sync/git_invalidation.rs`,
-  `crates/nession-git/src/invalidation.rs`).
-- A non-empty debounced batch sends `server.agent.git-invalidated`; the Server's
-  web client registry fans it out as `agent.git.invalidated` to connected Web
-  clients; Web starts an epoch refresh. The watcher exists even while no Git
-  surface is open, so idle Git event volume is a real cost (see § Telemetry).
-- Independently of that watcher, a mounted Git depth reads on entry, an explicit
-  Refresh, a filter/page change, or an explicit target change. Hidden depths are
-  unmounted. GitHub depth reads have no interval polling.
+Git is a query-oriented contextual capability, not a Stream. There is no
+interval poll, filesystem watcher, background focus refresh, global
+notification, or Git invalidation event. The Agent creates no always-on
+repository watcher, publishes no invalidation frames and runs no Git query while
+nobody is reading.
 
-### Target (Package A, #4455)
+The only initial triggers are:
 
-- Remove the Agent watcher and Git-only notification production, Server fanout
-  and Git-only outbox coalescing, and Web invalidation subscription/epoch state.
-  Preserve generic WS/notify mechanisms used by other providers.
-- Git opens on demand. Mount/visible entry, target change, explicit Refresh,
-  reconnect of a visible target, and a Nession-owned mutation completion are the
-  only initial triggers. No interval polling, filesystem watcher or background
-  refresh on focus alone.
-- A terminal-side change is visible at the next explicit read or re-entry; the
-  capability does not claim live freshness. Known-good data stays with an honest
-  refresh/error state.
-- Protocol migration is explicit: a new Agent emits no legacy notification; a
-  supported old Agent's authenticated input may be consumed and discarded during
-  a documented compatibility window without fanout. Protocol integrity/codegen
-  checks are required.
+- opening the Git Workspace (mount / visible capability entry);
+- a target change — Session, or the repository the live Session resolves to;
+- a visible depth change, which reads that depth and no hidden depth;
+- an explicit Refresh, which reads the visible data (including the GitHub
+  surface where applicable);
+- reconnect of a visible target, derived from the existing transport
+  connection state — never from a synthetic Git event;
+- a completed Nession-owned mutation, whose response is the authoritative
+  post-attempt state (a targeted re-read only when that outcome is unavailable;
+  it does not re-read every depth).
 
-**Current ≠ target:** at this source the always-on watcher and fanout above are
-present. The Package E baseline measures that producer before it is removed.
+Unmounted or background Git makes no request. A change made from the Terminal is
+visible at the next explicit read or re-entry; it is not pushed, and the product
+must not claim live freshness. Known-good data stays on screen with an honest
+refresh/error state rather than being replaced by a silent stale answer.
+
+Protocol migration and the retained authenticated legacy input are documented
+under [Legacy invalidation compatibility](#legacy-invalidation-compatibility).
+The pre-removal idle volume remains recorded by the Package E baseline fixture.
 
 ## Repository identity
 
@@ -415,6 +410,39 @@ CI having `gh` is not evidence about the Agent runtime. An Agent without a
 token reports the honest unavailable state above. Enterprise API hosts, proxy
 support and per-host credentials are explicit future work.
 
+## Budgets and caching
+
+- Each request has a 10 s ceiling, a 512 KiB response ceiling, bounded page
+  sizes (1–50 rows; 20 by default) and an explicit `next_cursor`.
+- Workflows fetch the visible workflow page plus one bounded runs page; latest
+  runs are grouped by workflow id. There is no per-workflow N+1 query.
+- HTTPS GitHub reads use a short-lived (15 s), bounded (128-entry), auth-scoped
+  in-memory cache that dedups identical reads and in-flight requests. Its key
+  includes Session, resolved remote/repository/branch, auth fingerprint,
+  operation and parameters. It is never persisted and never shared across
+  identities. Explicit Refresh bypasses the cache read.
+- Every authoritative request re-resolves the live Session repository. A move
+  to another cwd/repository/remote/branch changes the key; the Web additionally
+  guards generation and request order so an older reply cannot overwrite the
+  current identity.
+
+### Legacy invalidation compatibility
+
+Current Agents do not emit `server.agent.git-invalidated`: the Agent watcher,
+its outbox lane, the Server Web fanout and the Web subscription/epoch state were
+removed by package A (#4455). The Server still **routes** the wire for one
+compatibility window so an Agent binary from before that change can deliver its
+authenticated frame; the handler validates the current connection generation
+and discards the frame without any Web fanout. The route (and its catalog
+entry) stays in the Server's dispatch inventory for that window, but no current
+Agent produces it and no client calls it. A newer Web also ignores a stray
+legacy push from an older Server: it holds no `agent.git.invalidated`
+subscription, so old-Server/new-Web mixing is inert rather than a second
+refresh path. Remove the route, handler, catalog entry and payload shape once
+the supported Agent matrix — the deployed Agent binaries, not a negotiated
+protocol version — can no longer contain a producer. There is no
+software-version comparison and no dormant watcher feature flag: a future
+realtime requirement needs its own evidence-backed design.
 ## Failures
 
 Typed codes: `not_a_repository`, `no_github_remote`, `ambiguous_remote`,
@@ -494,10 +522,11 @@ adapter is the only translation into runtime labels.
   "requests vs actual child invocations", "queue/timeout pressure", "mutation
   conflict rate", "GitHub cache hit ratio", "idle Git event volume" and
   "end-to-end vs subprocess duration" on top of the existing transport view.
-- The legacy invalidation producer has no new permanent metric. Its idle and
-  controlled-change notifications are counted by the reproducible baseline
-  fixture below and by the existing outbox class counters; no watcher is kept
-  alive just to emit a number.
+- Package A retired the legacy invalidation producer and its outbox class, so
+  there is no live counter to keep for it. The reproducible baseline fixture
+  below records the pre-removal idle/change volume; the retained
+  `server.agent.git-invalidated` route is authenticated-discard-only and its
+  discard count is explicitly **unavailable** rather than invented.
 
 ### Collection, inventory and evidence
 
@@ -523,22 +552,22 @@ adapter is the only translation into runtime labels.
   `pull_request.head.sha`, not GitHub's synthetic merge commit), Run
   ID/attempt/job, runner class/CPU/OS/arch, workload/sample counts, units,
   p50/p95 and the legacy idle/change notification counts.
-- The baseline harness measures the **pre-#4455** producer. When Package A
-  lands, the same workload must report the retired wire as zero (or the
-  compatibility window's discarded count) instead of a watcher callback count;
-  keeping the old positive-count assertion after the removal would be false
-  evidence.
+- The baseline harness records the **pre-#4455** producer at its pinned
+  baseline SHA. With Package A landed, the same workload reports the retired
+  wire as zero in the candidate section and keeps the authenticated
+  discard count unavailable; the pre-removal positive count remains labeled as
+  baseline evidence, never as current behavior.
 
 ## Current versus approved target
 
 | Concern | Current at this source | Approved target |
 |---|---|---|
-| Freshness | always-on Agent watcher + Server fanout + Web epoch | demand-only triggers; no watcher/polling (#4455) |
-| Protocol | legacy `server.agent.git-invalidated` / `agent.git.invalidated` still produced | new Agent emits none; bounded legacy-input compatibility only (#4455) |
+| Freshness | demand-only triggers; no watcher/polling (Package A, #4455) | demand-only triggers; no watcher/polling (#4455) |
+| Protocol | current Agent emits no `agent.git.invalidated`; retained input is authenticated-discard-only (Package A, #4455) | new Agent emits none; bounded legacy-input compatibility only (#4455) |
 | Execution context | active-pane cwd on the Agent host | captured execution identity/handle, native or Sandbox; fail closed (#4457) |
 | Query cost | 20 s per-child timeout; full status for identity; overlapping reads allowed | identity/status separation, one operation deadline, bounded coordinator, coalescing (#4456) |
 | Mutation proof | non-atomic snapshot, metadata hashing, worktree-root Nession mutex | exact index/path precondition, resource ordering, replay fence, literal paths (#4458) |
-| Telemetry | contract + emitters + fixtures in this document; admission/Web coalescing unavailable | consumed by B/C/D owners; legacy counts become retired-wire zero; trusted knowledge publication (#4459) |
+| Telemetry | contract + emitters + fixtures in this document; legacy producer retired, discard count unavailable; admission/Web coalescing unavailable | consumed by B/C/D owners; legacy counts become retired-wire zero; trusted knowledge publication (#4459) |
 
 ## Knowledge Impact and trusted publication handoff
 
@@ -565,11 +594,11 @@ adapter is the only translation into runtime labels.
 
 - `crates/nession-git/` — `runtime/cmd.rs` (single spawn owner),
   `runtime/context.rs`, `runtime/snapshot.rs`, `runtime/mutate.rs`,
-  `telemetry.rs`, `invalidation.rs`.
+  `telemetry.rs`. The retired `invalidation.rs` was removed by #4455.
 - `crates/nession-github/` — `runtime/client.rs`, `runtime/cache.rs`,
   `runtime/remote.rs`, `agent.rs`, `telemetry.rs`.
-- `crates/nession-agent/` — `git_workdir.rs`, `git_telemetry.rs`,
-  `sync/git_invalidation.rs` (current, removed by #4455).
+- `crates/nession-agent/` — `git_workdir.rs`, `git_telemetry.rs`;
+  `sync/git_invalidation.rs` was removed by #4455.
 - `crates/nession-runtime/src/metrics.rs` and
   `crates/nession-runtime/assets/git-capability-dashboards.json` — telemetry
   contract and inventory.

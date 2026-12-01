@@ -11,7 +11,7 @@ import type { GitCommit, GitLogResponse } from '../types';
  * answers by generation and request identity. An older page is a *second*
  * question, and it publishes into a list the first page built: appending is
  * only meaningful while the answer that established the list is still the one
- * on screen. Moving Session, refreshing, or being invalidated replaces that
+ * on screen. Moving Session, an explicit refresh, or a reconnect replaces that
  * first page; an older page started against the previous one describes a
  * different repository's history (or a continuation the newer answer already
  * supplied) and must be dropped rather than appended (#3751).
@@ -44,7 +44,7 @@ export function useGitHistoryPagination(
   // even before its first page arrives: the previous Session's list is not B's.
   const activeTarget = useRef<string | null>(targetKey);
   // Bumped whenever a new first page establishes the list: a target change or a
-  // replaced first-page answer (refresh, invalidation, reconnect).
+  // replaced first-page answer (refresh, reconnect).
   const generation = useRef(0);
   // Identity of the most recently started older-page read, so an obsolete
   // completion cannot clear a newer read's loading state.
