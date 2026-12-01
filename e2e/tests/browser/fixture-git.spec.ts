@@ -832,7 +832,13 @@ test('Git reads on open, depth change, Refresh and reconnect only (#4455 SC-02)'
 test('leaving Git stops reads; a terminal change appears at the next explicit read (#4455 SC-02)', async ({
   page,
 }) => {
-  await page.goto('/#/fixture/workspace?capability=git&git=demand');
+  // The Web fixture's active capability is fixed by the route, so its tool
+  // buttons cannot unmount Git. The App fixture owns tool selection as state,
+  // which is the surface that can leave a capability without a reload. The
+  // demand surface stays installed across the switch, so its counters survive.
+  await page.goto('/#/fixture/app?git=demand');
+  await page.getByTestId('app-header-workspace').first().click();
+  await page.getByTestId('workspace-tool-git').click();
   await page.getByTestId('git-change-list').waitFor();
 
   // Leave the capability: the workspace unmounts its Git view.
