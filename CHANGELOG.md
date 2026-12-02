@@ -1373,3 +1373,10 @@
 - Categories: e2e, failure-analysis, bugs, orchestration, durability, trust-boundary
 - Reason: Record #4908: recurring observations preserve the durable retry instead of rebuilding the claim, and an unacknowledged attempt is reconciled only against runs created at/after its write-ahead POST, after the 2026-12-02 incident exposed a reset and a duplicate-run block
 - Source: https://github.com/BestNathan/nession/issues/2327
+
+## 2026-12-02T20:03:00Z | update | E2E failure intake and deduplicated Bug orchestration
+- Path: topics/workflows/e2e-failure-intake-and-deduplicated-bug-orchestration.md
+- Topic: workflows
+- Categories: e2e, failure-analysis, bugs, orchestration, durability, trust-boundary
+- Reason: Record the completed real lane: #4911 fixed the publisher's run projection (REST run_attempt and conclusion), the main-push sweep then created exactly one canonical Bug #4913, linked Store version 12 issue_linked, and skipped the superseded run without a duplicate
+- Source: https://github.com/BestNathan/nession/issues/2327

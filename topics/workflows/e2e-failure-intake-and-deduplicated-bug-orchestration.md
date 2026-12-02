@@ -5,8 +5,8 @@ topic: workflows
 categories: ["e2e","failure-analysis","bugs","orchestration","durability","trust-boundary"]
 status: verified
 created_at: 2026-12-02T16:34:00Z
-updated_at: 2026-12-02T19:43:00Z
-sources: ["https://github.com/BestNathan/nession/blob/2e6e3540f31e785f237fa9cc9ca8395e6f41178c/scripts/e2e-failure-analysis-outbox.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/scripts/e2e-failure-analysis-run-inventory.mjs","https://github.com/BestNathan/nession/blob/2e6e3540f31e785f237fa9cc9ca8395e6f41178c/scripts/lib/agent/orchestration/e2e-failure-ledger.mjs","https://github.com/BestNathan/nession/blob/2e6e3540f31e785f237fa9cc9ca8395e6f41178c/scripts/lib/agent/orchestration/e2e-failure-dispatch.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/scripts/lib/agent/telemetry/execution-trace.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/.github/workflows/e2e-full-failure-ingest.yml","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/.github/workflows/e2e-failure-dispatch-request.yml","https://github.com/BestNathan/nession/issues/2327","https://github.com/BestNathan/nession/pull/4895","https://github.com/BestNathan/nession/pull/4903","https://github.com/BestNathan/nession/pull/4905","https://github.com/BestNathan/nession/pull/4908"]
+updated_at: 2026-12-02T20:03:00Z
+sources: ["https://github.com/BestNathan/nession/blob/2e6e3540f31e785f237fa9cc9ca8395e6f41178c/scripts/e2e-failure-analysis-outbox.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/scripts/e2e-failure-analysis-run-inventory.mjs","https://github.com/BestNathan/nession/blob/2e6e3540f31e785f237fa9cc9ca8395e6f41178c/scripts/lib/agent/orchestration/e2e-failure-ledger.mjs","https://github.com/BestNathan/nession/blob/2e6e3540f31e785f237fa9cc9ca8395e6f41178c/scripts/lib/agent/orchestration/e2e-failure-dispatch.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/scripts/lib/agent/telemetry/execution-trace.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/.github/workflows/e2e-full-failure-ingest.yml","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/.github/workflows/e2e-failure-dispatch-request.yml","https://github.com/BestNathan/nession/blob/17e19301d637433aec2896d80ada7b1a4c663027/.github/workflows/acceptance-e2e-failure-bug.yml","https://github.com/BestNathan/nession/issues/2327","https://github.com/BestNathan/nession/pull/4895","https://github.com/BestNathan/nession/pull/4903","https://github.com/BestNathan/nession/pull/4905","https://github.com/BestNathan/nession/pull/4908","https://github.com/BestNathan/nession/pull/4911"]
 ---
 
 # E2E failure intake and deduplicated Bug orchestration
@@ -62,7 +62,9 @@ its path, event, head branch, repository, conclusion, actor and bounded display 
 mint the scoped Store App token. `inventory` never mutates the Store; `redrive` acts only on the
 attested fingerprint/limit and never re-runs Full. The existing publisher remains the sole Bug writer,
 creating or reusing one canonical Bug per fingerprint epoch; a prior closed Bug is reopened, not
-duplicated.
+duplicated. Its run projection must preserve the planner's exact identity fields — REST `run_attempt`
+mapped to the planner's `attempt`, plus the observed `conclusion` — because the planner independently
+re-validates them before drafting; a projection that drops them fails closed instead of publishing.
 
 ## Context and evidence
 
@@ -112,6 +114,16 @@ same-title runs. PR #4908 (merge `2e6e3540f31e785f237fa9cc9ca8395e6f41178c`) pre
 state across repeated observations and attributes an unacknowledged attempt only to runs created
 at/after its POST boundary; one bounded redrive then adopted run `46938296373/1` without a duplicate
 POST.
+
+After that adoption the first publisher sweep with a committed claim exposed the final integration gap:
+the publisher's `analysis-run.json` projection dropped the run `attempt` (REST exposes only
+`run_attempt`) and the run `conclusion`, while the planner requires both. Every real publication
+therefore failed closed with `analysis run is not the committed dispatch for this claim`. PR #4911
+(merge `17e19301d637433aec2896d80ada7b1a4c663027`) mapped `attempt: .run_attempt` and
+`conclusion: .conclusion` in the projection. The main-push sweep `46958255965` then created exactly one
+canonical Bug `#4913` for the original Full failure `46934630195/1`, recorded Store version 12
+`issue_linked`/`bug_issue: 4913` at `18f308d5`, and skipped the superseded successful run
+`46928434501/1` without a comment or duplicate Bug. The original E2E failure remains red.
 
 ## Limits and review triggers
 
