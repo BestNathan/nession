@@ -120,6 +120,25 @@ function matchingRuns(inventory, analysisIdValue) {
   const expected = analysisTitle(analysisIdValue);
   return inventory.runs.filter((run) => run?.display_title === expected);
 }
+// Runs from earlier attempts carry the same analysis id because the epoch does
+// not change on retry. They are history, not evidence about the current
+// attempt, and must not turn a legitimate retry into a duplicate.
+function previousAttemptRunIds(state) {
+  const ids = new Set();
+  for (const run of [state?.last_failed_run, state?.dispatch_run]) {
+    if (Number.isSafeInteger(run?.run_id) && run.run_id > 0) ids.add(run.run_id);
+  }
+  return ids;
+}
+function committedRun(state) {
+  const intent = state?.dispatch_intent?.status;
+  if (intent !== 'committed' && intent !== 'acknowledged') return null;
+  const run = state?.dispatch_run;
+  if (!run || !Number.isSafeInteger(run.run_id) || run.run_id < 1) {
+    fail('committed dispatch has no run identity');
+  }
+  return run;
+}
 
 // Reconcile an ambiguous/expired attempt against the authoritative run
 // inventory. Completeness is part of the input contract: a partial, failed or
@@ -136,7 +155,25 @@ export function reconcileFailureDispatch({ state, inventory, now = new Date().to
     return { action: 'BLOCKED', reason: 'analysis run inventory is incomplete: ' +
       String(inventory.reason ?? 'unknown'), analysis_id: analysisIdValue };
   }
-  const matches = matchingRuns(inventory, analysisIdValue);
+  const committed = committedRun(state);
+  let matches = matchingRuns(inventory, analysisIdValue);
+  if (committed) {
+    // A committed dispatch is verified against its exact recorded run, never a
+    // same-title run from another attempt.
+    matches = matches.filter((run) => run.id === committed.run_id);
+    if (!matches.length) {
+      return { action: 'BLOCKED', reason: 'committed analysis run is absent from the complete inventory',
+        analysis_id: analysisIdValue, run_id: committed.run_id };
+    }
+    if (matches[0].attempt !== committed.run_attempt) {
+      return { action: 'BLOCKED', reason: 'committed analysis run attempt changed',
+        analysis_id: analysisIdValue, run_id: committed.run_id,
+        expected_attempt: committed.run_attempt, observed_attempt: matches[0].attempt };
+    }
+  } else {
+    const previous = previousAttemptRunIds(state);
+    matches = matches.filter((run) => !previous.has(run.id));
+  }
   if (matches.length > 1) {
     return { action: 'BLOCKED', reason: 'duplicate downstream analysis runs exist',
       analysis_id: analysisIdValue,
@@ -300,6 +337,32 @@ function selfTest() {
   assert.equal(reconciled({ ...attempted, status: 'retryable_failure',
     dispatch_intent: { ...attempted.dispatch_intent, attempts: 3 } },
   [run({ status: 'completed', conclusion: 'failure' })]).action, 'BLOCKED');
+  // A retry keeps the analysis id, so the previous failed run still matches the
+  // title. A new attempt must exclude that history, while a committed run is
+  // verified by its exact recorded identity.
+  const retryAttempt = { ...retryable,
+    dispatch_intent: { ...retryable.dispatch_intent, status: 'dispatching', attempts: 2 },
+    dispatch_run: null, last_failed_run: { run_id: 4242, run_attempt: 1 } };
+  assert.equal(reconciled(retryAttempt, [run({ status: 'completed', conclusion: 'failure' }),
+    run({ id: 4343 })]).action, 'ADOPT');
+  assert.equal(reconciled(retryAttempt, [run({ status: 'completed', conclusion: 'failure' }),
+    run({ id: 4343, status: 'completed', conclusion: 'failure' })]).action, 'RETRY');
+  assert.equal(reconciled(retryAttempt, [run({ status: 'completed', conclusion: 'failure' })]).action,
+    'DISPATCH', 'only the prior failed run remains; the current attempt is absent');
+  assert.equal(reconciled(retryAttempt, [run({ status: 'completed', conclusion: 'failure' }),
+    run({ id: 4343 }), run({ id: 4344 })]).action, 'BLOCKED',
+  'duplicate current-attempt runs still block');
+  const committedState = { ...claimed, status: 'in_flight',
+    dispatch_intent: { ...claimed.dispatch_intent, status: 'committed', attempts: 2 },
+    dispatch_run: { run_id: 4343, run_attempt: 1 },
+    last_failed_run: { run_id: 4242, run_attempt: 1 } };
+  assert.equal(reconciled(committedState, [run({ status: 'completed', conclusion: 'failure' }),
+    run({ id: 4343, status: 'completed', conclusion: 'success' })]).action, 'ADOPT',
+  'the committed run is verified by exact id even when an older failed run shares the title');
+  assert.equal(reconciled(committedState, [run({ status: 'completed', conclusion: 'failure' })]).action,
+    'BLOCKED', 'a committed run absent from a complete inventory is not replaced by an older run');
+  assert.equal(reconciled(committedState, [run({ id: 4343, attempt: 2, status: 'in_progress' })]).action,
+    'BLOCKED', 'a changed committed run attempt needs explicit verification');
 
   const observation = {
     schema_version: 1, kind: 'e2e_failure_admission_observation',
