@@ -1297,3 +1297,10 @@
 - Categories: architecture, protocol, agent, integration, ownership
 - Reason: Record #4860's two Agent-owned Session capture/input Tools, typed ToolReply multimodal boundary with native MCP ImageContent, read-only snapshot and ControlLease-scoped input authority, host routing, and the rmcp diagnostics cap at PR #4866 exact head 6f83473fa
 - Source: https://github.com/BestNathan/nession/issues/4860
+
+## 2026-12-02T05:08:00Z | update | Nession CI, E2E and acceptance qualification timing
+- Path: topics/workflows/nession-ci-e2e-and-acceptance-qualification-timing.md
+- Topic: workflows
+- Categories: acceptance, ci, e2e, release
+- Reason: Record #4859 Unified Evidence Infrastructure (canonical versioned evidence contract, single bounded provider registry, request-local shared reader, objective PR Quality/Triad collection without SC-prose gating, read-only compatibility projections, and unchanged Acceptance/writer trust boundaries) merged to main at 5d4e0d122855623d59920013e5b8c0057408560c (PR #4864)
+- Source: https://github.com/BestNathan/nession/issues/4859
