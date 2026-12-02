@@ -351,6 +351,9 @@ export function FixtureClipboard() {
     });
   }, [capabilityId]);
 
+  const requestedRenderer = new URLSearchParams(search).get('renderer');
+  const rendererType: 'webgl' | 'canvas' = requestedRenderer === 'webgl' ? 'webgl' : 'canvas';
+
   useEffect(() => {
     let sequence = 0;
     const { transport, sent } = createHarnessTransport();
@@ -371,8 +374,6 @@ export function FixtureClipboard() {
       mode: 'p2p',
       startedAt: 0,
     };
-    const requestedRenderer = new URLSearchParams(window.location.search).get('renderer');
-    const rendererType = requestedRenderer === 'webgl' ? 'webgl' : 'canvas';
     const instance = new TerminalController(session, () => transport, {
       rendererType,
       // The orchestrated product surface defaults to local-buffer scrollback
@@ -406,7 +407,7 @@ export function FixtureClipboard() {
       instance.dispose();
       setController(null);
     };
-  }, []);
+  }, [rendererType]);
 
   return (
     <div

@@ -407,6 +407,10 @@ export class MobileScrollController {
       return;
     }
     if (this.contact.surrendered) {
+      // Prevent xterm's native touch listener on `.xterm` from calling
+      // preventDefault() or moving `.xterm-viewport.scrollTop` on a
+      // surrendered horizontal drag; ancestor owners already ran in capture.
+      event.stopPropagation();
       return;
     }
     if (this.diagnosticsEnabled) {
@@ -455,6 +459,7 @@ export class MobileScrollController {
     if (absDx >= TOUCH_AXIS_SLOP_PX && absDx > absDy) {
       contact.surrendered = true;
       this.phase = 'idle';
+      event.stopPropagation();
       return;
     }
 
@@ -463,6 +468,9 @@ export class MobileScrollController {
       && absDy >= absDx * MOBILE_SCROLL_AXIS_CONFIDENCE;
     if (!isClearVertical) {
       this.velocityTracker.record(touch.clientY, ts);
+      // Pre-empt xterm's own `.xterm` touchmove listener (which calls
+      // preventDefault() unconditionally) without preventing browser defaults.
+      event.stopPropagation();
       return;
     }
 
