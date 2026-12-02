@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 46948336030,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "feat/4869-agent-directory-picker",
+    "target_sha": "843c97198c891db515a600410bd6991d7e055db2",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/46948336030",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "db5673c5db6c0a9ea365eed59f8f5aaaa7d405d58f3183c90e67b02d2c763c41"
+  },
+  "record": "runs/2026-12-02/46948336030-1/scenario/terminal-attach-resume-2.json",
+  "execution_id": "dc7c5421621ba7cb33dc79d9c2c80d22f93ae928d0e4323da5895f9577e22a66"
+}
