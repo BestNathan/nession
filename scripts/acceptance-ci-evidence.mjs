@@ -915,6 +915,12 @@ export async function collectLaneEvidenceReceipts(repo, request = githubGet,
       head_sha: String(run.head_sha ?? ''),
       event: String(run.event ?? ''),
       html_url: String(run.html_url ?? ''),
+      // Authenticated workflow-run identity. Providers must not infer a
+      // status/conclusion/path that the source run did not report.
+      workflow_name: String(run.name ?? ''),
+      workflow_path: String(run.path ?? '').replace(/@refs\/[^\s]+$/, ''),
+      run_status: String(run.status ?? ''),
+      run_conclusion: String(run.conclusion ?? ''),
     });
   };
   for (const run of await candidates('deploy-identity.yml',

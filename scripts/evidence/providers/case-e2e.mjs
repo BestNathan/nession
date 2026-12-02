@@ -30,13 +30,18 @@ const MAX_RECEIPT_FACTS = 12;
 // target when its own subject SHA is absent.
 function receiptSha(receipt) {
   const candidate = String(receipt?.head_sha ?? receipt?.target_sha ??
-    receipt?.source_sha ?? '').toLowerCase();
+    receipt?.source_sha ?? receipt?.sha ?? '').toLowerCase();
   return FULL_SHA_PATTERN.test(candidate) ? candidate : null;
 }
 
-function receiptOutcome(receipt) {
+function receiptOutcome(receipt, mode) {
+  // A Not Required receipt's authenticated outcome is its recorded plan
+  // decision; it never observed a test run, so it has no status/conclusion.
+  const planned = mode === 'not_required' || mode === 'full_not_required'
+    ? receipt?.plan_mode
+    : null;
   const value = receipt?.status ?? receipt?.conclusion ?? receipt?.result ??
-    receipt?.full_regression;
+    receipt?.full_regression ?? planned;
   return value == null || String(value).trim() === '' ? null : String(value);
 }
 
@@ -111,7 +116,7 @@ export function e2eReceiptEvidence(query, reader, mode, receipts, errors) {
   const evidence = [];
   for (const receipt of receipts.slice(0, MAX_RECEIPT_FACTS)) {
     const sha = receiptSha(receipt);
-    const status = receiptOutcome(receipt);
+    const status = receiptOutcome(receipt, mode);
     if (!sha || !status) {
       errors.push('e2e/' + mode +
         ' receipt without authenticated head_sha/outcome skipped');

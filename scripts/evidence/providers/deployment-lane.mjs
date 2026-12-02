@@ -10,19 +10,22 @@ import { validPagesMigrationReceipt }
   from '../../acceptance-pr-pages-migration-evidence.mjs';
 import { appendBindingEvidence, providerResult } from './provider-helpers.mjs';
 
-function deploymentEvidence(query, reader, receipts) {
+export function deploymentEvidence(query, reader, receipts) {
   const repo = query.repository;
   const targetSha = query.target_sha.toLowerCase();
   const observedAt = (reader.now?.() ?? new Date()).toISOString();
   const evidence = [];
   for (const dep of receipts.slice(0, 10)) {
-    const sha = String(dep?.head_sha ?? dep?.source_sha ?? '').toLowerCase();
+    // The attested source revision is the deployment subject; the workflow
+    // run's own head SHA is only a fallback. Never substitute the query target.
+    const sha = String(dep?.source_sha ?? dep?.head_sha ?? '').toLowerCase();
     if (!FULL_SHA_PATTERN.test(sha)) continue;
-    // Environment and outcome must come from the authenticated deployment
-    // record; never infer them from the query or a default label.
-    const environment = String(dep.environment ?? dep.lane ?? '').trim();
+    // Environment, revision and outcome must come from the authenticated
+    // deployment record; never infer them from the query or a default label.
+    const environment = String(dep.environment_id ?? dep.environment ?? dep.lane ?? '').trim();
     const attestationStatus = String(dep.status ?? dep.rollout_status ?? '').trim();
-    if (!environment || !attestationStatus) continue;
+    const revision = String(dep.gitops_revision ?? dep.revision ?? '').trim();
+    if (!environment || !attestationStatus || !revision) continue;
     evidence.push(buildEvidence({
       kind: 'deployment.attestation',
       subject: {
@@ -56,8 +59,7 @@ function deploymentEvidence(query, reader, receipts) {
       query,
       payload: {
         environment,
-        ...(dep.gitops_revision ?? dep.revision
-          ? { revision: String(dep.gitops_revision ?? dep.revision) } : {}),
+        revision,
         rollout_status: attestationStatus,
         status: attestationStatus,
         ...(dep.image_digest ? { image_digest: String(dep.image_digest) } : {}),
@@ -67,7 +69,7 @@ function deploymentEvidence(query, reader, receipts) {
   return evidence;
 }
 
-function laneAdmissionEvidence(query, reader, receipts) {
+export function laneAdmissionEvidence(query, reader, receipts) {
   const repo = query.repository;
   const observedAt = (reader.now?.() ?? new Date()).toISOString();
   const evidence = [];
@@ -76,13 +78,19 @@ function laneAdmissionEvidence(query, reader, receipts) {
     if (!FULL_SHA_PATTERN.test(sha) || !Number.isSafeInteger(entry.run_id)) continue;
     const attempt = entry.run_attempt;
     const event = String(entry.event ?? '');
-    if (!Number.isSafeInteger(attempt) || attempt < 1 || !event) continue;
+    const workflowPath = String(entry.workflow_path ?? '')
+      .replace(/@refs\/[^\s]+$/, '');
+    // The admission decision is bound to the completed workflow attempt that
+    // printed it; its outcome is the run's own authenticated conclusion.
+    const status = String(entry.run_conclusion ?? '').trim();
+    if (!Number.isSafeInteger(attempt) || attempt < 1 || !event ||
+        !workflowPath || !status) continue;
     evidence.push(buildEvidence({
-      kind: 'source.observation',
+      kind: 'e2e.result',
       subject: {
         repository: repo,
         sha,
-        kind: 'workflow_run',
+        kind: 'e2e_run',
         id: String(entry.run_id) + ':' + String(attempt),
       },
       producer: 'staging-lane-scheduler',
@@ -90,7 +98,7 @@ function laneAdmissionEvidence(query, reader, receipts) {
         kind: 'github.workflow_run',
         locator: {
           repository: repo,
-          workflow_path: '.github/workflows/e2e-staging-lanes.yml',
+          workflow_path: workflowPath,
           event,
           head_sha: sha,
           run_id: entry.run_id,
@@ -105,9 +113,11 @@ function laneAdmissionEvidence(query, reader, receipts) {
       authoritative: true,
       query,
       payload: {
-        observation_type: 'staging_lane_admission',
-        ...(entry.status != null || entry.result != null
-          ? { status: String(entry.status ?? entry.result) } : {}),
+        mode: 'staging_lane_admission',
+        status,
+        head_sha: sha,
+        ...(entry.workflow_name ? { workflow_name: String(entry.workflow_name) } : {}),
+        ...(entry.run_status ? { run_status: String(entry.run_status) } : {}),
         admitted: Array.isArray(entry.admitted) ? entry.admitted.map(String) : [],
         lanes: Array.isArray(entry.lanes)
           ? entry.lanes.map((lane) => ({

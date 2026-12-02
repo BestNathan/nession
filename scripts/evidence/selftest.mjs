@@ -42,7 +42,11 @@ import { populateCanonicalEvidence } from '../acceptance-executor.mjs';
 import { acceptanceModelView } from '../lib/agent/tasks/acceptance.mjs';
 import { caseReceiptEvidence, e2eReceiptEvidence }
   from './providers/case-e2e.mjs';
-import { ancestryEvidence } from './providers/git-lineage.mjs';;
+import {
+  deploymentEvidence,
+  laneAdmissionEvidence,
+} from './providers/deployment-lane.mjs';
+import { ancestryEvidence } from './providers/git-lineage.mjs';
 import { sourceContext } from './source-context.mjs';
 
 const REPO = 'BestNathan/nession';
@@ -672,6 +676,65 @@ async function testSc03CompatibilityAndAdversarialGuards() {
     missingOutcomeErrors);
   assert.equal(missingOutcome.length, 0);
   assert.ok(missingOutcomeErrors.some((error) => /without authenticated head_sha\/outcome/.test(error)));
+
+  // A Not Required receipt carries its own subject SHA and the authenticated
+  // plan decision; it is a distinct observation, never a fabricated run.
+  const notRequiredErrors = [];
+  const notRequired = e2eReceiptEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' }, {}, 'not_required',
+    [{ kind: 'verified_e2e_not_required', sha: SHA_4837, run_id: 7014,
+      run_attempt: 1, plan_mode: 'not-required' }], notRequiredErrors);
+  assert.equal(notRequiredErrors.length, 0);
+  assert.equal(notRequired.length, 1);
+  assert.equal(notRequired[0].kind, 'e2e.result');
+  assert.equal(notRequired[0].payload.mode, 'not_required');
+  assert.equal(notRequired[0].payload.status, 'not-required');
+  assert.equal(notRequired[0].subject.sha, SHA_4837);
+  // A Not Required receipt that lost its own plan decision is not inferred.
+  const notRequiredNoDecisionErrors = [];
+  const notRequiredNoDecision = e2eReceiptEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' }, {}, 'not_required',
+    [{ kind: 'verified_e2e_not_required', sha: SHA_4837, run_id: 7015,
+      run_attempt: 1 }], notRequiredNoDecisionErrors);
+  assert.equal(notRequiredNoDecision.length, 0);
+  assert.ok(notRequiredNoDecisionErrors.length > 0);
+
+  // Deployment attestation subject is the attested source revision, not the
+  // workflow run head; environment/revision/status come from the receipt.
+  const deployFacts = deploymentEvidence(
+    { repository: REPO, target_sha: SHA_OTHER, stage: 'post-merge' }, {},
+    [{ environment_id: 'staging-01', source_sha: SHA_4837, status: 'Attested',
+      gitops_revision: SHA_OTHER, run_id: 7016, run_attempt: 2 }]);
+  assert.equal(deployFacts.length, 1);
+  assert.equal(deployFacts[0].subject.sha, SHA_4837);
+  assert.equal(deployFacts[0].relation.kind, 'authenticated_lineage');
+  assert.equal(deployFacts[0].payload.environment, 'staging-01');
+  assert.equal(deployFacts[0].payload.revision, SHA_OTHER);
+  const deployNoRevision = deploymentEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' }, {},
+    [{ environment_id: 'staging-01', source_sha: SHA_4837, status: 'Attested' }]);
+  assert.equal(deployNoRevision.length, 0);
+
+  // Lane admission is an E2E observation bound to the authenticated run
+  // attempt; a missing conclusion is not filled from the query or a default.
+  const laneFacts = laneAdmissionEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' }, {},
+    [{ head_sha: SHA_4837, run_id: 7017, run_attempt: 1, event: 'schedule',
+      workflow_name: 'E2E / Staging Lanes',
+      workflow_path: '.github/workflows/e2e-staging-lanes.yml',
+      run_status: 'completed', run_conclusion: 'success',
+      admitted: ['staging-01'],
+      lanes: [{ environment_id: 'staging-01', decision: 'ADMIT' }] }]);
+  assert.equal(laneFacts.length, 1);
+  assert.equal(laneFacts[0].kind, 'e2e.result');
+  assert.equal(laneFacts[0].payload.mode, 'staging_lane_admission');
+  assert.equal(laneFacts[0].payload.status, 'success');
+  assert.deepEqual(laneFacts[0].payload.admitted, ['staging-01']);
+  const laneNoConclusion = laneAdmissionEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' }, {},
+    [{ head_sha: SHA_4837, run_id: 7018, run_attempt: 1, event: 'schedule',
+      workflow_path: '.github/workflows/e2e-staging-lanes.yml' }]);
+  assert.equal(laneNoConclusion.length, 0);
 
   // A receipt with its own ancestor SHA stays authenticated lineage and its
   // proof names run/attempt/case identity.
