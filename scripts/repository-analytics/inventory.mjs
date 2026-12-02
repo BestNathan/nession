@@ -66,7 +66,7 @@ function treeEntries(cwd, commit) {
   });
 }
 
-function readBatch(cwd, entries) {
+function readBatch(cwd, entries, transform = classifyBlob) {
   if (!entries.length) return [];
   const data = git(cwd, ['cat-file', '--batch'], Buffer.from(entries.map(e => e.oid).join('\n') + '\n'));
   let offset = 0;
@@ -77,7 +77,7 @@ function readBatch(cwd, entries) {
     const start = end + 1;
     offset = start + entry.size + 1;
     if (offset > data.length || data[offset - 1] !== 10) throw Error('truncated Git blob');
-    output.push([entry.oid, classifyBlob(data.subarray(start, offset - 1))]);
+    output.push([entry.oid, transform(data.subarray(start, offset - 1))]);
   }
   if (offset !== data.length) throw Error('unexpected trailing Git batch bytes');
   return output;
@@ -123,4 +123,30 @@ export function collectInventory(cwd, commit, { cache = new Map() } = {}) {
   }
   totals.directories = dirs.size;
   return { schema_version: 1, commit, tree, totals, files };
+}
+
+// Visit the original Git bytes for text files in bounded batches. Repeated
+// blobs are read once per visit, but every distinct path receives a fact.
+export function visitTextBlobs(cwd, files, visit) {
+  const groups = new Map();
+  for (const file of files) {
+    if (file.kind !== 'text') continue;
+    if (file.size > limit) throw Error('text blob exceeds byte budget: ' + file.oid);
+    if (!groups.has(file.oid)) groups.set(file.oid, []);
+    groups.get(file.oid).push(file);
+  }
+  let batch = [], bytes = 0;
+  const flush = () => {
+    for (const [oid, text] of readBatch(cwd, batch, decode)) {
+      if (text === null) throw Error('text blob is no longer valid UTF-8: ' + oid);
+      for (const file of groups.get(oid)) visit(file, text);
+    }
+    batch = []; bytes = 0;
+  };
+  for (const group of groups.values()) {
+    const file = group[0];
+    if (batch.length >= 512 || bytes + file.size > limit) flush();
+    batch.push(file); bytes += file.size;
+  }
+  flush();
 }

@@ -51,18 +51,21 @@ export function datesBetween(from, to, now = Date.now()) {
   return Array.from({ length: count }, (_, i) => new Date(first.start + 8 * 3_600_000 + i * DAY).toISOString().slice(0, 10));
 }
 
-export function collectRange({ cwd, head, from, to, now = Date.now(), inventoryCollector }) {
+export function collectRange({ cwd, head, from, to, now = Date.now(), inventoryCollector, semanticCollector = null, semanticIdentity = null }) {
   if (typeof inventoryCollector !== 'function') throw Error('inventory collector required');
+  if (Boolean(semanticCollector) !== Boolean(semanticIdentity)) throw Error('semantic collector and identity must be supplied together');
   const dates = datesBetween(from, to, now);
   const chain = mainline(cwd, head);
-  const cache = new Map();
+  const cache = new Map(), semanticCache = new Map();
   let previous = null;
   function stockAt(sha) {
     if (sha === null) return null;
     if (previous?.commit === sha) return previous;
     const inventory = inventoryCollector(cwd, sha, { cache });
     if (inventory.commit !== sha) throw Error('collector returned another revision');
-    previous = { commit: sha, tree: inventory.tree, totals: summarizeInventory(inventory) };
+    const totals = summarizeInventory(inventory);
+    if (semanticCollector) totals.semantic = semanticCollector(cwd, inventory, semanticCache);
+    previous = { commit: sha, tree: inventory.tree, totals };
     return previous;
   }
   return dates.map(date => {
@@ -73,13 +76,21 @@ export function collectRange({ cwd, head, from, to, now = Date.now(), inventoryC
     // absent rather than presenting a synthetic zero-stock repository.
     const delta = stock && baseline ? Object.fromEntries(['tracked_entries', 'regular_files', 'blob_bytes', 'directories', 'physical_lines', 'blank_lines'].map(k => [k, stock.totals[k] - baseline.totals[k]])) : null;
     const flow = physicalFlow(cwd, resolved);
-    const payload = { schema_version: 1, series: 'inventory-history-preview-v1', date, timezone: resolved.timezone,
+    const payload = { schema_version: 1, series: semanticCollector ? 'semantic-history-preview-v1' : 'inventory-history-preview-v1', date, timezone: resolved.timezone,
       cutoff: resolved.cutoff, provenance: resolved.provenance, reconstruction_algorithm: resolved.algorithm,
       source: stock ? { commit: stock.commit, tree: stock.tree, baseline: resolved.baseline } : null,
       stock: stock?.totals ?? null, delta, flow,
       quality: { status: resolved.status === 'complete' ? 'partial' : resolved.status,
         inventory: stock ? 'measured' : 'unavailable', language: 'unavailable', purpose: 'unavailable',
         reason: resolved.reason ?? (stock ? 'semantic_analysis_not_implemented' : 'before_repository_root') } };
+    if (semanticCollector) {
+      payload.semantic_identity = semanticIdentity;
+      if (stock) {
+        payload.quality.language = 'partial';
+        payload.quality.purpose = 'partial';
+        payload.quality.reason = 'semantic_coverage_and_flow_incomplete';
+      }
+    }
     return { payload, sha256: payloadDigest(payload) };
   });
 }
