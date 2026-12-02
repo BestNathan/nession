@@ -255,7 +255,8 @@ jobs:
     if: >-
       github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' &&
       (github.event_name != 'workflow_dispatch' ||
-        inputs.action == 'plan' || inputs.action == 'verify' || inputs.action == 'plan-delete')
+        ((inputs.action == 'plan' || inputs.action == 'verify' || inputs.action == 'plan-delete') &&
+         (inputs.site == 'all' || inputs.site == 'staging-mcp' || inputs.site == 'production-mcp')))
     needs: verify
     runs-on: ubuntu-24.04
     environment:
@@ -449,7 +450,8 @@ jobs:
     if: >-
       github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' &&
       github.event_name == 'workflow_dispatch' &&
-      (inputs.action == 'apply' || inputs.action == 'reconcile' || inputs.action == 'delete')
+      (inputs.action == 'apply' || inputs.action == 'reconcile' || inputs.action == 'delete') &&
+      (inputs.site == 'all' || inputs.site == 'staging-mcp' || inputs.site == 'production-mcp')
     needs: [verify, gitops-compare]
     runs-on: ubuntu-24.04
     environment:
