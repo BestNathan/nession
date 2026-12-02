@@ -83,9 +83,9 @@ export function localFailure({ store, fingerprint, wakeRunId, wakeAttempt = 1,
 }
 
 export function retryable({ store, fingerprint, wakeRunId, wakeAttempt = 1,
-  reason, runId, runAttempt, now = new Date().toISOString() }) {
+  reason, runId, runAttempt, mode = 'wake', now = new Date().toISOString() }) {
   const receipt = markFailureAnalysisRetryable(store, fingerprint, {
-    now: nowOf(now), wakeRunId, wakeAttempt, reason, runId, runAttempt,
+    now: nowOf(now), wakeRunId, wakeAttempt, reason, runId, runAttempt, mode,
   });
   return { action: 'ANALYSIS_RETRYABLE', fingerprint, analysis_id: receipt.state.analysis_id,
     state_version: receipt.version, next_eligible_at: receipt.state.lease_expires_at };
@@ -110,9 +110,9 @@ export function blocked({ store, fingerprint, wakeRunId, wakeAttempt = 1,
 }
 
 export function record({ store, fingerprint, runId, runAttempt, wakeRunId,
-  wakeAttempt = 1, now = new Date().toISOString() }) {
+  wakeAttempt = 1, mode = 'wake', now = new Date().toISOString() }) {
   const receipt = recordFailureDispatchCommitted(store, fingerprint, {
-    now: nowOf(now), runId, runAttempt, wakeRunId, wakeAttempt,
+    now: nowOf(now), runId, runAttempt, wakeRunId, wakeAttempt, mode,
   });
   return { action: 'COMMITTED', fingerprint, analysis_id: receipt.state.analysis_id,
     state_version: receipt.version, run_id: runId, run_attempt: runAttempt,

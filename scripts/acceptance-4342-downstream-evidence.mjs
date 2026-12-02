@@ -259,19 +259,16 @@ function gitJsonBlob(relative,commit){
      typeof entry.content!=='string')reject('untrusted Store contents');
   return JSON.parse(Buffer.from(entry.content.replace(/\s/g,''),'base64').toString('utf8'));
 }
-function collect(file,sha){
+export function collect4342PostStoreDelivery({sha, stage, issue,
+  workspace = path.join(process.env.GITHUB_WORKSPACE??'','workspace')} = {}) {
   if(process.env.GITHUB_REPOSITORY!==REPO||
-     process.env.ACCEPTANCE_STAGE!=='post-merge'||process.env.ISSUE_NUMBER!=='4342'||
+     stage!=='post-merge'||String(issue)!=='4342'||
      !SHA.test(sha))reject('unauthorized SC-08 read-only collector');
-  const workspace=path.join(process.env.GITHUB_WORKSPACE??'','workspace');
   const rev=execFileSync('git',['-C',workspace,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
   if(rev!==sha)reject('unverified acceptance target checkout');
   try{execFileSync('git',['-C',workspace,'merge-base','--is-ancestor',BOUND.sha,sha],
       {stdio:'ignore',timeout:20000});}
   catch{reject('original source SHA is not ancestor of accepted main');}
-  const evidence=JSON.parse(fs.readFileSync(file,'utf8'));
-  if(evidence?.kind!=='acceptance_ci_evidence'||evidence.target_sha!==sha)
-    reject('untrusted Acceptance evidence target');
   const source=gh('actions/runs/'+BOUND.source),writer=gh('actions/runs/'+BOUND.writer);
   const sourceArtifacts=gh('actions/runs/'+BOUND.source+'/artifacts?per_page=100');
   const writerArtifacts=gh('actions/runs/'+BOUND.writer+'/artifacts?per_page=100');
@@ -304,9 +301,7 @@ function collect(file,sha){
   }
   const proof=attest4342Downstream({source,writer,sourceArtifacts,writerArtifacts,
     jobs,log,raw,recordCommits,reviewListing,reviewerEvidence});
-  fs.writeFileSync(file,JSON.stringify({...evidence,
-    verified_4342_poststore_delivery:{...proof,target_sha:sha}},null,2)+'\n');
-  console.log('SC-08 post-Store Provider delivery authenticated; Reviewer '+proof.reviewer_notification);
+  return {...proof,target_sha:sha};
 }
 function selfTest(){
   assert.deepEqual(ghTextArgs4342('actions/jobs/137670055701/logs'),[
@@ -427,8 +422,6 @@ function selfTest(){
   console.log('4342 source-bound post-Store Provider and actual Reviewer/N/A positive/adversarial fixtures passed');
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
-  if(process.argv[2]==='collect'&&process.argv[3]&&process.argv[4])
-    collect(process.argv[3],process.argv[4]);
-  else if(process.argv[2]==='self-test')selfTest();
-  else reject('usage: self-test | collect CI_EVIDENCE_JSON TARGET_SHA');
+  if(process.argv[2]==='self-test')selfTest();
+  else reject('usage: self-test');
 }

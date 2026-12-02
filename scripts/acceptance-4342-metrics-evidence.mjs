@@ -186,16 +186,14 @@ function githubContents(rawPath,commit){
   if(!bytes.length||bytes.length>2*1024*1024)reject('invalid raw Git content');
   return JSON.parse(bytes.toString('utf8'));
 }
-function collect(file,targetSha) {
-  if(process.env.GITHUB_REPOSITORY!==REPO||
-     process.env.ACCEPTANCE_STAGE!=='post-merge'||
-     String(process.env.ISSUE_NUMBER)!==String(PROOF.issue)||
-     !SHA.test(targetSha))
+export function collect4342AuditMetrics({targetSha, stage, issue,
+  workspace = path.join(process.env.GITHUB_WORKSPACE ?? '', 'workspace')} = {}) {
+  if(process.env.GITHUB_REPOSITORY!==REPO||stage!=='post-merge'||
+     String(issue)!==String(PROOF.issue)||!SHA.test(targetSha))
     reject('not the approved #4342 post-merge target');
   // Source Audit ran on the original merged fix. Later main commits may
   // independently judge those immutable bytes only if the exact source fix
   // is an ancestor of the authenticated target checkout.
-  const workspace=path.join(process.env.GITHUB_WORKSPACE??'', 'workspace');
   if(!path.isAbsolute(workspace)||!fs.existsSync(workspace))
     reject('trusted target checkout unavailable');
   try {
@@ -207,9 +205,6 @@ function collect(file,targetSha) {
   }catch {
     reject('Audit fix is not a verified ancestor of accepted main target');
   }
-  const evidence=JSON.parse(fs.readFileSync(file,'utf8'));
-  if(evidence?.kind!=='acceptance_ci_evidence'||evidence.target_sha!==targetSha)
-    reject('untrusted Acceptance evidence file/target');
   const source=gh('actions/runs/'+PROOF.source_run_id);
   const writer=gh('actions/runs/'+PROOF.writer_run_id);
   const sourceArtifacts=gh('actions/runs/'+source.id+'/artifacts?per_page=100');
@@ -227,12 +222,7 @@ function collect(file,targetSha) {
   });
   // Source SHA is separately pinned; bind this readback to the exact selected
   // descendant main SHA without modifying the historical Source identity.
-  const targetBoundProof={...proof,target_sha:targetSha};
-  fs.writeFileSync(file,JSON.stringify({
-    ...evidence,verified_4342_audit_metrics:targetBoundProof,
-  },null,2)+'\n');
-  console.log('verified #4342 real Audit telemetry: source '+proof.source_run_id+
-    ', writer '+proof.writer_run_id+', metrics '+proof.metrics_commit_sha);
+  return {...proof,target_sha:targetSha};
 }
 function selfTest(){
   assert.deepEqual(ghApiArgs4342('actions/jobs/137671336114/logs','text'),[
@@ -320,7 +310,5 @@ function selfTest(){
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   if(process.argv[2]==='self-test')selfTest();
-  else if(process.argv[2]==='collect'&&process.argv[3]&&process.argv[4])
-    collect(process.argv[3],process.argv[4]);
-  else reject('usage: self-test | collect CI_EVIDENCE_JSON TARGET_SHA');
+  else reject('usage: self-test');
 }
