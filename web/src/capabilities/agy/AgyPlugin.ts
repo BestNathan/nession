@@ -1,0 +1,185 @@
+import {
+  PROTOCOL as ARTIFACT_READ_PROTOCOL,
+  VERSION as ARTIFACT_READ_VERSION,
+  WIRE as ARTIFACT_READ_WIRE,
+  type AgyArtifactReadRequest,
+  type AgyArtifactReadResponse,
+} from '@/generated/protocol/agy/artifact-read/v1';
+import {
+  PROTOCOL as ARTIFACTS_PROTOCOL,
+  VERSION as ARTIFACTS_VERSION,
+  WIRE as ARTIFACTS_WIRE,
+  type AgyArtifactsRequest,
+  type AgyArtifactsResponse,
+} from '@/generated/protocol/agy/artifacts/v1';
+import {
+  PROTOCOL as CONVERSATIONS_PROTOCOL,
+  VERSION as CONVERSATIONS_VERSION,
+  WIRE as CONVERSATIONS_WIRE,
+  type AgyConversationsRequest,
+  type AgyConversationsResponse,
+} from '@/generated/protocol/agy/conversations/v1';
+import {
+  PROTOCOL as MESSAGES_PROTOCOL,
+  VERSION as MESSAGES_VERSION,
+  WIRE as MESSAGES_WIRE,
+  type AgyMessagesRequest,
+  type AgyMessagesResponse,
+} from '@/generated/protocol/agy/messages/v1';
+import {
+  PROTOCOL as STATUS_PROTOCOL,
+  VERSION as STATUS_VERSION,
+  WIRE as STATUS_WIRE,
+  type AgyStatusRequest,
+  type AgyStatusResponse,
+} from '@/generated/protocol/agy/status/v1';
+import {
+  PROTOCOL as TRANSCRIPT_RECORD_PROTOCOL,
+  VERSION as TRANSCRIPT_RECORD_VERSION,
+  WIRE as TRANSCRIPT_RECORD_WIRE,
+  type AgyTranscriptRecordRequest,
+  type AgyTranscriptRecordResponse,
+} from '@/generated/protocol/agy/transcript-record/v1';
+import {
+  PROTOCOL as TRANSCRIPT_RECORDS_PROTOCOL,
+  VERSION as TRANSCRIPT_RECORDS_VERSION,
+  WIRE as TRANSCRIPT_RECORDS_WIRE,
+  type AgyTranscriptRecordsRequest,
+  type AgyTranscriptRecordsResponse,
+} from '@/generated/protocol/agy/transcript-records/v1';
+import {
+  PROTOCOL as TRANSCRIPTS_PROTOCOL,
+  VERSION as TRANSCRIPTS_VERSION,
+  WIRE as TRANSCRIPTS_WIRE,
+  type AgyTranscriptsRequest,
+  type AgyTranscriptsResponse,
+} from '@/generated/protocol/agy/transcripts/v1';
+import { addressedPayload } from '@/platform/protocol';
+import type { PluginSurface, TransportPlugin } from '@/platform/socket/types';
+
+export type AddressedAgyRequest<T> = T & { agent_id: string };
+
+const CONSUMER_REQUIREMENTS = {
+  [STATUS_PROTOCOL]: [STATUS_VERSION],
+  [CONVERSATIONS_PROTOCOL]: [CONVERSATIONS_VERSION],
+  [MESSAGES_PROTOCOL]: [MESSAGES_VERSION],
+  [TRANSCRIPTS_PROTOCOL]: [TRANSCRIPTS_VERSION],
+  [TRANSCRIPT_RECORDS_PROTOCOL]: [TRANSCRIPT_RECORDS_VERSION],
+  [TRANSCRIPT_RECORD_PROTOCOL]: [TRANSCRIPT_RECORD_VERSION],
+  [ARTIFACTS_PROTOCOL]: [ARTIFACTS_VERSION],
+  [ARTIFACT_READ_PROTOCOL]: [ARTIFACT_READ_VERSION],
+} as const satisfies Record<string, readonly number[]>;
+
+type AgyUnit = keyof typeof CONSUMER_REQUIREMENTS;
+
+/**
+ * Transport plugin for the native Antigravity CLI (`agy`) read-only P1 Protocol
+ * Units (#4873). User-invisible transport layer; Product Capability UI is
+ * contributed separately after prototype review.
+ */
+export class AgyPlugin implements TransportPlugin {
+  readonly name = 'agy';
+
+  private connection: PluginSurface | null = null;
+  private generation = 0;
+
+  install(connection: PluginSurface): () => void {
+    const generation = ++this.generation;
+    this.connection = connection;
+    return () => {
+      if (this.generation === generation && this.connection === connection) {
+        this.connection = null;
+      }
+    };
+  }
+
+  async status(req: AddressedAgyRequest<AgyStatusRequest>): Promise<AgyStatusResponse> {
+    return this.requireConnection().request<AgyStatusResponse>(
+      STATUS_WIRE,
+      this.addressed(STATUS_PROTOCOL, req.agent_id, req),
+    );
+  }
+
+  async conversations(
+    req: AddressedAgyRequest<AgyConversationsRequest>,
+  ): Promise<AgyConversationsResponse> {
+    return this.requireConnection().request<AgyConversationsResponse>(
+      CONVERSATIONS_WIRE,
+      this.addressed(CONVERSATIONS_PROTOCOL, req.agent_id, req),
+    );
+  }
+
+  async messages(req: AddressedAgyRequest<AgyMessagesRequest>): Promise<AgyMessagesResponse> {
+    return this.requireConnection().request<AgyMessagesResponse>(
+      MESSAGES_WIRE,
+      this.addressed(MESSAGES_PROTOCOL, req.agent_id, req),
+    );
+  }
+
+  async transcripts(
+    req: AddressedAgyRequest<AgyTranscriptsRequest>,
+  ): Promise<AgyTranscriptsResponse> {
+    return this.requireConnection().request<AgyTranscriptsResponse>(
+      TRANSCRIPTS_WIRE,
+      this.addressed(TRANSCRIPTS_PROTOCOL, req.agent_id, req),
+    );
+  }
+
+  async transcriptRecords(
+    req: AddressedAgyRequest<AgyTranscriptRecordsRequest>,
+  ): Promise<AgyTranscriptRecordsResponse> {
+    return this.requireConnection().request<AgyTranscriptRecordsResponse>(
+      TRANSCRIPT_RECORDS_WIRE,
+      this.addressed(TRANSCRIPT_RECORDS_PROTOCOL, req.agent_id, req),
+    );
+  }
+
+  async transcriptRecord(
+    req: AddressedAgyRequest<AgyTranscriptRecordRequest>,
+  ): Promise<AgyTranscriptRecordResponse> {
+    return this.requireConnection().request<AgyTranscriptRecordResponse>(
+      TRANSCRIPT_RECORD_WIRE,
+      this.addressed(TRANSCRIPT_RECORD_PROTOCOL, req.agent_id, req),
+    );
+  }
+
+  async artifacts(req: AddressedAgyRequest<AgyArtifactsRequest>): Promise<AgyArtifactsResponse> {
+    return this.requireConnection().request<AgyArtifactsResponse>(
+      ARTIFACTS_WIRE,
+      this.addressed(ARTIFACTS_PROTOCOL, req.agent_id, req),
+    );
+  }
+
+  async artifactRead(
+    req: AddressedAgyRequest<AgyArtifactReadRequest>,
+  ): Promise<AgyArtifactReadResponse> {
+    return this.requireConnection().request<AgyArtifactReadResponse>(
+      ARTIFACT_READ_WIRE,
+      this.addressed(ARTIFACT_READ_PROTOCOL, req.agent_id, req),
+    );
+  }
+
+  private addressed(
+    unit: AgyUnit,
+    agentId: string,
+    req: { agent_id: string },
+  ): Record<string, unknown> {
+    const connection = this.requireConnection();
+    return addressedPayload({
+      unit,
+      target: agentId,
+      requirements: CONSUMER_REQUIREMENTS[unit],
+      protocols: connection.protocols.targetProtocols(agentId),
+      payload: { ...req },
+    });
+  }
+
+  private requireConnection(): PluginSurface {
+    if (!this.connection) {
+      throw new Error('agy transport plugin is not connected');
+    }
+    return this.connection;
+  }
+}
+
+export const agyApi = new AgyPlugin();

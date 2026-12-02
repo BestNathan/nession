@@ -20,6 +20,7 @@
 //! theirs to apply — but they do not re-specify the graph.
 
 use anyhow::{Context, Result};
+use nession_agy::agent::AgyAgentExtension;
 use nession_claude_code::agent::ClaudeCodeAgentExtension;
 use nession_claude_code::session_context::{McpHostContext, McpHostEndpoint};
 use nession_claude_code::tools::ClaudeCodeToolProvider;
@@ -811,6 +812,9 @@ pub fn compose_providers(
         // and whether Claude is running in it — the agent owns session
         // lifecycle, so it is the only thing that can answer, and the provider
         // must not depend back on it to ask.
+        Box::new(AgyAgentExtension::new(Arc::new(
+            crate::agy_session_context::TmuxAgySessionContext::new(Arc::clone(&tmux)),
+        ))),
         Box::new(ClaudeCodeAgentExtension::new(Arc::new(
             TmuxSessionContext::new(Arc::clone(&tmux))
                 .with_mcp_host(claude_mcp_host)

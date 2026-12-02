@@ -3,13 +3,14 @@
   "generated_by": "scripts/test-runtime-inventory.mjs",
   "issue": 4597,
   "summary": {
-    "crates": 16,
-    "entries": 1982,
+    "crates": 17,
+    "entries": 1992,
     "references": 1114,
     "unresolved": 0
   },
   "crates": [
     "crates/nession-agent",
+    "crates/nession-agy",
     "crates/nession-claude-code",
     "crates/nession-cli",
     "crates/nession-client",
@@ -121,7 +122,7 @@
       "file": "crates/nession-agent/src/lib.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 43
+      "line": 44
     },
     {
       "file": "crates/nession-agent/src/managed_session.rs",
@@ -169,7 +170,7 @@
       "file": "crates/nession-agent/src/runtime.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1080
+      "line": 1084
     },
     {
       "file": "crates/nession-agent/src/sandbox_images.rs",
@@ -467,6 +468,66 @@
     },
     {
       "file": "crates/nession-agent/tests/toolchain_chain.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-agy/src/artifacts.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 291
+    },
+    {
+      "file": "crates/nession-agy/src/binding.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 414
+    },
+    {
+      "file": "crates/nession-agy/src/compat.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 398
+    },
+    {
+      "file": "crates/nession-agy/src/conversations.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 370
+    },
+    {
+      "file": "crates/nession-agy/src/process.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 95
+    },
+    {
+      "file": "crates/nession-agy/src/projection.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 299
+    },
+    {
+      "file": "crates/nession-agy/src/protocol/mod.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 52
+    },
+    {
+      "file": "crates/nession-agy/src/security.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 305
+    },
+    {
+      "file": "crates/nession-agy/src/transcript.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 738
+    },
+    {
+      "file": "crates/nession-agy/tests/p0_p1_contracts.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1
