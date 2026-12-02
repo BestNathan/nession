@@ -243,6 +243,13 @@ export function findExistingBug({ issues, fingerprint }) {
   return issues.find((issue) => typeof issue?.body === 'string' && issue.body.includes(marker)) ?? null;
 }
 
+// `gh issue list --json state` emits the GitHub REST enum (`OPEN`/`CLOSED`);
+// the publisher/outbox policy is expressed in lowercase. Normalize at this one
+// owner so no caller re-implements the casing rule.
+export function existingBugState(issue) {
+  return String(issue?.state ?? '').toLowerCase();
+}
+
 // Decide whether the trusted outbox may invoke the analysis Agent for this
 // exact epoch. One canonical Bug per fingerprint is reused across epochs: a
 // prior-epoch Bug (open or closed) does not suppress a new analysis, it is
@@ -255,9 +262,12 @@ export function existingBugDecision({ issues, fingerprint, analysisId }) {
   const currentMarker = analysisMarker(analysisId);
   const matches = issues.filter((issue) =>
     typeof issue?.body === 'string' && issue.body.includes(marker));
+  const states = new Map();
   for (const issue of matches) {
     if (!Number.isSafeInteger(issue.number) || issue.number < 1) fail('invalid existing Bug');
-    if (!['open', 'closed'].includes(issue.state)) fail('existing Bug state is unknown');
+    const state = existingBugState(issue);
+    if (!['open', 'closed'].includes(state)) fail('existing Bug state is unknown');
+    states.set(issue.number, state);
   }
   if (matches.length === 0) return { action: 'PROCEED' };
   const current = matches.filter((issue) => issue.body.includes(currentMarker));
@@ -267,7 +277,7 @@ export function existingBugDecision({ issues, fingerprint, analysisId }) {
   }
   if (current.length === 1) {
     const issue = current[0];
-    if (issue.state === 'open') return { action: 'LINK', bug_issue: issue.number };
+    if (states.get(issue.number) === 'open') return { action: 'LINK', bug_issue: issue.number };
     return { action: 'BLOCKED', reason: 'current analysis Bug is closed but the Store claim is not resolved',
       bug_issue: issue.number };
   }
@@ -351,25 +361,25 @@ function selfTest() {
   assert.deepEqual(existingBugDecision({ issues: [], fingerprint: diagnosis.fingerprint,
     analysisId: bound.analysis_id }), { action: 'PROCEED' });
   assert.deepEqual(existingBugDecision({ issues: [
-    { number: 9, state: 'open', body: marker + '\n' + currentMarker }],
+    { number: 9, state: 'OPEN', body: marker + '\n' + currentMarker }],
   fingerprint: diagnosis.fingerprint, analysisId: bound.analysis_id }),
   { action: 'LINK', bug_issue: 9 });
   assert.equal(existingBugDecision({ issues: [
-    { number: 9, state: 'closed', body: marker + '\n' + currentMarker }],
+    { number: 9, state: 'CLOSED', body: marker + '\n' + currentMarker }],
   fingerprint: diagnosis.fingerprint, analysisId: bound.analysis_id }).action, 'BLOCKED');
   // A prior-epoch Bug does not suppress the new epoch; the publisher reuses it.
-  for (const state of ['open', 'closed']) {
+  for (const state of ['OPEN', 'CLOSED']) {
     assert.deepEqual(existingBugDecision({ issues: [
       { number: 9, state, body: marker + '\n' + priorMarker }],
     fingerprint: diagnosis.fingerprint, analysisId: bound.analysis_id }),
     { action: 'PROCEED', prior_bug_issue: 9 }, 'prior-epoch ' + state + ' Bug must not block a recurrence');
   }
   assert.equal(existingBugDecision({ issues: [
-    { number: 9, state: 'open', body: marker + '\n' + currentMarker },
-    { number: 10, state: 'open', body: marker + '\n' + currentMarker }],
+    { number: 9, state: 'OPEN', body: marker + '\n' + currentMarker },
+    { number: 10, state: 'OPEN', body: marker + '\n' + currentMarker }],
   fingerprint: diagnosis.fingerprint, analysisId: bound.analysis_id }).action, 'BLOCKED');
   assert.throws(() => existingBugDecision({ issues: [
-    { number: 9, state: 'mystery', body: marker }],
+    { number: 9, state: 'MYSTERY', body: marker }],
   fingerprint: diagnosis.fingerprint, analysisId: bound.analysis_id }), /state is unknown/);
   const comment = recurrenceComment({ bound });
   assert.match(comment, /40170599831\/1/);

@@ -669,7 +669,7 @@ function selfTest() {
       'expected websocket reconnect after drop', 'web/src/terminal/Reconnect.spec.ts:27'),
     '2026-12-01T08:00:00Z');
     baseline();
-    writeIssues([{ number: 5151, state: 'open',
+    writeIssues([{ number: 5151, state: 'OPEN',
       body: 'existing\n<!-- nession-e2e-failure-fingerprint: ' + fourth.fingerprint + ' -->\n' +
         analysisMarker(fourth.analysis_id) }]);
     writePages([{ total_count: 0, workflow_runs: [] }]);
@@ -800,7 +800,7 @@ function selfTest() {
       'expected terminal copy behavior', 'web/src/terminal/Copy.spec.ts:19'),
     '2026-12-01T08:00:00Z');
     baseline();
-    writeIssues([{ number: 6161, state: 'closed',
+    writeIssues([{ number: 6161, state: 'CLOSED',
       body: 'prior epoch\n' + fingerprintMarker(tenth.fingerprint) + '\n' +
         analysisMarker(tenth.analysis_id.split(':')[0] + ':2') }]);
     const reopened = run(['--store', store, '--mode', 'redrive', '--repo', REPO, '--ref', REF,
