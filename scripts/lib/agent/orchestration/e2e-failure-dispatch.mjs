@@ -1,14 +1,21 @@
 #!/usr/bin/env node
 // #2327: deterministic dispatch planning for one claimed failure fingerprint.
-// This module owns the decision (dispatch / wait / reconcile) and the bounded
-// Agent request. It performs no GitHub call, no Store write and no model call;
-// the trusted caller records intent and dispatches, then commits the receipt.
+// This module owns the decision (dispatch / wait / reconcile / block) and the
+// bounded Agent request. It performs no GitHub call, no Store write and no
+// model call; the trusted outbox records intent, dispatches, then commits the
+// observed run identity.
 import assert from 'node:assert/strict';
 
 const REPO = 'BestNathan/nession';
 const DIGEST = /^[a-f0-9]{64}$/;
+const TITLE_PREFIX = 'E2E Failure Analysis ';
+export const MAX_DISPATCH_ATTEMPTS = 3;
 
 function fail(message) { throw new Error('e2e failure dispatch: ' + message); }
+function attemptsOf(state) {
+  const value = state?.dispatch_intent?.attempts;
+  return Number.isSafeInteger(value) && value >= 0 ? value : 0;
+}
 function analysisId(state) {
   const digest = String(state?.fingerprint ?? '').replace(/^e2e1:/, '');
   if (!DIGEST.test(digest) || !Number.isSafeInteger(state?.epoch) || state.epoch < 1) {
@@ -16,12 +23,29 @@ function analysisId(state) {
   }
   return digest + ':' + state.epoch;
 }
+function leaseOf(state) {
+  const lease = Date.parse(state?.lease_expires_at ?? '');
+  if (!Number.isFinite(lease)) fail('missing claim lease');
+  return lease;
+}
+// Retry after a proven-local failure or a failed analysis run is bounded and
+// backed off; a crash/ambiguous POST is handled by the lease and inventory, not
+// by elapsed time alone.
+export function retryDelayMs(attempts) {
+  const count = Number.isSafeInteger(attempts) && attempts > 0 ? attempts : 1;
+  return Math.min(2 * 60 * 60 * 1000, 15 * 60 * 1000 * 2 ** (count - 1));
+}
+export function analysisIdFor(state) { return analysisId(state); }
+export function analysisTitle(analysisIdValue) { return TITLE_PREFIX + analysisIdValue; }
+export function dispatchAttempts(state) { return attemptsOf(state); }
 
 // The durable claim is written before any external dispatch. Only a pending
-// intent inside a live lease may dispatch; a committed intent never does, and
-// an expired claim must be reconciled against the downstream run first.
-export function planFailureDispatch({ state, now = new Date().toISOString() }) {
+// intent with no prior attempt may dispatch inside a live lease; a durable
+// write-ahead `dispatching` intent or an expired lease must be reconciled
+// against a complete downstream run inventory first.
+export function planFailureDispatch({ state, now = new Date().toISOString(), mode = 'wake' }) {
   if (!Number.isFinite(Date.parse(now))) fail('invalid clock');
+  if (!['wake', 'manual'].includes(mode)) fail('invalid dispatch mode');
   if (!state) return { action: 'WAIT', reason: 'no admission state' };
   if (state.status === 'issue_linked') {
     return { action: 'WAIT', reason: 'linked to an existing Bug', bug_issue: state.bug_issue ?? null };
@@ -29,24 +53,130 @@ export function planFailureDispatch({ state, now = new Date().toISOString() }) {
   if (state.status === 'analyzed') return { action: 'WAIT', reason: 'analysis already recorded' };
   const intent = state.dispatch_intent?.status ?? null;
   if (intent === 'committed' || intent === 'acknowledged') {
+    if (state.status === 'in_flight') {
+      // The run was adopted while still active. Re-check the complete run
+      // inventory on a later wake/redrive so a terminal failure becomes a
+      // bounded retry (or an explicit block) instead of stranding the claim as
+      // permanently committed. A still-active or successful run is idempotently
+      // re-adopted by the same identity.
+      return { action: 'RECONCILE', reason: 'committed dispatch needs terminal run verification',
+        analysis_id: analysisId(state), run_id: state.dispatch_run?.run_id ?? null };
+    }
     return { action: 'WAIT', reason: 'dispatch already committed', analysis_id: analysisId(state),
       run_id: state.dispatch_run?.run_id ?? null };
+  }
+  if (intent === 'dispatching') {
+    return { action: 'RECONCILE', reason: 'durable dispatch attempt has no acknowledgment',
+      analysis_id: analysisId(state) };
   }
   if (intent === 'reconcile') {
     return { action: 'RECONCILE', reason: 'ambiguous dispatch needs a run search', analysis_id: analysisId(state) };
   }
   if (state.status === 'retryable_failure') {
+    if (attemptsOf(state) >= MAX_DISPATCH_ATTEMPTS && mode !== 'manual') {
+      return { action: 'BLOCKED', reason: 'bounded analysis attempts exhausted',
+        analysis_id: analysisId(state), attempts: attemptsOf(state) };
+    }
+    if (mode !== 'manual' && Date.parse(now) < leaseOf(state)) {
+      return { action: 'WAIT', reason: 'analysis retry backoff', analysis_id: analysisId(state) };
+    }
     return { action: 'DISPATCH', reason: 'retryable analysis failure', analysis_id: analysisId(state) };
   }
   if (state.status !== 'claimed' && state.status !== 'in_flight') {
     return { action: 'ERROR', reason: 'unsupported admission status: ' + state.status };
   }
-  const lease = Date.parse(state.lease_expires_at ?? '');
-  if (!Number.isFinite(lease)) return { action: 'ERROR', reason: 'missing claim lease' };
-  if (Date.parse(now) >= lease) {
-    return { action: 'RECONCILE', reason: 'claim lease expired', analysis_id: analysisId(state) };
+  if (intent !== 'pending') {
+    return { action: 'ERROR', reason: 'unsupported dispatch intent: ' + String(intent) };
   }
-  return { action: 'DISPATCH', reason: 'pending durable claim', analysis_id: analysisId(state) };
+  if (attemptsOf(state) >= MAX_DISPATCH_ATTEMPTS && mode !== 'manual') {
+    return { action: 'BLOCKED', reason: 'bounded analysis attempts exhausted',
+      analysis_id: analysisId(state), attempts: attemptsOf(state) };
+  }
+  if (Date.parse(now) < leaseOf(state)) {
+    // A fresh claim legitimately dispatches inside its admission lease. After a
+    // prior attempt the live lease is a fence for a possibly-landed POST. Only
+    // an explicitly authorized manual redrive of a *proven-local* failure may
+    // bypass its backoff; ambiguous attempts always wait.
+    if (attemptsOf(state) === 0) {
+      return { action: 'DISPATCH', reason: 'pending durable claim', analysis_id: analysisId(state) };
+    }
+    if (mode === 'manual' && state.last_decision?.action === 'LOCAL_FAILURE_RETRYABLE') {
+      return { action: 'DISPATCH', reason: 'manual redrive of a proven local failure',
+        analysis_id: analysisId(state) };
+    }
+    return { action: 'WAIT', reason: 'dispatch attempt within the claim lease', analysis_id: analysisId(state) };
+  }
+  return { action: 'RECONCILE', reason: 'claim lease expired', analysis_id: analysisId(state) };
+}
+
+function assertInventory(inventory) {
+  if (!inventory || inventory.kind !== 'e2e_failure_analysis_run_inventory' ||
+      inventory.schema_version !== 1 || typeof inventory.complete !== 'boolean' ||
+      !Array.isArray(inventory.runs)) {
+    fail('validated analysis run inventory is required');
+  }
+}
+function matchingRuns(inventory, analysisIdValue) {
+  const expected = analysisTitle(analysisIdValue);
+  return inventory.runs.filter((run) => run?.display_title === expected);
+}
+
+// Reconcile an ambiguous/expired attempt against the authoritative run
+// inventory. Completeness is part of the input contract: a partial, failed or
+// truncated search never proves absence and can never authorize a POST.
+export function reconcileFailureDispatch({ state, inventory, now = new Date().toISOString(), mode = 'wake' }) {
+  if (!Number.isFinite(Date.parse(now))) fail('invalid clock');
+  assertInventory(inventory);
+  if (state?.status === 'issue_linked') {
+    return { action: 'WAIT', reason: 'linked to an existing Bug', bug_issue: state.bug_issue ?? null };
+  }
+  if (state?.status === 'analyzed') return { action: 'WAIT', reason: 'analysis already recorded' };
+  const analysisIdValue = analysisId(state);
+  if (inventory.complete !== true) {
+    return { action: 'BLOCKED', reason: 'analysis run inventory is incomplete: ' +
+      String(inventory.reason ?? 'unknown'), analysis_id: analysisIdValue };
+  }
+  const matches = matchingRuns(inventory, analysisIdValue);
+  if (matches.length > 1) {
+    return { action: 'BLOCKED', reason: 'duplicate downstream analysis runs exist',
+      analysis_id: analysisIdValue,
+      run_ids: matches.map((run) => run.id).sort((a, b) => a - b) };
+  }
+  if (matches.length === 1) {
+    const run = matches[0];
+    if (run.status !== 'completed') {
+      return { action: 'ADOPT', reason: 'downstream analysis run already exists',
+        analysis_id: analysisIdValue, run_id: run.id, run_attempt: run.attempt,
+        run_status: run.status, run_conclusion: run.conclusion ?? null };
+    }
+    if (run.conclusion === 'success') {
+      return { action: 'ADOPT', reason: 'completed successful analysis run already exists',
+        analysis_id: analysisIdValue, run_id: run.id, run_attempt: run.attempt,
+        run_status: run.status, run_conclusion: run.conclusion };
+    }
+    if (['cancelled', 'stale', 'skipped', 'action_required'].includes(run.conclusion)) {
+      return { action: 'BLOCKED', reason: 'analysis run ended ' + String(run.conclusion),
+        analysis_id: analysisIdValue, run_id: run.id, run_attempt: run.attempt,
+        run_conclusion: run.conclusion };
+    }
+    if (attemptsOf(state) >= MAX_DISPATCH_ATTEMPTS && mode !== 'manual') {
+      return { action: 'BLOCKED', reason: 'bounded analysis attempts exhausted after ' +
+        String(run.conclusion), analysis_id: analysisIdValue, run_id: run.id,
+        run_attempt: run.attempt, run_conclusion: run.conclusion };
+    }
+    return { action: 'RETRY', reason: 'analysis run ended ' + String(run.conclusion),
+      analysis_id: analysisIdValue, run_id: run.id, run_attempt: run.attempt,
+      run_conclusion: run.conclusion };
+  }
+  const lease = leaseOf(state);
+  if (Date.parse(now) < lease) {
+    // No run proves the original POST never landed, but the lease may still
+    // cover an in-flight dispatch notification. Even an authorized manual
+    // redrive never races an active ambiguity fence.
+    return { action: 'WAIT', reason: 'ambiguous dispatch within the claim lease' };
+  }
+  return { action: 'DISPATCH', reason: 'no downstream run in a complete inventory',
+    analysis_id: analysisIdValue };
 }
 
 // Build the bounded request the read-only analysis Agent receives. Evidence is
@@ -108,16 +238,68 @@ function selfTest() {
   assert.deepEqual(planFailureDispatch({ state: claimed, now }).action, 'DISPATCH');
   assert.equal(planFailureDispatch({ state: { ...claimed, lease_expires_at: '2026-10-25T09:59:59Z' }, now }).action,
     'RECONCILE');
-  assert.equal(planFailureDispatch({ state: {
-    ...claimed, status: 'in_flight',
+  assert.equal(planFailureDispatch({ state: { ...claimed, status: 'in_flight',
     dispatch_intent: { ...claimed.dispatch_intent, status: 'committed' },
-    dispatch_run: { run_id: 77, run_attempt: 1 },
-  }, now }).action, 'WAIT');
+    dispatch_run: { run_id: 77, run_attempt: 1 } }, now }).action, 'RECONCILE',
+  'an adopted in-flight run must be terminally re-verified on a later wake');
   assert.equal(planFailureDispatch({ state: { ...claimed, status: 'issue_linked' }, now }).action, 'WAIT');
   assert.equal(planFailureDispatch({ state: { ...claimed, status: 'analyzed' }, now }).action, 'WAIT');
   assert.equal(planFailureDispatch({ state: { ...claimed, status: 'mystery' }, now }).action, 'ERROR');
   assert.equal(planFailureDispatch({ state: { ...claimed,
     dispatch_intent: { ...claimed.dispatch_intent, status: 'reconcile' } }, now }).action, 'RECONCILE');
+  // A write-ahead attempt without an acknowledgment may have landed; a live
+  // lease waits, an expired lease reconciles.
+  const attempted = { ...claimed,
+    dispatch_intent: { ...claimed.dispatch_intent, status: 'dispatching', attempts: 1 } };
+  assert.equal(planFailureDispatch({ state: attempted, now }).action, 'RECONCILE');
+  const localFailure = { ...claimed,
+    dispatch_intent: { ...claimed.dispatch_intent, status: 'pending', attempts: 1 },
+    lease_expires_at: '2026-10-25T10:05:00Z' };
+  assert.equal(planFailureDispatch({ state: localFailure, now }).action, 'WAIT');
+  assert.equal(planFailureDispatch({ state: localFailure, now: '2026-10-25T10:06:00Z' }).action,
+    'RECONCILE');
+  assert.equal(planFailureDispatch({ state: localFailure, now, mode: 'manual' }).action,
+    'WAIT', 'a pending attempt without a proven-local decision is still an ambiguity fence');
+  assert.equal(planFailureDispatch({ state: { ...localFailure,
+    last_decision: { action: 'LOCAL_FAILURE_RETRYABLE', reason: 'local gh failure',
+      at: '2026-10-25T10:00:00Z' } }, now, mode: 'manual' }).action,
+  'DISPATCH', 'manual redrive may bypass a proven-local failure backoff');
+  const retryable = { ...claimed, status: 'retryable_failure',
+    dispatch_intent: { ...claimed.dispatch_intent, status: 'pending', attempts: 1 },
+    lease_expires_at: '2026-10-25T10:05:00Z' };
+  assert.equal(planFailureDispatch({ state: retryable, now }).action, 'WAIT');
+  assert.equal(planFailureDispatch({ state: retryable, now: '2026-10-25T10:06:00Z' }).action,
+    'DISPATCH');
+  assert.equal(planFailureDispatch({ state: retryable, now, mode: 'manual' }).action, 'DISPATCH');
+  const exhausted = { ...retryable, dispatch_intent: { ...retryable.dispatch_intent, attempts: 3 } };
+  assert.equal(planFailureDispatch({ state: exhausted, now: '2026-10-25T10:06:00Z' }).action,
+    'BLOCKED');
+  assert.equal(planFailureDispatch({ state: exhausted, now: '2026-10-25T10:06:00Z',
+    mode: 'manual' }).action, 'DISPATCH');
+
+  const inventory = (runs, complete = true) => ({
+    schema_version: 1, kind: 'e2e_failure_analysis_run_inventory', complete,
+    reason: complete ? 'fetched_all' : 'truncated', runs,
+  });
+  const analysisId = 'a'.repeat(64) + ':1';
+  const run = (overrides = {}) => ({ id: 4242, attempt: 1, display_title: 'E2E Failure Analysis ' + analysisId,
+    event: 'workflow_dispatch', status: 'in_progress', conclusion: null, head_branch: 'main', ...overrides });
+  const reconciled = (state, runs, complete = true, extra = {}) => reconcileFailureDispatch({
+    state, inventory: inventory(runs, complete), now: '2026-10-25T12:00:00Z', ...extra });
+  assert.equal(reconciled(attempted, [run()]).action, 'ADOPT');
+  assert.equal(reconciled(attempted, [run({ status: 'completed', conclusion: 'success' })]).action,
+    'ADOPT');
+  assert.equal(reconciled(attempted, [run({ status: 'completed', conclusion: 'failure' })]).action,
+    'RETRY');
+  assert.equal(reconciled(attempted, [run({ status: 'completed', conclusion: 'cancelled' })]).action,
+    'BLOCKED');
+  assert.equal(reconciled(attempted, [run(), run({ id: 4243 })]).action, 'BLOCKED');
+  assert.equal(reconciled(attempted, [], false).action, 'BLOCKED');
+  assert.equal(reconciled(attempted, []).action, 'DISPATCH');
+  assert.equal(reconciled(attempted, [], true, { now: '2026-10-25T09:00:00Z' }).action, 'WAIT');
+  assert.equal(reconciled({ ...attempted, status: 'retryable_failure',
+    dispatch_intent: { ...attempted.dispatch_intent, attempts: 3 } },
+  [run({ status: 'completed', conclusion: 'failure' })]).action, 'BLOCKED');
 
   const observation = {
     schema_version: 1, kind: 'e2e_failure_admission_observation',
@@ -145,7 +327,7 @@ function selfTest() {
     observation: { ...observation, fingerprint: 'e2e1:' + 'c'.repeat(64) } }), /does not match/);
   assert.throws(() => buildAnalysisRequest({ state: claimed,
     observation: { ...observation, failure_signatures: [] } }), /no failed tests/);
-  console.log('e2e failure dispatch policy: claim, lease, commit and bounded request fixtures passed');
+  console.log('e2e failure dispatch policy: claim, lease, reconcile, retry and bounded request fixtures passed');
 }
 
 if (process.argv[1] && import.meta.url === new URL('file://' + process.argv[1]).href) {
