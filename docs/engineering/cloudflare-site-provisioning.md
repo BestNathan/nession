@@ -343,19 +343,32 @@ Relevant Cloudflare documentation:
 - https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/limitations/
 
 
-## Direct official cf DNS commands (#4868, first migration slice)
-The DNS business script directly executes the existing pinned cf 1.0.0-rc.2
-toolchain (catalog commit fbe9c8daa0a40f41b69659068cefed9c75478f22).
-No provider/runner abstraction is introduced. CI builds and verifies the
-reviewed recipe without Cloudflare secrets; the DNS step supplies its scoped
-token. The official pinned source defines zones get, ips list, dns records
-list/create/edit/delete. Edit is PATCH; delete uses --force only after the
-existing exact-record approval. List uses --name-exact, all types and explicit
-pages; stdout is JSON, stderr result_info proves completeness. Unknown output
-or failed CLI command blocks the operation; no alternate writer or automatic
-retry. Existing plan/approval/ownership/readback behavior is preserved.
-SSL Ruleset, legacy Origin CA issuance and nitops bootstrap are not migrated in
-this slice. Do not consider #4868 complete until remaining operations and
-protected live readback are proven. The source-build setup is a provisional
-reuse of the reviewed catalog recipe; evaluate consuming its already published
-immutable OCI digest to avoid repeated build cost before rollout.
+## Direct official cf commands (#4868)
+
+The existing DNS and SSL scripts invoke native cf commands directly, without
+a new Provider or Runner framework. GitHub Actions extracts the already published
+cf 1.0.0-rc.2 EROFS toolchain from the immutable GHCR index
+`sha256:fa98b3e8fa0c3e5cfc9edd43c502dea6f911e008f84fbd0901f2abc0e1215a92`
+(#4241). The install step verifies index, amd64 manifest and layer hashes with
+read-only package authority and no Cloudflare credentials. The credential-free
+dry-run contract validates exact methods and zone-scoped paths with the actual
+binary. No source rebuild or floating package install occurs during hourly plan.
+
+DNS calls use zones get, ips list, dns records list/create/edit/delete. Edit is
+PATCH; delete uses --force only after existing exact-record approval. List uses
+--name-exact, all types and explicit pages; stdout is JSON and stderr result_info
+proves completeness. SSL readback and apply use zone settings, universal SSL,
+page-rules and rulesets entrypoint commands with explicit --zone (the CLI otherwise
+defaults rulesets to account scope). Missing/forbidden status must match the exact
+pinned CLI error format and request path; ambiguity fails closed. The apply script
+checks reviewed current state, re-reads immediately before mutation and verifies
+unrelated rules remain unchanged. A residual external concurrent-writer race
+exists because there is no atomic CAS. The existing receipt records no raw CLI
+errors or origin address. Unknown mutation outcome requires fresh inventory,
+not alternate writer or blind retry. Existing registry, approval, ownership,
+readback and deployment safeguards remain in place.
+
+The legacy Origin CA issuance REST call remains independently retirement-gated;
+its DNS preflight uses cf. AdGuard, native cert-manager and nsible are unchanged.
+Nitops bootstrap migration and protected live readback are separate remaining
+deliverables; do not interpret source-only checks as live proof.

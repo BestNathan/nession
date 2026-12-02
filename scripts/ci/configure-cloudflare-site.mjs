@@ -140,7 +140,7 @@ function recordBody(site, origin) {
 
 // Native cf commands stay in this business script. This small subprocess
 // helper only handles local execution and JSON; it is not a Cloudflare SDK.
-async function execCf(args, token) {
+export async function execCf(args, token) {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-cf-'));
   try {
     return await execFileAsync('cf', args, {
@@ -174,7 +174,7 @@ async function cfJson(args, token, cfExec) {
   }
 }
 
-async function listExactRecords(site, credentials, cfExec) {
+export async function listExactRecords(site, credentials, cfExec = execCf) {
   const records = [];
   const ids = new Set();
   let expectedTotal = null;

@@ -70,6 +70,8 @@ on:
       - 'scripts/ci/configure-cloudflare-site.mjs'
       - 'scripts/ci/configure-cloudflare-site.test.mjs'
       - 'scripts/ci/cloudflare-dns-fixture.test-helper.mjs'
+      - 'scripts/ci/install-cf.sh'
+      - 'scripts/ci/cf-command-contract.sh'
       - 'scripts/ci/configure-adguard-dns.mjs'
       - 'scripts/ci/site-dns-tunnel.sh'
       - '.github/workflows/deploy-configure-site.yml'
@@ -255,7 +257,11 @@ jobs:
     runs-on: ubuntu-24.04
     environment:
       name: ${{ inputs.environment || 'staging' }}
-    timeout-minutes: 30
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      packages: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -270,22 +276,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - uses: actions/checkout@v4
-        with:
-          ref: fbe9c8daa0a40f41b69659068cefed9c75478f22
-          path: cf-toolchain
-          sparse-checkout: cf/1.0.0-rc.2
-          persist-credentials: false
-      - name: Install pinned cf using existing reviewed toolchain recipe
-        shell: bash
+      - name: Install EROFS extraction utility
         run: |
-          set -euo pipefail
-          recipe=cf-toolchain/cf/1.0.0-rc.2/build.sh
-          printf '%s  %s\n' ecff8dccfb41f42bdd0c63fa344a3cc76b7d1b959d3f5351ce2da218bded57d0 "$recipe" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/cf-root"
-          bash "$recipe" prepare --platform linux --arch amd64 --rootfs "$RUNNER_TEMP/cf-root"
-          bash "$recipe" verify --platform linux --arch amd64 --rootfs "$RUNNER_TEMP/cf-root"
-          echo "$RUNNER_TEMP/cf-root/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends erofs-utils
+      - name: Install verified cf toolchain from immutable OCI digest
+        env:
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/install-cf.sh
+      - name: Check actual native cf command contract (no credentials)
+        run: bash scripts/ci/cf-command-contract.sh
       - name: Read-only Cloudflare plan for approved public MCP sites only
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment || 'staging' }}
@@ -455,7 +456,11 @@ jobs:
     runs-on: ubuntu-24.04
     environment:
       name: ${{ inputs.environment || 'staging' }}
-    timeout-minutes: 30
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      packages: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -464,22 +469,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - uses: actions/checkout@v4
-        with:
-          ref: fbe9c8daa0a40f41b69659068cefed9c75478f22
-          path: cf-toolchain
-          sparse-checkout: cf/1.0.0-rc.2
-          persist-credentials: false
-      - name: Install pinned cf using existing reviewed toolchain recipe
-        shell: bash
+      - name: Install EROFS extraction utility
         run: |
-          set -euo pipefail
-          recipe=cf-toolchain/cf/1.0.0-rc.2/build.sh
-          printf '%s  %s\n' ecff8dccfb41f42bdd0c63fa344a3cc76b7d1b959d3f5351ce2da218bded57d0 "$recipe" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/cf-root"
-          bash "$recipe" prepare --platform linux --arch amd64 --rootfs "$RUNNER_TEMP/cf-root"
-          bash "$recipe" verify --platform linux --arch amd64 --rootfs "$RUNNER_TEMP/cf-root"
-          echo "$RUNNER_TEMP/cf-root/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends erofs-utils
+      - name: Install verified cf toolchain from immutable OCI digest
+        env:
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/install-cf.sh
+      - name: Check actual native cf command contract (no credentials)
+        run: bash scripts/ci/cf-command-contract.sh
       - uses: actions/download-artifact@v4
         with:
           name: site-gitops-comparison
@@ -546,6 +546,10 @@ jobs:
     environment:
       name: ${{ inputs.environment || 'staging' }}
     timeout-minutes: 15
+    permissions:
+      contents: read
+      actions: read
+      packages: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -560,6 +564,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Install EROFS extraction utility
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends erofs-utils
+      - name: Install verified cf toolchain from immutable OCI digest
+        env:
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: bash scripts/ci/install-cf.sh
+      - name: Check actual native cf command contract (no credentials)
+        run: bash scripts/ci/cf-command-contract.sh
       - name: Authenticate and download the reviewed SSL readback plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -583,6 +598,7 @@ jobs:
       - name: Apply the host-scoped Full (strict) Configuration Rule
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment || 'staging' }}
+          SITE_SELECTION: ${{ inputs.site || 'all' }}
           SOURCE_SHA: ${{ github.sha }}
           CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -609,7 +625,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment:
       name: staging
-    timeout-minutes: 35
+    timeout-minutes: 20
     # GitOps writers keep their shared lock; retirement of this legacy action
     # is gated by scripts/ci/site-registry/retire-origin-ca.mjs (#4588 cutover).
     concurrency:
@@ -617,6 +633,7 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: write
+      packages: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -631,22 +648,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - uses: actions/checkout@v4
-        with:
-          ref: fbe9c8daa0a40f41b69659068cefed9c75478f22
-          path: cf-toolchain
-          sparse-checkout: cf/1.0.0-rc.2
-          persist-credentials: false
-      - name: Install pinned cf using existing reviewed toolchain recipe
-        shell: bash
+      - name: Install EROFS extraction utility
         run: |
-          set -euo pipefail
-          recipe=cf-toolchain/cf/1.0.0-rc.2/build.sh
-          printf '%s  %s\n' ecff8dccfb41f42bdd0c63fa344a3cc76b7d1b959d3f5351ce2da218bded57d0 "$recipe" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/cf-root"
-          bash "$recipe" prepare --platform linux --arch amd64 --rootfs "$RUNNER_TEMP/cf-root"
-          bash "$recipe" verify --platform linux --arch amd64 --rootfs "$RUNNER_TEMP/cf-root"
-          echo "$RUNNER_TEMP/cf-root/bin" >> "$GITHUB_PATH"
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends erofs-utils
+      - name: Install verified cf toolchain from immutable OCI digest
+        env:
+          GHCR_ACTOR: ${{ github.actor }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: bash source/scripts/ci/install-cf.sh
+      - name: Check actual native cf command contract (no credentials)
+        run: bash source/scripts/ci/cf-command-contract.sh
       - name: Install pinned kubeseal with upstream checksum validation
         shell: bash
         run: |
