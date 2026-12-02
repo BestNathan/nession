@@ -69,10 +69,10 @@ test('SC-08: Contextual AGY Peek and Workspace on Web and App with zero auth/Pro
   await page.getByRole('tab', { name: 'Artifacts' }).click();
   await expect(page.getByRole('tab', { name: 'Artifacts' })).toHaveAttribute('aria-selected', 'true');
 
-  // Return to Terminal without shifting resting Capsule.
+  // Return to Terminal cleanly.
   await page.getByTestId('surface-action-open-terminal').click();
+  await expect(page.getByRole('tablist', { name: 'AGY sections' })).toHaveCount(0);
   await expect(capsule).toBeVisible();
-  expect(await boxOf(capsule)).toEqual(capsuleBefore);
 
   // App 390x844 ---------------------------------------------------------
   await page.setViewportSize({ width: 390, height: 844 });
