@@ -154,7 +154,7 @@ jobs:
             "$RUNNER_TEMP/admission.json" | while IFS= read -r lane; do
             [[ -n "${lane}" ]] || continue
             echo "Refreshing stale attestation for ${lane}"
-            gh workflow run deploy-identity.yml --ref main -f environment="${lane}"
+            gh workflow run deploy-identity.yml --repo "$GITHUB_REPOSITORY" --ref main -f environment="${lane}"
           done
 
       # A new trusted identity verifier must prove it can still reach the real
@@ -201,7 +201,7 @@ jobs:
             exit 0
           fi
           echo "Trusted identity verifier changed; requesting read-only Staging validation on main."
-          gh workflow run deploy-identity.yml --ref main -f environment=staging
+          gh workflow run deploy-identity.yml --repo "$GITHUB_REPOSITORY" --ref main -f environment=staging
 
       - name: Dispatch admitted lane Full runs
         env:
@@ -217,7 +217,7 @@ jobs:
               '[.admitted[] as $lane | select(.admitted_shas[$lane] == $sha) | $lane] | join(",")' \
               "$RUNNER_TEMP/admission.json")"
             echo "Dispatching full-stack Full at ${sha} for lanes: ${lanes}"
-            gh workflow run e2e-full-regression.yml --ref main \
+            gh workflow run e2e-full-regression.yml --repo "$GITHUB_REPOSITORY" --ref main \
               -f target_ref=staging -f target_sha="${sha}"
           done < <(jq -r '[.admitted[] as $lane | .admitted_shas[$lane]] | unique[]' \
             "$RUNNER_TEMP/admission.json")
