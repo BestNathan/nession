@@ -340,7 +340,7 @@ jobs:
             .actor.login == "BestNathan"
           ' "$run_json" >/dev/null
           title="$(jq -er '.display_title' "$run_json")"
-          pattern='^E2E Failure Dispatch Request mode=(inventory|redrive);limit=([1-9][0-9]?);fingerprint=(|e2e1:[a-f0-9]{64});reason=([A-Za-z0-9 .,_:/#-]{0,100})$'
+          pattern='^E2E Failure Dispatch Request mode=(inventory|redrive);limit=([1-9][0-9]?);fingerprint=(e2e1:[a-f0-9]{64})?;reason=([A-Za-z0-9 .,_:/#-]{0,100})$'
           [[ "$title" =~ $pattern ]] || {
             echo "::error::request Run title is not a recognized bounded request" >&2; exit 1; }
           mode="${BASH_REMATCH[1]}"
