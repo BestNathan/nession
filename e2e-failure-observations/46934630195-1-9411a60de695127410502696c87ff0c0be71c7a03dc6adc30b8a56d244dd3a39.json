@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_failure_admission_observation",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_path": ".github/workflows/e2e-full-regression.yml",
+    "event": "schedule",
+    "branch": "main",
+    "conclusion": "failure",
+    "run_id": 46934630195,
+    "run_attempt": 1,
+    "target_sha": "d290c2d5b2049e3df60b0c53863a78c4e2677525",
+    "completed_at": "2026-12-02T18:03:46Z",
+    "acceptance_record_path": "runs/d290c2d5b2049e3df60b0c53863a78c4e2677525/full-regression/46934630195-1.json"
+  },
+  "artifact": {
+    "id": 15634858634,
+    "digest": "sha256:2c53255d765c95e2ef33112f2203940f17a733f93b6a4a7f654b09117e0b980a"
+  },
+  "fingerprint": "e2e1:9411a60de695127410502696c87ff0c0be71c7a03dc6adc30b8a56d244dd3a39",
+  "classification": "candidate_test_failure",
+  "observed_at": "2026-12-02T18:03:46Z",
+  "result_ids": [
+    "fixture-visual-app"
+  ],
+  "acceptance_record_path": "runs/d290c2d5b2049e3df60b0c53863a78c4e2677525/full-regression/46934630195-1.json",
+  "failure_signatures": [
+    {
+      "test_id": "fixture-visual-app",
+      "kind": "assertion_failed",
+      "actionable": true,
+      "signature": {
+        "assertion_code": "playwright_unexpected",
+        "stable_frame": "fixture-visual-app.spec.ts:412:24",
+        "affected_invariant": "fixture-visual-app",
+        "environment_specific": false
+      }
+    }
+  ]
+}
