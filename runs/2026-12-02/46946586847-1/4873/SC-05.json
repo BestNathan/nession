@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "60e7c773a609b7ee3fb2267036b9171cb60540871068d0a741f7b1097245c225",
+  "run_id": 46946586847,
+  "run_attempt": 1,
+  "issue": 4873,
+  "criterion": "SC-05",
+  "criterion_text": "In isolated staging native runtime Case using the pinned official AGY toolchain binary, verify uncredentialed `agy acp --stdio` `initialize` capability negotiation and fail-closed TUI/ACP ownership fencing (live native TUI and foreign-instance mutations blocked, `NeverAutoApprove`, stale/foreign/busy refusals) with zero auth surface; record the actual supported/unsupported matrix and do not promote unverified control features (credential-dependent live ACP prompt/mutation interaction is deferred out of V1 read-only scope by owner decision 2026-12-02).",
+  "stage": "staging",
+  "target_sha": "6a8ce4781093ca58d7478aabc1cd0fcb6a5d905c",
+  "contract_sha256": "20f99bd9371694455b4f8f16d72365698ad7d69ff51a0cdfeefbe7592b043e9e",
+  "case_revision": "6a8ce4781093ca58d7478aabc1cd0fcb6a5d905c",
+  "case_tree_sha": "e3c743a2e62911f919073b3b82dcce24a9e07102",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-02T19:08:04.990Z",
+  "finished_at": "2026-12-02T19:08:55.952Z",
+  "duration_ms": 50962,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Live uncredentialed `agy acp --stdio` initialize (1.5.22) and fail-closed TUI/ACP ownership fence verified on 6a8ce4781093ca58d7478aabc1cd0fcb6a5d905c.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA 6a8ce4781093ca58d7478aabc1cd0fcb6a5d905c: nession-agy acp::tests proved ACP initialize capability parsing (zero auth surface) and fail-closed TUI/ACP ownership fence (BlockedNativeTuiLive, BlockedForeignInstance, NeverAutoApprove)"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA 6a8ce4781093ca58d7478aabc1cd0fcb6a5d905c: live uncredentialed `ghcr.io/bestnathan/nession-toolchain:agy-1.5.22@sha256:5c78fb713aea0d256ee8c156a9935ee235bfa57f9b10836676fc938710299af3` (linux/amd64) `agy acp --stdio` initialize negotiated protocolVersion=1, agentInfo={\"name\":\"Antigravity ACP Server\",\"version\":\"1.5.22\"}, loadSession=true in empty isolated HOME with zero auth env"
+        }
+      ],
+      "duration_ms": 44440,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46946586847,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "6a8ce4781093ca58d7478aabc1cd0fcb6a5d905c",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46946586847",
+    "record_path": "runs/2026-12-02/46946586847-1/4873/SC-05.json",
+    "source_result_sha256": "546ba8ffa00468387df3b3ac7f1097175039735892329f1c0a6525891c68d61f"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46946586847-1",
+    "sha256": "546ba8ffa00468387df3b3ac7f1097175039735892329f1c0a6525891c68d61f",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46946586847",
+    "durability": "time-limited; object archival not configured"
+  }
+}
