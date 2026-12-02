@@ -13,6 +13,7 @@ acceptance-case-ingest-selftest
 run-record-artifact-evidence-selftest
 run-record-index-contract-selftest
 acceptance-ci-evidence-selftest
+evidence-architecture
 acceptance-postrun-waker-selftest
 acceptance-quota-recovery-selftest
 acceptance-event-relay-selftest

@@ -221,6 +221,8 @@ It must not duplicate:
 - coverage thresholds;
 - repair prose already owned by a Gate.
 
+Evidence collection belongs to the trusted-main Unified Evidence Infrastructure (`scripts/evidence/`). A workflow must not select a per-Issue collector, pass a collector-produced `ci_evidence_file`, or add an Issue allowlist; Issue scope may only select a data binding. Run `./gates/run evidence-architecture` when changing evidence routing.
+
 ## 10. Common repair rules
 
 - stale base/head evidence -> rerun on the intended head, not an arbitrary newer one;
