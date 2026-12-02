@@ -329,17 +329,17 @@ impl SessionImageMountManager {
             let resolved_for_acquire = resolved.clone();
             let acquired = tokio::task::spawn_blocking(move || {
                 if let Some(comp) = resolved_for_acquire.composite {
-                    let metadata = nession_erofs::mount::VerifiedImage::new(
+                    let metadata = nession_erofs::mount_manager::VerifiedImage::new(
                         comp.metadata_digest,
                         comp.metadata_path,
-                    );
-                    let devices: Vec<nession_erofs::mount::VerifiedImage> = comp
+                    )?;
+                    let devices: Vec<nession_erofs::mount_manager::VerifiedImage> = comp
                         .device_digests
                         .into_iter()
                         .zip(comp.device_paths)
-                        .map(|(d, p)| nession_erofs::mount::VerifiedImage::new(d, p))
-                        .collect();
-                    let composite = nession_erofs::mount::VerifiedComposite::new(
+                        .map(|(d, p)| nession_erofs::mount_manager::VerifiedImage::new(d, p))
+                        .collect::<Result<Vec<_>>>()?;
+                    let composite = nession_erofs::mount_manager::VerifiedComposite::new(
                         comp.descriptor_digest,
                         metadata,
                         devices,
@@ -351,10 +351,10 @@ impl SessionImageMountManager {
                     std::mem::forget(lease);
                     Ok::<_, anyhow::Error>(info)
                 } else {
-                    let verified = nession_erofs::mount::VerifiedImage::new(
+                    let verified = nession_erofs::mount_manager::VerifiedImage::new(
                         resolved_for_acquire.layer_digest,
                         resolved_for_acquire.layer_path,
-                    );
+                    )?;
                     let lease = manager_for_acquire.acquire(&verified, &consumer_for_acquire)?;
                     let info = extract_lease_info(&lease);
                     std::mem::forget(lease);
@@ -597,7 +597,10 @@ impl SessionImageMountManager {
                     self.remove_receipt(&receipt.mount_id);
                     let snap = manager.lookup_snapshot(&receipt.mount_digest);
                     let (physical_unmounted, remaining_consumers) = match snap {
-                        Some(s) => (!s.mounted, s.consumer_count as u32),
+                        Some(s) => (
+                            !s.mounted,
+                            u32::try_from(s.consumer_count).unwrap_or(u32::MAX),
+                        ),
                         None => (true, 0),
                     };
                     SessionImageUnmountResponse {
@@ -721,7 +724,7 @@ impl SessionImageMountManager {
                 Some(s) => (
                     mount_state_label(s.state).to_string(),
                     s.mounted,
-                    s.consumer_count as u32,
+                    u32::try_from(s.consumer_count).unwrap_or(u32::MAX),
                     s.failure.clone(),
                 ),
                 None => (
@@ -807,7 +810,7 @@ impl SessionImageMountManager {
                         Some(s) => (
                             mount_state_label(s.state).to_string(),
                             s.mounted,
-                            s.consumer_count as u32,
+                            u32::try_from(s.consumer_count).unwrap_or(u32::MAX),
                             s.failure.clone(),
                         ),
                         None => (
@@ -894,7 +897,7 @@ impl SessionImageMountManager {
                             Some(s) => (
                                 mount_state_label(s.state).to_string(),
                                 s.mounted,
-                                s.consumer_count as u32,
+                                u32::try_from(s.consumer_count).unwrap_or(u32::MAX),
                                 s.failure.clone(),
                             ),
                             None => (
@@ -1408,7 +1411,7 @@ fn is_pid_alive(pid: u32) -> bool {
 fn now_unix_secs() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
         .unwrap_or(0)
 }
 
