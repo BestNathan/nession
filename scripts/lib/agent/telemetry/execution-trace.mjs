@@ -14,6 +14,9 @@ const OBSERVATION = new Set(['native-event', 'host-tool', 'loader']);
 const COVERAGE = new Set(['observed', 'partial', 'unobserved']);
 const MAX_EVENTS = 10000;
 const MAX_BYTES = 2 * 1024 * 1024;
+// Fingerprint-scoped tasks have no GitHub Issue; their canonical correlation is
+// the fingerprint in the run summary, so issue:null is valid only for these tasks.
+const FINGERPRINT_SCOPED_TASKS = new Set(['e2e-failure-analysis']);
 
 function fail(message) { throw new Error('agent execution trace: ' + message); }
 function keysOnly(value, keys, name) {
@@ -96,7 +99,11 @@ export function validateExecutionTrace(trace) {
   if (!/^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/.test(trace.identity.repository ?? '')) fail('invalid repository');
   keysOnly(trace.task, ['id','type','issue','target_sha','pr'], 'task');
   for (const k of ['id','type']) id(trace.task[k], 'task.' + k);
-  if (!Number.isSafeInteger(trace.task.issue) || trace.task.issue < 1) fail('invalid Issue');
+  if (FINGERPRINT_SCOPED_TASKS.has(trace.task.type)) {
+    if (trace.task.issue !== null) fail('invalid Issue');
+  } else if (!Number.isSafeInteger(trace.task.issue) || trace.task.issue < 1) {
+    fail('invalid Issue');
+  }
   if (trace.task.target_sha != null && !/^[0-9a-f]{40}$/.test(trace.task.target_sha)) fail('invalid target_sha');
   if (Object.hasOwn(trace.task,'pr') &&
       (!Number.isSafeInteger(trace.task.pr) || trace.task.pr <= 0 ||
@@ -368,5 +375,33 @@ export function selfTest() {
 
   assert.ok(!JSON.stringify(q).includes('/private'));
   assert.throws(() => buildExecutionTrace({...summary,agent:{...summary.agent,id:null}},[]),/agent.id/);
+  // Fingerprint-scoped analysis has no GitHub Issue. Its trace and native events
+  // carry issue:null, while any Issue-scoped task still requires a positive Issue.
+  const fingerprintSummary = { ...summary,
+    identity: { ...summary.identity, workflow_id: 'agent-e2e-failure-analysis',
+      unique_run_name: '101-1-analysis-aaaaaaaaaaaa' },
+    task: { id: 'analysis-aaaaaaaaaaaa', type: 'e2e-failure-analysis', issue: null,
+      target_ref: 'a'.repeat(40) } };
+  const fingerprintEvent = makeExecutionEvent({ ...context, issue: null },
+    'tool.started', 0, { call_id: 'call-fp',
+      tool: { id: 'repo.read', native_name: 'read', observed: true }, observation: 'native-event' });
+  const fingerprintTrace = buildExecutionTrace(fingerprintSummary, [fingerprintEvent], {tools:'observed'});
+  assert.equal(fingerprintTrace.task.issue, null);
+  assert.equal(fingerprintTrace.events[0].identity.issue, null);
+  assert.equal(validateTraceSource(fingerprintTrace, fingerprintSummary), true);
+  assert.throws(() => validateExecutionTrace({ ...fingerprintTrace,
+    task: { ...fingerprintTrace.task, issue: 42 } }), /invalid Issue/);
+  assert.throws(() => validateExecutionTrace({ ...fingerprintTrace,
+    task: { ...fingerprintTrace.task, type: 'develop' } }), /invalid Issue/);
+  assert.throws(() => makeExecutionEvent({ ...context, issue: 0 }, 'tool.started', 0,
+    { call_id: 'call-zero', tool: { id: 'repo.read', native_name: 'read', observed: true },
+      observation: 'native-event' }), /invalid execution identity/);
+  const fingerprintNative = normalizeNativeTrace('claude-code', [
+    { type: 'assistant', message: { content: [
+      { type: 'tool_use', id: 'fp-1', name: 'Read', input: { file_path: '/private/fp' } }] } },
+  ], fingerprintSummary, { tools: 'observed' });
+  assert.equal(fingerprintNative.task.issue, null);
+  assert.equal(fingerprintNative.events[0].identity.issue, null);
+  assert.ok(!JSON.stringify(fingerprintNative).includes('/private/fp'));
   console.log('agent execution trace: schema, lifecycle, source identity and redaction fixtures passed');
 }
