@@ -591,6 +591,21 @@
     ],
     "workflows": [
       {
+        "title": "E2E failure intake and deduplicated Bug orchestration",
+        "description": "Durable per-fingerprint failure claims in agent-store, a single bounded outbox for pending and reconcile-needed intents, complete-inventory absence proof, and trusted-main-only manual recovery before the publisher writes one canonical Bug",
+        "path": "topics/workflows/e2e-failure-intake-and-deduplicated-bug-orchestration.md",
+        "status": "verified",
+        "categories": [
+          "e2e",
+          "failure-analysis",
+          "bugs",
+          "orchestration",
+          "durability",
+          "trust-boundary"
+        ],
+        "updated_at": "2026-12-02T16:34:00Z"
+      },
+      {
         "title": "Nession CI, E2E and acceptance qualification timing",
         "description": "Stage-specific Quality, Acceptance, Full E2E and deployed qualification without unnecessary repeated gates",
         "path": "topics/workflows/nession-ci-e2e-and-acceptance-qualification-timing.md",
@@ -615,7 +630,7 @@
           "security",
           "workflows"
         ],
-        "updated_at": "2026-11-30T17:20:00Z"
+        "updated_at": "2026-12-02T16:34:00Z"
       },
       {
         "title": "Nession native Toolchain OCI release to GHCR",
@@ -717,6 +732,9 @@
     "backpressure": [
       "topics/engineering/websocket-execution-budgets-and-backpressure.md"
     ],
+    "bugs": [
+      "topics/workflows/e2e-failure-intake-and-deduplicated-bug-orchestration.md"
+    ],
     "capsule": [
       "topics/terminal/terminal-tools-capsule-chord-and-command-ownership.md"
     ],
@@ -752,12 +770,19 @@
     "dialog": [
       "topics/web/unified-overlay-and-operation-surface-system.md"
     ],
+    "durability": [
+      "topics/workflows/e2e-failure-intake-and-deduplicated-bug-orchestration.md"
+    ],
     "e2e": [
+      "topics/workflows/e2e-failure-intake-and-deduplicated-bug-orchestration.md",
       "topics/workflows/nession-ci-e2e-and-acceptance-qualification-timing.md"
     ],
     "erofs": [
       "topics/engineering/global-erofs-image-manager.md",
       "topics/workflows/nession-native-toolchain-oci-release-to-ghcr.md"
+    ],
+    "failure-analysis": [
+      "topics/workflows/e2e-failure-intake-and-deduplicated-bug-orchestration.md"
     ],
     "files": [
       "topics/web/files-capability-identity-creation-context-and-safe-mutation-ownership.md",
@@ -832,6 +857,9 @@
     "observability": [
       "topics/engineering/nession-cli-local-logs-and-startup-diagnostics.md",
       "topics/engineering/websocket-runtime-observability-and-reliability.md"
+    ],
+    "orchestration": [
+      "topics/workflows/e2e-failure-intake-and-deduplicated-bug-orchestration.md"
     ],
     "overlay": [
       "topics/web/unified-overlay-and-operation-surface-system.md"
@@ -1016,6 +1044,9 @@
     ],
     "touch": [
       "topics/app/app-mobile-spatial-navigation-and-terminal-touch-ownership.md"
+    ],
+    "trust-boundary": [
+      "topics/workflows/e2e-failure-intake-and-deduplicated-bug-orchestration.md"
     ],
     "ui": [
       "topics/web/shared-content-region-visual-recipes.md"

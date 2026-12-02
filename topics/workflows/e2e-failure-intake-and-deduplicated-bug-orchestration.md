@@ -1,0 +1,110 @@
+---
+title: "E2E failure intake and deduplicated Bug orchestration"
+description: "Durable per-fingerprint failure claims in agent-store, a single bounded outbox for pending and reconcile-needed intents, complete-inventory absence proof, and trusted-main-only manual recovery before the publisher writes one canonical Bug"
+topic: workflows
+categories: ["e2e","failure-analysis","bugs","orchestration","durability","trust-boundary"]
+status: verified
+created_at: 2026-12-02T16:34:00Z
+updated_at: 2026-12-02T16:34:00Z
+sources: ["https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/scripts/e2e-failure-analysis-outbox.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/scripts/e2e-failure-analysis-run-inventory.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/scripts/lib/agent/telemetry/execution-trace.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/.github/workflows/e2e-full-failure-ingest.yml","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/.github/workflows/e2e-failure-dispatch-request.yml","https://github.com/BestNathan/nession/issues/2327","https://github.com/BestNathan/nession/pull/4895","https://github.com/BestNathan/nession/pull/4903","https://github.com/BestNathan/nession/pull/4905"]
+---
+
+# E2E failure intake and deduplicated Bug orchestration
+
+## Decision
+
+An authenticated E2E failure is represented by one durable per-fingerprint claim in the existing
+`agent-store`; the Store is the only truth. GitHub events, the publisher schedule, a main push and an
+authorized manual request are **wake hints only**. A wake may point the trusted consumer at eligible
+claims, but it cannot authorize an analysis, select a different failure, or write a Bug.
+
+One bounded executor, `scripts/e2e-failure-analysis-outbox.mjs`, routes both newly claimed
+(`ANALYSIS_CLAIMED`) and previously reconcile-needed (`ADMISSION_RECONCILE_REQUIRED`) outcomes through
+the existing planner and ledger. It persists a write-ahead `dispatching` intent before `gh workflow run`,
+passes an explicit `--repo BestNathan/nession --ref main`, observes the exact downstream
+`Agent / E2E Failure Analysis` run, and records the result per fingerprint. There is no second
+dispatcher, service or database.
+
+Absence is proven only by a complete paginated inventory of the analysis workflow's runs, filtered to
+`branch=main`. A matching run is adopted whether active or completed successfully; duplicate matching
+runs, truncated pages, malformed records and a changing `total_count` block with a reason instead of
+guessing. An adopted in-flight run is re-verified on a later wake: if it later fails, the claim becomes a
+bounded retry rather than a permanently committed entry. Retries keep the same fingerprint epoch and
+analysis id, so the previous failed run remains in the inventory with the same title. The matcher
+therefore excludes the recorded `last_failed_run`/stale `dispatch_run` from the current attempt,
+verifies a committed run by its exact run id/attempt, and clears `dispatch_run` on the write-ahead
+attempt while retaining `last_failed_run` for audit. A committed run missing from a complete inventory,
+a changed run attempt, or duplicate runs within one attempt blocks instead of guessing. A proven-local
+pre-POST failure (for example the 2026-12-01 non-Git workspace error) is retryable with backoff; an
+ambiguous POST or network response is fenced as `reconcile` and is never retried blindly. A stale CAS
+epoch cannot overwrite a newer Store state and cannot trigger a POST. Completed history and original
+failure attempts are preserved.
+
+Fingerprint-scoped analysis has no GitHub Issue. Its run summary and execution trace record
+`task.issue: null`; the shared trace contract permits that only for the `e2e-failure-analysis` task
+type, while every Issue-scoped task still requires a positive Issue. The analysis runner self-test
+writes the real telemetry and trace files, so this correlation contract cannot regress silently.
+
+Manual recovery has two trust levels. The unprivileged owner/main workflow
+`E2E / Failure Dispatch Request` carries only a mode (`inventory` or `redrive`), an optional exact
+fingerprint, a limit and a short reason. Its completion wakes the trusted-main `recover` job inside
+`E2E / Full Failure Intake`, which independently re-reads the request Run over GitHub REST and verifies
+its path, event, head branch, repository, conclusion, actor and bounded display title. Only then does it
+mint the scoped Store App token. `inventory` never mutates the Store; `redrive` acts only on the
+attested fingerprint/limit and never re-runs Full. The existing publisher remains the sole Bug writer,
+creating or reusing one canonical Bug per fingerprint epoch; a prior closed Bug is reopened, not
+duplicated.
+
+## Context and evidence
+
+The 2026-12-01 P0 incident records the failure this contract repairs. Full run `46599119412/1` at main
+`5758f9340517b1c91e4e77f650dd5e8707a7af06` failed 17 assertions. Intake run `46603414810/1` persisted
+15 outcomes (12 `ANALYSIS_CLAIMED`, 3 `ADMISSION_RECONCILE_REQUIRED`), but its checkout lived under
+`path: trusted` and the dispatch loop called `gh workflow run` from a non-Git workspace root without
+`--repo`; the first dispatch failed locally. The loop also consumed only `ANALYSIS_CLAIMED` and treated a
+bounded recent-run search as proof of absence, so reconcile-needed claims never entered the route and a
+truncated inventory could imply a false absence. The fix was delivered by PR #4895 under the #2327
+repair design comment and reuses the #4580 Store migration boundary rather than introducing a parallel
+engine.
+
+The deterministic Gate `e2e-failure-analysis-selftest` now exercises the actual CLI in a non-Git cwd
+with a mock `gh` recorder: the asserted argv contains `--repo BestNathan/nession` and `--ref main`.
+Its fixtures cover claim/reconcile, duplicate wake and re-entry adoption, a live lease, crash after a
+durable attempt, completed matching-run adoption, a run that fails after active adoption, retry after
+that late failure (previous run excluded, new run adopted, exactly one POST), terminal re-verification
+of the committed retry without a blind re-POST, existing-Bug suppression, proven-local retry, honest
+partial failure, duplicate runs within one attempt, truncated inventory, read-only inventory with
+unchanged Store HEAD, prior-epoch closed Bug recurrence, and a concurrent stale-CAS writer that must
+not POST. The telemetry fixtures also prove a fingerprint-scoped trace with a null Issue, rejection of
+a null Issue for an Issue-scoped task, and redaction of native event input.
+
+On 2026-12-02 the trusted request recipe was exercised against main merge
+`f5660b0bfd4288ccf92ab0d7ce45f66580efe43d`: inventory request run `46916565556` produced a read-only
+inventory at Store head `4297dbab` (complete, `total_count=0`), and one bounded redrive request
+`46917533677` produced recover run `46917897045`, which persisted Store head `ac66c010` and adopted
+downstream analysis run `46918036031/1` without a duplicate POST or a new Full run.
+
+That adopted run then failed after 57 seconds in `agent execution trace: invalid Issue`. The analysis
+summary correctly recorded `task.issue: null`, but the shared trace validator still required a positive
+Issue for every task, and the runner self-test never wrote the telemetry file. PR #4903 (merge
+`ca8f81936dbaf8329c039b99b94cc870d35df41b`) allowed a null Issue only for fingerprint-scoped analysis
+and made the self-test exercise the real summary/trace path. A first retry attempt exposed a second
+gap: the old failed run and the new attempt share the analysis-id title, and the ledger kept the old run
+as `dispatch_run`, so an honest retry could be read as a duplicate. PR #4905 (merge
+`5d2e28a60b52a86577133c706b75b9b77756c537`) made retry identity attempt-scoped and added the real
+outbox fixture that adopts the new run, re-verifies it by exact id, and never re-POSTs on terminal
+verification.
+
+## Limits and review triggers
+
+A woken consumer still has to prove claim state, epoch/analysis identity, lease and the exact run title;
+event delivery is not evidence. The inventory is deliberately bounded (10 pages of 100 runs); a larger
+history is treated as truncated and blocks. Because a `GITHUB_TOKEN`-dispatched analysis run does not
+emit a downstream `workflow_run`, Bug publication relies on the `13,43 * * * *` schedule or a main push
+sweep even when the analysis itself succeeds. A wake event can also be lost while GitHub Actions or
+Webhooks is degraded; the request and event are hints, never authority, so re-issue one bounded request
+after recovery rather than mass-dispatching or hand-editing state. If no approved provider/run lane is
+available, the claim stays Pending with its next eligible wake; do not hand-edit the Store, fabricate a
+receipt, mass-dispatch provider calls or convert an E2E Fail to Pass.
+
+Related knowledge: [Nession GitHub Actions workflow domains and trust boundaries](nession-github-actions-workflow-domains-and-trust-boundaries.md).

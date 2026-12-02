@@ -1345,3 +1345,17 @@
 - Categories: architecture, ownership, terminal, web
 - Reason: Reconcile the #4872 interactive Ctrl+D policy with #4695 SC-01 (only the plain Control+D chord carved out; remaining forwarding and reader-lifetime contract retained) and #4860 (explicit key action remains programmatic 0x04), and cite the canonical terminal docs at PR #4897 head 1c51ad15e plus the executable public Pages readback Case
 - Source: https://github.com/BestNathan/nession/issues/4872
+
+## 2026-12-02T16:34:00Z | create | E2E failure intake and deduplicated Bug orchestration
+- Path: topics/workflows/e2e-failure-intake-and-deduplicated-bug-orchestration.md
+- Topic: workflows
+- Categories: e2e, failure-analysis, bugs, orchestration, durability, trust-boundary
+- Reason: Record the #2327 durable per-fingerprint outbox, complete trusted-main inventory proof, local-versus-ambiguous dispatch split, late analysis failure recovery and unprivileged request / trusted-main recover boundary after the 2026-12-01 P0 repair
+- Source: https://github.com/BestNathan/nession/issues/2327
+
+## 2026-12-02T16:34:00Z | update | Nession GitHub Actions workflow domains and trust boundaries
+- Path: topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md
+- Topic: workflows
+- Categories: architecture, agent, ci, security, workflows
+- Reason: Link the new E2E failure intake orchestration article so bounded failure dispatch and manual recovery are discoverable from the workflow trust-boundary owner
+- Source: https://github.com/BestNathan/nession/issues/2327
