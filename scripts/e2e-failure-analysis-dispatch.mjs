@@ -222,7 +222,13 @@ function selfTest() {
     const committed = record({ store: root, fingerprint,
       runId: 4242, runAttempt: 1, wakeRunId: 901, now });
     assert.equal(committed.action, 'COMMITTED');
-    assert.equal(plan({ store: root, fingerprint, now }).action, 'WAIT');
+    assert.equal(plan({ store: root, fingerprint, now }).action, 'RECONCILE');
+    assert.equal(reconcile({ store: root, fingerprint,
+      inventory: inventoryOf([run({ status: 'completed', conclusion: 'success' })]), now }).action,
+    'ADOPT', 'a committed successful run is re-adopted idempotently');
+    assert.equal(reconcile({ store: root, fingerprint,
+      inventory: inventoryOf([run({ status: 'completed', conclusion: 'failure' })]), now }).action,
+    'RETRY', 'a committed run that failed later becomes a bounded retry');
     assert.throws(() => record({ store: root, fingerprint, runId: 4243, runAttempt: 1,
       wakeRunId: 902, now }), /already committed/);
     const retry = retryable({ store: root, fingerprint, wakeRunId: 903,

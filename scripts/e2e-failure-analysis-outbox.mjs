@@ -614,6 +614,26 @@ function selfTest() {
     assert.equal(workflowCalls().length, 1, 're-entry must not duplicate the provider invocation');
     assert.equal(state(first.fingerprint).dispatch_intent.status, 'committed');
     assert.equal(state(first.fingerprint).dispatch_run.run_id, 4242);
+    // An adopted run that fails later must be terminally re-verified, not left
+    // committed forever. The complete inventory turns it into a bounded retry
+    // without a second POST or a lost original attempt.
+    writePages([{ total_count: 1, workflow_runs: [{
+      id: 4242, run_attempt: 1, path: '.github/workflows/agent-e2e-failure-analysis.yml',
+      event: 'workflow_dispatch', head_branch: 'main', repository: { full_name: REPO },
+      status: 'completed', conclusion: 'failure',
+      display_title: 'E2E Failure Analysis ' + first.analysis_id,
+      head_sha: 'c'.repeat(40), created_at: '2026-12-01T08:01:00Z',
+    }] }]);
+    const lateFailure = run(['--store', store, '--mode', 'redrive', '--repo', REPO, '--ref', REF,
+      '--fingerprint', first.fingerprint, '--reason', 'late analysis failure recovery check',
+      '--wake-run-id', '913', '--limit', '1', '--observe-attempts', '1',
+      '--now', '2026-12-01T09:20:00Z',
+      '--summary-out', path.join(root, 'summary2b.json')]);
+    const summary2b = JSON.parse(fs.readFileSync(path.join(root, 'summary2b.json'), 'utf8'));
+    assert.equal(summary2b.outcomes[0].result, 'RETRY_DEFERRED');
+    assert.equal(state(first.fingerprint).status, 'retryable_failure');
+    assert.equal(state(first.fingerprint).dispatch_intent.status, 'pending');
+    assert.equal(workflowCalls().length, 1, 'a late failure must not trigger a blind re-POST');
 
     // Truncated inventory blocks without a POST.
     const second = claim(observation(46599119413, 'session-lifecycle',

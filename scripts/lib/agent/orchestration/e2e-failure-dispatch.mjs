@@ -53,6 +53,15 @@ export function planFailureDispatch({ state, now = new Date().toISOString(), mod
   if (state.status === 'analyzed') return { action: 'WAIT', reason: 'analysis already recorded' };
   const intent = state.dispatch_intent?.status ?? null;
   if (intent === 'committed' || intent === 'acknowledged') {
+    if (state.status === 'in_flight') {
+      // The run was adopted while still active. Re-check the complete run
+      // inventory on a later wake/redrive so a terminal failure becomes a
+      // bounded retry (or an explicit block) instead of stranding the claim as
+      // permanently committed. A still-active or successful run is idempotently
+      // re-adopted by the same identity.
+      return { action: 'RECONCILE', reason: 'committed dispatch needs terminal run verification',
+        analysis_id: analysisId(state), run_id: state.dispatch_run?.run_id ?? null };
+    }
     return { action: 'WAIT', reason: 'dispatch already committed', analysis_id: analysisId(state),
       run_id: state.dispatch_run?.run_id ?? null };
   }
@@ -231,7 +240,8 @@ function selfTest() {
     'RECONCILE');
   assert.equal(planFailureDispatch({ state: { ...claimed, status: 'in_flight',
     dispatch_intent: { ...claimed.dispatch_intent, status: 'committed' },
-    dispatch_run: { run_id: 77, run_attempt: 1 } }, now }).action, 'WAIT');
+    dispatch_run: { run_id: 77, run_attempt: 1 } }, now }).action, 'RECONCILE',
+  'an adopted in-flight run must be terminally re-verified on a later wake');
   assert.equal(planFailureDispatch({ state: { ...claimed, status: 'issue_linked' }, now }).action, 'WAIT');
   assert.equal(planFailureDispatch({ state: { ...claimed, status: 'analyzed' }, now }).action, 'WAIT');
   assert.equal(planFailureDispatch({ state: { ...claimed, status: 'mystery' }, now }).action, 'ERROR');
