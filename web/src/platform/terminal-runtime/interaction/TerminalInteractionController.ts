@@ -201,9 +201,14 @@ export interface TerminalInteractionPort {
 /**
  * The interactive Ctrl+D intent the product consumes (#4872).
  *
- * Exactly the Control+D chord. Alt/Cmd variants are different chords and keep
- * their existing meaning. Shift is included deliberately: xterm does not
- * encode Ctrl+Shift+D as `0x04`, but it is the same physical shortcut, and
+ * The guard matches xterm's own encoder, not the character the active keyboard
+ * layout produces: xterm derives Ctrl+letter from `keyCode` 65..90, so keyCode
+ * 68 is what yields `0x04` on every layout. Matching `event.key === 'd'`
+ * instead would miss a non-Latin layout (the D key still reports keyCode 68
+ * while `key` is not `d`) and would wrongly suppress a different control byte
+ * when a layout maps another key to `d`. Alt/Cmd variants are different chords
+ * and keep their existing meaning. Shift is included deliberately: xterm does
+ * not encode Ctrl+Shift+D as `0x04`, but it is the same physical shortcut, and
  * letting it fall through would leave the browser's own handling in place.
  * Key repeats are the same chord and are consumed the same way.
  *
@@ -214,13 +219,13 @@ export function isInteractiveCtrlDPress(event: {
   readonly ctrlKey: boolean;
   readonly metaKey: boolean;
   readonly altKey: boolean;
-  readonly key: string;
+  readonly keyCode: number;
 }): boolean {
   return (
     event.ctrlKey &&
     !event.altKey &&
     !event.metaKey &&
-    event.key.toLowerCase() === 'd'
+    event.keyCode === 68
   );
 }
 

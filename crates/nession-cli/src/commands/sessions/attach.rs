@@ -408,7 +408,7 @@ async fn attach_and_run<T: crate::terminal::TerminalTransport>(
     if relay {
         println!("Attached to session '{session_name}' via relay.");
     } else {
-        println!("Attached to session '{session_name}'. Press Ctrl+B to detach.");
+        println!("Attached to session '{session_name}'. Press Ctrl+B then D to detach.");
     }
 
     // Create cancellation channel
@@ -424,7 +424,7 @@ async fn attach_and_run<T: crate::terminal::TerminalTransport>(
     let session =
         crate::terminal::TerminalSession::new(session_name.to_string(), transport, cancel_rx);
 
-    // Detach key: a single Ctrl+B key event, matching the printed help.
+    // Detach key: Ctrl+B followed by 'd'
     let detach_key = crossterm::event::KeyEvent::new(
         crossterm::event::KeyCode::Char('b'),
         crossterm::event::KeyModifiers::CONTROL,

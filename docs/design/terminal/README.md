@@ -53,7 +53,8 @@ back in — is satisfied *by* the bootstrap.
 **Later amendment:** #4872 consumes the interactive Ctrl+D chord on the client
 surfaces (Web desktop keyboard, App/mobile capsule, native CLI key event) as a
 client intent before encoding. #4695 SC-01 keeps the rest of its native CLI
-forwarding and single-reader contract, with only this chord carved out; #4860's
+forwarding and single-reader contract, with only this chord carved out; native
+CLI detach is unchanged and its contract remains with #4695; #4860's
 explicit-key action remains programmatic data and still writes `0x04`. #1096's
 byte semantics still hold for every data path, including a literal `0x04`
 supplied through paste or an explicit programmatic input API.

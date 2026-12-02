@@ -298,16 +298,22 @@ describe('TerminalInteractionController — terminal mode transitions', () => {
 });
 
 describe('TerminalInteractionController — interactive Ctrl+D policy (#4872)', () => {
-  function keyEvent(init: KeyboardEventInit): KeyboardEvent {
-    return new KeyboardEvent('keydown', {
+  type KeyEventInit = KeyboardEventInit & { keyCode?: number };
+
+  function keyEvent(init: KeyEventInit): KeyboardEvent {
+    const { keyCode = 0, ...rest } = init;
+    const event = new KeyboardEvent('keydown', {
       bubbles: true,
       cancelable: true,
-      ...init,
+      ...rest,
     });
+    // KeyboardEventInit has no keyCode, and xterm's encoder is keyCode-driven.
+    Object.defineProperty(event, 'keyCode', { value: keyCode });
+    return event;
   }
 
-  function ctrlD(init: KeyboardEventInit = {}): KeyboardEvent {
-    return keyEvent({ key: 'd', ctrlKey: true, ...init });
+  function ctrlD(init: KeyEventInit = {}): KeyboardEvent {
+    return keyEvent({ key: 'd', keyCode: 68, ctrlKey: true, ...init });
   }
 
   it('consumes a physical Ctrl+D before encoding, including repeats', () => {
@@ -329,6 +335,28 @@ describe('TerminalInteractionController — interactive Ctrl+D policy (#4872)', 
     const shifted = ctrlD({ shiftKey: true });
     expect(pressKey(shifted)).toBe(false);
     expect(shifted.defaultPrevented).toBe(true);
+
+    expect(sent).toEqual([]);
+    unbind();
+  });
+
+  it('matches the keyCode xterm encodes, not the layout character', () => {
+    // xterm encodes Ctrl+letter from keyCode 65..90, so keyCode 68 yields 0x04
+    // on every keyboard layout. On a non-Latin layout the D key reports a
+    // different `key`; the guard must still consume it or the accidental-EOF
+    // path stays open for those users.
+    const { pressKey, sent, unbind } = setup();
+
+    const cyrillic = keyEvent({ key: 'в', keyCode: 68, ctrlKey: true });
+    expect(pressKey(cyrillic)).toBe(false);
+    expect(cyrillic.defaultPrevented).toBe(true);
+
+    // Conversely, a layout that produces 'd' from a key whose keyCode is not
+    // 68 does not encode 0x04 (keyCode 72 encodes 0x08); consuming it would
+    // change another control's bytes, so the guard must leave it alone.
+    const otherKeyCode = keyEvent({ key: 'd', keyCode: 72, ctrlKey: true });
+    expect(pressKey(otherKeyCode)).toBe(true);
+    expect(otherKeyCode.defaultPrevented).toBe(false);
 
     expect(sent).toEqual([]);
     unbind();
