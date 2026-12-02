@@ -21,10 +21,11 @@ use nession_protocol::contracts::env::v1::{
 };
 use nession_protocol::contracts::project::v1::ProjectGetPayload;
 use nession_protocol::contracts::session::v1::{
-    ClientSessionAttachReply, ClientSessionCreatePayload, ClientSessionEnvBindingGetPayload,
-    ClientSessionEnvBindingReapplyPayload, ClientSessionEnvBindingSetPayload,
-    ServerSessionListReply, SessionEnvBindingRefusalKind, SessionMetadataPatch,
-    WebSessionMetadataPatchPayload,
+    ClientSessionAttachReply, ClientSessionCapturePayload, ClientSessionCreatePayload,
+    ClientSessionEnvBindingGetPayload, ClientSessionEnvBindingReapplyPayload,
+    ClientSessionEnvBindingSetPayload, ClientSessionInputPayload, ServerSessionListReply,
+    SessionCaptureMode, SessionEnvBindingRefusalKind, SessionInputAction, SessionInputKey,
+    SessionMetadataPatch, WebSessionMetadataPatchPayload,
 };
 use nession_server::db::Database;
 use nession_server::server::WebSocketServer;
@@ -140,6 +141,42 @@ async fn a_real_server_answers_the_typed_metadata_units() {
         .unwrap();
     assert!(!patched.success);
     assert_eq!(patched.error_kind.as_deref(), Some("not_found"));
+}
+
+/// #4860: the capture and input units decode the Server's typed refusal when
+/// the Session's Agent is not registered; the refusal is a delivered reply,
+/// not a transport error.
+#[tokio::test]
+async fn a_real_server_refuses_capture_and_input_for_an_unknown_agent() {
+    let (_dir, mut client) = client_for("token").await.unwrap();
+
+    let capture = client
+        .capture_session(ClientSessionCapturePayload {
+            session_id: "ghost-agent:work".to_string(),
+            expected_instance_id: "instance-a".to_string(),
+            mode: SessionCaptureMode::Text,
+            history_lines: 0,
+        })
+        .await
+        .expect("capture answers with a refusal");
+    assert!(!capture.success);
+    assert_eq!(capture.error_kind.as_deref(), Some("not_found"));
+    assert!(capture.capture.is_none());
+
+    let input = client
+        .input_session(ClientSessionInputPayload {
+            session_id: "ghost-agent:work".to_string(),
+            expected_instance_id: "instance-a".to_string(),
+            actions: vec![SessionInputAction::Key {
+                key: SessionInputKey::Enter,
+            }],
+            take_control: false,
+        })
+        .await
+        .expect("input answers with a refusal");
+    assert!(!input.success);
+    assert_eq!(input.error_kind.as_deref(), Some("not_found"));
+    assert!(input.input.is_none());
 }
 
 #[tokio::test]

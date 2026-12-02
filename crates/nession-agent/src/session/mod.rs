@@ -1,10 +1,13 @@
 //! Agent Session ownership boundary (#2469 slice 3).
 
 pub mod activity;
+pub(crate) mod capture;
 pub mod identity;
 pub mod metadata;
 pub(crate) mod parent;
 pub(crate) mod process_discovery;
 pub mod registry;
+pub(crate) mod scoped_input;
 pub mod service;
 pub mod terminal;
+pub(crate) mod tmux_query;

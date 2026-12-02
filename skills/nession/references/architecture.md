@@ -126,8 +126,8 @@ lanes, so a host needs no capability-specific build and no source checkout. See
 
 **Shipped today** (this endpoint can be relied on for all of it):
 
-- Server + Agent + tmux-backed Session model, and the seventeen baseline Tools
-  (`crates/nession-mcp/src/tools/mod.rs:71-89`).
+- Server + Agent + tmux-backed Session model, and the nineteen baseline Tools
+  (`crates/nession-mcp/src/tools/mod.rs:75-95`).
 - Projects as persisted Server-owned **declarations** with list/get reads and
   two Project-context Session views
   (`docs/design/product-model.md:178`; `docs/architecture/mcp.md:161-176`).
@@ -179,7 +179,7 @@ the `#4825` per-Agent capability work):
 `docs/design/product-model.md`, `PRODUCT.md`, `VISION.md`, `Cargo.toml`.
 
 Version verified against: workspace version `1.2.0` (`Cargo.toml:23`), newest
-observed release tag `v1.2.0`. The seventeen-baseline Tool set, the canonical
+observed release tag `v1.2.0`. The nineteen-baseline Tool set, the canonical
 owner catalog and the Skills surface described here are the ones in this build;
 the 1.x product-generation statements are `PRODUCT.md:12` and
 `docs/design/product-model.md:170-172` verbatim targets, not released-product

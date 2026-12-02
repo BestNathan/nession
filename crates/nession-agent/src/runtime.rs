@@ -433,6 +433,11 @@ pub async fn run(
         (Some(catalog), Some(context)) => Some((catalog, context)),
         _ => None,
     };
+    // #4860: the central connection reuses the listener's Session runtime, so a
+    // Server-relayed MCP capture/input sees the same attachments and
+    // ControlLease as a direct peer. `start` consumes the listener, so take the
+    // handles before it.
+    let (session_registry, session_service) = agent_server.session_runtime();
     let (server_handle, listen_addr) = agent_server
         .start()
         .await
@@ -543,6 +548,7 @@ pub async fn run(
             Arc::clone(&mutation_lane),
         )
         .with_session_metadata(session_metadata)
+        .with_session_runtime(session_registry, session_service)
         .with_session_created_hook(session_created);
         #[cfg(unix)]
         let server_client = match &discovery_registry {

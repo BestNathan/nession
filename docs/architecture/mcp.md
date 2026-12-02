@@ -28,7 +28,7 @@ MCP client ── Streamable HTTP /mcp ──▶ nession-mcp
 
 ## Tools
 
-The baseline catalog has seventeen Tools:
+The baseline catalog has nineteen Tools:
 
 | Semantic owner | Tool | Operation |
 |---|---|---|
@@ -49,6 +49,8 @@ The baseline catalog has seventeen Tools:
 | Agent | `nession_agent_kill_session` | `agent.session.kill` on the named Agent, bound to the caller-observed instance |
 | Agent | `nession_agent_get_session_metadata` | Agent-owned Session work context (title/description/tags/revision + instance identity) |
 | Agent | `nession_agent_update_session_metadata` | Agent-owned partial metadata update with incarnation + revision preconditions |
+| Agent | `nession_agent_session_capture` | read the named Agent's active Session pane as normalized text, a deterministic PNG, or both from one snapshot |
+| Agent | `nession_agent_session_input` | ordered literal text and allowlisted key actions through the Session's ControlLease lane |
 
 A host that composes Extension contributions (`#3778`) advertises them after
 these under the same typed contract.
@@ -86,10 +88,85 @@ disconnected guarded kill keeps the outcome-indeterminate semantics below —
 and a queued kill that starts only after a replacement now refuses as a
 `conflict` instead of terminating the successor.
 
+### Session capture and input (#4860)
+
+Two Agent-owned Tools observe and drive an existing Session. Both require
+`agent_id`, `name` and the caller-observed `expected_instance_id`; a missing,
+empty or stale target is a typed `invalid`/`conflict` refusal, never a fallback
+to the MCP host, a same-name replacement or another Agent.
+
+`nession_agent_session_capture` reads the active pane and is a strict
+**Observer**: it never attaches, resizes or takes the ControlLease, and it works
+with no Web client attached. `mode` is `text` (default), `image` or `both`.
+`history_lines` is bounded to 0..=2000, is text-only, and requesting it with
+`mode=image` is an `invalid_argument` before any target is asked.
+
+- One bounded styled `capture-pane` answer is parsed per call; the text and the
+  image are derived from that same immutable grid, so they cannot describe
+  different screens. The pane observation before and after the capture must
+  agree on pane id, geometry, alternate-screen state and durable instance; three
+  bounded attempts, then an explicit `unavailable` mismatch refusal. The cursor
+  is reported as known only when that observation proved one.
+- Text is normalized by a real state machine, not a regular expression: CSI,
+  OSC, DCS and lone ESC sequences are consumed whole; C0/C1 controls, DEL and
+  bare carriage returns are dropped; printable Unicode, wide and combining
+  characters, box drawing, indentation, blank lines and physical row breaks are
+  preserved; invalid UTF-8 becomes `U+FFFD` by stated policy. `screen` and
+  `history` are distinct fields, and the alternate screen never mixes main-screen
+  history into the displayed content. Only trailing ASCII padding is trimmed
+  from the text half; the cells keep it for the image.
+- The image is a deterministic, headless PNG rendered on the Agent from the
+  styled cells: fixed 8×16 cell geometry, a bundled licensed bitmap font, a fixed
+  palette, reverse/hidden/bold applied, wide glyphs stretched. It needs no
+  browser, X server or GPU, and renders from that immutable grid after the tmux
+  read completes; no screenshot file persists. Missing glyphs and unsupported styles are counted
+  and disclosed, never fabricated. The PNG bytes travel as a native MCP image
+  content block; `structuredContent` carries only the image descriptor
+  (`mime_type`, `width_px`, `height_px`, `byte_length`) and never base64. A
+  renderer failure or missing bytes is an explicit Tool error, not a text-only
+  success.
+- Bounds are checked before allocation or transport: at most 256 KiB of text
+  (oldest history is dropped at a row boundary, and an oversized visible screen
+  is an explicit limit error rather than a crop), at most 4 million pixels and
+  2 MiB of PNG.
+
+`nession_agent_session_input` sends an ordered, non-empty action list of
+`{type:"text", text}` and `{type:"key", key}`. Text is literal UTF-8 with no
+implicit Enter and no shell escaping or interpolation; embedded CR, LF, ESC and
+other control bytes are refused because Enter, Escape and Tab are explicit key
+actions. The v1 key allowlist is Enter, Escape, Tab, Backspace, Delete, arrows,
+Home, End, PageUp/PageDown, Ctrl+C, Ctrl+L and Ctrl+D. The whole batch is
+validated (shape, key names, encoded size) before the first write; at most 64
+actions and 16 KiB encoded bytes.
+
+Input enters the existing Session writer and ControlLease generation lane as an
+authenticated scoped participant, not a second input authority and not tmux
+`send-keys` around attached clients. With another Controller holding the lease,
+the default is a `refused` receipt; `take_control=true` uses the canonical
+acquisition, advances the generation and fences the previous holder. Without
+attached Web clients the Agent opens a temporary scoped attachment at the
+observed geometry (no resize), writes the batch, and releases only its own
+lease generation. A backend that cannot establish authority refuses.
+
+The receipt reports `delivery` as `applied`, `partial`, `refused` or `unknown`,
+with `applied_actions`/`applied_bytes` and the operation id. `applied` means the
+bytes were written to the PTY through the authoritative owner — never that a
+command ran or completed; there is no exit code or success inference. A failure
+or timeout after a write started is `unknown`/`partial` and must be observed
+before any intentional retry; nothing is retried automatically. Input text is
+never logged.
+
+The three hosting modes reach the same Agent truth: the Agent-embedded host
+serves `agent.session.capture` / `agent.session.input` directly, the
+Server-embedded and Server-routed standalone hosts relay the typed payloads
+through `server.session.capture` / `server.session.input`, and the direct
+standalone backend dials the Agent. An Agent or Server build that does not
+advertise the Tool is unsupported, not a local fallback.
+
 The four Project Tools are Server-owned. `project_list`/`project_get` read the
 Project declaration store and work while every Agent is offline. The two
-Session Tools are **creation/query views over the one Session domain**, never a
-second Session registry or a Project-owned runtime.
+Project Session Tools are **creation/query views over the one Session domain**,
+never a second Session registry or a Project-owned runtime.
 
 ### Removed Tools
 
@@ -100,7 +177,7 @@ routes and Web/CLI behavior are unchanged**; only the MCP names are gone.
 |---|---|
 | `nession_server_list_sessions` | `nession_agent_list_sessions` with an explicit `agent_id` |
 | `nession_server_get_info` | no MCP replacement (Server diagnostics stay on the Web/CLI) |
-| `nession_server_capture_session_preview` | no replacement: shell observation is a future capability contract, not a preview alias |
+| `nession_server_capture_session_preview` | no replacement by that name: the distinct Agent-owned `nession_agent_session_capture` contract (`#4860`) observes the active pane with instance fencing and native image content; the legacy Web preview route is unchanged |
 | `nession_server_get_session_attach_info` | no MCP replacement (attach is an interactive terminal action) |
 | `nession_server_create_session` | `nession_agent_create_session` |
 | `nession_server_kill_session` | `nession_agent_kill_session` |
@@ -215,6 +292,8 @@ its semantic backend use:
 | Agent Session list | `SessionListOutput` + `SessionSummary` | Tool module |
 | Agent Session create | `SessionCreatedOutput` | Tool module |
 | Agent Session metadata get/update | `SessionMetadataOutput` + `SessionMetadata` | Tool module + Protocol contract |
+| Agent Session capture | `CaptureOutput` + `SessionCaptureResponse` | Tool module + Protocol contract |
+| Agent Session input | `InputOutput` + `SessionInputResponse` | Tool module + Protocol contract |
 
 The Agent Session list/create replies have one MCP projection because the three
 hosting modes reach the same Agent truth through different Protocol wires (the
@@ -231,13 +310,20 @@ their own services — so an untyped owner reply cannot become a successful Tool
 result.
 
 A successful `tools/call` result carries the reply both as text content and as
-MCP `structuredContent` conforming to the declared `outputSchema`. Text and
-structured content are the same JSON value. A business refusal or tool error is
-`isError: true` and carries **no** `structuredContent`: the output schema
-describes success only, and an error never masquerades as a conforming success
-result. The source-pinned exporter, semantic digest, publication validation and
-Documents reader all require and hash both schemas; a missing or malformed
-output contract fails publication.
+MCP `structuredContent` conforming to the declared `outputSchema`. For the
+established value-reply Tools, text and structured content are the same JSON
+value. A Tool whose success includes bytes a JSON document cannot carry — the
+native PNG of `nession_agent_session_capture` — returns the typed
+[`ToolReply`](../../crates/nession-mcp/src/tool.rs): the structured reply stays
+the `outputSchema` value, and `ToolContent::Text`/`ToolContent::Image` blocks
+are appended as additional `content` entries. Image bytes never appear in
+`structuredContent`, and a Tool that does not need extra blocks uses
+`ToolReply::from_value`, so existing replies are unchanged. A business refusal
+or tool error is `isError: true` and carries **no** `structuredContent`: the
+output schema describes success only, and an error never masquerades as a
+conforming success result. The source-pinned exporter, semantic digest,
+publication validation and Documents reader all require and hash both schemas;
+a missing or malformed output contract fails publication.
 
 ## Project-context Session access (#3910)
 
@@ -437,6 +523,8 @@ crates/nession-mcp/src/
     ├── nession_agent_kill_session.rs
     ├── nession_agent_get_session_metadata.rs
     ├── nession_agent_update_session_metadata.rs
+    ├── nession_agent_session_capture.rs
+    ├── nession_agent_session_input.rs
     ├── env_target.rs           # shared source/agent target and Session identity validation
     ├── nession_server_env_list.rs
     ├── nession_server_env_get.rs

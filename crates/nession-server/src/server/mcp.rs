@@ -33,11 +33,13 @@ use nession_protocol::contracts::project::v1::{
     ProjectGetPayload, ProjectGetResponsePayload, ProjectListResponsePayload,
 };
 use nession_protocol::contracts::session::v1::{
-    ClientSessionCreatePayload, ClientSessionCreateResponsePayload,
+    ClientSessionCapturePayload, ClientSessionCreatePayload, ClientSessionCreateResponsePayload,
     ClientSessionEnvBindingGetPayload, ClientSessionEnvBindingReapplyPayload,
     ClientSessionEnvBindingResponsePayload, ClientSessionEnvBindingSetPayload,
-    ServerSessionListReply, SessionInitialMetadata, SessionKillResponse, SessionMetadata,
-    SessionMetadataPatchPayload, SessionMetadataResponse, SessionRef, SessionRefusal,
+    ClientSessionInputPayload, ServerSessionListReply, SessionCapturePayload,
+    SessionCaptureResponse, SessionInitialMetadata, SessionInputPayload, SessionInputResponse,
+    SessionKillResponse, SessionMetadata, SessionMetadataPatchPayload, SessionMetadataResponse,
+    SessionRef, SessionRefusal, WebSessionCaptureResponse, WebSessionInputResponse,
     WebSessionMetadataGetPayload, WebSessionMetadataPatchPayload, WebSessionsListResponse,
 };
 use nession_protocol::Message;
@@ -419,6 +421,23 @@ fn map_agent_error(error: String) -> ToolError {
     }
 }
 
+/// Turn a routed Server refusal into the stable Tool error (#4860).
+///
+/// A classified refusal keeps its kind; a legacy unclassified one keeps the
+/// backend mapping, and the fallback sentence is only used when the Server
+/// gave no message at all.
+fn delivered_refusal(
+    error: Option<String>,
+    error_kind: Option<String>,
+    fallback: &str,
+) -> ToolError {
+    let message = error.unwrap_or_else(|| fallback.to_string());
+    match error_kind {
+        Some(kind) => ToolError::new(ToolErrorKind::from_wire(&kind), message),
+        None => ToolError::backend(message),
+    }
+}
+
 #[async_trait::async_trait]
 impl NodeBackend for ServerNodeBackend {
     async fn list_sessions(&self, agent_id: &str) -> Result<SessionListOutput, ToolError> {
@@ -590,6 +609,68 @@ impl NodeBackend for ServerNodeBackend {
         }
         Ok(SessionKillResponse {
             name: name.to_string(),
+        })
+    }
+
+    async fn capture_session(
+        &self,
+        agent_id: &str,
+        request: SessionCapturePayload,
+    ) -> Result<SessionCaptureResponse, ToolError> {
+        self.require_online(agent_id).await?;
+        // Route through the canonical `server.session.capture` unit, exactly as
+        // a Web or CLI caller does; the Server authorizes and the Agent snapshots.
+        let reply = dispatch_typed::<WebSessionCaptureResponse>(
+            self.handler.clone(),
+            "server.session.capture",
+            serde_json::to_value(ClientSessionCapturePayload {
+                session_id: format!("{agent_id}:{}", request.name),
+                expected_instance_id: request.expected_instance_id,
+                mode: request.mode,
+                history_lines: request.history_lines,
+            })
+            .map_err(|error| ToolError::backend(error.to_string()))?,
+        )
+        .await?;
+        if !reply.success {
+            return Err(delivered_refusal(
+                reply.error,
+                reply.error_kind,
+                "the Server refused the capture",
+            ));
+        }
+        reply.capture.ok_or_else(|| {
+            ToolError::backend("the Server reported success for a capture without a snapshot")
+        })
+    }
+
+    async fn input_session(
+        &self,
+        agent_id: &str,
+        request: SessionInputPayload,
+    ) -> Result<SessionInputResponse, ToolError> {
+        self.require_online(agent_id).await?;
+        let reply = dispatch_typed::<WebSessionInputResponse>(
+            self.handler.clone(),
+            "server.session.input",
+            serde_json::to_value(ClientSessionInputPayload {
+                session_id: format!("{agent_id}:{}", request.name),
+                expected_instance_id: request.expected_instance_id,
+                actions: request.actions,
+                take_control: request.take_control,
+            })
+            .map_err(|error| ToolError::backend(error.to_string()))?,
+        )
+        .await?;
+        if !reply.success {
+            return Err(delivered_refusal(
+                reply.error,
+                reply.error_kind,
+                "the Server refused the input",
+            ));
+        }
+        reply.input.ok_or_else(|| {
+            ToolError::backend("the Server reported success for input without a receipt")
         })
     }
 

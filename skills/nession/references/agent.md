@@ -160,8 +160,8 @@ Read in this tree: `crates/nession-mcp/src/tools/nession_server_list_agents.rs`,
 `docs/design/product-model.md`.
 
 Verified against workspace version `1.2.0` (`Cargo.toml:23`), newest observed
-release tag `v1.2.0`. The seventeen baseline Tools are
-`crates/nession-mcp/src/tools/mod.rs:71-89`; additional Tools you see are
+release tag `v1.2.0`. The nineteen baseline Tools are
+`crates/nession-mcp/src/tools/mod.rs:75-95`; additional Tools you see are
 Extension contributions owned by one Agent. The `degraded` status is declared in
 the contract but has no producer in this build — that statement is version-scoped
 and worth re-checking against a newer release.

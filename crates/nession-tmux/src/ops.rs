@@ -346,6 +346,111 @@ fn pane_cursor_from_line(line: &str) -> Result<(u16, u16, u16)> {
     Ok((x, y, height))
 }
 
+/// One observation of the active pane, read as a single `display-message`
+/// answer (#4860).
+///
+/// [`PaneModeFlags`] and [`TmuxOps::pane_cursor`] answer separate questions and
+/// are right for the bootstrap, which can tolerate a nearby boundary between
+/// them. A Snapshot capture cannot: it is about to read the pane's grid and
+/// describe it with a cursor, and a resize between two queries would describe a
+/// screen that never existed. So the capture reads the pane identity, both
+/// dimensions, the cursor, the alternate-screen flag and the scrollback size
+/// from **one** format expansion.
+///
+/// `pane_id` is included because the same Session name can be recreated with a
+/// new pane; a capture that reads the grid by Session name re-checks this
+/// identity against the observation before trusting the bytes.
+///
+/// `history_size` is the number of scrollback rows tmux currently holds above
+/// the visible screen — the bound on what `-S -N` can return.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneObservation {
+    /// `#{pane_id}`, the pane's own identity (`%N`).
+    pub pane_id: String,
+    /// Visible grid width in cells.
+    pub pane_width: u16,
+    /// Visible grid height in cells.
+    pub pane_height: u16,
+    /// Cursor column, zero-based.
+    pub cursor_x: u16,
+    /// Cursor row, zero-based.
+    pub cursor_y: u16,
+    /// `?1049` state: the alternate screen is displayed.
+    pub alternate_on: bool,
+    /// Scrollback rows above the visible screen.
+    pub history_size: u32,
+}
+
+/// The format string for one pane observation, field for field in
+/// [`PaneObservation`]' order. Single const, like [`PANE_MODE_FORMAT`], so the
+/// query and the parse cannot disagree about the shape.
+const PANE_OBSERVATION_FORMAT: &str = concat!(
+    "#{pane_id} ",
+    "#{pane_width} ",
+    "#{pane_height} ",
+    "#{cursor_x} ",
+    "#{cursor_y} ",
+    "#{alternate_on} ",
+    "#{history_size}",
+);
+
+/// The argument vector for one pane observation, shaped like
+/// [`pane_cursor_args`] and for the same reasons.
+fn pane_observation_args(session: &str) -> [&str; 5] {
+    [
+        "display-message",
+        "-p",
+        "-t",
+        session,
+        PANE_OBSERVATION_FORMAT,
+    ]
+}
+
+/// Parse the observation line [`TmuxOps::pane_observation`] asks for.
+///
+/// Exactly seven fields, and every one checked: tmux expands an unknown format
+/// variable to nothing and exits 0 for a target that does not exist, so a short
+/// line means "this tmux could not answer". Falling back to a default grid or
+/// an "unknown" identity would let the capture describe a screen it never saw.
+fn pane_observation_from_line(line: &str) -> Result<PaneObservation> {
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    let [pane_id, width, height, cursor_x, cursor_y, alternate, history] = fields.as_slice() else {
+        anyhow::bail!(
+            "expected 7 pane observation fields, got {}: {line:?}",
+            fields.len()
+        );
+    };
+    let width = width
+        .parse::<u16>()
+        .with_context(|| format!("pane_width in {line:?} is not a number"))?;
+    let height = height
+        .parse::<u16>()
+        .with_context(|| format!("pane_height in {line:?} is not a number"))?;
+    let cursor_x = cursor_x
+        .parse::<u16>()
+        .with_context(|| format!("cursor_x in {line:?} is not a number"))?;
+    let cursor_y = cursor_y
+        .parse::<u16>()
+        .with_context(|| format!("cursor_y in {line:?} is not a number"))?;
+    let alternate_on = match *alternate {
+        "0" => false,
+        "1" => true,
+        other => anyhow::bail!("alternate_on is neither 0 nor 1: {other:?}"),
+    };
+    let history_size = history
+        .parse::<u32>()
+        .with_context(|| format!("history_size in {line:?} is not a number"))?;
+    Ok(PaneObservation {
+        pane_id: (*pane_id).to_string(),
+        pane_width: width,
+        pane_height: height,
+        cursor_x,
+        cursor_y,
+        alternate_on,
+        history_size,
+    })
+}
+
 /// Parse the flags line [`TmuxOps::pane_mode_flags`] asks for.
 ///
 /// **Every field is checked, and a wrong count is an error.** tmux expands a
@@ -470,6 +575,28 @@ fn capture_pane_args<'a>(session: &'a str, from: &'a str) -> [&'a str; 10] {
         "-",
         "-e",
         "-J",
+    ]
+}
+
+/// The argument vector for capturing a pane's grid **without** joining wrapped
+/// rows: `capture-pane -t <session> -p -S <from> -E - -e` (#4860).
+///
+/// [`capture_pane_args`] adds `-J` because a client being fed a replay wants
+/// logical lines. A Snapshot capture is addressed by physical grid row instead:
+/// its cursor coordinates count rows, so a joined row would shift every row
+/// after it. `-e` and `-S`/`-E -` keep the same meaning as there; this vector
+/// is the same grammar with the one incompatible flag removed.
+fn capture_pane_styled_args<'a>(session: &'a str, from: &'a str) -> [&'a str; 9] {
+    [
+        "capture-pane",
+        "-t",
+        session,
+        "-p",
+        "-S",
+        from,
+        "-E",
+        "-",
+        "-e",
     ]
 }
 
@@ -1260,6 +1387,87 @@ impl TmuxOps {
         pane_cursor_from_line(line).with_context(|| {
             format!("tmux display-message -p -t {session} answered no pane cursor")
         })
+    }
+
+    /// One coherent observation of a Session's active pane (#4860).
+    ///
+    /// The capture needs more than the three cursor fields: the pane identity
+    /// and both dimensions tell it whether the grid it is about to read is the
+    /// same one the metadata describes, and `alternate_on` decides whether the
+    /// main-screen scrollback may be mixed into the visible capture. Read as
+    /// one `display-message` answer so a resize between two queries cannot
+    /// describe a pane that never existed.
+    pub async fn pane_observation(&self, session: &str) -> Result<PaneObservation> {
+        self.pane_observation_mode(session, false).await
+    }
+
+    /// [`pane_observation`](Self::pane_observation) without the stale-socket heal.
+    pub async fn pane_observation_observing(&self, session: &str) -> Result<PaneObservation> {
+        self.pane_observation_mode(session, true).await
+    }
+
+    async fn pane_observation_mode(
+        &self,
+        session: &str,
+        observing: bool,
+    ) -> Result<PaneObservation> {
+        let output = self
+            .output_args(&pane_observation_args(session), observing)
+            .await
+            .with_context(|| format!("failed to spawn tmux display-message for {session}"))?;
+        if !output.status.success() {
+            anyhow::bail!(
+                "tmux display-message -p -t {session} failed: {} ({})",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let line = stdout.trim_end_matches(['\r', '\n']);
+        pane_observation_from_line(line).with_context(|| {
+            format!("tmux display-message -p -t {session} answered no pane observation")
+        })
+    }
+
+    /// Capture the active pane's styled grid without joining wrapped rows.
+    ///
+    /// `from` is one argv entry exactly as tmux takes it: `-N` includes the
+    /// last N scrollback rows above the visible screen, and `0` captures only
+    /// the visible screen. The capture keeps `-e` (SGR attributes) and omits
+    /// `-J`: `-J` rejoins physical rows, which is right for a terminal replay
+    /// but wrong for a row-addressed snapshot. Byte-for-byte, this is the
+    /// authoritative grid the caller normalizes and renders.
+    pub async fn capture_pane_styled(&self, session: &str, from: &str) -> Result<Vec<u8>> {
+        self.capture_pane_styled_mode(session, from, false).await
+    }
+
+    /// [`capture_pane_styled`](Self::capture_pane_styled) without the stale-socket heal.
+    pub async fn capture_pane_styled_observing(
+        &self,
+        session: &str,
+        from: &str,
+    ) -> Result<Vec<u8>> {
+        self.capture_pane_styled_mode(session, from, true).await
+    }
+
+    async fn capture_pane_styled_mode(
+        &self,
+        session: &str,
+        from: &str,
+        observing: bool,
+    ) -> Result<Vec<u8>> {
+        let output = self
+            .output_args(&capture_pane_styled_args(session, from), observing)
+            .await
+            .with_context(|| format!("failed to spawn tmux capture-pane for {session}"))?;
+        if !output.status.success() {
+            anyhow::bail!(
+                "tmux capture-pane -t {session} -S {from} failed: {} ({})",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(output.stdout)
     }
 
     /// Resize `session`'s window to `cols` × `rows` — the write counterpart of
@@ -2719,6 +2927,118 @@ mod tests {
                 "{line:?} is not a cursor + height answer"
             );
         }
+    }
+
+    #[test]
+    fn pane_observation_asks_for_identity_grid_cursor_and_screen_in_one_line() {
+        let argv = pane_observation_args("sess");
+        assert_eq!(
+            argv,
+            [
+                "display-message",
+                "-p",
+                "-t",
+                "sess",
+                PANE_OBSERVATION_FORMAT
+            ],
+            "`-p` and `-t` are load-bearing for the reasons window_size_args gives"
+        );
+        // One expansion, or a resize between two reads describes a screen that
+        // never existed. The order is the parse's order.
+        for (i, name) in [
+            "pane_id",
+            "pane_width",
+            "pane_height",
+            "cursor_x",
+            "cursor_y",
+            "alternate_on",
+            "history_size",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(
+                PANE_OBSERVATION_FORMAT.split_whitespace().nth(i),
+                Some(format!("#{{{name}}}").as_str()),
+                "field {i} of the format is not {name}: {PANE_OBSERVATION_FORMAT:?}"
+            );
+        }
+        assert_eq!(argv.len(), 5, "arity is part of the grammar: {argv:?}");
+    }
+
+    #[test]
+    fn pane_observation_reads_the_line_tmux_prints() {
+        let observed = pane_observation_from_line("%3 120 40 7 12 0 250").unwrap();
+        assert_eq!(
+            observed,
+            PaneObservation {
+                pane_id: "%3".to_string(),
+                pane_width: 120,
+                pane_height: 40,
+                cursor_x: 7,
+                cursor_y: 12,
+                alternate_on: false,
+                history_size: 250,
+            }
+        );
+        let alternate = pane_observation_from_line(" %9 80 24 0 0 1 0 \n").unwrap();
+        assert!(alternate.alternate_on);
+        assert_eq!(alternate.history_size, 0);
+    }
+
+    #[test]
+    fn pane_observation_refuses_to_invent_a_screen() {
+        // A short line is tmux failing to answer (empty line, exit 0 for an
+        // unknown target), not a pane at 0×0 with no scrollback. Every arm
+        // here would otherwise let the capture describe bytes it never read.
+        for line in [
+            "",
+            "%3 120 40 7 12 0",
+            "%3 120 40 7 12 0 250 1",
+            "%3 120 x 7 12 0 250",
+            "%3 120 40 7 12 2 250",
+            "%3 120 40 7 12 0 z",
+        ] {
+            assert!(
+                pane_observation_from_line(line).is_err(),
+                "{line:?} is not a pane observation"
+            );
+        }
+    }
+
+    #[test]
+    fn capture_pane_styled_keeps_physical_rows_and_attributes() {
+        let argv = capture_pane_styled_args("sess", "-40");
+        assert_eq!(
+            argv,
+            [
+                "capture-pane",
+                "-t",
+                "sess",
+                "-p",
+                "-S",
+                "-40",
+                "-E",
+                "-",
+                "-e"
+            ]
+        );
+        assert!(
+            argv.contains(&"-e"),
+            "without -e the renderer cannot see attributes: {argv:?}"
+        );
+        assert!(
+            argv.contains(&"-S") && argv.contains(&"-40"),
+            "the history bound is one entry, so the sign cannot be dropped: {argv:?}"
+        );
+        // The mutation this pins: reusing the replay capture's `-J`. It joins
+        // wrapped rows, and a row-addressed snapshot's cursor coordinates
+        // would then point at rows that no longer exist.
+        assert!(
+            !argv.contains(&"-J"),
+            "a Snapshot capture is addressed by physical row: {argv:?}"
+        );
+        assert_eq!(argv.len(), 9, "arity is part of the grammar: {argv:?}");
     }
 
     #[test]

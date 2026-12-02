@@ -58,8 +58,8 @@ use nession_protocol::contracts::session::v1::{
     ServerSessionCreatePayload, ServerSessionProcessesPayload, ServerSessionSandboxContextPayload,
     ServerSessionSandboxEnterPayload, ServerSessionSandboxFocusPayload,
     ServerSessionSandboxImagePreparePayload, ServerSessionSandboxPreflightPayload,
-    ServerSessionSandboxReturnPayload, SessionMetadataPatchPayload, SessionMetadataUpdatePayload,
-    SessionRef,
+    ServerSessionSandboxReturnPayload, SessionCapturePayload, SessionInputPayload,
+    SessionMetadataPatchPayload, SessionMetadataUpdatePayload, SessionRef,
 };
 use nession_protocol::contracts::workspace::v1::{
     AgentWorkspaceDescriptor, AgentWorkspaceKind, AgentWorkspaceStatus,
@@ -96,6 +96,8 @@ use crate::protocol::core_routes;
 use crate::session::metadata::{
     attach_session_summaries, error_kind_and_detail, SessionMetadataStore,
 };
+use crate::session::registry::SessionRegistry;
+use crate::session::service::SessionService;
 use crate::tmux::env::profiles_from_snapshots;
 use crate::tmux::manager::{InitialSessionMetadata, SessionBindingInput, SessionManager};
 use nession_runtime::lane::KeyedLane;
@@ -363,6 +365,12 @@ pub struct ServerClient {
     /// Shared with the P2P listener so a direct and a relayed create prepare
     /// identically; `None` in direct constructions (tests).
     session_created: Option<crate::session_created::SharedSessionCreatedHook>,
+    /// The same runtime registry and attach service the P2P listener uses
+    /// (#4860), so an MCP input relayed by the Server writes through the one
+    /// Session writer and ControlLease. `None` in direct constructions that do
+    /// not compose a Session runtime; those commands then refuse explicitly.
+    sessions: Option<Arc<SessionRegistry>>,
+    service: Option<Arc<SessionService>>,
 }
 
 /// The Session identity fields carried by an inventory update (#4601).
@@ -788,6 +796,8 @@ impl ServerClient {
             env_store: EnvStore::new(env_root),
             session_publish: Arc::new(Mutex::new(None)),
             session_created: None,
+            sessions: None,
+            service: None,
         }
     }
 
@@ -814,6 +824,22 @@ impl ServerClient {
         hook: crate::session_created::SharedSessionCreatedHook,
     ) -> Self {
         self.session_created = Some(hook);
+        self
+    }
+
+    /// Attach the Session runtime the P2P listener already owns (`#4860`).
+    ///
+    /// Composed by `runtime.rs`: a Server-relayed MCP capture or input must use
+    /// the same registry and attach policy as a direct peer, not a second
+    /// runtime. Without it those commands refuse explicitly instead of opening
+    /// a private path to tmux.
+    pub fn with_session_runtime(
+        mut self,
+        sessions: Arc<SessionRegistry>,
+        service: Arc<SessionService>,
+    ) -> Self {
+        self.sessions = Some(sessions);
+        self.service = Some(service);
         self
     }
 
@@ -5747,6 +5773,99 @@ core_routes!(agent, msg, responses;
                             "success": success,
                             "error": error,
                             "error_kind": error_kind,
+                        }
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    "agent.session.capture" => "agent.session.capture" => 1 => Query => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    let parsed = serde_json::from_value::<SessionCapturePayload>(msg.payload.clone());
+                    let (success, error, error_kind, capture) = match parsed {
+                        Ok(payload) => match crate::session::capture::capture(&agent.tmux, &payload).await {
+                            Ok(capture) => (true, None, None, Some(capture)),
+                            Err(error) => {
+                                let (kind, detail) = error_kind_and_detail(&error);
+                                (false, Some(detail), Some(kind.to_string()), None)
+                            }
+                        },
+                        Err(error) => (
+                            false,
+                            Some(format!("invalid session capture request: {error}")),
+                            Some("invalid".to_string()),
+                            None,
+                        ),
+                    };
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": {
+                            "request_id": request_id,
+                            "command": "session.capture",
+                            "success": success,
+                            "error": error,
+                            "error_kind": error_kind,
+                            "capture": capture,
+                        }
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    "agent.session.input" => "agent.session.input" => 1 => Key(session_by_name(&msg.payload)) => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    let parsed = serde_json::from_value::<SessionInputPayload>(msg.payload.clone());
+                    let (success, error, error_kind, input) = match parsed {
+                        Ok(payload) => match (agent.sessions.as_ref(), agent.service.as_ref()) {
+                            (Some(sessions), Some(service)) => {
+                                match crate::session::scoped_input::send_input(
+                                    &agent.tmux,
+                                    service,
+                                    sessions,
+                                    &payload,
+                                )
+                                .await
+                                {
+                                    Ok(receipt) => {
+                                        // The receipt is the answer, including a refused
+                                        // or unproven delivery; its `error` says why.
+                                        let error = receipt.error.clone();
+                                        let error_kind = receipt.error_kind.clone();
+                                        (true, error, error_kind, Some(receipt))
+                                    }
+                                    Err(error) => {
+                                        let (kind, detail) = error_kind_and_detail(&error);
+                                        (false, Some(detail), Some(kind.to_string()), None)
+                                    }
+                                }
+                            }
+                            _ => (
+                                false,
+                                Some(
+                                    "this Agent was built without the Session runtime needed to \
+                                     type into a Session"
+                                        .to_string(),
+                                ),
+                                Some("unavailable".to_string()),
+                                None,
+                            ),
+                        },
+                        Err(error) => (
+                            false,
+                            Some(format!("invalid session input request: {error}")),
+                            Some("invalid".to_string()),
+                            None,
+                        ),
+                    };
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": {
+                            "request_id": request_id,
+                            "command": "session.input",
+                            "success": success,
+                            "error": error,
+                            "error_kind": error_kind,
+                            "input": input,
                         }
                     });
                     responses.send(WsMessage::Text(response.to_string())).await?;

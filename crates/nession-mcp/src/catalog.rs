@@ -226,6 +226,16 @@ impl CatalogSnapshot {
     ) -> Result<Value, ToolError> {
         self.registry.call(context, name, arguments).await
     }
+
+    /// Invoke one Tool and keep its full reply, including native content.
+    pub async fn call_reply(
+        &self,
+        context: &ToolContext,
+        name: &str,
+        arguments: Option<Map<String, Value>>,
+    ) -> Result<crate::tool::ToolReply, ToolError> {
+        self.registry.call_reply(context, name, arguments).await
+    }
 }
 
 /// The host-owned catalog: the baseline Tools plus explicitly composed

@@ -42,6 +42,50 @@ impl ToolContext {
     }
 }
 
+/// One additional MCP content block a Tool's owner produced.
+///
+/// Structured output remains JSON; this is for bytes a JSON document cannot
+/// legitimately carry — currently the native PNG of a Session capture (#4860).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolContent {
+    /// A text block: the Tool's own commentary, not the structured reply.
+    Text(String),
+    /// A native MCP image block, base64-encoded as the specification requires.
+    Image { data: String, mime_type: String },
+}
+
+/// A Tool's rendered success or delivered refusal.
+///
+/// `structured` is the typed owner reply and is the value the Tool's
+/// `outputSchema` describes. `content` carries extra blocks for Tools whose
+/// success includes bytes (native images); it never replaces the structured
+/// reply. `is_error` marks a *delivered* refusal receipt (for example an input
+/// batch that was refused or whose delivery is unproven), which the service
+/// renders with `isError: true` and without `structuredContent`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolReply {
+    pub structured: Value,
+    pub content: Vec<ToolContent>,
+    pub is_error: bool,
+}
+
+impl ToolReply {
+    /// Wrap the established value-reply shape, deriving refusal from it.
+    pub fn from_value(value: Value) -> Self {
+        Self {
+            is_error: reply_is_error(&value),
+            structured: value,
+            content: Vec::new(),
+        }
+    }
+
+    /// Attach one extra content block.
+    pub fn with_content(mut self, content: ToolContent) -> Self {
+        self.content.push(content);
+        self
+    }
+}
+
 /// One registered MCP Tool.
 #[async_trait]
 pub trait ToolHandler: Send + Sync {
@@ -83,6 +127,20 @@ pub trait ToolHandler: Send + Sync {
         context: &ToolContext,
         arguments: Map<String, Value>,
     ) -> Result<Value, ToolError>;
+
+    /// Execute the Tool and keep any non-JSON content its owner produced.
+    ///
+    /// Every pre-#4860 Tool answers with a JSON value only; the default keeps
+    /// that contract identical. A Tool whose result includes bytes (a native
+    /// image block) overrides this and keeps [`Self::call`] as the JSON
+    /// projection for non-MCP consumers.
+    async fn call_reply(
+        &self,
+        context: &ToolContext,
+        arguments: Map<String, Value>,
+    ) -> Result<ToolReply, ToolError> {
+        Ok(ToolReply::from_value(self.call(context, arguments).await?))
+    }
 
     /// The `tools/list` definition.
     ///

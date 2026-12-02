@@ -151,6 +151,16 @@ pub(crate) struct AttachedSession {
     pub(crate) terminal_cols: u16,
     /// Live connections for this session (output fan-out + control notifications).
     pub(crate) peers: Vec<SessionPeer>,
+    /// Identities of scoped (MCP) participants currently acting on this
+    /// Session (#4860).
+    ///
+    /// A scoped participant is not a peer: it has no outbound queue and no
+    /// stream subscription. It is tracked so the last Web peer leaving in the
+    /// middle of an MCP input batch does not tear down the backend and
+    /// ControlLease the batch is using. The list is bounded by the keyed
+    /// mutation lane (one batch per Session at a time) and is always emptied
+    /// by the batch's own guard, including on cancellation.
+    pub(crate) scoped_participants: Vec<String>,
     pub(crate) control: session_terminal::SessionControlState,
     pub(crate) stream: session_terminal::SessionStreamState,
     /// How far this session's input has been written, and in which epoch
