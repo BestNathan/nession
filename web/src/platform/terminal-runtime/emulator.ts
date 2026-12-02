@@ -160,6 +160,20 @@ export interface TerminalEmulator {
   scrollToBottom(): void;
   scrollPages(pages: number): void;
   scrollLines(lines: number): void;
+  /**
+   * Atomically commit a buffer `viewportY` and fractional visual scroll offsets
+   * (`subCellOffsetPx` + optional `clearanceOffsetPx`) in one synchronous
+   * transaction (#4680).
+   */
+  applyVisualScroll(
+    targetViewportY: number,
+    subCellOffsetPx: number,
+    clearanceOffsetPx?: number,
+  ): void;
+  /** Update the upper-panel visual clearance offset without touching `ydisp`. */
+  setClearanceOffset(offsetPx: number): void;
+  /** Current total vertical visual offset (`subCell + clearance`) in CSS px. */
+  visualScrollOffsetPx(): number;
   attachCustomWheelHandler(handler: (event: WheelEvent) => boolean): void;
 
   /** Apply a fixed-column font fit and return the cell xterm measured. */

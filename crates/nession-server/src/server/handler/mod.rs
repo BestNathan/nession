@@ -33,21 +33,23 @@ use nession_protocol::contracts::sandbox::v1::{
     SandboxPreflightResult,
 };
 use nession_protocol::contracts::session::v1::{
-    AgentTerminalResizePayload, ClientRelayBeginPayload, ClientSessionCapturePreviewPayload,
-    ClientSessionCreatePayload, ClientSessionCreateResponsePayload, ClientSessionEnvActivePayload,
+    AgentTerminalResizePayload, ClientRelayBeginPayload, ClientSessionCapturePayload,
+    ClientSessionCapturePreviewPayload, ClientSessionCreatePayload,
+    ClientSessionCreateResponsePayload, ClientSessionEnvActivePayload,
     ClientSessionEnvApplyPayload, ClientSessionEnvBindingGetPayload,
     ClientSessionEnvBindingReapplyPayload, ClientSessionEnvBindingResponsePayload,
     ClientSessionEnvBindingSetPayload, ClientSessionEnvEffectiveGetPayload,
     ClientSessionEnvEffectiveResponsePayload, ClientSessionEnvQueryPayload,
-    ClientSessionEnvResponsePayload, ClientSessionEnvUnsetPayload, ClientSessionKillPayload,
-    ClientSessionProcessesPayload, ClientSessionSandboxContextPayload,
+    ClientSessionEnvResponsePayload, ClientSessionEnvUnsetPayload, ClientSessionInputPayload,
+    ClientSessionKillPayload, ClientSessionProcessesPayload, ClientSessionSandboxContextPayload,
     ClientSessionSandboxEnterPayload, ClientSessionSandboxFocusPayload,
     ClientSessionSandboxImagePreparePayload, ClientSessionSandboxPreflightPayload,
     ClientSessionSandboxReturnPayload, ProcessSnapshot, SandboxContextResponse,
     SandboxImagePrepareResponse, ServerSessionListPayload, ServerSessionListReply,
-    ServerSessionProcessesReply, SessionEnvActiveResponse, SessionEnvBindingRefusalKind,
-    SessionEnvQueryResponse, SessionMetadata, SessionMetadataResponse, SessionProcessesResponse,
-    SessionRefusal, WebSessionInfo, WebSessionKillResponse, WebSessionMetadataGetPayload,
+    ServerSessionProcessesReply, SessionCaptureResponse, SessionEnvActiveResponse,
+    SessionEnvBindingRefusalKind, SessionEnvQueryResponse, SessionInputResponse, SessionMetadata,
+    SessionMetadataResponse, SessionProcessesResponse, SessionRefusal, WebSessionCaptureResponse,
+    WebSessionInfo, WebSessionInputResponse, WebSessionKillResponse, WebSessionMetadataGetPayload,
     WebSessionMetadataPatchPayload, WebSessionMetadataUpdatePayload, WebSessionsListResponse,
 };
 use nession_protocol::ProtocolMessage;
@@ -1342,6 +1344,49 @@ fn session_kill_reply(id: &str, payload: WebSessionKillResponse) -> HandlerActio
     )
 }
 
+/// Serialize a `server.session.capture` reply (#4860).
+///
+/// The Server validated the Agent's snapshot into
+/// [`SessionCaptureResponse`] before forwarding it, so this wire belongs to
+/// the typed Web contract. The PNG carrier is part of this Protocol wire; the
+/// MCP edge alone turns it into a native content block.
+fn session_capture_reply(id: &str, payload: WebSessionCaptureResponse) -> HandlerAction {
+    reply_json(
+        id,
+        "server.session.capture",
+        serde_json::to_value(&payload).unwrap_or(json!({
+            "success": false,
+            "error": "capture response could not be serialized",
+            "error_kind": "unavailable",
+        })),
+    )
+}
+
+/// Serialize a `server.session.input` reply (#4860).
+fn session_input_reply(id: &str, payload: WebSessionInputResponse) -> HandlerAction {
+    reply_json(
+        id,
+        "server.session.input",
+        serde_json::to_value(&payload).unwrap_or(json!({
+            "success": false,
+            "error": "input response could not be serialized",
+            "error_kind": "unavailable",
+        })),
+    )
+}
+
+/// The stable kind for an Agent-relay transport failure (#4860).
+///
+/// The Agent's own refusal kinds are relayed verbatim; only the relay's
+/// deadline and disconnect sentences are classified here.
+pub(super) fn session_relay_error_kind(error: &str) -> &'static str {
+    if error.starts_with("Timeout") {
+        "timeout"
+    } else {
+        "unavailable"
+    }
+}
+
 /// Serialize a `server.session.list` reply.
 ///
 /// The first unit to use a union: its two branches share no field, so a
@@ -1651,6 +1696,7 @@ mod server_project_list_v1;
 mod server_project_update_v1;
 mod server_session_attach_v1;
 mod server_session_capture_preview_v1;
+mod server_session_capture_v1;
 mod server_session_create_v1;
 mod server_session_env_active_v1;
 mod server_session_env_apply_v1;
@@ -1660,6 +1706,7 @@ mod server_session_env_binding_set_v1;
 mod server_session_env_effective_get_v1;
 mod server_session_env_query_v1;
 mod server_session_env_unset_v1;
+mod server_session_input_v1;
 mod server_session_kill_v1;
 mod server_session_list_v1;
 mod server_session_metadata_get_v1;
@@ -1753,6 +1800,48 @@ impl ConnectionHandler {
             None => Err(metadata_refusal(
                 "not_found",
                 &format!("Agent '{agent_id}' not found"),
+            )),
+        }
+    }
+
+    /// Authorize and resolve one Session target for the Agent-relay capture
+    /// and input units (#4860).
+    ///
+    /// The Server splits the id it issued, requires a registered online Agent,
+    /// and relays the native Session name. The Agent alone enforces the
+    /// incarnation precondition, the active-pane identity and every Session
+    /// level rule; the Server never substitutes another target.
+    pub(super) async fn resolve_session_relay_target(
+        &mut self,
+        session_id: &str,
+    ) -> Result<(String, String), (String, String)> {
+        if !self.authenticated_client {
+            return Err(("unauthorized".to_string(), "Not authenticated".to_string()));
+        }
+        let Some((agent_id, session_name)) = session_id.split_once(':') else {
+            return Err((
+                "invalid".to_string(),
+                "Invalid session_id format. Expected 'agent_id:session_name'".to_string(),
+            ));
+        };
+        if agent_id.is_empty() || session_name.is_empty() {
+            return Err((
+                "invalid".to_string(),
+                "Invalid session_id format. Expected 'agent_id:session_name'".to_string(),
+            ));
+        }
+
+        match self.agent_registry.get(agent_id).await {
+            Some(agent) if agent.status == AgentStatus::Online => {
+                Ok((agent_id.to_string(), session_name.to_string()))
+            }
+            Some(_) => Err((
+                "unavailable".to_string(),
+                format!("Agent '{agent_id}' is offline"),
+            )),
+            None => Err((
+                "not_found".to_string(),
+                format!("Agent '{agent_id}' not found"),
             )),
         }
     }

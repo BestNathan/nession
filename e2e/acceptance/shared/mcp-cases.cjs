@@ -22,12 +22,22 @@ const root = path.resolve(__dirname, '../../..');
 /// a private socket and state home keeps the two runtimes from sharing one
 /// tmux server and one identity directory (the documented Case isolation in
 /// `e2e/README.md`).
-function isolatedTmuxEnv(prefix = 'nession-565-case') {
+///
+/// macOS caps Unix domain socket paths (`SUN_LEN`) at 103 bytes. When
+/// `os.tmpdir()` (often overridden to a deep runner path in CI) would push
+/// `<dir>/tmux.sock` past that limit, place the private socket directory under
+/// `/tmp` with a short prefix while keeping `NESSION_HOME` under `os.tmpdir()`.
+function isolatedTmuxEnv(prefix = 'nession-case') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix + '-'));
   const home = path.join(dir, 'home');
   fs.mkdirSync(home, { recursive: true });
+  let sockPath = path.join(dir, 'tmux.sock');
+  if (sockPath.length > 96) {
+    const shortDir = fs.mkdtempSync(path.join('/tmp', 'ns-'));
+    sockPath = path.join(shortDir, 't.sock');
+  }
   return {
-    NESSION_TMUX_SOCKET: path.join(dir, 'tmux.sock'),
+    NESSION_TMUX_SOCKET: sockPath,
     NESSION_HOME: home,
   };
 }
@@ -76,20 +86,6 @@ function assertRan(output, names) {
 
 function read(relativePath) {
   return fs.readFileSync(path.join(root, relativePath), 'utf8');
-}
-
-/**
- * A private tmux server and state home for a Case's crate tests.
- *
- * The Acceptance batch keeps a full-stack runtime on one tmux socket. A test
- * that starts another Agent must not borrow it, or the Agent's instance
- * identity and the runtime's Sessions collide.
- */
-function isolatedTmuxEnv(prefix = 'nession-3264-case') {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix + '-'));
-  const home = path.join(dir, 'home');
-  fs.mkdirSync(home, { recursive: true });
-  return { NESSION_TMUX_SOCKET: path.join(dir, 'tmux.sock'), NESSION_HOME: home };
 }
 
 /**

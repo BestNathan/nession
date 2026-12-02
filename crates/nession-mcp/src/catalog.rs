@@ -39,6 +39,8 @@ use rmcp::model::Tool;
 use serde_json::{Map, Value};
 use tracing::warn;
 
+use crate::canonical::{declares_agent_id, missing_routing_envelope};
+
 use crate::error::ToolError;
 use crate::provider::McpToolProvider;
 use crate::registry::{RegistryError, ToolRegistry};
@@ -150,69 +152,6 @@ pub enum CatalogError {
     },
 }
 
-/// Whether a contributed Tool's argument schema can carry an owning Agent.
-///
-/// The Server and every standalone host route a contributed call by an
-/// explicit `agent_id`; a Tool whose schema has no such field could be
-/// advertised but never routed. A per-Agent Tool (#4767 default) additionally
-/// requires it, because omitting it has no defined meaning; a resource-search
-/// or resource-list Tool declares it optionally, and the routing host injects
-/// one candidate Agent per call.
-fn declares_agent_id(schema: &Value, required: bool) -> bool {
-    let typed = schema
-        .get("properties")
-        .and_then(Value::as_object)
-        .and_then(|properties| properties.get("agent_id"))
-        .and_then(Value::as_object)
-        .and_then(|property| property.get("type"))
-        .is_some_and(|ty| match ty {
-            Value::String(name) => name == "string",
-            // `Option<String>` is emitted as a nullable type union by the
-            // schema generator; it still carries a string argument when set.
-            Value::Array(names) => names.iter().any(|name| name.as_str() == Some("string")),
-            _ => false,
-        });
-    if !typed {
-        return false;
-    }
-    if !required {
-        return true;
-    }
-    schema
-        .get("required")
-        .and_then(Value::as_array)
-        .is_some_and(|required| required.iter().any(|field| field == "agent_id"))
-}
-
-/// The first routing-envelope field a resource-routed descriptor cannot carry.
-///
-/// The routing merge constructs/embeds these provider-neutral fields; an
-/// output schema that closes `additionalProperties` without declaring them
-/// would make the merge violate the Tool's own advertised contract.
-fn missing_routing_envelope(schema: &Value, routing: McpToolRouting) -> Option<&'static str> {
-    if routing == McpToolRouting::Agent {
-        return None;
-    }
-    let properties = schema.get("properties").and_then(Value::as_object);
-    let closed = schema.get("additionalProperties").and_then(Value::as_bool) == Some(false);
-    let declares =
-        |field: &str| properties.is_some_and(|properties| properties.get(field).is_some());
-    if !declares("state") {
-        return Some("state");
-    }
-    if !closed {
-        // Open output schemas may carry the merge fields even when they are
-        // not declared; the state field above is the only universal one.
-        return None;
-    }
-    let required: &[&'static str] = match routing {
-        McpToolRouting::Agent => return None,
-        McpToolRouting::ResourceSearch => &["candidates", "coverage"],
-        McpToolRouting::ResourceList => &["items", "next_cursor", "has_more", "coverage"],
-    };
-    required.iter().copied().find(|field| !declares(field))
-}
-
 /// One immutable generation of the advertised Tool catalog.
 pub struct CatalogSnapshot {
     revision: u64,
@@ -286,6 +225,16 @@ impl CatalogSnapshot {
         arguments: Option<Map<String, Value>>,
     ) -> Result<Value, ToolError> {
         self.registry.call(context, name, arguments).await
+    }
+
+    /// Invoke one Tool and keep its full reply, including native content.
+    pub async fn call_reply(
+        &self,
+        context: &ToolContext,
+        name: &str,
+        arguments: Option<Map<String, Value>>,
+    ) -> Result<crate::tool::ToolReply, ToolError> {
+        self.registry.call_reply(context, name, arguments).await
     }
 }
 
@@ -441,6 +390,37 @@ impl McpCatalog {
         };
         let revision = self.snapshot().revision().saturating_add(1);
         let snapshot = Arc::new(build_snapshot(&self.baseline, providers, revision)?);
+        let mut current = match self.current.write() {
+            Ok(current) => current,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        *current = Arc::clone(&snapshot);
+        Ok(snapshot)
+    }
+
+    /// Rebuild exactly like [`Self::reconfigure`], but keep the current
+    /// generation when nothing public changed.
+    ///
+    /// `#4825` split *capability evidence* from the *public catalog*: an Agent
+    /// re-registration, a reconnect or a compatibility-only re-evaluation may
+    /// update routing status without changing any advertised Tool or Skill.
+    /// Such an update must not advance the revision, because a client treats a
+    /// revision change as `tools/list_changed`. A real change still swaps
+    /// atomically and advances the revision exactly once.
+    pub fn reconfigure_if_changed(
+        &self,
+        providers: &[Arc<dyn McpToolProvider>],
+    ) -> Result<Arc<CatalogSnapshot>, CatalogError> {
+        let _update = match self.update.lock() {
+            Ok(update) => update,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        let current = self.snapshot();
+        let revision = current.revision().saturating_add(1);
+        let snapshot = Arc::new(build_snapshot(&self.baseline, providers, revision)?);
+        if snapshot.contributions == current.contributions && snapshot.skills == current.skills {
+            return Ok(current);
+        }
         let mut current = match self.current.write() {
             Ok(current) => current,
             Err(poisoned) => poisoned.into_inner(),

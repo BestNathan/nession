@@ -156,6 +156,12 @@ server_routes!(handler, msg, payload;
     // land on one key — see `session_by_parts` / `session_by_id`.
     "server.session.create" => "server.session.create" => 1 => Key(session_by_parts(payload)) => handler.handle_client_session_create(msg).await,
     "server.session.kill" => "server.session.kill" => 1 => Key(session_by_id(payload)) => handler.handle_client_session_kill(msg).await,
+    // Agent-owned observation and input (#4860). Capture is a read: it never
+    // attaches, resizes or takes the ControlLease, so it runs on the query
+    // lane. Input is a mutation of the Session's existing writer and shares
+    // the session's keyed lane with every other mutation.
+    "server.session.capture" => "server.session.capture" => 1 => Query => handler.handle_client_session_capture(msg).await,
+    "server.session.input" => "server.session.input" => 1 => Key(session_by_id(payload)) => handler.handle_client_session_input(msg).await,
     // Session-owned metadata (#2789). Both name one session by the same
     // `session_id` the rest of the Session family uses, so they share its key.
     "server.session.metadata.get" => "server.session.metadata.get" => 1 => Key(session_by_id(payload)) => handler.handle_client_session_metadata_get(msg).await,

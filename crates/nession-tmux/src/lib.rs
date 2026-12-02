@@ -38,8 +38,8 @@ pub use client::{
     TmuxClientError, TmuxEvent,
 };
 pub use ops::{
-    NewSession, NewSessionOutcome, NewWindow, NewWindowOutcome, PaneModeFlags, PaneSummary,
-    SessionIdentitySummary, SessionSummary, TmuxOps,
+    NewSession, NewSessionOutcome, NewWindow, NewWindowOutcome, PaneModeFlags, PaneObservation,
+    PaneSummary, SessionIdentitySummary, SessionSummary, TmuxOps,
 };
 pub use parser::{parse_control_line, parse_control_line_bytes, ControlMessage};
 pub use process::{heal_stale_socket, TmuxCommand};

@@ -125,6 +125,10 @@ and no second "get result" Tool to poll.
   this once"; report the boundary instead.
 - Do not treat `unknown`, `absent` or `cannot_observe` as `idle`, `not_running` or
   `installed`. Those are different claims with different repairs.
+- Do not retry an `unsupported` target unchanged. `tool_contract_incompatible`
+  means that Agent serves a different contract; upgrade it or address a
+  compatible Agent. A retry cannot make the same target compatible, and a
+  `not_found`/`unavailable` coverage gap must not be read as absence.
 
 ## Read next
 
@@ -146,7 +150,7 @@ Read in this repository: `crates/nession-claude-code/src/control.rs`,
 `crates/nession-server/src/server/mcp.rs`, `crates/nession-mcp/src/tools/nession_agent_kill_session.rs`,
 `docs/architecture/mcp.md`, `docs/architecture/claude-agent-view.md`.
 
-Workspace version 1.1.0 (`Cargo.toml`); latest release tag `v1.1.0`. Refusal sentences
+Workspace version 1.2.0 (`Cargo.toml`); latest release tag `v1.2.0`. Refusal sentences
 are quoted verbatim from that build; a deployed endpoint may word a detail
 differently, so treat the `kind` and the typed state fields — not the prose — as the
 contract.

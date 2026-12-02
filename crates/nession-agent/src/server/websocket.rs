@@ -219,6 +219,10 @@ pub mod msg_types {
     pub const SESSION_CREATE: &str = "agent.session.create";
     pub const SESSION_KILL: &str = "agent.session.kill";
     pub const SESSION_CAPTURE_PREVIEW: &str = "agent.session.capture-preview";
+    /// One active-pane snapshot (#4860).
+    pub const SESSION_CAPTURE: &str = "agent.session.capture";
+    /// One validated literal input batch (#4860).
+    pub const SESSION_INPUT: &str = "agent.session.input";
     pub const SESSION_METADATA_GET: &str = "agent.session.metadata.get";
     pub const SESSION_METADATA_UPDATE: &str = "agent.session.metadata.update";
     pub const SESSION_METADATA_PATCH: &str = "agent.session.metadata.patch";
@@ -335,8 +339,9 @@ pub use nession_protocol::contracts::client::v1::{AuthResponsePayload, ClientAut
 // --- Session wire shapes, re-exported from the Protocol Kernel (#678) ---
 pub use nession_protocol::contracts::session::v1::{
     ClientAttachPayload, ClientAttachResponse, ClientDetachPayload, ClientDetachResponse,
-    SessionCapturePreviewPayload, SessionCapturePreviewResponse, SessionCreatePayload,
-    SessionCreateResponse, SessionInfo, SessionKillPayload, SessionKillResponse,
+    SessionCapturePayload, SessionCapturePreviewPayload, SessionCapturePreviewResponse,
+    SessionCaptureResponse, SessionCreatePayload, SessionCreateResponse, SessionInfo,
+    SessionInputPayload, SessionInputResponse, SessionKillPayload, SessionKillResponse,
     SessionListResponse, SessionMetadata, SessionMetadataGetPayload, SessionMetadataPatchPayload,
     SessionMetadataResponse, SessionMetadataUpdatePayload, WebAttachInfo, WebSessionAttachPayload,
     WebSessionCreatePayload, WebSessionCreateResponse, WebSessionInfo, WebSessionKillPayload,
@@ -1031,9 +1036,8 @@ pub struct AgentServerContext {
     ///
     /// Built by `runtime.rs` with the memory threshold applied and shared by
     /// every entrypoint — this listener, the central connection, the
-    /// heartbeat, the session watcher and the git invalidation watcher. A
-    /// second construction site would be a second, independently configured
-    /// owner of the same tmux server.
+    /// heartbeat and the session watcher. A second construction site would be
+    /// a second, independently configured owner of the same tmux server.
     pub tmux: Arc<SessionManager>,
     /// Session-owned metadata (#2789). One store per Agent process, shared by
     /// the P2P listener and the Server connection, so both paths serialize
@@ -2553,6 +2557,53 @@ p2p_routes! { ctx, msg_type, payload_value;
                     }
                 }
             }
+            "agent.session.capture" => "agent.session.capture" => 1 => P2pAccess::Authenticated => Query => {
+                let payload: SessionCapturePayload =
+                    match serde_json::from_value(payload_value) {
+                        Ok(p) => p,
+                        Err(e) => return ctx.err("parse_error", &e.to_string()),
+                    };
+                match crate::session::capture::capture(ctx.tmux, &payload).await {
+                    Ok(response) => serde_json::to_string(&make_response(
+                        ctx.id,
+                        msg_types::OK,
+                        response,
+                    ))
+                    .unwrap_or_default(),
+                    Err(error) => {
+                        let (kind, detail) =
+                            crate::session::metadata::error_kind_and_detail(&error);
+                        ctx.err(kind, &detail)
+                    }
+                }
+            }
+            "agent.session.input" => "agent.session.input" => 1 => P2pAccess::Authenticated => Key(session_by(payload_value)) => {
+                let payload: SessionInputPayload =
+                    match serde_json::from_value(payload_value) {
+                        Ok(p) => p,
+                        Err(e) => return ctx.err("parse_error", &e.to_string()),
+                    };
+                match crate::session::scoped_input::send_input(
+                    ctx.tmux,
+                    ctx.service,
+                    ctx.sessions,
+                    &payload,
+                )
+                .await
+                {
+                    Ok(receipt) => serde_json::to_string(&make_response(
+                        ctx.id,
+                        msg_types::OK,
+                        receipt,
+                    ))
+                    .unwrap_or_default(),
+                    Err(error) => {
+                        let (kind, detail) =
+                            crate::session::metadata::error_kind_and_detail(&error);
+                        ctx.err(kind, &detail)
+                    }
+                }
+            }
             "agent.session.metadata.get" => "agent.session.metadata.get" => 1 => P2pAccess::Authenticated => Key(session_by(payload_value)) => {
                 let payload: SessionMetadataGetPayload =
                     match serde_json::from_value(payload_value) {
@@ -4000,8 +4051,9 @@ p2p_routes! { ctx, msg_type, payload_value;
             // One Extension-contributed MCP Tool call on the direct P2P
             // surface (#3778). Same owner rules as the Server-relayed route:
             // the named Agent must be this one, the Tool must be advertised by
-            // this Agent's composed catalog, and execution uses the same
-            // context its embedded MCP endpoint uses.
+            // this Agent's composed catalog, and an explicitly expected
+            // contract must match before the handler runs. Both surfaces share
+            // that admission sequence in `crate::mcp_call` (#4825).
             "agent.mcp.tool.call" => "agent.mcp.tool.call" => 1 => P2pAccess::Authenticated => Query => {
                 let call: McpToolCallPayload = match serde_json::from_value(payload_value) {
                     Ok(call) => call,
@@ -4009,46 +4061,13 @@ p2p_routes! { ctx, msg_type, payload_value;
                 };
                 let reply = match (ctx.mcp_catalog, ctx.mcp_tool_context) {
                     (Some(catalog), Some(context)) => {
-                        if call.agent_id != ctx.agent_id {
-                            McpToolCallReply::failure(
-                                "invalid_argument",
-                                format!(
-                                    "this Agent is '{}', not '{}'",
-                                    ctx.agent_id, call.agent_id
-                                ),
-                            )
-                        } else {
-                            let snapshot = catalog.snapshot();
-                            if !snapshot
-                                .contributions()
-                                .iter()
-                                .any(|tool| tool.name == call.tool)
-                            {
-                                McpToolCallReply::failure(
-                                    "not_found",
-                                    format!(
-                                        "this Agent does not advertise contributed Tool `{}`",
-                                        call.tool
-                                    ),
-                                )
-                            } else {
-                                match call.arguments.as_object().cloned() {
-                                    Some(arguments) => {
-                                        match snapshot.call(context, &call.tool, Some(arguments)).await {
-                                            Ok(value) => McpToolCallReply::success(value),
-                                            Err(error) => McpToolCallReply::failure(
-                                                error.kind.as_str(),
-                                                error.message,
-                                            ),
-                                        }
-                                    }
-                                    None => McpToolCallReply::failure(
-                                        "invalid_argument",
-                                        "`arguments` must be an object",
-                                    ),
-                                }
-                            }
-                        }
+                        crate::mcp_call::execute_contributed_tool(
+                            catalog,
+                            context,
+                            ctx.agent_id,
+                            &call,
+                        )
+                        .await
                     }
                     _ => McpToolCallReply::failure(
                         "unavailable",
@@ -4171,8 +4190,11 @@ impl AgentServer {
                 default_working_dir: &self.default_working_dir,
                 terminal_cols: self.terminal_cols,
             },
-            Arc::clone(&self.tmux_manager),
-            Arc::clone(&self.sessions),
+            crate::server::mcp::SessionRuntime {
+                tmux: Arc::clone(&self.tmux_manager),
+                sessions: Arc::clone(&self.sessions),
+                service: Arc::clone(&self.service),
+            },
             Arc::clone(&self.mutations),
             Arc::clone(&self.session_metadata),
             tool_providers,
@@ -4205,6 +4227,13 @@ impl AgentServer {
     /// The Tool context the composed catalog's handlers receive.
     pub fn mcp_tool_context(&self) -> Option<Arc<nession_mcp::ToolContext>> {
         self.mcp.as_ref().map(|service| service.tool_context())
+    }
+
+    /// The Session runtime this listener owns (#4860): the same registry and
+    /// attach service the P2P listener serves, for the central connection to
+    /// reuse instead of constructing a second path to tmux.
+    pub fn session_runtime(&self) -> (Arc<SessionRegistry>, Arc<SessionService>) {
+        (Arc::clone(&self.sessions), Arc::clone(&self.service))
     }
 
     /// Start accepting connections. Returns a [`ServerHandle`] that can be
@@ -8393,6 +8422,7 @@ mod tests {
                     backend: Arc::clone(&backend),
                     terminal_cols: 80,
                     peers: vec![peer],
+                    scoped_participants: Vec::new(),
                     control,
                     stream: session_terminal::SessionStreamState::new(),
                     input: session_terminal::SessionInputState::new(),
@@ -8576,6 +8606,8 @@ mod tests {
         msg_types::SESSION_CREATE,
         msg_types::SESSION_KILL,
         msg_types::SESSION_CAPTURE_PREVIEW,
+        msg_types::SESSION_CAPTURE,
+        msg_types::SESSION_INPUT,
         msg_types::SESSION_METADATA_GET,
         msg_types::SESSION_METADATA_UPDATE,
         msg_types::SESSION_METADATA_PATCH,

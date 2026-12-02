@@ -35,6 +35,29 @@ describe('formatRelativeTime', () => {
     const iso = new Date().toISOString();
     expect(formatRelativeTime(iso)).toBe('刚刚');
   });
+
+  it('holds 刚刚 through the last millisecond before the first whole second', () => {
+    // The production contract is `Math.floor(diff / 1000) < 1`: zero elapsed
+    // and every sub-second value read as just now, never as `0s ago`.
+    const now = Date.now();
+    expect(formatRelativeTime(new Date(now).toISOString())).toBe('刚刚');
+    expect(formatRelativeTime(new Date(now - 1).toISOString())).toBe('刚刚');
+    expect(formatRelativeTime(new Date(now - 999).toISOString())).toBe('刚刚');
+  });
+
+  it('starts counting at the first whole second and keeps flooring', () => {
+    // The boundary #4837 crossed: 999ms is still just now, 1000ms is `1s ago`.
+    const now = Date.now();
+    expect(formatRelativeTime(new Date(now - 1000).toISOString())).toBe('1s ago');
+    expect(formatRelativeTime(new Date(now - 1999).toISOString())).toBe('1s ago');
+    expect(formatRelativeTime(new Date(now - 2000).toISOString())).toBe('2s ago');
+  });
+
+  it('moves from seconds to minutes at the 60-second boundary', () => {
+    const now = Date.now();
+    expect(formatRelativeTime(new Date(now - 59_000).toISOString())).toBe('59s ago');
+    expect(formatRelativeTime(new Date(now - 60_000).toISOString())).toBe('1m ago');
+  });
 });
 
 describe('formatAbsoluteTime', () => {

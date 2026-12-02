@@ -32,13 +32,13 @@ use nession_protocol::contracts::sandbox::v1::SandboxPolicy;
 use nession_protocol::contracts::server::v1::{ServerInfoRequest, ServerInfoResponse};
 use nession_protocol::contracts::session::v1::{
     ClientRelayBeginPayload, ClientSessionAttachPayload, ClientSessionAttachReply,
-    ClientSessionCapturePreviewPayload, ClientSessionCreatePayload,
+    ClientSessionCapturePayload, ClientSessionCapturePreviewPayload, ClientSessionCreatePayload,
     ClientSessionCreateResponsePayload, ClientSessionEnvBindingGetPayload,
     ClientSessionEnvBindingReapplyPayload, ClientSessionEnvBindingResponsePayload,
-    ClientSessionEnvBindingSetPayload, ClientSessionKillPayload, ClientSessionKillResponsePayload,
-    ServerSessionListPayload, ServerSessionListReply, SessionInitialMetadata,
-    SessionMetadataResponse, SessionRef, WebSessionMetadataGetPayload,
-    WebSessionMetadataPatchPayload,
+    ClientSessionEnvBindingSetPayload, ClientSessionInputPayload, ClientSessionKillPayload,
+    ClientSessionKillResponsePayload, ServerSessionListPayload, ServerSessionListReply,
+    SessionInitialMetadata, SessionMetadataResponse, SessionRef, WebSessionCaptureResponse,
+    WebSessionInputResponse, WebSessionMetadataGetPayload, WebSessionMetadataPatchPayload,
 };
 use nession_protocol::Message;
 
@@ -121,6 +121,14 @@ impl UnitRequest for ClientSessionKillPayload {
     type Reply = ClientSessionKillResponsePayload;
 }
 
+impl UnitRequest for ClientSessionCapturePayload {
+    type Reply = WebSessionCaptureResponse;
+}
+
+impl UnitRequest for ClientSessionInputPayload {
+    type Reply = WebSessionInputResponse;
+}
+
 impl UnitRequest for ServerInfoRequest {
     type Reply = ServerInfoResponse;
 }
@@ -169,6 +177,17 @@ impl UnitRequest for ClientAgentDeletePayload {
 /// Not a field on `ClientConfig`: this is a property of what the unit does, not
 /// a preference, and the default there is the one for units that answer promptly.
 const SESSION_CREATE_TIMEOUT: Duration = Duration::from_secs(35);
+
+/// How long a capture waits for the Server's relayed Agent answer.
+///
+/// The Server bounds its own relay at 15 seconds; the client's bound leaves
+/// headroom so the Server's classified refusal, not a local transport timeout,
+/// is the answer.
+const SESSION_CAPTURE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// How long a Server-relayed input batch waits, matching the create's rule:
+/// longer than the Server's 30-second relay bound (#4860).
+const SESSION_INPUT_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// How long `relay.begin` waits for the Server's positive receipt.
 ///
@@ -662,6 +681,37 @@ impl ClientConnection {
             .await
     }
 
+    /// `server.session.capture` — one Session's Agent-owned snapshot (#4860).
+    ///
+    /// The Server authorizes the Session target and relays the typed request to
+    /// the owning Agent; its reply is the Agent's snapshot, including the PNG
+    /// bytes on the Protocol wire.
+    pub async fn capture_session(
+        &mut self,
+        payload: ClientSessionCapturePayload,
+    ) -> Result<WebSessionCaptureResponse, ClientError> {
+        self.request_within(
+            proto_msg(wire::SERVER_SESSION_CAPTURE, payload),
+            SESSION_CAPTURE_TIMEOUT,
+        )
+        .await
+    }
+
+    /// `server.session.input` — one validated literal input batch (#4860).
+    ///
+    /// The Server authorizes the Session target and relays the typed batch to
+    /// the Agent that owns the Session writer.
+    pub async fn input_session(
+        &mut self,
+        payload: ClientSessionInputPayload,
+    ) -> Result<WebSessionInputResponse, ClientError> {
+        self.request_within(
+            proto_msg(wire::SERVER_SESSION_INPUT, payload),
+            SESSION_INPUT_TIMEOUT,
+        )
+        .await
+    }
+
     /// `server.session.capture-preview` — read-only scrollback capture.
     ///
     /// The reply is returned whole because its two arms are not one declared
@@ -779,6 +829,7 @@ impl ClientConnection {
             McpToolCallPayload {
                 agent_id: agent_id.to_string(),
                 tool: tool.to_string(),
+                contract: None,
                 arguments,
             },
         ))

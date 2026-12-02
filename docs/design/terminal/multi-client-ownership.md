@@ -56,6 +56,31 @@ Nession is one interactive Session used **sequentially** across devices (PC → 
 
 Protocol direction (names not frozen): `terminal.control.acquire`, `terminal.control.release`, `terminal.control.changed` — Session-scoped, reconnect-safe, identical on P2P and relay.
 
+## MCP caller as a scoped participant (#4860)
+
+The Agent-owned MCP input Tool is one more writer under this same lease, not a
+second input authority:
+
+- `nession_agent_session_input` joins the Session's existing runtime as an
+  authenticated **scoped participant** and writes each action through
+  `SessionRegistry::write_scoped`, which re-checks the stream epoch and the
+  caller's lease generation immediately before the backend write. It never uses
+  tmux `send-keys` around attached clients and never creates a second writer.
+- With another subscription holding the lease, the default is a `refused`
+  receipt. `take_control=true` uses the canonical acquisition, advances the
+  generation and fences the previous holder, exactly like a device takeover;
+  the Tool states no size, so the grid is never resized by an MCP caller.
+- With no peer attached, the Agent opens a temporary scoped attachment at the
+  observed geometry (the canonical participant lifecycle) and releases only the
+  generation it acquired when the batch ends. A concurrent replacement fences
+  the remaining actions; a backend that cannot establish authority refuses.
+- The **capture** Tool is a read-only Observer: it reads the active pane through
+  the SDK without attaching, resizing or acquiring the lease, so observing a
+  Session never displaces its Controller.
+
+The receipt's `applied`/`partial`/`refused`/`unknown` states describe bytes
+written to the PTY under this lease, not process or command success.
+
 ## Clipboard authority (#2598)
 
 Clipboard effects follow the **Controller role**, not attach:

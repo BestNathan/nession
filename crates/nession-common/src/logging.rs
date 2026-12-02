@@ -37,6 +37,15 @@ pub const SERVER_LOG_PREFIX: &str = "nession-server";
 pub const SERVICE_CAPTURE_STDOUT_FILE: &str = "launchd.out";
 pub const SERVICE_CAPTURE_STDERR_FILE: &str = "launchd.err";
 
+/// The MCP SDK target cap for persistent diagnostics (#4860).
+///
+/// `rmcp` logs full Tool arguments and results at DEBUG/TRACE, and a Session
+/// capture carries terminal screen contents while input carries literal text.
+/// The SDK target is therefore capped at INFO even when `RUST_LOG` asks for a
+/// broader level, so terminal content never reaches stdout or the rolling file
+/// logs. Nession's own audit events use their own targets and are unaffected.
+pub const MCP_SDK_LOG_CAP: &str = "rmcp=info";
+
 /// Size cap for each generated macOS managed-service capture file.
 ///
 /// Rotation happens at registration, the only moment this CLI can safely
@@ -306,9 +315,14 @@ pub fn init_logging(
     std::fs::create_dir_all(log_dir)?;
 
     // Build the env filter: RUST_LOG env var takes precedence, otherwise
-    // use the configured level.
+    // use the configured level. The MCP SDK cap is appended last so it wins
+    // even for an explicitly broad `rmcp=debug` directive (#4860).
     let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new(&config.level));
+    let env_filter = match MCP_SDK_LOG_CAP.parse() {
+        Ok(cap) => env_filter.add_directive(cap),
+        Err(_) => env_filter,
+    };
 
     // File appender with rotation. Use the builder so we can set max_log_files
     // and let tracing-appender handle pruning of old log files.
@@ -348,6 +362,64 @@ pub fn init_logging(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::{Arc, Mutex};
+
+    /// A `MakeWriter` that keeps every formatted event in memory.
+    #[derive(Clone, Default)]
+    struct CapturedWriter(Arc<Mutex<Vec<u8>>>);
+
+    impl CapturedWriter {
+        fn lossy(&self) -> String {
+            String::from_utf8_lossy(&self.0.lock().expect("captured writer")).into_owned()
+        }
+    }
+
+    impl std::io::Write for CapturedWriter {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0
+                .lock()
+                .expect("captured writer")
+                .extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedWriter {
+        type Writer = CapturedWriter;
+
+        fn make_writer(&'a self) -> Self::Writer {
+            self.clone()
+        }
+    }
+
+    /// #4860: the MCP SDK logs full Tool arguments and results below INFO, so
+    /// the shipped cap must hold even when the default level is `trace`.
+    #[test]
+    fn the_mcp_sdk_log_cap_holds_even_at_trace() {
+        let captured = CapturedWriter::default();
+        let filter = tracing_subscriber::EnvFilter::new("trace");
+        let filter = filter.add_directive(MCP_SDK_LOG_CAP.parse().expect("valid cap directive"));
+        let subscriber = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_writer(captured.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::debug!(target: "rmcp::service", "SECRET-TERMINAL-PAYLOAD");
+            tracing::info!(target: "rmcp::service", "tool completed");
+            tracing::debug!(target: "nession_agent::session", "own-diagnostic");
+        });
+        let written = captured.lossy();
+        assert!(
+            !written.contains("SECRET-TERMINAL-PAYLOAD"),
+            "the MCP SDK payload reached diagnostics: {written}"
+        );
+        assert!(written.contains("tool completed"), "{written}");
+        assert!(written.contains("own-diagnostic"), "{written}");
+    }
 
     #[test]
     fn test_logging_config_defaults() {

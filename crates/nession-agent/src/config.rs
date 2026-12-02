@@ -410,6 +410,70 @@ impl Default for SandboxConfig {
     }
 }
 
+/// The Git capability's execution budget (#4456).
+///
+/// These are per-Agent safety bounds, not product promises: one busy browser
+/// must not make the Agent spawn an unbounded number of `git` children, and one
+/// slow repository must not pin an operation forever. A read and a mutation
+/// each get one absolute deadline that includes queueing and every subprocess.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GitConfig {
+    /// Maximum simultaneous git child processes on this Agent.
+    pub max_child_processes: usize,
+    /// Maximum simultaneous reads for one resolved execution/worktree.
+    pub max_reads_per_worktree: usize,
+    /// Maximum admitted Git operations (reads plus mutations) at once.
+    pub max_outstanding_operations: usize,
+    /// Absolute local-read deadline in milliseconds, queue included.
+    pub read_deadline_ms: u64,
+    /// Absolute mutation deadline in milliseconds, queue included.
+    pub mutation_deadline_ms: u64,
+}
+
+impl Default for GitConfig {
+    fn default() -> Self {
+        Self {
+            max_child_processes: 8,
+            max_reads_per_worktree: 2,
+            max_outstanding_operations: 32,
+            read_deadline_ms: 10_000,
+            mutation_deadline_ms: 30_000,
+        }
+    }
+}
+
+impl GitConfig {
+    /// The runtime limits, with every value checked as a usable bound.
+    pub fn execution_limits(&self) -> nession_git::GitExecutionLimits {
+        nession_git::GitExecutionLimits {
+            max_child_processes: self.max_child_processes,
+            max_reads_per_worktree: self.max_reads_per_worktree,
+            max_outstanding_operations: self.max_outstanding_operations,
+            read_deadline: std::time::Duration::from_millis(self.read_deadline_ms),
+            mutation_deadline: std::time::Duration::from_millis(self.mutation_deadline_ms),
+        }
+        .normalized()
+    }
+
+    /// Refuse a configuration that cannot bound anything.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        if self.max_child_processes == 0
+            || self.max_reads_per_worktree == 0
+            || self.max_outstanding_operations == 0
+        {
+            anyhow::bail!(
+                "[git] limits must be positive: max_child_processes, max_reads_per_worktree and \
+                 max_outstanding_operations cannot be zero"
+            );
+        }
+        if self.read_deadline_ms == 0 || self.mutation_deadline_ms == 0 {
+            anyhow::bail!("[git] deadlines must be positive milliseconds");
+        }
+        Ok(())
+    }
+}
+
 /// The opt-in Agent-hosted read-only OCI Registry capability (#4090).
 ///
 /// Disabled by default: an Agent never advertises its private local CAS unless
@@ -423,7 +487,22 @@ pub struct AgentRegistryConfig {
     pub enabled: bool,
 }
 
-/// Session Environment Binding observation policy (#4711).
+/// Explicit operator policy for the Agent's zsh user-configuration origin (#4800).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ZshOriginMode {
+    /// Resolve automatically: clean host launch, then owner-verified Agent
+    /// durable provenance record, then bounded one-time legacy recovery.
+    #[default]
+    Auto,
+    /// Symbolic default home: always resolve against each Session's final
+    /// effective target `HOME` instead of pinning a previous Session's home.
+    DefaultHome,
+    /// Explicit absolute non-managed directory named by `zsh_zdotdir`.
+    ExplicitDirectory,
+}
+
+/// Session Environment Binding observation and shell baseline policy (#4711, #4800).
 ///
 /// The effective-environment observation is value-free by default. An operator
 /// may explicitly allow an exact key name whose observed value is safe to
@@ -436,6 +515,54 @@ pub struct SessionEnvConfig {
     /// Exact environment-variable names whose applied values may be displayed.
     #[serde(default)]
     pub value_allowlist: Vec<String>,
+    /// Explicit zsh user-configuration origin policy (#4800).
+    #[serde(default)]
+    pub zsh_origin: ZshOriginMode,
+    /// Explicit absolute user zsh configuration directory when
+    /// `zsh_origin = "explicit_directory"` (#4800).
+    #[serde(default)]
+    pub zsh_zdotdir: Option<String>,
+}
+
+impl SessionEnvConfig {
+    /// Validate the `[session_env]` table before the runtime starts.
+    pub fn validate(&self) -> anyhow::Result<()> {
+        match self.zsh_origin {
+            ZshOriginMode::ExplicitDirectory => {
+                let raw = self.zsh_zdotdir.as_deref().map(str::trim).unwrap_or("");
+                if raw.is_empty() {
+                    anyhow::bail!(
+                        "session_env.zsh_zdotdir is required when session_env.zsh_origin = \"explicit_directory\""
+                    );
+                }
+                if raw.chars().any(char::is_control) {
+                    anyhow::bail!("session_env.zsh_zdotdir contains control characters");
+                }
+                let path = Path::new(raw);
+                if !path.is_absolute() {
+                    anyhow::bail!("session_env.zsh_zdotdir must be an absolute path");
+                }
+                if path
+                    .components()
+                    .any(|component| matches!(component, std::path::Component::ParentDir))
+                {
+                    anyhow::bail!("session_env.zsh_zdotdir must not contain '..'");
+                }
+            }
+            ZshOriginMode::Auto | ZshOriginMode::DefaultHome => {
+                if self
+                    .zsh_zdotdir
+                    .as_deref()
+                    .is_some_and(|value| !value.trim().is_empty())
+                {
+                    anyhow::bail!(
+                        "session_env.zsh_zdotdir is only valid when session_env.zsh_origin = \"explicit_directory\""
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Agent configuration loaded from a TOML file.
@@ -601,6 +728,9 @@ pub struct AgentConfig {
     /// Session Environment observation policy (#4711).
     #[serde(default)]
     pub session_env: SessionEnvConfig,
+    /// Git capability execution budget (#4456).
+    #[serde(default)]
+    pub git: GitConfig,
 }
 
 impl Default for AgentConfig {
@@ -640,6 +770,7 @@ impl Default for AgentConfig {
             mcp: McpConfig::default(),
             registry: AgentRegistryConfig::default(),
             session_env: SessionEnvConfig::default(),
+            git: GitConfig::default(),
         }
     }
 }
@@ -687,6 +818,8 @@ impl AgentConfig {
         validate_terminal_cols(self.terminal_cols).map_err(anyhow::Error::msg)?;
         self.erofs.validate()?;
         self.tmux.discovery.validate()?;
+        self.git.validate()?;
+        self.session_env.validate()?;
         // Advertised endpoints are returned to clients verbatim during attach
         // (#4588). Refuse a non-WebSocket scheme or a hostless/credentialed URL
         // before the runtime starts, so a misconfiguration cannot downgrade the
@@ -1500,5 +1633,53 @@ mod erofs_tests {
         assert!(config
             .effective_erofs_storage_dir_from(Some("relative-home"))
             .is_err());
+    }
+
+    #[test]
+    fn the_git_execution_budget_has_documented_defaults() {
+        let limits = AgentConfig::default().git.execution_limits();
+        assert_eq!(limits.max_child_processes, 8);
+        assert_eq!(limits.max_reads_per_worktree, 2);
+        assert_eq!(limits.max_outstanding_operations, 32);
+        assert_eq!(limits.read_deadline, std::time::Duration::from_secs(10));
+        assert_eq!(limits.mutation_deadline, std::time::Duration::from_secs(30));
+    }
+
+    #[test]
+    fn the_git_execution_budget_is_configurable_from_toml() {
+        let config: AgentConfig = toml::from_str(
+            r#"
+            server_url = "ws://localhost:8443"
+            auth_token = ""
+
+            [git]
+            max_child_processes = 3
+            max_reads_per_worktree = 1
+            max_outstanding_operations = 7
+            read_deadline_ms = 1500
+            mutation_deadline_ms = 4500
+            "#,
+        )
+        .expect("the [git] section parses");
+        let limits = config.git.execution_limits();
+        assert_eq!(limits.max_child_processes, 3);
+        assert_eq!(limits.max_reads_per_worktree, 1);
+        assert_eq!(limits.max_outstanding_operations, 7);
+        assert_eq!(limits.read_deadline, std::time::Duration::from_millis(1500));
+        assert_eq!(
+            limits.mutation_deadline,
+            std::time::Duration::from_millis(4500)
+        );
+        assert!(config.validate().is_ok());
+    }
+
+    #[test]
+    fn a_zero_git_budget_is_refused_instead_of_disabling_git() {
+        let mut config = AgentConfig::default();
+        config.git.max_child_processes = 0;
+        assert!(config.validate().is_err());
+        config.git.max_child_processes = 1;
+        config.git.read_deadline_ms = 0;
+        assert!(config.validate().is_err());
     }
 }

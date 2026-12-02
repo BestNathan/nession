@@ -22,7 +22,8 @@ use nession_mcp::tools::nession_agent_create_session::SessionCreatedOutput;
 use nession_mcp::tools::nession_agent_list_sessions::SessionListOutput;
 use nession_mcp::{McpService, ServiceConfig};
 use nession_protocol::contracts::session::v1::{
-    SessionInitialMetadata, SessionKillResponse, SessionListResponse, SessionMetadataPatchPayload,
+    SessionCapturePayload, SessionCaptureResponse, SessionInitialMetadata, SessionInputPayload,
+    SessionInputResponse, SessionKillResponse, SessionListResponse, SessionMetadataPatchPayload,
     SessionMetadataResponse, SessionRef,
 };
 
@@ -35,6 +36,7 @@ use crate::session::metadata::{
     attach_session_summaries, error_kind_and_detail, SessionMetadataSnapshot, SessionMetadataStore,
 };
 use crate::session::registry::SessionRegistry;
+use crate::session::service::SessionService;
 use crate::tmux::manager::{InitialSessionMetadata, SessionBindingInput, SessionManager};
 use nession_runtime::lane::{AdmitError, KeyedLane};
 
@@ -55,6 +57,16 @@ pub(crate) struct McpHost<'a> {
     pub terminal_cols: u16,
 }
 
+/// The Agent runtime's long-lived session services an MCP mount reuses.
+///
+/// Bundled so the mount signature describes the runtime it shares rather than
+/// one parameter per service the endpoint happens to need today.
+pub(crate) struct SessionRuntime {
+    pub tmux: Arc<SessionManager>,
+    pub sessions: Arc<SessionRegistry>,
+    pub service: Arc<SessionService>,
+}
+
 /// Build the Agent-hosted MCP service when `[mcp] enabled = true`.
 ///
 /// `tool_providers` is the runtime's explicit Extension composition (#3778):
@@ -62,8 +74,7 @@ pub(crate) struct McpHost<'a> {
 /// shared catalog owns validation and generation swaps.
 pub(crate) fn build(
     host: McpHost<'_>,
-    tmux: Arc<SessionManager>,
-    sessions: Arc<SessionRegistry>,
+    runtime: SessionRuntime,
     mutations: Arc<KeyedLane<ResourceKey>>,
     session_metadata: Arc<SessionMetadataStore>,
     tool_providers: Vec<Arc<dyn McpToolProvider>>,
@@ -76,6 +87,11 @@ pub(crate) fn build(
         default_working_dir,
         terminal_cols,
     } = host;
+    let SessionRuntime {
+        tmux,
+        sessions,
+        service,
+    } = runtime;
     if !config.mcp.enabled {
         return Ok(None);
     }
@@ -108,6 +124,7 @@ pub(crate) fn build(
         agent_id: agent_id.to_string(),
         tmux,
         sessions,
+        service,
         default_working_dir: default_working_dir.to_string(),
         terminal_cols,
         mutations,
@@ -138,6 +155,10 @@ struct AgentNodeBackend {
     agent_id: String,
     tmux: Arc<SessionManager>,
     sessions: Arc<SessionRegistry>,
+    /// The one service that attaches a Session writer (#4860). The embedded
+    /// endpoint reuses the same attach policy the P2P listener uses rather
+    /// than constructing a backend itself.
+    service: Arc<SessionService>,
     default_working_dir: String,
     terminal_cols: u16,
     /// The process's keyed mutation lane, shared with the P2P listener and the
@@ -353,6 +374,44 @@ impl NodeBackend for AgentNodeBackend {
         Ok(response)
     }
 
+    async fn capture_session(
+        &self,
+        agent_id: &str,
+        request: SessionCapturePayload,
+    ) -> Result<SessionCaptureResponse, ToolError> {
+        self.ensure_target(agent_id)?;
+        // Read-only: no keyed lane, no attachment, no ControlLease.
+        crate::session::capture::capture(&self.tmux, &request)
+            .await
+            .map_err(|error| {
+                let (kind, detail) = error_kind_and_detail(&error);
+                ToolError::new(ToolErrorKind::from_wire(kind), detail)
+            })
+    }
+
+    async fn input_session(
+        &self,
+        agent_id: &str,
+        request: SessionInputPayload,
+    ) -> Result<SessionInputResponse, ToolError> {
+        self.ensure_target(agent_id)?;
+        let tmux = Arc::clone(&self.tmux);
+        let sessions = Arc::clone(&self.sessions);
+        let service = Arc::clone(&self.service);
+        let session_name = request.name.clone();
+        self.run_keyed(&session_name, async move {
+            // The batch is validated, fenced and written inside the same
+            // keyed lane as every other mutation of this Session (#4860).
+            crate::session::scoped_input::send_input(&tmux, &service, &sessions, &request)
+                .await
+                .map_err(|error| {
+                    let (kind, detail) = error_kind_and_detail(&error);
+                    ToolError::new(ToolErrorKind::from_wire(kind), detail)
+                })
+        })
+        .await
+    }
+
     async fn get_session_metadata(
         &self,
         agent_id: &str,
@@ -506,6 +565,10 @@ mod routing_tests {
             agent_id: "agent-a".to_string(),
             tmux: Arc::clone(&tmux),
             sessions: Arc::new(SessionRegistry::new()),
+            service: Arc::new(crate::session::service::SessionService::new(
+                Arc::clone(&tmux),
+                crate::config::AttachMode::Plain,
+            )),
             default_working_dir: "/tmp".to_string(),
             terminal_cols: 80,
             mutations: crate::execution::mutation_scheduler(),

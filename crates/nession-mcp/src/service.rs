@@ -42,7 +42,7 @@ use rmcp::service::{Peer, RequestContext};
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 use rmcp::{ErrorData as McpError, RoleServer, ServerHandler};
-use serde_json::{json, Value};
+use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{broadcast, Semaphore};
 use tokio::time::timeout;
@@ -55,7 +55,7 @@ use crate::error::ToolError;
 use crate::http::PrefixedStream;
 use crate::protocol;
 use crate::provider::McpToolProvider;
-use crate::tool::{reply_is_error, ToolContext};
+use crate::tool::ToolContext;
 
 /// The exact response body type the rmcp Streamable HTTP service produces.
 type RmcpBody = BoxBody<Bytes, Infallible>;
@@ -558,16 +558,16 @@ impl ServerHandler for RegistryServer {
         let snapshot = self.catalog.snapshot();
         let outcome = timeout(
             self.tool_timeout,
-            snapshot.call(&self.context, &name, arguments),
+            snapshot.call_reply(&self.context, &name, arguments),
         )
         .await;
         drop(permit);
 
         Ok(CallToolResponse::Complete(match outcome {
             Ok(Ok(reply)) => {
-                let is_error = reply_is_error(&reply);
+                let is_error = reply.is_error;
                 info!(tool = %name, is_error, "MCP tool call completed");
-                tool_result(&reply)
+                tool_reply_result(&reply)
             }
             Ok(Err(error)) => {
                 warn!(tool = %name, kind = error.kind.as_str(), "MCP tool call failed");
@@ -769,26 +769,49 @@ fn execution_timeout(name: &str) -> ToolError {
 /// `structuredContent`: the output schema describes success only, and an error
 /// must not masquerade as a conforming success result. This is the same shape
 /// in every hosting mode.
-fn tool_result(value: &Value) -> CallToolResult {
-    let text = serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string());
-    let content = vec![ContentBlock::text(text)];
-    if reply_is_error(value) {
+#[cfg(test)]
+fn tool_result(value: &serde_json::Value) -> CallToolResult {
+    tool_reply_result(&crate::tool::ToolReply::from_value(value.clone()))
+}
+
+/// The stable `tools/call` result for a full owner reply.
+///
+/// The structured reply is rendered as pretty JSON in the first text block. A
+/// Tool that produced native content (a Session capture image) appends it as
+/// the MCP content block it is, never embedded in the JSON. A delivered
+/// refusal sets `isError` and carries no `structuredContent`; a success carries
+/// the exact structured value its `outputSchema` describes.
+fn tool_reply_result(reply: &crate::tool::ToolReply) -> CallToolResult {
+    let text = serde_json::to_string_pretty(&reply.structured)
+        .unwrap_or_else(|_| reply.structured.to_string());
+    let mut content = vec![ContentBlock::text(text)];
+    for extra in &reply.content {
+        match extra {
+            crate::tool::ToolContent::Text(text) => content.push(ContentBlock::text(text.clone())),
+            crate::tool::ToolContent::Image { data, mime_type } => {
+                content.push(ContentBlock::image(data.clone(), mime_type.clone()));
+            }
+        }
+    }
+    if reply.is_error {
         CallToolResult::error(content)
     } else {
         let mut result = CallToolResult::success(content);
-        result.structured_content = Some(value.clone());
+        result.structured_content = Some(reply.structured.clone());
         result
     }
 }
 
 /// The stable structured error shape for a tool-level failure.
 fn tool_error_result(error: &ToolError) -> CallToolResult {
-    let payload = json!({
-        "error": {
-            "kind": error.kind.as_str(),
-            "message": error.message,
-        }
+    let mut error_payload = json!({
+        "kind": error.kind.as_str(),
+        "message": error.message,
     });
+    if let (Some(reason), Some(object)) = (&error.reason, error_payload.as_object_mut()) {
+        object.insert("reason".to_string(), json!(reason));
+    }
+    let payload = json!({ "error": error_payload });
     let text = serde_json::to_string_pretty(&payload).unwrap_or_else(|_| error.message.clone());
     CallToolResult::error(vec![ContentBlock::text(text)])
 }
@@ -1119,7 +1142,7 @@ mod tests {
             other => panic!("unexpected content {other:?}"),
         };
         assert_eq!(
-            serde_json::from_str::<Value>(&text).expect("text is the same JSON"),
+            serde_json::from_str::<serde_json::Value>(&text).expect("text is the same JSON"),
             json!({ "agents": [] })
         );
 
@@ -1132,5 +1155,43 @@ mod tests {
             assert_eq!(result.is_error, Some(true), "{refusal}");
             assert_eq!(result.structured_content, None, "{refusal}");
         }
+    }
+
+    #[test]
+    fn native_image_and_text_blocks_ride_after_the_structured_text() {
+        let reply = crate::tool::ToolReply {
+            structured: json!({ "screen": "ok", "agent_id": "a" }),
+            content: vec![
+                crate::tool::ToolContent::Text("ok".to_string()),
+                crate::tool::ToolContent::Image {
+                    data: "iVBORw==".to_string(),
+                    mime_type: "image/png".to_string(),
+                },
+            ],
+            is_error: false,
+        };
+        let result = tool_reply_result(&reply);
+        assert_eq!(result.is_error, Some(false));
+        assert_eq!(
+            result.structured_content,
+            Some(json!({ "screen": "ok", "agent_id": "a" }))
+        );
+        assert_eq!(result.content.len(), 3, "JSON text, readable text, image");
+        match &result.content[2] {
+            ContentBlock::Image(image) => {
+                assert_eq!(image.data, "iVBORw==");
+                assert_eq!(image.mime_type, "image/png");
+            }
+            other => panic!("unexpected content {other:?}"),
+        }
+        // A delivered refusal keeps the JSON text but never structuredContent.
+        let refusal = crate::tool::ToolReply {
+            structured: json!({ "delivery": "refused" }),
+            content: Vec::new(),
+            is_error: true,
+        };
+        let result = tool_reply_result(&refusal);
+        assert_eq!(result.is_error, Some(true));
+        assert_eq!(result.structured_content, None);
     }
 }

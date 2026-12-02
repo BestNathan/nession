@@ -55,7 +55,16 @@ not evidence that it exists — read the advertised schema.
 
 The raw transcript Tool was removed. The Web/App raw inspector and the internal
 JSONL/Transcript Protocol Units still exist, but no MCP Tool exposes raw records,
-paths or subagent chunks.
+paths or subagent chunks. A current host also never re-publishes it for an older
+Agent that still announces it.
+
+The same five names are served by a current host even when some Agents in the
+cluster are older. The public definition is the capability owner's canonical
+contract, and each Agent target is evaluated per Tool: unchanged Tools keep
+working, while a changed input/output/routing is refused **on that target** with
+`kind: unsupported` and `reason: tool_contract_incompatible`. Upgrade that Agent
+or address a compatible one; registration order, reconnects and Server restarts
+do not change the per-Tool answer.
 
 Everything they cannot do is listed in `references/capability-boundaries.md`.
 Session lifecycle (create/kill), terminal attachment and keystrokes, files and
@@ -136,8 +145,8 @@ error. The two read Tools carry the same discipline in their own `state` field:
 - `ambiguous` means more than one authorized location (or Agent) answered for
   the same identity. Choose one explicitly; the Tool never picks.
 - `not_found` after a distributed search is authoritative only when
-  `coverage.complete` is true. If some Agents could not answer, the call reports
-  an incomplete search instead of a false absence.
+  `coverage.complete` is true. Otherwise the reply is a typed `unavailable`
+  answer carrying per-Agent `coverage` — never a false absence.
 - `unavailable` means the scope itself was out of reach — never an empty answer.
 
 An empty list under `ready` is a settled "there is nothing here".

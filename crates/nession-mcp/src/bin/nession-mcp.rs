@@ -73,6 +73,13 @@ async fn main() -> anyhow::Result<()> {
 fn init_logging() {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    // Terminal capture and input content must never reach diagnostics, even
+    // at `RUST_LOG=trace`: the MCP SDK logs full request/response payloads at
+    // DEBUG/TRACE (#4860). Nession's own audit events are unaffected.
+    let filter = match "rmcp=info".parse() {
+        Ok(cap) => filter.add_directive(cap),
+        Err(_) => filter,
+    };
     tracing_subscriber::fmt().with_env_filter(filter).init();
 }
 

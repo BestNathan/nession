@@ -459,6 +459,30 @@ pub fn units(cfg: &ts_rs::Config) -> Vec<Unit> {
         },
         Unit {
             owner: "git",
+            id: "git.diff",
+            version: 3,
+            wires: &["git.diff"],
+            decls: vec![
+                decl_of::<nession_git::protocol::diff::v3::DiffRequestV3>(cfg),
+                decl_of::<nession_git::protocol::diff::v3::DiffOkV3>(cfg),
+                decl_of::<nession_git::protocol::diff::v2::DiffSourceV2>(cfg),
+                decl_of::<nession_git::protocol::diff::v1::FileDiff>(cfg),
+                decl_of::<nession_git::protocol::GitSnapshotV1>(cfg),
+                decl_of::<nession_git::protocol::SessionTargetV1>(cfg),
+            ],
+            request: Some((
+                "DiffRequest",
+                nession_git::protocol::diff::v3::DiffRequestV3::inline,
+                schema_of::<nession_git::protocol::diff::v3::DiffRequestV3>,
+            )),
+            response: Some((
+                "DiffResponse",
+                nession_git::protocol::diff::v3::DiffResponseV3::inline,
+                schema_of::<nession_git::protocol::diff::v3::DiffResponseV3>,
+            )),
+        },
+        Unit {
+            owner: "git",
             id: "git.stage",
             version: 1,
             wires: &["git.stage"],
@@ -1229,9 +1253,10 @@ wires: &["server.agent.register"],
             id: "server.agent.git-invalidated",
             version: 1,
             wires: &["server.agent.git-invalidated"],
-            // One-way (#1008): the agent reports that a Session's git state may
-            // be stale; the server fans out `agent.git.invalidated` and answers
-            // nothing.
+            // Retired Agent input (#1008, retired by #4455): current Agents do
+            // not send it. The route remains for one compatibility window so
+            // an older supported Agent's authenticated frame is consumed and
+            // discarded without fanout; remove this entry with that route.
             decls: vec![decl_of::<
                 nession_protocol::contracts::session::v1::AgentGitInvalidatedPayload,
             >(cfg)],
@@ -2000,6 +2025,106 @@ wires: &["agent.session.capture-preview"],
                 "SessionCapturePreviewReply",
                 nession_protocol::contracts::session::v1::SessionCapturePreviewResponse::inline,
                 schema_of::<nession_protocol::contracts::session::v1::SessionCapturePreviewResponse>,
+            )),
+        },
+        // Agent-owned terminal capture and input (#4860). The Server relay
+        // units are Nession-owned typed contracts because the Server validates
+        // the Agent's answer into them before forwarding; the direct Agent
+        // units are the same capability addressed by a bare Session name.
+        Unit {
+            owner: "core",
+            id: "server.session.capture",
+            version: 1,
+            wires: &["server.session.capture"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::ClientSessionCapturePayload>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::WebSessionCaptureResponse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureResponse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureMode>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureCursor>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureText>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureImage>(cfg),
+            ],
+            request: Some((
+                "SessionCaptureCall",
+                nession_protocol::contracts::session::v1::ClientSessionCapturePayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::ClientSessionCapturePayload>,
+            )),
+            response: Some((
+                "SessionCaptureReply",
+                nession_protocol::contracts::session::v1::WebSessionCaptureResponse::inline,
+                schema_of::<nession_protocol::contracts::session::v1::WebSessionCaptureResponse>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.session.capture",
+            version: 1,
+            wires: &["agent.session.capture"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::SessionCapturePayload>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureResponse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureMode>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureCursor>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureText>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureImage>(cfg),
+            ],
+            request: Some((
+                "SessionCaptureCall",
+                nession_protocol::contracts::session::v1::SessionCapturePayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::SessionCapturePayload>,
+            )),
+            response: Some((
+                "SessionCaptureReply",
+                nession_protocol::contracts::session::v1::SessionCaptureResponse::inline,
+                schema_of::<nession_protocol::contracts::session::v1::SessionCaptureResponse>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.session.input",
+            version: 1,
+            wires: &["server.session.input"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::ClientSessionInputPayload>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::WebSessionInputResponse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionInputResponse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionInputAction>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionInputKey>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionInputDelivery>(cfg),
+            ],
+            request: Some((
+                "SessionInputCall",
+                nession_protocol::contracts::session::v1::ClientSessionInputPayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::ClientSessionInputPayload>,
+            )),
+            response: Some((
+                "SessionInputReply",
+                nession_protocol::contracts::session::v1::WebSessionInputResponse::inline,
+                schema_of::<nession_protocol::contracts::session::v1::WebSessionInputResponse>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.session.input",
+            version: 1,
+            wires: &["agent.session.input"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::SessionInputPayload>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionInputResponse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionInputAction>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionInputKey>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionInputDelivery>(cfg),
+            ],
+            request: Some((
+                "SessionInputCall",
+                nession_protocol::contracts::session::v1::SessionInputPayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::SessionInputPayload>,
+            )),
+            response: Some((
+                "SessionInputReply",
+                nession_protocol::contracts::session::v1::SessionInputResponse::inline,
+                schema_of::<nession_protocol::contracts::session::v1::SessionInputResponse>,
             )),
         },
         Unit {
@@ -2792,6 +2917,12 @@ wires: &["server.info"],
                 decl_of::<nession_protocol::contracts::mcp::v1::McpToolDescriptor>(cfg),
                 decl_of::<nession_protocol::contracts::mcp::v1::McpToolRouting>(cfg),
                 decl_of::<nession_protocol::contracts::mcp::v1::McpSkillAnnouncement>(cfg),
+                // Per-Agent capability evidence (#4825): the standalone or
+                // Agent-embedded host classifies candidates from these rows
+                // before fan-out.
+                decl_of::<nession_protocol::contracts::mcp::v1::McpAgentCapability>(cfg),
+                decl_of::<nession_protocol::contracts::mcp::v1::McpToolCapability>(cfg),
+                decl_of::<nession_protocol::contracts::mcp::v1::McpToolCapabilityState>(cfg),
             ],
             request: Some((
                 "McpToolsListCall",

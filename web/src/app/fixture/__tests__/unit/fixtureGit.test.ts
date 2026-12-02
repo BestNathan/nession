@@ -6,6 +6,7 @@ import type {
   GitDiffResponse,
   GitLogResponse,
   GitPreviewResponse,
+  GitStatusResponse,
 } from '@/capabilities/git';
 
 /**
@@ -550,6 +551,59 @@ describe('fixture git surface', () => {
           path: 'src/a-history-overlap.ts',
         },
       ]);
+    } finally {
+      if (hadWindow) {
+        globalRecord.window = previousWindow;
+      } else {
+        delete globalRecord.window;
+      }
+    }
+  });
+
+  // #4455: the demand scenario is the fixture input for the demand-only
+  // lifecycle. It records reads, exposes a mutable repository for a
+  // terminal-side change, and lets a Case drive the existing connection state
+  // rather than a synthetic Git event.
+  it('demand scenario records reads, mutates the repository and exposes connection state (#4455)', async () => {
+    const globalRecord = globalThis as unknown as { window?: unknown };
+    const hadWindow = 'window' in globalRecord;
+    const previousWindow = globalRecord.window;
+    const fakeWindow: Record<string, unknown> = {};
+    globalRecord.window = fakeWindow;
+    try {
+      const surface = fixtureGitSurface('?capability=git&git=demand');
+      const control = fakeWindow.fixtureGitDemand as {
+        counts: () => Record<string, number>;
+        reset: () => void;
+        addUntracked: (path: string) => void;
+        emitConnection: (state: string) => void;
+        statusTarget: () => { agent_id: string; session: string } | null;
+      };
+      const seen: string[] = [];
+      surface.onConnectionStateChange((state) => {
+        seen.push(state);
+      });
+
+      const target = {
+        agent_id: 'devbox-01',
+        session: 'devbox-01:fix-terminal-reconnect',
+      };
+      const first = await surface.request<GitStatusResponse>('git.status', target);
+      expect(first.state).toBe('ok');
+      expect(control.counts()['git.status']).toBe(1);
+      expect(control.statusTarget()).toEqual(target);
+
+      control.reset();
+      control.addUntracked('from-terminal.txt');
+      const second = await surface.request<GitStatusResponse>('git.status', target);
+      expect(second.state).toBe('ok');
+      if (second.state === 'ok') {
+        expect(second.status.untracked).toContain('from-terminal.txt');
+      }
+
+      control.emitConnection('disconnected');
+      control.emitConnection('connected');
+      expect(seen).toEqual(['disconnected', 'connected']);
     } finally {
       if (hadWindow) {
         globalRecord.window = previousWindow;

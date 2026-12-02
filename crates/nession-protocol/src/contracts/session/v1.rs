@@ -772,12 +772,16 @@ pub struct ServerTerminalResizePayload {
 // One-way agent → server reports
 // ============================================================================
 
-/// `server.agent.git-invalidated` — the agent reports that a Session's git
-/// repository may have changed since the last authoritative read (#1008).
+/// `server.agent.git-invalidated` — the retired Agent Git invalidation report
+/// (#1008, retired by #4455).
 ///
-/// One-way, like [`AgentSessionUpdatePayload`]: the server forwards a
-/// notification to web clients and answers nothing. The payload is small and
-/// semantic — it does not carry `RepoStatus`.
+/// Current Agents never send it: package A removed the repository watcher, the
+/// Agent outbox lane and the Web `agent.git.invalidated` push. The Server keeps
+/// the route and this shape for one compatibility window so an Agent binary
+/// from before the change can still deliver its authenticated frame; the
+/// handler consumes it and answers nothing, with no fanout. Remove the route,
+/// handler, catalog entry and this shape once the supported Agent matrix can
+/// no longer contain a producer.
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1337,6 +1341,402 @@ pub struct SessionCapturePreviewResponse {
     pub cols: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rows: Option<u16>,
+}
+
+// ── Agent-owned terminal capture and input (#4860) ─────────────────────────
+//
+// These are the provider-neutral capabilities behind the MCP Tools
+// `nession_agent_session_capture` and `nession_agent_session_input`. The Agent
+// is the semantic owner: it resolves the active pane on its private tmux
+// server, fences the durable Session incarnation, captures through the tmux
+// SDK, and writes input through the existing Session runtime and ControlLease.
+// The Server only authorizes and relays; a standalone host only forwards the
+// caller's explicit target.
+
+/// The most history rows one capture may request (#4860).
+pub const SESSION_CAPTURE_MAX_HISTORY_LINES: u32 = 2000;
+/// The most UTF-8 bytes the text half of one capture may carry.
+pub const SESSION_CAPTURE_MAX_TEXT_BYTES: usize = 256 * 1024;
+/// The most pixels the image half may allocate before rendering is refused.
+pub const SESSION_CAPTURE_MAX_IMAGE_PIXELS: u64 = 4_000_000;
+/// The most bytes the encoded PNG may occupy.
+pub const SESSION_CAPTURE_MAX_IMAGE_BYTES: usize = 2 * 1024 * 1024;
+/// The most actions one input batch may carry.
+pub const SESSION_INPUT_MAX_ACTIONS: usize = 64;
+/// The most encoded bytes one input batch may occupy.
+pub const SESSION_INPUT_MAX_BYTES: usize = 16 * 1024;
+
+/// Validate one capture request against its own bounds.
+///
+/// Shared by the MCP Tool (which refuses before dispatch) and the Agent owner
+/// (which refuses before touching tmux), so the two cannot drift.
+pub fn validate_session_capture_request(
+    mode: SessionCaptureMode,
+    history_lines: u32,
+) -> Result<(), String> {
+    if history_lines > SESSION_CAPTURE_MAX_HISTORY_LINES {
+        return Err(format!(
+            "history_lines {history_lines} exceeds the {SESSION_CAPTURE_MAX_HISTORY_LINES}-line limit"
+        ));
+    }
+    if mode == SessionCaptureMode::Image && history_lines > 0 {
+        return Err(
+            "history_lines must be 0 in image-only mode; image mode renders the visible screen"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+/// Validate one ordered input batch before any write.
+///
+/// Checks the action count, that text actions are non-empty and control-free
+/// (literal text never carries Enter/Tab/Escape/C0/C1 controls — those are
+/// explicit key actions), and a conservative encoded-size bound. The Agent
+/// re-checks the exact encoded bytes after applying the pane's key encodings;
+/// keys are at most four bytes, so a batch accepted here is never refused
+/// later for size.
+pub fn validate_session_input_actions(actions: &[SessionInputAction]) -> Result<(), String> {
+    if actions.is_empty() {
+        return Err("actions must contain at least one action".to_string());
+    }
+    if actions.len() > SESSION_INPUT_MAX_ACTIONS {
+        return Err(format!(
+            "{} actions exceed the {SESSION_INPUT_MAX_ACTIONS}-action limit",
+            actions.len()
+        ));
+    }
+    let mut conservative_bytes = 0usize;
+    for (index, action) in actions.iter().enumerate() {
+        match action {
+            SessionInputAction::Text { text } => {
+                if text.is_empty() {
+                    return Err(format!("action {index} is empty text"));
+                }
+                if let Some(control) = text.chars().find(|ch| ch.is_control()) {
+                    return Err(format!(
+                        "action {index} contains the control character U+{:04X}; text actions are \
+                         literal and must not carry CR, LF, TAB, ESC or other terminal controls — \
+                         use an explicit key action",
+                        u32::from(control)
+                    ));
+                }
+                conservative_bytes = conservative_bytes.saturating_add(text.len());
+            }
+            SessionInputAction::Key { .. } => {
+                conservative_bytes = conservative_bytes.saturating_add(4);
+            }
+        }
+    }
+    if conservative_bytes > SESSION_INPUT_MAX_BYTES {
+        return Err(format!(
+            "the batch encodes to more than {SESSION_INPUT_MAX_BYTES} bytes"
+        ));
+    }
+    Ok(())
+}
+
+/// How one capture represents the active pane.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SessionCaptureMode {
+    /// Normalized readable text only.
+    #[default]
+    Text,
+    /// A rendered PNG only; no screen text is returned.
+    Image,
+    /// Text and PNG derived from the same snapshot.
+    Both,
+}
+
+/// The cursor tmux reported for the captured active pane.
+///
+/// `known` is false when the pane changed while the snapshot was being read:
+/// the text is still a real capture of one moment, but the cursor cannot be
+/// claimed as that moment's cursor. It is never invented.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCaptureCursor {
+    /// Zero-based row within the visible pane.
+    pub row: u16,
+    /// Zero-based column within the visible pane.
+    pub col: u16,
+    /// Whether the reported position is known to belong to the captured screen.
+    pub known: bool,
+}
+
+/// The normalized text half of a capture.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCaptureText {
+    /// The visible pane, physical row breaks preserved, ANSI/OSC/control
+    /// sequences removed. Rows are joined with `\n`.
+    pub screen: String,
+    /// Bounded scrollback above the visible pane, oldest first, physical row
+    /// breaks preserved. Empty when no history was requested.
+    pub history: String,
+    /// True when history was requested but the active pane is on the alternate
+    /// screen, whose content has no main-screen history.
+    pub history_omitted: bool,
+}
+
+/// The rendered image half of a capture.
+///
+/// `png_b64` is a wire carrier only. The MCP edge decodes it into a native
+/// `ImageContent` block and never places base64 in `structuredContent`.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCaptureImage {
+    /// Always `image/png` in this version.
+    pub mime_type: String,
+    /// The rendered image's width in pixels.
+    pub width_px: u32,
+    /// The rendered image's height in pixels.
+    pub height_px: u32,
+    /// The encoded PNG's byte length.
+    pub byte_length: u64,
+    /// Glyphs the deterministic renderer had no bitmap for. They are rendered
+    /// with a visible fallback and counted here rather than silently dropped.
+    pub missing_glyphs: u32,
+    /// Style attributes the renderer could not represent (currently italics,
+    /// underline, strikethrough and hidden). Counted, not fabricated.
+    pub unsupported_styles: u32,
+    /// Base64 PNG bytes, carried on the Protocol wire only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub png_b64: Option<String>,
+}
+
+/// One immutable observation of a Session's active pane.
+///
+/// The text and image halves, when both are requested, are derived from the
+/// same captured grid and are described by the same geometry/metadata.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCaptureResponse {
+    /// The Session's display name, as the caller addressed it.
+    pub name: String,
+    /// The durable tmux incarnation that was captured.
+    pub instance_id: String,
+    /// Opaque observation identity. It names this snapshot; it is not a lock.
+    pub snapshot_id: String,
+    /// RFC 3339 UTC timestamp of the capture.
+    pub captured_at: String,
+    /// Which halves this snapshot carries.
+    pub mode: SessionCaptureMode,
+    /// The visible pane's height in terminal rows.
+    pub rows: u16,
+    /// The visible pane's width in terminal columns.
+    pub cols: u16,
+    /// The cursor position and whether it belongs to this snapshot.
+    pub cursor: SessionCaptureCursor,
+    /// How many history rows the reply actually carries.
+    pub history_lines_returned: u32,
+    /// True when more history existed above the returned window.
+    pub history_truncated: bool,
+    /// The normalized text half, when requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<SessionCaptureText>,
+    /// The rendered image half, when requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<SessionCaptureImage>,
+}
+
+/// `agent.session.capture`'s request.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionCapturePayload {
+    pub name: String,
+    /// The caller-observed durable tmux incarnation. A stale value is a
+    /// `conflict`; the replacement is never captured.
+    pub expected_instance_id: String,
+    #[serde(default)]
+    pub mode: SessionCaptureMode,
+    /// How many scrollback rows above the visible screen to return.
+    #[serde(default)]
+    pub history_lines: u32,
+}
+
+/// The client's request to `server.session.capture`.
+///
+/// The Server splits `session_id` into its Agent and native name, authorizes
+/// the target, and relays the typed request to the owning Agent.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClientSessionCapturePayload {
+    pub session_id: String,
+    pub expected_instance_id: String,
+    #[serde(default)]
+    pub mode: SessionCaptureMode,
+    #[serde(default)]
+    pub history_lines: u32,
+}
+
+/// The Server's typed answer to `server.session.capture`.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebSessionCaptureResponse {
+    /// Whether the Server delivered a capture.
+    pub success: bool,
+    /// Why the call failed, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The stable machine-readable classification of `error`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<String>,
+    /// The Agent's snapshot, when the capture succeeded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<SessionCaptureResponse>,
+}
+
+/// One ordered input action.
+///
+/// Text is literal UTF-8 and never carries terminal control bytes; keys are a
+/// closed allowlist encoded by the Agent with the pane's current terminal
+/// modes. Nothing here can express a shell command, tmux argv or a key not in
+/// the allowlist.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub enum SessionInputAction {
+    /// Literal text. No implicit Enter, no shell escaping, no interpolation.
+    Text { text: String },
+    /// One supported key, encoded by the Agent.
+    Key { key: SessionInputKey },
+}
+
+/// The v1 key allowlist.
+///
+/// The terminal contract treats control bytes as data; Ctrl+C, Ctrl+L and
+/// Ctrl+D are ordinary keys here and are never a Nession disconnect. Arrow and
+/// Home/End encodings follow the pane's application-cursor mode.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionInputKey {
+    Enter,
+    Escape,
+    Tab,
+    Backspace,
+    Delete,
+    ArrowUp,
+    ArrowDown,
+    ArrowLeft,
+    ArrowRight,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+    CtrlC,
+    CtrlL,
+    CtrlD,
+}
+
+/// `agent.session.input`'s request.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionInputPayload {
+    pub name: String,
+    /// The caller-observed durable tmux incarnation. A stale value is a
+    /// `conflict`; the replacement is never typed into.
+    pub expected_instance_id: String,
+    /// The whole ordered batch. It is validated in full before any write.
+    pub actions: Vec<SessionInputAction>,
+    /// Take the ControlLease through the canonical acquisition path when
+    /// another participant holds it. Without this, a held lease is a refusal.
+    #[serde(default)]
+    pub take_control: bool,
+}
+
+/// The client's request to `server.session.input`.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClientSessionInputPayload {
+    pub session_id: String,
+    pub expected_instance_id: String,
+    pub actions: Vec<SessionInputAction>,
+    #[serde(default)]
+    pub take_control: bool,
+}
+
+/// How much of one input batch reached the existing PTY.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionInputDelivery {
+    /// Every action was written to the authoritative Session writer.
+    Applied,
+    /// A prefix was written and a later write failed. `applied_actions` and
+    /// `applied_bytes` state the proven prefix; nothing is retried.
+    Partial,
+    /// Nothing was written. The accompanying typed error says why.
+    Refused,
+    /// A write started and its completion could not be proven (for example a
+    /// transport timeout). Retrying blind is unsafe; observe first.
+    Unknown,
+}
+
+/// The Agent's receipt for one input batch.
+///
+/// `applied` means written to the existing PTY through the Session runtime; it
+/// does not mean a command ran, succeeded or completed. There is no exit code
+/// or CLI-success inference in this contract.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionInputResponse {
+    /// The Session's display name, as the caller addressed it.
+    pub name: String,
+    /// The durable tmux incarnation the batch was checked against.
+    pub instance_id: String,
+    /// Opaque identity of this input batch.
+    pub operation_id: String,
+    /// How much of the batch reached the existing PTY.
+    pub delivery: SessionInputDelivery,
+    /// Actions whose write returned as applied to the PTY.
+    pub applied_actions: u32,
+    /// Bytes proven written to the PTY for the applied prefix.
+    pub applied_bytes: u64,
+    /// The ControlLease generation this batch used, when one was established.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_generation: Option<u64>,
+    /// Why the delivery was not fully applied, when it was not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The stable machine-readable classification of `error`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<String>,
+}
+
+/// The Server's typed answer to `server.session.input`.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebSessionInputResponse {
+    /// Whether the Server delivered an input receipt (not necessarily applied).
+    pub success: bool,
+    /// Why the call failed, when it did.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// The stable machine-readable classification of `error`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<String>,
+    /// The Agent's delivery receipt, when the call reached it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input: Option<SessionInputResponse>,
 }
 
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
