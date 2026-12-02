@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 46810472340,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "feat/4860-agent-session-capture-input",
+    "target_sha": "40e2e66e70c3ebb4b34a11b8ab01e125f47dbf7f",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/46810472340",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "5111cd5ad3ee72d5bf42c4cb331484495a7377fbb91d6f450a71b57c6772dc62"
+  },
+  "record": "runs/2026-12-02/46810472340-1/scenario/terminal-attach-resume-1.json",
+  "execution_id": "1351b9bd579d4e6aec800e5ce42a25d51ea50f43d6a0ef49e575a97ed5030507"
+}
