@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "trust": "untrusted-task-observation",
+  "provenance": "github-workflow-run-and-independent-exact-source",
+  "task_id": "cf-4868-native-contract",
+  "source_sha": "bda4a58d58244d34f462d48c46fc0dc8e7102e5f",
+  "source_digest": "611642add862d36e152f22819ce7d69e01f9a142df0f47d3f5b20459ff4708fb",
+  "entry": "probe.mjs",
+  "workflow": {
+    "id": 46883273790,
+    "attempt": 1,
+    "url": "https://github.com/BestNathan/nession/actions/runs/46883273790",
+    "event": "push",
+    "branch": "task/cf-4868-native-contract",
+    "conclusion": "success"
+  },
+  "execution": {
+    "status": "Success",
+    "exit_code": 0,
+    "started_at": "2026-12-02T12:39:38.270Z",
+    "finished_at": "2026-12-02T12:40:14.862Z",
+    "result": {
+      "ref": "b8da1d49b49284250f6a75f717956ec5b61fb2b8",
+      "scope": "credential-free GHCR installation and native CLI fixture; not live provider acceptance",
+      "installed": true,
+      "contract": true
+    }
+  },
+  "cleanup_on_success": true,
+  "acceptance_result": null,
+  "source_snapshot_path": "sources/bda4a58d58244d34f462d48c46fc0dc8e7102e5f/cf-4868-native-contract.json"
+}
