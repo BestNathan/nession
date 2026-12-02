@@ -3535,6 +3535,79 @@ wires: &["server.commands.update"],
                 schema_of::<nession_protocol::contracts::image::v1::ImageBuildRetryResponsePayload>,
             )),
         },
+        // OCI Distribution Registry Pull (#4887).
+        Unit {
+            owner: "core",
+            id: "server.image.pull.resolve",
+            version: 1,
+            wires: &["server.image.pull.resolve"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullResolvePayload>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullResolveResponsePayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullResolution>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullErrorKind>(cfg),
+            ],
+            request: Some((
+                "ImagePullResolveCall",
+                nession_protocol::contracts::image::v1::ImagePullResolvePayload::inline,
+                schema_of::<nession_protocol::contracts::image::v1::ImagePullResolvePayload>,
+            )),
+            response: Some((
+                "ImagePullResolveReply",
+                nession_protocol::contracts::image::v1::ImagePullResolveResponsePayload::inline,
+                schema_of::<nession_protocol::contracts::image::v1::ImagePullResolveResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.image.pull.submit",
+            version: 1,
+            wires: &["server.image.pull.submit"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullSubmitPayload>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullSubmitResponsePayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullOperation>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullPhase>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullErrorKind>(cfg),
+            ],
+            request: Some((
+                "ImagePullSubmitCall",
+                nession_protocol::contracts::image::v1::ImagePullSubmitPayload::inline,
+                schema_of::<nession_protocol::contracts::image::v1::ImagePullSubmitPayload>,
+            )),
+            response: Some((
+                "ImagePullSubmitReply",
+                nession_protocol::contracts::image::v1::ImagePullSubmitResponsePayload::inline,
+                schema_of::<nession_protocol::contracts::image::v1::ImagePullSubmitResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.image.pull.get",
+            version: 1,
+            wires: &["server.image.pull.get"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullGetPayload>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullGetResponsePayload>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullOperation>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullPhase>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullErrorKind>(cfg),
+            ],
+            request: Some((
+                "ImagePullGetCall",
+                nession_protocol::contracts::image::v1::ImagePullGetPayload::inline,
+                schema_of::<nession_protocol::contracts::image::v1::ImagePullGetPayload>,
+            )),
+            response: Some((
+                "ImagePullGetReply",
+                nession_protocol::contracts::image::v1::ImagePullGetResponsePayload::inline,
+                schema_of::<nession_protocol::contracts::image::v1::ImagePullGetResponsePayload>,
+            )),
+        },
         Unit {
             owner: "core",
             id: "agent.terminal.output.applied",
@@ -4032,6 +4105,174 @@ wires: &["agent.file.cwd"],
                 "ServerSessionSandboxReturnCall",
                 nession_protocol::contracts::session::v1::ServerSessionSandboxReturnPayload::inline,
                 schema_of::<nession_protocol::contracts::session::v1::ServerSessionSandboxReturnPayload>,
+            )),
+            response: None,
+        },
+        // Session-scoped EROFS Image mounts & observation (#4887).
+        Unit {
+            owner: "core",
+            id: "server.session.image.mount",
+            version: 1,
+            wires: &["server.session.image.mount"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::ClientSessionImageMountPayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountResponse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountResult>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountErrorKind>(
+                    cfg,
+                ),
+            ],
+            request: Some((
+                "SessionImageMountCall",
+                nession_protocol::contracts::session::v1::ClientSessionImageMountPayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::ClientSessionImageMountPayload>,
+            )),
+            response: Some((
+                "SessionImageMountReply",
+                nession_protocol::contracts::session::v1::SessionImageMountResponse::inline,
+                schema_of::<nession_protocol::contracts::session::v1::SessionImageMountResponse>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.session.image.mount",
+            version: 1,
+            wires: &["agent.session.image.mount"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::ServerSessionImageMountPayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::ManagedImageGrant>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::ManagedImageRole>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::ManagedImageObjectGrant>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountResponse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountResult>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountErrorKind>(
+                    cfg,
+                ),
+            ],
+            request: Some((
+                "ServerSessionImageMountCall",
+                nession_protocol::contracts::session::v1::ServerSessionImageMountPayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::ServerSessionImageMountPayload>,
+            )),
+            response: None,
+        },
+        Unit {
+            owner: "core",
+            id: "server.session.image.unmount",
+            version: 1,
+            wires: &["server.session.image.unmount"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::ClientSessionImageUnmountPayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageUnmountResponse>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountErrorKind>(
+                    cfg,
+                ),
+            ],
+            request: Some((
+                "SessionImageUnmountCall",
+                nession_protocol::contracts::session::v1::ClientSessionImageUnmountPayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::ClientSessionImageUnmountPayload>,
+            )),
+            response: Some((
+                "SessionImageUnmountReply",
+                nession_protocol::contracts::session::v1::SessionImageUnmountResponse::inline,
+                schema_of::<nession_protocol::contracts::session::v1::SessionImageUnmountResponse>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.session.image.unmount",
+            version: 1,
+            wires: &["agent.session.image.unmount"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::ServerSessionImageUnmountPayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageUnmountResponse>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountErrorKind>(
+                    cfg,
+                ),
+            ],
+            request: Some((
+                "ServerSessionImageUnmountCall",
+                nession_protocol::contracts::session::v1::ServerSessionImageUnmountPayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::ServerSessionImageUnmountPayload>,
+            )),
+            response: None,
+        },
+        Unit {
+            owner: "core",
+            id: "server.session.image.mounts",
+            version: 1,
+            wires: &["server.session.image.mounts"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::ClientSessionImageMountsPayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountsResponse>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageUse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountSource>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountRole>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageAccessScope>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageAccessibility>(cfg),
+                decl_of::<
+                    nession_protocol::contracts::session::v1::SessionImageObservationCompleteness,
+                >(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountErrorKind>(
+                    cfg,
+                ),
+            ],
+            request: Some((
+                "SessionImageMountsCall",
+                nession_protocol::contracts::session::v1::ClientSessionImageMountsPayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::ClientSessionImageMountsPayload>,
+            )),
+            response: Some((
+                "SessionImageMountsReply",
+                nession_protocol::contracts::session::v1::SessionImageMountsResponse::inline,
+                schema_of::<nession_protocol::contracts::session::v1::SessionImageMountsResponse>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.session.image.mounts",
+            version: 1,
+            wires: &["agent.session.image.mounts"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::ServerSessionImageMountsPayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountsResponse>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageUse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountSource>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountRole>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageAccessScope>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageAccessibility>(cfg),
+                decl_of::<
+                    nession_protocol::contracts::session::v1::SessionImageObservationCompleteness,
+                >(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountErrorKind>(
+                    cfg,
+                ),
+            ],
+            request: Some((
+                "ServerSessionImageMountsCall",
+                nession_protocol::contracts::session::v1::ServerSessionImageMountsPayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::ServerSessionImageMountsPayload>,
             )),
             response: None,
         },

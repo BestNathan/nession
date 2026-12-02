@@ -237,4 +237,13 @@ server_routes!(handler, msg, payload;
     "server.image.build.list" => "server.image.build.list" => 1 => Query => handler.handle_client_image_build_list(msg).await,
     "server.image.build.cancel" => "server.image.build.cancel" => 1 => Inline => handler.handle_client_image_build_cancel(msg).await,
     "server.image.build.retry" => "server.image.build.retry" => 1 => Inline => handler.handle_client_image_build_retry(msg).await,
+    // OCI Distribution Registry Pull (#4887). Resolve and get are queries;
+    // submit validates CAS tag expectation and starts a bounded pull task.
+    "server.image.pull.resolve" => "server.image.pull.resolve" => 1 => Query => handler.handle_client_image_pull_resolve(msg).await,
+    "server.image.pull.submit" => "server.image.pull.submit" => 1 => Inline => handler.handle_client_image_pull_submit(msg).await,
+    "server.image.pull.get" => "server.image.pull.get" => 1 => Query => handler.handle_client_image_pull_get(msg).await,
+    // Session-scoped temporary EROFS Image mounts & usage observation (#4887).
+    "server.session.image.mount" => "server.session.image.mount" => 1 => Key(session_by_id(payload)) => handler.handle_client_session_image_mount(msg).await,
+    "server.session.image.unmount" => "server.session.image.unmount" => 1 => Key(session_by_id(payload)) => handler.handle_client_session_image_unmount(msg).await,
+    "server.session.image.mounts" => "server.session.image.mounts" => 1 => Query => handler.handle_client_session_image_mounts(msg).await,
 );

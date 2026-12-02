@@ -634,6 +634,8 @@ fn prepare_inner(
                         digest: lower.digest.clone(),
                         mountpoint: lower.mountpoint.display().to_string(),
                         generation: lower.generation.clone(),
+                        manifest_digest: None,
+                        resolved_manifest_digest: None,
                     })
                     .collect(),
             }),
