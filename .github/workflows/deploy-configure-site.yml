@@ -72,6 +72,7 @@ on:
       - 'scripts/ci/cloudflare-dns-fixture.test-helper.mjs'
       - 'scripts/ci/install-cf.sh'
       - 'scripts/ci/cf-command-contract.sh'
+      - 'scripts/ci/cf-native-contract.mjs'
       - 'scripts/ci/configure-adguard-dns.mjs'
       - 'scripts/ci/site-dns-tunnel.sh'
       - '.github/workflows/deploy-configure-site.yml'

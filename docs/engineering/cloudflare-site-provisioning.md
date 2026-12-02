@@ -352,7 +352,8 @@ cf 1.0.0-rc.2 EROFS toolchain from the immutable GHCR index
 (#4241). The install step verifies index, amd64 manifest and layer hashes with
 read-only package authority and no Cloudflare credentials. The credential-free
 dry-run contract validates exact methods and zone-scoped paths with the actual
-binary. No source rebuild or floating package install occurs during hourly plan.
+binary; a synthetic loopback API fixture checks real pagination metadata, HTTP
+403/404 and PATCH output without contacting Cloudflare. No source rebuild or floating package install occurs during hourly plan.
 
 DNS calls use zones get, ips list, dns records list/create/edit/delete. Edit is
 PATCH; delete uses --force only after existing exact-record approval. List uses

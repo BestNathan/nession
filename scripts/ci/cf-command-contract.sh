@@ -2,6 +2,7 @@
 # Credential-free checks against the actual pinned executable. Dry-run proves
 # HTTP shape, not Cloudflare permissions or live desired state.
 set -euo pipefail
+script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 home="$(mktemp -d)"
 trap 'rm -rf "$home"' EXIT
 zone=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -29,3 +30,4 @@ check GET "/zones/$zone/rulesets/phases/$phase/entrypoint" rulesets entrypoint g
 check GET "/zones/$zone/rulesets/phases/http_request_origin/entrypoint" rulesets entrypoint get http_request_origin --zone "$zone"
 check PUT "/zones/$zone/rulesets/phases/$phase/entrypoint" rulesets entrypoint update "$phase" --zone "$zone" --body '{"rules":[]}'
 echo 'Pinned cf native command dry-run contract passed'
+node "$script_dir/cf-native-contract.mjs"

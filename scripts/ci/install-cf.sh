@@ -3,14 +3,18 @@
 # a fresh source build on every site plan. No Cloudflare credential here.
 set -euo pipefail
 umask 077
-: "${RUNNER_TEMP:?}" "${GITHUB_PATH:?}" "${GHCR_ACTOR:?}" "${GHCR_TOKEN:?}"
+: "${RUNNER_TEMP:?}" "${GITHUB_PATH:?}"
 repo=bestnathan/nession-toolchain
 index=sha256:fa98b3e8fa0c3e5cfc9edd43c502dea6f911e008f84fbd0901f2abc0e1215a92
 work="$(mktemp -d "$RUNNER_TEMP/cf-download.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 root="$RUNNER_TEMP/cf-root"
 [[ ! -e "$root" ]] || { echo 'cf root already exists' >&2; exit 1; }
-token="$(curl -fsS --max-time 30 --user "$GHCR_ACTOR:$GHCR_TOKEN" --get \
+auth=()
+if [[ -n "${GHCR_ACTOR:-}" && -n "${GHCR_TOKEN:-}" ]]; then
+  auth=(--user "$GHCR_ACTOR:$GHCR_TOKEN")
+fi
+token="$(curl -fsS --max-time 30 "${auth[@]}" --get \
   --data-urlencode service=ghcr.io --data-urlencode "scope=repository:$repo:pull" \
   https://ghcr.io/token | jq -er '.token | strings | select(length > 0)')"
 # Never echo the bearer token, and do not forward authentication to redirect hosts.
@@ -28,7 +32,7 @@ layer="$(jq -er 'if (.layers | length) == 1 and .layers[0].mediaType == "applica
 size="$(jq -er '.layers[0].size | numbers' "$work/manifest.json")"
 fetch_digest blobs "$layer" "$work/toolchain.erofs" application/octet-stream
 [[ "$(wc -c < "$work/toolchain.erofs")" -eq "$size" ]]
-unset token GHCR_TOKEN GHCR_ACTOR
+unset token auth GHCR_TOKEN GHCR_ACTOR
 mkdir -p "$root"
 fsck.erofs --extract="$root" "$work/toolchain.erofs"
 [[ -x "$root/bin/cf" ]]
