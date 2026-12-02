@@ -17,20 +17,15 @@ import {
 const loaded = loadRegistry();
 
 export function validateAdguardInputs({ apiUrl, username, password, gatewayIp }) {
-  let url;
-  try {
-    url = new URL(apiUrl);
-  } catch {
-    throw new Error('ADGUARD_API_URL must be a valid HTTPS management endpoint');
+  // Match the tunnel's literal endpoint grammar before URL normalization;
+  // never let an alternate host spelling, path or credential change scope.
+  const match = typeof apiUrl === 'string' &&
+    /^(https?):\/\/((?:0|[1-9][0-9]{0,2})(?:\.(?:0|[1-9][0-9]{0,2})){3})(?::([1-9][0-9]{0,4}))?\/?$/.exec(apiUrl);
+  if (!match || match[0] !== apiUrl || (match[3] && Number(match[3]) > 65535)) {
+    throw new Error('ADGUARD_API_URL must be a bare HTTP(S) internal IPv4 origin with optional port');
   }
-  if (url.protocol !== 'https:' || url.username || url.password ||
-      url.search || url.hash || (url.pathname !== '/' && url.pathname !== '')) {
-    throw new Error('ADGUARD_API_URL must be a bare HTTPS origin without credentials, query or path');
-  }
-  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(url.hostname)) {
-    // An IP-literal management endpoint must be internal address space.
-    validateGatewayIpv4(url.hostname);
-  }
+  validateGatewayIpv4(match[2]);
+  const url = new URL(apiUrl);
   if (typeof username !== 'string' || username.length === 0 ||
       typeof password !== 'string' || password.length === 0) {
     throw new Error('Missing or invalid ADGUARD_USERNAME/ADGUARD_PASSWORD');
@@ -51,6 +46,8 @@ function createClient(credentials, fetchImpl) {
       try {
         response = await fetchImpl(credentials.base + relativeUrl, {
           method,
+          // Never send credentials or mutations to a redirect target.
+          redirect: 'manual',
           headers: {
             Authorization: credentials.auth,
             ...(payload ? { 'Content-Type': 'application/json' } : {})
@@ -66,6 +63,9 @@ function createClient(credentials, fetchImpl) {
       // request; only bounded status classes are observable.
       if (!response || !Number.isInteger(response.status)) {
         throw new Error('AdGuard returned an invalid HTTP response');
+      }
+      if (response.status >= 300 && response.status < 400) {
+        throw new Error('AdGuard API redirect rejected');
       }
       if (response.status === 401 || response.status === 403) {
         throw new Error('AdGuard authentication rejected (HTTP ' + response.status + ')');

@@ -9,20 +9,25 @@ set -euo pipefail
 
 GOST_BIN="${RUNNER_TEMP:-/tmp}/gost"
 API_ALIAS=""
+API_SCHEME=""
 API_PORT=""
 LISTENER=""
 
 fail() { echo "::error::site-dns tunnel: $*" >&2; return 1; }
 
 resolve_endpoint() {
-  local url="${ADGUARD_API_URL:-}" host port a b c d
-  [[ "$url" =~ ^https://([0-9]{1,3}(\.[0-9]{1,3}){3})(:([0-9]{1,5}))?/?$ ]] ||
-    { fail 'ADGUARD_API_URL must be a bare https://<internal-IPv4>[:port] endpoint'; return 1; }
-  host="${BASH_REMATCH[1]}"
-  port="${BASH_REMATCH[4]:-443}"
+  local url="${ADGUARD_API_URL:-}" scheme host port a b c d
+  [[ "$url" =~ ^(https?)://([0-9]{1,3}(\.[0-9]{1,3}){3})(:([0-9]{1,5}))?/?$ ]] ||
+    { fail 'ADGUARD_API_URL must be a bare http(s)://<internal-IPv4>[:port] endpoint'; return 1; }
+  scheme="${BASH_REMATCH[1]}"
+  host="${BASH_REMATCH[2]}"
+  port="${BASH_REMATCH[5]}"
+  if [[ -z "$port" ]]; then
+    if [[ "$scheme" == https ]]; then port=443; else port=80; fi
+  fi
   IFS=. read -r a b c d <<< "$host"
   for octet in "$a" "$b" "$c" "$d"; do
-    [[ "$octet" =~ ^[0-9]{1,3}$ ]] && (( octet <= 255 )) ||
+    [[ "$octet" =~ ^(0|[1-9][0-9]{0,2})$ ]] && (( octet <= 255 )) ||
       { fail 'ADGUARD_API_URL address is not a valid IPv4'; return 1; }
   done
   if (( a != 10 )) && ! { (( a == 172 )) && (( b >= 16 && b <= 31 )); } &&
@@ -30,10 +35,19 @@ resolve_endpoint() {
     fail 'ADGUARD_API_URL must point at internal RFC1918 address space'
     return 1
   fi
-  (( port >= 1 && port <= 65535 )) || { fail 'ADGUARD_API_URL port is invalid'; return 1; }
+  [[ "$port" =~ ^[1-9][0-9]{0,4}$ ]] && (( port <= 65535 )) ||
+    { fail 'ADGUARD_API_URL port is invalid'; return 1; }
+  API_SCHEME="$scheme"
   API_ALIAS="$host"
   API_PORT="$port"
   LISTENER="tcp://${API_ALIAS}:${API_PORT}/${API_ALIAS}:${API_PORT}"
+}
+
+# HTTP is plaintext only on the reviewed LAN hop, never on an unencrypted
+# public relay. Keep the existing HTTPS path and its independent API TLS check.
+validate_relay() {
+  [[ "$API_SCHEME" != http || "${GOST_RELAY_URL:-}" == relay+wss://* ]] ||
+    { fail 'HTTP AdGuard requires the approved relay+wss transport'; return 1; }
 }
 
 ticks() {
@@ -117,6 +131,7 @@ start() {
   [[ -n "${GOST_RELAY_URL:-}" && -x "$GOST_BIN" ]] ||
     { fail 'trusted relay or GOST executable unavailable'; return 1; }
   resolve_endpoint || return 1
+  validate_relay || return 1
   [[ ! -e "$RUNNER_TEMP/gost-site.pid" && ! -e "$RUNNER_TEMP/gost-site-alias-owned" ]] ||
     { fail 'stale job-owned network state exists; cleanup required'; return 1; }
   local inspect_status=0
@@ -147,8 +162,8 @@ start() {
     # Routing-only readiness probe: any HTTP status (including 401 without
     # credentials) proves the approved endpoint is reachable through the
     # owned tunnel. Actual API calls perform full TLS validation separately.
-    if curl -ksS --max-time 2 --output /dev/null \
-      "https://${API_ALIAS}:${API_PORT}/control/status" 2>/dev/null; then
+    if curl -ksS --noproxy '*' --max-time 2 --output /dev/null \
+      "${API_SCHEME}://${API_ALIAS}:${API_PORT}/control/status" 2>/dev/null; then
       owned_process "$pid" "$born" "$GOST_BIN" "$LISTENER" ||
         { fail 'tunnel readiness does not belong to the tracked GOST process'; return 1; }
       # This probes only loopback, never an unauthorized private LAN target.
@@ -172,11 +187,28 @@ self_test() {
   ADGUARD_API_URL='https://192.168.2.53:8443'
   trap 'kill "${owned:-}" "${unrelated:-}" "${stubborn:-}" 2>/dev/null || true; rm -rf -- "${temp:-}"' EXIT
   resolve_endpoint
-  [[ "$API_ALIAS" == '192.168.2.53' && "$API_PORT" == '8443' ]]
+  [[ "$API_ALIAS" == '192.168.2.53' && "$API_PORT" == '8443' && "$API_SCHEME" == https ]]
+  ADGUARD_API_URL='https://192.168.2.53'
+  resolve_endpoint
+  [[ "$API_PORT" == 443 && "$API_SCHEME" == https ]]
+  ADGUARD_API_URL='http://192.168.2.53'
+  resolve_endpoint
+  [[ "$API_PORT" == 80 && "$API_SCHEME" == http ]]
+  GOST_RELAY_URL='relay+wss://fixture.invalid'
+  validate_relay
+  GOST_RELAY_URL='relay+ws://fixture.invalid'
+  if validate_relay >/dev/null 2>&1; then
+    fail 'HTTP must reject an unencrypted relay'; return 1
+  fi
+  ADGUARD_API_URL='http://192.168.2.53:3000/'
+  resolve_endpoint
+  [[ "$API_PORT" == 3000 && "$API_SCHEME" == http ]]
   # Endpoint validation negatives.
   local bad
-  for bad in 'http://192.168.2.53' 'https://8.8.4.4' 'https://192.168.2.53/control' \
-             'https://192.168.2.53:99999' 'https://adguard.internal.example'; do
+  for bad in 'http://8.8.4.4' 'https://8.8.4.4' 'https://192.168.2.53/control' \
+             'http://192.168.2.53:0' 'https://192.168.2.53:99999' 'https://adguard.internal.example' \
+             'http://192.168.2.053' 'http://192.168.2.53:080' 'http://user@192.168.2.53' \
+             'http://192.168.2.53/?x=1' 'http://192.168.2.53/#x'; do
     ADGUARD_API_URL="$bad"
     if resolve_endpoint >/dev/null 2>&1; then
       fail 'endpoint validation accepted a disallowed URL'; return 1
@@ -284,7 +316,14 @@ case "${1:-}" in
     start
     trap - EXIT INT TERM HUP
     ;;
-  cleanup) cleanup ;;
+  cleanup)
+    # A separate Actions step has a fresh shell: restore the endpoint before
+    # using its PID/alias markers. Missing config before startup is harmless.
+    if [[ -e "$RUNNER_TEMP/gost-site.pid" || -e "$RUNNER_TEMP/gost-site-alias-owned" ]]; then
+      resolve_endpoint || exit 1
+    fi
+    cleanup
+    ;;
   self-test) self_test ;;
   *) fail 'usage: site-dns-tunnel.sh <start|cleanup|self-test>'; exit 1 ;;
 esac
