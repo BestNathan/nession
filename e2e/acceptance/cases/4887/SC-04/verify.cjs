@@ -14,11 +14,11 @@ run(({ evidence }) => {
   ]);
   const manifest = crateTests(
     'nession-agent',
-    ['--lib', 'extension::tests::agent_manifest_composes_core_and_extensions'],
+    ['--lib', 'extension::tests::the_agent_composes_the_units_it_actually_serves'],
     600_000,
   );
   assertRan(manifest, [
-    'extension::tests::agent_manifest_composes_core_and_extensions',
+    'extension::tests::the_agent_composes_the_units_it_actually_serves',
   ]);
   const summary = `SC-04 verified Session-scoped observation isolation, capability non-manual release refusal, and Agent protocol manifest at ${sha.slice(0, 12)}`;
   evidence.push({ type: 'runtime', value: summary });
