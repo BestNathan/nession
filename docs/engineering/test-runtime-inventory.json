@@ -5,7 +5,7 @@
   "summary": {
     "crates": 17,
     "entries": 2050,
-    "references": 1196,
+    "references": 1197,
     "unresolved": 0
   },
   "crates": [
@@ -18389,16 +18389,7 @@
     },
     {
       "file": "e2e/acceptance/cases/4873/SC-02/verify.cjs",
-      "line": 26,
-      "kind": "temp-dir",
-      "effect": "resolve/read",
-      "disposition": "case-owned-root",
-      "reference": "env: { ...process.env, HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sc02-ver-')) },",
-      "replacement": "Case-owned root from makeRoot/createRunRoot"
-    },
-    {
-      "file": "e2e/acceptance/cases/4873/SC-02/verify.cjs",
-      "line": 86,
+      "line": 46,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "case-owned-root",
@@ -18406,12 +18397,30 @@
       "replacement": "Case-owned root from makeRoot/createRunRoot"
     },
     {
+      "file": "e2e/acceptance/cases/4873/SC-02/verify.cjs",
+      "line": 106,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(isolatedHome, { recursive: true, force: true });",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
       "file": "e2e/acceptance/cases/4873/SC-05/verify.cjs",
-      "line": 22,
+      "line": 31,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "case-owned-root",
       "reference": "const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sc05-acp-'));",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4873/SC-05/verify.cjs",
+      "line": 94,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(isolatedHome, { recursive: true, force: true });",
       "replacement": "Case-owned root from makeRoot/createRunRoot"
     },
     {
