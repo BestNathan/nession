@@ -18,25 +18,25 @@ import { verified4342AuditCriterion } from './acceptance-4342-metrics-evidence.m
 import { verified4342DownstreamCriterion } from './acceptance-4342-downstream-evidence.mjs';
 import { verified4342HistoryCriterion } from './acceptance-4342-historical-evidence.mjs';
 import {
-  collectPrWebQuality, collectPrToolingQuality, collectPrRustQuality,
   enforcePrWebQuality, enforcePrRustQuality, requiresWebIntegrationExecution,
-  requiresPrToolingEvidence, requiresPrRustQualityEvidence,
   requiresExactHeadRustQuality, validWebQualityReceipt, validRustQualityReceipt,
   collectPrRequiredQuality, validPrRequiredQualityReceipt, enforcePrRequiredQuality,
-  requiresPrRequiredQualityEvidence,
 } from './acceptance-pr-web-quality-receipt.mjs';
 import { acceptanceModelView } from './lib/agent/tasks/acceptance.mjs';
+import {
+  FULL_SHA_PATTERN,
+  collectCanonicalEvidence,
+  formatCollectionDiagnostics,
+} from './evidence/index.mjs';
 import {enforceConvergenceWriter4059,mayProjectConvergenceWriter4059,
   enforceNativeConvergenceAdmission4477,mayProjectNativeConvergenceAdmission4477,
   invalidatedConvergenceWriter4059Row}
   from './acceptance-convergence-writer-4137.mjs';
 
 
-import {collectPrCiTriad, requiresPrCiTriad, requiresPrVisualEvidenceCriterion,
+import {requiresPrVisualEvidenceCriterion,
   validPrCiTriadReceipt, enforcePrCiTriad, selfTestPrCiTriad}
   from './acceptance-pr-ci-triad.mjs';
-import {validPagesMigrationReceipt}
-  from './acceptance-pr-pages-migration-evidence.mjs';
 
 export { normalizeAcceptanceResult };
 import {
@@ -947,7 +947,62 @@ function originalStagingPrEvidence(issueNumber, stage, targetRef, outFile, expli
   return output;
 }
 
-function prepareCommand(issueNumber, stage, targetRef, outFile, deployment, ciEvidenceFile) {
+// Single canonical evidence collection entrypoint for prepareCommand (#4859).
+// Collects normalized facts through the trusted-main registry using one shared
+// request-local reader, then derives read-only legacy compatibility views
+// without SC-wording gating or duplicate generic GitHub API reads.
+export async function populateCanonicalEvidence(context, options = {}) {
+  const targetSha = String(context?.target_ref ?? '').trim();
+  const hasPrCriteria = context?.stage === 'pr' && (context.criteria?.length ?? 0) > 0;
+  const hasEnvelopeOrManifest = Boolean(context?.ci_evidence || context?.source_manifest);
+  if (!FULL_SHA_PATTERN.test(targetSha) || (!hasPrCriteria && !hasEnvelopeOrManifest)) {
+    return context;
+  }
+  const repo = options.repository || process.env.GITHUB_REPOSITORY || 'BestNathan/nession';
+  const issueNum = Number(context.issue?.number);
+  const query = {
+    repository: repo,
+    target_sha: targetSha.toLowerCase(),
+    stage: context.stage,
+    ...(Number.isSafeInteger(issueNum) && issueNum > 0 ? { issue_number: issueNum } : {}),
+    ...(context.deployment ? { environment: String(context.deployment) } : {}),
+  };
+  const visualTriad = context.stage === 'pr' &&
+    (context.criteria ?? []).some(requiresPrVisualEvidenceCriterion);
+  const { collection, legacyPrViews } = await collectCanonicalEvidence(query, {
+    ciEvidence: context.ci_evidence ?? null,
+    sourceManifest: context.source_manifest ?? null,
+    acceptanceSources: context.acceptance_sources ?? null,
+    visualTriad,
+    ...options,
+  });
+  context.evidence_collection = collection;
+  if (context.stage === 'pr') {
+    context.pr_required_quality = legacyPrViews.pr_required_quality;
+    context.pr_required_quality_exposed = true;
+    context.pr_web_quality = legacyPrViews.pr_web_quality;
+    context.pr_tooling_quality = legacyPrViews.pr_tooling_quality;
+    context.pr_rust_quality = legacyPrViews.pr_rust_quality;
+    context.pr_ci_triad = legacyPrViews.pr_ci_triad;
+    if (legacyPrViews.pr_pages_migration) {
+      context.pr_pages_migration = legacyPrViews.pr_pages_migration;
+    }
+    if (visualTriad && context.pr_ci_triad?.status === 'pass' &&
+        context.pr_ci_triad?.receipt?.variant === 'visual' &&
+        validPrCiTriadReceipt(context.pr_ci_triad.receipt, context.target_ref)) {
+      // Trusted-main verifier, never model/PR code, supplies these five
+      // GitHub-bound Quality + browser evidence receipts to the Agent.
+      context.ci_evidence = {
+        kind: 'verified_pr_visual_ci_v1',
+        target_sha: context.target_ref,
+        receipt: context.pr_ci_triad.receipt,
+      };
+    }
+  }
+  return context;
+}
+
+async function prepareCommand(issueNumber, stage, targetRef, outFile, deployment, ciEvidenceFile) {
   const issue = fetchIssue(issueNumber);
   if (String(issue.state).toUpperCase() !== 'OPEN') throw new Error('requirement #' + issueNumber + ' is not open');
   if (!isAcceptanceIssue(issue)) throw new Error('issue #' + issueNumber + ' must be labeled bug or requirement');
@@ -986,64 +1041,22 @@ function prepareCommand(issueNumber, stage, targetRef, outFile, deployment, ciEv
   // A green accepted source whose SAME PR advanced is re-evaluated at the
   // merged head; the updater re-attests the lineage before projecting (#4204).
   context = recoverAdvancedGreenPrCriteria(issue, context);
-  // #4448: expose the trusted-main CI / Pages Run/Job/Step and bounded
-  // frozen-baseline parity artifact receipt. Evidence only; the Agent and the
-  // normalizer still decide each criterion.
-  if (context.stage === 'pr' && ciEvidence?.kind === 'verified_pr_pages_migration_v1' &&
-      validPagesMigrationReceipt(ciEvidence, context.target_ref)) {
-    context.pr_pages_migration = {status: 'pass', receipt: ciEvidence};
-  }
   if (replacement) {
     const selected = context.criteria.map(x=>x.criterion).sort();
     if (JSON.stringify(selected) !== JSON.stringify(replacement.criteria))
       throw new Error('independent replacement must re-evaluate every historical PR SC');
     context.pr_source_replacement = replacement;
   }
-  // Every PR-stage model Pass must be independently Quality-qualified even
-  // when the SC text does not explicitly name test execution (#4146).
-  if (context.stage === 'pr' && context.criteria.length > 0) {
-    context.pr_required_quality = collectPrRequiredQuality(context.target_ref);
-    // #4231: expose the aggregate receipt to the model only when a criterion
-    // explicitly names it; the normalizer's enforcePrRequiredQuality barrier
-    // still rejects any Pass without a valid exact-head receipt.
-    context.pr_required_quality_exposed =
-      requiresPrRequiredQualityEvidence(context);
-  }
-  // The trusted prepare step has read-only Actions credentials. Read the
-  // required Web Gate only for executable Web integration SCs, not every PR.
-  if (context.stage === 'pr' && context.criteria.some(item =>
-    requiresWebIntegrationExecution(item, context.requirement_body))) {
-    context.pr_web_quality = collectPrWebQuality(context.target_ref);
-  }
-  if (requiresPrToolingEvidence(context)) {
-    context.pr_tooling_quality = collectPrToolingQuality(context.target_ref);
-  }
-  // Same trusted read-only readback for a criterion that explicitly makes
-  // exact-head Rust Quality execution its proof obligation (#3584 SC-02).
-  if (requiresPrRustQualityEvidence(context)) {
-    context.pr_rust_quality = collectPrRustQuality(context.target_ref);
-  }
-  if (requiresPrCiTriad(context)) {
-    const visual = context.criteria.some(requiresPrVisualEvidenceCriterion);
-    context.pr_ci_triad = collectPrCiTriad(context.target_ref, undefined, {visual});
-    if (visual && context.pr_ci_triad?.status === 'pass' &&
-        context.pr_ci_triad?.receipt?.variant === 'visual' &&
-        validPrCiTriadReceipt(context.pr_ci_triad.receipt, context.target_ref)) {
-      // Trusted-main verifier, never model/PR code, supplies these five
-      // GitHub-bound Quality + browser evidence receipts to the Agent.
-      context.ci_evidence = {
-        kind: 'verified_pr_visual_ci_v1',
-        target_sha: context.target_ref,
-        receipt: context.pr_ci_triad.receipt,
-      };
-    }
-  }
+  await populateCanonicalEvidence(context);
   if (replacement && (context.pr_required_quality?.status !== 'pass' ||
       !validPrRequiredQualityReceipt(context.pr_required_quality.receipt,
         replacement.target_ref)))
     throw new Error('independent replacement lacks exact-head required Quality');
   fs.writeFileSync(outFile, JSON.stringify(context, null, 2) + '\n');
   console.log('prepared ' + context.criteria.length + ' ' + context.stage + ' criteria for requirement #' + issueNumber);
+  if (context.evidence_collection) {
+    console.log(formatCollectionDiagnostics(context.evidence_collection));
+  }
 }
 
 function normalizeCommand(contextFile, rawFile, outFile, source) {
@@ -2152,6 +2165,9 @@ function selfTest() {
   execFileSync(process.execPath,
     [fileURLToPath(new URL('./acceptance-pr-quality-waker.mjs',import.meta.url)),'self-test'],
     {stdio:'inherit'});
+  execFileSync(process.execPath,
+    [fileURLToPath(new URL('./evidence/selftest.mjs',import.meta.url))],
+    {stdio:'inherit'});
   console.log('acceptance-executor self-test: legacy, mixed-method and provenance cases passed');
 }
 
@@ -2159,12 +2175,12 @@ function usage() {
   return 'usage: acceptance-executor.mjs <self-test|prepare ISSUE STAGE TARGET_REF OUT [DEPLOYMENT] [CI_EVIDENCE_JSON]|normalize-result CONTEXT RAW OUT SOURCE|apply ISSUE RESULT>';
 }
 
-function main() {
+async function main() {
   const [command, ...args] = process.argv.slice(2);
   if (command === 'self-test') return selfTest();
   if (command === 'prepare') {
     if (args.length < 4) throw new Error(usage());
-    return prepareCommand(Number(args[0]), args[1], args[2], args[3], args[4], args[5]);
+    return await prepareCommand(Number(args[0]), args[1], args[2], args[3], args[4], args[5]);
   }
   if (command === 'normalize-result') {
     if (args.length < 4) throw new Error(usage());
@@ -2179,7 +2195,7 @@ function main() {
 
 if (import.meta.url === 'file://' + process.argv[1]) {
   try {
-    main();
+    await main();
   } catch (error) {
     console.error(error instanceof Error ? (error.stack ?? error.message) : error);
     process.exitCode = 1;

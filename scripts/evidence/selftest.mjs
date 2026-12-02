@@ -1,0 +1,625 @@
+#!/usr/bin/env node
+// Deterministic positive/negative contract, #4837 regression, compatibility,
+// failure-isolation, deduplication, and inventory parity fixtures (#4859).
+
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  EVIDENCE_SCHEMA_VERSION,
+  LEGACY_COLLECTOR_INVENTORY,
+  MAX_EVIDENCE_PAYLOAD_BYTES,
+  buildEvidence,
+  buildEvidenceModelSummary,
+  collectCanonicalEvidence,
+  collectEvidence,
+  computeEvidenceId,
+  createDefaultEvidenceRegistry,
+  createEvidenceRegistry,
+  createTrustedReadContext,
+  detectContradictions,
+  formatCollectionDiagnostics,
+  projectLegacyPrQualityViews,
+  validateEvidence,
+  validateEvidenceCollection,
+  validateEvidenceQuery,
+} from './index.mjs';
+import {
+  enforcePrRequiredQuality,
+  enforcePrRustQuality,
+  enforcePrWebQuality,
+  validPrRequiredQualityReceipt,
+  validWebQualityReceipt,
+} from '../acceptance-pr-web-quality-receipt.mjs';
+import { enforcePrCiTriad } from '../acceptance-pr-ci-triad.mjs';
+import { populateCanonicalEvidence } from '../acceptance-executor.mjs';
+import { acceptanceModelView } from '../lib/agent/tasks/acceptance.mjs';
+
+const REPO = 'BestNathan/nession';
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const SHA_4837 = 'd2a53cd02ddeb470a389dcb31697873cff8a53a7';
+const SHA_OTHER = 'b'.repeat(40);
+const SHA_ANCESTOR = 'c'.repeat(40);
+
+function makeQualitySnapshot(sha, {
+  runId = 46651574636,
+  attempt = 1,
+  runStatus = 'completed',
+  runConclusion = 'success',
+  webTestsConclusion = 'success',
+  rustConclusion = 'skipped',
+  toolingConclusion = 'skipped',
+  instructionConclusion = 'skipped',
+  workflowConclusion = 'skipped',
+  webCheckConclusion = 'success',
+  totalCount = 7,
+  jobAttempt = attempt,
+} = {}) {
+  const run = {
+    id: runId,
+    run_attempt: attempt,
+    name: 'CI / Quality Gate',
+    path: '.github/workflows/ci-quality.yml',
+    event: 'pull_request',
+    head_sha: sha,
+    status: runStatus,
+    conclusion: runStatus === 'completed' ? runConclusion : null,
+    created_at: '2026-12-01T10:00:00Z',
+    repository: { full_name: REPO },
+    head_repository: { full_name: REPO },
+  };
+  const job = (id, name, stepName, conclusion, status = 'completed') => ({
+    id,
+    run_id: runId,
+    run_attempt: jobAttempt,
+    name,
+    status,
+    conclusion: status === 'completed' ? conclusion : null,
+    steps: conclusion === 'success'
+      ? [{ name: stepName, status: 'completed', conclusion: 'success' }]
+      : conclusion === 'skipped'
+        ? []
+        : [{ name: stepName, status, conclusion: status === 'completed' ? conclusion : null }],
+  });
+  return {
+    runs: { workflow_runs: [run] },
+    jobs: {
+      total_count: totalCount,
+      jobs: [
+        job(142657117100, 'scope', 'Classify the exact PR or main-push change', 'success'),
+        job(142657117101, 'instruction-check', 'Verify canonical repository instruction graph', instructionConclusion),
+        job(142657117102, 'workflow-check', 'Validate workflow taxonomy and references', workflowConclusion),
+        job(142657117103, 'rust-check', 'Verify Rust and Acceptance Gates', rustConclusion),
+        job(142657117104, 'tooling-check', 'Verify repository tooling Gates', toolingConclusion),
+        job(142657117116, 'web-tests', 'Verify Web and design Gates', webTestsConclusion),
+        job(142660747614, 'web-check', 'Enforce applicable Quality results at the stable check name', webCheckConclusion),
+      ],
+    },
+  };
+}
+
+function makeMockGithubRequest(routes) {
+  const calls = [];
+  const fn = async (apiPath) => {
+    calls.push(apiPath);
+    if (Object.prototype.hasOwnProperty.call(routes, apiPath)) {
+      const value = routes[apiPath];
+      return typeof value === 'function' ? await value(apiPath) : value;
+    }
+    return { workflow_runs: [] };
+  };
+  fn.calls = calls;
+  return fn;
+}
+
+// ============================================================================
+// SC-01: Canonical schema, validators, deduplication, lineage, fail-closed
+// ============================================================================
+async function testSc01ContractAndValidators() {
+  const query = {
+    repository: REPO,
+    target_sha: SHA_4837,
+    stage: 'pr',
+    issue_number: 4837,
+  };
+  assert.equal(validateEvidenceQuery(query).ok, true);
+  assert.equal(validateEvidenceQuery({ ...query, target_sha: 'short' }).ok, false);
+  assert.equal(validateEvidenceQuery({ ...query, repository: 'invalid' }).ok, false);
+  assert.equal(validateEvidenceQuery({ ...query, stage: 'unknown' }).ok, false);
+
+  // Valid workflow.execution, job.execution, gate.execution (attested: true),
+  // case.result, e2e.result, deployment.attestation, source.observation, agent_store.observation.
+  const wf1 = buildEvidence({
+    kind: 'workflow.execution',
+    subject: { repository: REPO, sha: SHA_4837, kind: 'workflow_run', id: '46651574636:1' },
+    producer: 'ci-quality',
+    source: {
+      kind: 'github.workflow_run',
+      locator: {
+        repository: REPO,
+        workflow_path: '.github/workflows/ci-quality.yml',
+        event: 'pull_request',
+        head_sha: SHA_4837,
+        run_id: 46651574636,
+        run_attempt: 1,
+      },
+    },
+    relation: { kind: 'exact_target', target_sha: SHA_4837 },
+    observed_at: '2026-12-01T10:01:00Z',
+    query,
+    payload: {
+      workflow_name: 'CI / Quality Gate',
+      workflow_path: '.github/workflows/ci-quality.yml',
+      event: 'pull_request',
+      head_sha: SHA_4837,
+      run_id: 46651574636,
+      run_attempt: 1,
+      status: 'completed',
+      conclusion: 'success',
+    },
+  });
+  // Repeated readback at a later observed_at produces the EXACT same evidence_id.
+  const wf1Repeat = buildEvidence({
+    ...wf1,
+    observed_at: '2026-12-01T12:34:56Z',
+    query,
+  });
+  assert.equal(wf1.evidence_id, wf1Repeat.evidence_id,
+    'identical readbacks at different timestamps must deduplicate');
+
+  // Newer attempt produces a DISTINCT evidence_id.
+  const wfAttempt2 = buildEvidence({
+    kind: 'workflow.execution',
+    subject: { repository: REPO, sha: SHA_4837, kind: 'workflow_run', id: '46651574636:2' },
+    producer: 'ci-quality',
+    source: {
+      kind: 'github.workflow_run',
+      locator: { ...wf1.source.locator, run_attempt: 2 },
+    },
+    relation: { kind: 'exact_target', target_sha: SHA_4837 },
+    observed_at: '2026-12-01T10:05:00Z',
+    query,
+    payload: { ...wf1.payload, run_attempt: 2, status: 'completed', conclusion: 'failure' },
+  });
+  assert.notEqual(wf1.evidence_id, wfAttempt2.evidence_id,
+    'newer attempts must remain distinct');
+
+  // Contradiction detection: same run+attempt with conflicting conclusions.
+  const wf1Conflict = buildEvidence({
+    ...wf1,
+    payload: { ...wf1.payload, conclusion: 'failure' },
+    observed_at: '2026-12-01T10:06:00Z',
+    query,
+  });
+  const contradictions = detectContradictions([wf1, wf1Conflict]);
+  assert.equal(contradictions.length, 1, 'conflicting outcomes on same identity must be flagged explicitly');
+
+  // Valid attested gate.execution vs rejected unattested gate.execution.
+  const validGate = buildEvidence({
+    kind: 'gate.execution',
+    subject: { repository: REPO, sha: SHA_4837, kind: 'workflow_job', id: '142657117116' },
+    producer: 'web-test-unit',
+    source: {
+      kind: 'github.workflow_step',
+      locator: {
+        repository: REPO,
+        workflow_path: '.github/workflows/ci-quality.yml',
+        event: 'pull_request',
+        head_sha: SHA_4837,
+        run_id: 46651574636,
+        run_attempt: 1,
+        job_id: 142657117116,
+        job_name: 'web-tests',
+        step_name: 'Verify Web and design Gates',
+      },
+    },
+    relation: { kind: 'exact_target', target_sha: SHA_4837 },
+    observed_at: '2026-12-01T10:01:00Z',
+    query,
+    payload: {
+      gate_id: 'web-test-unit',
+      head_sha: SHA_4837,
+      run_id: 46651574636,
+      run_attempt: 1,
+      job_id: 142657117116,
+      step_name: 'Verify Web and design Gates',
+      status: 'completed',
+      conclusion: 'success',
+      attested: true,
+    },
+  });
+  assert.equal(validateEvidence(validGate, query).ok, true);
+  assert.equal(validateEvidence({ ...validGate, payload: { ...validGate.payload, attested: false } }, query).ok, false,
+    'cannot mint gate.execution without attested === true');
+
+  // Authenticated lineage distinguishes subject SHA from target SHA.
+  const lineageObs = buildEvidence({
+    kind: 'case.result',
+    subject: { repository: REPO, sha: SHA_ANCESTOR, kind: 'case', id: 'CASE-01' },
+    producer: 'acceptance-case-readback',
+    source: {
+      kind: 'github.case_receipt',
+      locator: { repository: REPO, receipt_kind: 'case_readback_v1', head_sha: SHA_ANCESTOR, run_id: 900, run_attempt: 1 },
+    },
+    relation: {
+      kind: 'authenticated_lineage',
+      target_sha: SHA_4837,
+      authenticated: true,
+      proof: 'git merge-base --is-ancestor verified',
+    },
+    observed_at: '2026-12-01T10:01:00Z',
+    query,
+    payload: { receipt_kind: 'case_readback_v1', status: 'pass', case_id: 'CASE-01', source_sha: SHA_ANCESTOR },
+  });
+  assert.equal(validateEvidence(lineageObs, query).ok, true);
+  // Reject relabeling ancestor SHA as exact_target.
+  const relabeled = { ...lineageObs, relation: { kind: 'exact_target', target_sha: SHA_4837 } };
+  relabeled.evidence_id = computeEvidenceId(relabeled);
+  assert.equal(validateEvidence(relabeled, query).ok, false,
+    'must never relabel descendant/ancestor SHA as exact_target');
+  // Reject unauthenticated lineage.
+  const unauthLineage = { ...lineageObs, relation: { kind: 'authenticated_lineage', target_sha: SHA_4837, authenticated: false, proof: 'guess' } };
+  unauthLineage.evidence_id = computeEvidenceId(unauthLineage);
+  assert.equal(validateEvidence(unauthLineage, query).ok, false);
+
+  // Reject malformed / unsupported / forged / wrong-repo / wrong-SHA / secret-key / oversized inputs.
+  const invalidCases = [
+    ['unsupported kind', { ...wf1, kind: 'model.claim' }],
+    ['forged verdict flag', { ...wf1, establishes_sc_verdict: true }],
+    ['wrong repository', { ...wf1, subject: { ...wf1.subject, repository: 'attacker/nession' } }],
+    ['wrong head_sha vs query', {
+      ...wf1,
+      subject: { ...wf1.subject, sha: SHA_OTHER },
+      source: { ...wf1.source, locator: { ...wf1.source.locator, head_sha: SHA_OTHER } },
+      payload: { ...wf1.payload, head_sha: SHA_OTHER },
+    }],
+    ['attempt mismatch payload vs locator', { ...wf1, payload: { ...wf1.payload, run_attempt: 9 } }],
+    ['forged evidence_id', { ...wf1, evidence_id: 'ev1:' + '0'.repeat(64) }],
+    ['secret-like payload key', { ...wf1, payload: { ...wf1.payload, auth_token: 'ghs_leak' } }],
+    ['in_progress with non-null conclusion', { ...wf1, payload: { ...wf1.payload, status: 'in_progress', conclusion: 'success' } }],
+    ['oversized payload', { ...wf1, payload: { ...wf1.payload, blob: 'x'.repeat(MAX_EVIDENCE_PAYLOAD_BYTES + 10) } }],
+  ];
+  for (const [label, candidate] of invalidCases) {
+    assert.equal(validateEvidence(candidate, query).ok, false, 'must reject: ' + label);
+  }
+
+  // Registry rejects duplicate IDs and invalid IDs.
+  const reg = createEvidenceRegistry();
+  reg.register({ id: 'test.one', supports: () => true, collect: async () => ({ status: 'collected', evidence: [] }) });
+  assert.throws(() => reg.register({ id: 'test.one', supports: () => true, collect: async () => ({}) }),
+    /duplicate evidence provider/);
+  assert.throws(() => reg.register({ id: 'BAD ID', supports: () => true, collect: async () => ({}) }),
+    /invalid evidence provider id/);
+}
+
+// ============================================================================
+// SC-02: #4837 regression (WITHOUT added mapping) + unrelated source-only PR
+//        + single shared snapshot dedup + missing/skipped/failed/timeout/pagination
+// ============================================================================
+async function testSc02RegressionAndGenericCollection() {
+  const snap4837 = makeQualitySnapshot(SHA_4837, {
+    runId: 46651574636,
+    attempt: 1,
+    webTestsConclusion: 'success',
+    webCheckConclusion: 'success',
+    rustConclusion: 'skipped',
+    toolingConclusion: 'skipped',
+  });
+  const qRunsUrl = '/repos/' + REPO + '/actions/workflows/ci-quality.yml/runs?head_sha=' + SHA_4837 + '&event=pull_request&per_page=25';
+  const qJobsUrl = '/repos/' + REPO + '/actions/runs/46651574636/attempts/1/jobs?per_page=100';
+  const mockReq = makeMockGithubRequest({
+    [qRunsUrl]: snap4837.runs,
+    [qJobsUrl]: snap4837.jobs,
+  });
+
+  // Original #4837 SC-02 text WITHOUT any "SC -> scenario mapping" prose!
+  const context4837 = {
+    issue: { number: 4837 },
+    stage: 'pr',
+    target_ref: SHA_4837,
+    requirement_body: '## Success Criteria\n- [ ] SC-02 SessionItem relative timestamp updates cleanly without stale text.',
+    criteria: [{
+      criterion: 'SC-02',
+      stage: 'pr',
+      text: 'SessionItem relative timestamp updates cleanly without stale text.',
+    }],
+  };
+  await populateCanonicalEvidence(context4837, { requestJson: mockReq });
+
+  assert.equal(context4837.evidence_collection.schema_version, EVIDENCE_SCHEMA_VERSION);
+  assert.equal(validateEvidenceCollection(context4837.evidence_collection).ok, true);
+  assert.equal(context4837.pr_web_quality?.status, 'pass',
+    '#4837 SC-02 without special SC mapping must still expose pr_web_quality');
+  assert.equal(validWebQualityReceipt(context4837.pr_web_quality.receipt, SHA_4837), true);
+  assert.equal(context4837.pr_web_quality.receipt.run_id, 46651574636);
+  assert.equal(context4837.pr_web_quality.receipt.web_tests_job_id, 142657117116);
+  assert.equal(context4837.pr_web_quality.receipt.web_check_job_id, 142660747614);
+  assert.equal(context4837.pr_required_quality?.status, 'pass');
+  assert.ok(Array.isArray(context4837.pr_web_quality.derived_from_evidence_ids));
+  assert.ok(context4837.pr_web_quality.derived_from_evidence_ids.length > 0);
+
+  // Verify single shared authenticated snapshot: ci-quality.yml runs and jobs each fetched ONCE!
+  assert.equal(mockReq.calls.filter((p) => p === qRunsUrl).length, 1,
+    'ci-quality.yml runs must be fetched exactly once via shared reader cache');
+  assert.equal(mockReq.calls.filter((p) => p === qJobsUrl).length, 1,
+    'ci-quality.yml jobs must be fetched exactly once via shared reader cache');
+  assert.ok(context4837.evidence_collection.diagnostics.reader.cache_hits >= 2,
+    'ci.pr-ci-triad must reuse the cached ci-quality.yml runs/jobs snapshot');
+
+  // acceptanceModelView exposes evidence_summary AND pr_required_quality/pr_web_quality
+  // without any special Issue prose!
+  const modelView4837 = acceptanceModelView(context4837);
+  assert.ok(modelView4837.evidence_summary, 'evidence_summary must be present in model view');
+  assert.equal(modelView4837.pr_web_quality?.status, 'pass');
+  assert.equal(modelView4837.pr_required_quality?.status, 'pass');
+  assert.ok(modelView4837.evidence_summary.facts.some((f) =>
+    f.kind === 'job.execution' && f.producer === 'ci-quality/web-tests' && f.facts.conclusion === 'success'));
+  assert.ok(modelView4837.evidence_summary.facts.some((f) =>
+    f.kind === 'job.execution' && f.producer === 'ci-quality/rust-check' && f.facts.conclusion === 'skipped'));
+
+  // Ordinary unrelated source-only PR fixture (no Web/Rust/Tooling keywords at all).
+  const sourceOnlySnap = makeQualitySnapshot(SHA_OTHER, {
+    runId: 99001,
+    attempt: 1,
+    webTestsConclusion: 'skipped',
+    rustConclusion: 'skipped',
+    toolingConclusion: 'success',
+  });
+  const srcRunsUrl = '/repos/' + REPO + '/actions/workflows/ci-quality.yml/runs?head_sha=' + SHA_OTHER + '&event=pull_request&per_page=25';
+  const srcJobsUrl = '/repos/' + REPO + '/actions/runs/99001/attempts/1/jobs?per_page=100';
+  const srcReq = makeMockGithubRequest({
+    [srcRunsUrl]: sourceOnlySnap.runs,
+    [srcJobsUrl]: sourceOnlySnap.jobs,
+  });
+  const sourceOnlyCtx = {
+    issue: { number: 9999 },
+    stage: 'pr',
+    target_ref: SHA_OTHER,
+    requirement_body: '## Success Criteria\n- [ ] SC-01 Documentation accurately names the config field.',
+    criteria: [{ criterion: 'SC-01', stage: 'pr', text: 'Documentation accurately names the config field.' }],
+  };
+  await populateCanonicalEvidence(sourceOnlyCtx, { requestJson: srcReq });
+  const srcView = acceptanceModelView(sourceOnlyCtx);
+  assert.equal(srcView.pr_required_quality?.status, 'pass');
+  assert.equal(srcView.pr_tooling_quality?.status, 'pass');
+  assert.equal(srcView.pr_web_quality?.status, 'fail', 'skipped web-tests is never execution proof');
+  assert.equal(srcView.pr_rust_quality?.status, 'pending', 'skipped rust-check is inapplicable, not failure');
+  // Crucially: source-only SC does NOT acquire a Web execution obligation!
+  const srcProposal = {
+    criteria: [{ criterion: 'SC-01', result: 'Pass', evidence: [{ type: 'file', value: 'docs/config.md' }] }],
+  };
+  assert.equal(enforcePrWebQuality(sourceOnlyCtx, srcProposal).criteria[0].result, 'Pass',
+    'skipped unrelated web-tests must never block a source-only SC');
+  assert.equal(enforcePrRustQuality(sourceOnlyCtx, srcProposal).criteria[0].result, 'Pass',
+    'skipped unrelated rust-check must never block a source-only SC');
+  assert.equal(enforcePrRequiredQuality(sourceOnlyCtx, srcProposal).criteria[0].result, 'Pass');
+
+  // Pagination truncation & wrong-attempt & missing & failed distinctions.
+  const paginatedSnap = makeQualitySnapshot(SHA_4837, { totalCount: 100 });
+  const pagRes = await collectCanonicalEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'pr' },
+    { requestJson: makeMockGithubRequest({ [qRunsUrl]: paginatedSnap.runs, [qJobsUrl]: paginatedSnap.jobs }) }
+  );
+  const pagProv = pagRes.collection.providers.find((p) => p.provider_id === 'ci.pr-quality');
+  assert.equal(pagProv.status, 'partial');
+  assert.equal(pagProv.coverage.pagination_limit_hit, true);
+  assert.equal(pagRes.legacyPrViews.pr_required_quality.status, 'pending');
+
+  const wrongAttemptSnap = makeQualitySnapshot(SHA_4837, { attempt: 2, jobAttempt: 1 });
+  const wrongAttemptJobsUrl = '/repos/' + REPO + '/actions/runs/46651574636/attempts/2/jobs?per_page=100';
+  const waRes = await collectCanonicalEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'pr' },
+    { requestJson: makeMockGithubRequest({ [qRunsUrl]: wrongAttemptSnap.runs, [wrongAttemptJobsUrl]: wrongAttemptSnap.jobs }) }
+  );
+  assert.equal(waRes.legacyPrViews.pr_required_quality.status, 'pending');
+  assert.equal(waRes.legacyPrViews.pr_web_quality.status, 'pending');
+
+  const failedSnap = makeQualitySnapshot(SHA_4837, { runConclusion: 'failure', webTestsConclusion: 'failure', webCheckConclusion: 'failure' });
+  const failRes = await collectCanonicalEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'pr' },
+    { requestJson: makeMockGithubRequest({ [qRunsUrl]: failedSnap.runs, [qJobsUrl]: failedSnap.jobs }) }
+  );
+  assert.equal(failRes.legacyPrViews.pr_required_quality.status, 'fail');
+  assert.equal(failRes.legacyPrViews.pr_web_quality.status, 'fail');
+  assert.ok(failRes.collection.evidence.some((e) =>
+    e.kind === 'job.execution' && e.producer === 'ci-quality/web-tests' && e.payload.conclusion === 'failure'),
+    'failed execution evidence must remain visible');
+
+  // Provider timeout & failure isolation: one failing/timing-out provider never
+  // suppresses independent valid results from other providers!
+  const isoReg = createEvidenceRegistry();
+  isoReg
+    .register({
+      id: 'test.slow-timeout',
+      supports: () => true,
+      collect: async () => new Promise((resolve) => setTimeout(() => resolve({ status: 'collected', evidence: [] }), 500)),
+    })
+    .register({
+      id: 'test.throwing',
+      supports: () => true,
+      collect: async () => { throw new Error('simulated 503 API error'); },
+    })
+    .register({
+      id: 'test.invalid-output',
+      supports: () => true,
+      collect: async () => ({ status: 'collected', evidence: [{ kind: 'forged.kind' }] }),
+    })
+    .register({
+      id: 'test.healthy',
+      supports: () => true,
+      collect: async (q) => ({
+        status: 'collected',
+        evidence: [buildEvidence({
+          kind: 'source.observation',
+          subject: { repository: q.repository, sha: q.target_sha, kind: 'commit', id: q.target_sha },
+          producer: 'healthy-provider',
+          source: { kind: 'git.object', locator: { repository: q.repository, sha: q.target_sha } },
+          relation: { kind: 'exact_target', target_sha: q.target_sha },
+          observed_at: '2026-12-01T10:00:00Z',
+          query: q,
+          payload: { observation_type: 'commit_present', status: 'verified' },
+        })],
+      }),
+    });
+  const isoCollection = await collectEvidence(
+    isoReg,
+    { repository: REPO, target_sha: SHA_4837, stage: 'pr' },
+    createTrustedReadContext(),
+    { limits: { provider_timeout_ms: 40, overall_budget_ms: 5000, max_concurrency: 4 } }
+  );
+  assert.equal(isoCollection.providers.find((p) => p.provider_id === 'test.slow-timeout').status, 'unavailable');
+  assert.equal(isoCollection.providers.find((p) => p.provider_id === 'test.throwing').status, 'error');
+  assert.equal(isoCollection.providers.find((p) => p.provider_id === 'test.invalid-output').status, 'error');
+  assert.equal(isoCollection.providers.find((p) => p.provider_id === 'test.healthy').status, 'collected');
+  assert.equal(isoCollection.evidence.length, 1, 'healthy provider result must survive sibling timeout/error/invalid');
+}
+
+// ============================================================================
+// SC-03: Compatibility projections (PR + post-merge) & adversarial Pass rejection
+// ============================================================================
+async function testSc03CompatibilityAndAdversarialGuards() {
+  // Post-merge bridge preserves direct runs, Case, E2E, Deployment, and Agent Store facts.
+  const postMergeCi = {
+    schema_version: 1,
+    kind: 'acceptance_ci_evidence',
+    target_sha: SHA_4837,
+    direct_runs: [{
+      id: 7001, run_attempt: 1, name: 'CI / Quality Gate',
+      path: '.github/workflows/ci-quality.yml', event: 'push',
+      head_sha: SHA_4837, status: 'completed', conclusion: 'success',
+    }],
+    verified_case_receipts: [{
+      kind: 'case_readback_v1', case_id: 'CASE-42', head_sha: SHA_4837, run_id: 7002, run_attempt: 1, status: 'pass',
+    }],
+    e2e_selected_run_receipts: [{
+      kind: 'e2e_selected_run_v1', head_sha: SHA_ANCESTOR, run_id: 7003, run_attempt: 1, status: 'completed', conclusion: 'success',
+    }],
+    deployment_attestation_receipts: [{
+      environment: 'staging-01', revision: SHA_4837, head_sha: SHA_4837, rollout_status: 'healthy', status: 'attested', run_id: 7004, run_attempt: 1,
+    }],
+    verified_agent_telemetry_records: [{
+      run_id: 7005, head_sha: SHA_4837, status: 'verified',
+    }],
+  };
+  const pmRes = await collectCanonicalEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'post-merge', issue_number: 4859 },
+    {
+      ciEvidence: postMergeCi,
+      sourceManifest: { files: [{ branch: 'main', commit: SHA_4837, path: 'docs/architecture/evidence.md', sha256: 'e'.repeat(64) }] },
+    }
+  );
+  assert.equal(validateEvidenceCollection(pmRes.collection).ok, true);
+  assert.equal(pmRes.collection.providers.find((p) => p.provider_id === 'ci.pr-quality').status, 'not_applicable');
+  assert.ok(pmRes.collection.evidence.some((e) => e.kind === 'workflow.execution'));
+  assert.ok(pmRes.collection.evidence.some((e) => e.kind === 'case.result'));
+  assert.ok(pmRes.collection.evidence.some((e) => e.kind === 'e2e.result' && e.relation.kind === 'authenticated_lineage' && e.subject.sha === SHA_ANCESTOR),
+    'historical E2E receipt must retain its own subject SHA and authenticated_lineage relation');
+  assert.ok(pmRes.collection.evidence.some((e) => e.kind === 'deployment.attestation'));
+  assert.ok(pmRes.collection.evidence.some((e) => e.kind === 'agent_store.observation'));
+  assert.ok(pmRes.collection.evidence.some((e) => e.kind === 'source.observation' && e.authoritative === false),
+    'staged source manifest entries must be marked authoritative: false');
+
+  // Adversarial Pass rejection: skipped required Web job, wrong SHA, forged receipt, unrelated green workflow.
+  const webSc = { criterion: 'SC-01', stage: 'pr', text: 'A deterministic integration test verifies Web rendering.' };
+  const webBody = '## Success Criteria\n- [ ] SC-01 A deterministic integration test verifies Web rendering.\nweb-test-integration';
+  const passProposal = {
+    criteria: [{ criterion: 'SC-01', result: 'Pass', evidence: [{ type: 'file', value: 'web/src/App.tsx' }] }],
+  };
+
+  // Skipped web-tests cannot Pass an executable Web SC.
+  assert.equal(enforcePrWebQuality({
+    stage: 'pr', target_ref: SHA_4837, requirement_body: webBody, criteria: [webSc],
+    pr_web_quality: { status: 'fail', reason: 'web-tests job is completed/skipped' },
+  }, passProposal).criteria[0].result, 'Pending');
+
+  // Forged receipt with wrong SHA cannot Pass.
+  assert.equal(enforcePrWebQuality({
+    stage: 'pr', target_ref: SHA_4837, requirement_body: webBody, criteria: [webSc],
+    pr_web_quality: {
+      status: 'pass',
+      receipt: {
+        kind: 'pr_web_quality_execution_v1', repository: REPO, workflow: '.github/workflows/ci-quality.yml',
+        head_sha: SHA_OTHER, result: 'success', run_id: 1, run_attempt: 1,
+        web_tests_job_id: 2, web_check_job_id: 3,
+        web_gate_step: 'Verify Web and design Gates',
+        web_check_step: 'Enforce applicable Quality results at the stable check name',
+      },
+    },
+  }, passProposal).criteria[0].result, 'Pending');
+
+  // Unrelated green workflow cannot satisfy pr_required_quality.
+  const unrelatedRes = await collectCanonicalEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'pr' },
+    {
+      requestJson: makeMockGithubRequest({
+        ['/repos/' + REPO + '/actions/workflows/ci-quality.yml/runs?head_sha=' + SHA_4837 + '&event=pull_request&per_page=25']: {
+          workflow_runs: [{
+            id: 888, run_attempt: 1, name: 'Some Unrelated Workflow',
+            path: '.github/workflows/other.yml', event: 'pull_request',
+            head_sha: SHA_4837, status: 'completed', conclusion: 'success',
+            repository: { full_name: REPO }, head_repository: { full_name: REPO },
+          }],
+        },
+      }),
+    }
+  );
+  assert.equal(unrelatedRes.legacyPrViews.pr_required_quality.status, 'pending');
+  assert.equal(enforcePrRequiredQuality({
+    stage: 'pr', target_ref: SHA_4837, criteria: [webSc],
+    pr_required_quality: unrelatedRes.legacyPrViews.pr_required_quality,
+  }, passProposal).criteria[0].result, 'Pending');
+
+  // Triad enforcement still rejects incomplete triad Pass.
+  const triadSc = { criterion: 'SC-02', stage: 'pr', text: 'Source-bound Quality / E2E / Case Smoke tests pass on the PR.' };
+  assert.equal(enforcePrCiTriad({
+    stage: 'pr', target_ref: SHA_4837, criteria: [triadSc],
+    pr_ci_triad: unrelatedRes.legacyPrViews.pr_ci_triad,
+  }, { criteria: [{ criterion: 'SC-02', result: 'Pass', evidence: [{ type: 'file', value: 'a.mjs' }] }] }).criteria[0].result, 'Pending');
+
+  // Independent exact-head required Quality writer re-read in applyCommand remains mandatory.
+  const executorSource = fs.readFileSync(path.join(ROOT, 'scripts/acceptance-executor.mjs'), 'utf8');
+  assert.match(executorSource, /const actual = collectPrRequiredQuality\(normalized\.target_ref\);/,
+    'applyCommand must retain independent exact-head required Quality writer re-read');
+}
+
+// ============================================================================
+// SC-04: Inventory parity, default registry completeness, diagnostics format
+// ============================================================================
+async function testSc04InventoryAndDiagnostics() {
+  const defaultReg = createDefaultEvidenceRegistry();
+  assert.ok(defaultReg.has('ci.pr-quality'));
+  assert.ok(defaultReg.has('ci.pr-ci-triad'));
+  assert.ok(defaultReg.has('legacy.ci-evidence-envelope'));
+  assert.ok(defaultReg.has('source.acceptance-manifest'));
+
+  const seenIds = new Set();
+  const validDispositions = new Set([
+    'migrated-with-compat-projection',
+    'retained-scoped-bridge',
+    'bridged-to-canonical-envelope',
+  ]);
+  for (const entry of LEGACY_COLLECTOR_INVENTORY) {
+    assert.ok(!seenIds.has(entry.id), 'duplicate inventory id: ' + entry.id);
+    seenIds.add(entry.id);
+    assert.ok(validDispositions.has(entry.disposition), 'invalid disposition: ' + entry.disposition);
+    assert.ok(defaultReg.has(entry.provider_id), 'inventory references unregistered provider: ' + entry.provider_id);
+    assert.ok(fs.existsSync(path.join(ROOT, entry.owner)), 'inventory owner file missing: ' + entry.owner);
+    assert.ok(typeof entry.deletion_condition === 'string' && entry.deletion_condition.length > 0);
+  }
+
+  // Diagnostics formatting is bounded and secret-free.
+  const res = await collectCanonicalEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' },
+    { ciEvidence: null }
+  );
+  const diag = formatCollectionDiagnostics(res.collection);
+  assert.match(diag, /^evidence_v1 stage=post-merge sha=d2a53cd02dde facts=0 /);
+  assert.ok(!/token|secret|password/i.test(diag));
+}
+
+await testSc01ContractAndValidators();
+await testSc02RegressionAndGenericCollection();
+await testSc03CompatibilityAndAdversarialGuards();
+await testSc04InventoryAndDiagnostics();
+console.log('evidence infrastructure self-test: SC-01 contract, SC-02 #4837/generic dedup, SC-03 compatibility/adversarial, SC-04 inventory/diagnostics passed');
