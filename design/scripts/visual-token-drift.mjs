@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { LOCAL_CSS_VARIABLE_OWNERS } from './local-css-variables.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const BASELINE_PATH = join(HERE, '..', 'contracts', 'visual-token-debt.json');
@@ -61,6 +62,10 @@ export function collectNonTokenSourceMetrics(source, file) {
 
   const observations = [];
   for (const localVar of masked.matchAll(UNOWNED_LOCAL_VISUAL_VAR)) {
+    // Registered runtime-measured local CSS variables are enforced by
+    // `scanLocalVariableContracts` against `LOCAL_CSS_VARIABLE_OWNERS` /
+    // `LOCAL_CSS_VARIABLE_SURFACES`; only unregistered local vars are unowned.
+    if (Object.hasOwn(LOCAL_CSS_VARIABLE_OWNERS, localVar[0])) continue;
     observations.push({token: localVar[0], kind: 'unowned-local-variable',
       literal: localVar[0], index: localVar.index ?? 0});
   }
