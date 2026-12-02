@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "mode": "acceptance",
+  "source": {
+    "repository": "BestNathan/nession",
+    "run_id": 46919295174,
+    "run_attempt": 2,
+    "event": "pull_request",
+    "head_sha": "e4b3f21faa7025374a697630c281a6acb8c72699",
+    "head_branch": "fix/4872-ctrl-d-interactive-guard",
+    "workflow_id": 378248506,
+    "source_kind": "pr-smoke",
+    "pr_binding": {
+      "pr_number": 4897,
+      "issue": 4872,
+      "head_sha": "e4b3f21faa7025374a697630c281a6acb8c72699",
+      "case_job_id": 143615043469,
+      "artifact_id": 15631038244,
+      "quality_run_id": 46919294910,
+      "e2e_run_id": 46919295039
+    }
+  },
+  "record": "runs/2026-12-02/46919295174-2/4872/SC-04.json",
+  "execution_id": "719077e11587074652f564326abed615c59bdda2886db237944fe852e95cca12",
+  "target_sha": "e4b3f21faa7025374a697630c281a6acb8c72699",
+  "issue": 4872,
+  "criterion": "SC-04",
+  "stage": "pr",
+  "case_tree_sha": "a944bc41996d4e91fac69dc7bbe662503ae8dd7c",
+  "contract_sha256": "5e1fa1dc7941f4a0eea689328731ebbcd9ce0e5df07ba0f433981a93253b4c65"
+}
