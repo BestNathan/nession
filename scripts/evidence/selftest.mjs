@@ -701,19 +701,25 @@ async function testSc03CompatibilityAndAdversarialGuards() {
 
   // Deployment attestation subject is the attested source revision, not the
   // workflow run head; environment/revision/status come from the receipt.
+  const deployReceipt = { environment_id: 'staging-01', source_sha: SHA_4837,
+    status: 'Attested', gitops_revision: SHA_OTHER, run_id: 7016, run_attempt: 2 };
   const deployFacts = deploymentEvidence(
     { repository: REPO, target_sha: SHA_OTHER, stage: 'post-merge' }, {},
-    [{ environment_id: 'staging-01', source_sha: SHA_4837, status: 'Attested',
-      gitops_revision: SHA_OTHER, run_id: 7016, run_attempt: 2 }]);
+    [deployReceipt], () => true);
   assert.equal(deployFacts.length, 1);
   assert.equal(deployFacts[0].subject.sha, SHA_4837);
   assert.equal(deployFacts[0].relation.kind, 'authenticated_lineage');
+  assert.match(deployFacts[0].relation.proof, /is-ancestor/);
   assert.equal(deployFacts[0].payload.environment, 'staging-01');
   assert.equal(deployFacts[0].payload.revision, SHA_OTHER);
+  // An unproven revision is not related evidence.
+  const deployNonAncestor = deploymentEvidence(
+    { repository: REPO, target_sha: SHA_OTHER, stage: 'post-merge' }, {},
+    [deployReceipt], () => false);
+  assert.equal(deployNonAncestor.length, 0);
   const deployNoRevision = deploymentEvidence(
     { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' }, {},
     [{ environment_id: 'staging-01', source_sha: SHA_4837, status: 'Attested' }]);
-  assert.equal(deployNoRevision.length, 0);
 
   // Lane admission is an E2E observation bound to the authenticated run
   // attempt; a missing conclusion is not filled from the query or a default.
@@ -735,6 +741,20 @@ async function testSc03CompatibilityAndAdversarialGuards() {
     [{ head_sha: SHA_4837, run_id: 7018, run_attempt: 1, event: 'schedule',
       workflow_path: '.github/workflows/e2e-staging-lanes.yml' }]);
   assert.equal(laneNoConclusion.length, 0);
+  // A lane admission at an unrelated SHA is not projected as lineage.
+  const laneNonAncestor = laneAdmissionEvidence(
+    { repository: REPO, target_sha: SHA_OTHER, stage: 'post-merge' }, {},
+    [{ head_sha: SHA_4837, run_id: 7019, run_attempt: 1, event: 'schedule',
+      workflow_path: '.github/workflows/e2e-staging-lanes.yml',
+      run_status: 'completed', run_conclusion: 'success' }], () => false);
+  assert.equal(laneNonAncestor.length, 0);
+  const laneAncestor = laneAdmissionEvidence(
+    { repository: REPO, target_sha: SHA_OTHER, stage: 'post-merge' }, {},
+    [{ head_sha: SHA_4837, run_id: 7020, run_attempt: 1, event: 'schedule',
+      workflow_path: '.github/workflows/e2e-staging-lanes.yml',
+      run_status: 'completed', run_conclusion: 'success' }], () => true);
+  assert.equal(laneAncestor.length, 1);
+  assert.equal(laneAncestor[0].relation.kind, 'authenticated_lineage');
 
   // A receipt with its own ancestor SHA stays authenticated lineage and its
   // proof names run/attempt/case identity.

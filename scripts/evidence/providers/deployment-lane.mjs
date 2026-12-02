@@ -10,7 +10,7 @@ import { validPagesMigrationReceipt }
   from '../../acceptance-pr-pages-migration-evidence.mjs';
 import { appendBindingEvidence, providerResult } from './provider-helpers.mjs';
 
-export function deploymentEvidence(query, reader, receipts) {
+export function deploymentEvidence(query, reader, receipts, isAncestor = () => false) {
   const repo = query.repository;
   const targetSha = query.target_sha.toLowerCase();
   const observedAt = (reader.now?.() ?? new Date()).toISOString();
@@ -20,6 +20,10 @@ export function deploymentEvidence(query, reader, receipts) {
     // run's own head SHA is only a fallback. Never substitute the query target.
     const sha = String(dep?.source_sha ?? dep?.head_sha ?? '').toLowerCase();
     if (!FULL_SHA_PATTERN.test(sha)) continue;
+    // A different deployed revision is lineage only when Git proves it is an
+    // ancestor of the queried target; otherwise it is not related evidence.
+    const lineage = sha === targetSha || isAncestor(sha) === true;
+    if (!lineage) continue;
     // Environment, revision and outcome must come from the authenticated
     // deployment record; never infer them from the query or a default label.
     const environment = String(dep.environment_id ?? dep.environment ?? dep.lane ?? '').trim();
@@ -52,7 +56,8 @@ export function deploymentEvidence(query, reader, receipts) {
             kind: 'authenticated_lineage',
             target_sha: targetSha,
             authenticated: true,
-            proof: 'authenticated deployment attestation at ' + sha,
+            proof: 'authenticated deployment attestation at ' + sha +
+              '; git merge-base --is-ancestor verified',
           },
       observed_at: observedAt,
       authoritative: true,
@@ -69,13 +74,17 @@ export function deploymentEvidence(query, reader, receipts) {
   return evidence;
 }
 
-export function laneAdmissionEvidence(query, reader, receipts) {
+export function laneAdmissionEvidence(query, reader, receipts, isAncestor = () => false) {
   const repo = query.repository;
+  const targetSha = query.target_sha.toLowerCase();
   const observedAt = (reader.now?.() ?? new Date()).toISOString();
   const evidence = [];
   for (const entry of receipts.slice(0, 6)) {
     const sha = String(entry?.head_sha ?? '').toLowerCase();
     if (!FULL_SHA_PATTERN.test(sha) || !Number.isSafeInteger(entry.run_id)) continue;
+    // A lane admission on another revision is lineage only when Git proves
+    // that revision is an ancestor of the queried target.
+    if (sha !== targetSha && isAncestor(sha) !== true) continue;
     const attempt = entry.run_attempt;
     const event = String(entry.event ?? '');
     const workflowPath = String(entry.workflow_path ?? '')
@@ -105,10 +114,11 @@ export function laneAdmissionEvidence(query, reader, receipts) {
           run_attempt: attempt,
         },
       },
-      relation: sha === query.target_sha.toLowerCase()
+      relation: sha === targetSha
         ? { kind: 'exact_target', target_sha: sha }
-        : { kind: 'authenticated_lineage', target_sha: query.target_sha.toLowerCase(),
-            authenticated: true, proof: 'authenticated staging lane admission at ' + sha },
+        : { kind: 'authenticated_lineage', target_sha: targetSha,
+            authenticated: true, proof: 'authenticated staging lane admission at ' + sha +
+              '; git merge-base --is-ancestor verified' },
       observed_at: observedAt,
       authoritative: true,
       query,
@@ -194,8 +204,11 @@ export function createDeploymentLaneProvider() {
       const bound = await executeBindings('deployment.lane', query, context, bindings);
       const deployments = context.laneEvidence.deployment_attestation_receipts;
       const admissions = context.laneEvidence.staging_lane_admission_receipts;
-      const evidence = deploymentEvidence(query, reader, deployments);
-      evidence.push(...laneAdmissionEvidence(query, reader, admissions));
+      // Non-target deployment/lane facts claim lineage only with Git proof.
+      const isAncestor = (sha) =>
+        context.checkAncestor(context.sha, sha)?.is_ancestor === true;
+      const evidence = deploymentEvidence(query, reader, deployments, isAncestor);
+      evidence.push(...laneAdmissionEvidence(query, reader, admissions, isAncestor));
       const errors = [...bound.errors];
       for (const result of bound.results) {
         if (result.status !== 'collected') continue;
