@@ -1366,3 +1366,10 @@
 - Categories: acceptance, ci, e2e, release
 - Reason: Record #4892 source-oriented Evidence Providers: ten generic providers replace the retired legacy envelope, Issue-specific collectors, CLI routes and workflow allowlists; the 68-row migration ledger plus 60 immutable data bindings preserve historical scope; an architecture Gate rejects reintroduced per-Issue routing. Activation is proven at merge d290c2d5 by exact-head Quality run 46926595398, PR-stage Agent / SC Acceptance run 46931677617 (SC-01..SC-05 Pass) and the automatic main-push merged-agent run 46932094094 (SC-06 Pass; deployment.lane provider facts, no legacy collector selection).
 - Source: https://github.com/BestNathan/nession/issues/4892
+
+## 2026-12-02T19:43:00Z | update | E2E failure intake and deduplicated Bug orchestration
+- Path: topics/workflows/e2e-failure-intake-and-deduplicated-bug-orchestration.md
+- Topic: workflows
+- Categories: e2e, failure-analysis, bugs, orchestration, durability, trust-boundary
+- Reason: Record #4908: recurring observations preserve the durable retry instead of rebuilding the claim, and an unacknowledged attempt is reconciled only against runs created at/after its write-ahead POST, after the 2026-12-02 incident exposed a reset and a duplicate-run block
+- Source: https://github.com/BestNathan/nession/issues/2327

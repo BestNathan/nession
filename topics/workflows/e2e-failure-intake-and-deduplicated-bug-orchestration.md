@@ -5,8 +5,8 @@ topic: workflows
 categories: ["e2e","failure-analysis","bugs","orchestration","durability","trust-boundary"]
 status: verified
 created_at: 2026-12-02T16:34:00Z
-updated_at: 2026-12-02T16:34:00Z
-sources: ["https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/scripts/e2e-failure-analysis-outbox.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/scripts/e2e-failure-analysis-run-inventory.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/scripts/lib/agent/telemetry/execution-trace.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/.github/workflows/e2e-full-failure-ingest.yml","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/.github/workflows/e2e-failure-dispatch-request.yml","https://github.com/BestNathan/nession/issues/2327","https://github.com/BestNathan/nession/pull/4895","https://github.com/BestNathan/nession/pull/4903","https://github.com/BestNathan/nession/pull/4905"]
+updated_at: 2026-12-02T19:43:00Z
+sources: ["https://github.com/BestNathan/nession/blob/2e6e3540f31e785f237fa9cc9ca8395e6f41178c/scripts/e2e-failure-analysis-outbox.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/scripts/e2e-failure-analysis-run-inventory.mjs","https://github.com/BestNathan/nession/blob/2e6e3540f31e785f237fa9cc9ca8395e6f41178c/scripts/lib/agent/orchestration/e2e-failure-ledger.mjs","https://github.com/BestNathan/nession/blob/2e6e3540f31e785f237fa9cc9ca8395e6f41178c/scripts/lib/agent/orchestration/e2e-failure-dispatch.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/scripts/lib/agent/telemetry/execution-trace.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/.github/workflows/e2e-full-failure-ingest.yml","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/.github/workflows/e2e-failure-dispatch-request.yml","https://github.com/BestNathan/nession/issues/2327","https://github.com/BestNathan/nession/pull/4895","https://github.com/BestNathan/nession/pull/4903","https://github.com/BestNathan/nession/pull/4905","https://github.com/BestNathan/nession/pull/4908"]
 ---
 
 # E2E failure intake and deduplicated Bug orchestration
@@ -39,6 +39,15 @@ pre-POST failure (for example the 2026-12-01 non-Git workspace error) is retryab
 ambiguous POST or network response is fenced as `reconcile` and is never retried blindly. A stale CAS
 epoch cannot overwrite a newer Store state and cannot trigger a POST. Completed history and original
 failure attempts are preserved.
+
+An observation that recurs while a retry is durable must join that retry, not mint a new claim.
+`RETRY_SAME_TASK` therefore advances only the observation projection (`version` and
+`latest_observation`); the `retryable_failure` status, reconcile/backoff intent, attempt count,
+`last_failed_run` and original `first_source` stay intact. When an unacknowledged attempt is
+reconciled, same-title runs created before its write-ahead POST (with a two-minute clock-skew
+tolerance) are earlier history, not evidence of an external duplicate; the run created at or after
+that boundary is adopted. Two or more runs after the boundary still block. This keeps a recovered
+run index from turning durable history into a false duplicate without weakening the duplicate fence.
 
 Fingerprint-scoped analysis has no GitHub Issue. Its run summary and execution trace record
 `task.issue: null`; the shared trace contract permits that only for the `e2e-failure-analysis` task
@@ -95,11 +104,24 @@ as `dispatch_run`, so an honest retry could be read as a duplicate. PR #4905 (me
 outbox fixture that adopts the new run, re-verifies it by exact id, and never re-POSTs on terminal
 verification.
 
+On 2026-12-02 a scheduled Full failure (`46934630195/1`, main `d290c2d5b`) recurred during the GitHub
+Actions incident on the same fingerprint while its retry was fenced. Its delayed intake re-observed
+the fingerprint; `RETRY_SAME_TASK` rebuilt the claim and lost the failed-run history, and the outbox
+dispatched another analysis while the run index was still inconsistent, then blocked on three
+same-title runs. PR #4908 (merge `2e6e3540f31e785f237fa9cc9ca8395e6f41178c`) preserves the retry
+state across repeated observations and attributes an unacknowledged attempt only to runs created
+at/after its POST boundary; one bounded redrive then adopted run `46938296373/1` without a duplicate
+POST.
+
 ## Limits and review triggers
 
 A woken consumer still has to prove claim state, epoch/analysis identity, lease and the exact run title;
 event delivery is not evidence. The inventory is deliberately bounded (10 pages of 100 runs); a larger
-history is treated as truncated and blocks. Because a `GITHUB_TOKEN`-dispatched analysis run does not
+history is treated as truncated and blocks. Attempt-boundary attribution depends on the inventory's
+`created_at`; a missing timestamp keeps a run as a candidate, so ambiguity still blocks. An index that
+hides a newly created run is indistinguishable from genuine absence until it recovers; the live lease
+and the no-blind-retry rule keep that window Pending rather than duplicated. Because a
+`GITHUB_TOKEN`-dispatched analysis run does not
 emit a downstream `workflow_run`, Bug publication relies on the `13,43 * * * *` schedule or a main push
 sweep even when the analysis itself succeeds. A wake event can also be lost while GitHub Actions or
 Webhooks is degraded; the request and event are hints, never authority, so re-issue one bounded request
