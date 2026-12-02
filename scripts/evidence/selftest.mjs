@@ -41,6 +41,13 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 const SHA_4837 = 'd2a53cd02ddeb470a389dcb31697873cff8a53a7';
 const SHA_OTHER = 'b'.repeat(40);
 const SHA_ANCESTOR = 'c'.repeat(40);
+// #4797 native macOS lane: the exact merged PR head, its rerun attempt, and
+// the job whose first-attempt repeat step runs the isolated fixture 30 times.
+const SHA_NATIVE = '56406e95dbc1e6e51f13b4dc397610c4c1bbc1a9';
+const NATIVE_RUN_ID = 46659075100;
+const NATIVE_RUN_ATTEMPT = 2;
+const NATIVE_JOB_ID = 142697378199;
+const NATIVE_REPEAT_STEP = 'Native macOS process-discovery first-attempt repeat (30x)';
 
 function makeQualitySnapshot(sha, {
   runId = 46651574636,
@@ -55,6 +62,7 @@ function makeQualitySnapshot(sha, {
   webCheckConclusion = 'success',
   totalCount = 7,
   jobAttempt = attempt,
+  extraJobs = [],
 } = {}) {
   const run = {
     id: runId,
@@ -94,6 +102,7 @@ function makeQualitySnapshot(sha, {
         job(142657117104, 'tooling-check', 'Verify repository tooling Gates', toolingConclusion),
         job(142657117116, 'web-tests', 'Verify Web and design Gates', webTestsConclusion),
         job(142660747614, 'web-check', 'Enforce applicable Quality results at the stable check name', webCheckConclusion),
+        ...extraJobs,
       ],
     },
   };
@@ -476,6 +485,107 @@ async function testSc02RegressionAndGenericCollection() {
 }
 
 // ============================================================================
+// SC-02/SC-05: native macOS 30x lane at a non-first exact Quality attempt
+// ============================================================================
+// General regression distilled from #4797's merged PR head: the Quality run
+// was rerun after a lost macOS runner, so the native job lives in attempt 2.
+// The repeat step runs the isolated process-discovery fixture 30 times and
+// stops at the first failure; its success conclusion is the 30/30
+// first-attempt evidence, and the raw first-attempt log remains addressable
+// at run NATIVE_RUN_ID / attempt 2 / job NATIVE_JOB_ID. The provider and the
+// bounded model view must preserve that original attempt and expose the
+// job/step facts without borrowing attempt 1 or rewriting a failure.
+async function testSc02NativeMacosAttemptRegression() {
+  const nativeJob = {
+    id: NATIVE_JOB_ID,
+    run_id: NATIVE_RUN_ID,
+    run_attempt: NATIVE_RUN_ATTEMPT,
+    name: 'native-macos-check',
+    status: 'completed',
+    conclusion: 'success',
+    steps: [
+      { name: 'Native macOS process-discovery regression (release)', status: 'completed', conclusion: 'success' },
+      { name: NATIVE_REPEAT_STEP, status: 'completed', conclusion: 'success' },
+    ],
+  };
+  const snap = makeQualitySnapshot(SHA_NATIVE, {
+    runId: NATIVE_RUN_ID,
+    attempt: NATIVE_RUN_ATTEMPT,
+    totalCount: 8,
+    webTestsConclusion: 'success',
+    rustConclusion: 'success',
+    toolingConclusion: 'success',
+    instructionConclusion: 'success',
+    workflowConclusion: 'success',
+    webCheckConclusion: 'success',
+    extraJobs: [nativeJob],
+  });
+  const runsUrl = '/repos/' + REPO + '/actions/workflows/ci-quality.yml/runs?head_sha=' + SHA_NATIVE + '&event=pull_request&per_page=25';
+  const jobsUrl = '/repos/' + REPO + '/actions/runs/' + NATIVE_RUN_ID + '/attempts/' + NATIVE_RUN_ATTEMPT + '/jobs?per_page=100';
+  const res = await collectCanonicalEvidence(
+    { repository: REPO, target_sha: SHA_NATIVE, stage: 'pr' },
+    { requestJson: makeMockGithubRequest({ [runsUrl]: snap.runs, [jobsUrl]: snap.jobs }) }
+  );
+
+  const native = res.collection.evidence.find((e) =>
+    e.kind === 'job.execution' && e.producer === 'ci-quality/native-macos-check');
+  assert.ok(native, 'native-macos-check job evidence must be collected from the exact attempt');
+  assert.equal(native.payload.run_id, NATIVE_RUN_ID);
+  assert.equal(native.payload.run_attempt, NATIVE_RUN_ATTEMPT,
+    'the original rerun attempt must be preserved, not rewritten to attempt 1');
+  assert.equal(native.payload.job_id, NATIVE_JOB_ID);
+  assert.equal(native.payload.conclusion, 'success');
+  assert.equal(native.payload.steps.find((s) => s.name === NATIVE_REPEAT_STEP)?.conclusion, 'success',
+    'the 30x first-attempt repeat step must be visible as successful');
+
+  // The bounded model view (not only the internal collection) must expose the
+  // exact attempt/job/step facts a native SC verdict depends on.
+  const view = acceptanceModelView({
+    issue: { number: 4797 },
+    stage: 'pr',
+    target_ref: SHA_NATIVE,
+    requirement_body: '## Success Criteria\n- [ ] SC-02 native macOS first-attempt passes.',
+    criteria: [{
+      criterion: 'SC-02', stage: 'pr',
+      text: 'Candidate has 30/30 isolated first-attempt passes on native macOS, successful exact-head native-macos-check.',
+    }],
+    evidence_collection: res.collection,
+  });
+  const fact = view.evidence_summary.facts.find((f) =>
+    f.kind === 'job.execution' && f.facts?.job_name === 'native-macos-check');
+  assert.ok(fact, 'evidence_summary must expose the native-macos-check job');
+  assert.equal(fact.facts.run_attempt, NATIVE_RUN_ATTEMPT);
+  assert.equal(fact.facts.job_id, NATIVE_JOB_ID);
+  assert.equal(fact.facts.steps.find((s) => s.name === NATIVE_REPEAT_STEP)?.conclusion, 'success');
+
+  // A failed repeat step remains a failure fact and is never rewritten or
+  // recovered from an earlier successful attempt.
+  const failedNative = {
+    ...nativeJob,
+    conclusion: 'failure',
+    steps: nativeJob.steps.map((s) =>
+      s.name === NATIVE_REPEAT_STEP ? { ...s, conclusion: 'failure' } : s),
+  };
+  const failedSnap = makeQualitySnapshot(SHA_NATIVE, {
+    runId: NATIVE_RUN_ID,
+    attempt: NATIVE_RUN_ATTEMPT,
+    totalCount: 8,
+    runConclusion: 'failure',
+    extraJobs: [failedNative],
+  });
+  const failedRes = await collectCanonicalEvidence(
+    { repository: REPO, target_sha: SHA_NATIVE, stage: 'pr' },
+    { requestJson: makeMockGithubRequest({ [runsUrl]: failedSnap.runs, [jobsUrl]: failedSnap.jobs }) }
+  );
+  const failedNativeEvidence = failedRes.collection.evidence.find((e) =>
+    e.kind === 'job.execution' && e.producer === 'ci-quality/native-macos-check');
+  assert.ok(failedNativeEvidence);
+  assert.equal(failedNativeEvidence.payload.conclusion, 'failure');
+  assert.equal(failedNativeEvidence.payload.steps.find((s) => s.name === NATIVE_REPEAT_STEP)?.conclusion, 'failure',
+    'a failed 30x step must stay a failure, never become a borrowed Pass');
+}
+
+// ============================================================================
 // SC-03: Compatibility projections (PR + post-merge) & adversarial Pass rejection
 // ============================================================================
 async function testSc03CompatibilityAndAdversarialGuards() {
@@ -620,6 +730,7 @@ async function testSc04InventoryAndDiagnostics() {
 
 await testSc01ContractAndValidators();
 await testSc02RegressionAndGenericCollection();
+await testSc02NativeMacosAttemptRegression();
 await testSc03CompatibilityAndAdversarialGuards();
 await testSc04InventoryAndDiagnostics();
-console.log('evidence infrastructure self-test: SC-01 contract, SC-02 #4837/generic dedup, SC-03 compatibility/adversarial, SC-04 inventory/diagnostics passed');
+console.log('evidence infrastructure self-test: SC-01 contract, SC-02 #4837/generic dedup + native 30x attempt, SC-03 compatibility/adversarial, SC-04 inventory/diagnostics passed');
