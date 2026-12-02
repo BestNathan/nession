@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { fakeCfFromDnsFixture } from './cloudflare-dns-fixture.test-helper.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -104,7 +105,7 @@ function args(fixture, fetchImpl, extra = {}) {
     mode: 'issue-tls', siteId: 'staging-mcp',
     environment: 'staging', apiToken: token, zoneId,
     originIpv4: originIp, sealingCertificate: fixture.caCertificate,
-    runnerTemp: fixture.root, fetchImpl,
+    runnerTemp: fixture.root, fetchImpl, cfExec: fakeCfFromDnsFixture(fetchImpl, zoneId),
     keyGenerator: async () => ({
       csr: fixture.csr, privateKey: fixture.privateKey
     }), ...extra

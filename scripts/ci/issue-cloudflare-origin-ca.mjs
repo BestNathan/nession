@@ -51,7 +51,7 @@ function generateKeyAndCsr(work, hostname) {
 export async function issueOriginCa({
   mode, siteId, environment, apiToken, zoneId, originIpv4,
   sealingCertificate, runnerTemp,
-  fetchImpl = globalThis.fetch,
+  fetchImpl = globalThis.fetch, cfExec,
   keyGenerator = generateKeyAndCsr,
   logger = () => {}
 }) {
@@ -68,7 +68,7 @@ export async function issueOriginCa({
   // already be owned by this site. Never mint an Origin CA cert for a
   // mismatched/unmanaged DNS record.
   const dns = await configureSite({
-    mode: 'plan', siteId, environment, apiToken, zoneId, originIpv4, fetchImpl
+    mode: 'plan', siteId, environment, apiToken, zoneId, originIpv4, cfExec
   });
   if (dns.kind !== 'noop' || dns.owned !== true) {
     throw new Error('Origin CA issuance requires existing, matching Nession-owned proxied DNS');

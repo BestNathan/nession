@@ -68,6 +68,8 @@ on:
       - 'scripts/ci/cloudflare-ssl-apply.mjs'
       - 'scripts/ci/cloudflare-ssl-apply.test.mjs'
       - 'scripts/ci/configure-cloudflare-site.mjs'
+      - 'scripts/ci/configure-cloudflare-site.test.mjs'
+      - 'scripts/ci/cloudflare-dns-fixture.test-helper.mjs'
       - 'scripts/ci/configure-adguard-dns.mjs'
       - 'scripts/ci/site-dns-tunnel.sh'
       - '.github/workflows/deploy-configure-site.yml'
@@ -253,7 +255,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment:
       name: ${{ inputs.environment || 'staging' }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -268,6 +270,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: actions/checkout@v4
+        with:
+          ref: fbe9c8daa0a40f41b69659068cefed9c75478f22
+          path: cf-toolchain
+          sparse-checkout: cf/1.0.0-rc.2
+          persist-credentials: false
+      - name: Install pinned cf using existing reviewed toolchain recipe
+        shell: bash
+        run: |
+          set -euo pipefail
+          recipe=cf-toolchain/cf/1.0.0-rc.2/build.sh
+          printf '%s  %s\n' ecff8dccfb41f42bdd0c63fa344a3cc76b7d1b959d3f5351ce2da218bded57d0 "$recipe" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/cf-root"
+          bash "$recipe" prepare --platform linux --arch amd64 --rootfs "$RUNNER_TEMP/cf-root"
+          bash "$recipe" verify --platform linux --arch amd64 --rootfs "$RUNNER_TEMP/cf-root"
+          echo "$RUNNER_TEMP/cf-root/bin" >> "$GITHUB_PATH"
       - name: Read-only Cloudflare plan for approved public MCP sites only
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment || 'staging' }}
@@ -437,7 +455,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment:
       name: ${{ inputs.environment || 'staging' }}
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -446,6 +464,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: actions/checkout@v4
+        with:
+          ref: fbe9c8daa0a40f41b69659068cefed9c75478f22
+          path: cf-toolchain
+          sparse-checkout: cf/1.0.0-rc.2
+          persist-credentials: false
+      - name: Install pinned cf using existing reviewed toolchain recipe
+        shell: bash
+        run: |
+          set -euo pipefail
+          recipe=cf-toolchain/cf/1.0.0-rc.2/build.sh
+          printf '%s  %s\n' ecff8dccfb41f42bdd0c63fa344a3cc76b7d1b959d3f5351ce2da218bded57d0 "$recipe" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/cf-root"
+          bash "$recipe" prepare --platform linux --arch amd64 --rootfs "$RUNNER_TEMP/cf-root"
+          bash "$recipe" verify --platform linux --arch amd64 --rootfs "$RUNNER_TEMP/cf-root"
+          echo "$RUNNER_TEMP/cf-root/bin" >> "$GITHUB_PATH"
       - uses: actions/download-artifact@v4
         with:
           name: site-gitops-comparison
@@ -575,7 +609,7 @@ jobs:
     runs-on: ubuntu-24.04
     environment:
       name: staging
-    timeout-minutes: 20
+    timeout-minutes: 35
     # GitOps writers keep their shared lock; retirement of this legacy action
     # is gated by scripts/ci/site-registry/retire-origin-ca.mjs (#4588 cutover).
     concurrency:
@@ -597,6 +631,22 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - uses: actions/checkout@v4
+        with:
+          ref: fbe9c8daa0a40f41b69659068cefed9c75478f22
+          path: cf-toolchain
+          sparse-checkout: cf/1.0.0-rc.2
+          persist-credentials: false
+      - name: Install pinned cf using existing reviewed toolchain recipe
+        shell: bash
+        run: |
+          set -euo pipefail
+          recipe=cf-toolchain/cf/1.0.0-rc.2/build.sh
+          printf '%s  %s\n' ecff8dccfb41f42bdd0c63fa344a3cc76b7d1b959d3f5351ce2da218bded57d0 "$recipe" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/cf-root"
+          bash "$recipe" prepare --platform linux --arch amd64 --rootfs "$RUNNER_TEMP/cf-root"
+          bash "$recipe" verify --platform linux --arch amd64 --rootfs "$RUNNER_TEMP/cf-root"
+          echo "$RUNNER_TEMP/cf-root/bin" >> "$GITHUB_PATH"
       - name: Install pinned kubeseal with upstream checksum validation
         shell: bash
         run: |

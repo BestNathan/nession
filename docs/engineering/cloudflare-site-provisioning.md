@@ -341,3 +341,21 @@ Relevant Cloudflare documentation:
 - https://developers.cloudflare.com/api/resources/ips/methods/list/
 - https://developers.cloudflare.com/api/resources/zones/methods/get/
 - https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/limitations/
+
+
+## Direct official cf DNS commands (#4868, first migration slice)
+The DNS business script directly executes the existing pinned cf 1.0.0-rc.2
+toolchain (catalog commit fbe9c8daa0a40f41b69659068cefed9c75478f22).
+No provider/runner abstraction is introduced. CI builds and verifies the
+reviewed recipe without Cloudflare secrets; the DNS step supplies its scoped
+token. The official pinned source defines zones get, ips list, dns records
+list/create/edit/delete. Edit is PATCH; delete uses --force only after the
+existing exact-record approval. List uses --name-exact, all types and explicit
+pages; stdout is JSON, stderr result_info proves completeness. Unknown output
+or failed CLI command blocks the operation; no alternate writer or automatic
+retry. Existing plan/approval/ownership/readback behavior is preserved.
+SSL Ruleset, legacy Origin CA issuance and nitops bootstrap are not migrated in
+this slice. Do not consider #4868 complete until remaining operations and
+protected live readback are proven. The source-build setup is a provisional
+reuse of the reviewed catalog recipe; evaluate consuming its already published
+immutable OCI digest to avoid repeated build cost before rollout.
