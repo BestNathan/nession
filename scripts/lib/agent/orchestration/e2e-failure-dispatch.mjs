@@ -10,6 +10,10 @@ const REPO = 'BestNathan/nession';
 const DIGEST = /^[a-f0-9]{64}$/;
 const TITLE_PREFIX = 'E2E Failure Analysis ';
 export const MAX_DISPATCH_ATTEMPTS = 3;
+// A same-title run created before this attempt's write-ahead POST cannot be the
+// effect of that POST. Two minutes absorbs runner/GitHub clock skew while still
+// separating attempts.
+const ATTEMPT_BOUNDARY_SKEW_MS = 2 * 60 * 1000;
 
 function fail(message) { throw new Error('e2e failure dispatch: ' + message); }
 function attemptsOf(state) {
@@ -173,6 +177,17 @@ export function reconcileFailureDispatch({ state, inventory, now = new Date().to
   } else {
     const previous = previousAttemptRunIds(state);
     matches = matches.filter((run) => !previous.has(run.id));
+    // An unacknowledged attempt cannot have created a run before its own
+    // write-ahead POST. Excluding older same-title history keeps a recovered
+    // run index from reading past attempts as an external duplicate, while a
+    // genuinely concurrent or repeated run after the attempt still blocks.
+    const attemptedAt = Date.parse(state?.dispatch_intent?.last_attempt?.at ?? '');
+    if (Number.isFinite(attemptedAt)) {
+      matches = matches.filter((run) => {
+        const created = Date.parse(run.created_at ?? '');
+        return !Number.isFinite(created) || created + ATTEMPT_BOUNDARY_SKEW_MS >= attemptedAt;
+      });
+    }
   }
   if (matches.length > 1) {
     return { action: 'BLOCKED', reason: 'duplicate downstream analysis runs exist',
@@ -352,6 +367,23 @@ function selfTest() {
   assert.equal(reconciled(retryAttempt, [run({ status: 'completed', conclusion: 'failure' }),
     run({ id: 4343 }), run({ id: 4344 })]).action, 'BLOCKED',
   'duplicate current-attempt runs still block');
+  // A late observation may have rebuilt history, or a recovered index may show
+  // earlier attempts under the same title. Runs created before this attempt's
+  // write-ahead POST cannot be its effect and must not read as duplicates.
+  const boundaryAttempt = { ...retryAttempt,
+    last_failed_run: null,
+    dispatch_intent: { ...retryAttempt.dispatch_intent, attempts: 1,
+      last_attempt: { at: '2026-10-25T12:00:00Z' } } };
+  const oldRun = run({ id: 4242, status: 'completed', conclusion: 'failure',
+    created_at: '2026-10-25T11:00:00Z' });
+  const currentRun = run({ id: 4343, status: 'completed', conclusion: 'success',
+    created_at: '2026-10-25T12:00:30Z' });
+  assert.equal(reconciled(boundaryAttempt, [oldRun, currentRun]).action, 'ADOPT');
+  assert.equal(reconciled(boundaryAttempt, [oldRun, currentRun, run({ id: 4344,
+    status: 'completed', conclusion: 'success', created_at: '2026-10-25T12:01:00Z' })]).action,
+  'BLOCKED', 'two runs created after the attempt boundary still block');
+  assert.equal(reconciled(boundaryAttempt, [oldRun]).action, 'DISPATCH',
+    'an expired attempt with no run at/after its boundary may dispatch a fresh attempt');
   const committedState = { ...claimed, status: 'in_flight',
     dispatch_intent: { ...claimed.dispatch_intent, status: 'committed', attempts: 2 },
     dispatch_run: { run_id: 4343, run_attempt: 1 },
