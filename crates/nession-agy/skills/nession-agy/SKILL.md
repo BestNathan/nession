@@ -1,0 +1,43 @@
+---
+name: nession-agy
+description: Observe and inspect native Antigravity CLI (agy) Sessions and conversations through Nession's nession_agy_* MCP Tools. Covers Session-scoped runtime discovery, user-owned authentication boundaries, conversation listing, transcript provenance/completeness limits, and truthful unsupported/ownership states. Not general Antigravity CLI training.
+---
+
+# Antigravity CLI (`agy`) in Nession
+
+This Skill is the cognitive entry point for the **Antigravity CLI (`agy`) capability** Nession publishes. It teaches how to observe and read native `agy` state *as a Nession resource*: an unmodified `agy` process running in a Nession Session on an explicitly addressed Agent node.
+
+It is **not** general Antigravity CLI training. How to prompt `agy`, configure its upstream models, or manage Google authentication is owned by the user and upstream AGY.
+
+## Mental model: four distinct entities
+
+```text
+owning Agent          the Nession Agent node that executes every call
+  └─ Nession Session  a durable, tmux-backed shell surface: `agent_id:session_name`
+       └─ agy process      an unmodified native `agy` CLI in that Session (maybe none)
+            └─ conversation   AGY's persisted conversation ID + transcripts + artifacts
+```
+
+- **Owning Agent**: Every Tool requires explicit `agent_id` and `session_id` (`agent_id:session_name`). Foreign targets are rejected immediately; nothing falls back to another Agent.
+- **User-owned authentication**: Authentication and credential storage are exclusively AGY/user-owned. Nession has no AGY auth module, login/logout Tool, credential store probe, or Profile registry.
+- **Session execution context**: Discovery and read-only queries run in the Session's own observed `PATH`, `HOME`, `cwd`, OS user, and Sandbox context — never falling back to the Agent daemon's `PATH` or `HOME`.
+- **Conversation & binding**: A `cwd`, latest transcript file, or native `active` status column never proves live binding. Live binding requires authoritative Hook evidence correlated to the Session's immutable `instance_id` and live process.
+
+## Capability boundary
+
+The AGY capability currently exposes exactly three read-only MCP Tools. Read the advertised schema; do not assume unadvertised control or authentication Tools exist.
+
+| Tool | What it actually does |
+|---|---|
+| `nession_agy_status` | Observe Session-scoped `agy` availability, probed CLI capabilities, live process state, activity, and fail-closed binding |
+| `nession_agy_list_conversations` | List native AGY conversations (via `agy conversations list` or auxiliary `history.jsonl`) with explicit completeness and binding state |
+| `nession_agy_get_conversation` | Read semantic conversation messages for one explicitly addressed `conversation_id` with cursor pagination, provenance, and completeness |
+
+No credential, OAuth, Profile, or generic terminal-scraping Tools exist. Conditional ACP write/control operations are gated on proven TUI/ACP co-presence ownership and are not exposed as unverified Tools.
+
+## References
+
+- `references/architecture.md` — Extension ownership, Session context, single Raw Transcript Reader, and provider isolation
+- `references/capability-boundaries.md` — Supported read-only Tools, TUI/ACP ownership fence, and explicit non-goals
+- `references/history-and-transcripts.md` — Observed `agy 1.5.21` format, Standard vs Full transcripts, cursors, rewrites, and completeness limits
+- `references/troubleshooting.md` — Diagnosing `absent`, `unobservable`, `unsupported`, `stale_cursor`, and `ambiguous` states

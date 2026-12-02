@@ -8,7 +8,9 @@ import {
   RULESET_PHASES,
   selectPublicSite,
   summarizeEndpoint,
-  sanitizeRuleset
+  sanitizeRuleset,
+  cfErrorStatus,
+  readCf
 } from './cloudflare-ssl-readback.mjs';
 
 test('uses valid Cloudflare Ruleset Engine phase names', () => {
@@ -107,4 +109,20 @@ test('sanitizes a ruleset down to reviewable rule fields', () => {
     }
   ]);
   assert.equal(JSON.stringify(sanitized).includes('discarded'), false);
+});
+
+test('only exact pinned cf API error status and request path are trusted', async () => {
+  const path = '/zones/' + 'a'.repeat(32) + '/rulesets/phases/http_config_settings/entrypoint';
+  assert.equal(cfErrorStatus('| 404 Not Found · HTTP ' + path + ' |', path), 404);
+  assert.equal(cfErrorStatus('| 403 Forbidden · HTTP ' + path + ' |', path), 403);
+  assert.equal(cfErrorStatus('some error mentions 404', path), 0);
+  assert.equal(cfErrorStatus('404 Not Found · HTTP /unrelated', path), 0);
+  const args = ['rulesets', 'entrypoint', 'get', 'http_config_settings', '--zone', 'a'.repeat(32)];
+  const missing = await readCf(args, 'fixture-token', path, async (actual, token) => {
+    assert.deepEqual(actual, args);
+    assert.equal(token, 'fixture-token');
+    throw Object.assign(new Error('secret must not escape'), {stderr: '| 404 Not Found · HTTP ' + path + ' |'});
+  });
+  assert.equal(missing.status, 404);
+  assert.deepEqual(missing.errors, []);
 });

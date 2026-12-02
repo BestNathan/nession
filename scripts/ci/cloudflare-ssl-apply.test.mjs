@@ -8,7 +8,8 @@ import {
   buildRule,
   mergeRules,
   validatePlan,
-  sanitizeRuleset
+  sanitizeRuleset,
+  sameUnrelatedRules
 } from './cloudflare-ssl-apply.mjs';
 
 const host = 'staging-mcp-nession.bestnathan.top';
@@ -95,4 +96,16 @@ test('sanitizes the ruleset result to reviewable fields', () => {
   assert.equal(sanitized.id, 'ruleset-1');
   assert.equal(sanitized.rules[0].action, 'set_config');
   assert.equal(JSON.stringify(sanitized).includes('discarded'), false);
+});
+
+test('preserves existing host rule position and identity, blocks mixed settings', () => {
+  const previous = { ...buildRule(host), id: 'owned', action_parameters: {ssl: 'flexible'} };
+  const other = { id: 'other', expression: 'true', action: 'set_config', action_parameters: {security_level: 'high'} };
+  const merged = mergeRules([previous, other], host);
+  assert.equal(merged.rules[0].id, 'owned');
+  assert.equal(merged.rules[0].action_parameters.ssl, 'strict');
+  assert.deepEqual(merged.rules[1], other);
+  assert.equal(sameUnrelatedRules([previous, other], merged.rules, host), true);
+  assert.equal(sameUnrelatedRules([previous, other], [merged.rules[0], {...other, enabled: false}], host), false);
+  assert.throws(() => mergeRules([{...previous, action_parameters: {ssl: 'flexible', security_level: 'high'}}], host), /conflicting host rules/);
 });

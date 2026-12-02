@@ -20,6 +20,8 @@
 //! theirs to apply — but they do not re-specify the graph.
 
 use anyhow::{Context, Result};
+use nession_agy::agent::AgyAgentExtension;
+use nession_agy::tools::AgyToolProvider;
 use nession_claude_code::agent::ClaudeCodeAgentExtension;
 use nession_claude_code::session_context::{McpHostContext, McpHostEndpoint};
 use nession_claude_code::tools::ClaudeCodeToolProvider;
@@ -893,6 +895,9 @@ pub fn compose_providers(
         // and whether Claude is running in it — the agent owns session
         // lifecycle, so it is the only thing that can answer, and the provider
         // must not depend back on it to ask.
+        Box::new(AgyAgentExtension::new(Arc::new(
+            crate::agy_session_context::TmuxAgySessionContext::new(Arc::clone(&tmux)),
+        ))),
         Box::new(ClaudeCodeAgentExtension::new(Arc::new(
             TmuxSessionContext::new(Arc::clone(&tmux))
                 .with_mcp_host(claude_mcp_host)
@@ -988,12 +993,18 @@ pub fn compose_mcp_tool_providers(
     // read Tools use — one transcript authority, not a second parser.
     let submit_reader: Arc<dyn nession_claude_code::conversation_reader::ClaudeConversationReader> =
         reader.clone();
-    vec![Arc::new(ClaudeCodeToolProvider::new(
-        agent_id,
-        Arc::new(AgentClaudeControl::new(agent_id, tmux, submit_reader)),
-        reader,
-        trust,
-    ))]
+    let agy_extension = Arc::new(AgyAgentExtension::new(Arc::new(
+        crate::agy_session_context::TmuxAgySessionContext::new(Arc::clone(&tmux)),
+    )));
+    vec![
+        Arc::new(ClaudeCodeToolProvider::new(
+            agent_id,
+            Arc::new(AgentClaudeControl::new(agent_id, tmux, submit_reader)),
+            reader,
+            trust,
+        )),
+        Arc::new(AgyToolProvider::new(agent_id, agy_extension)),
+    ]
 }
 
 /// What this Agent can tell the Claude MCP view about its own hosting (#3600).
@@ -1277,9 +1288,12 @@ mod tests {
                 "nession_claude_enter",
                 "nession_claude_submit",
                 "nession_claude_list_conversations",
-                "nession_claude_get_conversation"
+                "nession_claude_get_conversation",
+                "nession_agy_status",
+                "nession_agy_list_conversations",
+                "nession_agy_get_conversation",
             ],
-            "the exposed conversation surface is five Tools; raw transcript access is internal"
+            "the exposed MCP surface composes Claude (5 Tools) and AGY (3 read-only Tools); raw transcript access stays internal"
         );
     }
 }
