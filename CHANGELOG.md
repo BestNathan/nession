@@ -1359,3 +1359,10 @@
 - Categories: architecture, agent, ci, security, workflows
 - Reason: Link the new E2E failure intake orchestration article so bounded failure dispatch and manual recovery are discoverable from the workflow trust-boundary owner
 - Source: https://github.com/BestNathan/nession/issues/2327
+
+## 2026-12-02T17:21:00Z | update | Nession CI, E2E and acceptance qualification timing
+- Path: topics/workflows/nession-ci-e2e-and-acceptance-qualification-timing.md
+- Topic: workflows
+- Categories: acceptance, ci, e2e, release
+- Reason: Record #4892 source-oriented Evidence Providers: ten generic providers replace the retired legacy envelope, Issue-specific collectors, CLI routes and workflow allowlists; the 68-row migration ledger plus 60 immutable data bindings preserve historical scope; an architecture Gate rejects reintroduced per-Issue routing. Activation is proven at merge d290c2d5 by exact-head Quality run 46926595398, PR-stage Agent / SC Acceptance run 46931677617 (SC-01..SC-05 Pass) and the automatic main-push merged-agent run 46932094094 (SC-06 Pass; deployment.lane provider facts, no legacy collector selection).
+- Source: https://github.com/BestNathan/nession/issues/4892
