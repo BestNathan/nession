@@ -619,7 +619,7 @@ function selfTest() {
       event: 'workflow_dispatch', head_branch: 'main', repository: { full_name: REPO },
       status: 'in_progress', conclusion: null,
       display_title: 'E2E Failure Analysis ' + first.analysis_id,
-      head_sha: 'c'.repeat(40), created_at: '2026-12-01T08:01:00Z',
+      head_sha: 'c'.repeat(40), created_at: '2026-12-01T08:05:30Z',
     }] }]);
     const summary2 = run(['--store', store, '--mode', 'redrive', '--repo', REPO, '--ref', REF,
       '--fingerprint', first.fingerprint, '--reason', 'bounded adoption after fix',
@@ -639,7 +639,7 @@ function selfTest() {
       event: 'workflow_dispatch', head_branch: 'main', repository: { full_name: REPO },
       status: 'completed', conclusion: 'failure',
       display_title: 'E2E Failure Analysis ' + first.analysis_id,
-      head_sha: 'c'.repeat(40), created_at: '2026-12-01T08:01:00Z',
+      head_sha: 'c'.repeat(40), created_at: '2026-12-01T08:05:30Z',
     }] }]);
     const lateFailure = run(['--store', store, '--mode', 'redrive', '--repo', REPO, '--ref', REF,
       '--fingerprint', first.fingerprint, '--reason', 'late analysis failure recovery check',
