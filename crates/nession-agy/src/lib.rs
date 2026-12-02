@@ -13,6 +13,7 @@
 //!   (`artifacts`), versioned Protocol Units (`protocol`), and Agent dispatcher
 //!   (`agent`).
 
+pub mod acp;
 pub mod agent;
 pub mod artifacts;
 pub mod binding;
@@ -24,4 +25,6 @@ pub mod protocol;
 pub mod security;
 pub mod server;
 pub mod session_context;
+pub mod skill_assets;
+pub mod tools;
 pub mod transcript;

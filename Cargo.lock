@@ -2448,6 +2448,7 @@ dependencies = [
  "base64 0.21.7",
  "chrono",
  "nession-common",
+ "nession-mcp",
  "nession-protocol",
  "schemars",
  "serde",

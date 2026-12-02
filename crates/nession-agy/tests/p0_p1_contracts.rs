@@ -534,3 +534,80 @@ async fn sc04_oversized_record_stale_cursor_and_bounded_artifacts_protocol_round
     .unwrap();
     assert_eq!(convs.state, AgyConversationsStateV1::Unavailable);
 }
+
+#[tokio::test]
+async fn sc06_mcp_tool_provider_enforces_target_isolation_and_publishes_one_product_skill() {
+    use nession_agy::tools::AgyToolProvider;
+    use nession_mcp::backend::{
+        ClusterBackend, NodeBackend, UnavailableClusterBackend, UnavailableNodeBackend,
+    };
+    use nession_mcp::provider::McpToolProvider;
+    use nession_mcp::ToolContext;
+    use serde_json::{json, Map};
+
+    let home = tempfile::tempdir().unwrap();
+    let logs = agy_conversation_logs_dir(home.path(), CONV_A).unwrap();
+    fs::create_dir_all(&logs).unwrap();
+    fs::write(
+        logs.join("transcript.jsonl"),
+        "{\"step_index\":0,\"source\":\"USER_EXPLICIT\",\"type\":\"USER_INPUT\",\"status\":\"DONE\",\"content\":\"mcp read test\"}\n",
+    )
+    .unwrap();
+
+    let snap = AgySessionSnapshot::with_basic_context(
+        "agent-1:dev",
+        "inst-mcp-1",
+        Some(PathBuf::from("/repo")),
+        Some(home.path().to_path_buf()),
+        Some(home.path().to_string_lossy().to_string()),
+        Some("alice".to_string()),
+        Some(false),
+    );
+    let ext = Arc::new(make_ext(vec![snap]));
+    let provider = AgyToolProvider::new("agent-1", ext);
+
+    let tools = provider.tools().unwrap();
+    assert_eq!(tools.len(), 3);
+    let get_conv = tools
+        .iter()
+        .find(|t| t.name() == "nession_agy_get_conversation")
+        .unwrap();
+    let status_tool = tools
+        .iter()
+        .find(|t| t.name() == "nession_agy_status")
+        .unwrap();
+
+    let cluster: Arc<dyn ClusterBackend> = Arc::new(UnavailableClusterBackend::new("no server"));
+    let node: Arc<dyn NodeBackend> = Arc::new(UnavailableNodeBackend::new("no agent"));
+    let ctx = ToolContext::new(cluster, node);
+
+    // Foreign agent_id is refused immediately without reroute.
+    let mut foreign_args = Map::new();
+    foreign_args.insert("agent_id".to_string(), json!("agent-other"));
+    foreign_args.insert("session_id".to_string(), json!("agent-other:dev"));
+    assert!(status_tool.call(&ctx, foreign_args).await.is_err());
+
+    // Truncated conversation_id is refused.
+    let mut trunc_args = Map::new();
+    trunc_args.insert("agent_id".to_string(), json!("agent-1"));
+    trunc_args.insert("session_id".to_string(), json!("agent-1:dev"));
+    trunc_args.insert("conversation_id".to_string(), json!("11111111..."));
+    assert!(get_conv.call(&ctx, trunc_args).await.is_err());
+
+    // Valid target reads semantic conversation without launching ACP.
+    let mut valid_args = Map::new();
+    valid_args.insert("agent_id".to_string(), json!("agent-1"));
+    valid_args.insert("session_id".to_string(), json!("agent-1:dev"));
+    valid_args.insert("conversation_id".to_string(), json!(CONV_A));
+    let reply = get_conv.call(&ctx, valid_args).await.unwrap();
+    assert_eq!(reply["messages"]["state"], json!("ready"));
+    assert_eq!(
+        reply["messages"]["items"][0]["content"],
+        json!("mcp read test")
+    );
+
+    // One product Skill validates cleanly under SEP-2640.
+    let skill = provider.skill().unwrap().unwrap().validate().unwrap();
+    assert_eq!(skill.root_name(), "nession-agy");
+    assert_eq!(skill.owner_id(), "agy");
+}

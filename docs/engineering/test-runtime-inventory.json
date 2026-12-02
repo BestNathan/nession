@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 17,
-    "entries": 1992,
+    "entries": 1995,
     "references": 1114,
     "unresolved": 0
   },
@@ -170,7 +170,7 @@
       "file": "crates/nession-agent/src/runtime.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1084
+      "line": 1091
     },
     {
       "file": "crates/nession-agent/src/sandbox_images.rs",
@@ -473,6 +473,12 @@
       "line": 1
     },
     {
+      "file": "crates/nession-agy/src/acp.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 207
+    },
+    {
       "file": "crates/nession-agy/src/artifacts.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
@@ -519,6 +525,18 @@
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 305
+    },
+    {
+      "file": "crates/nession-agy/src/skill_assets.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 56
+    },
+    {
+      "file": "crates/nession-agy/src/tools/mod.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 107
     },
     {
       "file": "crates/nession-agy/src/transcript.rs",

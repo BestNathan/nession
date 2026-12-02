@@ -48,4 +48,28 @@ Unrecognized fields and types are preserved verbatim in Raw Inspector (`agy.tran
 - `agy.artifacts` (v1)
 - `agy.artifact-read` (v1)
 
-P2 (MCP Tools + conditional ACP interaction) and P3 (Workspace UI + required Prototype) are staged follow-ups gated on observed runtime compatibility and prototype review.
+## 5. Observed ACP `initialize` & Ownership Fence (P2)
+
+Observed via isolated non-mutating `agy acp --stdio` `initialize` probe (`agy 1.5.21`, darwin/arm64, 2026-12-02, zero credentials):
+
+- `protocolVersion`: `1`
+- `agentInfo`: `{ name: "Antigravity ACP Server", version: "1.5.21" }`
+- `agentCapabilities`: `loadSession: true`, `promptCapabilities: { image: true, audio: false, embeddedContext: true }`, `sessionCapabilities: { list, load, resume, close, additionalDirectories }`
+- `authMethods` / `auth`: intentionally ignored by Nession (authentication is exclusively native and user-owned).
+
+**Ownership fence (`crates/nession-agy/src/acp.rs`)**:
+- History browsing never launches ACP or calls `session/load`.
+- Because upstream `agy 1.5.21` does not prove native TUI/ACP co-presence, any live native `agy` TUI process (even idle) blocks ACP mutations (`BlockedNativeTuiLive`).
+- Pending dangerous approvals are never auto-approved (`AcpPermissionPolicy::NeverAutoApprove`).
+
+## 6. Agent-Owned MCP Tools & Product Skill (`SC-06`)
+
+`AgyToolProvider` (`crates/nession-agy/src/tools/`) is registered in `nession-agent` beside `ClaudeCodeToolProvider` and contributes:
+
+- **Three typed read-only MCP Tools** (one file per Tool, delegating to `AgyAgentExtension`, zero credential/auth Tools, catalog independent of runtime activity):
+  - `nession_agy_status`
+  - `nession_agy_list_conversations`
+  - `nession_agy_get_conversation`
+- **One product Skill**: `nession-agy` (`crates/nession-agy/skills/nession-agy/` embedded via `crates/nession-agy/src/skill_assets.rs`), covering architecture, capability boundaries, observed `1.5.21` history/transcript limitations, and troubleshooting.
+
+P3 (Workspace/Peek UI + required clickable Prototype review) and staging runtime Cases (`SC-02`, `SC-05`, `SC-07`, `SC-08`) remain staged follow-ups.
