@@ -18514,7 +18514,7 @@
     },
     {
       "file": "e2e/acceptance/cases/4887/SC-02/verify.cjs",
-      "line": 30,
+      "line": 46,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "case-owned-root",
@@ -18523,7 +18523,7 @@
     },
     {
       "file": "e2e/acceptance/cases/4887/SC-02/verify.cjs",
-      "line": 88,
+      "line": 103,
       "kind": "delete",
       "effect": "delete",
       "disposition": "case-owned-root",

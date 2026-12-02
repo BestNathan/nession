@@ -13,8 +13,7 @@ run(({ evidence }) => {
     'image::pull::tests::resolve_rejects_url_scheme_userinfo_and_non_linux_platform',
     'image::pull::tests::get_unknown_operation_returns_not_found',
   ]);
-  evidence.push({
-    type: 'runtime',
-    summary: `SC-06 verified OCI pull ingest/CAS/fail-closed policy tests at ${sha.slice(0, 12)} (erofs=${erofsPull.length}B, server=${serverPull.length}B)`,
-  });
+  const summary = `SC-06 verified OCI pull ingest/CAS/fail-closed policy tests at ${sha.slice(0, 12)} (erofs=${erofsPull.length}B, server=${serverPull.length}B)`;
+  evidence.push({ type: 'runtime', value: summary });
+  return summary;
 });
