@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 46929439973,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "feat/4887-session-image-mounts",
+    "target_sha": "e209f1aeab06e0635bedfa52b9d8dd9d41147612",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/46929439973",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "aa88892010e08d0e9362f2096b2522a2700ce7b0d6b201e5ca3a175c36d7cef5"
+  },
+  "record": "runs/2026-12-02/46929439973-1/scenario/terminal-attach-resume-1.json",
+  "execution_id": "f4ab6684402b08f0b94489cddb1c84545ba7779fee39091ee641f6b8cf203cd6"
+}
