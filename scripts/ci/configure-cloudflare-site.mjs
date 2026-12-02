@@ -7,13 +7,17 @@
 // explicit approval bound to the exact desired state.
 import fs from 'node:fs';
 import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import {
   loadRegistry, findApproval, buildPlanReceipt, verifyPlanReceipt,
   PUBLIC_ORIGIN_REF, ZONE
 } from './site-registry/site-registry.mjs';
 
-const API = 'https://api.cloudflare.com/client/v4';
+const execFileAsync = promisify(execFile);
 const loaded = loadRegistry();
 
 export const SITES = Object.freeze(Object.fromEntries(
@@ -134,58 +138,97 @@ function recordBody(site, origin) {
   };
 }
 
-function createClient(credentials, fetchImpl) {
-  return async (method, relativeUrl, payload) => {
-    const response = await fetchImpl(API + relativeUrl, {
-      method,
-      headers: {
-        Authorization: 'Bearer ' + credentials.token,
-        'Content-Type': 'application/json'
+// Native cf commands stay in this business script. This small subprocess
+// helper only handles local execution and JSON; it is not a Cloudflare SDK.
+export async function execCf(args, token) {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-cf-'));
+  try {
+    return await execFileAsync('cf', args, {
+      cwd: home,
+      env: {
+        PATH: process.env.PATH ?? '/usr/bin:/bin',
+        HOME: home, XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home,
+        CLOUDFLARE_API_TOKEN: token, CI: '1', NO_COLOR: '1',
+        DO_NOT_TRACK: '1', CF_NO_UPDATE_NOTIFIER: '1'
       },
-      ...(payload ? { body: JSON.stringify(payload) } : {}),
-      signal: AbortSignal.timeout(15000)
+      encoding: 'utf8', timeout: 45000, maxBuffer: 4 * 1024 * 1024,
+      killSignal: 'SIGKILL'
     });
-    // Never echo the provider's free-text error body, headers or request:
-    // these can disclose user-controlled values or credentials.
-    if (!response || !Number.isInteger(response.status)) {
-      throw new Error('Cloudflare returned an invalid HTTP response');
-    }
-    if (!response.ok) throw new Error('Cloudflare API rejected request (HTTP ' + response.status + ')');
-    const doc = await response.json().catch(() => null);
-    if (!doc || doc.success !== true || !Object.hasOwn(doc, 'result')) {
-      throw new Error('Cloudflare API response failed validation');
-    }
-    return doc;
-  };
-}
-
-async function listExactRecords(call, site, zoneId) {
-  const relativeUrl = '/zones/' + zoneId + '/dns_records?name=' +
-    encodeURIComponent(site.hostname) + '&per_page=100';
-  const doc = await call('GET', relativeUrl);
-  if (!Array.isArray(doc.result) ||
-      (doc.result_info && (doc.result_info.total_pages > 1 ||
-        doc.result_info.total_count > doc.result.length))) {
-    throw new Error('Cloudflare DNS readback is incomplete');
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
   }
-  return doc.result;
 }
 
-async function readProviderState(call, site, credentials) {
-  const zone = (await call('GET', '/zones/' + credentials.zoneId)).result;
+async function cfJson(args, token, cfExec) {
+  let output;
+  try {
+    output = await cfExec(args, token);
+  } catch {
+    // Native CLI errors may include request/response bodies and origin IP.
+    throw new Error('Cloudflare CLI command failed; read fresh state before retrying');
+  }
+  try {
+    return { result: JSON.parse(output.stdout), stderr: output.stderr ?? '' };
+  } catch {
+    throw new Error('Cloudflare CLI returned invalid JSON');
+  }
+}
+
+export async function listExactRecords(site, credentials, cfExec = execCf) {
+  const records = [];
+  const ids = new Set();
+  let expectedTotal = null;
+  let expectedPages = null;
+  for (let page = 1; page <= 100; page++) {
+    const { result, stderr } = await cfJson([
+      'dns', 'records', 'list', '--zone', credentials.zoneId,
+      '--name-exact', site.hostname, '--per-page', '100', '--page', String(page)
+    ], credentials.token, cfExec);
+    const metadata = stderr.split(/\r?\n/).filter(line => line.startsWith('result_info: '));
+    let info;
+    try { if (metadata.length === 1) info = JSON.parse(metadata[0].slice('result_info: '.length)); } catch {}
+    if (!Array.isArray(result) || !info || info.page !== page ||
+        info.count !== result.length || !Number.isSafeInteger(info.total_count) ||
+        info.total_count < 0 || !Number.isSafeInteger(info.total_pages) ||
+        info.total_pages < 0 || info.total_pages > 100 ||
+        (page > 1 && (info.total_count !== expectedTotal || info.total_pages !== expectedPages))) {
+      throw new Error('Cloudflare DNS readback is incomplete');
+    }
+    expectedTotal = info.total_count;
+    expectedPages = info.total_pages;
+    for (const record of result) {
+      if (record?.name !== site.hostname || !/^[0-9a-f]{32}$/i.test(record?.id ?? '') ||
+          typeof record.type !== 'string' || ids.has(record.id)) {
+        throw new Error('Cloudflare DNS readback has an invalid or duplicate record identity');
+      }
+      ids.add(record.id);
+      records.push(record);
+    }
+    if (page >= Math.max(1, expectedPages)) {
+      if (records.length !== expectedTotal) throw new Error('Cloudflare DNS readback is incomplete');
+      return records;
+    }
+    if (result.length === 0) throw new Error('Cloudflare DNS readback is incomplete');
+  }
+  throw new Error('Cloudflare DNS readback exceeded page limit');
+}
+
+async function readProviderState(site, credentials, cfExec) {
+  const zone = (await cfJson(['zones', 'get', '--zone', credentials.zoneId],
+    credentials.token, cfExec)).result;
   if (zone?.name !== site.zone || zone?.id !== credentials.zoneId ||
       zone?.status !== 'active') {
     throw new Error('Cloudflare Zone identity or active status mismatch');
   }
-  const ips = (await call('GET', '/ips')).result?.ipv4_cidrs;
+  const ips = (await cfJson(['ips', 'list'], credentials.token, cfExec)).result?.ipv4_cidrs;
   if (!Array.isArray(ips) || ips.length === 0 ||
       ips.some(cidr => typeof cidr !== 'string')) {
     throw new Error('Cloudflare edge IP range validation unavailable');
   }
   if (ips.some(cidr => cidrContainsIpv4(cidr, credentials.originIpv4))) {
-    throw new Error('CLOUDFLARE_ORIGIN_IPV4 points to Cloudflare edge, not Higress origin');
+    throw new Error('CLOUDFLARE_ORIGIN_IPV4 points to Cloudflare edge, not public origin');
   }
-  return listExactRecords(call, site, credentials.zoneId);
+  return listExactRecords(site, credentials, cfExec);
 }
 
 // Sensitive operations need a reviewed explicit approval matching the exact
@@ -211,7 +254,7 @@ function sensitiveOperation(site, plan, records, origin) {
 
 export async function configureSite({
   mode, siteId, environment, apiToken, zoneId, originIpv4,
-  fetchImpl = globalThis.fetch, logger = () => {},
+  cfExec = execCf, logger = () => {},
   planReceipt = null, sourceSha = null, gitopsRevision = null,
   approvals = loaded.approvals, registryHash = loaded.registryHash,
   registry = loaded.registry
@@ -227,12 +270,11 @@ export async function configureSite({
     throw new Error('Site is not activated; public activation requires a reviewed registry change and explicit approval');
   }
   const credentials = validateInputs({ apiToken, zoneId, originIpv4 });
-  const call = createClient(credentials, fetchImpl);
-  const existing = await readProviderState(call, site, credentials);
+  const existing = await readProviderState(site, credentials, cfExec);
 
   if (mode === 'plan-delete' || mode === 'delete') {
     return deleteFlow({
-      mode, site, credentials, call, existing, approvals, registryHash,
+      mode, site, credentials, cfExec, existing, approvals, registryHash,
       planReceipt, sourceSha, gitopsRevision, logger
     });
   }
@@ -283,11 +325,15 @@ export async function configureSite({
   }
 
   const body = recordBody(site, credentials.originIpv4);
-  const prefix = '/zones/' + credentials.zoneId + '/dns_records';
-  const method = plan.kind === 'create' ? 'POST' : 'PATCH';
-  const path = plan.kind === 'create' ? prefix : prefix + '/' + plan.recordId;
-  const written = (await call(method, path, body)).result;
-  if (written?.name !== site.hostname || written?.type !== site.recordType ||
+  const command = plan.kind === 'create'
+    ? ['dns', 'records', 'create']
+    : ['dns', 'records', 'edit', plan.recordId]; // PATCH, not PUT
+  const written = (await cfJson([
+    ...command, '--zone', credentials.zoneId, '--body', JSON.stringify(body)
+  ], credentials.token, cfExec)).result;
+  if (!/^[0-9a-f]{32}$/i.test(written?.id ?? '') ||
+      (plan.kind === 'update' && written.id !== plan.recordId) ||
+      written?.name !== site.hostname || written?.type !== site.recordType ||
       written?.content !== credentials.originIpv4 || written?.proxied !== true ||
       written?.comment !== site.comment) {
     throw new Error('Cloudflare DNS write acknowledgment mismatch');
@@ -295,7 +341,7 @@ export async function configureSite({
 
   // Independent provider readback prevents reporting success from a lone 2xx.
   const verified = planRecord(
-    site, await listExactRecords(call, site, credentials.zoneId),
+    site, await listExactRecords(site, credentials, cfExec),
     credentials.originIpv4
   );
   if (verified.kind !== 'noop' || verified.recordId !== written.id ||
@@ -310,7 +356,7 @@ export async function configureSite({
 // fresh state verification immediately before deletion, independent readback
 // afterwards. Wildcard, shared, unowned or colliding records are never deleted.
 async function deleteFlow({
-  mode, site, credentials, call, existing, approvals, registryHash,
+  mode, site, credentials, cfExec, existing, approvals, registryHash,
   planReceipt, sourceSha, gitopsRevision, logger
 }) {
   if (site.hostname.startsWith('*.')) {
@@ -369,8 +415,15 @@ async function deleteFlow({
   if (!/^[0-9a-f]{32}$/i.test(record.id ?? '')) {
     throw new Error('Cloudflare DNS record ID is invalid');
   }
-  await call('DELETE', '/zones/' + credentials.zoneId + '/dns_records/' + record.id);
-  const after = await listExactRecords(call, site, credentials.zoneId);
+  // Delete may return an empty body; use its exit status and independently
+  // verify the exact record is absent rather than requiring a response body.
+  try {
+    await cfExec(['dns', 'records', 'delete', record.id, '--zone',
+      credentials.zoneId, '--force'], credentials.token);
+  } catch {
+    throw new Error('Cloudflare CLI delete failed; read fresh state before retrying');
+  }
+  const after = await listExactRecords(site, credentials, cfExec);
   if (after.some(entry => entry.id === record.id)) {
     throw new Error('Cloudflare DNS post-delete readback mismatch');
   }
