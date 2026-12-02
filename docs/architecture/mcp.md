@@ -118,8 +118,8 @@ with no Web client attached. `mode` is `text` (default), `image` or `both`.
 - The image is a deterministic, headless PNG rendered on the Agent from the
   styled cells: fixed 8×16 cell geometry, a bundled licensed bitmap font, a fixed
   palette, reverse/hidden/bold applied, wide glyphs stretched. It needs no
-  browser, X server or GPU, and renders after the capture lock is released; no
-  screenshot file persists. Missing glyphs and unsupported styles are counted
+  browser, X server or GPU, and renders from that immutable grid after the tmux
+  read completes; no screenshot file persists. Missing glyphs and unsupported styles are counted
   and disclosed, never fabricated. The PNG bytes travel as a native MCP image
   content block; `structuredContent` carries only the image descriptor
   (`mime_type`, `width_px`, `height_px`, `byte_length`) and never base64. A
