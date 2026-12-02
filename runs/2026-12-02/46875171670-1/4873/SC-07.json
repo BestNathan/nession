@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "2d7777132176c25698977d8f6beff3d1c094ebc0cff837a5f0012e164ec95611",
+  "run_id": 46875171670,
+  "run_attempt": 1,
+  "issue": 4873,
+  "criterion": "SC-07",
+  "criterion_text": "Merged staging protocol Case verifies AGY read/status and any supported MCP operations through existing Agent/Server/Standalone routing, rejects stale/foreign/unavailable targets without reroute, preserves native IDs and truthful result phases; run uncredentialed fixture/protocol assertions separately from any real provider action (requires a permitted isolated execution lane, not an auth integration requirement).",
+  "stage": "staging",
+  "target_sha": "b86c1eb8850da57363c8bf2e31d33e817f63bcf4",
+  "contract_sha256": "fd688bdacff340583d09796fd033b29288149be01265003ce83bc5dba1d7d3a6",
+  "case_revision": "b86c1eb8850da57363c8bf2e31d33e817f63bcf4",
+  "case_tree_sha": "06b46a264083526a1c9bf586f14bb31dda9c926a",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-02T11:55:59.522Z",
+  "finished_at": "2026-12-02T12:00:17.123Z",
+  "duration_ms": 257601,
+  "verifiers": [
+    {
+      "type": "protocol",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "AGY protocol units, read-only MCP tools, and product Skill verified across Agent/Server/Standalone routing with fail-closed target isolation.",
+      "evidence": [
+        {
+          "type": "protocol",
+          "value": "exact SHA b86c1eb8850da57363c8bf2e31d33e817f63bcf4: all 8 AGY protocol units, 3 read-only typed MCP Tools, and 1 product Skill (nession-agy) passed contract, stale-cursor/oversized-record roundtrip, and foreign-target refusal tests"
+        },
+        {
+          "type": "protocol",
+          "value": "exact SHA b86c1eb8850da57363c8bf2e31d33e817f63bcf4: nession-mcp integration proved Agent/Server/Standalone routing serves exact named owners with no cross-Agent reroute and publishes identical product skill catalog [\"nession\", \"nession-agy\", \"nession-claude\"] across all three hosts; nession-agent runtime composes AGY tools"
+        }
+      ],
+      "duration_ms": 241480,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46875171670,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "b86c1eb8850da57363c8bf2e31d33e817f63bcf4",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46875171670",
+    "record_path": "runs/2026-12-02/46875171670-1/4873/SC-07.json",
+    "source_result_sha256": "65b806edb210aaff2f30919e5c8b0c122553535638d8f00254f32b503249aa10"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46875171670-1",
+    "sha256": "65b806edb210aaff2f30919e5c8b0c122553535638d8f00254f32b503249aa10",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46875171670",
+    "durability": "time-limited; object archival not configured"
+  }
+}
