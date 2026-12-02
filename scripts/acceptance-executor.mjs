@@ -12,31 +12,32 @@ import { normalizeAcceptanceResult, normalizeCriterion } from './acceptance-resu
 import {enforceLiveFullFailure,requiresLiveFullFailureProof} from './acceptance-main-full-failure-bug-evidence.mjs';
 import { explicitlyImplementsIssue, isMainMergeAncestorOfStaging,
   independentReplacementContract, independentReplacementSourceEvidence,
+  forcePushEventChainBinds,
 } from './issue-lifecycle-reconcile.mjs';
 import { verifiedIssueAuditCriterion, verifiedIssueAudit3843Criterion, SIDEBAR_AUDIT_REPAIR_PROOF, ISSUE_AUDIT_3843_PROOF } from './acceptance-issue-audit-readback.mjs';
 import { verified4342AuditCriterion } from './acceptance-4342-metrics-evidence.mjs';
 import { verified4342DownstreamCriterion } from './acceptance-4342-downstream-evidence.mjs';
 import { verified4342HistoryCriterion } from './acceptance-4342-historical-evidence.mjs';
 import {
-  collectPrWebQuality, collectPrToolingQuality, collectPrRustQuality,
   enforcePrWebQuality, enforcePrRustQuality, requiresWebIntegrationExecution,
-  requiresPrToolingEvidence, requiresPrRustQualityEvidence,
   requiresExactHeadRustQuality, validWebQualityReceipt, validRustQualityReceipt,
   collectPrRequiredQuality, validPrRequiredQualityReceipt, enforcePrRequiredQuality,
-  requiresPrRequiredQualityEvidence,
 } from './acceptance-pr-web-quality-receipt.mjs';
 import { acceptanceModelView } from './lib/agent/tasks/acceptance.mjs';
+import {
+  FULL_SHA_PATTERN,
+  collectCanonicalEvidence,
+  formatCollectionDiagnostics,
+} from './evidence/index.mjs';
 import {enforceConvergenceWriter4059,mayProjectConvergenceWriter4059,
   enforceNativeConvergenceAdmission4477,mayProjectNativeConvergenceAdmission4477,
   invalidatedConvergenceWriter4059Row}
   from './acceptance-convergence-writer-4137.mjs';
 
 
-import {collectPrCiTriad, requiresPrCiTriad, requiresPrVisualEvidenceCriterion,
+import {requiresPrVisualEvidenceCriterion,
   validPrCiTriadReceipt, enforcePrCiTriad, selfTestPrCiTriad}
   from './acceptance-pr-ci-triad.mjs';
-import {validPagesMigrationReceipt}
-  from './acceptance-pr-pages-migration-evidence.mjs';
 
 export { normalizeAcceptanceResult };
 import {
@@ -308,6 +309,55 @@ function acceptedPrSourceRef(criterion, row) {
     .exec(String(row?.evidence || ''))?.[1] ?? null;
 }
 
+// A same-PR rebase replaces the accepted source's Git ancestry and GitHub
+// does not associate the replaced commit with the PR, so the only binding is
+// the PR's authenticated HeadRefForcePushedEvent chain. This is lineage proof
+// only: the caller still requires exact-head required Quality on both
+// revisions, and any Pass is produced by a fresh trusted Agent evaluation at
+// the successor head. Content is never inherited across a rebase.
+export function verifiedForcePushPrSourceSupersession(issueNumber, previous, next, proof) {
+  if (!SHA.test(String(previous || '')) || !SHA.test(String(next || '')) ||
+      previous === next || !proof ||
+      proof.issue !== Number(issueNumber) || proof.previous !== previous ||
+      proof.next !== next || !/^[-\w.]+\/[-\w.]+$/.test(String(proof.repo || '')) ||
+      !Array.isArray(proof.previous_pulls) || !Array.isArray(proof.next_pulls) ||
+      proof.previous_pulls.length >= 100 || proof.next_pulls.length >= 100)
+    return null;
+  const comparison = proof.comparison;
+  if (comparison?.status !== 'diverged' ||
+      comparison?.base_commit?.sha !== previous ||
+      !SHA.test(String(comparison?.merge_base_commit?.sha || '')) ||
+      comparison.merge_base_commit.sha === previous ||
+      comparison.merge_base_commit.sha === next ||
+      !Number.isSafeInteger(comparison?.ahead_by) || comparison.ahead_by <= 0 ||
+      !Number.isSafeInteger(comparison?.behind_by) || comparison.behind_by <= 0)
+    return null;
+  if (!Array.isArray(proof.force_push_chains) || proof.force_push_chains.length === 0 ||
+      proof.force_push_chains.length > 8) return null;
+  const [owner, name] = proof.repo.split('/');
+  const successors = proof.next_pulls.filter(p =>
+    Number.isSafeInteger(p?.number) && p.number > 0 &&
+    p.head?.repo?.full_name === proof.repo &&
+    p.base?.repo?.full_name === proof.repo &&
+    ['main','staging'].includes(p.base?.ref) &&
+    p.head?.sha === next &&
+    explicitlyImplementsIssue(p, issueNumber, owner, name) &&
+    // Both merged and still-open implementing PRs may advance; an abandoned
+    // closed-unmerged PR cannot reopen its accepted evidence.
+    (p.state === undefined || p.state === 'open' || Boolean(p.merged_at)));
+  for (const chain of proof.force_push_chains) {
+    if (!chain || !Number.isSafeInteger(chain.pr_number) || chain.pr_number <= 0 ||
+        chain.head_ref_oid !== next ||
+        (chain.merged !== true &&
+          String(chain.state || '').toUpperCase() !== 'OPEN') ||
+        !forcePushEventChainBinds(chain.nodes, previous, next)) continue;
+    if (successors.some(p => p.number === chain.pr_number)) {
+      return { pr_number: chain.pr_number };
+    }
+  }
+  return null;
+}
+
 // A newer Run ID is never sufficient proof to replace an authenticated SC
 // evaluated at a different PR head. The trusted updater supplies the actual
 // REST source-commit associations and compare metadata, not model prose.
@@ -316,8 +366,6 @@ export function verifiedPrSourceSupersession(issueNumber, previous, next, proof)
       previous === next || !proof ||
       proof.issue !== Number(issueNumber) || proof.previous !== previous ||
       proof.next !== next || !/^[-\w.]+\/[-\w.]+$/.test(String(proof.repo || '')) ||
-      !isMainMergeAncestorOfStaging(previous, next, proof.comparison) ||
-      proof.comparison.ahead_by < 1 ||
       !Array.isArray(proof.previous_pulls) || !Array.isArray(proof.next_pulls) ||
       proof.previous_pulls.length >= 100 || proof.next_pulls.length >= 100)
     return false;
@@ -327,14 +375,18 @@ export function verifiedPrSourceSupersession(issueNumber, previous, next, proof)
     p.base?.repo?.full_name === proof.repo &&
     ['main','staging'].includes(p.base?.ref) &&
     explicitlyImplementsIssue(p, issueNumber, owner, name);
-  const predecessors = proof.previous_pulls.filter(valid);
   const successors = proof.next_pulls.filter(p => valid(p) && p.head.sha === next);
-  return predecessors.some(old => successors.some(current =>
-    current.number === old.number ||
-    // Different PRs can explicitly supersede an original implementation,
-    // but they must also carry independently authenticated commit ancestry.
-    new RegExp('^\\s*Supersedes\\s+#' + old.number + '\\b', 'im')
-      .test(String(current.body || ''))));
+  if (isMainMergeAncestorOfStaging(previous, next, proof.comparison) &&
+      proof.comparison.ahead_by >= 1) {
+    const predecessors = proof.previous_pulls.filter(valid);
+    return predecessors.some(old => successors.some(current =>
+      current.number === old.number ||
+      // Different PRs can explicitly supersede an original implementation,
+      // but they must also carry independently authenticated commit ancestry.
+      new RegExp('^\\s*Supersedes\\s+#' + old.number + '\\b', 'im')
+        .test(String(current.body || ''))));
+  }
+  return verifiedForcePushPrSourceSupersession(issueNumber, previous, next, proof) != null;
 }
 
 // #4146: a checked PR-stage Pass at a *failed* Quality source is historical
@@ -452,9 +504,17 @@ export function verifiedSamePrHeadAdvance(issueNumber, previous, next, {
     // closed-unmerged PR cannot reopen its accepted evidence.
     (current.state === undefined || current.state === 'open' ||
       Boolean(current.merged_at))));
-  if (matches.length !== 1) return null;
+  // A rebase removes the accepted commit from `previous_pulls`; the same-PR
+  // force-push chain authenticated by verifiedPrSourceSupersession() above is
+  // then the only lineage. Multiple PR matches stay ambiguous and select none.
+  const forcePush = matches.length === 0
+    ? verifiedForcePushPrSourceSupersession(issueNumber, previous, next, sourceProof)
+    : null;
+  const prNumber = matches.length === 1 ? matches[0].number :
+    forcePush?.pr_number ?? null;
+  if (!Number.isSafeInteger(prNumber)) return null;
   return Object.freeze({
-    issue: Number(issueNumber), previous, next, pr_number: matches[0].number,
+    issue: Number(issueNumber), previous, next, pr_number: prNumber,
     qualified_quality_run_id: nextQuality.receipt.run_id,
     qualified_quality_attempt: nextQuality.receipt.run_attempt,
     reason: 'same implementing PR advanced its accepted source head',
@@ -570,15 +630,15 @@ function githubEvidenceExecute(args, options) {
   return execFileSync('gh', args, options);
 }
 
-export function collectGithubEvidence(path, jq, execute = githubEvidenceExecute) {
+function runGithubEvidence(args, label, execute) {
   let raw;
   try {
-    raw = execute(['api', path, '--jq', jq], {
+    raw = execute(args, {
       encoding: 'utf8', env: process.env, maxBuffer: GITHUB_EVIDENCE_MAX_BUFFER,
     });
   } catch (error) {
     if (error && error.code === 'ENOBUFS') {
-      throw new Error('GitHub evidence for ' + path +
+      throw new Error('GitHub evidence for ' + label +
         ' exceeded the ' + GITHUB_EVIDENCE_MAX_BUFFER + '-byte bound');
     }
     throw error;
@@ -586,8 +646,69 @@ export function collectGithubEvidence(path, jq, execute = githubEvidenceExecute)
   try {
     return JSON.parse(raw);
   } catch {
-    throw new Error('GitHub evidence for ' + path + ' is truncated or not valid JSON');
+    throw new Error('GitHub evidence for ' + label + ' is truncated or not valid JSON');
   }
+}
+
+export function collectGithubEvidence(path, jq, execute = githubEvidenceExecute) {
+  return runGithubEvidence(['api', path, '--jq', jq], path, execute);
+}
+
+// #4874: the REST timeline omits the before/after commit pair, so a same-PR
+// rebase lineage can only be authenticated from GraphQL. This collector is
+// read-only projection, not a verdict.
+const FORCE_PUSH_TIMELINE_QUERY =
+  'query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,' +
+  'name:$name){pullRequest(number:$number){number merged state headRefOid ' +
+  'timelineItems(itemTypes:[HEAD_REF_FORCE_PUSHED_EVENT],first:100){' +
+  'pageInfo{hasNextPage} nodes{__typename ... on HeadRefForcePushedEvent{' +
+  'beforeCommit{oid} afterCommit{oid}}}}}}}';
+const FORCE_PUSH_TIMELINE_JQ =
+  '{errors: .errors, number: .data.repository.pullRequest.number, ' +
+  'merged: .data.repository.pullRequest.merged, ' +
+  'state: .data.repository.pullRequest.state, ' +
+  'head_ref_oid: .data.repository.pullRequest.headRefOid, ' +
+  'has_next_page: .data.repository.pullRequest.timelineItems.pageInfo.hasNextPage, ' +
+  'nodes: .data.repository.pullRequest.timelineItems.nodes}';
+const FORCE_PUSH_CHAIN_LIMIT = 8;
+
+function collectForcePushTimeline(owner, name, number, execute) {
+  try {
+    return runGithubEvidence(['api', 'graphql', '-f', 'query=' + FORCE_PUSH_TIMELINE_QUERY,
+      '-F', 'owner=' + owner, '-F', 'name=' + name, '-F', 'number=' + number,
+      '--jq', FORCE_PUSH_TIMELINE_JQ], 'force-push timeline for PR #' + number, execute);
+  } catch {
+    // An unavailable, oversized or malformed timeline is no lineage proof,
+    // never a synthesized one; the caller's verifier fails closed.
+    return null;
+  }
+}
+
+function collectForcePushChains(repo, next, nextPulls, execute) {
+  const [owner, name] = String(repo).split('/');
+  const candidates = nextPulls.filter(p =>
+    Number.isSafeInteger(p?.number) && p.number > 0 && p.head?.sha === next &&
+    p.base?.repo?.full_name === repo && p.head?.repo?.full_name === repo &&
+    ['main', 'staging'].includes(p.base?.ref));
+  // More candidate successors than the bounded chain budget is ambiguous.
+  if (candidates.length > FORCE_PUSH_CHAIN_LIMIT) return [];
+  const chains = [];
+  for (const pr of candidates) {
+    const payload = collectForcePushTimeline(owner, name, pr.number, execute);
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload) ||
+        (Array.isArray(payload.errors) && payload.errors.length > 0)) continue;
+    // A complete, unpaginated timeline of an existing successor PR is
+    // required; any mismatch simply contributes no chain, so the caller's
+    // lineage proof fails closed rather than inheriting evidence.
+    if (payload.number !== pr.number || payload.head_ref_oid !== next ||
+        payload.has_next_page !== false || !Array.isArray(payload.nodes) ||
+        payload.nodes.length === 0 || payload.nodes.length > 100) continue;
+    chains.push({
+      pr_number: pr.number, merged: payload.merged, state: payload.state,
+      head_ref_oid: payload.head_ref_oid, nodes: payload.nodes,
+    });
+  }
+  return chains;
 }
 
 function incompleteEvidence(detail) {
@@ -624,15 +745,23 @@ export function livePrSourceSupersession(
   const comparePath = base + '/compare/' + previous + '...' + next;
   const previousPath = base + '/commits/' + previous + '/pulls?per_page=100';
   const nextPath = base + '/commits/' + next + '/pulls?per_page=100';
-  return {
+  const comparison = boundedCompareEvidence(
+    collectGithubEvidence(comparePath, COMPARE_EVIDENCE_JQ, execute), comparePath);
+  const previousPulls = boundedPullEvidence(
+    collectGithubEvidence(previousPath, PULLS_EVIDENCE_JQ, execute), 'previous pulls');
+  const nextPulls = boundedPullEvidence(
+    collectGithubEvidence(nextPath, PULLS_EVIDENCE_JQ, execute), 'next pulls');
+  const proof = {
     issue: Number(issueNumber), previous, next, repo,
-    comparison: boundedCompareEvidence(
-      collectGithubEvidence(comparePath, COMPARE_EVIDENCE_JQ, execute), comparePath),
-    previous_pulls: boundedPullEvidence(
-      collectGithubEvidence(previousPath, PULLS_EVIDENCE_JQ, execute), 'previous pulls'),
-    next_pulls: boundedPullEvidence(
-      collectGithubEvidence(nextPath, PULLS_EVIDENCE_JQ, execute), 'next pulls'),
+    comparison, previous_pulls: previousPulls, next_pulls: nextPulls,
   };
+  // Only a diverged compare can be a force-push lineage; ordinary ancestry
+  // keeps its existing three-call evidence contract.
+  if (comparison.status === 'diverged') {
+    proof.force_push_chains =
+      collectForcePushChains(repo, next, nextPulls, execute);
+  }
+  return proof;
 }
 
 function updateCheckboxes(body, resultMap) {
@@ -947,7 +1076,62 @@ function originalStagingPrEvidence(issueNumber, stage, targetRef, outFile, expli
   return output;
 }
 
-function prepareCommand(issueNumber, stage, targetRef, outFile, deployment, ciEvidenceFile) {
+// Single canonical evidence collection entrypoint for prepareCommand (#4859).
+// Collects normalized facts through the trusted-main registry using one shared
+// request-local reader, then derives read-only legacy compatibility views
+// without SC-wording gating or duplicate generic GitHub API reads.
+export async function populateCanonicalEvidence(context, options = {}) {
+  const targetSha = String(context?.target_ref ?? '').trim();
+  const hasPrCriteria = context?.stage === 'pr' && (context.criteria?.length ?? 0) > 0;
+  const hasEnvelopeOrManifest = Boolean(context?.ci_evidence || context?.source_manifest);
+  if (!FULL_SHA_PATTERN.test(targetSha) || (!hasPrCriteria && !hasEnvelopeOrManifest)) {
+    return context;
+  }
+  const repo = options.repository || process.env.GITHUB_REPOSITORY || 'BestNathan/nession';
+  const issueNum = Number(context.issue?.number);
+  const query = {
+    repository: repo,
+    target_sha: targetSha.toLowerCase(),
+    stage: context.stage,
+    ...(Number.isSafeInteger(issueNum) && issueNum > 0 ? { issue_number: issueNum } : {}),
+    ...(context.deployment ? { environment: String(context.deployment) } : {}),
+  };
+  const visualTriad = context.stage === 'pr' &&
+    (context.criteria ?? []).some(requiresPrVisualEvidenceCriterion);
+  const { collection, legacyPrViews } = await collectCanonicalEvidence(query, {
+    ciEvidence: context.ci_evidence ?? null,
+    sourceManifest: context.source_manifest ?? null,
+    acceptanceSources: context.acceptance_sources ?? null,
+    visualTriad,
+    ...options,
+  });
+  context.evidence_collection = collection;
+  if (context.stage === 'pr') {
+    context.pr_required_quality = legacyPrViews.pr_required_quality;
+    context.pr_required_quality_exposed = true;
+    context.pr_web_quality = legacyPrViews.pr_web_quality;
+    context.pr_tooling_quality = legacyPrViews.pr_tooling_quality;
+    context.pr_rust_quality = legacyPrViews.pr_rust_quality;
+    context.pr_ci_triad = legacyPrViews.pr_ci_triad;
+    if (legacyPrViews.pr_pages_migration) {
+      context.pr_pages_migration = legacyPrViews.pr_pages_migration;
+    }
+    if (visualTriad && context.pr_ci_triad?.status === 'pass' &&
+        context.pr_ci_triad?.receipt?.variant === 'visual' &&
+        validPrCiTriadReceipt(context.pr_ci_triad.receipt, context.target_ref)) {
+      // Trusted-main verifier, never model/PR code, supplies these five
+      // GitHub-bound Quality + browser evidence receipts to the Agent.
+      context.ci_evidence = {
+        kind: 'verified_pr_visual_ci_v1',
+        target_sha: context.target_ref,
+        receipt: context.pr_ci_triad.receipt,
+      };
+    }
+  }
+  return context;
+}
+
+async function prepareCommand(issueNumber, stage, targetRef, outFile, deployment, ciEvidenceFile) {
   const issue = fetchIssue(issueNumber);
   if (String(issue.state).toUpperCase() !== 'OPEN') throw new Error('requirement #' + issueNumber + ' is not open');
   if (!isAcceptanceIssue(issue)) throw new Error('issue #' + issueNumber + ' must be labeled bug or requirement');
@@ -986,64 +1170,22 @@ function prepareCommand(issueNumber, stage, targetRef, outFile, deployment, ciEv
   // A green accepted source whose SAME PR advanced is re-evaluated at the
   // merged head; the updater re-attests the lineage before projecting (#4204).
   context = recoverAdvancedGreenPrCriteria(issue, context);
-  // #4448: expose the trusted-main CI / Pages Run/Job/Step and bounded
-  // frozen-baseline parity artifact receipt. Evidence only; the Agent and the
-  // normalizer still decide each criterion.
-  if (context.stage === 'pr' && ciEvidence?.kind === 'verified_pr_pages_migration_v1' &&
-      validPagesMigrationReceipt(ciEvidence, context.target_ref)) {
-    context.pr_pages_migration = {status: 'pass', receipt: ciEvidence};
-  }
   if (replacement) {
     const selected = context.criteria.map(x=>x.criterion).sort();
     if (JSON.stringify(selected) !== JSON.stringify(replacement.criteria))
       throw new Error('independent replacement must re-evaluate every historical PR SC');
     context.pr_source_replacement = replacement;
   }
-  // Every PR-stage model Pass must be independently Quality-qualified even
-  // when the SC text does not explicitly name test execution (#4146).
-  if (context.stage === 'pr' && context.criteria.length > 0) {
-    context.pr_required_quality = collectPrRequiredQuality(context.target_ref);
-    // #4231: expose the aggregate receipt to the model only when a criterion
-    // explicitly names it; the normalizer's enforcePrRequiredQuality barrier
-    // still rejects any Pass without a valid exact-head receipt.
-    context.pr_required_quality_exposed =
-      requiresPrRequiredQualityEvidence(context);
-  }
-  // The trusted prepare step has read-only Actions credentials. Read the
-  // required Web Gate only for executable Web integration SCs, not every PR.
-  if (context.stage === 'pr' && context.criteria.some(item =>
-    requiresWebIntegrationExecution(item, context.requirement_body))) {
-    context.pr_web_quality = collectPrWebQuality(context.target_ref);
-  }
-  if (requiresPrToolingEvidence(context)) {
-    context.pr_tooling_quality = collectPrToolingQuality(context.target_ref);
-  }
-  // Same trusted read-only readback for a criterion that explicitly makes
-  // exact-head Rust Quality execution its proof obligation (#3584 SC-02).
-  if (requiresPrRustQualityEvidence(context)) {
-    context.pr_rust_quality = collectPrRustQuality(context.target_ref);
-  }
-  if (requiresPrCiTriad(context)) {
-    const visual = context.criteria.some(requiresPrVisualEvidenceCriterion);
-    context.pr_ci_triad = collectPrCiTriad(context.target_ref, undefined, {visual});
-    if (visual && context.pr_ci_triad?.status === 'pass' &&
-        context.pr_ci_triad?.receipt?.variant === 'visual' &&
-        validPrCiTriadReceipt(context.pr_ci_triad.receipt, context.target_ref)) {
-      // Trusted-main verifier, never model/PR code, supplies these five
-      // GitHub-bound Quality + browser evidence receipts to the Agent.
-      context.ci_evidence = {
-        kind: 'verified_pr_visual_ci_v1',
-        target_sha: context.target_ref,
-        receipt: context.pr_ci_triad.receipt,
-      };
-    }
-  }
+  await populateCanonicalEvidence(context);
   if (replacement && (context.pr_required_quality?.status !== 'pass' ||
       !validPrRequiredQualityReceipt(context.pr_required_quality.receipt,
         replacement.target_ref)))
     throw new Error('independent replacement lacks exact-head required Quality');
   fs.writeFileSync(outFile, JSON.stringify(context, null, 2) + '\n');
   console.log('prepared ' + context.criteria.length + ' ' + context.stage + ' criteria for requirement #' + issueNumber);
+  if (context.evidence_collection) {
+    console.log(formatCollectionDiagnostics(context.evidence_collection));
+  }
 }
 
 function normalizeCommand(contextFile, rawFile, outFile, source) {
@@ -1607,6 +1749,128 @@ function selfTest() {
   assert.match(advancedBody,/SC-01 \| Pass \| run 300; ref b{40};/);
   assert.equal(validateRequirementBody(advancedBody,{mode:'closure'}).ok,false,
     'merged-stage SC-03 remains independently Pending after the head advance');
+  // #4874: a rebase removes the accepted commit from GitHub's PR association,
+  // so the same implementing PR's contiguous force-push chain is the only
+  // lineage. The replay path selects the locked criteria and the updater
+  // rebinds them; a broken chain, different PR, foreign repository or
+  // incomplete timeline still selects nothing.
+  const rebaseMiddle='d'.repeat(40);
+  const chainStep=(before,after)=>({__typename:'HeadRefForcePushedEvent',
+    beforeCommit:{oid:before},afterCommit:{oid:after}});
+  const rebaseNodes=[chainStep(exactA,rebaseMiddle),chainStep(rebaseMiddle,exactB)];
+  const forcePushedPr={...recoveryPr,state:'open',merged_at:null};
+  const rebaseProof={...recoveryProof,
+    comparison:{status:'diverged',ahead_by:23,behind_by:4,
+      base_commit:{sha:exactA},merge_base_commit:{sha:'c'.repeat(40)}},
+    previous_pulls:[],next_pulls:[forcePushedPr],
+    force_push_chains:[{pr_number:4188,merged:true,state:'MERGED',
+      head_ref_oid:exactB,nodes:rebaseNodes}]};
+  assert.equal(verifiedForcePushPrSourceSupersession(3843,exactA,exactB,rebaseProof)
+    .pr_number,4188,'a contiguous same-PR force-push chain binds the rebased source');
+  assert.equal(verifiedPrSourceSupersession(3843,exactA,exactB,rebaseProof),true);
+  const rebasedAdvance=verifiedSamePrHeadAdvance(3843,exactA,exactB,{
+    previousQuality:previousGreen,nextQuality:qualitySucceeded,sourceProof:rebaseProof});
+  assert.equal(rebasedAdvance.pr_number,4188);
+  for (const bad of [
+    {...rebaseProof,force_push_chains:[]},
+    {...rebaseProof,force_push_chains:[{...rebaseProof.force_push_chains[0],
+      nodes:[chainStep(exactA,rebaseMiddle),chainStep('e'.repeat(40),exactB)]}]},
+    {...rebaseProof,force_push_chains:[{...rebaseProof.force_push_chains[0],
+      nodes:[chainStep(exactB,exactA)]}]},
+    {...rebaseProof,force_push_chains:[{...rebaseProof.force_push_chains[0],
+      nodes:[chainStep(exactA,rebaseMiddle)]}]},
+    {...rebaseProof,force_push_chains:[{...rebaseProof.force_push_chains[0],
+      merged:false,state:'CLOSED'}]},
+    {...rebaseProof,force_push_chains:[{...rebaseProof.force_push_chains[0],
+      head_ref_oid:exactA}]},
+    {...rebaseProof,force_push_chains:[{...rebaseProof.force_push_chains[0],
+      pr_number:4189}]},
+    {...rebaseProof,repo:'Other/project'},
+    {...rebaseProof,comparison:{...rebaseProof.comparison,behind_by:0}},
+    {...rebaseProof,comparison:{...rebaseProof.comparison,status:'ahead'}},
+  ]) assert.equal(verifiedPrSourceSupersession(3843,exactA,exactB,bad),false,
+    'only a contiguous same-PR force-push chain ending at the next head binds');
+  for (const bad of [
+    {previousQuality:{status:'fail'},nextQuality:qualitySucceeded,sourceProof:rebaseProof},
+    {previousQuality:previousGreen,nextQuality:{status:'pending'},sourceProof:rebaseProof},
+    {previousQuality:previousGreen,nextQuality:{...qualitySucceeded,
+      receipt:{...qualitySucceeded.receipt,head_sha:exactA}},sourceProof:rebaseProof},
+  ]) assert.equal(verifiedSamePrHeadAdvance(3843,exactA,exactB,bad),null,
+    'a rebased lineage still requires green exact-head Quality at both ends');
+  const rebasedContext=recoverAdvancedGreenPrCriteria(anchoredIssue,
+    buildAcceptanceContext(anchoredIssue,'pr',{
+      targetRef:exactB,runId:400,method:'agent',skipAcceptedPrCriteria:true}),
+    {recoveryReader:()=>rebasedAdvance});
+  assert.deepEqual(rebasedContext.criteria.map(x=>x.criterion),
+    ['SC-01','SC-02','SC-04']);
+  const rebasedResult=normalizeAcceptanceResult(rebasedContext,{
+    criteria:rebasedContext.criteria.map(c=>({criterion:c.criterion,result:'Pass',
+      evidence:'test: rebased same-PR lineage at the merged head'})),
+  },'agent-qwen');
+  const rebasedBody=applyAcceptanceResultToBody(anchoredBody,{
+    ...rebasedResult,
+    pr_head_advance:{...rebasedAdvance,criteria:['SC-01','SC-02','SC-04']}},
+    {prSourceSupersession:rebaseProof});
+  assert.match(rebasedBody,/SC-01 prior Pass at a{40}/);
+  assert.match(rebasedBody,/same implementing PR advanced its head/);
+  assert.match(rebasedBody,/SC-01 \| Pass \| run 400; ref b{40};/);
+  assert.throws(()=>applyAcceptanceResultToBody(anchoredBody,{
+    ...rebasedResult,
+    pr_head_advance:{...rebasedAdvance,criteria:['SC-01','SC-02','SC-04']}},
+    {prSourceSupersession:{...rebaseProof,force_push_chains:[]}}),
+  /cannot be overwritten/);
+  // The collector reads the GraphQL timeline only for a diverged compare and
+  // rejects errored, paginated or mismatched responses without a chain.
+  const savedRebaseRepo=process.env.GITHUB_REPOSITORY;
+  process.env.GITHUB_REPOSITORY='BestNathan/nession';
+  const divergedCalls=[];
+  const divergedEvidence=payload=>(args,options)=>{
+    divergedCalls.push(args);
+    assert.equal(options?.maxBuffer,GITHUB_EVIDENCE_MAX_BUFFER);
+    if(args[1]==='graphql') return payload;
+    const path=args[1];
+    if(path.includes('/compare/')) return JSON.stringify(rebaseProof.comparison);
+    if(path.endsWith('/pulls?per_page=100')) return JSON.stringify(
+      path.includes(exactA)?[]:[forcePushedPr]);
+    throw new Error('unexpected evidence path '+path);
+  };
+  const completeTimeline=JSON.stringify({number:4188,merged:true,state:'MERGED',
+    head_ref_oid:exactB,has_next_page:false,nodes:rebaseNodes});
+  const liveRebase=livePrSourceSupersession(3843,exactA,exactB,
+    divergedEvidence(completeTimeline));
+  assert.equal(liveRebase.force_push_chains.length,1);
+  assert.equal(liveRebase.force_push_chains[0].pr_number,4188);
+  assert.equal(verifiedPrSourceSupersession(3843,exactA,exactB,liveRebase),true);
+  assert.equal(divergedCalls.filter(args=>args[1]==='graphql').length,1);
+  assert.equal(divergedCalls.filter(args=>args[1]!=='graphql').length,3);
+  for (const payload of [
+    JSON.stringify({number:4188,merged:true,state:'MERGED',head_ref_oid:exactB,
+      has_next_page:true,nodes:rebaseNodes}),
+    JSON.stringify({errors:[{message:'partial'}]}),
+    JSON.stringify({number:4189,merged:true,state:'MERGED',head_ref_oid:exactB,
+      has_next_page:false,nodes:rebaseNodes}),
+    JSON.stringify({number:4188,merged:true,state:'MERGED',head_ref_oid:exactA,
+      has_next_page:false,nodes:rebaseNodes}),
+    JSON.stringify({number:4188,merged:true,state:'MERGED',head_ref_oid:exactB,
+      has_next_page:false,nodes:[]}),
+    JSON.stringify({number:4188,merged:true,state:'MERGED',head_ref_oid:exactB,
+      has_next_page:false,nodes:[chainStep(exactA,rebaseMiddle)]}),
+    '{"number":',
+  ]) {
+    const broken=livePrSourceSupersession(3843,exactA,exactB,divergedEvidence(payload));
+    assert.equal(verifiedPrSourceSupersession(3843,exactA,exactB,broken),false,
+      'an incomplete or mismatched force-push timeline selects nothing');
+  }
+  const graphqlUnavailableExecute=(args,options)=>{
+    if(args[1]!=='graphql') return divergedEvidence('null')(args,options);
+    throw Object.assign(new Error('gh graphql failed'),{code:'ENOENT'});
+  };
+  const graphqlUnavailable=livePrSourceSupersession(3843,exactA,exactB,
+    graphqlUnavailableExecute);
+  assert.deepEqual(graphqlUnavailable.force_push_chains,[]);
+  assert.equal(verifiedPrSourceSupersession(3843,exactA,exactB,graphqlUnavailable),false);
+  if(savedRebaseRepo===undefined) delete process.env.GITHUB_REPOSITORY;
+  else process.env.GITHUB_REPOSITORY=savedRebaseRepo;
   // The old Issue is never silently accepted just because a new Run exists.
   const post = buildAcceptanceContext({ ...issue, body: passedBody }, 'post-merge', {
     targetRef: 'def456', deployment: 'production', runId: 101,
@@ -2152,6 +2416,9 @@ function selfTest() {
   execFileSync(process.execPath,
     [fileURLToPath(new URL('./acceptance-pr-quality-waker.mjs',import.meta.url)),'self-test'],
     {stdio:'inherit'});
+  execFileSync(process.execPath,
+    [fileURLToPath(new URL('./evidence/selftest.mjs',import.meta.url))],
+    {stdio:'inherit'});
   console.log('acceptance-executor self-test: legacy, mixed-method and provenance cases passed');
 }
 
@@ -2159,12 +2426,12 @@ function usage() {
   return 'usage: acceptance-executor.mjs <self-test|prepare ISSUE STAGE TARGET_REF OUT [DEPLOYMENT] [CI_EVIDENCE_JSON]|normalize-result CONTEXT RAW OUT SOURCE|apply ISSUE RESULT>';
 }
 
-function main() {
+async function main() {
   const [command, ...args] = process.argv.slice(2);
   if (command === 'self-test') return selfTest();
   if (command === 'prepare') {
     if (args.length < 4) throw new Error(usage());
-    return prepareCommand(Number(args[0]), args[1], args[2], args[3], args[4], args[5]);
+    return await prepareCommand(Number(args[0]), args[1], args[2], args[3], args[4], args[5]);
   }
   if (command === 'normalize-result') {
     if (args.length < 4) throw new Error(usage());
@@ -2179,7 +2446,7 @@ function main() {
 
 if (import.meta.url === 'file://' + process.argv[1]) {
   try {
-    main();
+    await main();
   } catch (error) {
     console.error(error instanceof Error ? (error.stack ?? error.message) : error);
     process.exitCode = 1;

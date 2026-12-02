@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 16,
-    "entries": 2030,
+    "entries": 2032,
     "references": 1193,
     "unresolved": 0
   },
@@ -7511,6 +7511,11 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/acceptance/cases/4852/SC-01/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/acceptance/cases/4860/SC-06/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -8067,6 +8072,11 @@
     },
     {
       "file": "scripts/e2e-run-ingest-negative-selftest.mjs",
+      "owner": "scripts tooling",
+      "disposition": "tooling"
+    },
+    {
+      "file": "scripts/evidence/selftest.mjs",
       "owner": "scripts tooling",
       "disposition": "tooling"
     },

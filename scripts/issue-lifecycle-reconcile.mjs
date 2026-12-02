@@ -700,14 +700,45 @@ export async function verifyHistoricalPrSourceSuccessor(repository, sourceSha, p
   return true;
 }
 
+// A same-PR force-push lineage is a contiguous chain of GitHub's own
+// HeadRefForcePushedEvent nodes: the first event replaced `before`, every
+// event's `after` becomes the next replaced head, and the last `after` is the
+// final head. Unrelated earlier events are ignored; a gap, reversal or
+// malformed event never bridges the chain. This binds a head state to the PR
+// timeline, never content or Quality.
+export function forcePushEventChainBinds(nodes, before, after) {
+  if (!SHA.test(String(before || '')) || !SHA.test(String(after || '')) ||
+      before === after || !Array.isArray(nodes) || nodes.length === 0 ||
+      nodes.length > 100) return false;
+  const steps = [];
+  for (const node of nodes) {
+    if (node?.__typename !== 'HeadRefForcePushedEvent' ||
+        !SHA.test(String(node?.beforeCommit?.oid || '')) ||
+        !SHA.test(String(node?.afterCommit?.oid || ''))) return false;
+    steps.push({ before: node.beforeCommit.oid, after: node.afterCommit.oid });
+  }
+  for (let start = 0; start < steps.length; start++) {
+    if (steps[start].before !== before) continue;
+    let head = before;
+    for (let index = start; index < steps.length; index++) {
+      if (steps[index].before !== head) break;
+      head = steps[index].after;
+      if (head === after) return true;
+    }
+  }
+  return false;
+}
+
 // #4669: a same-PR force-push/retarget replaces the accepted source's Git
 // ancestry. GitHub's own HeadRefForcePushedEvent binds the exact accepted
 // source to the merged PR head, but that event is not a content proof. Accept
 // the relation only when every path the source changed has the identical final
 // tree entry (type, mode, blob/submodule SHA) at the merged head, including
-// deletions and the old path of renames. The caller still requires independent
-// exact-head required Quality on BOTH revisions; this function is never a
-// substitute for Quality and never mutates accepted rows.
+// deletions and the old path of renames. A rebase may produce a contiguous
+// chain of such events; the same content contract applies to the whole chain.
+// The caller still requires independent exact-head required Quality on BOTH
+// revisions; this function is never a substitute for Quality and never mutates
+// accepted rows.
 export async function verifyForcePushedPrSourceRebind(repository, sourceSha, pr,
   token, request = githubRequest) {
   if (!SHA.test(String(sourceSha || '')) || !SHA.test(String(pr?.head?.sha || '')) ||
@@ -734,9 +765,7 @@ export async function verifyForcePushedPrSourceRebind(repository, sourceSha, pr,
       pull.headRefOid !== pr.head.sha ||
       pull.timelineItems?.pageInfo?.hasNextPage !== false ||
       !Array.isArray(nodes) || nodes.length === 0 ||
-      !nodes.some(node=>node?.__typename === 'HeadRefForcePushedEvent' &&
-        node.beforeCommit?.oid === sourceSha &&
-        node.afterCommit?.oid === pr.head.sha)) return false;
+      !forcePushEventChainBinds(nodes, sourceSha, pr.head.sha)) return false;
   const divergence=await request(prefix+'/compare/'+sourceSha+'...'+pr.head.sha,{token});
   const base=divergence?.merge_base_commit?.sha;
   if (divergence?.status !== 'diverged' ||
@@ -1510,6 +1539,56 @@ async function selfTest() {
     ['source tree truncated',{sourceTree:{...rebindSourceTree,truncated:true}}],
   ]) assert.equal(await rebind(overrides),false,
     'force-push rebind fails closed on '+name);
+
+  // A multi-step rebase is a contiguous force-push chain. The same changed-path
+  // content contract still gates acceptance, and a gap/reversal never bridges.
+  const chainHead1='f'.repeat(40), chainHead2='9'.repeat(40);
+  const chainNodes=[
+    {__typename:'HeadRefForcePushedEvent',beforeCommit:{oid:sha},
+      afterCommit:{oid:chainHead1}},
+    {__typename:'HeadRefForcePushedEvent',beforeCommit:{oid:chainHead1},
+      afterCommit:{oid:chainHead2}},
+    {__typename:'HeadRefForcePushedEvent',beforeCommit:{oid:chainHead2},
+      afterCommit:{oid:successorSha}},
+  ];
+  const leadingNodes=[
+    {__typename:'HeadRefForcePushedEvent',beforeCommit:{oid:'1'.repeat(40)},
+      afterCommit:{oid:'2'.repeat(40)}},
+    ...chainNodes,
+  ];
+  assert.equal(forcePushEventChainBinds(chainNodes,sha,successorSha),true,
+    'contiguous multi-step force-push chain binds the accepted source');
+  assert.equal(forcePushEventChainBinds(leadingNodes,sha,successorSha),true,
+    'unrelated earlier force-push events do not break the chain');
+  const chainTimeline={data:{repository:{pullRequest:{number:assocPr.number,
+    merged:true,headRefOid:successorSha,timelineItems:{pageInfo:{hasNextPage:false},
+      nodes:chainNodes}}}}};
+  assert.equal(await rebind({timeline:chainTimeline}),true,
+    'same-PR multi-step chain with preserved content still qualifies');
+  assert.equal(await rebind({timeline:chainTimeline,
+    mergedTree:treeWith(rebindMergedTree,
+      treeEntry('scripts/modified.mjs','100644','8'.repeat(40)))}),false,
+    'content drift still blocks a multi-step chain');
+  assert.equal(await rebind({timeline:{data:{repository:{pullRequest:{
+    number:assocPr.number,merged:true,headRefOid:successorSha,
+    timelineItems:{pageInfo:{hasNextPage:false},
+      nodes:chainNodes.slice(0,2)}}}}}}),false,
+    'a chain that does not reach the merged head is not a rebind');
+  for (const [name,nodes] of [
+    ['gap',[chainNodes[0],{__typename:'HeadRefForcePushedEvent',
+      beforeCommit:{oid:'4'.repeat(40)},afterCommit:{oid:successorSha}}]],
+    ['reversal',[...chainNodes].reverse()],
+    ['short chain',chainNodes.slice(0,2)],
+    ['starts after the accepted source',chainNodes.slice(1)],
+    ['malformed event',[...chainNodes,{__typename:'OtherEvent',
+      beforeCommit:{oid:successorSha},afterCommit:{oid:'b'.repeat(40)}}]],
+    ['missing commit',[...chainNodes,{__typename:'HeadRefForcePushedEvent',
+      beforeCommit:{oid:'not-a-sha'},afterCommit:{oid:'b'.repeat(40)}}]],
+    ['unbounded timeline',Array.from({length:101},()=>chainNodes[0])],
+  ]) assert.equal(forcePushEventChainBinds(nodes,sha,successorSha),false,
+    'force-push chain fails closed on '+name);
+  assert.equal(forcePushEventChainBinds([],sha,successorSha),false);
+  assert.equal(forcePushEventChainBinds(chainNodes,sha,sha),false);
 
   // #4321: a pinned SC source riding a later merged fixture PR that contains the
   // implementing head qualifies via the descendant path. Required Quality is
