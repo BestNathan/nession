@@ -134,8 +134,12 @@ function fetchInventory(repo) {
   let fetchError = null;
   for (let page = 1; page <= MAX_PAGES; page += 1) {
     try {
+      // The workflow is dispatched only with --ref main. Filtering at the API
+      // keeps an unrelated feature-branch manual dispatch from making the
+      // trusted-main inventory permanently invalid; validateAnalysisRun still
+      // rejects any non-main record defensively.
       pages.push(ghJson(['api',
-        `repos/${repo}/actions/workflows/${WORKFLOW_FILE}/runs?event=workflow_dispatch&per_page=${PAGE_SIZE}&page=${page}`]));
+        `repos/${repo}/actions/workflows/${WORKFLOW_FILE}/runs?event=workflow_dispatch&branch=main&per_page=${PAGE_SIZE}&page=${page}`]));
     } catch (error) {
       fetchError = redact(error.stderr || error.message);
       break;
