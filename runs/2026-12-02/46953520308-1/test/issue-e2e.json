@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "8107a919bf7cc70efb5bb2e2f95ecaf9d763d82e",
+  "run_id": 46953520308,
+  "run_attempt": 1,
+  "plan_digest": "290e73b52b4c29dfb998a891252163296bff76cb30eb4dc6551646c481229e85",
+  "artifact_digest": "sha256:ac4ff8f20bb375d9d297bc8b6ee35ea2f71ce0d309bdd137cef3bde5e311cf27",
+  "results": [
+    {
+      "id": "images-workspace-capability",
+      "result": "Pass",
+      "discovered": 7,
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 61
+    }
+  ]
+}
