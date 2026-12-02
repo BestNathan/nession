@@ -1380,3 +1380,10 @@
 - Categories: e2e, failure-analysis, bugs, orchestration, durability, trust-boundary
 - Reason: Record the completed real lane: #4911 fixed the publisher's run projection (REST run_attempt and conclusion), the main-push sweep then created exactly one canonical Bug #4913, linked Store version 12 issue_linked, and skipped the superseded run without a duplicate
 - Source: https://github.com/BestNathan/nession/issues/2327
+
+## 2026-12-02T21:03:00Z | update | Global EROFS Image Manager
+- Path: topics/engineering/global-erofs-image-manager.md
+- Topic: engineering
+- Categories: architecture, erofs, images, server, storage, security, agent, workspace, sandbox, registry
+- Reason: Record #4887 shared per-Agent MountManager injection, Session-scoped temporary read-only EROFS mounts and usage observation (manual, Sandbox, capability), direct OCI/EROFS Registry pull into Library, and verified PR/staging Acceptance evidence (SC-01 Pass in run 46945112061; SC-02..SC-06 Pass in run 46966784801 at staging 7bdd8f77214ec9e1166245b73ef6e0dc77219321).
+- Source: https://github.com/BestNathan/nession/issues/4887
