@@ -4,7 +4,6 @@
 // perform expensive GitHub readbacks. This explicit remediation proves the
 // *original* integration PR, not a later repair PR that happens to cite #2984.
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
 import { parseIssueE2E } from './issue-e2e-contract.mjs';
 import { auditIssue } from './issue-contract.mjs';
 import { issueBody, batchIdentity } from './staging-convergence-batch.mjs';
@@ -203,10 +202,11 @@ async function api(path){
   if(!response.ok)fail('GitHub API '+response.status+' for '+path);
   return response.json();
 }
-async function main(){
-  if(process.argv[2]==='self-test'){await selfTestOriginalPr();return;}
-  const [, , mode, target, output]=process.argv;
-  if(mode!=='collect'||target!==HEAD||!output)fail('usage: collect ORIGINAL_HEAD_SHA OUTPUT');
+export async function collectOriginalStagingPr({issueNumber=ISSUE, stage='pr',
+  targetSha}={}) {
+  if(Number(issueNumber)!==ISSUE||!['pr','pre-merge'].includes(String(stage))||
+     targetSha!==HEAD)
+    fail('unapproved original staging PR evidence selector');
   const [issue,pr,headCommit,mergeCommit,comments,runData]=await Promise.all([
     api('/repos/'+REPO+'/issues/'+ISSUE),
     api('/repos/'+REPO+'/pulls/'+PR),
@@ -215,16 +215,7 @@ async function main(){
     api('/repos/'+REPO+'/issues/'+ISSUE+'/comments?per_page=100'),
     api('/repos/'+REPO+'/actions/runs?head_sha='+HEAD+'&per_page=100'),
   ]);
-  const result=await verifySourceBoundOriginalPr({
+  return verifySourceBoundOriginalPr({
     issue,pr,headCommit,mergeCommit,comments,runs:runData.workflow_runs,get:api,
   });
-  // The immutable PR proof is a bounded field of the existing Acceptance
-  // CI envelope, not a second independent authority or an Agent verdict.
-  fs.writeFileSync(output,JSON.stringify({
-    schema_version:1,kind:'acceptance_ci_evidence',target_sha:HEAD,
-    verified_original_staging_integration_pr:result,
-  },null,2)+'\n');
-  console.log('Collected exact source-bound PR #'+PR+' Quality/Case/E2E/Pages evidence for Issue #'+ISSUE);
 }
-if(process.argv[1]?.endsWith('acceptance-staging-batch-pr-evidence.mjs'))
-  main().catch(e=>{console.error(e);process.exitCode=2;});

@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { validateAcceptancePlan, isProofEligible, deploymentProofEligible, canonicalAcceptanceStage } from './acceptance-plan.mjs';
@@ -29,6 +30,7 @@ import {
   collectCanonicalEvidence,
   formatCollectionDiagnostics,
 } from './evidence/index.mjs';
+import { githubGet, githubJobLog } from './acceptance-ci-evidence.mjs';
 import {enforceConvergenceWriter4059,mayProjectConvergenceWriter4059,
   enforceNativeConvergenceAdmission4477,mayProjectNativeConvergenceAdmission4477,
   invalidatedConvergenceWriter4059Row}
@@ -1041,50 +1043,15 @@ function fetchIssue(issueNumber) {
   return JSON.parse(raw);
 }
 
-function implicitCiEvidenceFile(outFile) {
-  if (process.env.GITHUB_ACTIONS !== 'true') return null;
-  const root = String(process.env.GITHUB_WORKSPACE ?? '').trim().replace(/\/+$/, '');
-  if (!root) return null;
-
-  const workspace = root + '/workspace';
-  if (!fs.existsSync(workspace)) return null;
-
-  const evidenceFile = outFile + '.ci-evidence.json';
-  const collector = fileURLToPath(new URL('./acceptance-ci-evidence.mjs', import.meta.url));
-  execFileSync(process.execPath, [collector, 'collect', workspace, evidenceFile], {
-    env: process.env,
-    stdio: 'inherit',
-  });
-  return evidenceFile;
-}
-
-// A source-bound batch was already accepted on its original PR, but the old
-// workflow definition intentionally supplied "-" (no generic PR CI readback).
-// GitHub re-runs load that original workflow definition. The trusted main
-// harness alone may recover *this exact historical PR* after authenticating
-// its owner-approved E2E digest, native PR merge and four original check Runs.
-// Do not turn on the full post-merge collector for ordinary PRs.
-function originalStagingPrEvidence(issueNumber, stage, targetRef, outFile, explicitFile) {
-  if (Number(issueNumber) !== 2984 || !['pr', 'pre-merge'].includes(stage) ||
-      targetRef !== '91af0907d508224d55e469adfa6442f440b70432' ||
-      explicitFile !== '-') return null;
-  const output=outFile+'.original-staging-pr.json';
-  const source=fileURLToPath(new URL('./acceptance-staging-batch-pr-evidence.mjs',import.meta.url));
-  execFileSync(process.execPath,[source,'collect',targetRef,output],{
-    env:process.env,stdio:'inherit',
-  });
-  return output;
-}
-
 // Single canonical evidence collection entrypoint for prepareCommand (#4859).
 // Collects normalized facts through the trusted-main registry using one shared
 // request-local reader, then derives read-only legacy compatibility views
 // without SC-wording gating or duplicate generic GitHub API reads.
 export async function populateCanonicalEvidence(context, options = {}) {
   const targetSha = String(context?.target_ref ?? '').trim();
-  const hasPrCriteria = context?.stage === 'pr' && (context.criteria?.length ?? 0) > 0;
-  const hasEnvelopeOrManifest = Boolean(context?.ci_evidence || context?.source_manifest);
-  if (!FULL_SHA_PATTERN.test(targetSha) || (!hasPrCriteria && !hasEnvelopeOrManifest)) {
+  const hasCriteria = (context?.criteria?.length ?? 0) > 0;
+  const hasManifest = Boolean(context?.source_manifest);
+  if (!FULL_SHA_PATTERN.test(targetSha) || (!hasCriteria && !hasManifest)) {
     return context;
   }
   const repo = options.repository || process.env.GITHUB_REPOSITORY || 'BestNathan/nession';
@@ -1098,14 +1065,28 @@ export async function populateCanonicalEvidence(context, options = {}) {
   };
   const visualTriad = context.stage === 'pr' &&
     (context.criteria ?? []).some(requiresPrVisualEvidenceCriterion);
-  const { collection, legacyPrViews } = await collectCanonicalEvidence(query, {
-    ciEvidence: context.ci_evidence ?? null,
+  const workspaceRoot = String(process.env.GITHUB_WORKSPACE ?? '').trim();
+  const workspace = workspaceRoot ? path.join(workspaceRoot, 'workspace') : null;
+  const metricsRoot = workspaceRoot ? path.join(workspaceRoot, 'provider-metrics') : null;
+  const { collection, legacyPrViews, legacyCiEvidence } = await collectCanonicalEvidence(query, {
+    requestJson: githubGet,
+    requestText: githubJobLog,
+    issueBody: context.issue?.body ?? null,
+    issue: context.issue ?? null,
+    workspace,
+    metricsRoot,
     sourceManifest: context.source_manifest ?? null,
     acceptanceSources: context.acceptance_sources ?? null,
     visualTriad,
+    limits: {
+      provider_timeout_ms: 300000,
+      overall_budget_ms: 900000,
+      max_concurrency: 3,
+    },
     ...options,
   });
   context.evidence_collection = collection;
+  context.ci_evidence = legacyCiEvidence;
   if (context.stage === 'pr') {
     context.pr_required_quality = legacyPrViews.pr_required_quality;
     context.pr_required_quality_exposed = true;
@@ -1136,18 +1117,16 @@ async function prepareCommand(issueNumber, stage, targetRef, outFile, deployment
   if (String(issue.state).toUpperCase() !== 'OPEN') throw new Error('requirement #' + issueNumber + ' is not open');
   if (!isAcceptanceIssue(issue)) throw new Error('issue #' + issueNumber + ' must be labeled bug or requirement');
 
-  // Current Acceptance workflows pass a trusted CI-evidence file explicitly.
-  // Older workflow runs do not. GitHub re-runs preserve the workflow definition
-  // from the original run, while this trusted harness is checked out from main.
-  // Recover the same evidence from the already checked-out target workspace so
-  // historical re-runs cannot silently degrade to ci_evidence=null.
-  // An explicit '-' suppresses the old implicit collector for PR-stage proof.
-  // An omitted argument still preserves historical rerun compatibility.
-  const evidencePath = originalStagingPrEvidence(issueNumber, stage, targetRef, outFile, ciEvidenceFile) ||
-    (ciEvidenceFile === '-' ? null : (ciEvidenceFile || implicitCiEvidenceFile(outFile)));
-  const ciEvidence = evidencePath
-    ? JSON.parse(fs.readFileSync(evidencePath, 'utf8'))
-    : null;
+  // Older workflow definitions (GitHub re-runs preserve them) still pass a
+  // collector-produced ci-evidence path. It is deliberately accepted but NOT
+  // read: #4892 retired that parallel collection path. Providers re-read the
+  // authenticated sources for the same exact target and reproduce any
+  // historical binding from the data ledger.
+  if (ciEvidenceFile && ciEvidenceFile !== '-') {
+    console.log('ignoring legacy ci-evidence file; provider collection is authoritative: ' +
+      String(ciEvidenceFile).slice(0, 256));
+  }
+  const ciEvidence = null;
   const replacementCommentId = process.env.ACCEPTANCE_REPLACEMENT_COMMENT_ID || '';
   if (replacementCommentId && (stage !== 'pr' ||
       process.env.DETERMINISTIC_RESULT_JSON))

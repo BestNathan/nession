@@ -11,7 +11,6 @@ import os from 'node:os';
 import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {pathToFileURL} from 'node:url';
 import {downloadZip} from './acceptance-pr-pages-e2e-evidence.mjs';
 
 const REPO = 'BestNathan/nession';
@@ -212,6 +211,11 @@ export function verifyPagesMigrationEvidence(data, sha) {
     pages_run: {
       id: data.pagesRun.id,
       run_attempt: data.pagesRun.run_attempt,
+      name: data.pagesRun.name,
+      path: data.pagesRun.path,
+      event: data.pagesRun.event,
+      status: data.pagesRun.status,
+      conclusion: data.pagesRun.conclusion,
       html_url: data.pagesRun.html_url,
       created_at: data.pagesRun.created_at,
     },
@@ -232,6 +236,11 @@ export function validPagesMigrationReceipt(receipt, sha) {
       !SHA.test(String(sha)) || receipt.head_sha !== sha ||
       !positive(receipt.pages_run?.id) ||
       !positive(receipt.pages_run?.run_attempt) ||
+      receipt.pages_run?.name !== WORKFLOW_NAME ||
+      receipt.pages_run?.path !== WORKFLOW_PATH ||
+      receipt.pages_run?.event !== 'pull_request' ||
+      receipt.pages_run?.status !== 'completed' ||
+      receipt.pages_run?.conclusion !== 'success' ||
       !positive(receipt.parity_artifact?.id) ||
       !SHA256.test(receipt.parity_artifact?.sha256 || '') ||
       receipt.parity?.observations !== ROUTES.length * VIEWPORTS.length * SCHEMES.length +
@@ -486,29 +495,4 @@ async function selfTest() {
   const denied = enforcePrCiTriad({...context, pr_pages_migration: null}, result);
   assert.equal(denied.criteria[0].result, 'Pending');
   console.log('PR Pages migration acceptance: exact Run/Job/Step, ZIP artifact identity, 273-observation matrix, Pages-triad fallback and fail-closed negatives passed');
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [mode, root, out] = process.argv.slice(2);
-  if (mode === 'self-test') {
-    selfTest().catch((error) => {
-      console.error(error.stack || error);
-      process.exitCode = 1;
-    });
-  } else if (mode === 'collect') {
-    collect({
-      root,
-      token: process.env.GITHUB_TOKEN || process.env.GH_TOKEN,
-      issueNumber: process.env.ISSUE_NUMBER,
-      stage: process.env.ACCEPTANCE_STAGE,
-    }).then((receipt) => {
-      fs.writeFileSync(out, JSON.stringify(receipt, null, 2) + '\n', {flag: 'wx'});
-      console.log('Authenticated exact-head PR Pages migration CI/parity proof');
-    }).catch((error) => {
-      console.error(error.stack || error);
-      process.exitCode = 1;
-    });
-  } else {
-    throw Error('usage: acceptance-pr-pages-migration-evidence.mjs self-test | collect ROOT OUTPUT');
-  }
 }
