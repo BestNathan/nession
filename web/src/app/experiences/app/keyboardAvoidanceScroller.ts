@@ -7,10 +7,15 @@ import {
   isEditableElement,
   readPublishedAppViewport,
 } from '@/platform/viewport/appViewport';
-import { beginTouchAxis, lockTouchAxis } from '@/shared/lib/touchAxis';
-import { isTouchOwned } from '@/shared/lib/touchOwnership';
+import { beginTouchAxis, lockTouchAxis, TOUCH_AXIS_SLOP_PX } from '@/shared/lib/touchAxis';
+import { claimTouchOwnership, isTouchOwned } from '@/shared/lib/touchOwnership';
+
+/** Vertical claim slop aligned with mobile terminal scrolling (#4680). */
+const KEYBOARD_AVOIDANCE_VERTICAL_SLOP_PX = 5;
+const KEYBOARD_AVOIDANCE_AXIS_CONFIDENCE = 1.25;
 
 interface OuterScrollGesture {
+  identifier: number;
   tracker: ReturnType<typeof beginTouchAxis>;
   lastY: number;
   /** This contact was handed to the outer page; never switches mid-gesture. */
@@ -40,6 +45,7 @@ export class KeyboardAvoidanceScroller {
   private observedTarget: HTMLElement | null = null;
   private cancelScheduled: (() => void) | null = null;
   private gesture: OuterScrollGesture | null = null;
+  private releaseClaim: (() => void) | null = null;
   private environmentRoot: HTMLElement | null = null;
   private attached = false;
   private active = true;
@@ -75,6 +81,8 @@ export class KeyboardAvoidanceScroller {
     this.root.addEventListener('scroll', this.onScroll, { passive: true });
     this.root.addEventListener('touchstart', this.onTouchStart, { capture: true, passive: true });
     this.root.addEventListener('touchmove', this.onTouchMove, { capture: true, passive: false });
+    this.root.addEventListener('touchend', this.onTouchEndOrCancel, { capture: true, passive: true });
+    this.root.addEventListener('touchcancel', this.onTouchEndOrCancel, { capture: true, passive: true });
     this.schedule();
   }
 
@@ -92,10 +100,12 @@ export class KeyboardAvoidanceScroller {
     this.root.removeEventListener('scroll', this.onScroll);
     this.root.removeEventListener('touchstart', this.onTouchStart, true);
     this.root.removeEventListener('touchmove', this.onTouchMove, true);
+    this.root.removeEventListener('touchend', this.onTouchEndOrCancel, true);
+    this.root.removeEventListener('touchcancel', this.onTouchEndOrCancel, true);
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
     this.observedTarget = null;
-    this.gesture = null;
+    this.clearGesture();
     this.release();
   }
 
@@ -270,6 +280,16 @@ export class KeyboardAvoidanceScroller {
     return this.root.getAttribute(KEYBOARD_AVOIDANCE_SCROLLABLE_ATTRIBUTE) === 'true';
   }
 
+  private clearGesture(): void {
+    this.gesture = null;
+    this.releaseClaim?.();
+    this.releaseClaim = null;
+  }
+
+  private readonly onTouchEndOrCancel = (): void => {
+    this.clearGesture();
+  };
+
   /**
    * Only a touch that begins in the Terminal viewport is a candidate. Capsule
    * text selection, composer interaction, form controls and horizontal pager
@@ -277,7 +297,7 @@ export class KeyboardAvoidanceScroller {
    * the Terminal direction pad (#2657), which wins immediately.
    */
   private readonly onTouchStart = (event: TouchEvent): void => {
-    this.gesture = null;
+    this.clearGesture();
     if (!this.isScrollable() || event.touches.length !== 1) {
       return;
     }
@@ -297,6 +317,7 @@ export class KeyboardAvoidanceScroller {
       return;
     }
     this.gesture = {
+      identifier: typeof touch.identifier === 'number' ? touch.identifier : 0,
       tracker: beginTouchAxis(touch.clientX, touch.clientY),
       lastY: touch.clientY,
       outerOwned: false,
@@ -306,8 +327,8 @@ export class KeyboardAvoidanceScroller {
   /**
    * Decide the owner at axis lock and freeze it for the contact. The outer page
    * spends its own range only while it has one in the drag direction; otherwise
-   * the Terminal's existing #2659/`CapsuleOcclusionScroll` path keeps the
-   * gesture untouched. One delta is never dispatched to both.
+   * the Terminal's mobile scroll controller keeps the gesture untouched. One
+   * delta is never dispatched to both.
    */
   private readonly onTouchMove = (event: TouchEvent): void => {
     const gesture = this.gesture;
@@ -315,20 +336,36 @@ export class KeyboardAvoidanceScroller {
       return;
     }
     if (event.touches.length !== 1) {
-      this.gesture = null;
+      this.clearGesture();
       return;
     }
     const touch = event.touches[0];
     if (!touch) {
       return;
     }
-    if (isTouchOwned(touch.identifier)) {
-      this.gesture = null;
+    if (!gesture.outerOwned && isTouchOwned(touch.identifier)) {
+      this.clearGesture();
       return;
     }
-    const axis = lockTouchAxis(gesture.tracker, touch);
+    let axis = gesture.tracker.axis;
+    if (axis === 'undecided') {
+      const dx = Math.abs(touch.clientX - gesture.tracker.startX);
+      const dy = Math.abs(touch.clientY - gesture.tracker.startY);
+      if (dx >= TOUCH_AXIS_SLOP_PX && dx > dy) {
+        gesture.tracker.axis = 'horizontal';
+        axis = 'horizontal';
+      } else if (
+        dy >= KEYBOARD_AVOIDANCE_VERTICAL_SLOP_PX
+        && dy >= dx * KEYBOARD_AVOIDANCE_AXIS_CONFIDENCE
+      ) {
+        gesture.tracker.axis = 'vertical';
+        axis = 'vertical';
+      } else {
+        axis = lockTouchAxis(gesture.tracker, touch);
+      }
+    }
     if (axis === 'horizontal') {
-      this.gesture = null;
+      this.clearGesture();
       return;
     }
     if (axis !== 'vertical') {
@@ -342,10 +379,11 @@ export class KeyboardAvoidanceScroller {
         ? this.root.scrollTop < maxScroll - 0.5
         : this.root.scrollTop > 0.5;
       if (!canScroll) {
-        this.gesture = null;
+        this.clearGesture();
         return;
       }
       gesture.outerOwned = true;
+      this.releaseClaim = claimTouchOwnership(gesture.identifier, 'keyboard-avoidance');
     }
     event.preventDefault();
     event.stopPropagation();

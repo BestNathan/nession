@@ -1,6 +1,10 @@
 import type { TerminalController } from '@/platform/terminal-runtime/controller/TerminalController';
 import type { TerminalSemanticKey } from '@/platform/terminal-runtime/interaction/TerminalInteractionController';
-import { claimTouchOwnership, releaseAllTouchOwnership } from '@/shared/lib/touchOwnership';
+import {
+  claimTouchOwnership,
+  releaseAllTouchOwnership,
+  subscribeTouchOwnership,
+} from '@/shared/lib/touchOwnership';
 import {
   createDirectionPadEngine,
   type DirectionPadDirection,
@@ -103,6 +107,7 @@ class DirectionPadTouchAdapterImpl implements DirectionPadTouchAdapter {
   private anchor: DirectionPadAnchor | null = null;
   private releaseClaim: (() => void) | null = null;
   private releaseScrollLock: (() => void) | null = null;
+  private unsubscribeOwnership: (() => void) | null = null;
   private watchdog: ReturnType<typeof setInterval> | null = null;
   private suppressClickUntil = 0;
   private viewKey = '';
@@ -139,6 +144,8 @@ class DirectionPadTouchAdapterImpl implements DirectionPadTouchAdapter {
     window.removeEventListener('pagehide', this.onPageHide);
     window.removeEventListener('blur', this.onBlur);
     document.removeEventListener('visibilitychange', this.onVisibilityChange);
+    this.unsubscribeOwnership?.();
+    this.unsubscribeOwnership = null;
     this.engine.cancel('unmount');
     this.stopOwnership();
     this.onView(null);
@@ -154,6 +161,15 @@ class DirectionPadTouchAdapterImpl implements DirectionPadTouchAdapter {
     window.addEventListener('pagehide', this.onPageHide);
     window.addEventListener('blur', this.onBlur);
     document.addEventListener('visibilitychange', this.onVisibilityChange);
+    this.unsubscribeOwnership = subscribeTouchOwnership((identifier, owner) => {
+      if (owner === 'terminal-direction-pad') {
+        return;
+      }
+      const state = this.engine.snapshot();
+      if (state.phase === 'pending' && state.fingerId === identifier) {
+        this.engine.cancel('owned-elsewhere');
+      }
+    });
   }
 
   private owns(state: DirectionPadState): boolean {

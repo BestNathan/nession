@@ -4,6 +4,7 @@ import { TERMINAL_METRICS } from '../../../../../design/generated/terminal';
 import { measuredCellDimensionsOf, readBufferSnapshot, readLogicalLine, logicalLinePoint, readModeSnapshot, cellSizeOf } from './XtermMetrics';
 import { mapLineLinks } from './LineLinks';
 import { XtermAddonHost } from './XtermAddonHost';
+import { XtermPixelScroll } from './XtermPixelScroll';
 import { XtermRenderer, type TerminalRendererType } from './XtermRenderer';
 import { ThemeManager, TERMINAL_MINIMUM_CONTRAST_RATIO } from './ThemeManager';
 import { FontSizeManager } from './FontSizeManager';
@@ -97,6 +98,7 @@ export class XtermEmulator implements TerminalEmulator {
   readonly fontSizeManager: FontSizeManager;
   private readonly addons: XtermAddonHost;
   private readonly renderer: XtermRenderer;
+  private readonly pixelScroll: XtermPixelScroll;
   private disposed = false;
   /**
    * The host this terminal is currently mounted in (#2879). The debug/E2E
@@ -161,6 +163,7 @@ export class XtermEmulator implements TerminalEmulator {
 
     this.addons = new XtermAddonHost(this.terminal);
     this.renderer = new XtermRenderer(this.addons, options.rendererType);
+    this.pixelScroll = new XtermPixelScroll(this.terminal);
     new ThemeManager(this.terminal, options.theme);
     this.fontSizeManager = new FontSizeManager(
       this.terminal,
@@ -235,6 +238,7 @@ export class XtermEmulator implements TerminalEmulator {
       this.releaseHostReference();
       host.appendChild(this.terminal.element);
       this.setHostReference(host);
+      this.pixelScroll.onMount();
       this.terminal.refresh(0, this.terminal.rows - 1);
       return;
     }
@@ -242,6 +246,7 @@ export class XtermEmulator implements TerminalEmulator {
     // Expose the Terminal instance on the container element so E2E tests can
     // read the buffer (canvas/webgl renderers don't put text in the DOM).
     this.setHostReference(host);
+    this.pixelScroll.onMount();
     this.remeasureOnFontLoad();
     this.ensureLinkTouchHandler();
   }
@@ -297,6 +302,7 @@ export class XtermEmulator implements TerminalEmulator {
     const element = this.terminal.element;
     // Release before remove(): the element's parent is how the reference is
     // found when no host was recorded (or was externally moved).
+    this.pixelScroll.onUnmount();
     this.releaseHostReference();
     element?.remove();
   }
@@ -306,6 +312,7 @@ export class XtermEmulator implements TerminalEmulator {
       return;
     }
     this.disposed = true;
+    this.pixelScroll.dispose();
     this.releaseHostReference();
     this.linkTouchDisposable?.dispose();
     this.linkTouchDisposable = null;
@@ -336,6 +343,7 @@ export class XtermEmulator implements TerminalEmulator {
   }
 
   resize(cols: number, rows: number): void {
+    this.pixelScroll.resetSubCell();
     this.terminal.resize(cols, rows);
   }
 
@@ -598,6 +606,7 @@ export class XtermEmulator implements TerminalEmulator {
   }
 
   clear(): void {
+    this.pixelScroll.resetSubCell();
     this.terminal.clear();
   }
 
@@ -610,15 +619,34 @@ export class XtermEmulator implements TerminalEmulator {
   }
 
   scrollToBottom(): void {
+    this.pixelScroll.resetSubCell();
     this.terminal.scrollToBottom();
   }
 
   scrollPages(pages: number): void {
+    this.pixelScroll.resetSubCell();
     this.terminal.scrollPages(pages);
   }
 
   scrollLines(lines: number): void {
+    this.pixelScroll.resetSubCell();
     this.terminal.scrollLines(lines);
+  }
+
+  applyVisualScroll(
+    targetViewportY: number,
+    subCellOffsetPx: number,
+    clearanceOffsetPx?: number,
+  ): void {
+    this.pixelScroll.applyVisualScroll(targetViewportY, subCellOffsetPx, clearanceOffsetPx);
+  }
+
+  setClearanceOffset(offsetPx: number): void {
+    this.pixelScroll.setClearanceOffset(offsetPx);
+  }
+
+  visualScrollOffsetPx(): number {
+    return this.pixelScroll.totalVisualOffsetPx;
   }
 
   attachCustomWheelHandler(handler: (event: WheelEvent) => boolean): void {

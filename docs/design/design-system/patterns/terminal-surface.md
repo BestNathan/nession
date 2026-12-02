@@ -72,7 +72,7 @@ Exact keyboard/IME mechanics remain implementation-specific and should be protec
 
 ## Scroll, selection, and occlusion
 
-Terminal scrollback remains owned by xterm. A floating capsule may visually overlap the bottom region without permanently shrinking the terminal grid.
+Terminal scrollback remains owned by xterm. On App/mobile touch surfaces (#4680), vertical single-finger drags commit at 5 CSS px with retained displacement, track the finger continuously across cell boundaries via Xterm Engine's bounded sub-cell presentation adapter (`XtermPixelScroll`), coast with deterministic exponential-decay momentum (respecting `prefers-reduced-motion` and immediate grab-to-stop), and suspend auto-follow immediately on claim so arriving output never jumps the reading anchor. Normal-buffer scrollback and expanded-Capsule panel clearance form one continuous reversible range; TUI and mouse-reporting modes retain xterm wheel routing with zero custom inertia. A floating capsule may visually overlap the bottom region without permanently shrinking the terminal grid.
 
 The current overlay model may compute an occlusion band from capsule geometry:
 

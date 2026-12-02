@@ -150,9 +150,11 @@ export function logicalLinePoint(
   if (!element || !mouseService) {
     return null;
   }
+  const screen = element.querySelector('.xterm-screen');
+  const coordElement = screen instanceof HTMLElement ? screen : element;
   const coords = mouseService.getCoords(
     { clientX, clientY },
-    element,
+    coordElement,
     terminal.cols,
     terminal.rows,
   );

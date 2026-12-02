@@ -8,6 +8,7 @@ import {
   TerminalController,
   type TerminalControllerEvents,
 } from '@/platform/terminal-runtime/controller/TerminalController';
+import type { CapsuleScrollDiagnostics } from '@/platform/terminal-runtime/capsule/occlusionScroll';
 import { TerminalSurface } from '@/product/terminal/patterns/TerminalSurface';
 import { TerminalViewport } from '@/product/terminal/components/TerminalViewport';
 import type { CapsuleCapabilityProjection } from '@/product/terminal/capsule/types';
@@ -31,6 +32,10 @@ export interface ClipboardHarness {
   readonly takeControlCalls: number;
   sent: string[];
   focus(): void;
+  /** Toggle sampled mobile scroll diagnostics for benchmark Cases (#4680). */
+  setScrollDiagnosticsEnabled(enabled: boolean): void;
+  /** Snapshot current scroll/momentum diagnostics (#4680). */
+  getScrollDiagnostics(): CapsuleScrollDiagnostics | null;
   /** Lifecycle/memory machinery (#2879); test-only, like the rest of the harness. */
   lifecycle: LifecycleHarness;
 }
@@ -366,8 +371,10 @@ export function FixtureClipboard() {
       mode: 'p2p',
       startedAt: 0,
     };
+    const requestedRenderer = new URLSearchParams(window.location.search).get('renderer');
+    const rendererType = requestedRenderer === 'webgl' ? 'webgl' : 'canvas';
     const instance = new TerminalController(session, () => transport, {
-      rendererType: 'canvas',
+      rendererType,
       // The orchestrated product surface defaults to local-buffer scrollback
       // (`useTerminalOrchestration`); the fixture must mount the same scroll
       // ownership the touch Cases exercise (#2659).
@@ -385,6 +392,8 @@ export function FixtureClipboard() {
       takeControl: () => { takeControlRef.current += 1; },
       get takeControlCalls() { return takeControlRef.current; },
       focus: () => instance.focus(),
+      setScrollDiagnosticsEnabled: (enabled) => instance.setScrollDiagnosticsEnabled(enabled),
+      getScrollDiagnostics: () => instance.getScrollDiagnostics(),
       lifecycle: createLifecycleHarness({
         instance,
         transport,
@@ -401,7 +410,7 @@ export function FixtureClipboard() {
 
   return (
     <div
-      className="flex h-[100dvh] flex-col bg-background"
+      className="flex h-dvh flex-col bg-background"
       data-testid="fixture-clipboard"
       data-experience={appShell ? 'app' : undefined}
     >
