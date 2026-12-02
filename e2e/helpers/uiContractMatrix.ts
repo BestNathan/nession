@@ -519,6 +519,7 @@ export async function assertProductionCapabilityCountOnlyChangesScrollExtent(
     'agent',
     'env',
     'sandbox',
+    'agy',
     'claude-code',
     'git',
   ]);
@@ -528,6 +529,7 @@ export async function assertProductionCapabilityCountOnlyChangesScrollExtent(
     'agent',
     'env',
     'sandbox',
+    'agy',
     'claude-code',
     'git',
   ]);
