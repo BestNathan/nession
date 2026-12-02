@@ -68,6 +68,11 @@ on:
       - 'scripts/ci/cloudflare-ssl-apply.mjs'
       - 'scripts/ci/cloudflare-ssl-apply.test.mjs'
       - 'scripts/ci/configure-cloudflare-site.mjs'
+      - 'scripts/ci/configure-cloudflare-site.test.mjs'
+      - 'scripts/ci/cloudflare-dns-fixture.test-helper.mjs'
+      - 'scripts/ci/install-cf.sh'
+      - 'scripts/ci/cf-command-contract.sh'
+      - 'scripts/ci/cf-native-contract.mjs'
       - 'scripts/ci/configure-adguard-dns.mjs'
       - 'scripts/ci/site-dns-tunnel.sh'
       - '.github/workflows/deploy-configure-site.yml'
@@ -268,6 +273,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Install EROFS extraction utility
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends erofs-utils
+      - name: Install verified cf toolchain from immutable public OCI digest
+        run: bash scripts/ci/install-cf.sh
+      - name: Check actual native cf command contract (no credentials)
+        run: bash scripts/ci/cf-command-contract.sh
       - name: Read-only Cloudflare plan for approved public MCP sites only
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment || 'staging' }}
@@ -446,6 +459,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Install EROFS extraction utility
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends erofs-utils
+      - name: Install verified cf toolchain from immutable public OCI digest
+        run: bash scripts/ci/install-cf.sh
+      - name: Check actual native cf command contract (no credentials)
+        run: bash scripts/ci/cf-command-contract.sh
       - uses: actions/download-artifact@v4
         with:
           name: site-gitops-comparison
@@ -526,6 +547,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Install EROFS extraction utility
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends erofs-utils
+      - name: Install verified cf toolchain from immutable public OCI digest
+        run: bash scripts/ci/install-cf.sh
+      - name: Check actual native cf command contract (no credentials)
+        run: bash scripts/ci/cf-command-contract.sh
       - name: Authenticate and download the reviewed SSL readback plan
         env:
           GH_TOKEN: ${{ github.token }}
@@ -549,6 +578,7 @@ jobs:
       - name: Apply the host-scoped Full (strict) Configuration Rule
         env:
           TARGET_ENVIRONMENT: ${{ inputs.environment || 'staging' }}
+          SITE_SELECTION: ${{ inputs.site || 'all' }}
           SOURCE_SHA: ${{ github.sha }}
           CLOUDFLARE_ZONE_ID: ${{ vars.CLOUDFLARE_ZONE_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
@@ -597,6 +627,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Install EROFS extraction utility
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends erofs-utils
+      - name: Install verified cf toolchain from immutable public OCI digest
+        run: bash source/scripts/ci/install-cf.sh
+      - name: Check actual native cf command contract (no credentials)
+        run: bash source/scripts/ci/cf-command-contract.sh
       - name: Install pinned kubeseal with upstream checksum validation
         shell: bash
         run: |

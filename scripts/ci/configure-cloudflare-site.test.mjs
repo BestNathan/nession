@@ -5,6 +5,7 @@
 // wrong zone, stale plans and unowned/shared/wildcard deletion fail closed.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { fakeCfFromDnsFixture } from './cloudflare-dns-fixture.test-helper.mjs';
 import {
   getSite, validateOriginIpv4, validateInputs, cidrContainsIpv4,
   planRecord, configureSite, buildResultReceipt
@@ -100,7 +101,7 @@ function params(fake, overrides = {}) {
     mode: 'apply', siteId, environment: 'staging',
     apiToken: token, zoneId, originIpv4: ip,
     sourceSha, gitopsRevision,
-    fetchImpl: fake.fetchImpl, ...overrides
+    cfExec: fakeCfFromDnsFixture(fake.fetchImpl, zoneId), ...overrides
   };
 }
 
@@ -311,7 +312,7 @@ test('wrong zone/environment and Cloudflare edge IP are fail-closed', async () =
 
 test('provider network failure is sanitized and does not mutate DNS', async () => {
   const fake = fakeCloudflare({ failStatus: 403 });
-  await assert.rejects(() => configureSite(params(fake)), /HTTP 403/);
+  await assert.rejects(() => configureSite(params(fake)), /Cloudflare CLI command failed/);
   assert.equal(fake.state.requests.length, 1);
   assert.ok(fake.state.requests.every(req => req.method === 'GET'));
 });
@@ -460,4 +461,35 @@ test('post-delete readback mismatch fails rather than claiming success', async (
   await assert.rejects(() => configureSite(params(fake, {
     mode: 'delete', planReceipt: plan.receipt, approvals: deleteApproval
   })), /post-delete readback mismatch/);
+});
+
+test('native DNS list checks later pages for conflicts before mutation', async () => {
+  const fake = fakeCloudflare({ records: [record()] });
+  const execute = fakeCfFromDnsFixture(fake.fetchImpl, zoneId);
+  const calls = [];
+  const cfExec = async (args, secret) => {
+    calls.push(args);
+    if (args[0] === 'dns' && args[2] === 'list') {
+      const page = Number(args[args.indexOf('--page') + 1]);
+      const records = page === 1 ? [record()] : [record({ id: 'c'.repeat(32), type: 'AAAA' })];
+      return {
+        stdout: JSON.stringify(records),
+        stderr: 'result_info: ' + JSON.stringify({page, count: 1, total_count: 2, total_pages: 2})
+      };
+    }
+    return execute(args, secret);
+  };
+  await assert.rejects(() => configureSite(params(fake, {cfExec})), /collision/);
+  assert.equal(calls.filter(args => args[0] === 'dns' && args[2] === 'list').length, 2);
+  assert.ok(calls.every(args => !['create', 'edit', 'delete'].includes(args[2])));
+});
+
+test('native list with missing pagination metadata fails closed', async () => {
+  const fake = fakeCloudflare();
+  const execute = fakeCfFromDnsFixture(fake.fetchImpl, zoneId);
+  await assert.rejects(() => configureSite(params(fake, {
+    cfExec: async (args, secret) => args[0] === 'dns'
+      ? {stdout: '[]', stderr: ''}
+      : execute(args, secret)
+  })), /incomplete/);
 });
