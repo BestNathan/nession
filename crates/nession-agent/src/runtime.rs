@@ -438,6 +438,9 @@ pub async fn run(
     // ControlLease as a direct peer. `start` consumes the listener, so take the
     // handles before it.
     let (session_registry, session_service) = agent_server.session_runtime();
+    // #4869: the central connection shares the listener's one filesystem view;
+    // `start` consumes the listener, so take the handle first.
+    let shared_file_ops = agent_server.file_ops();
     let (server_handle, listen_addr) = agent_server
         .start()
         .await
@@ -549,7 +552,10 @@ pub async fn run(
         )
         .with_session_metadata(session_metadata)
         .with_session_runtime(session_registry, session_service)
-        .with_session_created_hook(session_created);
+        .with_session_created_hook(session_created)
+        // #4869: one filesystem view, shared with the P2P listener, so the
+        // Server can relay bounded directory navigation to this Agent.
+        .with_file_ops(shared_file_ops);
         #[cfg(unix)]
         let server_client = match &discovery_registry {
             Some(registry) => server_client.with_discovery(Arc::clone(registry)),

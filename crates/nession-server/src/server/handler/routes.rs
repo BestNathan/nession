@@ -118,6 +118,11 @@ server_routes!(handler, msg, payload;
     "server.auth" => "server.auth" => 1 => Ordered => handler.handle_client_auth(msg).await,
     "server.agent.list" => "server.agent.list" => 1 => Query => handler.handle_client_agents_list(msg).await,
     "server.session.list" => "server.session.list" => 1 => Query => handler.handle_client_sessions_list(msg).await,
+    // Explicit-Agent, read-only directory navigation (#4869). It addresses
+    // one Agent by id and never resolves a Session, the Server host or a
+    // fallback Agent. The result is immediate child directories only and
+    // bounded by the unit's contract.
+    "server.agent.directory.list" => "server.agent.directory.list" => 1 => Query => handler.handle_client_agent_directory_list(msg).await,
     // Read-only and Agent-scoped (#2514): it observes the Panes of one
     // Session on that Session's Agent and never enumerates the host.
     "server.session.processes" => "server.session.processes" => 1 => Query => handler.handle_client_session_processes(msg).await,

@@ -1655,6 +1655,7 @@ mod routes;
 mod server_agent_address_update_v1;
 mod server_agent_command_response_v1;
 mod server_agent_delete_v1;
+mod server_agent_directory_list_v1;
 mod server_agent_git_invalidated_v1;
 mod server_agent_list_v1;
 mod server_agent_register_v1;

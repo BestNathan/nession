@@ -4,7 +4,7 @@ import { WebSocketService } from '../platform/socket';
 import type { ConnectionState, TransportDiagnostic, WebSocketServiceOptions } from '../platform/socket/types';
 import type { AuthResponse } from '../types';
 import { WIRE as AUTH_WIRE } from '@/generated/protocol/core/server-auth/v1';
-import { agentsApi } from '@/product/agent';
+import { agentDirectoryApi, agentsApi } from '@/product/agent';
 import { sessionsApi } from '@/product/session';
 import { serverApi } from '@/platform/server';
 import { envApi } from '@/capabilities/env';
@@ -36,6 +36,7 @@ const DEFAULT_SERVER_URL = deriveServerSocketUrl(window.location.protocol, windo
 // `services/socket/types.ts`.
 const SERVER_PLUGINS = [
   agentsApi,
+  agentDirectoryApi,
   sessionsApi,
   serverApi,
   envApi,

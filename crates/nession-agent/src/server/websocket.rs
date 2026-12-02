@@ -4152,6 +4152,15 @@ impl AgentServer {
         })
     }
 
+    /// The one filesystem view this Agent serves (`#4869`).
+    ///
+    /// `runtime.rs` shares this exact Arc with the central-server connection, so
+    /// relayed directory navigation and the direct file browser resolve paths
+    /// through one sandbox rather than two independently constructed ones.
+    pub fn file_ops(&self) -> Arc<FileOps> {
+        Arc::clone(&self.file_ops)
+    }
+
     /// Attach the post-create preparation hook (`#4073`).
     ///
     /// Composed only by `runtime.rs`: the hook performs capability-owned side

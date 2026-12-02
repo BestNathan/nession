@@ -211,6 +211,18 @@ fn sandbox_capability_decls(cfg: &ts_rs::Config) -> Vec<Decl> {
     ]
 }
 
+/// Directory navigation's shared declarations (`agent.directory.list`).
+///
+/// `FileEntry` is the same host-directory identity the file browser uses;
+/// declaring it here is what makes each generated unit file self-contained.
+fn directory_decls(cfg: &ts_rs::Config) -> Vec<Decl> {
+    use nession_protocol::contracts::directory::v1 as directory;
+    vec![
+        decl_of::<directory::DirectoryErrorKind>(cfg),
+        decl_of::<nession_protocol::contracts::file::v1::FileEntry>(cfg),
+    ]
+}
+
 fn workspace_decls(cfg: &ts_rs::Config) -> Vec<Decl> {
     use nession_protocol::contracts::workspace::v1 as workspace;
     vec![
@@ -3501,6 +3513,50 @@ wires: &["agent.file.list"],
                 nession_protocol::contracts::file::v1::FileListResponse::inline,
                 schema_of::<nession_protocol::contracts::file::v1::FileListResponse>,
             )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.agent.directory.list",
+            version: 1,
+            wires: &["server.agent.directory.list"],
+            decls: {
+                let mut decls = vec![
+                    decl_of::<nession_protocol::contracts::directory::v1::ClientDirectoryListPayload>(cfg),
+                    decl_of::<nession_protocol::contracts::directory::v1::DirectoryListResponse>(cfg),
+                ];
+                decls.extend(directory_decls(cfg));
+                decls
+            },
+            request: Some((
+                "DirectoryListCall",
+                nession_protocol::contracts::directory::v1::ClientDirectoryListPayload::inline,
+                schema_of::<nession_protocol::contracts::directory::v1::ClientDirectoryListPayload>,
+            )),
+            response: Some((
+                "DirectoryListReply",
+                nession_protocol::contracts::directory::v1::DirectoryListResponse::inline,
+                schema_of::<nession_protocol::contracts::directory::v1::DirectoryListResponse>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.directory.list",
+            version: 1,
+            wires: &["agent.directory.list"],
+            decls: {
+                let mut decls = vec![
+                    decl_of::<nession_protocol::contracts::directory::v1::AgentDirectoryListPayload>(cfg),
+                    decl_of::<nession_protocol::contracts::directory::v1::DirectoryListResponse>(cfg),
+                ];
+                decls.extend(directory_decls(cfg));
+                decls
+            },
+            request: Some((
+                "AgentDirectoryListCall",
+                nession_protocol::contracts::directory::v1::AgentDirectoryListPayload::inline,
+                schema_of::<nession_protocol::contracts::directory::v1::AgentDirectoryListPayload>,
+            )),
+            response: None,
         },
         Unit {
             owner: "core",
