@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "75e2b93dfda89f4f899aac85aa64ba7bb8fcb5e7f0b30ab2a80ac7044aac3e0f",
+  "run_id": 46794933376,
+  "run_attempt": 1,
+  "issue": 4680,
+  "criterion": "SC-01",
+  "criterion_text": "On the production App Terminal normal-buffer path, a vertical single-contact drag commits on 4–6 CSS px of unambiguous travel (without changing shared horizontal or long-press policy); the first presented motion occurs by the next available animation frame, retains the initial displacement, and slow 1–4 px samples, reversals and repeated drags produce monotonic, distance-proportional pixel motion without double scroll or a whole-cell dead zone. Assert actual visible row positions, not only controller counters.",
+  "stage": "staging",
+  "target_sha": "a6c3d2f418797fd0df61a8a690286da6003582c3",
+  "contract_sha256": "2f79113d5f056927d9a8bb2b7787585bca5ae681ee5607bf02431e4c1e84f5c6",
+  "case_revision": "a6c3d2f418797fd0df61a8a690286da6003582c3",
+  "case_tree_sha": "d2e1306e8099daa6e7759498d1825dc04b941da2",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-02T02:28:46.485Z",
+  "finished_at": "2026-12-02T02:28:54.802Z",
+  "duration_ms": 8317,
+  "verifiers": [
+    {
+      "type": "browser",
+      "entry": "verify.spec.js",
+      "result": "Pass",
+      "summary": "Playwright JSON confirms executed passing tests and assertions with no skips",
+      "evidence": [
+        {
+          "type": "browser",
+          "value": "Playwright discovered=1 passed=1 skipped=0 assertions=16"
+        }
+      ],
+      "execution": {
+        "discovered": 1,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "assertions": 16
+      },
+      "duration_ms": 2412,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46794933376,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "a6c3d2f418797fd0df61a8a690286da6003582c3",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46794933376",
+    "record_path": "runs/2026-12-02/46794933376-1/4680/SC-01.json",
+    "source_result_sha256": "6695848d4bcac05eba46b938c33b2e2b6a9f8d1c453962101e96add1fd9524d3"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46794933376-1",
+    "sha256": "6695848d4bcac05eba46b938c33b2e2b6a9f8d1c453962101e96add1fd9524d3",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46794933376",
+    "durability": "time-limited; object archival not configured"
+  }
+}
