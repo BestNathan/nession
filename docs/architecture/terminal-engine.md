@@ -20,7 +20,9 @@ never imports xterm, the raw adapter module, or xterm's private `_core`.
 | Session route / attach / lease / stream synchronization / ACK | `platform/session-runtime/SessionRuntime` (+ existing transports) | `TerminalController` observes; it decides nothing |
 | The xterm instance, mount/reparent/unmount/dispose, renderer, theme, addons | `platform/terminal-runtime/xterm/XtermEmulator` (port: `platform/terminal-runtime/emulator.ts`) | `TerminalController`, `FixtureTerminal` |
 | Host debug/E2E `xtermInstance` reference ownership | `platform/terminal-runtime/xterm/XtermEmulator` | the host it is mounted in / browser tests |
-| Follow-bottom scheduling and its cancellation | `platform/terminal-runtime/capsule/occlusionScroll.ts` (`CapsuleOcclusionScroll`) | `TerminalController` |
+| Follow-bottom scheduling, unified normal-buffer pixel range and its cancellation | `platform/terminal-runtime/capsule/occlusionScroll.ts` (`CapsuleOcclusionScroll`) | `TerminalController` |
+| Mobile touch scroll gesture lifecycle, physics/momentum, TUI wheel adapter | `platform/terminal-runtime/scroll/MobileScrollController.ts` + `mobileScrollPhysics.ts` | `CapsuleOcclusionScroll` |
+| Bounded sub-cell + panel-clearance `.xterm-screen` visual transform | `platform/terminal-runtime/xterm/XtermPixelScroll.ts` | `XtermEmulator` |
 | Measured cell / buffer / mode / logical-line read models, private `_core` | `platform/terminal-runtime/xterm/XtermMetrics.ts` — the ONE compatibility adapter | the engine only |
 | Ordered buffer/grid mutation (write, resize, dedupe) | `controller/SerializedTerminalWriter.ts` | `TerminalController` |
 | Fixed-column geometry, font fit, rows, content-width value, PTY resize report/debounce | `view/TerminalGeometry.ts` | `TerminalController` (writes the viewport CSS property) |
@@ -49,9 +51,11 @@ platform/terminal-runtime
   │     ├── controller/SerializedTerminalWriter.ts   sole FIFO of xterm mutation
   │     ├── interaction/TerminalInteractionController.ts
   │     ├── input/MobileImeInput.ts      reads cursor/cell through the port
-  │     └── capsule/occlusionScroll.ts   reads buffer/modes through the port
+  │     ├── scroll/MobileScrollController.ts   touch gesture lifecycle, momentum, TUI wheel
+  │     └── capsule/occlusionScroll.ts   unified normal-buffer range + follow arbitration
   ├── xterm/xterm adapter (the only @xterm/* importer)
   │     ├── XtermEmulator.ts             Terminal construction, mount/unmount/dispose
+  │     ├── XtermPixelScroll.ts          atomic ydisp + sub-cell/clearance screen transform
   │     ├── XtermMetrics.ts              `_core` cell read + buffer/mode/logical-line models
   │     ├── XtermRenderer.ts             WebGL/Canvas lifecycle and failure fallback
   │     ├── XtermAddonHost.ts            addon registration/lookup/single disposal
@@ -165,6 +169,39 @@ memory manager.
 These are lifetime guarantees about reachable callbacks, DOM host references
 and providers. They do not change scrollback capacity, buffer growth up to that
 capacity, detach semantics, or any terminal interaction behavior.
+
+## Mobile pixel scroll and momentum (#4680)
+
+`@xterm/xterm@5.5` quantizes buffer drawing (WebGL, Canvas and DOM) to integer
+`buffer.active.ydisp` rows. To provide continuous finger tracking and inertial
+coasting without duplicating the buffer or modifying the PTY grid:
+
+- **`XtermPixelScroll`** (`xterm/XtermPixelScroll.ts`, owned by `XtermEmulator`)
+  commits whole-line transitions to `terminal.scrollLines` and presents the
+  fractional sub-cell remainder (`[0, cellHeight)`) together with any
+  normal-buffer upper-panel clearance offset in one synchronous `.xterm-screen`
+  transform (`translateY(-(subCell + clearance)px)`). Because `.xterm-screen`
+  owns the canvas/WebGL surface, selection layer and mouse coordinate root,
+  hit-testing (`XtermMetrics.logicalLinePoint`), selection, mouse reporting and
+  `MobileImeInput` cursor anchoring derive from the same visual offset.
+- **`MobileScrollController`** (`scroll/MobileScrollController.ts`, React-free)
+  owns the single-finger vertical gesture state machine
+  (`idle → candidate → dragging → momentum → settled → idle`), claims vertical
+  scroll at 5 CSS px with axis confidence (retaining initial displacement),
+  integrates exponential-decay momentum (`v(t+dt)=v(t)*exp(-lambda*dt)`) on at
+  most one scheduled animation frame per active controller, stops inertia
+  immediately on new touch, and routes mouse-reporting / alternate-screen TUI
+  drags through xterm's wheel path with zero custom TUI inertia.
+- **`CapsuleOcclusionScroll`** (`capsule/occlusionScroll.ts`) owns the unified
+  normal-buffer scroll range (local scrollback + reversible panel clearance)
+  and explicit follow arbitration: vertical claim cancels pending follow jobs
+  immediately before any whole-line crossing, and only an intentional return to
+  the actual visual bottom resumes following.
+- **Limitation:** because xterm 5.5 renders exactly `rows` rows per frame, a
+  non-zero sub-cell offset shifts `.xterm-screen` upward by up to
+  `cellHeight - 1` CSS px (keeping the top row always filled); at the very
+  bottom edge of the viewport, up to `cellHeight - 1` px shows the terminal
+  background (normally behind the floating capsule dock in history mode).
 
 ## Tests
 

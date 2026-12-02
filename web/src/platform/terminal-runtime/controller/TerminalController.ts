@@ -16,7 +16,10 @@ import { CommandInputHandler } from '../input/CommandInputHandler';
 import { SearchInputHandler } from '../input/SearchInputHandler';
 import { AIInputHandler } from '../input/AIInputHandler';
 import { CustomInputHandler } from '../input/CustomInputHandler';
-import { CapsuleOcclusionScroll } from '../capsule/occlusionScroll';
+import {
+  CapsuleOcclusionScroll,
+  type CapsuleScrollDiagnostics,
+} from '../capsule/occlusionScroll';
 import {
   terminalClearancePolicyFor,
   type TerminalClearancePolicy,
@@ -1214,6 +1217,16 @@ export class TerminalController {
       return;
     }
     this.instance.scrollLines(lines);
+  }
+
+  /** Enable or disable sampled mobile scroll diagnostics for benchmarks (#4680). */
+  setScrollDiagnosticsEnabled(enabled: boolean): void {
+    this.capsuleOcclusionScroll?.setDiagnosticsEnabled(enabled);
+  }
+
+  /** Snapshot current scroll/momentum diagnostics, or null when unbound. */
+  getScrollDiagnostics(): CapsuleScrollDiagnostics | null {
+    return this.capsuleOcclusionScroll?.getDiagnostics() ?? null;
   }
 
   /** Font-size manager while attached; null after detach(). */

@@ -1,4 +1,3 @@
-import { isTouchOwned } from '@/shared/lib/touchOwnership';
 import {
   beginTouchAxis,
   lockTouchAxis,
@@ -10,6 +9,11 @@ import type {
   TerminalDisposable,
   TerminalModeSnapshot,
 } from '../emulator';
+import {
+  MobileScrollController,
+  type MobileScrollDiagnosticsSnapshot,
+  type PixelDeltaApplyResult,
+} from '../scroll/MobileScrollController';
 import { terminalClearancePolicyFor } from './clearancePolicy';
 
 export const TERMINAL_CAPSULE_OCCLUSION_EVENT = 'terminal-capsule-occlusion';
@@ -25,7 +29,7 @@ export const TERMINAL_CAPSULE_PANEL_CLEARANCE_EVENT = 'terminal-capsule-panel-cl
 
 /**
  * The read/scroll surface the capsule occlusion needs, as a structural subset
- * of {@link import('../emulator').TerminalEmulator} (#2581).
+ * of {@link import('../emulator').TerminalEmulator} (#2581, #4680).
  */
 export interface CapsuleScrollTerminalPort {
   readonly element: HTMLElement | null;
@@ -34,11 +38,19 @@ export interface CapsuleScrollTerminalPort {
   readModes(): TerminalModeSnapshot;
   onScroll(listener: () => void): TerminalDisposable;
   onBufferChange(listener: () => void): TerminalDisposable;
+  onModesChange?(listener: () => void): TerminalDisposable;
   onResize(listener: () => void): TerminalDisposable;
   attachCustomWheelHandler(handler: (event: WheelEvent) => boolean): void;
   scrollLines(lines: number): void;
   scrollPages(pages: number): void;
   scrollToBottom(): void;
+  applyVisualScroll?(
+    targetViewportY: number,
+    subCellOffsetPx: number,
+    clearanceOffsetPx?: number,
+  ): void;
+  setClearanceOffset?(offsetPx: number): void;
+  visualScrollOffsetPx?(): number;
 }
 
 export type { TouchScrollAxis };
@@ -65,11 +77,8 @@ export interface TouchScrollStep {
 /**
  * Advance one drag and decide what it means (#2659).
  *
- * The axis is locked once the finger leaves the slop circle, so a horizontal
- * pager/selection gesture never leaks into terminal scrolling (and vice
- * versa). Vertical travel accumulates *pixels* and only emits whole lines, so a
- * high-frequency touch stream cannot turn each 1px move into a line jump — the
- * remainder carries to the next move.
+ * Retained as a pure helper for whole-line step tests; production touch drag
+ * and momentum are owned by {@link MobileScrollController} (#4680).
  */
 export function advanceTouchScrollGesture(
   gesture: TouchScrollGesture,
@@ -107,21 +116,35 @@ export function advanceTouchScrollGesture(
 export type ScrollMode = 'following' | 'history';
 
 /**
- * The animation-frame boundary the follow-bottom scheduler runs on (#2879).
+ * The animation-frame boundary the follow-bottom and scroll schedulers run on
+ * (#2879, #4680).
  *
- * Injectable so the coalescing/cancellation contract can be proved with a
- * deterministic harness: the production scheduler is the browser's
- * `requestAnimationFrame`, and a test advances frames itself.
+ * Injectable so the coalescing, cancellation, and momentum contracts can be
+ * proved with a deterministic harness: the production scheduler is the
+ * browser's `requestAnimationFrame`, and a test advances frames itself.
  */
 export interface AnimationFrameScheduler {
   schedule(callback: FrameRequestCallback): number;
   cancel(handle: number): void;
+  /** Optional deterministic clock override for mobile scroll physics tests (#4680). */
+  now?(): number;
+  /** Optional reduced-motion override for momentum tests (#4680). */
+  isReducedMotion?(): boolean;
 }
 
 const browserFrameScheduler: AnimationFrameScheduler = {
   schedule: (callback) => requestAnimationFrame(callback),
   cancel: (handle) => cancelAnimationFrame(handle),
 };
+
+export interface CapsuleScrollDiagnostics {
+  readonly mode: ScrollMode;
+  readonly subCellOffsetPx: number;
+  readonly clearanceOffsetPx: number;
+  readonly userScrollActive: boolean;
+  readonly followCancellations: number;
+  readonly mobile: MobileScrollDiagnosticsSnapshot | null;
+}
 
 /** Read published occlusion height from the capsule host (inline style wins). */
 export function readOcclusionPx(host: HTMLElement): number {
@@ -183,40 +206,65 @@ export function isFollowingMarginBottom(
 }
 
 /**
- * Keeps live output above the capsule occlusion band while still allowing
- * scrollback to pass under the floating dock when the user scrolls up.
+ * Keeps live output above the capsule occlusion band while allowing continuous
+ * sub-cell scrollback and reversible upper-panel clearance (#2710, #2879, #4680).
+ *
+ * Owns the unified normal-buffer range (scrollback + panel clearance) and
+ * follow-bottom arbitration. Touch gesture physics and momentum live in
+ * {@link MobileScrollController}; visual `.xterm-screen` presentation lives in
+ * `XtermEmulator` / `XtermPixelScroll`.
  */
 export class CapsuleOcclusionScroll {
   private readonly terminal: CapsuleScrollTerminalPort;
   private readonly host: HTMLElement;
   private readonly getCellHeight: () => number;
+  private readonly frameScheduler: AnimationFrameScheduler;
+  private readonly now?: () => number;
+  private readonly isReducedMotion?: () => boolean;
+
   private resizeObserver: ResizeObserver | null = null;
-  private mutationObserver: MutationObserver | null = null;
+  private dockDiscoveryObserver: MutationObserver | null = null;
   private scrollDisposable: { dispose(): void } | null = null;
   private bufferChangeDisposable: { dispose(): void } | null = null;
+  private modesChangeDisposable: { dispose(): void } | null = null;
   private resizeDisposable: { dispose(): void } | null = null;
   private occlusionListener: (() => void) | null = null;
   private panelClearanceListener: (() => void) | null = null;
+  private mobileScroll: MobileScrollController | null = null;
+
   /** Upper-panel height above the composer, from the capsule's own measure. */
   private panelClearancePx = 0;
-  /** Current visual offset applied to the xterm screen (never to the grid). */
+  /** Current visual clearance offset applied to the xterm screen (CSS px). */
   private clearanceOffsetPx = 0;
-  private touchStartListener: ((event: TouchEvent) => void) | null = null;
-  private touchMoveListener: ((event: TouchEvent) => void) | null = null;
-  private touchGesture: TouchScrollGesture | null = null;
+  /** Current fractional sub-cell offset within a buffer row (CSS px, [0, cell)). */
+  private subCellOffsetPx = 0;
+  /** Cached cell height invalidated on geometry/resize events. */
+  private cachedCellHeight = 0;
+  /** Cached `.xterm-screen` for fallback ports that don't implement `applyVisualScroll`. */
+  private cachedFallbackScreen: HTMLElement | null = null;
+  private lastFallbackTransform = '';
+
+  /** True while a user touch drag or momentum coast is actively running. */
+  private userScrollActive = false;
+  /** Guard against re-entrant `onScroll` resetting `subCellOffsetPx` during our own commit. */
+  private applyingVisualScroll = false;
   private wasFollowing = true;
   private currentMode: ScrollMode = 'following';
+  private lastWrittenMode: ScrollMode | null = null;
+  private lastWrittenInset: string | null = null;
   private observedDock: HTMLElement | null = null;
-  private readonly frameScheduler: AnimationFrameScheduler;
+
   /**
    * The follow-bottom job is a *logical* unit (#2879): while one is pending,
-   * additional output joins it instead of scheduling another double-rAF. Both
-   * queued handles are recorded so `dispose` can cancel them; a callback that
-   * still runs afterwards sees `disposed` and never touches the retired host.
+   * additional output joins it instead of scheduling another double-rAF. A
+   * monotonic `followGeneration` ensures cancelled jobs can never fire even if
+   * a browser already queued their callback (#4680 SC-03).
    */
+  private followGeneration = 0;
   private pendingOuterFrame: number | null = null;
   private pendingInnerFrame: number | null = null;
   private followFramePending = false;
+  private followCancellations = 0;
   private disposed = false;
 
   constructor(
@@ -229,6 +277,8 @@ export class CapsuleOcclusionScroll {
     this.host = host;
     this.getCellHeight = getCellHeight;
     this.frameScheduler = frameScheduler;
+    this.now = frameScheduler.now;
+    this.isReducedMotion = frameScheduler.isReducedMotion;
     // Read once so a surface that opens before `bind()` already knows the
     // clearance; the event keeps it current afterwards.
     this.panelClearancePx = readPanelClearancePx(host);
@@ -236,26 +286,45 @@ export class CapsuleOcclusionScroll {
 
   bind(): void {
     const onOcclusionGeometryChange = () => {
+      this.cachedCellHeight = 0;
       this.ensureDockObserved();
       this.syncPanelClearance();
-      if (this.wasFollowing) {
+      if (this.wasFollowing && !this.userScrollActive) {
         this.scheduleScrollToMarginBottom();
       }
     };
 
     const updateFollowingFromScroll = () => {
+      if (this.applyingVisualScroll) {
+        return;
+      }
+      if (this.subCellOffsetPx !== 0) {
+        this.subCellOffsetPx = 0;
+        this.commitVisualOffsets();
+      }
+      this.syncModeFromViewport();
+    };
+
+    const onModeOrBufferChange = () => {
+      this.mobileScroll?.cancel('mode-change');
+      if (this.subCellOffsetPx !== 0) {
+        this.subCellOffsetPx = 0;
+        this.commitVisualOffsets();
+      }
       this.syncModeFromViewport();
     };
 
     this.scrollDisposable = this.terminal.onScroll(updateFollowingFromScroll);
-    this.bufferChangeDisposable = this.terminal.onBufferChange(() => {
-      // An application took (or left) the alternate buffer. Recompute the mode
-      // so an offset applied for a normal-buffer screen does not clip a TUI's
-      // top rows; no row, PTY or tmux dimension changes either way.
-      this.syncModeFromViewport();
-    });
+    this.bufferChangeDisposable = this.terminal.onBufferChange(onModeOrBufferChange);
+    this.modesChangeDisposable = this.terminal.onModesChange?.(onModeOrBufferChange) ?? null;
     this.resizeDisposable = this.terminal.onResize(() => {
-      if (this.wasFollowing) {
+      this.cachedCellHeight = 0;
+      this.mobileScroll?.cancel('resize');
+      if (this.subCellOffsetPx !== 0) {
+        this.subCellOffsetPx = 0;
+        this.commitVisualOffsets();
+      }
+      if (this.wasFollowing && !this.userScrollActive) {
         this.scheduleScrollToMarginBottom();
       }
     });
@@ -263,13 +332,23 @@ export class CapsuleOcclusionScroll {
     this.resizeObserver = new ResizeObserver(onOcclusionGeometryChange);
     this.resizeObserver.observe(this.host);
 
-    this.mutationObserver = new MutationObserver(onOcclusionGeometryChange);
-    this.mutationObserver.observe(this.host, {
-      attributes: true,
-      attributeFilter: ['style'],
-      childList: true,
-      subtree: true,
-    });
+    // Narrow, self-disconnecting direct-child observer ONLY when the dock has
+    // not mounted yet; zero subtree/style mutation observation on the scroll
+    // hot path (#4680).
+    this.ensureDockObserved();
+    if (!this.observedDock && typeof MutationObserver === 'function') {
+      this.dockDiscoveryObserver = new MutationObserver(() => {
+        this.ensureDockObserved();
+        if (this.observedDock) {
+          this.dockDiscoveryObserver?.disconnect();
+          this.dockDiscoveryObserver = null;
+        }
+      });
+      this.dockDiscoveryObserver.observe(this.host, {
+        childList: true,
+        subtree: false,
+      });
+    }
 
     this.occlusionListener = onOcclusionGeometryChange;
     this.host.addEventListener(TERMINAL_CAPSULE_OCCLUSION_EVENT, this.occlusionListener);
@@ -286,34 +365,27 @@ export class CapsuleOcclusionScroll {
     if (element) {
       this.terminal.attachCustomWheelHandler((event) => this.handleWheel(event));
 
-      // Bound on the host in the capture phase, deliberately: xterm also binds
-      // touch handlers on its own element, and listeners on the same node run
-      // in registration order — so a listener there could only react after
-      // xterm had already scrolled `scrollTop`, which is the doubled movement
-      // #2659 was reported with. Capturing one level up lets a claimed drag be
-      // pre-empted before xterm's native touch scroll instead of fighting it.
-      // Touches on the capsule composer live in the same host and are ignored.
-      const insideTerminal = (event: Event): boolean => {
-        const target = event.target;
-        return target instanceof Node && (target === element || element.contains(target));
-      };
-      this.touchStartListener = (event) => {
-        if (!insideTerminal(event)) {
-          return;
-        }
-        const touch = event.touches.length === 1 ? event.touches[0] : undefined;
-        this.touchGesture = touch
-          ? beginTouchScrollGesture(touch.clientX, touch.clientY)
-          : null;
-      };
-      this.touchMoveListener = (event) => {
-        if (!insideTerminal(event)) {
-          return;
-        }
-        this.handleTouchMove(event);
-      };
-      this.host.addEventListener('touchstart', this.touchStartListener, { capture: true, passive: true });
-      this.host.addEventListener('touchmove', this.touchMoveListener, { capture: true, passive: false });
+      this.mobileScroll = new MobileScrollController({
+        host: this.host,
+        frameScheduler: this.frameScheduler,
+        now: this.now,
+        isReducedMotion: this.isReducedMotion,
+        target: {
+          get terminalElement() {
+            return element;
+          },
+          shouldScrollLocally: () => this.shouldScrollLocally(),
+          getCellHeight: () => this.getCellHeightForTouch(),
+          beginUserScroll: () => this.beginUserScroll(),
+          applyLocalPixelDelta: (deltaY) => this.applyLocalPixelDelta(deltaY),
+          settleUserScroll: () => this.settleUserScroll(),
+          cancelUserScroll: () => this.cancelUserScroll(),
+          dispatchTuiWheel: (clientX, clientY, deltaY) => {
+            this.dispatchWheelFromTouch(clientX, clientY, deltaY);
+          },
+        },
+      });
+      this.mobileScroll.bind();
     }
 
     updateFollowingFromScroll();
@@ -323,6 +395,8 @@ export class CapsuleOcclusionScroll {
   dispose(): void {
     this.disposed = true;
     this.cancelScheduledScroll();
+    this.mobileScroll?.dispose();
+    this.mobileScroll = null;
     if (this.occlusionListener) {
       this.host.removeEventListener(TERMINAL_CAPSULE_OCCLUSION_EVENT, this.occlusionListener);
       this.occlusionListener = null;
@@ -334,46 +408,67 @@ export class CapsuleOcclusionScroll {
       );
       this.panelClearanceListener = null;
     }
+    this.subCellOffsetPx = 0;
     this.applyClearanceOffset(0);
     this.resizeObserver?.disconnect();
     this.resizeObserver = null;
-    this.mutationObserver?.disconnect();
-    this.mutationObserver = null;
+    this.dockDiscoveryObserver?.disconnect();
+    this.dockDiscoveryObserver = null;
     this.observedDock = null;
+    this.cachedFallbackScreen = null;
     this.scrollDisposable?.dispose();
     this.scrollDisposable = null;
     this.bufferChangeDisposable?.dispose();
     this.bufferChangeDisposable = null;
+    this.modesChangeDisposable?.dispose();
+    this.modesChangeDisposable = null;
     this.resizeDisposable?.dispose();
     this.resizeDisposable = null;
     this.terminal.attachCustomWheelHandler(() => true);
-    if (this.touchStartListener) {
-      this.host.removeEventListener('touchstart', this.touchStartListener, true);
-    }
-    if (this.touchMoveListener) {
-      this.host.removeEventListener('touchmove', this.touchMoveListener, true);
-    }
-    this.touchStartListener = null;
-    this.touchMoveListener = null;
-    this.touchGesture = null;
     this.host.style.removeProperty('--nession-local-terminal-content-bottom-inset');
     delete this.host.dataset.terminalScrollMode;
+    this.lastWrittenMode = null;
+    this.lastWrittenInset = null;
+  }
+
+  setDiagnosticsEnabled(enabled: boolean): void {
+    this.mobileScroll?.setDiagnosticsEnabled(enabled);
+    if (enabled) {
+      this.followCancellations = 0;
+    }
+  }
+
+  getDiagnostics(): CapsuleScrollDiagnostics {
+    return {
+      mode: this.currentMode,
+      subCellOffsetPx: this.subCellOffsetPx,
+      clearanceOffsetPx: this.clearanceOffsetPx,
+      userScrollActive: this.userScrollActive,
+      followCancellations: this.followCancellations,
+      mobile: this.mobileScroll?.getDiagnosticsSnapshot() ?? null,
+    };
   }
 
   marginLines(): number {
-    return marginLinesFromOcclusion(readOcclusionPx(this.host), this.getCellHeight());
+    return marginLinesFromOcclusion(readOcclusionPx(this.host), this.getCellHeightCached());
   }
 
   mode(): ScrollMode {
     return this.currentMode;
   }
 
-  /** The current visual screen offset, in CSS pixels (#2710 SC-08). */
+  /** The current visual clearance offset, in CSS pixels (#2710 SC-08). */
   clearanceOffset(): number {
     return this.clearanceOffsetPx;
   }
 
+  /** The current sub-cell fractional offset within a buffer row, in CSS pixels (#4680). */
+  subCellOffset(): number {
+    return this.subCellOffsetPx;
+  }
+
   enterHistory(): void {
+    this.cancelScheduledScroll();
     this.setMode('history');
   }
 
@@ -387,11 +482,17 @@ export class CapsuleOcclusionScroll {
     }
     event.preventDefault();
     event.stopPropagation();
+    this.mobileScroll?.cancel('wheel');
     this.scrollLines(lines);
     return false;
   }
 
   scrollPages(pages: number): void {
+    this.mobileScroll?.cancel('scroll-pages');
+    if (this.subCellOffsetPx !== 0) {
+      this.subCellOffsetPx = 0;
+      this.commitVisualOffsets();
+    }
     // Keep the native page path outside an expanded panel. With one open,
     // a page of movement must account for the visual pan before xterm history.
     if (this.targetClearanceOffset() > 0 || this.clearanceOffsetPx > 0) {
@@ -418,6 +519,10 @@ export class CapsuleOcclusionScroll {
   scrollLines(lines: number): void {
     if (lines === 0) {
       return;
+    }
+    if (this.subCellOffsetPx !== 0) {
+      this.subCellOffsetPx = 0;
+      this.commitVisualOffsets();
     }
     const target = this.targetClearanceOffset();
     if (target <= 0) {
@@ -458,6 +563,146 @@ export class CapsuleOcclusionScroll {
     this.syncModeFromViewport();
   }
 
+  /**
+   * Called synchronously on vertical touch claim BEFORE any whole line moves
+   * (#4680 SC-03): suspends auto-follow and invalidates any pending follow job.
+   */
+  private beginUserScroll(): void {
+    this.userScrollActive = true;
+    this.cancelScheduledScroll();
+    this.setMode('history');
+  }
+
+  /**
+   * Apply a continuous finger-movement delta in CSS px across the unified
+   * normal-buffer range (scrollback history + reversible panel clearance).
+   *
+   * Positive `deltaY` = finger moving DOWN (toward older history).
+   * Negative `deltaY` = finger moving UP (toward newer output).
+   */
+  private applyLocalPixelDelta(deltaY: number): PixelDeltaApplyResult {
+    if (!Number.isFinite(deltaY) || deltaY === 0) {
+      return { appliedPx: 0, hitEdge: false };
+    }
+    const cell = this.getCellHeightForTouch();
+    const buffer = this.terminal.readBuffer();
+    const baseY = Math.max(0, buffer.length - this.terminal.rows);
+    const maxHistoryPx = baseY * cell;
+    const targetClearance = this.targetClearanceOffset();
+
+    // Clamp current logical history position in case buffer trimmed while browsing.
+    const currentHistoryPx = Math.min(
+      maxHistoryPx,
+      Math.max(0, buffer.viewportY * cell + this.subCellOffsetPx),
+    );
+    const currentClearancePx = Math.min(targetClearance, Math.max(0, this.clearanceOffsetPx));
+
+    // Convert finger delta into scroll-coordinate delta (positive = toward newest).
+    const moveNewer = -deltaY;
+    let nextHistoryPx = currentHistoryPx;
+    let nextClearancePx = currentClearancePx;
+    let appliedSignedPx = 0;
+    let hitEdge = false;
+
+    if (moveNewer < 0) {
+      // Moving toward older history: spend panel clearance first, then scrollback.
+      const amount = -moveNewer;
+      const spentClearance = Math.min(amount, currentClearancePx);
+      nextClearancePx = currentClearancePx - spentClearance;
+      const remaining = amount - spentClearance;
+      nextHistoryPx = Math.max(0, currentHistoryPx - remaining);
+      const spentHistory = currentHistoryPx - nextHistoryPx;
+      const totalSpent = spentClearance + spentHistory;
+      appliedSignedPx = -totalSpent;
+      hitEdge = totalSpent < amount - 0.01;
+    } else {
+      // Moving toward newer output: spend scrollback first, then panel clearance.
+      const amount = moveNewer;
+      nextHistoryPx = Math.min(maxHistoryPx, currentHistoryPx + amount);
+      const spentHistory = nextHistoryPx - currentHistoryPx;
+      const remaining = amount - spentHistory;
+      nextClearancePx = Math.min(targetClearance, currentClearancePx + remaining);
+      const spentClearance = nextClearancePx - currentClearancePx;
+      const totalSpent = spentHistory + spentClearance;
+      appliedSignedPx = totalSpent;
+      hitEdge = totalSpent < amount - 0.01;
+    }
+
+    let targetViewportYValue: number;
+    let nextSubCellPx: number;
+    if (nextHistoryPx <= 0.01) {
+      targetViewportYValue = 0;
+      nextSubCellPx = 0;
+    } else if (nextHistoryPx >= maxHistoryPx - 0.01) {
+      targetViewportYValue = baseY;
+      nextSubCellPx = 0;
+    } else {
+      targetViewportYValue = Math.floor(nextHistoryPx / cell);
+      nextSubCellPx = nextHistoryPx - targetViewportYValue * cell;
+      if (nextSubCellPx < 0.01) {
+        nextSubCellPx = 0;
+      }
+    }
+
+    this.subCellOffsetPx = nextSubCellPx;
+    this.clearanceOffsetPx = nextClearancePx < 0.01 ? 0 : nextClearancePx;
+
+    // Commit buffer row crossing and visual transform as one synchronous transaction.
+    this.applyingVisualScroll = true;
+    try {
+      if (typeof this.terminal.applyVisualScroll === 'function') {
+        this.terminal.applyVisualScroll(
+          targetViewportYValue,
+          this.subCellOffsetPx,
+          this.clearanceOffsetPx,
+        );
+      } else {
+        const lineDelta = targetViewportYValue - buffer.viewportY;
+        if (lineDelta !== 0) {
+          this.terminal.scrollLines(lineDelta);
+        }
+        this.applyFallbackTransform();
+      }
+    } finally {
+      this.applyingVisualScroll = false;
+    }
+
+    return { appliedPx: appliedSignedPx, hitEdge };
+  }
+
+  /**
+   * Called when a local drag (without coast) or momentum settles cleanly.
+   * Only an intentional return to the real visual bottom resumes following.
+   */
+  private settleUserScroll(): void {
+    this.userScrollActive = false;
+    const targetClearance = this.targetClearanceOffset();
+    const atVisualBottom = this.isFollowingMarginBottom()
+      && this.subCellOffsetPx <= 0.5
+      && this.clearanceOffsetPx >= targetClearance - 0.5;
+    if (atVisualBottom) {
+      this.subCellOffsetPx = 0;
+      this.clearanceOffsetPx = targetClearance;
+      this.commitVisualOffsets();
+      this.setMode('following');
+      return;
+    }
+    this.setMode('history');
+  }
+
+  /**
+   * Called when a local drag or momentum is cancelled (e.g. touchcancel,
+   * multitouch, visibility loss). Preserves the current history anchor and
+   * never snaps back to bottom.
+   */
+  private cancelUserScroll(): void {
+    this.userScrollActive = false;
+    // Stay in history mode; do not snap to bottom on cancellation.
+    if (this.currentMode !== 'history') {
+      this.setMode('history');
+    }
+  }
+
   isFollowingMarginBottom(): boolean {
     const buffer = this.terminal.readBuffer();
     return isFollowingMarginBottom(
@@ -470,6 +715,9 @@ export class CapsuleOcclusionScroll {
 
   /** Pin to the real xterm bottom; the viewport reserves the capsule space. */
   scrollToMarginBottom(): void {
+    this.mobileScroll?.cancel('scroll-to-bottom');
+    this.userScrollActive = false;
+    this.subCellOffsetPx = 0;
     this.setMode('following');
     this.terminal.scrollToBottom();
     this.wasFollowing = true;
@@ -481,8 +729,15 @@ export class CapsuleOcclusionScroll {
     const inset = mode === 'following'
       ? 'var(--nession-local-terminal-capsule-occlusion, 0px)'
       : '0px';
-    this.host.style.setProperty('--nession-local-terminal-content-bottom-inset', inset);
-    this.host.dataset.terminalScrollMode = mode;
+    // Compare before DOM writes to avoid style/attribute churn on the hot path.
+    if (this.lastWrittenInset !== inset) {
+      this.lastWrittenInset = inset;
+      this.host.style.setProperty('--nession-local-terminal-content-bottom-inset', inset);
+    }
+    if (this.lastWrittenMode !== mode) {
+      this.lastWrittenMode = mode;
+      this.host.dataset.terminalScrollMode = mode;
+    }
     // A user drag from live-following into history must NOT unshift the screen.
     // Doing so moves every rendered row downward by the panel height on the
     // first scroll step, so the gesture appears frozen or jumps underneath the
@@ -503,11 +758,16 @@ export class CapsuleOcclusionScroll {
   }
 
   private syncModeFromViewport(): void {
-    // At the bottom of the xterm buffer but half-way through the panel pan,
-    // the user is *still browsing*. Buffer-only detection would snap the
-    // visual screen back to the top of the panel on every scroll notification.
+    // While the user is actively dragging or coasting, hold history intent
+    // even if viewportY temporarily equals bottom (#4680 SC-03).
+    if (this.userScrollActive) {
+      return;
+    }
+    // At the bottom of the xterm buffer but half-way through the panel pan
+    // or with a sub-cell offset, the user is *still browsing*.
     const atVisualBottom = this.isFollowingMarginBottom()
-      && this.clearanceOffsetPx >= this.targetClearanceOffset();
+      && this.subCellOffsetPx <= 0.5
+      && this.clearanceOffsetPx >= this.targetClearanceOffset() - 0.5;
     this.setMode(atVisualBottom ? 'following' : 'history');
   }
 
@@ -521,6 +781,13 @@ export class CapsuleOcclusionScroll {
    */
   private syncPanelClearance(): void {
     this.panelClearancePx = readPanelClearancePx(this.host);
+    if (this.userScrollActive) {
+      const target = this.targetClearanceOffset();
+      if (this.clearanceOffsetPx > target) {
+        this.applyClearanceOffset(target);
+      }
+      return;
+    }
     this.syncModeFromViewport();
   }
 
@@ -540,7 +807,7 @@ export class CapsuleOcclusionScroll {
     return clearanceOffsetFor(
       this.panelClearancePx,
       this.terminal.rows,
-      this.getCellHeight(),
+      this.getCellHeightCached(),
     );
   }
 
@@ -554,31 +821,47 @@ export class CapsuleOcclusionScroll {
     ) === 'scroll-clearance';
   }
 
-  /**
-   * Move the rendered screen up, never the buffer.
-   *
-   * `.xterm-screen` holds the canvas, the selection layer and the IME helper;
-   * translating it keeps xterm's own coordinates (they come from the element's
-   * `getBoundingClientRect`) and its scroll position (`ydisp`) untouched. The
-   * `overflow: hidden` on `.xterm` clips the top the same number of pixels, so
-   * the visible grid is the bottom `rows - offset/cell` rows: the latest
-   * output, exactly what the panel made unreachable.
-   */
   private applyClearanceOffset(offsetPx: number): void {
-    this.clearanceOffsetPx = offsetPx;
-    const screen = this.terminal.element?.querySelector('.xterm-screen');
-    // Duck-typed rather than `instanceof HTMLElement`: this module runs in the
-    // React-free runtime, and its unit suite has no DOM global to test against.
-    if (!screen || !('style' in screen)) {
+    this.clearanceOffsetPx = offsetPx > 0 ? offsetPx : 0;
+    this.commitVisualOffsets();
+  }
+
+  private commitVisualOffsets(): void {
+    if (typeof this.terminal.applyVisualScroll === 'function') {
+      const buffer = this.terminal.readBuffer();
+      this.terminal.applyVisualScroll(
+        buffer.viewportY,
+        this.subCellOffsetPx,
+        this.clearanceOffsetPx,
+      );
       return;
     }
-    const screenStyle = (screen as HTMLElement).style;
-    const next = offsetPx > 0 ? `translateY(-${offsetPx}px)` : '';
-    // Guard against the MutationObserver seeing this write and re-entering.
-    if (screenStyle.transform === next) {
+    if (typeof this.terminal.setClearanceOffset === 'function') {
+      this.terminal.setClearanceOffset(this.subCellOffsetPx + this.clearanceOffsetPx);
       return;
     }
-    screenStyle.transform = next;
+    this.applyFallbackTransform();
+  }
+
+  private applyFallbackTransform(): void {
+    let screen = this.cachedFallbackScreen;
+    if (!screen || (typeof screen.isConnected === 'boolean' && !screen.isConnected)) {
+      const found = this.terminal.element?.querySelector('.xterm-screen');
+      if (!found || !('style' in found)) {
+        this.cachedFallbackScreen = null;
+        return;
+      }
+      screen = found as HTMLElement;
+      this.cachedFallbackScreen = screen;
+    }
+    const total = this.subCellOffsetPx + this.clearanceOffsetPx;
+    const rounded = Math.round(total * 100) / 100;
+    const next = rounded > 0 ? `translateY(-${rounded}px)` : '';
+    if (next === this.lastFallbackTransform && screen.style.transform === next) {
+      return;
+    }
+    this.lastFallbackTransform = next;
+    screen.style.transform = next;
   }
 
   private wheelLines(deltaY: number, deltaMode: number): number {
@@ -591,90 +874,41 @@ export class CapsuleOcclusionScroll {
     if (deltaMode === 2) {
       return Math.trunc(deltaY * this.terminal.rows);
     }
-    const cellHeight = this.getCellHeight();
+    const cellHeight = this.getCellHeightCached();
     const pixelsPerLine = cellHeight > 0 ? cellHeight : 16;
     return Math.sign(deltaY) * Math.max(1, Math.round(Math.abs(deltaY) / pixelsPerLine));
   }
 
-  /**
-   * One-finger vertical drags scroll *the terminal*, whichever owner that is
-   * (#2659).
-   *
-   * The mode decides the owner, not a guess: Nession's local history scrolls
-   * xterm's buffer, while a mouse-reporting or alternate-screen application
-   * receives the same drag through xterm's own wheel path — the path a desktop
-   * wheel already takes. Before this, the non-local branch returned without
-   * doing anything at all, so those TUIs could not be scrolled by touch.
-   *
-   * A horizontal drag (pager, selection), a second finger, and a tap are not
-   * claimed: they never reach `preventDefault`, so their owners keep them.
-   */
-  private handleTouchMove(event: TouchEvent): void {
-    if (event.touches.length !== 1) {
-      // A second finger is a page gesture (pinch/selection): stop xterm's
-      // native touch scroll from reading `touches[0]`, but do not prevent the
-      // browser's own pinch default.
-      this.touchGesture = null;
-      event.stopPropagation();
-      return;
+  private getCellHeightCached(): number {
+    if (this.cachedCellHeight > 0) {
+      return this.cachedCellHeight;
     }
-    const touch = event.touches[0];
-    if (!touch) {
-      return;
+    const measured = this.getCellHeight();
+    if (measured > 0) {
+      this.cachedCellHeight = measured;
     }
-    // A long-press surface may claim this finger after the drag started (the
-    // Terminal direction pad, #2657). Ownership is authoritative even when
-    // this capture listener was registered first.
-    if (isTouchOwned(touch.identifier)) {
-      this.touchGesture = null;
-      return;
-    }
-    if (!this.touchGesture) {
-      this.touchGesture = beginTouchScrollGesture(touch.clientX, touch.clientY);
-      return;
-    }
-    const step = advanceTouchScrollGesture(this.touchGesture, touch, this.getCellHeightForTouch());
-    if (!step.claimed) {
-      // Horizontal or still inside the slop: the pager, selection and tap
-      // owners keep the event, so nothing here stops or prevents it.
-      return;
-    }
-    event.preventDefault();
-    event.stopPropagation();
-    if (step.lines === 0) {
-      return;
-    }
-    if (this.shouldScrollLocally()) {
-      // xterm's native touch scroll is pre-empted above, so this handler is
-      // the only local scroller — no doubled movement, and the accumulated
-      // pixel remainder is what keeps a high-frequency drag from jumping.
-      this.scrollLines(step.lines);
-      return;
-    }
-    // Mouse-reporting and alternate-screen applications get the drag through
-    // xterm's own wheel path, exactly like a desktop wheel.
-    this.dispatchWheelFromTouch(touch, step.lines * this.getCellHeightForTouch());
+    return measured;
   }
 
   private getCellHeightForTouch(): number {
-    const cellHeight = this.getCellHeight();
+    const cellHeight = this.getCellHeightCached();
     return cellHeight > 0 ? cellHeight : 16;
   }
 
-  private dispatchWheelFromTouch(touch: Touch, deltaY: number): void {
+  private dispatchWheelFromTouch(clientX: number, clientY: number, deltaY: number): void {
     const element = this.terminal.element;
     if (!element) {
       return;
     }
     const point = typeof document !== 'undefined' && typeof document.elementFromPoint === 'function'
-      ? document.elementFromPoint(touch.clientX, touch.clientY)
+      ? document.elementFromPoint(clientX, clientY)
       : null;
     const target = point && element.contains(point) ? point : element;
     target.dispatchEvent(new WheelEvent('wheel', {
       deltaY,
       deltaMode: WheelEvent.DOM_DELTA_PIXEL,
-      clientX: touch.clientX,
-      clientY: touch.clientY,
+      clientX,
+      clientY,
       bubbles: true,
       cancelable: true,
     }));
@@ -689,20 +923,21 @@ export class CapsuleOcclusionScroll {
    * and scrolling before that frame would pin the previous buffer bottom.
    */
   scheduleScrollToMarginBottom(): void {
-    if (this.disposed || this.followFramePending) {
+    if (this.disposed || this.followFramePending || this.userScrollActive || !this.wasFollowing) {
       return;
     }
     this.followFramePending = true;
+    const gen = this.followGeneration;
     this.pendingOuterFrame = this.frameScheduler.schedule(() => {
       this.pendingOuterFrame = null;
-      if (this.disposed) {
+      if (this.disposed || gen !== this.followGeneration || this.userScrollActive || !this.wasFollowing) {
         this.followFramePending = false;
         return;
       }
       this.pendingInnerFrame = this.frameScheduler.schedule(() => {
         this.pendingInnerFrame = null;
         this.followFramePending = false;
-        if (this.disposed || !this.wasFollowing) {
+        if (this.disposed || gen !== this.followGeneration || this.userScrollActive || !this.wasFollowing) {
           return;
         }
         this.scrollToMarginBottom();
@@ -710,8 +945,12 @@ export class CapsuleOcclusionScroll {
     });
   }
 
-  /** Cancel a queued follow job; a callback already running is guarded by `disposed`. */
+  /** Cancel a queued follow job; stale callbacks are rejected by generation and `disposed`. */
   private cancelScheduledScroll(): void {
+    const hadPending = this.followFramePending
+      || this.pendingOuterFrame !== null
+      || this.pendingInnerFrame !== null;
+    this.followGeneration += 1;
     if (this.pendingOuterFrame !== null) {
       this.frameScheduler.cancel(this.pendingOuterFrame);
       this.pendingOuterFrame = null;
@@ -721,20 +960,28 @@ export class CapsuleOcclusionScroll {
       this.pendingInnerFrame = null;
     }
     this.followFramePending = false;
+    if (hadPending) {
+      this.followCancellations += 1;
+    }
   }
 
   /** Call after terminal.write when output arrived while pinned to live bottom. */
   afterOutputWhileFollowing(): void {
-    if (this.wasFollowing) {
+    if (this.wasFollowing && !this.userScrollActive) {
       this.scheduleScrollToMarginBottom();
     }
   }
 
   /** Snapshot follow state before write — xterm auto-scroll resets viewport. */
   snapshotFollowing(): boolean {
+    if (this.userScrollActive) {
+      this.wasFollowing = false;
+      return false;
+    }
     this.wasFollowing = this.currentMode === 'following'
       && this.isFollowingMarginBottom()
-      && this.clearanceOffsetPx >= this.targetClearanceOffset();
+      && this.subCellOffsetPx <= 0.5
+      && this.clearanceOffsetPx >= this.targetClearanceOffset() - 0.5;
     return this.wasFollowing;
   }
 
@@ -748,22 +995,8 @@ export class CapsuleOcclusionScroll {
   }
 
   /**
-   * Whether the wheel belongs to Nession's local history or to the application.
-   *
-   * Two questions, and the second is the one that used to be answered by guess.
-   *
-   * First: is there local history to scroll? That is `buffer.type === 'normal'`
-   * with a scrollback longer than the viewport.
-   *
-   * Second: is the application asking for mouse input? A TUI that turned mouse
-   * tracking on reads the wheel as a gesture *inside itself* — htop, `less`,
-   * vim with `set mouse=a`, Claude Code — and taking that event for local
-   * history silently breaks it. Buffer type cannot answer this: an application
-   * may run in the normal buffer with tracking enabled, which is exactly how a
-   * full-screen TUI ends up scrolled by its own terminal (#1096).
-   *
-   * Reading the mode xterm already tracks is the point of the requirement — the
-   * answer comes from the terminal's state, not from a proxy for it.
+   * Whether the wheel/touch drag belongs to Nession's local history or to the
+   * application (#1096, #2659).
    */
   private shouldScrollLocally(): boolean {
     if (this.terminal.readModes().mouseTrackingMode !== 'none') {
