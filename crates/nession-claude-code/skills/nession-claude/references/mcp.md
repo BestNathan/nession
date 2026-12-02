@@ -7,7 +7,7 @@ description: How the Claude capability reaches an MCP client — extension-contr
 
 This capability is **not a separate MCP server**. Its Tools and this Skill ride the
 one Nession MCP endpoint at `POST /mcp` (`DEFAULT_PATH` in
-`crates/nession-mcp/src/protocol.rs`), beside the seventeen baseline Tools, under the
+`crates/nession-mcp/src/protocol.rs`), beside the nineteen baseline Tools, under the
 same protocol, authentication, deadlines and result shape.
 
 ## Hosting modes

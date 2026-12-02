@@ -61,7 +61,7 @@ argument error, not a transport failure (`docs/architecture/mcp.md:352-353`). A
 capability absent from `tools/list` is not available over MCP even if the product
 describes it (`references/architecture.md`).
 
-The nineteen baseline Tools in this build (`crates/nession-mcp/src/tools/mod.rs:71-89`):
+The nineteen baseline Tools in this build (`crates/nession-mcp/src/tools/mod.rs:75-95`):
 
 ```text
 nession_server_list_agents
@@ -226,7 +226,7 @@ substituting local state (`docs/architecture/mcp.md:353-356,603-605`).
 ## Extension-contributed Tools
 
 An Extension's Tools are composed into the same catalog and advertised after the
-baseline under the same typed contract (`crates/nession-mcp/src/tools/mod.rs:33-38`).
+baseline under the same typed contract (`crates/nession-mcp/src/tools/mod.rs:36-41`).
 
 - **One public contract per name.** A public Tool name is approved once by the
   source-pinned canonical owner catalog

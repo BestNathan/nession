@@ -127,7 +127,7 @@ lanes, so a host needs no capability-specific build and no source checkout. See
 **Shipped today** (this endpoint can be relied on for all of it):
 
 - Server + Agent + tmux-backed Session model, and the nineteen baseline Tools
-  (`crates/nession-mcp/src/tools/mod.rs:71-89`).
+  (`crates/nession-mcp/src/tools/mod.rs:75-95`).
 - Projects as persisted Server-owned **declarations** with list/get reads and
   two Project-context Session views
   (`docs/design/product-model.md:178`; `docs/architecture/mcp.md:161-176`).
