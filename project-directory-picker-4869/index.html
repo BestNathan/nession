@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nession · Agent directory picker #4869</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="../prototype-frame-2758/frame.css">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body data-nession-prototype-frame="v1">
+<div class="np-page" data-np-root>
+  <header class="np-overview">
+    <nav class="np-breadcrumb">
+      <a data-nession-gallery-link href="../../#/prototypes">Nession / Prototypes</a>
+      <span>· Project declaration crop</span>
+    </nav>
+    <span class="np-eyebrow">Project · Existing Locations · Web / App</span>
+    <div class="np-header-main">
+      <div>
+        <h1 class="np-title">Agent-scoped directory picker</h1>
+        <p class="np-subtitle">
+          Pick a directory from the selected Agent's own host filesystem while a
+          Project remains a declaration. Autocomplete, explicit browse, manual
+          paste, stale-response fences and honest offline/unverified states are
+          explored before production implementation.
+        </p>
+      </div>
+      <div class="np-links">
+        <a href="https://github.com/BestNathan/nession/issues/4869">Issue #4869</a>
+        <a data-nession-source-link href="https://github.com/BestNathan/nession/tree/prototype/project-directory-picker-4869">View source</a>
+      </div>
+    </div>
+    <div class="np-meta">
+      <span><strong>Baseline</strong> #3025 Project detail · #3089 operation surfaces · #3136 form band</span>
+      <span><strong>Prototype</strong> synthetic Agent filesystems</span>
+      <span><strong>Status</strong> interaction candidate, not Acceptance evidence</span>
+    </div>
+  </header>
+
+  <main>
+    <section class="np-preview">
+      <div class="np-section-heading">
+        <div>
+          <h2>Interactive preview</h2>
+          <p>Switch Web/App viewport, Agent fixtures and failure observations outside the product surface.</p>
+        </div>
+        <div class="np-preview-toolbar">
+          <button data-np-size="1180" aria-pressed="true">Web 1180</button>
+          <button data-np-size="1024">Web 1024</button>
+          <button data-np-size="390">App 390</button>
+          <button data-np-size="375">App 375</button>
+          <button data-np-reset>Reset</button>
+        </div>
+      </div>
+
+      <div class="review-controls" aria-label="Prototype fixtures">
+        <button data-fixture="default" aria-pressed="true">Two online Agents</button>
+        <button data-fixture="delayed">Slow Agent A</button>
+        <button data-fixture="offline">Agent B offline</button>
+        <button data-fixture="denied">Denied path</button>
+        <button data-fixture="large">Large listing</button>
+        <button data-fixture="legacy">Unsupported Agent</button>
+        <button data-fixture="baseline">Unchanged legacy path</button>
+        <button data-fixture="paste">Paste long path</button>
+        <button data-fixture="reconnect">Reconnect (drop replies)</button>
+      </div>
+
+      <div class="np-stage">
+        <div class="np-device" data-np-device style="--np-device-height:820px">
+          <section class="pd-product" id="product" aria-label="Project Existing Locations"></section>
+        </div>
+      </div>
+      <p class="np-stage-label" data-np-current-size>1180 CSS px · 1:1</p>
+    </section>
+
+    <section class="np-details">
+      <h2>Scenario contract &amp; verification</h2>
+      <p class="np-details-lede">
+        The mock separates what the Agent answers from what the Project stores.
+        Nothing here is a production API, a persisted verification status or
+        permission evidence.
+      </p>
+      <div class="np-detail-grid">
+        <article class="np-detail">
+          <h3>Question being settled</h3>
+          <p>
+            Can one reusable directory picker serve Project create/settings on Web
+            and App without making the declaration depend on a Session, while
+            keeping Agent identity explicit and stale replies out of another row?
+          </p>
+          <ol class="np-steps">
+            <li>Select Agent A and type <code>/Users/nathan/code/ne</code>; choose <code>nession</code>.</li>
+            <li>Switch to Agent B with the same absolute path typed; verification and candidates restart on B.</li>
+            <li>Open Browse, go up/down, choose an empty folder, confirm or cancel.</li>
+            <li>Make a path missing / a file / denied / offline, then submit and observe save gating.</li>
+            <li>Use “Slow Agent A”, then switch the row to Agent B mid-flight; use “Reconnect” to drop a whole connection's replies.</li>
+            <li>Use “Unchanged legacy path” to confirm an old declaration that is no longer verifiable can still be saved or removed.</li>
+          </ol>
+        </article>
+        <article class="np-detail">
+          <h3>State and truth model</h3>
+          <p>
+            Every request is keyed by Agent identity, connection revision, row
+            identity, parent directory and request revision. A delayed reply from
+            the previous Agent or row is discarded. Listing success is evidence of
+            readability at that instant only; it is never persisted with the
+            Project and Session creation still validates the actual cwd.
+          </p>
+          <p>
+            The selected field stores exactly one absolute path returned by the
+            Agent. Manual input and paste remain first-class. No <code>mkdir</code>,
+            file read, write or shell execution is offered.
+          </p>
+        </article>
+        <article class="np-detail">
+          <h3>Validation vocabulary</h3>
+          <p>
+            <strong>Verified</strong> · immediate directory listing succeeded.
+            <strong>Not found</strong> / <strong>not a directory</strong> /
+            <strong>permission denied</strong> on a newly added or changed path
+            block normal save. <strong>Offline</strong> /
+            <strong>unknown</strong> / <strong>unsupported</strong> /
+            <strong>timeout</strong> stay explicitly unverified and permit saving
+            the declaration. Unchanged legacy references can still be edited or
+            deleted.
+          </p>
+        </article>
+        <article class="np-detail">
+          <h3>Fidelity &amp; remaining proof</h3>
+          <p>
+            Product area approximates the shipping Project form: one Web dialog
+            scroll owner and one App page/Back owner, 32px Web / 44px App control
+            bands, long paths wrap inside their field. Synthetic fixtures only;
+            no Server, Agent, filesystem, credential or persistence. Chromium
+            click-through and exact Pages SHA are recorded in the README and on
+            the Issue after publication. This mock does not prove production
+            protocol, permissions or Acceptance.
+          </p>
+        </article>
+      </div>
+      <details class="np-inspector" open>
+        <summary>Prototype request inspector (outside the product)</summary>
+        <pre id="inspector" aria-live="polite">No request yet.</pre>
+      </details>
+    </section>
+  </main>
+
+  <footer class="np-footer">Design prototype · mock-only · not production Acceptance evidence.</footer>
+</div>
+<script src="../prototype-frame-2758/frame.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
