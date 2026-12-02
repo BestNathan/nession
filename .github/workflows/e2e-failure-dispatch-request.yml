@@ -1,0 +1,96 @@
+name: E2E / Failure Dispatch Request
+run-name: "E2E Failure Dispatch Request mode=${{ inputs.mode }};limit=${{ inputs.limit }};fingerprint=${{ inputs.fingerprint }};reason=${{ inputs.reason }}"
+
+# Unprivileged owner/main request only. A workflow_dispatch can execute YAML
+# selected by the supplied ref, so this workflow has NO Store token, App key,
+# contents:write or direct dispatch. Its completion wakes the trusted-main
+# E2E / Full Failure Intake workflow, which independently re-reads this Run
+# through GitHub REST and only then mints the scoped Store token.
+#
+# `inventory` is a read-only audit of the authoritative agent-store.
+# `redrive` is a bounded, explicit recovery of existing expired/pending
+# intents. It never re-runs Full and never creates a second dispatcher.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'inventory (read-only audit) or redrive (bounded authorized dispatch)'
+        required: true
+        default: inventory
+        type: choice
+        options:
+          - inventory
+          - redrive
+      fingerprint:
+        description: 'Exact e2e1:<64 hex> fingerprint; empty scans eligible expired/pending intents'
+        required: false
+        default: ''
+        type: string
+      reason:
+        description: 'Short authorization reason; required for redrive'
+        required: false
+        default: ''
+        type: string
+      limit:
+        description: 'Maximum fingerprints to inspect/act on (1-20)'
+        required: true
+        default: '1'
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  request:
+    if: >-
+      github.repository == 'BestNathan/nession' &&
+      github.ref == 'refs/heads/main' &&
+      github.run_attempt == 1 &&
+      github.event_name == 'workflow_dispatch' &&
+      github.actor == 'BestNathan'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Validate the bounded request
+        env:
+          MODE: ${{ inputs.mode }}
+          FINGERPRINT: ${{ inputs.fingerprint }}
+          REASON: ${{ inputs.reason }}
+          LIMIT: ${{ inputs.limit }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$MODE" in
+            inventory|redrive) ;;
+            *) echo "::error::mode must be inventory or redrive" >&2; exit 1 ;;
+          esac
+          if ! [[ "$LIMIT" =~ ^[1-9][0-9]?$ ]]; then
+            echo "::error::limit must be 1-20" >&2; exit 1
+          fi
+          if (( LIMIT > 20 )); then
+            echo "::error::limit must be 1-20" >&2; exit 1
+          fi
+          if [[ -n "$FINGERPRINT" && ! "$FINGERPRINT" =~ ^e2e1:[a-f0-9]{64}$ ]]; then
+            echo "::error::fingerprint must be an exact e2e1:<64 hex> identity" >&2; exit 1
+          fi
+          if [[ ! "$REASON" =~ ^[A-Za-z0-9\ .,_:/#-]*$ ]]; then
+            echo "::error::reason must use only letters, digits, spaces and .,_:/#-" >&2; exit 1
+          fi
+          if (( ${#REASON} > 100 )); then
+            echo "::error::reason must be at most 100 characters" >&2; exit 1
+          fi
+          if [[ "$MODE" == "redrive" ]]; then
+            if (( ${#REASON} < 8 || ${#REASON} > 100 )); then
+              echo "::error::redrive requires an authorization reason of 8-100 characters" >&2; exit 1
+            fi
+          fi
+          {
+            echo '### E2E failure dispatch request'
+            echo ''
+            echo "- Mode: \`$MODE\`"
+            echo "- Limit: \`$LIMIT\`"
+            echo "- Fingerprint: \`${FINGERPRINT:-all eligible expired/pending intents}\`"
+            echo "- Reason: ${REASON:-none}"
+            echo ''
+            echo 'This is an intent locator only. The trusted-main intake workflow independently authenticates this Run before any Store token is minted or any dispatch is performed.'
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -110,7 +110,8 @@ function selfTest() {
     };
     const claim = recordE2EFailureObservation(root, observation, { now });
     const fingerprint = claim.fingerprint;
-    recordFailureDispatchCommitted(root, fingerprint, { now, runId: 77, runAttempt: 1 });
+    recordFailureDispatchCommitted(root, fingerprint, { now, runId: 77, runAttempt: 1,
+      wakeRunId: 88, wakeAttempt: 1 });
     const request = {
       source: { repository: 'BestNathan/nession', workflow_name: 'E2E / Full Regression',
         run_id: 40170599831, run_attempt: 1, target_sha: '1'.repeat(40),

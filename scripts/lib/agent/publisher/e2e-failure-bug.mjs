@@ -243,6 +243,39 @@ export function findExistingBug({ issues, fingerprint }) {
   return issues.find((issue) => typeof issue?.body === 'string' && issue.body.includes(marker)) ?? null;
 }
 
+// Decide whether the trusted outbox may invoke the analysis Agent for this
+// exact epoch. One canonical Bug per fingerprint is reused across epochs: a
+// prior-epoch Bug (open or closed) does not suppress a new analysis, it is
+// commented/reopened by the publisher. Only a Bug carrying the *current*
+// analysis marker proves this epoch was already diagnosed; a closed current
+// Bug while the Store claim is still live is inconsistent and needs triage.
+export function existingBugDecision({ issues, fingerprint, analysisId }) {
+  if (!Array.isArray(issues)) fail('issues must be an array');
+  const marker = fingerprintMarker(fingerprint);
+  const currentMarker = analysisMarker(analysisId);
+  const matches = issues.filter((issue) =>
+    typeof issue?.body === 'string' && issue.body.includes(marker));
+  for (const issue of matches) {
+    if (!Number.isSafeInteger(issue.number) || issue.number < 1) fail('invalid existing Bug');
+    if (!['open', 'closed'].includes(issue.state)) fail('existing Bug state is unknown');
+  }
+  if (matches.length === 0) return { action: 'PROCEED' };
+  const current = matches.filter((issue) => issue.body.includes(currentMarker));
+  if (current.length > 1) {
+    return { action: 'BLOCKED', reason: 'duplicate Bugs for the current analysis epoch',
+      issue_numbers: current.map((issue) => issue.number).sort((a, b) => a - b) };
+  }
+  if (current.length === 1) {
+    const issue = current[0];
+    if (issue.state === 'open') return { action: 'LINK', bug_issue: issue.number };
+    return { action: 'BLOCKED', reason: 'current analysis Bug is closed but the Store claim is not resolved',
+      bug_issue: issue.number };
+  }
+  // A prior-epoch Bug already owns this fingerprint; the publisher will add a
+  // recurrence comment or reopen it after this new epoch's diagnosis.
+  return { action: 'PROCEED', prior_bug_issue: matches[0].number };
+}
+
 export function recurrenceComment({ bound }) {
   const { diagnosis, request, analysis_run: run, analysis_id: analysisId } = bound;
   return [
@@ -313,6 +346,31 @@ function selfTest() {
   assert.equal(findExistingBug({ issues: [existing], fingerprint: diagnosis.fingerprint }).number, 9);
   assert.equal(findExistingBug({ issues: [{ number: 10, body: 'same title only' }],
     fingerprint: diagnosis.fingerprint }), null);
+  const currentMarker = analysisMarker(bound.analysis_id);
+  const priorMarker = analysisMarker('a'.repeat(64) + ':2');
+  assert.deepEqual(existingBugDecision({ issues: [], fingerprint: diagnosis.fingerprint,
+    analysisId: bound.analysis_id }), { action: 'PROCEED' });
+  assert.deepEqual(existingBugDecision({ issues: [
+    { number: 9, state: 'open', body: marker + '\n' + currentMarker }],
+  fingerprint: diagnosis.fingerprint, analysisId: bound.analysis_id }),
+  { action: 'LINK', bug_issue: 9 });
+  assert.equal(existingBugDecision({ issues: [
+    { number: 9, state: 'closed', body: marker + '\n' + currentMarker }],
+  fingerprint: diagnosis.fingerprint, analysisId: bound.analysis_id }).action, 'BLOCKED');
+  // A prior-epoch Bug does not suppress the new epoch; the publisher reuses it.
+  for (const state of ['open', 'closed']) {
+    assert.deepEqual(existingBugDecision({ issues: [
+      { number: 9, state, body: marker + '\n' + priorMarker }],
+    fingerprint: diagnosis.fingerprint, analysisId: bound.analysis_id }),
+    { action: 'PROCEED', prior_bug_issue: 9 }, 'prior-epoch ' + state + ' Bug must not block a recurrence');
+  }
+  assert.equal(existingBugDecision({ issues: [
+    { number: 9, state: 'open', body: marker + '\n' + currentMarker },
+    { number: 10, state: 'open', body: marker + '\n' + currentMarker }],
+  fingerprint: diagnosis.fingerprint, analysisId: bound.analysis_id }).action, 'BLOCKED');
+  assert.throws(() => existingBugDecision({ issues: [
+    { number: 9, state: 'mystery', body: marker }],
+  fingerprint: diagnosis.fingerprint, analysisId: bound.analysis_id }), /state is unknown/);
   const comment = recurrenceComment({ bound });
   assert.match(comment, /40170599831\/1/);
   assert.match(comment, /no additional analysis Agent was invoked/);
