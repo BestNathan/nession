@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "mode": "acceptance",
+  "source": {
+    "repository": "BestNathan/nession",
+    "run_id": 46954799035,
+    "run_attempt": 1,
+    "event": "workflow_dispatch",
+    "head_sha": "2e6e3540f31e785f237fa9cc9ca8395e6f41178c",
+    "head_branch": "main",
+    "workflow_id": 378275235,
+    "dispatch_binding": {
+      "target_sha": "8107a919bf7cc70efb5bb2e2f95ecaf9d763d82e",
+      "stage": "staging",
+      "issue": 4887,
+      "criterion": "SC-02",
+      "job_id": 143725949229,
+      "step_number": 4
+    }
+  },
+  "record": "runs/2026-12-02/46954799035-1/4887/SC-02.json",
+  "execution_id": "8a7a8c23acd4e5758ff7ef3894a69fea4166e8d9020c55061def2d1b9cc07098",
+  "target_sha": "8107a919bf7cc70efb5bb2e2f95ecaf9d763d82e",
+  "issue": 4887,
+  "criterion": "SC-02",
+  "stage": "staging",
+  "case_tree_sha": "6466e81c431b9be2007a834ba8a8f665bea8d485",
+  "contract_sha256": "813bc3a8e0a27cd4e478994685a355620d9818222015fb3348ceb670451d73a5"
+}

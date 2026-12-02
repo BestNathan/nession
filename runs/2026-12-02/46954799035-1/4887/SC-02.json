@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "8a7a8c23acd4e5758ff7ef3894a69fea4166e8d9020c55061def2d1b9cc07098",
+  "run_id": 46954799035,
+  "run_attempt": 1,
+  "issue": 4887,
+  "criterion": "SC-02",
+  "criterion_text": "On an approved isolated Linux FUSE/tmux runtime Case, Native Session mounts a real registered EROFS fixture, reads a sentinel and executes a compatible fixture binary at returned path without new Pane/Session; write fails, missing FUSE yields typed unsupported, cache verification alone is not reported as mounted.",
+  "stage": "staging",
+  "target_sha": "8107a919bf7cc70efb5bb2e2f95ecaf9d763d82e",
+  "contract_sha256": "813bc3a8e0a27cd4e478994685a355620d9818222015fb3348ceb670451d73a5",
+  "case_revision": "8107a919bf7cc70efb5bb2e2f95ecaf9d763d82e",
+  "case_tree_sha": "6466e81c431b9be2007a834ba8a8f665bea8d485",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Error",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-02T19:45:32.843Z",
+  "finished_at": "2026-12-02T19:45:39.028Z",
+  "duration_ms": 6184,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Error",
+      "summary": "a passing verifier must emit concrete evidence",
+      "evidence": [],
+      "duration_ms": 40,
+      "exit_code": 0,
+      "infrastructure_error": "invalid-result"
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46954799035,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "2e6e3540f31e785f237fa9cc9ca8395e6f41178c",
+      "head_branch": "main",
+      "workflow_id": 378275235,
+      "dispatch_binding": {
+        "target_sha": "8107a919bf7cc70efb5bb2e2f95ecaf9d763d82e",
+        "stage": "staging",
+        "issue": 4887,
+        "criterion": "SC-02",
+        "job_id": 143725949229,
+        "step_number": 4
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46954799035",
+    "record_path": "runs/2026-12-02/46954799035-1/4887/SC-02.json",
+    "source_result_sha256": "cf69bf5186f3901fc4a3d518ead405bc2955906e7d9924de76ed239697552165"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46954799035-1",
+    "sha256": "cf69bf5186f3901fc4a3d518ead405bc2955906e7d9924de76ed239697552165",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46954799035",
+    "durability": "time-limited; object archival not configured"
+  }
+}
