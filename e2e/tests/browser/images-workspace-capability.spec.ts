@@ -184,4 +184,44 @@ test.describe('Server-owned Images in the Sandbox capability (#3181, #3408)', ()
       'Verified',
     );
   });
+
+  test('Library Pull dialog and Session Mounts subview (#4887)', async ({ page }) => {
+    await page.goto('/#/fixture/workspace?capability=sandbox');
+    await page.getByTestId('sandbox-section-images').click();
+
+    // 1. Library -> Pull image: tar-layer format rejected fail-closed
+    await page.getByTestId('images-pull-open').click();
+    await expect(page.getByTestId('image-pull-dialog')).toBeVisible();
+    await page.getByTestId('image-pull-reference').fill('ghcr.io/bestnathan/tar-invalid:latest');
+    await page.getByTestId('image-pull-resolve').click();
+    await expect(page.getByTestId('image-pull-error')).toContainText('Unsupported format');
+    await expect(page.getByTestId('image-pull-submit-only')).toBeDisabled();
+
+    // 2. Valid OCI EROFS artifact resolves and Pull only imports without mounting
+    await page
+      .getByTestId('image-pull-reference')
+      .fill('ghcr.io/bestnathan/nession-toolchain:gh-2.105.0');
+    await page.getByTestId('image-pull-resolve').click();
+    await expect(page.getByTestId('image-pull-metadata')).toBeVisible();
+    await page.getByTestId('image-pull-submit-only').click();
+    await expect(page.getByTestId('image-pull-progress')).toContainText('Imported into Library');
+    await page.keyboard.press('Escape');
+
+    // 3. Mounts subview: mount image, observe path, release manual lease
+    await page.getByTestId('images-section-mounts').click();
+    await expect(page.getByTestId('sandbox-mounts-empty')).toBeVisible();
+    await page.getByTestId('sandbox-mounts-add').click();
+    await expect(page.getByTestId('session-image-mount-dialog')).toBeVisible();
+    await page.getByTestId('session-mount-alias-input').fill('fixture-tools');
+    await page.getByTestId('session-mount-submit').click();
+    await expect(page.getByTestId('session-image-mount-success')).toBeVisible();
+    await expect(page.getByTestId('session-image-mount-path')).toContainText('fixture-tools');
+    await page.getByRole('button', { name: 'Done' }).click();
+
+    await expect(page.getByTestId('sandbox-mount-row')).toHaveCount(1);
+    await page.getByTestId('sandbox-mount-release').click();
+    await expect(page.getByTestId('sandbox-mount-release-dialog')).toBeVisible();
+    await page.getByTestId('sandbox-mount-release-confirm').click();
+    await expect(page.getByTestId('sandbox-mounts-empty')).toBeVisible();
+  });
 });

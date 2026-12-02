@@ -249,6 +249,28 @@ pub struct MountStatus {
     pub failure: Option<String>,
 }
 
+/// One opaque consumer holding a lease in a read-only [`MountSnapshot`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountConsumerSnapshot {
+    pub execution_id: String,
+    pub generation: String,
+}
+
+/// Read-only observation of one managed physical mount, including its observed
+/// generation, mountinfo state, and opaque consumer identities.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MountSnapshot {
+    pub digest: String,
+    pub mountpoint: PathBuf,
+    pub generation: Option<String>,
+    pub state: MountState,
+    /// `true` only when mountinfo currently reports an EROFS FUSE mount.
+    pub mounted: bool,
+    pub consumers: Vec<MountConsumerSnapshot>,
+    pub consumer_count: usize,
+    pub failure: Option<String>,
+}
+
 /// The result of restart reconciliation.
 #[derive(Debug, Default, Clone)]
 pub struct MountRecoveryReport {
@@ -474,6 +496,85 @@ impl MountManager {
                 .cloned()
         }?;
         Some(status_of(&self.inner, &entry))
+    }
+
+    /// Read-only snapshot of all observed physical mounts known to this manager
+    /// (both in-memory entries and durable identity sidecars). Never mounts,
+    /// acquires, pulls, or modifies state.
+    pub fn snapshot(&self) -> Vec<MountSnapshot> {
+        let entries: Vec<Arc<MountEntry>> = {
+            let entries = lock(&self.inner.entries);
+            entries.values().cloned().collect()
+        };
+        let mut by_digest: std::collections::BTreeMap<String, MountSnapshot> =
+            std::collections::BTreeMap::new();
+        for entry in entries {
+            let snap = snapshot_of(&self.inner, &entry);
+            by_digest.insert(snap.digest.clone(), snap);
+        }
+        let state_dir = self.inner.root.join("state");
+        if let Ok(read_dir) = std::fs::read_dir(&state_dir) {
+            for dir_entry in read_dir.flatten() {
+                let path = dir_entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
+                    continue;
+                }
+                if let Ok(identity) = read_identity(&path) {
+                    if !by_digest.contains_key(&identity.digest) {
+                        let mounted = self.inner.backend.is_erofs_mount(&identity.mountpoint);
+                        let state = if mounted {
+                            MountState::Orphaned
+                        } else {
+                            MountState::Unmounted
+                        };
+                        by_digest.insert(
+                            identity.digest.clone(),
+                            MountSnapshot {
+                                digest: identity.digest,
+                                mountpoint: identity.mountpoint,
+                                generation: Some(identity.generation),
+                                state,
+                                mounted,
+                                consumers: Vec::new(),
+                                consumer_count: 0,
+                                failure: None,
+                            },
+                        );
+                    }
+                }
+            }
+        }
+        by_digest.into_values().collect()
+    }
+
+    /// Read-only snapshot lookup for one digest. Checks in-memory state first,
+    /// then durable identity sidecar without mutating manager state.
+    pub fn lookup_snapshot(&self, digest: &str) -> Option<MountSnapshot> {
+        if let Some(entry) = self.entry(digest) {
+            return Some(snapshot_of(&self.inner, &entry));
+        }
+        if !is_valid_digest(digest) {
+            return None;
+        }
+        let hex = digest.strip_prefix(DIGEST_PREFIX).unwrap_or(digest);
+        let identity_path = self.inner.root.join("state").join(format!("{hex}.json"));
+        let identity = read_identity(&identity_path).ok()?;
+        let mounted = self.inner.backend.is_erofs_mount(&identity.mountpoint);
+        let state = if mounted {
+            MountState::Orphaned
+        } else {
+            MountState::Unmounted
+        };
+        Some(MountSnapshot {
+            digest: identity.digest,
+            mountpoint: identity.mountpoint,
+            generation: Some(identity.generation),
+            state,
+            mounted,
+            consumers: Vec::new(),
+            consumer_count: 0,
+            failure: None,
+        })
     }
 
     /// Acquire one consumer-scoped lease for a verified image.
@@ -1262,6 +1363,19 @@ fn adopt_token(state: &mut EntryState, execution_id: &str, generation: &str) -> 
 }
 
 fn status_of(inner: &ManagerInner, entry: &MountEntry) -> MountStatus {
+    let snap = snapshot_of(inner, entry);
+    MountStatus {
+        digest: snap.digest,
+        mountpoint: snap.mountpoint,
+        generation: snap.generation,
+        state: snap.state,
+        mounted: snap.mounted,
+        consumers: snap.consumer_count,
+        failure: snap.failure,
+    }
+}
+
+fn snapshot_of(inner: &ManagerInner, entry: &MountEntry) -> MountSnapshot {
     let state = lock(&entry.state);
     let mounted = inner.backend.is_erofs_mount(&entry.mountpoint);
     let phase = if state.phase == MountState::Mounted && state.consumers.is_empty() {
@@ -1269,13 +1383,28 @@ fn status_of(inner: &ManagerInner, entry: &MountEntry) -> MountStatus {
     } else {
         state.phase
     };
-    MountStatus {
+    let mut consumers: Vec<MountConsumerSnapshot> = state
+        .consumers
+        .values()
+        .map(|consumer| MountConsumerSnapshot {
+            execution_id: consumer.execution_id.clone(),
+            generation: consumer.generation.clone(),
+        })
+        .collect();
+    consumers.sort_by(|a, b| {
+        a.execution_id
+            .cmp(&b.execution_id)
+            .then_with(|| a.generation.cmp(&b.generation))
+    });
+    let consumer_count = consumers.len();
+    MountSnapshot {
         digest: entry.digest.clone(),
         mountpoint: entry.mountpoint.clone(),
         generation: state.generation.clone(),
         state: phase,
         mounted,
-        consumers: state.consumers.len(),
+        consumers,
+        consumer_count,
         failure: state.failure.clone(),
     }
 }
