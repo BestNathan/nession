@@ -5,8 +5,8 @@ topic: engineering
 categories: ["architecture", "protocol", "agent", "web", "security", "session", "ownership"]
 status: candidate
 created_at: 2026-11-30T15:28:17Z
-updated_at: 2026-11-30T19:49:58Z
-sources: ["https://github.com/BestNathan/nession/issues/4711", "https://github.com/BestNathan/nession/pull/4799", "https://github.com/BestNathan/nession/issues/170", "https://github.com/BestNathan/nession/issues/4080", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/docs/architecture/session-env-binding.md", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/crates/nession-protocol/src/contracts/env/v1.rs", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/crates/nession-agent/src/tmux/env.rs", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/crates/nession-server/src/server/handler/server_session_env_effective_get_v1.rs", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/web/src/capabilities/env/state/sessionEnvironmentStore.ts", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/docs/design/design-system/patterns/terminal-capsule.md", "https://github.com/BestNathan/nession/issues/4729", "https://github.com/BestNathan/nession/pull/4805", "https://github.com/BestNathan/nession/blob/ca79926c15193fa544ec3b67f0d60c5d69b64d6e/docs/architecture/session-parent.md"]
+updated_at: 2026-12-02T03:13:00Z
+sources: ["https://github.com/BestNathan/nession/issues/4711", "https://github.com/BestNathan/nession/pull/4799", "https://github.com/BestNathan/nession/issues/170", "https://github.com/BestNathan/nession/issues/4080", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/docs/architecture/session-env-binding.md", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/crates/nession-protocol/src/contracts/env/v1.rs", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/crates/nession-agent/src/tmux/env.rs", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/crates/nession-server/src/server/handler/server_session_env_effective_get_v1.rs", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/web/src/capabilities/env/state/sessionEnvironmentStore.ts", "https://github.com/BestNathan/nession/blob/178452c1fbda779bbfd74c6c2b13dd7a6f602129/docs/design/design-system/patterns/terminal-capsule.md", "https://github.com/BestNathan/nession/issues/4729", "https://github.com/BestNathan/nession/pull/4805", "https://github.com/BestNathan/nession/blob/ca79926c15193fa544ec3b67f0d60c5d69b64d6e/docs/architecture/session-parent.md", "https://github.com/BestNathan/nession/issues/4800", "https://github.com/BestNathan/nession/pull/4850", "https://github.com/BestNathan/nession/blob/e9b30ee664d207e4d0a08447bfe0303cb3814c8e/docs/architecture/session-env-binding.md", "https://github.com/BestNathan/nession/blob/e9b30ee664d207e4d0a08447bfe0303cb3814c8e/crates/nession-agent/src/tmux/env_baseline.rs"]
 ---
 
 # Session environment binding and effective observation
@@ -31,6 +31,31 @@ user Environment override.
 The Terminal only offers the projection for a focused Session, including an
 empty binding. The user's `+` choice opens a host-owned Peek; the full variable
 list and binding editor remain in the existing Workspace for that Session.
+
+**Agent-owned Environment Baseline and Shell Provenance (#4800).** Agent runtime
+composition owns one immutable `AgentEnvironmentBaseline`
+(`crates/nession-agent/src/tmux/env_baseline.rs`) per startup generation, built
+once after Agent identity and state-root resolution and before Session creation.
+Typed shell provenance (`ZshOriginKind`: `DefaultHome` / `ExplicitDirectory` /
+`Unknown`; `ZshOriginSource`; `TargetAvailability`) is resolved once with
+precedence: explicit `[session_env] zsh_origin` config → positively clean host
+launch → owner-verified non-secret durable record
+(`~/.nession/agent/env-baseline.json`, mode `0600`, `schema_version = 1`,
+symlink/corrupt/foreign fail-closed; never stores raw ENV or secrets; degraded
+startup never overwrites last known good) → one-time bounded legacy recovery →
+`Unknown` with safe `$HOME` fallback. One `assemble_session_environment` owner
+composes `TERM`/`LANG` < sanitized baseline < image defaults & composed `PATH`
+(capturing exact `pre_binding_baseline` here with no second `std::env` read) <
+Session Binding overlay < reserved `RuntimeControls` (including `TMUX_PANE`).
+`AgentSessionEnvironment::agent_variable` (#4080) reads the same baseline.
+Bound/Sandbox/adapter Sessions require pre-start tmux delivery (`tmux >= 3.0`,
+`NewSessionEnvContract::require_prestart_env = true`, never falling back to
+post-start `send-keys export`) and mask stale tmux global canaries via pre-start
+`/usr/bin/env -u` and `tmux set-environment -r` (`-NAME` removal markers)
+without mutating tmux's global table. Generated zsh `.zshenv` preserves dynamic
+user `ZDOTDIR` changes via non-exported `__nession_dynamic_user_zdotdir`, and
+generated bash rcfiles carry a non-exported `__nession_bashrc_active`
+reentrancy guard.
 
 ## Three layers, one binding
 

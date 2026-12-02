@@ -1283,3 +1283,10 @@
 - Categories: git, github, architecture, ownership, protocol, security, read-only, web, mutation, concurrency, safety, performance, telemetry, freshness
 - Reason: Add demand-only freshness/retired invalidation and the Package E telemetry contract/baseline with bounded labels, unavailable-vs-zero semantics and exact-SHA evidence
 - Source: https://github.com/BestNathan/nession/issues/4459
+
+## 2026-12-02T03:13:00Z | update | Session environment binding and effective observation
+- Path: topics/engineering/session-environment-binding-and-effective-observation.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, web, security, session, ownership
+- Reason: Record #4800 Agent-owned immutable Environment Baseline, typed shell provenance, non-secret env-baseline.json metadata, single pre-binding assembler/restoration boundary, pre-start tmux -e/-r isolation contract, and dynamic zsh ZDOTDIR parity merged to staging at e9b30ee664d207e4d0a08447bfe0303cb3814c8e (PR #4850)
+- Source: https://github.com/BestNathan/nession/issues/4800
