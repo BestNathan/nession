@@ -9,6 +9,7 @@ run(({ evidence }) => {
   const agent = crateTests('nession-agent', ['--lib', 'session_image_mounts'], 600_000);
   assertRan(agent, [
     'session_image_mounts::tests::observe_session_mounts_is_read_only_and_isolates_unrelated_sessions',
+    'session_image_mounts::tests::observe_session_mounts_never_acquires_or_creates_state',
     'session_image_mounts::tests::unmount_manual_refuses_capability_and_stale_instance',
   ]);
   const manifest = crateTests(
@@ -19,8 +20,7 @@ run(({ evidence }) => {
   assertRan(manifest, [
     'extension::tests::agent_manifest_composes_core_and_extensions',
   ]);
-  evidence.push({
-    type: 'runtime',
-    summary: `SC-04 verified Session-scoped observation isolation, capability non-manual release refusal, and Agent protocol manifest at ${sha.slice(0, 12)}`,
-  });
+  const summary = `SC-04 verified Session-scoped observation isolation, capability non-manual release refusal, and Agent protocol manifest at ${sha.slice(0, 12)}`;
+  evidence.push({ type: 'runtime', value: summary });
+  return summary;
 });
