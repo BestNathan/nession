@@ -15,6 +15,8 @@
 
 ## Catalog
 
+| Native AGY Workspace · Session → AGY Peek → Conversations / Messages / Raw Transcripts / Artifacts · no auth/Profile UI · Web/App | [#4873](https://github.com/BestNathan/nession/issues/4873) | [Interactive HTML](agy-workspace-4873/index.html) · [Scenario & fidelity](agy-workspace-4873/README.md) |
+
 | Terminal Reference · common and domain discovery, multi-capability Picker, independent layouts, Hover / Capsule | [#4877](https://github.com/BestNathan/nession/issues/4877) | [Interactive HTML](terminal-reference-4877/index.html) · [Scenario & fidelity](terminal-reference-4877/README.md) |
 
 | Session parent · flat default + optional exact-incarnation relationship mode, search/collapse/selection, unavailable parents | [#4729](https://github.com/BestNathan/nession/issues/4729) | [Interactive HTML](session-parent-4729/index.html) · [Scenario & fidelity](session-parent-4729/README.md) |

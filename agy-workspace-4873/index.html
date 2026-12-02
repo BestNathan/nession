@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<link rel="icon" href="data:,">
+<title>Nession · Native AGY Workspace · #4873</title>
+<link rel="stylesheet" href="../prototype-frame-2758/frame.css">
+<link rel="stylesheet" href="./styles.css">
+</head>
+<body data-nession-prototype-frame="v1">
+<div class="np-page" data-np-root id="review">
+  <header class="np-overview">
+    <nav class="np-breadcrumb" aria-label="Review navigation">
+      <a data-nession-gallery-link href="../../#/prototypes">Nession / Prototypes</a>
+      <span>·</span><span>Native AGY Workspace</span>
+    </nav>
+    <span class="np-eyebrow">REQUIREMENT #4873 · AGY CAPABILITY · PEEK · WORKSPACE · WEB / APP</span>
+    <div class="np-header-main">
+      <div>
+        <h1 class="np-title">Antigravity CLI, where the Session already lives.</h1>
+        <p class="np-subtitle">
+          Users run unmodified <code>agy</code> inside a normal Nession Session with user-owned authentication.
+          Explicitly selecting AGY from the Capsule opens a contextual Peek and Workspace with semantic Messages,
+          separate Raw JSONL Transcripts, bounded Artifacts, and truthful TUI/ACP ownership boundaries — no login UI,
+          no second shell, and no autonomous overlay.
+        </p>
+      </div>
+      <div class="np-links">
+        <a href="https://github.com/BestNathan/nession/issues/4873" target="_blank" rel="noopener noreferrer">Issue #4873</a>
+        <a href="./README.md">Scenario &amp; fidelity</a>
+        <a data-nession-source-link href="https://github.com/BestNathan/nession/tree/prototype/agy-workspace-4873" target="_blank" rel="noopener noreferrer">View source</a>
+      </div>
+    </div>
+    <div class="np-meta">
+      <span>Surface <strong>Session → AGY Peek → Workspace</strong></span>
+      <span>Data <strong>synthetic 1.5.21-shaped fixtures</strong></span>
+      <span>Scope <strong>interaction candidate · Web 1180/1024 · App 390/375</strong></span>
+    </div>
+  </header>
+
+  <main>
+    <section class="np-preview" aria-label="Interactive AGY Workspace preview">
+      <div class="np-section-heading">
+        <div>
+          <h2>Interactive product preview</h2>
+          <p>Start in Terminal, click <strong>+ → AGY</strong> to open Peek, then enter Workspace to inspect Conversations, semantic Messages, Raw JSONL Transcripts (oversized chunk expand, malformed diagnostic, stale-cursor reload), and Artifacts. Switch Sessions to verify same-cwd isolation.</p>
+        </div>
+      </div>
+
+      <div class="agy-scenarios" role="group" aria-label="Jump to an AGY scenario">
+        <button type="button" data-scenario="bound-idle" aria-pressed="true"><strong>Bound &amp; Idle</strong><span>agy 1.5.21 · hook bound</span></button>
+        <button type="button" data-scenario="busy" aria-pressed="false"><strong>Busy (Tool Use)</strong><span>PreToolUse active</span></button>
+        <button type="button" data-scenario="approval" aria-pressed="false"><strong>Approval / TUI Fence</strong><span>no auto-approve</span></button>
+        <button type="button" data-scenario="stale-cursor" aria-pressed="false"><strong>Stale Cursor</strong><span>in-place rewrite</span></button>
+        <button type="button" data-scenario="absent" aria-pressed="false"><strong>Absent CLI</strong><span>normal missing binary</span></button>
+        <button type="button" data-scenario="unobservable" aria-pressed="false"><strong>Unobservable</strong><span>no daemon fallback</span></button>
+        <button type="button" data-scenario="ambiguous" aria-pressed="false"><strong>Ambiguous (2 PIDs)</strong><span>fail-closed binding</span></button>
+      </div>
+      <p class="agy-scenario-note">Scenario buttons live outside the product canvas. Inside `#product`, only genuine end-user UI appears — no mock badges, login controls, or debug links.</p>
+
+      <div class="np-preview-toolbar" aria-label="Review viewport tools">
+        <strong>Viewport</strong>
+        <button data-np-size="1180" aria-pressed="true">Web 1180</button>
+        <button data-np-size="1024">Web 1024</button>
+        <button data-np-size="390">App 390</button>
+        <button data-np-size="375">App 375</button>
+        <span data-np-current-size></span>
+        <button type="button" data-np-reset>Reset</button>
+      </div>
+
+      <div class="np-stage">
+        <div class="np-device" data-np-device style="--np-device-height:760px">
+          <div id="product" data-mode="web" data-surface="terminal" aria-label="Nession AGY simulated UI"></div>
+        </div>
+      </div>
+      <p class="np-stage-label">True CSS pixel viewport · no zoom or scaling · layout switches dynamically between Web and App widths</p>
+    </section>
+
+    <section class="np-details" aria-label="Design decisions and verification">
+      <div class="np-detail-grid">
+        <article class="np-detail">
+          <h3>User-owned authentication</h3>
+          <p>Zero login buttons, OAuth prompts, credential status badges, or Profile selectors exist in Peek or Workspace. Native CLI errors are shown redacted and safely without inferring auth state.</p>
+        </article>
+        <article class="np-detail">
+          <h3>Separate Semantic &amp; Raw surfaces</h3>
+          <p>Messages consume the canonical Raw Transcript Reader without concatenating Standard and Full. Raw Inspector preserves unknown fields, malformed JSONL diagnostics, oversized chunk reads, and explicit stale-cursor reloads.</p>
+        </article>
+        <article class="np-detail">
+          <h3>Single navigation &amp; ownership fence</h3>
+          <p>App keeps one `AppPageHeader` Back owner and one scroll container. Live native TUI blocks ACP mutations even when idle; dangerous approvals are never auto-approved.</p>
+        </article>
+      </div>
+      <details class="np-inspector">
+        <summary>Interaction state inspector (external to product UI)</summary>
+        <pre id="inspector">Initializing…</pre>
+      </details>
+    </section>
+  </main>
+
+  <footer class="np-footer">Nession interactive design exploration · Issue #4873 · synthetic data only · not Acceptance evidence</footer>
+</div>
+<script src="../prototype-frame-2758/frame.js"></script>
+<script src="./app.js"></script>
+</body>
+</html>
