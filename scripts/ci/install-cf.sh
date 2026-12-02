@@ -10,11 +10,9 @@ work="$(mktemp -d "$RUNNER_TEMP/cf-download.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 root="$RUNNER_TEMP/cf-root"
 [[ ! -e "$root" ]] || { echo 'cf root already exists' >&2; exit 1; }
-auth=()
-if [[ -n "${GHCR_ACTOR:-}" && -n "${GHCR_TOKEN:-}" ]]; then
-  auth=(--user "$GHCR_ACTOR:$GHCR_TOKEN")
-fi
-token="$(curl -fsS --max-time 30 "${auth[@]}" --get \
+# #4868 native Task proved this package is anonymously readable.
+# Do not grant a GitHub token or packages permission for the public pull.
+token="$(curl -fsS --max-time 30 --get \
   --data-urlencode service=ghcr.io --data-urlencode "scope=repository:$repo:pull" \
   https://ghcr.io/token | jq -er '.token | strings | select(length > 0)')"
 # Never echo the bearer token, and do not forward authentication to redirect hosts.
@@ -32,7 +30,7 @@ layer="$(jq -er 'if (.layers | length) == 1 and .layers[0].mediaType == "applica
 size="$(jq -er '.layers[0].size | numbers' "$work/manifest.json")"
 fetch_digest blobs "$layer" "$work/toolchain.erofs" application/octet-stream
 [[ "$(wc -c < "$work/toolchain.erofs")" -eq "$size" ]]
-unset token auth GHCR_TOKEN GHCR_ACTOR
+unset token
 mkdir -p "$root"
 fsck.erofs --extract="$root" "$work/toolchain.erofs"
 [[ -x "$root/bin/cf" ]]

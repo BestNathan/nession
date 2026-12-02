@@ -350,7 +350,7 @@ a new Provider or Runner framework. GitHub Actions extracts the already publishe
 cf 1.0.0-rc.2 EROFS toolchain from the immutable GHCR index
 `sha256:fa98b3e8fa0c3e5cfc9edd43c502dea6f911e008f84fbd0901f2abc0e1215a92`
 (#4241). The install step verifies index, amd64 manifest and layer hashes with
-read-only package authority and no Cloudflare credentials. The credential-free
+anonymous public registry access and no GitHub package token or Cloudflare credentials. The credential-free
 dry-run contract validates exact methods and zone-scoped paths with the actual
 binary; a synthetic loopback API fixture checks real pagination metadata, HTTP
 403/404 and PATCH output without contacting Cloudflare. No source rebuild or floating package install occurs during hourly plan.

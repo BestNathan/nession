@@ -30,7 +30,15 @@ const srv = createServer(async (req, res) => {
     assert.equal(req.headers.authorization, 'Bearer ' + token);
     calls.push([req.method, route]);
     res.setHeader('Content-Type', 'application/json');
-    if (route === dns && req.method === 'GET') {
+    if (route === '/zones' && req.method === 'GET') {
+      assert.equal(url.searchParams.get('name'), host);
+      assert.equal(url.searchParams.get('status'), 'active');
+      assert.equal(url.searchParams.get('page'), '1');
+      assert.equal(url.searchParams.get('per_page'), '50');
+      res.end(JSON.stringify({success:true,errors:[],messages:[],
+        result:[{id:zone,name:host,status:'active'}],
+        result_info:{page:1,per_page:50,count:1,total_pages:1,total_count:1}}));
+    } else if (route === dns && req.method === 'GET') {
       const page = Number(url.searchParams.get('page'));
       assert.ok(page === 1 || page === 2);
       assert.equal(url.searchParams.get('name.exact'), host);
@@ -73,6 +81,10 @@ try {
       DO_NOT_TRACK:'1', CF_NO_UPDATE_NOTIFIER:'1'
     }, timeout:15000,maxBuffer:1024*1024,encoding:'utf8'
   });
+  const zoneList = await cf(['zones','list','--name',host,'--status','active','--page','1','--per-page','50']);
+  assert.deepEqual(JSON.parse(zoneList.stdout),[{id:zone,name:host,status:'active'}]);
+  const zoneInfo = zoneList.stderr.split(/\r?\n/).find(line => line.startsWith('result_info: '));
+  assert.equal(JSON.parse(zoneInfo.slice('result_info: '.length)).total_count,1);
   const rows = await listExactRecords({hostname:host},{token,zoneId:zone},cf);
   assert.deepEqual(rows.map(row=>row.type),['A','AAAA']);
   for (status of [404,403]) {
@@ -83,7 +95,7 @@ try {
     JSON.stringify({type:'A',name:host,content:'192.0.2.1'})]);
   assert.equal(JSON.parse(result.stdout).id,id);
   assert.ifError(fixtureFailure);
-  assert.deepEqual(calls,[['GET',dns],['GET',dns],['GET',phase],['GET',phase],['PATCH',dns+'/'+id]]);
+  assert.deepEqual(calls,[['GET','/zones'],['GET',dns],['GET',dns],['GET',phase],['GET',phase],['PATCH',dns+'/'+id]]);
   console.log('Pinned cf native loopback contract passed: pagination, 403/404 and PATCH');
 } finally {
   await new Promise(resolve=>srv.close(resolve));

@@ -18,6 +18,7 @@ check() {
       '.method == $method and .url == $url' >/dev/null
 }
 check GET "/zones/$zone" zones get --zone "$zone"
+check GET "/zones" zones list --name fixture.example.com --status active --per-page 50 --page 1
 check GET /ips ips list
 check GET "/zones/$zone/dns_records" dns records list --zone "$zone" --name-exact "$host" --per-page 100 --page 1
 check POST "/zones/$zone/dns_records" dns records create --zone "$zone" --body "$body"
