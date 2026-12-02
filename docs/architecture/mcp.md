@@ -137,7 +137,10 @@ other control bytes are refused because Enter, Escape and Tab are explicit key
 actions. The v1 key allowlist is Enter, Escape, Tab, Backspace, Delete, arrows,
 Home, End, PageUp/PageDown, Ctrl+C, Ctrl+L and Ctrl+D. The whole batch is
 validated (shape, key names, encoded size) before the first write; at most 64
-actions and 16 KiB encoded bytes.
+actions and 16 KiB encoded bytes. An explicit `Ctrl+D` action is programmatic
+input: the interactive-client Ctrl+D policy (#4872) does not apply to it, and it
+still writes `0x04` through the Session writer subject to the existing terminal
+exit policy.
 
 Input enters the existing Session writer and ControlLease generation lane as an
 authenticated scoped participant, not a second input authority and not tmux
