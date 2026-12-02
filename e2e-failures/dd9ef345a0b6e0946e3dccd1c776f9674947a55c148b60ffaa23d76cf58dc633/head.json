@@ -1,5 +1,5 @@
 {
-  "version": 1,
-  "path": "e2e-failures/dd9ef345a0b6e0946e3dccd1c776f9674947a55c148b60ffaa23d76cf58dc633/states/00000001.json",
-  "sha256": "3b0d7c4aa14e8a874587a8489309bd51d728ad26e749c4c67198aa540b6da052"
+  "version": 2,
+  "path": "e2e-failures/dd9ef345a0b6e0946e3dccd1c776f9674947a55c148b60ffaa23d76cf58dc633/states/00000002.json",
+  "sha256": "b5fb2f3e6f6d002a0cfc9f5683c00aec1d5b1f0a2e6e1ffde6d8e237752c98eb"
 }
