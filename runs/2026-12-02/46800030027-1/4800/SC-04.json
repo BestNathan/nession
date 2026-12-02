@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "ba892ec6769fc86970cdc8d1452b21feb0715694c6620820196dd7fdf84afbe2",
+  "run_id": 46800030027,
+  "run_attempt": 1,
+  "issue": 4800,
+  "criterion": "SC-04",
+  "criterion_text": "Real private tmux stale-global and update-environment fixture: synthetic stale runtime/credential canaries cannot reach first user process, future panes or nested shells unless expressly authorized; native tmux-generated identity correct; attach/detach does not mutate Binding or reintroduce protected values. Inject required pre-start failure and ambiguous create result; no export via terminal input, no duplicate Session, no running unfenced user code, no cleanup of foreign resource. Prove supported tmux version behavior and required replay failure result.",
+  "stage": "staging",
+  "target_sha": "e9b30ee664d207e4d0a08447bfe0303cb3814c8e",
+  "contract_sha256": "dba3d2c045824b55c08ed56f3ec395dc5ce50afaddb8bb9776997ede4e3c9f1c",
+  "case_revision": "e9b30ee664d207e4d0a08447bfe0303cb3814c8e",
+  "case_tree_sha": "9b31a86a33cf91a6194ff76bad3f26f8f1ddbd5b",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Fail",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-02T03:25:57.713Z",
+  "finished_at": "2026-12-02T03:26:33.485Z",
+  "duration_ms": 35772,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Fail",
+      "summary": "{{closure}}\n   5: <tokio::time::timeout::Timeout<T> as core::future::future::Future>::poll\n   6: nession_agent::tmux::manager::SessionManager::create_session_inner::{{closure}}\n   7: nession_agent::tmux::manager::SessionManager::create_session::{{closure}}\n   8: nession_agent::tmux::env::tests::env_baseline_sc04_stale_global_canary_masked_on_initial_and_future_panes::{{closure}}\n   9: <core::pin::Pin<P> as core::future::future::Future>::poll\n  10: <core::pin::Pin<P> as core::future::future::Future>::poll\n  11: tokio::runtime::scheduler::current_thread::CoreGuard::block_on::{{closure}}::{{closure}}::{{closure}}\n  12: tokio::runtime::scheduler::current_thread::CoreGuard::block_on::{{closure}}::{{closure}}\n  13: tokio::runtime::scheduler::current_thread::Context::enter\n  14: tokio::runtime::scheduler::current_thread::CoreGuard::block_on::{{closure}}\n  15: tokio::runtime::scheduler::current_thread::CoreGuard::enter::{{closure}}\n  16: tokio::runtime::context::scoped::Scoped<T>::set\n  17: tokio::runtime::context::set_scheduler::{{closure}}\n  18: std::thread::local::LocalKey<T>::try_with\n  19: std::thread::local::LocalKey<T>::with\n  20: tokio::runtime::context::set_scheduler\n  21: tokio::runtime::scheduler::current_thread::CoreGuard::enter\n  22: tokio::runtime::scheduler::current_thread::CoreGuard::block_on\n  23: tokio::runtime::scheduler::current_thread::CurrentThread::block_on::{{closure}}\n  24: tokio::runtime::context::runtime::enter_runtime\n  25: tokio::runtime::scheduler::current_thread::CurrentThread::block_on\n  26: tokio::runtime::runtime::Runtime::block_on_inner\n  27: tokio::runtime::runtime::Runtime::block_on\n  28: nession_agent::tmux::env::tests::env_baseline_sc04_stale_global_canary_masked_on_initial_and_future_panes\n  29: nession_agent::tmux::env::tests::env_baseline_sc04_stale_global_canary_masked_on_initial_and_future_panes::{{closure}}\n  30: core::ops::function::FnOnce::call_once\n  31: test::__rust_begin_short_backtrace::<core::result::Result<(), alloc::string::String>, fn() -> core::result::Result<(), alloc::string::String>>\n  32: test::run_test::{closure#0}\n  33: std::sys::backtrace::__rust_begin_short_backtrace::<test::run_test::{closure#1}, ()>\n  34: <std::thread::lifecycle::spawn_unchecked<test::run_test::{closure#1}, ()>::{closure#1} as core::ops::function::FnOnce<()>>::call_once::{shim:vtable#0}\n  35: <std::sys::thread::unix::Thread>::new::thread_start\n  36: __pthread_start\nstack backtrace:\n   0: __rustc::rust_begin_unwind\n   1: core::panicking::panic_fmt\n   2: core::result::unwrap_failed\n   3: core::result::Result<T,E>::expect\n   4: nession_agent::tmux::env::tests::env_baseline_sc04_stale_global_canary_masked_on_initial_and_future_panes::{{closure}}\n   5: <core::pin::Pin<P> as core::future::future::Future>::poll\n   6: <core::pin::Pin<P> as core::future::future::Future>::poll\n   7: tokio::runtime::scheduler::current_thread::CoreGuard::block_on::{{closure}}::{{closure}}::{{closure}}\n   8: tokio::runtime::scheduler::current_thread::CoreGuard::block_on::{{closure}}::{{closure}}\n   9: tokio::runtime::scheduler::current_thread::Context::enter\n  10: tokio::runtime::scheduler::current_thread::CoreGuard::block_on::{{closure}}\n  11: tokio::runtime::scheduler::current_thread::CoreGuard::enter::{{closure}}\n  12: tokio::runtime::context::scoped::Scoped<T>::set\n  13: tokio::runtime::context::set_scheduler::{{closure}}\n  14: std::thread::local::LocalKey<T>::try_with\n  15: std::thread::local::LocalKey<T>::with\n  16: tokio::runtime::context::set_scheduler\n  17: tokio::runtime::scheduler::current_thread::CoreGuard::enter\n  18: tokio::runtime::scheduler::current_thread::CoreGuard::block_on\n  19: tokio::runtime::scheduler::current_thread::CurrentThread::block_on::{{closure}}\n  20: tokio::runtime::context::runtime::enter_runtime\n  21: tokio::runtime::scheduler::current_thread::CurrentThread::block_on\n  22: tokio::runtime::runtime::Runtime::block_on_inner\n  23: tokio::runtime::runtime::Runtime::block_on\n  24: nession_agent::tmux::env::tests::env_baseline_sc04_stale_global_canary_masked_on_initial_and_future_panes\n  25: nession_agent::tmux::env::tests::env_baseline_sc04_stale_global_canary_masked_on_initial_and_future_panes::{{closure}}\n  26: core::ops::function::FnOnce::call_once\nnote: Some details are omitted, run with `RUST_BACKTRACE=full` for a verbose backtrace.\nerror: test failed, to rerun pass `-p nession-agent --lib`",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "the named exact-SHA source tests did not establish the criterion"
+        }
+      ],
+      "duration_ms": 35428,
+      "exit_code": 1
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46800030027,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "e9b30ee664d207e4d0a08447bfe0303cb3814c8e",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46800030027",
+    "record_path": "runs/2026-12-02/46800030027-1/4800/SC-04.json",
+    "source_result_sha256": "39fcad1f7205929cd96208151785c5fcbf73760f9710a8850e3fded4dd0a6f0b"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46800030027-1",
+    "sha256": "39fcad1f7205929cd96208151785c5fcbf73760f9710a8850e3fded4dd0a6f0b",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46800030027",
+    "durability": "time-limited; object archival not configured"
+  }
+}
