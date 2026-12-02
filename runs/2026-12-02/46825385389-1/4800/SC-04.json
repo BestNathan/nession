@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "fc49e11aabed41c5b72a977ee101956fb197660609130d638493629ce1cca0b8",
+  "run_id": 46825385389,
+  "run_attempt": 1,
+  "issue": 4800,
+  "criterion": "SC-04",
+  "criterion_text": "Real private tmux stale-global and update-environment fixture: synthetic stale runtime/credential canaries cannot reach first user process, future panes or nested shells unless expressly authorized; native tmux-generated identity correct; attach/detach does not mutate Binding or reintroduce protected values. Inject required pre-start failure and ambiguous create result; no export via terminal input, no duplicate Session, no running unfenced user code, no cleanup of foreign resource. Prove supported tmux version behavior and required replay failure result.",
+  "stage": "staging",
+  "target_sha": "08f60dcb6f98ab95ad498c525078bf8c45ecd0d9",
+  "contract_sha256": "dba3d2c045824b55c08ed56f3ec395dc5ce50afaddb8bb9776997ede4e3c9f1c",
+  "case_revision": "08f60dcb6f98ab95ad498c525078bf8c45ecd0d9",
+  "case_tree_sha": "9b31a86a33cf91a6194ff76bad3f26f8f1ddbd5b",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-02T06:55:11.103Z",
+  "finished_at": "2026-12-02T06:55:43.745Z",
+  "duration_ms": 32642,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Stale tmux global canaries are masked and pre-start failures never inject send-keys",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "staging 08f60dcb6f98ab95ad498c525078bf8c45ecd0d9: real private tmux verified stale global NESSION_MCP_TOKEN canary was masked via -r without mutating tmux global env, explicit Profile binding still delivered authorized NESSION_MCP_TOKEN, and SDK required pre-start and future-pane contracts refused send-keys fallback and ambiguous retries"
+        }
+      ],
+      "duration_ms": 32356,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46825385389,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "08f60dcb6f98ab95ad498c525078bf8c45ecd0d9",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46825385389",
+    "record_path": "runs/2026-12-02/46825385389-1/4800/SC-04.json",
+    "source_result_sha256": "237bac53b49d3ce805f8a271ffaa95bfa765fd79ae3add17b18b1224f14e8fc7"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46825385389-1",
+    "sha256": "237bac53b49d3ce805f8a271ffaa95bfa765fd79ae3add17b18b1224f14e8fc7",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46825385389",
+    "durability": "time-limited; object archival not configured"
+  }
+}

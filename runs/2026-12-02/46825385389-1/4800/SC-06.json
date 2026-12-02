@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "75c3829a53ae63724cdd0875f1efa7d9c3a2bc8cfd3101e178bd80885e52dc1d",
+  "run_id": 46825385389,
+  "run_attempt": 1,
+  "issue": 4800,
+  "criterion": "SC-06",
+  "criterion_text": "Real Session ENV lifecycle with image/PATH synthetic composition, apply/reapply/clear and failed materialization: restore precise original values, preserve desired/applied/shell distinction and #3882 corrupt record fail-closed behavior. Agent provenance unchanged by profile operations; different target HOME and mapped/unavailable path cases reflect target context. Use existing isolated runtime fixture for actual tmux and deterministic Sandbox mapping/launch-policy tests; no new claim of kernel isolation or privileged native Sandbox guarantees.",
+  "stage": "staging",
+  "target_sha": "08f60dcb6f98ab95ad498c525078bf8c45ecd0d9",
+  "contract_sha256": "dba3d2c045824b55c08ed56f3ec395dc5ce50afaddb8bb9776997ede4e3c9f1c",
+  "case_revision": "08f60dcb6f98ab95ad498c525078bf8c45ecd0d9",
+  "case_tree_sha": "a164d46b41a4a57d87f4b669081a621dc38dbd7b",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-02T06:55:45.248Z",
+  "finished_at": "2026-12-02T06:55:47.628Z",
+  "duration_ms": 2380,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Session ENV clear restores exact pre-binding image/PATH baseline and leaves Agent provenance intact",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "staging 08f60dcb6f98ab95ad498c525078bf8c45ecd0d9: real private tmux verified Session ENV apply/clear restored exact pre-binding image defaults and composed path_prepend values while keeping Agent env-baseline.json provenance unchanged"
+        }
+      ],
+      "duration_ms": 2109,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46825385389,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "08f60dcb6f98ab95ad498c525078bf8c45ecd0d9",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46825385389",
+    "record_path": "runs/2026-12-02/46825385389-1/4800/SC-06.json",
+    "source_result_sha256": "99abbd6ab2ccbdca2f3149aaee014019a29c3c32864309a84dd19017048213e5"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46825385389-1",
+    "sha256": "99abbd6ab2ccbdca2f3149aaee014019a29c3c32864309a84dd19017048213e5",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46825385389",
+    "durability": "time-limited; object archival not configured"
+  }
+}

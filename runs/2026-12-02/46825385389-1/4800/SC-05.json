@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "f3d97d186fbd1e8abe6b88a366105dcc7db3fe68b19c5f475327a938876bd0d4",
+  "run_id": 46825385389,
+  "run_attempt": 1,
+  "issue": 4800,
+  "criterion": "SC-05",
+  "criterion_text": "Actual native zsh/bash phase fixtures: login/interactive/noninteractive/logout, dynamic ZDOTDIR change, nested shells, legitimate hooks and next-prompt ENV sync compare expected source counts/markers with native control shell; managed/symlink target or unavailable mapped directory safely refuses/falls back with bounded diagnostics. Preserve legacy adapter repair, unsupported shell truth, no existing arbitrary process marked updated. Prove macOS native as well as Linux shell fixture; OS-specific claims use actual runner evidence.",
+  "stage": "staging",
+  "target_sha": "08f60dcb6f98ab95ad498c525078bf8c45ecd0d9",
+  "contract_sha256": "dba3d2c045824b55c08ed56f3ec395dc5ce50afaddb8bb9776997ede4e3c9f1c",
+  "case_revision": "08f60dcb6f98ab95ad498c525078bf8c45ecd0d9",
+  "case_tree_sha": "36c8acf87618212fdbf5df29e1f376cabcef83a4",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-02T06:55:43.748Z",
+  "finished_at": "2026-12-02T06:55:45.247Z",
+  "duration_ms": 1499,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Generated zsh/bash adapters preserve native startup phases and dynamic ZDOTDIR",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "staging 08f60dcb6f98ab95ad498c525078bf8c45ecd0d9: real native zsh verified user .zshenv dynamic ZDOTDIR redirection drove .zprofile/.zshrc/.zlogin once each while preserving the __nession_env_sync precmd hook without recursion"
+        }
+      ],
+      "duration_ms": 1300,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46825385389,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "08f60dcb6f98ab95ad498c525078bf8c45ecd0d9",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46825385389",
+    "record_path": "runs/2026-12-02/46825385389-1/4800/SC-05.json",
+    "source_result_sha256": "c12bd6d6e3e7bfcbada5e6e05fe6306a941df9557148be389ca0d9c22407feb5"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46825385389-1",
+    "sha256": "c12bd6d6e3e7bfcbada5e6e05fe6306a941df9557148be389ca0d9c22407feb5",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46825385389",
+    "durability": "time-limited; object archival not configured"
+  }
+}
