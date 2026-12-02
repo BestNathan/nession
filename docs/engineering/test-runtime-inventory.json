@@ -13550,7 +13550,7 @@
     },
     {
       "file": "crates/nession-client/tests/against_server.rs",
-      "line": 47,
+      "line": 48,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -13559,7 +13559,7 @@
     },
     {
       "file": "crates/nession-client/tests/against_server.rs",
-      "line": 52,
+      "line": 53,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -13568,7 +13568,7 @@
     },
     {
       "file": "crates/nession-client/tests/against_server.rs",
-      "line": 65,
+      "line": 66,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
