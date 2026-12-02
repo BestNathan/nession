@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "b54c92bebaf68914c472a098ca431bbdf8f90b25",
+  "run_id": 46852666629,
+  "run_attempt": 1,
+  "plan_digest": "82e05be6cbb568349e74223afb8d5b05856ece303eba4a53798229f3a105794d",
+  "artifact_digest": "sha256:63089847f8875a7cffa3e9d9b3ac638d643261d66b87caf5bec4d57fb25a9acc",
+  "results": [
+    {
+      "id": "conversation-list-state",
+      "result": "Error",
+      "discovered": 0,
+      "passed": 0,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 0
+    },
+    {
+      "id": "conversation-thread-state",
+      "result": "Error",
+      "discovered": 0,
+      "passed": 0,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 0
+    },
+    {
+      "id": "fixture-app",
+      "result": "Error",
+      "discovered": 0,
+      "passed": 0,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 0
+    },
+    {
+      "id": "fixture-workspace",
+      "result": "Error",
+      "discovered": 0,
+      "passed": 0,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 0
+    }
+  ]
+}
