@@ -149,6 +149,11 @@ expectRule('scripts/evidence/providers/pr.mjs', `
   }
 `, 'issue-routing');
 
+expectRule('scripts/evidence/providers/map.mjs', `
+  const collectors = { 2917: collectQualityCost, 4533: collectSecretRouting };
+  return collectors[query.issue_number]();
+`, 'issue-routing');
+
 expectRule('scripts/evidence/providers/switch.mjs', `
   switch (query.issue_number) { case 3001: return collectQwen(query); }
 `, 'issue-routing');

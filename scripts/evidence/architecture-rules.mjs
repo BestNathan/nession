@@ -45,6 +45,9 @@ const ISSUE_CONDITION = /\bissue(?:Number|_number|number)?\b\s*(?:===|!==|==|!=)
 const ISSUE_SWITCH = /\bswitch\s*\(\s*(?:[A-Za-z_$][\w$]*\.)?issue(?:Number|_number|number)?\s*\)/;
 const ISSUE_MEMBERSHIP = /\bissues\s*\.\s*(?:includes|indexOf|some|find)\s*\(/;
 const ISSUE_ALLOWLIST = /\b(?:issue|issues|issueNumbers)\s*[:=]\s*\[[^\]]*\d{3,5}/;
+// A numeric-key map is another way to route collection by Issue ID without an
+// explicit equality/allowlist expression.
+const ISSUE_KEY_MAP = /[{,]\s*\d{3,5}\s*:\s*(?:['"`]|function\b|async\b|[A-Za-z_$])/;
 
 const LEGACY_ENVELOPE_MARKERS = [
   'legacy.ci-evidence-envelope',
@@ -106,6 +109,7 @@ function scanIssueRouting(file, text, violations) {
     [ISSUE_SWITCH, 'Issue number switch selects collection behavior'],
     [ISSUE_MEMBERSHIP, 'Issue membership check selects collection behavior'],
     [ISSUE_ALLOWLIST, 'Issue allowlist selects collection behavior'],
+    [ISSUE_KEY_MAP, 'numeric-key map selects collection behavior'],
   ]) {
     const match = regex.exec(text);
     if (match) {
