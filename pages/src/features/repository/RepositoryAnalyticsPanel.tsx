@@ -33,6 +33,7 @@ export function RepositoryAnalyticsPanel({analytics}: {analytics: RepositoryAnal
   const [dimension,setDimension]=useState<Dimension>('language');
   const [selected,setSelected]=useState('');
   const [period,setPeriod]=useState(30);
+  const earliest=analytics.days[0]?.date ?? '';
   const latest=analytics.days.at(-1);
   const day=analytics.days.find(d=>d.date===selected)??latest;
   // Window is in calendar days, not number of observed records.
@@ -41,7 +42,7 @@ export function RepositoryAnalyticsPanel({analytics}: {analytics: RepositoryAnal
   const history=latest?Array.from({length:period},(_,i)=>{
     const date=new Date(lastDate-(period-1-i)*86400000).toISOString().slice(0,10);
     return {date,day:byDate.get(date)};
-  }).filter(x=>x.date>=analytics.days[0].date):[];
+  }).filter(x=>x.date>=earliest):[];
   return <Section kicker="REPOSITORY ANALYTICS" title="Daily repository analytics" hint="Git inventory and semantic preview · UTC+8">
     {analytics.status==='unavailable'||!day ? <Hint>Daily repository analytics unavailable.</Hint> : <>
       <Hint>Partial measurements · reconstructed history, not observed ref updates. Metrics SHA: {analytics.metrics_sha}</Hint>
