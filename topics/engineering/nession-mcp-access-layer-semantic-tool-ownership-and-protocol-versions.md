@@ -1,12 +1,12 @@
 ---
 title: "Nession MCP access layer semantic tool ownership and protocol versions"
-description: "Server/Agent business Tools plus extension-contributed capabilities behind a flat startup registry, one source-pinned canonical contract per public Tool evaluated per target, bounded resource-first Agent routing, verified product-Skill publication, and dual-era MCP 2026-07-28 / 2025-03-26 hosting"
+description: "Server/Agent business Tools plus extension-contributed capabilities behind a flat startup registry, one source-pinned canonical contract per public Tool evaluated per target, bounded resource-first Agent routing, verified product-Skill publication, typed multimodal Session capture/input with native image content, and dual-era MCP 2026-07-28 / 2025-03-26 hosting"
 topic: engineering
 categories: ["architecture", "protocol", "agent", "integration", "ownership"]
 status: verified
 created_at: 2026-11-11T13:15:17Z
-updated_at: 2026-12-01T17:48:55Z
-sources: ["https://github.com/BestNathan/nession/issues/3264", "https://github.com/BestNathan/nession/pull/3289", "https://github.com/BestNathan/nession/blob/a571cbc810e9ed6f9c3633ce4f0c0c02c70cefa6/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/a571cbc810e9ed6f9c3633ce4f0c0c02c70cefa6/crates/nession-mcp/src/tools/mod.rs", "https://github.com/BestNathan/nession/blob/2909dcbb0ad65c9e9bff4c874a36f2a8de29918f/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/pull/3493", "https://github.com/BestNathan/nession/blob/e5284b019fd8d4b0206361dd53d206042a35bcc2/docs/architecture/claude-code-mcp.md", "https://github.com/BestNathan/nession/issues/4767", "https://github.com/BestNathan/nession/pull/4769", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-mcp/src/distributed.rs", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-protocol/src/contracts/mcp/v1.rs", "https://github.com/BestNathan/nession/issues/4768", "https://github.com/BestNathan/nession/pull/4770", "https://github.com/BestNathan/nession/blob/a5d353e8739fc99f2e9d6213f0569ee791d6c8b1/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/issues/4729", "https://github.com/BestNathan/nession/pull/4805", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/issues/4825", "https://github.com/BestNathan/nession/pull/4849", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-mcp/src/canonical.rs", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-mcp/catalog/mcp-owner-contracts.v1.json", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-mcp/src/distributed.rs", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-server/src/server/extension_tools.rs", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-protocol/src/contracts/mcp/v1.rs"]
+updated_at: 2026-12-02T03:40:00Z
+sources: ["https://github.com/BestNathan/nession/issues/3264", "https://github.com/BestNathan/nession/pull/3289", "https://github.com/BestNathan/nession/blob/a571cbc810e9ed6f9c3633ce4f0c0c02c70cefa6/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/a571cbc810e9ed6f9c3633ce4f0c0c02c70cefa6/crates/nession-mcp/src/tools/mod.rs", "https://github.com/BestNathan/nession/blob/2909dcbb0ad65c9e9bff4c874a36f2a8de29918f/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/pull/3493", "https://github.com/BestNathan/nession/blob/e5284b019fd8d4b0206361dd53d206042a35bcc2/docs/architecture/claude-code-mcp.md", "https://github.com/BestNathan/nession/issues/4767", "https://github.com/BestNathan/nession/pull/4769", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-mcp/src/distributed.rs", "https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-protocol/src/contracts/mcp/v1.rs", "https://github.com/BestNathan/nession/issues/4768", "https://github.com/BestNathan/nession/pull/4770", "https://github.com/BestNathan/nession/blob/a5d353e8739fc99f2e9d6213f0569ee791d6c8b1/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/issues/4729", "https://github.com/BestNathan/nession/pull/4805", "https://github.com/BestNathan/nession/blob/6bb97543747a0aec7d2574de448523ec186d4202/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/issues/4825", "https://github.com/BestNathan/nession/pull/4849", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-mcp/src/canonical.rs", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-mcp/catalog/mcp-owner-contracts.v1.json", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-mcp/src/distributed.rs", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-server/src/server/extension_tools.rs", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-protocol/src/contracts/mcp/v1.rs", "https://github.com/BestNathan/nession/issues/4860", "https://github.com/BestNathan/nession/pull/4866", "https://github.com/BestNathan/nession/blob/6f83473fa5c16d2a26a8485cf8664b45ade67059/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/6f83473fa5c16d2a26a8485cf8664b45ade67059/crates/nession-mcp/src/tool.rs", "https://github.com/BestNathan/nession/blob/6f83473fa5c16d2a26a8485cf8664b45ade67059/crates/nession-agent/src/session/capture/mod.rs", "https://github.com/BestNathan/nession/blob/6f83473fa5c16d2a26a8485cf8664b45ade67059/crates/nession-agent/src/session/scoped_input.rs", "https://github.com/BestNathan/nession/blob/6f83473fa5c16d2a26a8485cf8664b45ade67059/crates/nession-common/src/logging.rs"]
 ---
 
 # Nession MCP access layer semantic tool ownership and protocol versions
@@ -19,7 +19,8 @@ Tool is the owner of the authoritative state or action, independent of where
 the endpoint runs or how a request routes.
 
 - **Catalog:** the Server/Agent business Tools (seventeen at the #3264
-  baseline) plus explicitly composed Extension contributions. `tools/list` and
+  baseline, nineteen with the #4860 Session capture/input pair) plus explicitly
+  composed Extension contributions. `tools/list` and
   the validated manifest are authoritative; documentation does not fix the
   count. Per-Agent contributed Tools require an explicit non-empty `agent_id`.
   A read Tool may instead declare `routing: resource_search` or
@@ -87,6 +88,30 @@ the endpoint runs or how a request routes.
   creation-time context, not authority; a requested parent missing from the
   Agent-confirmed reply is a readback-before-retry partial outcome. No new Tool
   or CLI command is introduced.
+- **Session observation and input (#4860):** two Agent-owned Tools expose the
+  existing terminal without creating a second terminal authority.
+  `nession_agent_session_capture` requires `agent_id`, `name` and the
+  caller-observed `expected_instance_id` and serves `mode: text | image | both`
+  (default `text`) from one immutable active-pane snapshot. `image` and `both`
+  return a native MCP `ImageContent` PNG rendered deterministically from the
+  styled grid; `structuredContent` carries only typed metadata and never base64.
+  Capture is a read-only Observer — no attach, lease acquisition or resize — and
+  bounded `history_lines` is text-only, dropped oldest-first at a row boundary
+  rather than cropping the visible screen. `nession_agent_session_input` writes
+  an ordered literal-text and allowlisted-key batch through the existing Session
+  writer under the ControlLease. A competing controller is refused by default;
+  `take_control=true` uses the canonical acquisition and fences the previous
+  generation. Without an attached Web client the Agent temporarily attaches at
+  the observed geometry and releases only its own lease generation. `applied`
+  means the bytes reached the PTY, never that a command ran. Both Tools use a
+  typed `ToolReply` envelope: legacy value replies keep their text and
+  structured shape, and a native image is appended as a content block while
+  `structuredContent` remains the declared outputSchema value. The Server relay
+  owns `server.session.capture` / `server.session.input`; Agent-embedded and
+  direct standalone hosts use `agent.session.capture` /
+  `agent.session.input`. An unsupported target is an explicit `unavailable`, not
+  a local fallback. The shipped logging filter caps the `rmcp` SDK target at
+  INFO so Tool payloads never enter diagnostics.
 - **Protocol:** the endpoint is dual-era and claims exactly two revisions.
   `2026-07-28` is stateless: `server/discover`, per-request `_meta` version and
   client identity, `MCP-Protocol-Version` / `Mcp-Method` / `Mcp-Name`
@@ -140,6 +165,19 @@ The Session authority used by the Agent-owned Tools is described by
 both the Server and MCP route Session work to the owning Agent rather than
 creating a second authority. The bearer each host verifies is described by
 [Endpoint-owned Server and Agent tokens](endpoint-owned-server-and-agent-tokens.md).
+
+#4860 (PR #4866, exact head `6f83473fa`) added the two Agent-owned Session
+Tools and the typed multimodal result boundary. They reuse the existing Agent
+Session runtime, ControlLease generations and durable tmux instance fencing
+rather than opening a private tmux path; real private-tmux tests prove text
+normalization, bounded and alternate-screen history, PNG/text snapshot
+agreement, explicit Enter, invalid-batch refusal, stale-incarnation conflict
+and competing-controller handoff/fencing. A cross-host wire test exercises the
+Server-embedded, Agent-embedded, Server-routed standalone and explicit
+direct-Agent standalone clients, including native image content and the
+diagnostics cap. Its source-aligned SC-06 staging Case
+(`e2e/acceptance/cases/4860/SC-06/`) runs that proof at the exact merged staging
+SHA.
 
 The product-Skill cognitive surface (`skills/list`, `skills/get` and file reads
 from `2026-07-28` up) and the verified package distribution that feeds every

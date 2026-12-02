@@ -1290,3 +1290,10 @@
 - Categories: architecture, protocol, agent, web, security, session, ownership
 - Reason: Record #4800 Agent-owned immutable Environment Baseline, typed shell provenance, non-secret env-baseline.json metadata, single pre-binding assembler/restoration boundary, pre-start tmux -e/-r isolation contract, and dynamic zsh ZDOTDIR parity merged to staging at e9b30ee664d207e4d0a08447bfe0303cb3814c8e (PR #4850)
 - Source: https://github.com/BestNathan/nession/issues/4800
+
+## 2026-12-02T03:40:00Z | update | Nession MCP access layer semantic tool ownership and protocol versions
+- Path: topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, integration, ownership
+- Reason: Record #4860's two Agent-owned Session capture/input Tools, typed ToolReply multimodal boundary with native MCP ImageContent, read-only snapshot and ControlLease-scoped input authority, host routing, and the rmcp diagnostics cap at PR #4866 exact head 6f83473fa
+- Source: https://github.com/BestNathan/nession/issues/4860
