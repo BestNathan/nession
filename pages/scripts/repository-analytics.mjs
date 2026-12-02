@@ -1,64 +1,6 @@
-import { execFileSync } from 'node:child_process';
-import { payloadDigest } from '../../scripts/repository-analytics/snapshot.mjs';
-import { dayWindow } from '../../scripts/repository-analytics/history.mjs';
-
-const SHA = /^[0-9a-f]{40}$/;
-const SERIES = ['semantic-history-preview-v1', 'inventory-history-preview-v1'];
-const LANGUAGES = new Set(['Rust','TypeScript','TSX','JavaScript','JSX','Shell','Python','SQL','CSS','SCSS','HTML','JSON','YAML','TOML','Markdown','MDX','Dockerfile','unknown']);
-const PURPOSES = new Set(['product','test','gate','automation','ci_cd','deployment','pages','knowledge','skills','tooling','configuration','other','unclassified']);
-const MODULES = new Set(['root','crates','web','pages','e2e','scripts','gates','automation','deploy','docs','design','skills','.github','.agents','.claude','unknown']);
-const COUNTS = ['physical','code','comment_only','blank','unknown','inline_comment'];
-const count = n => Number.isSafeInteger(n) && n >= 0;
-const require = (ok, what) => { if (!ok) throw Error('repository analytics: ' + what); };
-const validDate = d => typeof d === 'string' && dayWindow(d).date === d;
-const sum = (a,k) => a.reduce((n,x)=>n+x[k],0);
-const lineCounts = row => {
-  require(row && COUNTS.every(k=>count(row[k])), 'invalid line counters');
-  require(row.physical === row.code+row.comment_only+row.blank+row.unknown && row.inline_comment <= row.code, 'line partition mismatch');
-  return Object.fromEntries(COUNTS.map(k=>[k,row[k]]));
-};
-function dimension(rows, field, normalize) {
-  const groups = new Map();
-  for (const row of rows) {
-    const name=normalize(row[field]);
-    if (!groups.has(name)) groups.set(name,{name,...Object.fromEntries(COUNTS.map(k=>[k,0]))});
-    const item=groups.get(name);
-    for(const k of COUNTS) item[k]+=row[k];
-  }
-  return [...groups.values()].sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0);
-}
-const moduleName = value => typeof value==='string' && /^crates\/nession-[a-z0-9-]{1,48}$/.test(value) ? value : MODULES.has(value) ? value : 'other';
-
-export function projectDailyRecord(record, expectedDate, expectedSeries) {
-  const p=record?.payload;
-  require(p?.schema_version===1 && SERIES.includes(p.series) && p.series===expectedSeries && p.date===expectedDate && validDate(p.date), 'record identity mismatch');
-  require(p.timezone==='Asia/Shanghai' && p.cutoff===new Date(dayWindow(p.date).end).toISOString(), 'day cutoff mismatch');
-  require(record.sha256===payloadDigest(p), 'payload digest mismatch');
-  require(['partial','unavailable','not_applicable'].includes(p.quality?.status), 'unsupported record status');
-  const result={date:p.date,status:p.quality.status,commit:null,physical:null,files:null,blank:null,additions:null,deletions:null,churn:null,semantic:null};
-  if(p.quality.status!=='partial'){
-    require(p.source===null && p.stock===null && p.flow===null,'unavailable day carries measurements');
-    return result;
-  }
-  require(p.provenance==='reconstructed' && SHA.test(p.source?.commit??'') && SHA.test(p.source?.tree??''),'invalid source identity');
-  const s=p.stock, f=p.flow;
-  require(s && ['physical_lines','tracked_entries','blank_lines'].every(k=>count(s[k])) && s.blank_lines<=s.physical_lines, 'invalid inventory');
-  require(f && ['additions','deletions','churn'].every(k=>count(f[k])) && f.churn===f.additions+f.deletions && f.semantics==='git-first-parent-physical-numstat-v1','invalid physical flow');
-  Object.assign(result,{commit:p.source.commit,physical:s.physical_lines,files:s.tracked_entries,blank:s.blank_lines,additions:f.additions,deletions:f.deletions,churn:f.churn});
-  if(expectedSeries===SERIES[0]){
-    const semantic=s.semantic;
-    require(semantic?.version==='semantic-preview-v1' && Array.isArray(semantic.groups) && semantic.groups.length<=4096,'invalid semantic groups');
-    const total=lineCounts(semantic.total);
-    require(total.physical===result.physical && total.blank===result.blank,'semantic inventory mismatch');
-    const rows=semantic.groups.map(g=>{
-      require(LANGUAGES.has(g.language)&&PURPOSES.has(g.purpose),'invalid semantic category');
-      return {language:g.language,purpose:g.purpose,module:moduleName(g.module),...lineCounts(g)};
-    });
-    require(COUNTS.every(k=>sum(rows,k)===total[k]),'semantic group mismatch');
-    result.semantic={total,language:dimension(rows,'language',x=>x),purpose:dimension(rows,'purpose',x=>x),module:dimension(rows,'module',x=>x)};
-  } else require(s.semantic===undefined,'semantic data in inventory series');
-  return result;
-}
+import {execFileSync} from 'node:child_process';
+import {SHA,SERIES,LANGUAGES,PURPOSES,COUNTS,count,require,validDate,sum,lineCounts,moduleName,validateStoredRecord,projectDailyRecord} from '../../scripts/repository-analytics/record.mjs';
+export {projectDailyRecord};
 
 export function validateAnalyticsProjection(value, expectedSha) {
   require(value?.schema_version===1 && ['partial','unavailable'].includes(value.status),'invalid public status');
@@ -119,8 +61,7 @@ export function loadRepositoryAnalytics(root, sha) {
   const series=SERIES.find(s=>files.some(f=>f.series===s));
   if(!series)return unavailable;
   const selected=files.filter(f=>f.series===series).sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:0).slice(-90);
-  // Publish bounded daily history; full dimension details are needed only
-  // for the latest measured day in this preview schema.
-  const days=selected.map(f=>projectDailyRecord(JSON.parse(git(['cat-file','blob',f.oid]).toString('utf8')),f.date,series));
+  // Publish bounded daily history, keeping dimensions attached to their day.
+  const days=selected.map(f=>validateStoredRecord(git(['cat-file','blob',f.oid]),'repository/daily/'+f.date.replaceAll('-','/')+'/'+series+'.json'));
   return validateAnalyticsProjection({schema_version:1,status:'partial',metrics_sha:sha,series,days},sha);
 }
