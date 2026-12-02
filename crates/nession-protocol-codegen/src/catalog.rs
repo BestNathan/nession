@@ -1834,6 +1834,106 @@ wires: &["agent.session.capture-preview"],
                 schema_of::<nession_protocol::contracts::session::v1::SessionCapturePreviewResponse>,
             )),
         },
+        // Agent-owned terminal capture and input (#4860). The Server relay
+        // units are Nession-owned typed contracts because the Server validates
+        // the Agent's answer into them before forwarding; the direct Agent
+        // units are the same capability addressed by a bare Session name.
+        Unit {
+            owner: "core",
+            id: "server.session.capture",
+            version: 1,
+            wires: &["server.session.capture"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::ClientSessionCapturePayload>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::WebSessionCaptureResponse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureResponse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureMode>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureCursor>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureText>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureImage>(cfg),
+            ],
+            request: Some((
+                "SessionCaptureCall",
+                nession_protocol::contracts::session::v1::ClientSessionCapturePayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::ClientSessionCapturePayload>,
+            )),
+            response: Some((
+                "SessionCaptureReply",
+                nession_protocol::contracts::session::v1::WebSessionCaptureResponse::inline,
+                schema_of::<nession_protocol::contracts::session::v1::WebSessionCaptureResponse>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.session.capture",
+            version: 1,
+            wires: &["agent.session.capture"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::SessionCapturePayload>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureResponse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureMode>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureCursor>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureText>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionCaptureImage>(cfg),
+            ],
+            request: Some((
+                "SessionCaptureCall",
+                nession_protocol::contracts::session::v1::SessionCapturePayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::SessionCapturePayload>,
+            )),
+            response: Some((
+                "SessionCaptureReply",
+                nession_protocol::contracts::session::v1::SessionCaptureResponse::inline,
+                schema_of::<nession_protocol::contracts::session::v1::SessionCaptureResponse>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.session.input",
+            version: 1,
+            wires: &["server.session.input"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::ClientSessionInputPayload>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::WebSessionInputResponse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionInputResponse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionInputAction>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionInputKey>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionInputDelivery>(cfg),
+            ],
+            request: Some((
+                "SessionInputCall",
+                nession_protocol::contracts::session::v1::ClientSessionInputPayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::ClientSessionInputPayload>,
+            )),
+            response: Some((
+                "SessionInputReply",
+                nession_protocol::contracts::session::v1::WebSessionInputResponse::inline,
+                schema_of::<nession_protocol::contracts::session::v1::WebSessionInputResponse>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.session.input",
+            version: 1,
+            wires: &["agent.session.input"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::SessionInputPayload>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionInputResponse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionInputAction>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionInputKey>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionInputDelivery>(cfg),
+            ],
+            request: Some((
+                "SessionInputCall",
+                nession_protocol::contracts::session::v1::SessionInputPayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::SessionInputPayload>,
+            )),
+            response: Some((
+                "SessionInputReply",
+                nession_protocol::contracts::session::v1::SessionInputResponse::inline,
+                schema_of::<nession_protocol::contracts::session::v1::SessionInputResponse>,
+            )),
+        },
         Unit {
             owner: "core",
             id: "server.session.processes",

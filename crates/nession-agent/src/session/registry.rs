@@ -37,7 +37,7 @@ use super::terminal::runtime::{
     accept_output_ack, accept_output_progress, build_terminal_resume_response,
     client_attach_response, close, fan_out_peers, fan_out_recorded_resize, new_output_ack,
     subscribe_at_stream_cut, write_input, AtomicOutputPrefix, AttachedSession,
-    OutputProgressOutcome, SessionMap, SessionMapLock, SessionPeer, SubscriberEvent,
+    OutputProgressOutcome, SessionMap, SessionMapLock, SessionPeer, SharedBackend, SubscriberEvent,
     SUBSCRIBER_QUEUE_SLOTS,
 };
 
@@ -108,6 +108,7 @@ impl SessionRegistry {
             backend: Arc::new(tokio::sync::Mutex::new(backend)),
             terminal_cols,
             peers: vec![first_peer],
+            scoped_participants: Vec::new(),
             control,
             stream,
             input: SessionInputState::new(),
@@ -289,6 +290,214 @@ impl SessionRegistry {
         true
     }
 
+    // ── Scoped (MCP) participants (#4860) ───────────────────────────────────
+
+    /// Install a runtime created for one scoped input batch when no Web
+    /// attachment exists.
+    ///
+    /// Fails if a Web attach won the race between the caller's check and this
+    /// insertion; the caller then closes its unused backend and takes the
+    /// existing-runtime path. The temporary runtime starts with the scoped
+    /// identity as the ControlLease holder, so the batch has explicit
+    /// authority from its first byte and no Web client was displaced.
+    pub(crate) fn insert_scoped(
+        &self,
+        session_name: &str,
+        backend: Box<dyn TmuxSession>,
+        terminal_cols: u16,
+        identity: &str,
+    ) -> Result<ScopedLease, ScopedInsertRejected> {
+        let mut guard = self.lock();
+        if guard.contains_key(session_name) {
+            return Err(ScopedInsertRejected::Busy(backend));
+        }
+        let mut control = SessionControlState::new();
+        let generation = control.ensure_controller(identity, None);
+        let backend = Arc::new(tokio::sync::Mutex::new(backend));
+        let stream = SessionStreamState::new();
+        let stream_epoch = stream.epoch;
+        guard.insert(
+            session_name.to_string(),
+            AttachedSession {
+                backend: Arc::clone(&backend),
+                terminal_cols,
+                peers: Vec::new(),
+                scoped_participants: vec![identity.to_string()],
+                control,
+                stream,
+                input: SessionInputState::new(),
+            },
+        );
+        Ok(ScopedLease {
+            session_name: session_name.to_string(),
+            identity: identity.to_string(),
+            generation,
+            acquired: true,
+            backend,
+            stream_epoch,
+        })
+    }
+
+    /// Join one Session's runtime as a scoped participant and establish the
+    /// ControlLease it will use.
+    ///
+    /// Default behaviour refuses a lease held by a Web controller; explicit
+    /// `take_control` takes it through [`SessionControlState::acquire`], which
+    /// advances the generation and fences the previous holder exactly as an
+    /// explicit Web takeover does. A participant that did not acquire leaves
+    /// the previous generation alone.
+    ///
+    /// Synchronous on purpose: the participant is installed here and the
+    /// caller constructs its cancellation guard immediately afterwards, before
+    /// the first await, so a dropped request cannot leave the participant or
+    /// the lease behind. The control-change announcement is returned and
+    /// awaited by the caller.
+    pub(crate) fn begin_scoped(
+        &self,
+        session_name: &str,
+        identity: &str,
+        take_control: bool,
+    ) -> Result<ScopedBegin, ScopedLeaseError> {
+        let mut guard = self.lock();
+        let Some(session) = guard.get_mut(session_name) else {
+            return Err(ScopedLeaseError::NotAttached);
+        };
+        let holder = session.control.holder_identity().map(str::to_string);
+        let acquired;
+        let generation;
+        match holder.as_deref() {
+            Some(current) if current == identity => {
+                generation = session.control.generation;
+                acquired = false;
+            }
+            Some(_) if !take_control => {
+                return Err(ScopedLeaseError::ControlHeld {
+                    controller_client_id: session.control.controller_client_id.clone(),
+                    controller_subscription_id: session.control.controller_subscription_id.clone(),
+                });
+            }
+            _ => {
+                generation = session.control.acquire(identity, None);
+                acquired = true;
+            }
+        }
+        if !session.scoped_participants.iter().any(|p| p == identity) {
+            session.scoped_participants.push(identity.to_string());
+        }
+        let notice = acquired.then(|| {
+            (
+                session.peers.clone(),
+                control_changed(session_name, &session.control),
+            )
+        });
+        Ok(ScopedBegin {
+            notice,
+            lease: ScopedLease {
+                session_name: session_name.to_string(),
+                identity: identity.to_string(),
+                generation,
+                acquired,
+                backend: Arc::clone(&session.backend),
+                stream_epoch: session.stream.epoch,
+            },
+        })
+    }
+
+    /// Write one scoped batch through the Session's authoritative backend.
+    ///
+    /// The lease is re-checked immediately before the write: a takeover that
+    /// somehow reached the map between begin and write fences these bytes
+    /// rather than letting them ride the previous generation.
+    pub(crate) async fn write_scoped(
+        &self,
+        lease: &ScopedLease,
+        data: &[u8],
+    ) -> Result<(), ScopedWriteError> {
+        {
+            let guard = self.lock();
+            let Some(session) = guard.get(&lease.session_name) else {
+                return Err(ScopedWriteError::StateChanged);
+            };
+            if session.stream.epoch != lease.stream_epoch {
+                return Err(ScopedWriteError::StateChanged);
+            }
+            if !session
+                .control
+                .authorize_mutation(&lease.identity, Some(lease.generation))
+            {
+                return Err(ScopedWriteError::ControlLost);
+            }
+        }
+        write_input(&lease.backend, data)
+            .await
+            .map_err(ScopedWriteError::Write)
+    }
+
+    /// Release one scoped participant and everything this batch acquired.
+    ///
+    /// Releases the lease only when this batch acquired it **and** the
+    /// generation is still the one it took; a takeover that superseded it is
+    /// never restored. The attachment is returned when no peer and no
+    /// participant remains, so the caller closes it outside every lock.
+    pub(crate) async fn end_scoped(&self, lease: ScopedLease) -> Option<AttachedSession> {
+        let finish = self.finish_scoped(lease);
+        deliver_control_notice(finish.notice).await;
+        finish.removed
+    }
+
+    /// Cancellation-safe cleanup used by the batch's drop guard.
+    ///
+    /// The registry state is restored synchronously; a control-change notice
+    /// is delivered on a spawned task when a runtime exists. Any attachment
+    /// this leaves empty is dropped here, and each backend's own `Drop` is the
+    /// documented last-resort detach.
+    pub(crate) fn abandon_scoped(&self, lease: ScopedLease) {
+        let finish = self.finish_scoped(lease);
+        if let Some((peers, changed)) = finish.notice {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    notify_control_changed(&peers, changed).await;
+                });
+            }
+        }
+        drop(finish.removed);
+    }
+
+    fn finish_scoped(&self, lease: ScopedLease) -> ScopedFinish {
+        let (removed, notice) = {
+            let mut guard = self.lock();
+            let Some(session) = guard.get_mut(&lease.session_name) else {
+                return ScopedFinish::default();
+            };
+            let before = session.control.holder_identity().map(str::to_string);
+            if lease.acquired
+                && session.control.holder_identity() == Some(lease.identity.as_str())
+                && session.control.generation == lease.generation
+            {
+                // The canonical release: clear the holder, keep the
+                // generation. A superseding takeover is never undone.
+                session.control.release_if_holder(&lease.identity);
+            }
+            session
+                .scoped_participants
+                .retain(|participant| participant != &lease.identity);
+            let notice = (before.as_deref() != session.control.holder_identity()).then(|| {
+                (
+                    session.peers.clone(),
+                    control_changed(&lease.session_name, &session.control),
+                )
+            });
+            let empty = session.peers.is_empty() && session.scoped_participants.is_empty();
+            let removed = if empty {
+                guard.remove(&lease.session_name)
+            } else {
+                None
+            };
+            (removed, notice)
+        };
+        ScopedFinish { removed, notice }
+    }
+
     /// Close every attached backend. Process shutdown must not leave tmux
     /// clients behind; the tmux Sessions themselves persist by design.
     pub(crate) async fn shutdown(&self) {
@@ -375,7 +584,7 @@ impl SessionRegistry {
                         control_changed(name, &session.control),
                     ));
                 }
-                if session.peers.is_empty() {
+                if session.peers.is_empty() && session.scoped_participants.is_empty() {
                     empty.push(name.clone());
                 }
             }
@@ -429,7 +638,7 @@ impl SessionRegistry {
                         control_changed(session_name, &session.control),
                     )
                 });
-            let removed = if session.peers.is_empty() {
+            let removed = if session.peers.is_empty() && session.scoped_participants.is_empty() {
                 guard.remove(session_name)
             } else {
                 None
@@ -977,6 +1186,77 @@ pub(crate) enum ControlAcquireRejected {
     NotAttached,
     /// The client is not a subscriber of the Session.
     ClientNotAttached,
+}
+
+/// One scoped participant's established authority over a Session (#4860).
+pub(crate) struct ScopedLease {
+    pub(crate) session_name: String,
+    pub(crate) identity: String,
+    /// The generation this batch writes under.
+    pub(crate) generation: u64,
+    /// Whether this batch is the one that took the lease (and therefore the
+    /// one that releases it). A batch that joined a runtime it created itself
+    /// may still hold the lease from insertion; `acquired` is false then
+    /// because removing the whole runtime is the cleanup.
+    pub(crate) acquired: bool,
+    pub(crate) backend: SharedBackend,
+    /// The stream incarnation the batch joined.
+    pub(crate) stream_epoch: u64,
+}
+
+/// The result of joining a runtime as a scoped participant.
+pub(crate) struct ScopedBegin {
+    pub(crate) lease: ScopedLease,
+    /// A lease change every peer must hear about, delivered after the lock.
+    pub(crate) notice: Option<ControlNotice>,
+}
+
+/// A lease-change announcement and its recipients.
+pub(crate) type ControlNotice = (Vec<SessionPeer>, TerminalControlChangedPayload);
+
+/// Deliver a lease-change notice to the Session's peers.
+pub(crate) async fn deliver_control_notice(notice: Option<ControlNotice>) {
+    if let Some((peers, changed)) = notice {
+        notify_control_changed(&peers, changed).await;
+    }
+}
+
+/// Why a scoped runtime could not be installed.
+pub(crate) enum ScopedInsertRejected {
+    /// A Web attach owns the name; the caller must use that runtime. The
+    /// unused backend is returned so the caller closes it instead of dropping
+    /// an attached tmux client's ownership on the floor.
+    Busy(Box<dyn TmuxSession>),
+}
+
+/// Why a scoped batch could not join or write.
+#[derive(Debug)]
+pub(crate) enum ScopedLeaseError {
+    /// The Session has no attachment in this Agent.
+    NotAttached,
+    /// A controller holds the lease and `take_control` was not requested.
+    ControlHeld {
+        controller_client_id: Option<String>,
+        controller_subscription_id: Option<String>,
+    },
+}
+
+/// Why one scoped write was refused.
+#[derive(Debug)]
+pub(crate) enum ScopedWriteError {
+    /// The Session or its stream incarnation was replaced.
+    StateChanged,
+    /// The lease moved to another generation after this batch joined.
+    ControlLost,
+    /// The backend write failed. Whether a prefix reached the PTY is not
+    /// provable from this error, so the caller reports delivery-unknown.
+    Write(anyhow::Error),
+}
+
+#[derive(Default)]
+struct ScopedFinish {
+    removed: Option<AttachedSession>,
+    notice: Option<ControlNotice>,
 }
 
 /// The control level every peer receives after the lease moved.

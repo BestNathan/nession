@@ -8360,6 +8360,7 @@ mod tests {
                     backend: Arc::clone(&backend),
                     terminal_cols: 80,
                     peers: vec![peer],
+                    scoped_participants: Vec::new(),
                     control,
                     stream: session_terminal::SessionStreamState::new(),
                     input: session_terminal::SessionInputState::new(),
