@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "4a07644b440a5018852f9c2cbf99b5cca6a49c956ecbb82b078051ff8aad2bb5",
+  "run_id": 46868964370,
+  "run_attempt": 1,
+  "issue": 4873,
+  "criterion": "SC-02",
+  "criterion_text": "In isolated staging Server+Agent+tmux with a pinned genuine AGY binary, normal Session launches unmodified agy via ordinary PATH/argv; process/user/cwd/ENV/instance and version are observed, unavailable CLI does not prevent Session creation, two same-cwd Sessions cannot misbind, reconnect/exit/recreate and unsupported hooks produce truthful states. Use isolated uncredentialed paths where possible; any authenticated native hook sample must be obtained only via an approved permitted native execution/evidence lane. No authentication-reuse requirement.",
+  "stage": "staging",
+  "target_sha": "3be70078698abde37813e68a331678bbe3b0c89d",
+  "contract_sha256": "fd688bdacff340583d09796fd033b29288149be01265003ce83bc5dba1d7d3a6",
+  "case_revision": "3be70078698abde37813e68a331678bbe3b0c89d",
+  "case_tree_sha": "d99eec1de3a0bb1919a75e1e683c05a35291e3b3",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pending",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-02T11:17:11.074Z",
+  "finished_at": "2026-12-02T11:18:03.591Z",
+  "duration_ms": 52516,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pending",
+      "summary": "Uncredentialed AGY runtime/binding/same-cwd isolation tests passed on 3be70078698abde37813e68a331678bbe3b0c89d; live genuine `agy` binary probe is Pending because `agy` is not installed on this runner.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA 3be70078698abde37813e68a331678bbe3b0c89d: nession-agy compat/process/binding unit tests and p0_p1_contracts proved absent/unobservable Session PATH never falls back to Agent daemon PATH, two same-cwd Sessions cannot misbind, Stop maps to Idle (not exit), and foreign instance/PID reuse fails closed"
+        },
+        {
+          "type": "blocked",
+          "value": "No pinned genuine `agy` binary is installed on this staging runner; live unmodified `agy` execution inside isolated Server+Agent+tmux remains Pending until a runner with a pinned genuine `agy` binary executes this Case"
+        }
+      ],
+      "duration_ms": 45966,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46868964370,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "3be70078698abde37813e68a331678bbe3b0c89d",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46868964370",
+    "record_path": "runs/2026-12-02/46868964370-1/4873/SC-02.json",
+    "source_result_sha256": "8d2117c9cf16bbd3a1c4d94145ff44487e0ac53054b3056634cf7c725a85e50a"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46868964370-1",
+    "sha256": "8d2117c9cf16bbd3a1c4d94145ff44487e0ac53054b3056634cf7c725a85e50a",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46868964370",
+    "durability": "time-limited; object archival not configured"
+  }
+}

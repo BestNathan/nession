@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "feaeb606f3238e7b80230352940e1848e12093027592137f43429c0d0a44a7a5",
+  "run_id": 46868964370,
+  "run_attempt": 1,
+  "issue": 4873,
+  "criterion": "SC-05",
+  "criterion_text": "In isolated staging native runtime Case, verify supported ACP capabilities and explicitly probe TUI/ACP ownership and recovery using the pinned binary; unsupported/ambiguous co-presence cannot issue a mutation. Verify stale/foreign/busy conflicting operation refusals, no duplicate submission or automatic approval, truthful cancellation/timeout/disconnect; record actual supported/unsupported matrix, with credential-dependent native interaction paths Pending until a permitted isolated execution lane is approved (not an auth integration requirement). Do not promote unverified control features.",
+  "stage": "staging",
+  "target_sha": "3be70078698abde37813e68a331678bbe3b0c89d",
+  "contract_sha256": "fd688bdacff340583d09796fd033b29288149be01265003ce83bc5dba1d7d3a6",
+  "case_revision": "3be70078698abde37813e68a331678bbe3b0c89d",
+  "case_tree_sha": "2437c17ec3a174905bf8dfe932c2cb46d9d79f45",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pending",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-02T11:18:03.592Z",
+  "finished_at": "2026-12-02T11:18:51.281Z",
+  "duration_ms": 47689,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pending",
+      "summary": "ACP capability parser and fail-closed TUI/ACP ownership fence verified on 3be70078698abde37813e68a331678bbe3b0c89d; live genuine `agy acp` probe is Pending because `agy` is not installed on this runner.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA 3be70078698abde37813e68a331678bbe3b0c89d: nession-agy acp::tests proved ACP initialize capability parsing (zero auth surface) and fail-closed TUI/ACP ownership fence (BlockedNativeTuiLive, BlockedForeignInstance, NeverAutoApprove)"
+        },
+        {
+          "type": "blocked",
+          "value": "No pinned genuine `agy` binary is installed on this staging runner; live `agy acp --stdio` co-presence probe and credential-dependent native interaction paths remain Pending until an approved isolated native execution lane with pinned `agy` is available"
+        }
+      ],
+      "duration_ms": 41180,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46868964370,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "3be70078698abde37813e68a331678bbe3b0c89d",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46868964370",
+    "record_path": "runs/2026-12-02/46868964370-1/4873/SC-05.json",
+    "source_result_sha256": "3192d079ff3b7b8f1a8db7bf02c1082d49d1e1f5090d224a2846c643e0933116"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46868964370-1",
+    "sha256": "3192d079ff3b7b8f1a8db7bf02c1082d49d1e1f5090d224a2846c643e0933116",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46868964370",
+    "durability": "time-limited; object archival not configured"
+  }
+}
