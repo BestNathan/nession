@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 16,
-    "entries": 2008,
-    "references": 1182,
+    "entries": 2009,
+    "references": 1183,
     "unresolved": 0
   },
   "crates": [
@@ -7130,6 +7130,11 @@
     },
     {
       "file": "e2e/acceptance/cases/4455/SC-01/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4457/SC-02/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -17687,6 +17692,15 @@
       "disposition": "case-owned-root",
       "reference": "const dir = fs.mkdtempSync(path.join(home, 'idle-git-repo-'));",
       "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4457/SC-02/verify.cjs",
+      "line": 61,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "read-only-tooling",
+      "reference": "return execFileSync('git', ['-C', dir, ...args], {",
+      "replacement": "read-only repository/tooling command"
     },
     {
       "file": "e2e/acceptance/cases/4592/SC-06/verify.cjs",
