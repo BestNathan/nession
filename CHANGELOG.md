@@ -1325,3 +1325,10 @@
 - Categories: architecture, ownership, terminal, web
 - Reason: Record #4872 interactive client Ctrl+D intent policy: one xterm key guard plus capsule chord and native CLI key event consumed before encoding/sequence allocation, while raw/paste/programmatic 0x04, Ctrl+C, detach and Agent/SDK byte semantics stay unchanged; #4695 SC-01 and #4860 boundaries reconciled at PR #4897 exact head 1392fe5f7
 - Source: https://github.com/BestNathan/nession/issues/4872
+
+## 2026-12-02T15:31:59Z | update | Web terminal emulator engine and component ownership
+- Path: topics/terminal/web-terminal-emulator-engine-and-component-ownership.md
+- Topic: terminal
+- Categories: architecture, ownership, terminal, web
+- Reason: Reconcile the #4872 interactive Ctrl+D policy with #4695 SC-01 (only the plain Control+D chord carved out; remaining forwarding and reader-lifetime contract retained) and #4860 (explicit key action remains programmatic 0x04), and cite the canonical terminal docs at PR #4897 head 1c51ad15e plus the executable public Pages readback Case
+- Source: https://github.com/BestNathan/nession/issues/4872
