@@ -15,6 +15,8 @@
 
 ## Catalog
 
+| Session Image Mounts · Sandbox / Images · temporary lease and actual consumer observation | [#4887](https://github.com/BestNathan/nession/issues/4887) | [Interactive HTML](session-image-mounts-4887/index.html) · [Scenario & fidelity](session-image-mounts-4887/README.md) |
+
 | Native AGY Workspace · Session → AGY Peek → Conversations / Messages / Raw Transcripts / Artifacts · no auth/Profile UI · Web/App | [#4873](https://github.com/BestNathan/nession/issues/4873) | [Interactive HTML](agy-workspace-4873/index.html) · [Scenario & fidelity](agy-workspace-4873/README.md) |
 
 | Terminal Reference · common and domain discovery, multi-capability Picker, independent layouts, Hover / Capsule | [#4877](https://github.com/BestNathan/nession/issues/4877) | [Interactive HTML](terminal-reference-4877/index.html) · [Scenario & fidelity](terminal-reference-4877/README.md) |
