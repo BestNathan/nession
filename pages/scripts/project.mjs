@@ -269,7 +269,7 @@ export function lineageLookupScope(issues,pulls,attested){
  return {issueNumbers,pulls:[...historicalPulls,
    ...activePulls.filter(x=>!historicalPrs.has(x.number))].slice(0,12)};
 }
-export function makeProjection({ repository, agent, registry, issues, pulls, workflowRuns, issueTimelines, prReviews, issueRunSource, acceptanceE2E, agentStoreSource, lineageEvidence, agentResultObservations, refs={}, storeMeta={}, meta={} }) {
+export function makeProjection({ repository, repositoryAnalytics, agent, registry, issues, pulls, workflowRuns, issueTimelines, prReviews, issueRunSource, acceptanceE2E, agentStoreSource, lineageEvidence, agentResultObservations, refs={}, storeMeta={}, meta={} }) {
   const r = repository?.schema_version === 2 ? repository : null;
   const a = agent?.schema_version === 1 && agent?.kind === 'agent_metrics_aggregate' ? agent : null;
   const current = r?.repository || {}, efficiency = r?.efficiency || {};
@@ -306,6 +306,7 @@ export function makeProjection({ repository, agent, registry, issues, pulls, wor
       workflow_runs_status:Array.isArray(workflowRuns)?'available':'unavailable',
     },
     repository: {
+      ...(repositoryAnalytics === undefined ? {} : {analytics:repositoryAnalytics}),
       available:!!r,
       sha:safeSha(r?.commit_sha),
       generated_at:safeDate(r?.generated_at),
@@ -392,13 +393,14 @@ function checkFreshness(item) {
      (item.age_hours!==null&&(!Number.isFinite(item.age_hours)||item.age_hours<0)))
     throw Error('invalid metric freshness');
 }
+import {validateAnalyticsProjection} from './repository-analytics.mjs';
 export function validateProjection(p) {
   if (p?.schema_version !== 1 || p?.source?.repository !== REPO || !safeDate(p.generated_at)) throw new Error('invalid public projection');
   if (!Array.isArray(p.agents?.roster) || !Array.isArray(p.evidence?.stores)) throw new Error('missing sections');
   // Schema is constructed by an allowlist. These keys would imply an accidental raw-data leak.
   allowedFields(p,['schema_version','generated_at','source','repository','agents','work','evidence'],'root');
   allowedFields(p.source,['repository','main_sha','metrics_sha','acceptance_results_sha','issues_status','pulls_status','workflow_runs_status'],'source');
-  allowedFields(p.repository,['available','sha','generated_at','freshness','current','efficiency'],'repository');
+  allowedFields(p.repository,['available','sha','generated_at','freshness','current','efficiency','analytics'],'repository');
   allowedFields(p.agents,['available','generated_at','freshness','roster','outcomes','distribution','summary'],'agents');
   allowedFields(p.work,['issues_status','pulls_status','workflow_runs_status','agent_run_source','lineage','acceptance_e2e','agent_store_readiness','agent_result_observations','issues','pulls'],'work');
   validateLineageProjection(p.work.lineage);
@@ -470,6 +472,7 @@ export function validateProjection(p) {
     if(typeof x.truncated!=='boolean')throw Error('invalid store truncation flag');
     if(x.updated_at!==null&&!safeDate(x.updated_at))throw Error('invalid store update time');
   });
+  if(p.repository.analytics!==undefined)validateAnalyticsProjection(p.repository.analytics,p.source.metrics_sha);
   checkFreshness(p.repository.freshness);
   checkFreshness(p.agents.freshness);
   if(!Array.isArray(p.work.issues)||p.work.issues.length>12||
