@@ -1,6 +1,6 @@
 import {useState, type ReactElement} from 'react';
 import type {AnalyticsDay, RepositoryAnalytics} from '../../data/types.ts';
-import {fmt} from '../../lib/format.ts';
+const fmt = (n: number | null | undefined) => typeof n === 'number' ? n.toLocaleString('en-US',{maximumFractionDigits:0}) : 'N/A';
 import {Grid, Hint, Metric, Section} from '../../components/Primitives.tsx';
 
 type Dimension = 'language' | 'purpose' | 'module';

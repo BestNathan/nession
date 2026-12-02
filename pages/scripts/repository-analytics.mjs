@@ -48,7 +48,10 @@ export function loadRepositoryAnalytics(root, sha) {
   const git=args=>execFileSync('git',['-C',root,...args],{maxBuffer:4*1024*1024,timeout:20000,env:{...process.env,GIT_NO_REPLACE_OBJECTS:'1',GIT_OPTIONAL_LOCKS:'0'},stdio:['ignore','pipe','pipe']});
   // No working-tree reads: exact regular blobs at the pinned Store commit.
   let raw;
-  try{raw=git(['ls-tree','-r','-z','-l',sha,'--','repository/daily/']);}
+  try{
+    require(git(['rev-parse','--verify',sha+'^{commit}']).toString().trim()===sha,'source is not the pinned commit');
+    raw=git(['ls-tree','-r','-z','-l',sha,'--','repository/daily/']);
+  }
   catch(error){if(error.status===128)return unavailable;throw error;}
   const files=[];
   for(const item of raw.toString('utf8').split('\0').filter(Boolean)){
