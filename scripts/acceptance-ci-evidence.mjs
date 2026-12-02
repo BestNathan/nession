@@ -3,6 +3,8 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { execFileSync, spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { ignoreLegacyCollectorInvocation } from './evidence/legacy-invocation.mjs';
 import { collectHistoricalE2EForPull, collectLinkedIssueE2EEvidence } from './acceptance-e2e-lineage.mjs';
 import { parseIssueE2E } from './issue-e2e-contract.mjs';
 import { collectCrossIssueAcceptance } from './acceptance-cross-issue-receipt.mjs';
@@ -170,6 +172,9 @@ function compactRun(run) {
     conclusion: run.conclusion == null ? null : String(run.conclusion),
     head_branch: run.head_branch == null ? null : String(run.head_branch),
     head_sha: String(run.head_sha ?? ''),
+    // Never default an attempt: an absent/unknown attempt is null, not 1.
+    run_attempt: Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0
+      ? run.run_attempt : null,
     html_url: String(run.html_url ?? ''),
     created_at: run.created_at == null ? null : String(run.created_at),
     updated_at: run.updated_at == null ? null : String(run.updated_at),
@@ -566,6 +571,8 @@ export function collectVerifiedAgentTelemetryRecords({ metricsRoot, repo, sha, r
           seen.add(rel);
           records.push({
             kind: 'verified_agent_telemetry_record',
+            head_sha: sha,
+            status: 'verified',
             workflow_id: record.identity.workflow_id,
             github_workflow: record.identity.github_workflow,
             event: record.identity.event,
@@ -896,24 +903,32 @@ export async function collectLaneEvidenceReceipts(repo, request = githubGet,
       throw error;
     }
   };
-  const bind = (run, receipt) => Object.freeze({
-    ...receipt,
-    run_id: Number(run.id),
-    run_attempt: Number(run.run_attempt ?? 1),
-    head_sha: String(run.head_sha ?? ''),
-    event: String(run.event ?? ''),
-    html_url: String(run.html_url ?? ''),
-  });
+  // A receipt is bound to the exact workflow attempt that printed it. A run
+  // without an authenticated attempt identity cannot support that binding.
+  const bind = (run, receipt) => {
+    const attempt = Number(run.run_attempt);
+    if (!Number.isSafeInteger(attempt) || attempt < 1) return null;
+    return Object.freeze({
+      ...receipt,
+      run_id: Number(run.id),
+      run_attempt: attempt,
+      head_sha: String(run.head_sha ?? ''),
+      event: String(run.event ?? ''),
+      html_url: String(run.html_url ?? ''),
+    });
+  };
   for (const run of await candidates('deploy-identity.yml',
     (run) => ['workflow_dispatch', 'workflow_run'].includes(run.event) &&
       run.head_branch === 'main')) {
     const receipt = await receiptFrom(run, 'attest', parseDeploymentAttestationReceipt);
-    if (receipt) result.deployment_attestation_receipts.push(bind(run, receipt));
+    const bound = receipt && bind(run, receipt);
+    if (bound) result.deployment_attestation_receipts.push(bound);
   }
   for (const run of await candidates('e2e-staging-lanes.yml',
     (run) => ['schedule', 'workflow_dispatch'].includes(run.event) && run.head_branch === 'main')) {
     const receipt = await receiptFrom(run, 'admit', parseAdmissionReceipt);
-    if (receipt) result.staging_lane_admission_receipts.push(bind(run, receipt));
+    const bound = receipt && bind(run, receipt);
+    if (bound) result.staging_lane_admission_receipts.push(bound);
   }
   return result;
 }
@@ -1006,7 +1021,7 @@ export function computeReuseComparison({targetSha,acceptanceBatchReceipts=[],
   };
 }
 
-async function githubJobLog(path,maxBytes=1048576){
+export async function githubJobLog(path,maxBytes=1048576){
   return authenticatedGithubRead(path,{format:'text',maxBytes});
 }
 
@@ -1148,7 +1163,7 @@ export async function authenticatedGithubRead(apiPath,{
   }
 }
 
-async function githubGet(path) {
+export async function githubGet(path) {
   return authenticatedGithubRead(path);
 }
 
@@ -1208,15 +1223,17 @@ export function verifyPinnedProviderEvidence(targetSha,sourceId,attempt,run,metr
     head_branch:run.head_branch,
     provenance:'GitHub Provider Smoke Run + read-only authenticated Metrics orphan records'};
 }
-async function collectPinnedProviderEvidence(repo,sha){
-  const id=String(process.env.PROVIDER_SOURCE_RUN_ID??'').trim();
-  const attempt=String(process.env.PROVIDER_SOURCE_RUN_ATTEMPT??'').trim();
+export async function collectPinnedProviderEvidence(repo,sha,
+  {stage=process.env.ACCEPTANCE_STAGE, env=process.env, get=githubGet,
+    workspace=process.env.GITHUB_WORKSPACE}={}) {
+  const id=String(env.PROVIDER_SOURCE_RUN_ID??'').trim();
+  const attempt=String(env.PROVIDER_SOURCE_RUN_ATTEMPT??'').trim();
   if(!id&&!attempt)return null;
-  if(process.env.ACCEPTANCE_STAGE!=='post-merge'||!id||!attempt)
+  if(stage!=='post-merge'||!id||!attempt)
     throw Error('pinned Provider wake is only valid for complete post-merge identity');
-  const run=await githubGet('/repos/'+repo+'/actions/runs/'+encodeURIComponent(id));
-  const workspace=requireText(process.env.GITHUB_WORKSPACE,'GITHUB_WORKSPACE');
-  const metricsRoot=path.join(workspace,'provider-metrics');
+  const run=await get('/repos/'+repo+'/actions/runs/'+encodeURIComponent(id));
+  const root=requireText(workspace,'GITHUB_WORKSPACE');
+  const metricsRoot=path.join(root,'provider-metrics');
   return verifyPinnedProviderEvidence(sha,id,attempt,run,metricsRoot);
 }
 
@@ -1499,14 +1516,17 @@ export function checkGitMergeCommit(workspace,targetSha,expectedHeads=[],runner=
       expectedHeads.includes(parents[1])};
 }
 
-async function collectSourceAncestry(repo, workspace, targetSha) {
-  const issueNumber = String(process.env.ISSUE_NUMBER || '').trim();
-  if (!/^\d+$/.test(issueNumber)) return {ancestry: [], pinnedRunIds: []};
-  const issue = await githubGet('/repos/' + repo + '/issues/' + issueNumber);
-  const wanted = requestedAncestorsFromIssue(issue.body);
+export async function collectSourceAncestry(repo, workspace, targetSha,
+  {issueNumber, issue, get = githubGet} = {}) {
+  const number = issueNumber ?? process.env.ISSUE_NUMBER;
+  if (!/^\d+$/.test(String(number ?? '').trim())) {
+    return {ancestry: [], pinnedRunIds: []};
+  }
+  const current = issue ?? await get('/repos/' + repo + '/issues/' + String(number).trim());
+  const wanted = requestedAncestorsFromIssue(current.body);
   return {
     ancestry: wanted.map((sha) => checkGitAncestor(workspace, targetSha, sha)),
-    pinnedRunIds: pinnedAncestryRunIds(issue.body),
+    pinnedRunIds: pinnedAncestryRunIds(current.body),
   };
 }
 
@@ -1580,7 +1600,7 @@ export function exactImplementationGateBundle(runs,headSha,jobResults=[]) {
     accepted.run_id!=null;
   return {checks,deterministic,all_passed:allPassed};
 }
-async function collectImplementationGateEvidence(repo,issueNumber,currentIssue,targetSha) {
+export async function collectImplementationGateEvidence(repo,issueNumber,currentIssue,targetSha) {
   if(repo!=='BestNathan/nession'||!issueRequestsImplementationGates(currentIssue))
     return [];
   const events=[];
@@ -1709,582 +1729,24 @@ export function attestHistoricalReporterE2eRerun(pin,sourcePr,repairPr,repairFil
   };
 }
 
-async function collectHistoricalReporterE2eRerun(repo,issue,targetSha){
-  if(process.env.ACCEPTANCE_STAGE!=='post-merge')return null;
+export async function collectHistoricalReporterE2eRerun(repo,issue,targetSha,
+  {get=githubGet,stage=process.env.ACCEPTANCE_STAGE}={}){
+  if(stage!=='post-merge')return null;
   const pin=pinnedHistoricalReporterE2eRerun(issue?.body);
   if(!pin)return null;
   const [source,repair,run]=await Promise.all([
-    githubGet('/repos/'+repo+'/pulls/'+pin.source_pr_number),
-    githubGet('/repos/'+repo+'/pulls/'+pin.repair_pr_number),
-    githubGet('/repos/'+repo+'/actions/runs/'+pin.run_id),
+    get('/repos/'+repo+'/pulls/'+pin.source_pr_number),
+    get('/repos/'+repo+'/pulls/'+pin.repair_pr_number),
+    get('/repos/'+repo+'/actions/runs/'+pin.run_id),
   ]);
   const [files,jobs,comparison]=await Promise.all([
-    githubGet('/repos/'+repo+'/pulls/'+pin.repair_pr_number+'/files?per_page=100'),
-    githubGet('/repos/'+repo+'/actions/runs/'+pin.run_id+
+    get('/repos/'+repo+'/pulls/'+pin.repair_pr_number+'/files?per_page=100'),
+    get('/repos/'+repo+'/actions/runs/'+pin.run_id+
       '/attempts/'+pin.run_attempt+'/jobs?per_page=100'),
-    githubGet('/repos/'+repo+'/compare/'+repair.merge_commit_sha+'...'+targetSha),
+    get('/repos/'+repo+'/compare/'+repair.merge_commit_sha+'...'+targetSha),
   ]);
   return attestHistoricalReporterE2eRerun(pin,source,repair,files,run,jobs,
     comparison,targetSha,repo,Number(issue.number));
-}
-
-async function collectCommand(workspace, outFile) {
-  const repo = requireText(process.env.GITHUB_REPOSITORY, 'GITHUB_REPOSITORY');
-  const sha = execFileSync('git', ['-C', workspace, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
-  // The reusable Acceptance workflow checks out `provider-metrics` next to the
-  // target `workspace` directory at the job root, not inside the target tree.
-  const metricsRoot = path.join(
-    process.env.GITHUB_WORKSPACE || path.dirname(workspace), 'provider-metrics');
-  const directRuns = await workflowRunsForSha(repo, sha);
-  // #4137: only trusted, operation-level GitHub readback can satisfy #4059
-  // workflow-writer authorization. A green Controller/Waker is not proof.
-  // #4477: the same receipt is the minimal observation for native convergence
-  // admission (sync PR created, qualified and merged at the target Main SHA).
-  const authenticatedConvergenceWriter4059 =
-    process.env.ACCEPTANCE_STAGE==='post-merge' &&
-    ['4059','4477'].includes(process.env.ISSUE_NUMBER)
-      ? await collectConvergenceWriter4059({repo,targetSha:sha,
-          runs:directRuns,get:githubGet,getLog:githubJobLog})
-      : null;
-  // #4124: one original trusted main Run, both model artifacts, durable Metrics
-  // and both nonmerging draft PR Git trees. Never treat Issue prose as proof.
-  const verifiedConflictProbe4124=shouldCollectConflictProbe4124(
-    process.env.ISSUE_NUMBER,process.env.ACCEPTANCE_STAGE,sha)
-    ? await collectConflictProbe4124({repo,issue:process.env.ISSUE_NUMBER,
-        stage:process.env.ACCEPTANCE_STAGE,targetSha:sha,get:githubGet})
-    : null;
-  // SC-03 #2824: bind existing Qwen run to its actual GitHub Issue writes,
-  // not merely a successful workflow check or an untrusted comment. This
-  // retrospective proof is intentionally bounded to the designated target.
-  // Later main commits may reuse it only when the original Audit source is
-  // an ancestor and all trusted Audit/update code remains unchanged.
-  const authenticatedIssueAuditReadback =
-    process.env.ACCEPTANCE_STAGE === 'post-merge' &&
-    String(process.env.ISSUE_NUMBER ?? '') === '2824'
-    ? await collectIssueAuditReadback({
-      repo,targetSha:sha,sourceRunId:42176169666,targetIssueNumber:2811,
-      request:githubGet,readLog:githubJobLog,
-      isAncestor:(source,target)=>spawnSync('git',['-C',workspace,'merge-base','--is-ancestor',source,target]).status===0,
-      sourceUnchanged:(source,target)=>spawnSync('git',['-C',workspace,'diff','--quiet',source,target,'--',
-        'scripts/issue-audit-agent.mjs',
-        'scripts/lib/agent/tasks/issue-audit.mjs',
-        'scripts/lib/agent/tools/gh/issue/update.mjs',
-        'scripts/lib/agent/providers/claude-code.mjs',
-        'scripts/lib/agent/prompt/templates/issue-audit/v1/system.hbs',
-        'scripts/lib/agent/prompt/templates/issue-audit/v1/actions/deepseek.hbs',
-      ]).status===0,
-    }):null;
-  // The older #2824 proof is for a different target (#2811). For #2855,
-  // re-read the exact successful #2851 Qwen agent job and actual bot writes.
-  // A generic workflow-level success or skipped Agent is never evidence.
-  const authenticatedIssueAuditRepairReadback =
-    process.env.ACCEPTANCE_STAGE === 'post-merge' &&
-    Number(process.env.ISSUE_NUMBER)===SIDEBAR_AUDIT_REPAIR_PROOF.acceptanceIssue
-      ? await collectIssueAuditReadback({
-        repo,targetSha:sha,sourceRunId:SIDEBAR_AUDIT_REPAIR_PROOF.sourceRunId,
-        targetIssueNumber:SIDEBAR_AUDIT_REPAIR_PROOF.targetIssueNumber,
-        proof:SIDEBAR_AUDIT_REPAIR_PROOF,request:githubGet,readLog:githubJobLog,
-        isAncestor:(source,target)=>spawnSync('git',
-          ['-C',workspace,'merge-base','--is-ancestor',source,target]).status===0,
-      }) : null;
-  // #3843 SC-03: a real owner comment dispatched #3837 on the repaired
-  // exact main SHA. Re-read only the fixed source Run, owner comment,
-  // acknowledged repair, GitHub label events and final canonical target.
-  // A successful sibling Audit of the implementing #3843 is NOT this proof.
-  const authenticatedIssueAudit3843Readback =
-    process.env.ACCEPTANCE_STAGE==='post-merge' &&
-    Number(process.env.ISSUE_NUMBER)===ISSUE_AUDIT_3843_PROOF.acceptanceIssue &&
-    sha===ISSUE_AUDIT_3843_PROOF.sourceSha
-    ? await collectIssueAuditReadback({
-      repo,targetSha:sha,sourceRunId:ISSUE_AUDIT_3843_PROOF.sourceRunId,
-      targetIssueNumber:ISSUE_AUDIT_3843_PROOF.targetIssueNumber,
-      proof:ISSUE_AUDIT_3843_PROOF,request:githubGet,readLog:githubJobLog,
-    }):null;
-  const verifiedRunStoreFixtureEvidence = process.env.ACCEPTANCE_STAGE === 'post-merge' && String(process.env.ISSUE_NUMBER ?? '') === '1690'
-    ? await collectRunStoreFixtureEvidence(repo, sha, directRuns, githubGet) : [];
-  // SC-10: the real disposable agent-store fixture has its OWN executed CAS
-  // report. The 3-store result matrix never implies agent-store coverage.
-  const authenticatedAgentStoreFixture=process.env.ACCEPTANCE_STAGE === 'post-merge' &&
-    String(process.env.ISSUE_NUMBER ?? '') === '1690'
-    ? await collectAuthenticatedAgentFixture(repo,sha,directRuns,githubGet) : null;
-  // SC-04: independently re-read the actual concurrent bare-Git CAS matrix
-  // retained by the same exact-main Gate Job as SC-10. No new publisher run.
-  const authenticatedRunStoreCasMatrix = process.env.ACCEPTANCE_STAGE === 'post-merge' &&
-    String(process.env.ISSUE_NUMBER ?? '') === '1690'
-    ? await collectCasMatrixEvidence(repo, sha, directRuns, githubGet) : null;
-  // SC-08: independent Sigstore signer proof and read-only restore. The prior
-  // source run is only a locator; re-authenticate exact GitHub Job/Artifact,
-  // then run the canonical signature/Rekor/four-Store verifier ourselves.
-  const verifiedRunStoreExternalCheckpoint = await collectAuthenticatedCheckpoint({
-    repo,sha,issue:Number(process.env.ISSUE_NUMBER??0),
-    stage:process.env.ACCEPTANCE_STAGE,
-    githubSha:process.env.GITHUB_SHA,githubRef:process.env.GITHUB_REF,
-  },directRuns,githubGet);
-  // SC-07: a read-only scheduled/main audit must be authenticated by an
-  // independent Acceptor consumer, not inferred from a successful workflow.
-  const authenticatedRunStoreIntegrityAudit=await collectAuthenticatedAudit({
-    repo,sha,issue:Number(process.env.ISSUE_NUMBER??0),
-    stage:process.env.ACCEPTANCE_STAGE,
-    githubSha:process.env.GITHUB_SHA,githubRef:process.env.GITHUB_REF,
-  },directRuns,githubGet);
-  // SC-06: a current green Workflow summary is NOT evidence of five-mode
-  // coverage, and an earlier Pass may expire. Re-run the canonical bounded
-  // read-only verifier at the exact trusted main SHA instead of duplicating
-  // its source/ingester/consumer Git-byte identity contract.
-  const authenticatedRunStoreFiveModeReadback=collectFiveModeAcceptanceEvidence({
-    repo,sha,issue:Number(process.env.ISSUE_NUMBER??0),
-    stage:process.env.ACCEPTANCE_STAGE,githubSha:process.env.GITHUB_SHA,
-    githubRef:process.env.GITHUB_REF,
-  });
-  // Canonical Agent telemetry persisted by the trusted Metrics ingest is only
-  // valid when its identity matches this exact run/attempt/repository and its
-  // canonical storage path. The metrics branch is already checked out at
-  // provider-metrics by the acceptance workflow.
-  const verifiedAgentTelemetryRecords = collectVerifiedAgentTelemetryRecords({
-    metricsRoot, repo, sha, runs: directRuns,
-  });
-  // #2817: the controlled Qwen chain spans three main ancestors and two real
-  // PRs. Re-read its exact Runs, committed Store bytes, PR diff and canonical
-  // telemetry so the Agent can judge the fixture from authenticated facts.
-  const authenticatedQwenChainFixture = await collectAuthenticatedQwenChain({
-    repo,targetSha:sha,issue:Number(process.env.ISSUE_NUMBER??0),
-    stage:process.env.ACCEPTANCE_STAGE,workspace,get:githubGet,
-    telemetryForRun:(runSha,run)=>collectVerifiedAgentTelemetryRecords({
-      metricsRoot,repo,sha:runSha,runs:[run],
-    }),
-  });
-  const authenticatedQwen3433Recovery=await collectQwen3433Recovery({
-    repo,issue:Number(process.env.ISSUE_NUMBER??0),
-    stage:process.env.ACCEPTANCE_STAGE,targetSha:sha,get:githubGet,
-  });
-  // #4174: historical main-only final-source rejection and its distinct
-  // signer-authorized Qwen successor are never in the target's recent Run
-  // window. Re-authenticate exact immutable Store versions and GitHub source
-  // Runs/Artifacts; Issue prose is only a discovery hint, never a verdict.
-  const authenticatedQwen4174Recovery=await collectQwen4174({
-    repo,issue:Number(process.env.ISSUE_NUMBER??0),
-    stage:process.env.ACCEPTANCE_STAGE,targetSha:sha,get:githubGet,
-  });
-  // #4192: the original Reviewer pre-model admission failure, its single
-  // owner-authenticated signed successor and the independently ingested
-  // Result live outside the target's recent Run window. Re-authenticate
-  // exact Runs/Jobs/Artifacts, immutable Store versions and the persisted
-  // Result; Issue prose is only a discovery hint, never a verdict.
-  const authenticatedQwen4192PremodelRecovery=await collectQwen4192Premodel({
-    repo,issue:Number(process.env.ISSUE_NUMBER??0),
-    stage:process.env.ACCEPTANCE_STAGE,targetSha:sha,get:githubGet,
-  });
-  // #4012: a historical, pinned original #3919 Reviewer finding is a
-  // real independent Result Ingest for SC-02 only. It is never an acceptance
-  // projection, never proof of the later force-pushed/merged final HEAD,
-  // and never a replacement for SC-04's unavailable native full loop.
-  const authenticatedCompositeReviewer4012=
-    await collectOriginalCompositeReviewer4012({
-      repo,issue:Number(process.env.ISSUE_NUMBER??0),
-      stage:process.env.ACCEPTANCE_STAGE,targetSha:sha,get:githubGet,
-    });
-  // SC-04 reads independently attested GitOps, anonymous ACR and VPN/K8s
-  // source runs. No VPN/Kubernetes credentials enter the Acceptance Agent.
-  const stagingAcrReadback=shouldCollectStagingAcr(
-    process.env.ISSUE_NUMBER, process.env.ACCEPTANCE_STAGE, sha)
-      ? await collectStagingAcrEvidence({repo,sha,get:githubGet,getText:githubJobLog}) : null;
-  const developmentReadback=await collectDevelopmentReadback({repo,
-    issue:Number(process.env.ISSUE_NUMBER??0),stage:process.env.ACCEPTANCE_STAGE,
-    targetSha:sha,workspace,get:githubGet,readLog:githubJobLog});
-  const replayDenials=process.env.ACCEPTANCE_STAGE==='post-merge'&&
-    ['1690','1853'].includes(String(process.env.ISSUE_NUMBER??''))
-    ?await collectAuthenticatedReplayDenials(repo,sha,directRuns):[];
-  // #1690 SC-09: independently authenticate historical successful owner-main
-  // replay and real untrusted-producer denials, preserving original SHAs.
-  const authenticatedMetricsReplayLineage =
-    process.env.ACCEPTANCE_STAGE==='post-merge'&&
-    String(process.env.ISSUE_NUMBER??'')==='1690'
-      ?await collectMetricsReplayLineage(repo,sha,workspace,githubGet,githubJobLog)
-      :null;
-  // #2741: one real same-display-name wrong-Workflow-ID/path manual source
-  // (GitHub-suppressed consumer) and one new owner/main replay after #2738.
-  const authenticatedMetricsReplayAdmission =
-    process.env.ACCEPTANCE_STAGE==='post-merge'&&
-    String(process.env.ISSUE_NUMBER??'')==='2741'
-      ?await collectMetricsReplayAdmissionProof(repo,sha,workspace,githubGet,githubJobLog)
-      :null;
-  // General, not issue-gated: any post-merge criterion about the governed refs
-  // needs to be able to tell "unobservable here" from "absent".
-  const storePolicyObservability=process.env.ACCEPTANCE_STAGE==='post-merge'
-    ?await collectStorePolicyObservability(repo,sha,directRuns):[];
-  // #2461 SC-02: the replayed deferred run lives on a PR head, unreachable from
-  // the merged target's compacted run window; re-read the main-owned waker's
-  // own replay receipt and re-bind both attempts through GitHub.
-  const deferredAcceptanceReplays=process.env.ACCEPTANCE_STAGE==='post-merge'
-    ?await collectDeferredAcceptanceReplays(repo,sha):[];
-  const targetPushE2eRuns=process.env.ACCEPTANCE_STAGE==='post-merge'
-    ? await collectTargetPushE2eRuns(repo,sha) : [];
-  // #1866 SC-04: job-log batch receipts are readable at every stage; the
-  // collector itself is bounded to canonical workflow runs at the exact SHA.
-  const acceptanceBatchReceipts=await collectAcceptanceBatchReceipts(repo,sha,directRuns);
-  // #3224: the main SHA can advance after the implementing merge but
-  // before the independently witnessed protected Knowledge publication.
-  const verifiedKnowledgePublisherPublication =
-    shouldCollectKnowledgePublication(process.env.ACCEPTANCE_STAGE,process.env.ISSUE_NUMBER)
-      ? await collectKnowledgePublication({repo,targetSha:sha,
-          stage:process.env.ACCEPTANCE_STAGE,issue:process.env.ISSUE_NUMBER,
-          get:githubGet,getLog:githubJobLog})
-      : [];
-  // #4160: fixed-id immutable GHCR, fingerprint reuse, Knowledge+Pages receipt.
-  const verifiedToolchain4160=shouldCollectToolchain4160(
-    process.env.ACCEPTANCE_STAGE,process.env.ISSUE_NUMBER)
-    ? await collectToolchain4160({repo,targetSha:sha,
-        stage:process.env.ACCEPTANCE_STAGE,issue:process.env.ISSUE_NUMBER,
-        get:githubGet,getLog:githubJobLog})
-    : null;
-  // #4297: independently authenticated orphan catalog + main trusted GHCR
-  // receipts. This is evidence only; the model and Issue cannot assert a Pass.
-  const verifiedToolchain4241=shouldCollectToolchain4241(
-    process.env.ACCEPTANCE_STAGE,process.env.ISSUE_NUMBER)
-    ? await collectToolchain4241({repo,targetSha:sha,
-        stage:process.env.ACCEPTANCE_STAGE,issue:process.env.ISSUE_NUMBER,
-        get:githubGet,getLog:githubJobLog})
-    : null;
-  // #3773: evidence of the already executed, main-only Knowledge proposal GC
-  // must bind exact Run/Attempt/job steps, source log, live refs and ledger.
-  const verifiedKnowledgeProposalCleanup =
-    shouldCollectProposalCleanup(process.env.ISSUE_NUMBER,process.env.ACCEPTANCE_STAGE)
-      ? await collectKnowledgeProposalCleanup({repo,targetSha:sha,
-          stage:process.env.ACCEPTANCE_STAGE,issue:process.env.ISSUE_NUMBER,
-          get:githubGet,getLog:githubJobLog})
-      : null;
-  // #2358: fresh authenticated production-only policy and owner Environment
-  // attestation. No credentialed Git operation or manual Canary is performed.
-  const verifiedKnowledgeWriter2358 =
-    shouldCollectKnowledgeWriter2358(process.env.ACCEPTANCE_STAGE,process.env.ISSUE_NUMBER)
-      ? await collectKnowledgeWriter2358({repo,targetSha:sha,
-          stage:process.env.ACCEPTANCE_STAGE,issue:process.env.ISSUE_NUMBER,
-          get:githubGet})
-      : [];
-  // #3145: read-only exact published Sandbox HTML and protected predecessor
-  // witness; a successor protected writer does not prove the original writer.
-  const verifiedSandbox3145 =
-    shouldCollectSandbox3145(process.env.ACCEPTANCE_STAGE,process.env.ISSUE_NUMBER)
-      ? await collectSandbox3145({repo,targetSha:sha,
-          stage:process.env.ACCEPTANCE_STAGE,issue:process.env.ISSUE_NUMBER,
-          get:githubGet,getLog:githubJobLog})
-      : [];
-  // #1907 SC-05: a successful upload or exact main SHA is not proof that
-  // anonymous HTTPS actually served any Agent Run. Collect source-bound
-  // observation receipts from the canonical Pages deploy job/attempt log.
-  // This is deliberately issue-scoped and read-only.
-  const publicPagesObservations=
-    process.env.ACCEPTANCE_STAGE==='post-merge'&&String(process.env.ISSUE_NUMBER??'')==='1907'
-      ?await collectPublicPagesObservation(repo,sha,directRuns,githubGet,githubJobLog)
-      :[];
-  // #1977 / #1946: independently bind anonymous HTTPS bytes to exact
-  // canonical Pages Run/Attempt, successful Publish and public JSON digest.
-  // Coverage only: cannot create a Test/SC Pass or implementing-PR lineage.
-  const publicPagesE2EObservations=
-    shouldCollectPublicPagesE2E(process.env.ACCEPTANCE_STAGE,process.env.ISSUE_NUMBER)
-      ?await collectPublicPagesE2E(repo,sha,directRuns,githubGet,githubJobLog)
-      :[];
-  // #3042 SC-03: original Qwen source attestation lives in trusted Pages
-  // build; reauthenticating exact public JSON bytes (not a mutable Issue
-  // or model claim) proves its historical edge reached the deployed site.
-  const publicPagesLineageObservations=
-    shouldCollectPublicPagesLineage(process.env.ACCEPTANCE_STAGE,process.env.ISSUE_NUMBER)
-      ?await collectPublicPagesLineage(repo,sha,directRuns,githubGet,githubJobLog)
-      :[];
-  // Pages owns HTML/JSON byte and source-SHA proof; the trusted adapter
-  // only admits the exact completed main-owned deployment Run/Attempt.
-  // A publication observation NEVER sets a Success Criteria verdict.
-  const publicWorkflowPublications=
-    shouldCollectPublicWorkflowPublication(process.env.ACCEPTANCE_STAGE,process.env.ISSUE_NUMBER)
-      ?await collectPublicWorkflowPublications(repo,sha,directRuns,githubGet,githubJobLog)
-      :[];
-  // #4448: exact-main Deploy / Public Pages Run/Attempt plus independent
-  // anonymous HTTPS manifest/closure readback. Evidence only, never a verdict.
-  const publicPagesMigrationPublications=
-    shouldCollectPagesMigrationPublication(process.env.ACCEPTANCE_STAGE,process.env.ISSUE_NUMBER)
-      ?await collectPagesMigrationPublications(repo,sha,directRuns,githubGet,githubJobLog)
-      :[];
-  // A post-E2E Agent cannot prove its own Waker has completed. Read the
-  // bounded, exact-attempt, SHA256-bound prior cycle independently instead.
-  const postE2eWakeReceipts=process.env.ACCEPTANCE_STAGE==='post-merge'&&
-    String(process.env.ISSUE_NUMBER??'')==='1850'
-    ? await collectE2eWakeReceipts({repo,sha,issue:1850,get:githubGet,getText:githubJobLog}) : [];
-  // #2018: bounded independent source routing proof. The historical #1850
-  // SC-03-specific receipt is not applicable to this issue.
-  const acceptanceRoutingProof=process.env.ACCEPTANCE_STAGE==='post-merge'&&
-    String(process.env.ISSUE_NUMBER??'')==='2018'
-      ?await collectRoutingProof({repo,sha,get:githubGet,getText:githubJobLog}) : null;
-  // Independently bound Git-byte Case receipts only, never green no-op success.
-  const verifiedCaseReceipts = process.env.ACCEPTANCE_STAGE === 'post-merge'
-    ? await collectAuthenticatedCaseReadbacks({repo,targetSha:sha,runs:directRuns,request:githubGet})
-    : [];
-  // #1876: read source-timestamp costs independently from successful
-  // GitHub runs. Only post-merge requirement #1876 needs historical cohort
-  // replay; arbitrary PR prose cannot add runs or forge a speedup.
-  const verifiedCiCostStudy=process.env.ACCEPTANCE_STAGE==='post-merge'
-    ? await collectVerifiedCiCostStudy({
-        issueNumber:Number(process.env.ISSUE_NUMBER??0),repo,
-        get:githubGet,getText:githubJobLog,
-      })
-    : null;
-  // #1876: original not-required and fail-closed Browser Design fixtures
-  // are re-attested against their original REST Run/Attempt/Job/log.
-  // Only the named requirement may surface this historical evidence.
-  const historicalBrowserDesignProof=await collectHistoricalBrowserDesignProof({
-    repo, issueNumber:Number(process.env.ISSUE_NUMBER??0),
-    get:githubGet, getText:githubJobLog,
-  });
-  const issueNumberForReplay=String(process.env.ISSUE_NUMBER||'');
-  const replayIssue=process.env.ACCEPTANCE_STAGE==='post-merge'&&
-    /^[1-9][0-9]*$/.test(issueNumberForReplay)
-    ? await githubGet('/repos/'+repo+'/issues/'+issueNumberForReplay) : null;
-  // A staging Agent criterion may explicitly require all-ID Full proof. Read
-  // the same trusted Issue contract at that stage only to make the collection
-  // decision; post-merge keeps using `replayIssue` for its existing pipelines.
-  const fullProofIssue=replayIssue ?? (process.env.ACCEPTANCE_STAGE==='staging'&&
-    /^[1-9][0-9]*$/.test(issueNumberForReplay)
-    ? await githubGet('/repos/'+repo+'/issues/'+issueNumberForReplay) : null);
-  const verifiedHistoricalCaseReplays=replayIssue ? await historicalCaseEvidence({
-    repo,target:sha,body:replayIssue.body,get:githubGet,getText:githubJobLog,
-  }) : [];
-  const historicalRecovery=replayIssue ? await collectHistoricalRecovery({
-    repo,issue:replayIssue,stage:process.env.ACCEPTANCE_STAGE,targetSha:sha,
-    workspace,metricsRoot:path.join(process.env.GITHUB_WORKSPACE,'provider-metrics'),
-    request:githubGet,readLog:githubJobLog,checkAncestor:checkGitAncestor,
-  }) : null;
-  const historicalRegressions=replayIssue ? await collectWorkflowRegressions({
-    repo,issue:replayIssue,stage:process.env.ACCEPTANCE_STAGE,targetSha:sha,
-    workspace,request:githubGet,checkAncestor:checkGitAncestor,
-  }) : null;
-  const exactHeadE2eSteps = await collectExactHeadE2eSteps(repo,sha,directRuns);
-  const providerWakeEvidence = await collectPinnedProviderEvidence(repo,sha);
-  const pulls = await githubGet('/repos/' + repo + '/commits/' + encodeURIComponent(sha) + '/pulls?per_page=10');
-  const selectedPulls = (Array.isArray(pulls) ? pulls : []).filter((pull) => pull?.head?.sha).slice(0, MAX_ASSOCIATED_PULLS);
-  const pullRunsBySha = new Map();
-  for (const pull of selectedPulls) {
-    const headSha = String(pull.head.sha);
-    if (!pullRunsBySha.has(headSha)) {
-      pullRunsBySha.set(headSha, await workflowRunsForSha(repo, headSha));
-    }
-  }
-  // SC-02 is evaluated at a merged target, but its selected-PR run lives on
-  // the PR head. Re-read each head's own job log so the one-runtime
-  // measurement is reachable from that boundary.
-  const selectedRunReceiptsBySha = new Map();
-  const notRequiredRunReceiptsBySha = new Map();
-  const exactHeadStepsBySha = new Map();
-  const batchReceiptsBySha = new Map();
-  for (const [headSha, runs] of pullRunsBySha) {
-    selectedRunReceiptsBySha.set(headSha,
-      await collectSelectedE2eRunReceipts(repo, headSha, runs));
-    notRequiredRunReceiptsBySha.set(headSha,
-      await collectNotRequiredE2eReceipts(repo, headSha, runs));
-    exactHeadStepsBySha.set(headSha,
-      await collectExactHeadE2eSteps(repo, headSha, runs));
-    batchReceiptsBySha.set(headSha,
-      await collectAcceptanceBatchReceipts(repo, headSha, runs));
-  }
-  const selectedRunReceipts = await collectSelectedE2eRunReceipts(repo, sha, directRuns);
-  const notRequiredRunReceipts = await collectNotRequiredE2eReceipts(repo, sha, directRuns);
-  const fullGateProvisionReceipts = await collectFullGateProvisionReceipts(repo, sha, directRuns);
-  const ancestryContext = await collectSourceAncestry(repo, workspace, sha);
-  const sourceAncestry = ancestryContext.ancestry;
-  const ancestryRuns = await collectAncestryRuns(repo, sourceAncestry, sha,
-    workflowRunsForSha, ancestryContext.pinnedRunIds);
-  const ancestryReceipts = await collectAncestryReceipts(repo, sourceAncestry, sha);
-  const targetMergeProof = sourceAncestry.length && process.env.ACCEPTANCE_STAGE === 'post-merge'
-    ? checkGitMergeCommit(workspace, sha, sourceAncestry.map(x=>x.ancestor_sha))
-    : null;
-  // Post-merge validation may concern an EARLIER merge that is now an
-  // ancestor of main. Validate each bounded, already ancestry-proven Issue
-  // SHA directly from Git, not just the current HEAD's own parents.
-  const declaredMergeCommits = targetMergeProof===null ? [] : sourceAncestry
-    .filter(x=>x.is_ancestor && x.ancestor_sha!==sha)
-    .map(x=>checkGitMergeCommit(workspace,x.ancestor_sha,
-      sourceAncestry.map(entry=>entry.ancestor_sha)));
-  // Prove source → historical merge directly, not by separately asserting
-  // that both objects are ancestors of the CURRENT checkout HEAD.
-  const historicalAncestry=process.env.ACCEPTANCE_STAGE==='post-merge'
-    ? declaredMergeCommits.filter(x=>x.status==='verified'&&x.is_ordinary_merge)
-      .flatMap(merge=>sourceAncestry.filter(a=>a.ancestor_sha!==merge.target_sha)
-        .map(a=>checkGitAncestor(workspace,merge.target_sha,a.ancestor_sha)))
-    : [];
-  const historicalOrchestratorRuns=[];
-  const historicalProviderChains=[];
-  if(process.env.ACCEPTANCE_STAGE==='post-merge'&&
-     /^[1-9][0-9]*$/.test(String(process.env.ISSUE_NUMBER??''))){
-    const current=await githubGet('/repos/'+repo+'/issues/'+process.env.ISSUE_NUMBER);
-    const pinned=pinnedHistoricalOrchestratorIds(current.body);
-    const verifiedMergeShas=new Set(declaredMergeCommits
-      .filter(x=>x.status==='verified'&&x.is_ordinary_merge)
-      .map(x=>x.target_sha));
-    for(const runId of pinned){
-      const source=await githubGet('/repos/'+repo+'/actions/runs/'+runId);
-      if(!verifiedMergeShas.has(source.head_sha))
-        throw Error('historical source SHA is not a verified merged ancestor');
-      historicalOrchestratorRuns.push(attestHistoricalOrchestrator(
-        source,source.head_sha,runId,repo));
-    }
-    // Historical sequences are evaluated only for Git-verified two-parent
-    // main merge ancestors. The Issue's SC text is a lookup hint, never proof.
-    for(const pins of pinnedHistoricalProviderChains(current.body)){
-      const already=historicalOrchestratorRuns.find(r=>r.id===pins.orchestrator_run_id);
-      if(!already)throw Error('historical dependency Orchestrator Run was not independently attested');
-      const [provider,metrics,orchestrator,jobs]=await Promise.all([
-        githubGet('/repos/'+repo+'/actions/runs/'+pins.provider_run_id),
-        githubGet('/repos/'+repo+'/actions/runs/'+pins.metrics_run_id),
-        githubGet('/repos/'+repo+'/actions/runs/'+pins.orchestrator_run_id),
-        githubGet('/repos/'+repo+'/actions/runs/'+pins.orchestrator_run_id+
-          '/attempts/'+pins.orchestrator_attempt+'/jobs?per_page=100'),
-      ]);
-      historicalProviderChains.push(attestHistoricalProviderChain(
-        pins,provider,metrics,orchestrator,jobs,verifiedMergeShas,repo));
-    }
-  }
-  // Acceptance for E2E-specific Issues must also observe previous PR commits:
-  // the current target SHA by itself cannot prove a fail-then-pass scenario.
-  // Read the trusted orphan Run Record, joined to GitHub completed workflow
-  // run ID, exact SHA, PR identity and attempt. These are bounded reads only.
-  const historicalE2EByPr = new Map();
-  const linkedIssueE2E = [];
-  let stagingBatchIssue = null;
-  let implementationPulls = [];
-  let historicalReporterE2eRerun = null;
-  let relatedAcceptance = [];
-  let relatedBugCompletion = null;
-  let verifiedReplacement4253 = null;
-  const issueNumber = String(process.env.ISSUE_NUMBER || '').trim();
-  if (/^[1-9][0-9]*$/.test(issueNumber)) {
-    const currentIssue = await githubGet('/repos/' + repo + '/issues/' + issueNumber);
-    if (shouldCollectReplacement4253(process.env.ACCEPTANCE_STAGE,
-      issueNumber,sha)) {
-      verifiedReplacement4253=await collectReplacement4253({
-        repo,targetSha:sha,stage:process.env.ACCEPTANCE_STAGE,
-        issue:Number(issueNumber),get:githubGet,getLog:githubJobLog,
-        sourceUnchanged:(anchor,target,ownerPaths)=>spawnSync('git',
-          ['-C',workspace,'diff','--quiet',anchor,target,'--',...ownerPaths],
-          {stdio:'ignore'}).status===0,
-      });
-    }
-    stagingBatchIssue = currentIssue;
-    const section = String(currentIssue.body ?? '').match(/^## E2E Verification\s*$/m);
-    if (section) {
-      for (const pull of selectedPulls) {
-        historicalE2EByPr.set(Number(pull.number),
-          await collectHistoricalE2EForPull(repo, pull, githubGet));
-      }
-      // Both pre-merge and post-merge must independently re-attest earlier
-      // cross-Issue selected-run and post-PATCH receipt history. A previous
-      // Pass is not itself reusable proof: exact GitHub Run, source SHA,
-      // immutable orphan receipts and (for main merges) target ancestry are
-      // verified again before an Agent evaluates the current criterion.
-      // This is read-only and NEVER aliases old PR-head tests to target SHA.
-      linkedIssueE2E.push(...await collectLinkedIssueE2EEvidence(repo,
-        Number(issueNumber),githubGet,undefined,sha));
-      if (process.env.ACCEPTANCE_STAGE === 'post-merge') {
-        // The child Issue's own "none" E2E declaration does not make it an
-        // owner of its parent's historical browser scenario. Include the
-        // independently authenticated parent source runs *as related
-        // behavior evidence only*, after validating the same-repo parent
-        // Issue contract. The Agent must not mislabel them as child-owned.
-        const parentNumber=parentEvidenceDiscovery(currentIssue);
-        if(parentNumber!==null){
-          const parent=await githubGet('/repos/'+repo+'/issues/'+parentNumber);
-          if(parent?.number!==parentNumber||parent?.pull_request)
-            throw Error('invalid related Issue provenance target');
-          const contract=parseIssueE2E(parent.body,{requireDeclaration:true});
-          if(parentEvidenceEligible(contract)){
-            const proof=await collectLinkedIssueE2EEvidence(repo,parentNumber,githubGet,undefined,sha);
-            linkedIssueE2E.push(...proof.map(item=>({
-              ...item,behavior_owner_issue:parentNumber,
-              related_child_issue:Number(issueNumber),
-              relationship_provenance:'candidate parent only; source Plan and protected receipts remain authoritative',
-            })));
-          }
-        }
-      }
-    }
-    // Historic cross-Issue Agent receipts can originate at a verified
-    // ancestor Staging SHA. Do not reinterpret them as current-SHA executions
-    // or let Issue prose supply authority: the canonical collector checks
-    // GitHub source Run/Job/Step, digest-bound artifact, and SHA ancestry.
-    if (['staging','post-merge'].includes(process.env.ACCEPTANCE_STAGE)) {
-      relatedAcceptance=await collectCrossIssueAcceptance(repo,currentIssue.body,
-        sha,Number(issueNumber),githubGet,attestExactHeadE2eSteps);
-    }
-    if(process.env.ACCEPTANCE_STAGE==='post-merge') {
-      implementationPulls=await collectImplementationGateEvidence(
-        repo,Number(issueNumber),currentIssue,sha);
-      historicalReporterE2eRerun=await collectHistoricalReporterE2eRerun(
-        repo,currentIssue,sha);
-      if(Number(issueNumber)===1818)
-        relatedBugCompletion=await collectRelatedBugCompletion(repo,currentIssue,sha,githubGet);
-    }
-  }
-  // Full scope is optional for ordinary Issues. Only L3 Issues request
-  // authenticated all-ID proof, independent from green selected push runs.
-  const fullRegressionReceipts=shouldCollectFullRegression(
-    process.env.ACCEPTANCE_STAGE, fullProofIssue)
-      ?await collectFullRegression({repo,sha,get:githubGet,getText:githubJobLog})
-      :[];
-  // Periodic Main diagnosis is observed at a later verified descendant of the
-  // implementation merge. Ordinary all-ID Full proof remains exact-SHA only.
-  const verifiedMainPeriodicFullReceipts = shouldCollectMainPeriodicFull(
-    process.env.ACCEPTANCE_STAGE, fullProofIssue)
-      ? await collectMainPeriodicFull({repo,anchorSha:sha,
-          get:githubGet,getText:githubJobLog,
-          isAncestor:(anchor,observed)=>
-            checkGitAncestor(workspace,observed,anchor).is_ancestor === true})
-      : [];
-  // A green no-op Bug publisher or a successful scheduled Full cannot prove
-  // failed-Full publication. Consult only exact failed sources and immutable
-  // acceptance-results + agent-store + Bug identity in this bounded readback.
-  const verifiedLiveFullFailurePublication=shouldCollectLiveFullFailure(
-    process.env.ACCEPTANCE_STAGE,fullProofIssue)
-      ?await collectLiveFullFailure({repo,anchorSha:sha,get:githubGet,
-        isAncestor:(anchor,observed)=>
-          checkGitAncestor(workspace,observed,anchor).is_ancestor===true})
-      :null;
-  const fullNotRequiredReceipts = process.env.ACCEPTANCE_STAGE==='post-merge'
-    ? await collectFullNotRequiredReceipts(repo, sha) : [];
-  // SC-02 is a pre-merge criterion about the two-lane topology, so lane
-  // receipts must be available at every stage, not only merged/staging.
-  const laneEvidence = await collectLaneEvidenceReceipts(repo, githubGet, githubJobLog);
-  // #3072: a rolling newest-Run window misses historic SHA deployment proof.
-  // Re-attest immutable by-SHA records and native GitHub Run/Job identities.
-  const historicalStagingBatchProof = process.env.ACCEPTANCE_STAGE === 'staging' && stagingBatchIssue
-    ? await collectExactStagingBatchProof({repo, targetSha:sha,
-      body:stagingBatchIssue.body, get:githubGet}) : null;
-  const reuseComparison = computeReuseComparison({ targetSha: sha,
-    acceptanceBatchReceipts,
-    extraBatchReceipts: [...batchReceiptsBySha.values()].flat()
-      .concat(ancestryReceipts.flatMap(entry => entry.acceptance_batch_receipts)),
-    extraSelectedRunReceipts: [...selectedRunReceiptsBySha.values()].flat()
-      .concat(ancestryReceipts.flatMap(entry => entry.e2e_selected_run_receipts)),
-    fullGateProvisionReceipts, selectedRunReceipts, targetPushE2eRuns });
-  const verifiedQualityProbe4672 = await collectQualityProbe4672({repo,
-    issue:process.env.ISSUE_NUMBER,stage:process.env.ACCEPTANCE_STAGE,targetSha:sha,
-    get:githubGet,getLog:githubJobLog});
-  const evidence = normalizeCiEvidence({ verifiedQualityProbe4672, authenticatedConvergenceWriter4059, targetSha: sha, directRuns, pulls: selectedPulls,
-    pullRunsBySha, sourceAncestry, historicalE2EByPr, linkedIssueE2E, implementationPulls, targetMergeProof, declaredMergeCommits, providerWakeEvidence, historicalAncestry, historicalOrchestratorRuns, historicalProviderChains, historicalRecovery, historicalRegressions, exactHeadE2eSteps, historicalReporterE2eRerun, verifiedHistoricalCaseReplays, verifiedCaseReceipts, relatedAcceptance, relatedBugCompletion, verifiedReplacement4253, targetPushE2eRuns, postE2eWakeReceipts, acceptanceRoutingProof, replayDenials,
-    authenticatedMetricsReplayLineage, authenticatedMetricsReplayAdmission, storePolicyObservability, ancestryRuns, acceptanceBatchReceipts, selectedRunReceiptsBySha, selectedRunReceipts, notRequiredRunReceiptsBySha, notRequiredRunReceipts, fullGateProvisionReceipts, fullRegressionReceipts, verifiedMainPeriodicFullReceipts, verifiedLiveFullFailurePublication, fullNotRequiredReceipts, verifiedCiCostStudy, historicalBrowserDesignProof, exactHeadStepsBySha, batchReceiptsBySha, ancestryReceipts, reuseComparison, publicPagesObservations, publicPagesE2EObservations, publicWorkflowPublications, publicPagesMigrationPublications, publicPagesLineageObservations, developmentReadback, stagingAcrReadback, verifiedAgentTelemetryRecords, authenticatedIssueAuditReadback, authenticatedIssueAuditRepairReadback, authenticatedIssueAudit3843Readback, deferredAcceptanceReplays,
-    verifiedRunStoreFixtureEvidence, authenticatedAgentStoreFixture,
-    authenticatedQwenChainFixture,authenticatedQwen3433Recovery,
-    authenticatedQwen4174Recovery,authenticatedQwen4192PremodelRecovery,
-    authenticatedCompositeReviewer4012,
-    verifiedConflictProbe4124,
-    authenticatedRunStoreCasMatrix,
-    authenticatedRunStoreIntegrityAudit, verifiedRunStoreExternalCheckpoint,
-    authenticatedRunStoreFiveModeReadback, verifiedKnowledgePublisherPublication, verifiedToolchain4160, verifiedToolchain4241, verifiedKnowledgeProposalCleanup, verifiedKnowledgeWriter2358, verifiedSandbox3145,
-    deploymentAttestationReceipts: laneEvidence.deployment_attestation_receipts,
-    stagingLaneAdmissionReceipts: laneEvidence.staging_lane_admission_receipts,
-    historicalStagingBatchProof });
-  fs.writeFileSync(outFile, JSON.stringify(evidence, null, 2) + '\n');
-  console.log(
-    'collected acceptance CI evidence for ' + sha +
-    ': ' + evidence.direct_runs.length + ' direct run(s), ' +
-    evidence.pull_requests.length + ' associated PR(s)'
-  );
 }
 
 async function selfTestLaneEvidenceReceipts() {
@@ -3678,72 +3140,28 @@ async function selfTest() {
   console.log('acceptance-ci-evidence self-test: historical Case, authenticated receipt, reporter history and negative ancestry passed');
 }
 
+// GitHub reruns preserve the original workflow definition while the trusted
+// harness is checked out from current main. Old definitions still invoke the
+// retired collector commands; accept-and-ignore them so prepare can reach the
+// canonical providers. This branch writes no evidence and is not a collection
+// route: prepare re-collects the same facts from authenticated sources.
 async function main() {
-  const command = process.argv[2];
+  const command = String(process.argv[2] ?? '');
   if (command === 'self-test') return selfTest();
-  if (command === 'collect-pr-quality') {
-    const workspace = process.argv[3], outFile = process.argv[4];
-    if (!workspace || !outFile)throw Error('usage: collect-pr-quality WORKSPACE OUT');
-    const repo=requireText(process.env.GITHUB_REPOSITORY,'GITHUB_REPOSITORY');
-    const targetSha=execFileSync('git',['-C',workspace,'rev-parse','HEAD'],{
-      encoding:'utf8'}).trim();
-    // A narrow trusted-main read-only exception for #2917 PR-stage SC-04.
-    // Never execute PR code or collect the unbounded general CI corpus here.
-    const measured=await collectVerifiedPrQualityCost({
-      repo,issueNumber:Number(process.env.ISSUE_NUMBER??0),
-      stage:process.env.ACCEPTANCE_STAGE,targetSha,
-      get:githubGet,getText:githubJobLog,
-    });
-    fs.writeFileSync(outFile,JSON.stringify({
-      schema_version:1,kind:'acceptance_ci_evidence',target_sha:targetSha,
-      verified_pr_quality_cost_study:measured,
-    },null,2)+'\n');
-    console.log('PR Quality CI cost source attested for issue #2917');
-    return;
-  }
-  if (command === 'collect-pr-secret-routing') {
-    const workspace=process.argv[3],outFile=process.argv[4];
-    if(!workspace||!outFile)throw Error('usage: collect-pr-secret-routing WORKSPACE OUT');
-    const targetSha=execFileSync('git',['-C',workspace,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
-    const receipt=await collectSecretRoutingQuality({
-      repo:process.env.GITHUB_REPOSITORY,issueNumber:Number(process.env.ISSUE_NUMBER),
-      stage:process.env.ACCEPTANCE_STAGE,targetSha,get:githubGet,getText:githubJobLog,
-    });
-    fs.writeFileSync(outFile,JSON.stringify({schema_version:1,kind:'acceptance_ci_evidence',
-      target_sha:targetSha,verified_secret_routing_quality:receipt},null,2)+'\n');
-    return;
-  }
-  if (command === 'collect-pr-fixture') {
-    const workspace=process.argv[3],outFile=process.argv[4];
-    if(!workspace||!outFile)throw Error('usage: collect-pr-fixture WORKSPACE OUT');
-    const repo=requireText(process.env.GITHUB_REPOSITORY,'GITHUB_REPOSITORY');
-    const targetSha=execFileSync('git',['-C',workspace,'rev-parse','HEAD'],
-      {encoding:'utf8'}).trim();
-    // The original implementing PR #3017 is the SC source; never treat a
-    // future unrelated PR mentioning #3001 as the implementation.
-    const observed=await collectOriginalQwenReview({
-      repo,issue:Number(process.env.ISSUE_NUMBER??0),
-      stage:process.env.ACCEPTANCE_STAGE,targetSha,get:githubGet,
-    });
-    fs.writeFileSync(outFile,JSON.stringify({
-      schema_version:1,kind:'acceptance_ci_evidence',target_sha:targetSha,
-      verified_qwen_3001_original_review:observed,
-    },null,2)+'\n');
-    console.log('Original #3001 PR #3017 and Reviewer verified independently');
-    return;
-  }
-  if (command === 'collect') {
-    const workspace = process.argv[3];
-    const outFile = process.argv[4];
-    if (!workspace || !outFile) throw new Error('usage: acceptance-ci-evidence.mjs collect WORKSPACE OUT');
-    return collectCommand(workspace, outFile);
-  }
-  throw new Error('usage: acceptance-ci-evidence.mjs <self-test|collect WORKSPACE OUT|collect-pr-quality WORKSPACE OUT>');
+  // The no-op compatibility owner is shared by the retired command names; it
+  // writes no evidence and prepare re-collects through the providers.
+  if (ignoreLegacyCollectorInvocation(command)) return;
+  throw new Error('usage: acceptance-ci-evidence.mjs self-test');
 }
 
-try {
-  await main();
-} catch (error) {
-  console.error(error instanceof Error ? (error.stack ?? error.message) : error);
-  process.exitCode = 1;
+// Importable typed collectors used by the source-oriented Evidence Providers
+// (#4892). Collection is no longer a CLI/parallel path: the trusted-main
+// Acceptance executor invokes the providers directly.
+if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
+  try {
+    await main();
+  } catch (error) {
+    console.error(error instanceof Error ? (error.stack ?? error.message) : error);
+    process.exitCode = 1;
+  }
 }

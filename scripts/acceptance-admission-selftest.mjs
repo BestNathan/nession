@@ -58,19 +58,30 @@ for (const permission of ['pull-requests: read', 'issues: write', 'contents: rea
 }
 assert.match(background,/\n  merged-agent-acceptance:/);
 assert.match(background,/\n  post-merge-provider-evidence-acceptance:/);
-assert.ok(acceptor.includes("if: inputs.stage != 'pr' || (inputs.stage == 'pr' && (inputs.issue_number == '2917' || inputs.issue_number == '3001' || inputs.issue_number == '3195' || inputs.issue_number == '4117' || inputs.issue_number == '4448' || inputs.issue_number == '4533'))"),
-  'only the six narrowly approved per-Issue collectors may receive PR CI evidence');
-assert.match(acceptor,/node scripts\/acceptance-ci-evidence\.mjs collect-pr-quality/);
-assert.match(acceptor,/node scripts\/acceptance-ci-evidence\.mjs collect-pr-fixture/);
-assert.match(acceptor,/3195\) node scripts\/acceptance-pr-pages-e2e-evidence\.mjs collect/);
-assert.match(acceptor,/4117\) node scripts\/acceptance-4117-pr-evidence\.mjs collect/);
-assert.match(acceptor,/4448\) node scripts\/acceptance-pr-pages-migration-evidence\.mjs collect/);
-assert.match(acceptor,/4533\) node scripts\/acceptance-ci-evidence\.mjs collect-pr-secret-routing/);
-assert.match(acceptor,/\*\) echo "Unsupported PR-stage collector Issue:/,
-  'unknown PR-stage Issues must still fail closed before receiving CI evidence');
-assert.match(acceptor,/ci_evidence_file="-"/);
-assert.ok(acceptor.includes('if [[ "${ACCEPTANCE_STAGE}" != "pr" || "${ISSUE_NUMBER}" == 2917 || "${ISSUE_NUMBER}" == 3001 || "${ISSUE_NUMBER}" == 3195 || "${ISSUE_NUMBER}" == 4117 || "${ISSUE_NUMBER}" == 4448 || "${ISSUE_NUMBER}" == 4533 ]]; then'),
-  'all other PR contexts must still omit CI evidence');
-assert.match(executor,/ciEvidenceFile === '-' \? null/);
+// #4892: PR acceptance no longer selects per-Issue collectors in the
+// workflow. Every stage reads facts through the trusted-main source provider
+// registry; an Issue number is only a query scope for historical data
+// bindings, never a collection implementation route.
+for (const obsolete of [
+  /collect-pr-/,
+  /Unsupported PR-stage collector Issue/,
+  /ci_evidence_file/,
+  /inputs\.issue_number == '/,
+  /ISSUE_NUMBER}" == [0-9]+/,
+]) {
+  assert.ok(!obsolete.test(acceptor), 'obsolete per-Issue evidence routing: ' + obsolete);
+}
+assert.match(acceptor, /"\$\{DEPLOYMENT\}" "-"/,
+  'prepare must pass the compatibility positional argument only; providers collect evidence');
+assert.match(acceptor, /if: inputs\.stage == 'post-merge'/,
+  'the Metrics checkout must be stage-bound, not Issue-allowlisted');
+assert.match(executor, /if \(ciEvidenceFile && ciEvidenceFile !== '-'\) \{/,
+  'the executor must explicitly accept-and-ignore a legacy evidence path');
+assert.match(executor, /await populateCanonicalEvidence\(context\);\n  if \(replacement/,
+  'prepare must collect canonical provider evidence before writing context');
+assert.match(executor, /collectCanonicalEvidence\(query/,
+  'the executor must call the single canonical evidence entrypoint');
+assert.doesNotMatch(executor, /implicitCiEvidenceFile|originalStagingPrEvidence/,
+  'the retired implicit/special evidence file routes must not return');
 assert.match(acceptor,/name: Apply Acceptance Report and checkbox projection/);
 console.log('Acceptance PR route: immediate SC selection, no Quality/E2E barrier, no PR blocking Gate, merged/close routes and evidence separation verified');

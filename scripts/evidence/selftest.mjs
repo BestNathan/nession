@@ -7,11 +7,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  COMPAT_OUTPUT_ALIASES,
   EVIDENCE_SCHEMA_VERSION,
   LEGACY_COLLECTOR_INVENTORY,
+  SOURCE_BINDINGS,
+  ledgerDiagnostics,
   MAX_EVIDENCE_PAYLOAD_BYTES,
   buildEvidence,
   buildEvidenceModelSummary,
+  buildLegacyCiEvidence,
+  createSourceManifestProvider,
   collectCanonicalEvidence,
   collectEvidence,
   computeEvidenceId,
@@ -35,6 +40,10 @@ import {
 import { enforcePrCiTriad } from '../acceptance-pr-ci-triad.mjs';
 import { populateCanonicalEvidence } from '../acceptance-executor.mjs';
 import { acceptanceModelView } from '../lib/agent/tasks/acceptance.mjs';
+import { caseReceiptEvidence, e2eReceiptEvidence }
+  from './providers/case-e2e.mjs';
+import { ancestryEvidence } from './providers/git-lineage.mjs';;
+import { sourceContext } from './source-context.mjs';
 
 const REPO = 'BestNathan/nession';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -589,46 +598,212 @@ async function testSc02NativeMacosAttemptRegression() {
 // SC-03: Compatibility projections (PR + post-merge) & adversarial Pass rejection
 // ============================================================================
 async function testSc03CompatibilityAndAdversarialGuards() {
-  // Post-merge bridge preserves direct runs, Case, E2E, Deployment, and Agent Store facts.
-  const postMergeCi = {
-    schema_version: 1,
-    kind: 'acceptance_ci_evidence',
-    target_sha: SHA_4837,
-    direct_runs: [{
+  // The compatibility envelope is a projection of typed provider receipts,
+  // not a second collection path. It must preserve each receipt's own SHA.
+  const postMergeArgs = {
+    directRuns: [{
       id: 7001, run_attempt: 1, name: 'CI / Quality Gate',
       path: '.github/workflows/ci-quality.yml', event: 'push',
       head_sha: SHA_4837, status: 'completed', conclusion: 'success',
     }],
-    verified_case_receipts: [{
-      kind: 'case_readback_v1', case_id: 'CASE-42', head_sha: SHA_4837, run_id: 7002, run_attempt: 1, status: 'pass',
+    verifiedCaseReceipts: [{
+      kind: 'case_readback_v1', case_id: 'CASE-42', head_sha: SHA_4837,
+      run_id: 7002, run_attempt: 1, status: 'pass',
     }],
-    e2e_selected_run_receipts: [{
-      kind: 'e2e_selected_run_v1', head_sha: SHA_ANCESTOR, run_id: 7003, run_attempt: 1, status: 'completed', conclusion: 'success',
+    selectedRunReceipts: [{
+      kind: 'e2e_selected_run_v1', head_sha: SHA_ANCESTOR,
+      run_id: 7003, run_attempt: 1, status: 'completed', conclusion: 'success',
     }],
-    deployment_attestation_receipts: [{
-      environment: 'staging-01', revision: SHA_4837, head_sha: SHA_4837, rollout_status: 'healthy', status: 'attested', run_id: 7004, run_attempt: 1,
+    deploymentAttestationReceipts: [{
+      environment: 'staging-01', revision: SHA_4837, head_sha: SHA_4837,
+      rollout_status: 'healthy', status: 'attested', run_id: 7004, run_attempt: 1,
     }],
-    verified_agent_telemetry_records: [{
+    verifiedAgentTelemetryRecords: [{
       run_id: 7005, head_sha: SHA_4837, status: 'verified',
     }],
   };
-  const pmRes = await collectCanonicalEvidence(
+  const legacy = buildLegacyCiEvidence(
     { repository: REPO, target_sha: SHA_4837, stage: 'post-merge', issue_number: 4859 },
+    postMergeArgs);
+  assert.equal(legacy.kind, 'acceptance_ci_evidence');
+  assert.equal(legacy.target_sha, SHA_4837);
+  assert.equal(legacy.direct_runs[0].id, 7001);
+  assert.equal(legacy.verified_case_receipts[0].case_id, 'CASE-42');
+  assert.equal(legacy.e2e_selected_run_receipts[0].head_sha, SHA_ANCESTOR,
+    'historical E2E receipt must retain its own source SHA');
+  assert.equal(legacy.deployment_attestation_receipts[0].environment, 'staging-01');
+  assert.equal(legacy.verified_agent_telemetry_records[0].run_id, 7005);
+
+  // A Case/E2E receipt without its own authenticated subject SHA is skipped,
+  // never silently attributed to the query target.
+  const missingShaErrors = [];
+  const missingShaCase = caseReceiptEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' }, {},
+    [{ kind: 'case_readback_v1', case_id: 'CASE-9', run_id: 7010,
+      run_attempt: 1, status: 'pass' }], missingShaErrors);
+  assert.equal(missingShaCase.length, 0,
+    'receipt without subject SHA must not be attributed to the target');
+  assert.ok(missingShaErrors.some((error) => /without authenticated head_sha/.test(error)));
+  const missingShaE2eErrors = [];
+  const missingShaE2e = e2eReceiptEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' }, {}, 'selected',
+    [{ kind: 'e2e_selected_run_v1', run_id: 7011, run_attempt: 1 }], missingShaE2eErrors);
+  assert.equal(missingShaE2e.length, 0);
+  assert.ok(missingShaE2eErrors.some((error) => /without authenticated head_sha/.test(error)));
+  // Only a proven ancestor becomes an authenticated_lineage observation.
+  const rawAncestry = [
+    { ancestor_sha: SHA_ANCESTOR, is_ancestor: true, verified_by: 'git-merge-base' },
+    { ancestor_sha: SHA_OTHER, is_ancestor: false, verified_by: 'git-merge-base' },
+  ];
+  const ancestryFacts = ancestryEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' }, {},
+    { sourceAncestry: rawAncestry, targetMergeProof: null });
+  assert.equal(ancestryFacts.length, 1,
+    'a non-ancestor must not be projected as authenticated lineage');
+  assert.equal(ancestryFacts[0].relation.kind, 'authenticated_lineage');
+  assert.equal(ancestryFacts[0].payload.ancestor_sha, SHA_ANCESTOR);
+
+  // A receipt with a SHA but no observed outcome is not turned into an
+  // 'observed' authoritative fact.
+  const missingOutcomeErrors = [];
+  const missingOutcome = e2eReceiptEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' }, {}, 'selected',
+    [{ kind: 'e2e_selected_run_v1', head_sha: SHA_4837, run_id: 7013, run_attempt: 1 }],
+    missingOutcomeErrors);
+  assert.equal(missingOutcome.length, 0);
+  assert.ok(missingOutcomeErrors.some((error) => /without authenticated head_sha\/outcome/.test(error)));
+
+  // A receipt with its own ancestor SHA stays authenticated lineage and its
+  // proof names run/attempt/case identity.
+  const lineageCase = caseReceiptEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' }, {},
+    [{ kind: 'case_readback_v1', case_id: 'CASE-9', head_sha: SHA_ANCESTOR,
+      run_id: 7012, run_attempt: 2, status: 'pass' }], []);
+  assert.equal(lineageCase.length, 1);
+  assert.equal(lineageCase[0].relation.kind, 'authenticated_lineage');
+  assert.match(lineageCase[0].relation.proof, /run=7012; attempt=2; case=CASE-9/);
+
+  // Legacy compatibility projection must not reintroduce the retired bridge
+  // defaults: missing attempt/event stay absent/empty, never 1/push.
+  const inferred = buildLegacyCiEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' },
+    { directRuns: [{ id: 7009, name: 'CI', path: '.github/workflows/ci.yml',
+      head_sha: SHA_4837, status: 'completed', conclusion: 'success' }] });
+  assert.equal(inferred.direct_runs[0].run_attempt, null,
+    'missing run_attempt must not default to 1');
+  assert.equal(inferred.direct_runs[0].event, '',
+    'missing event must not default to push');
+  const empty = buildLegacyCiEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' }, {});
+  assert.deepEqual(empty.direct_runs, []);
+  assert.equal(empty.pull_requests.length, 0);
+
+  // Every historical binding receipt must survive the compatibility projection
+  // under its legacy envelope key; a renamed normalizer argument may never
+  // silently drop a collected receipt.
+  for (const binding of SOURCE_BINDINGS) {
+    const marker = { binding_id: binding.id };
+    const built = buildLegacyCiEvidence(
+      { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' },
+      { [binding.field]: marker });
+    const legacyKey = COMPAT_OUTPUT_ALIASES[binding.field] ?? binding.field;
+    assert.deepEqual(built[legacyKey], marker,
+      'legacy compatibility field dropped: ' + binding.field + ' -> ' + legacyKey);
+  }
+
+  // Source providers read one shared exact-SHA snapshot. No issue number is
+  // present here, so historical bindings are correctly skipped.
+  const snapRunsUrl = '/repos/' + REPO + '/actions/runs?' + new URLSearchParams({
+    head_sha: SHA_4837, per_page: '100', page: '1',
+  }).toString();
+  const snapRes = await collectCanonicalEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' },
     {
-      ciEvidence: postMergeCi,
-      sourceManifest: { files: [{ branch: 'main', commit: SHA_4837, path: 'docs/architecture/evidence.md', sha256: 'e'.repeat(64) }] },
+      requestJson: makeMockGithubRequest({
+        ['/repos/' + REPO + '/commits/' + SHA_4837 + '/pulls?per_page=10']: [],
+        [snapRunsUrl]: { workflow_runs: [{
+          id: 7101, run_attempt: 1, name: 'CI / Quality Gate',
+          path: '.github/workflows/ci-quality.yml', event: 'push',
+          head_sha: SHA_4837, status: 'completed', conclusion: 'success',
+        }] },
+      }),
+      workspace: null,
+      metricsRoot: null,
     }
   );
-  assert.equal(validateEvidenceCollection(pmRes.collection).ok, true);
-  assert.equal(pmRes.collection.providers.find((p) => p.provider_id === 'ci.pr-quality').status, 'not_applicable');
-  assert.ok(pmRes.collection.evidence.some((e) => e.kind === 'workflow.execution'));
-  assert.ok(pmRes.collection.evidence.some((e) => e.kind === 'case.result'));
-  assert.ok(pmRes.collection.evidence.some((e) => e.kind === 'e2e.result' && e.relation.kind === 'authenticated_lineage' && e.subject.sha === SHA_ANCESTOR),
-    'historical E2E receipt must retain its own subject SHA and authenticated_lineage relation');
-  assert.ok(pmRes.collection.evidence.some((e) => e.kind === 'deployment.attestation'));
-  assert.ok(pmRes.collection.evidence.some((e) => e.kind === 'agent_store.observation'));
-  assert.ok(pmRes.collection.evidence.some((e) => e.kind === 'source.observation' && e.authoritative === false),
+  assert.equal(validateEvidenceCollection(snapRes.collection).ok, true);
+  // Every default provider must consume the shared authenticated snapshot.
+  // A provider that silently uses a separate token-bearing transport (or
+  // crashes on an undefined variable) surfaces here instead of as an
+  // untested error status.
+  assert.deepEqual(snapRes.collection.providers
+    .filter((p) => p.status === 'error')
+    .map((p) => p.provider_id + ': ' + p.reason), [],
+    'providers must not error under an empty authenticated snapshot');
+  assert.equal(snapRes.collection.providers.find((p) => p.provider_id === 'ci.pr-quality').status, 'not_applicable');
+  assert.ok(snapRes.collection.evidence.some((e) =>
+    e.kind === 'workflow.execution' && e.producer === 'ci-actions' &&
+    e.payload.head_sha === SHA_4837));
+  assert.equal(snapRes.collection.compatibility.conflicts.length, 0);
+  assert.ok(snapRes.legacyCiEvidence.direct_runs.some((run) => run.id === 7101),
+    'the compatibility projection is derived from the authenticated provider snapshot');
+
+  // The complete Issue object survives into the shared snapshot; labels drive
+  // Full Regression policy and must not be erased by a body-only shortcut.
+  const labelReader = {
+    getJson: async () => ({ workflow_runs: [] }),
+    issueBody: 'body',
+    issue: { number: 4892, labels: [{ name: 'verification:full' }], body: 'body' },
+    workspace: null,
+    metricsRoot: null,
+  };
+  const labelContext = await sourceContext(
+    { repository: REPO, target_sha: SHA_4837, stage: 'post-merge', issue_number: 4892 },
+    labelReader);
+  assert.equal(labelContext.issue.labels?.[0]?.name, 'verification:full',
+    'Issue labels must survive into provider source context');
+
+  // The source manifest provider remains read-only and never execution proof.
+  const manifestRegistry = createEvidenceRegistry().register(createSourceManifestProvider());
+  const manifestRes = await collectCanonicalEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' },
+    {
+      registry: manifestRegistry,
+      sourceManifest: { files: [{ branch: 'main', commit: SHA_4837,
+        path: 'docs/architecture/evidence.md', sha256: 'e'.repeat(64) }] },
+    }
+  );
+  assert.ok(manifestRes.collection.evidence.some((e) =>
+    e.kind === 'source.observation' && e.authoritative === false),
     'staged source manifest entries must be marked authoritative: false');
+  // A real staged manifest entry pins its own source commit and branch; the
+  // acceptance target is never substituted for the source identity.
+  const sourceCommit = SHA_ANCESTOR;
+  const pinnedRes = await collectCanonicalEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' },
+    {
+      registry: manifestRegistry,
+      sourceManifest: { entries: [{ criterion: 'SC-01', branch: 'prototype',
+        sha: sourceCommit, path: 'demo-123/index.html', sha256: 'f'.repeat(64) }] },
+    }
+  );
+  const pinned = pinnedRes.collection.evidence.find((e) => e.kind === 'source.observation');
+  assert.ok(pinned, 'pinned source entry must produce an observation');
+  assert.equal(pinned.subject.sha, sourceCommit,
+    'pinned source identity must be its own commit, not the target');
+  assert.equal(pinned.relation.kind, 'authenticated_lineage');
+  assert.match(pinned.relation.proof, new RegExp('prototype@' + sourceCommit));
+  const unpinnedRes = await collectCanonicalEvidence(
+    { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' },
+    {
+      registry: manifestRegistry,
+      sourceManifest: { entries: [{ criterion: 'SC-01', branch: 'prototype',
+        path: 'demo-123/index.html', sha256: 'f'.repeat(64) }] },
+    }
+  );
+  assert.equal(unpinnedRes.collection.evidence.some((e) =>
+    e.kind === 'source.observation'), false,
+    'an unpinned source entry must be skipped, never attributed to the target');
 
   // Adversarial Pass rejection: skipped required Web job, wrong SHA, forged receipt, unrelated green workflow.
   const webSc = { criterion: 'SC-01', stage: 'pr', text: 'A deterministic integration test verifies Web rendering.' };
@@ -698,33 +873,103 @@ async function testSc03CompatibilityAndAdversarialGuards() {
 // ============================================================================
 async function testSc04InventoryAndDiagnostics() {
   const defaultReg = createDefaultEvidenceRegistry();
-  assert.ok(defaultReg.has('ci.pr-quality'));
-  assert.ok(defaultReg.has('ci.pr-ci-triad'));
-  assert.ok(defaultReg.has('legacy.ci-evidence-envelope'));
-  assert.ok(defaultReg.has('source.acceptance-manifest'));
+  for (const providerId of [
+    'ci.pr-quality',
+    'ci.pr-ci-triad',
+    'ci.actions',
+    'git.lineage',
+    'case.e2e',
+    'deployment.lane',
+    'store.records',
+    'knowledge.publication',
+    'artifact.provenance',
+    'source.acceptance-manifest',
+  ]) {
+    assert.ok(defaultReg.has(providerId), 'missing default provider: ' + providerId);
+  }
+  assert.equal(defaultReg.has('legacy.ci-evidence-envelope'), false,
+    'the parallel legacy envelope collection path must be deleted, not wrapped');
 
-  const seenIds = new Set();
   const validDispositions = new Set([
-    'migrated-with-compat-projection',
-    'retained-scoped-bridge',
-    'bridged-to-canonical-envelope',
+    'migrated-to-provider',
+    'migrated-to-binding',
+    'retained-read-only-provider',
   ]);
+  const bindingIds = new Set(SOURCE_BINDINGS.map((binding) => binding.id));
+  const seenIds = new Set();
   for (const entry of LEGACY_COLLECTOR_INVENTORY) {
     assert.ok(!seenIds.has(entry.id), 'duplicate inventory id: ' + entry.id);
     seenIds.add(entry.id);
     assert.ok(validDispositions.has(entry.disposition), 'invalid disposition: ' + entry.disposition);
-    assert.ok(defaultReg.has(entry.provider_id), 'inventory references unregistered provider: ' + entry.provider_id);
-    assert.ok(fs.existsSync(path.join(ROOT, entry.owner)), 'inventory owner file missing: ' + entry.owner);
-    assert.ok(typeof entry.deletion_condition === 'string' && entry.deletion_condition.length > 0);
+    assert.ok(Array.isArray(entry.provider_ids) && entry.provider_ids.length > 0,
+      'inventory row must name a provider: ' + entry.id);
+    for (const providerId of entry.provider_ids) {
+      assert.ok(defaultReg.has(providerId),
+        'inventory references unregistered provider: ' + providerId);
+    }
+    for (const bindingId of entry.binding_ids) {
+      assert.ok(bindingIds.has(bindingId),
+        'inventory references unknown binding: ' + bindingId);
+    }
+    assert.ok(fs.existsSync(path.join(ROOT, entry.owner)),
+      'inventory owner file missing: ' + entry.owner);
+    assert.equal(typeof entry.legacy_collector_removed, 'boolean');
+    assert.ok(entry.source_family.length > 0, 'inventory row has no source family: ' + entry.id);
+    assert.ok(entry.applicability.length > 0, 'inventory row has no applicability: ' + entry.id);
+    assert.ok(typeof entry.parity_fixture === 'string' && entry.parity_fixture.length > 0,
+      'inventory row has no parity fixture: ' + entry.id);
+    for (const field of ['current_consumers', 'old_evidence_shape',
+      'source_authority', 'generic_replacement']) {
+      assert.ok(typeof entry[field] === 'string' && entry[field].length > 0,
+        'inventory row missing ' + field + ': ' + entry.id);
+    }
+    if (entry.id !== 'acceptance-sources-manifest') {
+      assert.equal(entry.legacy_collector_removed, true,
+        'replaced Issue-specific collector still present: ' + entry.id);
+    }
   }
 
-  // Diagnostics formatting is bounded and secret-free.
+  const stats = ledgerDiagnostics();
+  assert.equal(stats.baseline_inventory_rows, 19);
+  assert.equal(stats.ledger_rows, 19 - 1 + stats.expanded_historical_issue_rows);
+  assert.equal(stats.expanded_historical_issue_rows, 50);
+  assert.deepEqual(stats.grouped_issue_rows, []);
+  assert.equal(stats.binding_rows, SOURCE_BINDINGS.length);
+  assert.deepEqual(stats.missing_providers, []);
+  assert.deepEqual(stats.missing_bindings, []);
+
+  // Every real historical binding scope has a ledger row, and every binding
+  // is named by at least one row. A binding that is reachable solely through
+  // a `shouldCollect*` predicate cannot fall out of the inventory again.
+  const coveredIssues = new Set(LEGACY_COLLECTOR_INVENTORY
+    .flatMap((entry) => entry.scoped_issues));
+  for (const binding of SOURCE_BINDINGS) {
+    for (const issue of binding.issues ?? []) {
+      assert.ok(coveredIssues.has(issue),
+        'binding Issue scope missing from migration ledger: ' + issue);
+    }
+  }
+  const referencedBindings = new Set(LEGACY_COLLECTOR_INVENTORY
+    .flatMap((entry) => entry.binding_ids));
+  for (const binding of SOURCE_BINDINGS) {
+    assert.ok(referencedBindings.has(binding.id),
+      'binding missing from migration ledger: ' + binding.id);
+  }
+
+  // Diagnostics formatting is bounded and secret-free. The default registry
+  // reads only through the supplied read-only reader; this mock returns no
+  // runs, so the run collects zero facts without touching the network.
   const res = await collectCanonicalEvidence(
     { repository: REPO, target_sha: SHA_4837, stage: 'post-merge' },
-    { ciEvidence: null }
+    {
+      requestJson: makeMockGithubRequest({}),
+      workspace: null,
+      metricsRoot: null,
+    }
   );
   const diag = formatCollectionDiagnostics(res.collection);
   assert.match(diag, /^evidence_v1 stage=post-merge sha=d2a53cd02dde facts=0 /);
+  assert.match(diag, /compat_conflicts=0/);
   assert.ok(!/token|secret|password/i.test(diag));
 }
 
