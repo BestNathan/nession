@@ -301,6 +301,9 @@ export function markFailureDispatchAttempt(root, fingerprintValue, {
       attempts: attempts + 1,
       last_attempt: { at: now, wake_run_id: wakeRunId, wake_attempt: wakeAttempt, mode, reason: text },
     },
+    // The new attempt has no acknowledged run yet. last_failed_run retains the
+    // previous run for audit and for excluding it from the new attempt's search.
+    dispatch_run: null,
     lease_expires_at: new Date(Date.parse(now) + leaseMs).toISOString(),
     last_decision: { action: 'DISPATCH_ATTEMPT', reason: text, at: now,
       by: mode, wake_run_id: wakeRunId, wake_attempt: wakeAttempt },
@@ -392,11 +395,12 @@ export function markFailureDispatchLocalFailure(root, fingerprintValue, {
 // id and epoch never change.
 export function markFailureAnalysisRetryable(root, fingerprintValue, {
   now = new Date().toISOString(), reason, runId, runAttempt, wakeRunId, wakeAttempt = 1,
-  backoffMs = 15 * 60 * 1000,
+  mode = 'wake', backoffMs = 15 * 60 * 1000,
 } = {}) {
   if (!Number.isFinite(Date.parse(now))) fail('invalid retry clock');
   checkedWake(wakeRunId, wakeAttempt);
   const text = checkedReason(reason, 'analysis retry reason');
+  if (!['wake', 'manual'].includes(mode)) fail('invalid dispatch mode');
   if (!POSITIVE(runId) || !POSITIVE(runAttempt)) fail('invalid analysis run identity');
   if (!Number.isSafeInteger(backoffMs) || backoffMs < 60_000 || backoffMs > 24 * 60 * 60 * 1000) {
     fail('invalid analysis retry backoff');
@@ -425,7 +429,7 @@ export function markFailureAnalysisRetryable(root, fingerprintValue, {
     last_failed_run: { run_id: runId, run_attempt: runAttempt },
     lease_expires_at: new Date(Date.parse(now) + backoffMs).toISOString(),
     last_decision: { action: 'ANALYSIS_RETRYABLE', reason: text, at: now,
-      by: 'wake', wake_run_id: wakeRunId, wake_attempt: wakeAttempt,
+      by: mode, wake_run_id: wakeRunId, wake_attempt: wakeAttempt,
       run_id: runId, run_attempt: runAttempt,
       next_eligible_at: new Date(Date.parse(now) + backoffMs).toISOString() },
   };
@@ -703,6 +707,19 @@ function selfTest() {
     });
     assert.equal(thirdAttempt.state.dispatch_intent.attempts, 3);
     assert.equal(thirdAttempt.state.status, 'retryable_failure');
+    assert.equal(thirdAttempt.state.dispatch_run, null,
+      'a new attempt must not keep the previous committed run as its identity');
+    assert.equal(thirdAttempt.state.last_failed_run.run_id, 777);
+    // A failed retry attempt is the new committed run for this attempt, even
+    // though the previous failed run remains in history.
+    const retriedFailure = markFailureAnalysisRetryable(root, second.fingerprint, {
+      now: '2026-10-24T15:00:00Z', reason: 'retry attempt ended failure',
+      runId: 779, runAttempt: 1, wakeRunId: 902, mode: 'manual',
+    });
+    assert.equal(retriedFailure.state.status, 'retryable_failure');
+    assert.equal(retriedFailure.state.dispatch_run.run_id, 779);
+    assert.equal(retriedFailure.state.last_failed_run.run_id, 779);
+    assert.equal(retriedFailure.state.last_decision.by, 'manual');
     const blocked = recordFailureDispatchBlocked(root, second.fingerprint, {
       now: '2026-10-24T14:41:00Z', reason: 'bounded analysis attempts exhausted',
       wakeRunId: 902,

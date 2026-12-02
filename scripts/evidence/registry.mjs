@@ -49,6 +49,57 @@ function withTimeout(promise, ms, label) {
   });
 }
 
+function sameValue(a, b) {
+  if (a === b) return true;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
+
+// Merge provider compatibility slices deterministically. A conflicting scalar
+// is never silently overwritten: it is recorded and the first observation wins.
+function mergeCompatibility(entries) {
+  const args = {};
+  const conflicts = [];
+  function mergeArgs(target, source) {
+    for (const key of Object.keys(source)) {
+      const value = source[key];
+      if (!(key in target)) {
+        target[key] = value;
+        continue;
+      }
+      const existing = target[key];
+      if (existing instanceof Map && value instanceof Map) {
+        for (const [mapKey, mapValue] of value) {
+          if (!existing.has(mapKey)) existing.set(mapKey, mapValue);
+        }
+        continue;
+      }
+      if (Array.isArray(existing) && Array.isArray(value)) {
+        target[key] = existing.concat(value);
+        continue;
+      }
+      if (existing && value && typeof existing === 'object' &&
+          typeof value === 'object' && !Array.isArray(existing) && !Array.isArray(value)) {
+        mergeArgs(existing, value);
+        continue;
+      }
+      if (!sameValue(existing, value)) {
+        conflicts.push(key);
+      }
+    }
+  }
+  for (const provider of entries) {
+    const compat = provider.compatibility ?? {};
+    if (compat.ci_evidence_args && typeof compat.ci_evidence_args === 'object') {
+      mergeArgs(args, compat.ci_evidence_args);
+    }
+  }
+  return { args, conflicts: [...new Set(conflicts)].slice(0, 20) };
+}
+
 export function createEvidenceRegistry() {
   const providers = new Map();
 
@@ -224,6 +275,9 @@ export async function collectEvidence(registry, query, reader, options = {}) {
           evidence_count: validItems.length,
         },
         items: validItems,
+        compatibility: raw.compatibility && typeof raw.compatibility === 'object'
+          ? raw.compatibility
+          : {},
       });
     } catch (error) {
       const elapsed = Math.max(0, Date.now() - pStart);
@@ -286,6 +340,8 @@ export async function collectEvidence(registry, query, reader, options = {}) {
   );
   const contradictions = detectContradictions(evidence);
   const readerStats = typeof reader?.getStats === 'function' ? reader.getStats() : null;
+  const mergedCompatibility = mergeCompatibility(orderedObservations.map((observation) =>
+    providerResults.get(observation.provider_id)).filter(Boolean));
 
   const collection = {
     schema_version: EVIDENCE_SCHEMA_VERSION,
@@ -299,6 +355,10 @@ export async function collectEvidence(registry, query, reader, options = {}) {
     },
     evidence,
     providers: orderedObservations,
+    compatibility: {
+      ci_evidence_args: mergedCompatibility.args,
+      conflicts: mergedCompatibility.conflicts,
+    },
     diagnostics: {
       provider_calls: applicable.length,
       deduplicated_count: deduplicatedCount,

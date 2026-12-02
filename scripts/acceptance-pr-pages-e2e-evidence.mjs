@@ -470,14 +470,3 @@ async function test(){
     steps:x.ingestJobs.jobs[0].steps.slice(0,1)}]}}));
   console.log('PR Pages acceptance: authenticated fixture, ZIP 302 credential isolation and 12+ fail-closed negatives passed');
 }
-if(process.argv[1]&&path.resolve(process.argv[1])===new URL(import.meta.url).pathname){
-  const [mode,root,out]=process.argv.slice(2);
-  if(mode==='self-test')test().catch(e=>{console.error(e);process.exitCode=1;});
-  else if(mode==='collect'){
-    collect({root,token:process.env.GITHUB_TOKEN||process.env.GH_TOKEN,
-      issueNumber:process.env.ISSUE_NUMBER,stage:process.env.ACCEPTANCE_STAGE})
-      .then(x=>{fs.writeFileSync(out,JSON.stringify(x,null,2)+'\n',{flag:'wx'});
-        console.log('Authenticated exact-head PR Pages E2E/CI proof');})
-      .catch(e=>{console.error(e.stack||e);process.exitCode=1;});
-  }else throw Error('usage: ... self-test | collect ROOT OUTPUT');
-}
