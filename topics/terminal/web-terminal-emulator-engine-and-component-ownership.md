@@ -5,8 +5,8 @@ topic: terminal
 categories: ["architecture","ownership","terminal","web"]
 status: verified
 created_at: 2026-10-28T17:46:56Z
-updated_at: 2026-11-11T00:19:24Z
-sources: ["https://github.com/BestNathan/nession/blob/df39f65fec7825903d1f9f0f87c6c63dffb03e1d/docs/architecture/terminal-engine.md","https://github.com/BestNathan/nession/blob/d4dd4d4e3dbbbe8473fa3277eb38d02ba3799249/docs/architecture/terminal-engine.md","https://github.com/BestNathan/nession/blob/bccd9928983ab2818a34e36cdd16d015966f7100/docs/design/terminal/interaction-semantics.md","https://github.com/BestNathan/nession/blob/dab5685f536722069e3c6c62ff112d8abae3e1a5/docs/design/terminal/interaction-semantics.md","https://github.com/BestNathan/nession/blob/dab5685f536722069e3c6c62ff112d8abae3e1a5/web/src/platform/terminal-runtime/capsule/occlusionScroll.ts","https://github.com/BestNathan/nession/blob/deb647ec128576b722d7b390c084b4614db9e23a/docs/design/design-system/patterns/terminal-capsule.md","https://github.com/BestNathan/nession/blob/7c816a909d1d748cf8c36cec934421b090a1309c/docs/design/design-system/patterns/terminal-surface.md","https://github.com/BestNathan/nession/issues/2598","https://github.com/BestNathan/nession/issues/2614","https://github.com/BestNathan/nession/issues/2621","https://github.com/BestNathan/nession/issues/2659","https://github.com/BestNathan/nession/issues/2663","https://github.com/BestNathan/nession/pull/2583","https://github.com/BestNathan/nession/pull/2678","https://github.com/BestNathan/nession/issues/2681","https://github.com/BestNathan/nession/blob/7c633f14a91ff09646c3d69f97420255bbce8548/docs/design/design-system/patterns/terminal-surface.md","https://github.com/BestNathan/nession/issues/2658","https://github.com/BestNathan/nession/pull/2694","https://github.com/BestNathan/nession/blob/af8a11acb4c5d6dea09bf9a7e78d0ac1f4a4b475/docs/design/design-system/patterns/terminal-surface.md","https://github.com/BestNathan/nession/issues/2656","https://github.com/BestNathan/nession/pull/2708","https://github.com/BestNathan/nession/pull/2709","https://github.com/BestNathan/nession/blob/3ce121b91b44167088a715b20ded5bdda895ca32/docs/architecture/terminal-engine.md","https://github.com/BestNathan/nession/blob/3ce121b91b44167088a715b20ded5bdda895ca32/web/src/platform/terminal-runtime/capsule/occlusionScroll.ts","https://github.com/BestNathan/nession/blob/3ce121b91b44167088a715b20ded5bdda895ca32/web/src/platform/terminal-runtime/xterm/XtermEmulator.ts","https://github.com/BestNathan/nession/blob/3ce121b91b44167088a715b20ded5bdda895ca32/web/src/platform/terminal-runtime/controller/TerminalController.ts","https://github.com/BestNathan/nession/issues/2879","https://github.com/BestNathan/nession/pull/2958","https://github.com/BestNathan/nession/issues/3187","https://github.com/BestNathan/nession/pull/3230","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/docs/architecture/terminal-engine.md","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/web/src/platform/terminal-runtime/xterm/XtermEmulator.ts","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/web/src/platform/terminal-runtime/xterm/XtermMetrics.ts","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/web/src/product/terminal/workspaceFileLinks.ts","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/web/src/app/workspace/terminalFileReference.ts"]
+updated_at: 2026-12-02T14:41:13Z
+sources: ["https://github.com/BestNathan/nession/blob/df39f65fec7825903d1f9f0f87c6c63dffb03e1d/docs/architecture/terminal-engine.md","https://github.com/BestNathan/nession/blob/d4dd4d4e3dbbbe8473fa3277eb38d02ba3799249/docs/architecture/terminal-engine.md","https://github.com/BestNathan/nession/blob/bccd9928983ab2818a34e36cdd16d015966f7100/docs/design/terminal/interaction-semantics.md","https://github.com/BestNathan/nession/blob/dab5685f536722069e3c6c62ff112d8abae3e1a5/docs/design/terminal/interaction-semantics.md","https://github.com/BestNathan/nession/blob/dab5685f536722069e3c6c62ff112d8abae3e1a5/web/src/platform/terminal-runtime/capsule/occlusionScroll.ts","https://github.com/BestNathan/nession/blob/deb647ec128576b722d7b390c084b4614db9e23a/docs/design/design-system/patterns/terminal-capsule.md","https://github.com/BestNathan/nession/blob/7c816a909d1d748cf8c36cec934421b090a1309c/docs/design/design-system/patterns/terminal-surface.md","https://github.com/BestNathan/nession/issues/2598","https://github.com/BestNathan/nession/issues/2614","https://github.com/BestNathan/nession/issues/2621","https://github.com/BestNathan/nession/issues/2659","https://github.com/BestNathan/nession/issues/2663","https://github.com/BestNathan/nession/pull/2583","https://github.com/BestNathan/nession/pull/2678","https://github.com/BestNathan/nession/issues/2681","https://github.com/BestNathan/nession/blob/7c633f14a91ff09646c3d69f97420255bbce8548/docs/design/design-system/patterns/terminal-surface.md","https://github.com/BestNathan/nession/issues/2658","https://github.com/BestNathan/nession/pull/2694","https://github.com/BestNathan/nession/blob/af8a11acb4c5d6dea09bf9a7e78d0ac1f4a4b475/docs/design/design-system/patterns/terminal-surface.md","https://github.com/BestNathan/nession/issues/2656","https://github.com/BestNathan/nession/pull/2708","https://github.com/BestNathan/nession/pull/2709","https://github.com/BestNathan/nession/blob/3ce121b91b44167088a715b20ded5bdda895ca32/docs/architecture/terminal-engine.md","https://github.com/BestNathan/nession/blob/3ce121b91b44167088a715b20ded5bdda895ca32/web/src/platform/terminal-runtime/capsule/occlusionScroll.ts","https://github.com/BestNathan/nession/blob/3ce121b91b44167088a715b20ded5bdda895ca32/web/src/platform/terminal-runtime/xterm/XtermEmulator.ts","https://github.com/BestNathan/nession/blob/3ce121b91b44167088a715b20ded5bdda895ca32/web/src/platform/terminal-runtime/controller/TerminalController.ts","https://github.com/BestNathan/nession/issues/2879","https://github.com/BestNathan/nession/pull/2958","https://github.com/BestNathan/nession/issues/3187","https://github.com/BestNathan/nession/pull/3230","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/docs/architecture/terminal-engine.md","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/web/src/platform/terminal-runtime/xterm/XtermEmulator.ts","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/web/src/platform/terminal-runtime/xterm/XtermMetrics.ts","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/web/src/product/terminal/workspaceFileLinks.ts","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/web/src/app/workspace/terminalFileReference.ts","https://github.com/BestNathan/nession/blob/1392fe5f755e76952d3b7be4c90b9ab20618106a/docs/design/terminal/interaction-semantics.md","https://github.com/BestNathan/nession/blob/1392fe5f755e76952d3b7be4c90b9ab20618106a/web/src/platform/terminal-runtime/interaction/TerminalInteractionController.ts","https://github.com/BestNathan/nession/blob/1392fe5f755e76952d3b7be4c90b9ab20618106a/crates/nession-cli/src/terminal/raw.rs","https://github.com/BestNathan/nession/issues/4872","https://github.com/BestNathan/nession/pull/4897"]
 ---
 
 # Web terminal emulator engine and component ownership
@@ -148,6 +148,30 @@ releases the latest provider exactly once. These are lifetime guarantees only;
 scrollback capacity, writer/reconciler bounds, detach semantics and terminal
 interaction behavior are unchanged.
 
+## Interactive Ctrl+D as client intent (#4872)
+
+`TerminalInteractionController` remains the one owner of PTY-bound input
+semantics, and since [#4872](https://github.com/BestNathan/nession/issues/4872)
+it also owns one narrow product-policy exception: the plain Control+D chord is
+**client intent**, consumed before encoding. The Web/App client installs
+exactly one xterm `attachCustomKeyEventHandler` guard that returns `false`
+after `preventDefault()` for Ctrl+D, and the capsule's
+`sendChord('ctrl', 'D')` returns before `encodeTerminalChord`. Neither path
+allocates an input sequence or sends a frame; repeats take the same branch. The
+native CLI consumes the same chord in `forward_loop` before
+`key_event_to_bytes`.
+
+Everything else stays byte-faithful: raw `sendPtyBytes`, paste, committed IME
+text, terminal replies and the explicit programmatic input API still carry
+`0x04`; the encoder still maps Ctrl+D to `0x04`; Ctrl+C, other chords and the
+native detach key are unchanged. The Agent, protocol and tmux never filter
+`0x04`, so the policy cannot mask a programmatic EOF. The MCP explicit
+`Ctrl+D` key action is programmatic input and is not affected
+([#4860](https://github.com/BestNathan/nession/issues/4860)). The canonical
+statement is the “Control bytes are data on every data path” and “interactive
+Ctrl+D chord is client intent” pair in
+`docs/design/terminal/interaction-semantics.md`.
+
 ## File-reference link activation (#3187)
 
 Product still owns **recognition** (`product/terminal/workspaceFileLinks.ts`)
@@ -175,6 +199,18 @@ joined, and the cell that line's characters were drawn in.
 
 - Requirement: [#2581](https://github.com/BestNathan/nession/issues/2581);
   implementation PR [#2583](https://github.com/BestNathan/nession/pull/2583).
+- Interactive Ctrl+D intent recorded at PR
+  [#4897](https://github.com/BestNathan/nession/pull/4897) exact head
+  `1392fe5f755e76952d3b7be4c90b9ab20618106a`; the canonical
+  rule is the “Control bytes are data on every data path” / “interactive
+  Ctrl+D chord is client intent” pair in
+  `docs/design/terminal/interaction-semantics.md`. Proof in that PR: Web
+  unit/integration tests with the real `PendingInputQueue` (no transport
+  frame, no `seqStart`/`seqEnd`, no ACK state; literal `0x04` preserved on
+  raw/paste/committed-text paths), the real-CLI PTY integration test
+  (Server + Agent + isolated tmux Session: repeated Ctrl+D, same Session
+  incarnation, subsequent command executes, Ctrl+C and detach unchanged), and
+  terminal-io browser cases for physical and capsule input on Relay and P2P.
 - Canonical architecture: `docs/architecture/terminal-engine.md` at
   `df39f65fec7825903d1f9f0f87c6c63dffb03e1d` (writable-owner table, final
   dependency graph, test owners).
@@ -303,6 +339,12 @@ joined, and the cell that line's characters were drawn in.
   owned by #1309/#1645, with the parser-progress/reconcile contract recorded in
   [Terminal parser progress and exception reconciliation](terminal-parser-progress-and-exception-reconciliation.md);
   lease/observer semantics remain owned by the multi-client ownership design.
+- Interactive Ctrl+D is consumed only on shipped interactive client surfaces
+  (Web desktop keyboard, App/mobile capsule chord, native CLI key event). Do
+  not generalize it into an Agent/SDK `0x04` filter or apply it to paste,
+  committed text, terminal replies, the explicit programmatic input API or the
+  MCP explicit key action; a new surface that forwards user keystrokes must
+  make the same client-intent decision explicitly (#4872).
 - Clipboard protocol scope is text OSC 52 writes plus OSC 5522 read/write with
   text or images. OSC 52 reads stay disabled by default; file transfer,
   FilesPlugin coupling and app-specific (Claude/Codex) adapters are explicitly

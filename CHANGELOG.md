@@ -1318,3 +1318,10 @@
 - Categories: agent, architecture, protocol, session, identity, ownership
 - Reason: Add reciprocal cross-link to sibling native AGY extension and transcript contract article (#4873)
 - Source: https://github.com/BestNathan/nession/issues/4873
+
+## 2026-12-02T14:41:13Z | update | Web terminal emulator engine and component ownership
+- Path: topics/terminal/web-terminal-emulator-engine-and-component-ownership.md
+- Topic: terminal
+- Categories: architecture, ownership, terminal, web
+- Reason: Record #4872 interactive client Ctrl+D intent policy: one xterm key guard plus capsule chord and native CLI key event consumed before encoding/sequence allocation, while raw/paste/programmatic 0x04, Ctrl+C, detach and Agent/SDK byte semantics stay unchanged; #4695 SC-01 and #4860 boundaries reconciled at PR #4897 exact head 1392fe5f7
+- Source: https://github.com/BestNathan/nession/issues/4872
