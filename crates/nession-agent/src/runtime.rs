@@ -221,7 +221,27 @@ pub async fn run(
                     state_dir.display()
                 );
             } else {
-                mgr = mgr.with_env_state_dir(state_dir);
+                // Build one immutable Agent environment baseline per startup
+                // generation (#4800), after Agent identity and state root
+                // resolution and before accepting Session creates.
+                let baseline =
+                    Arc::new(crate::tmux::env_baseline::AgentEnvironmentBaseline::build(
+                        crate::tmux::env_baseline::BaselineInputs {
+                            agent_id: agent_id.clone(),
+                            config_scope: crate::tmux::env_baseline::agent_config_scope(
+                                &config_path,
+                                &state_dir,
+                            ),
+                            state_dir: state_dir.clone(),
+                            record_path: nession_common::paths::agent_env_baseline_path().ok(),
+                            config: config.session_env.clone(),
+                            raw_env: std::env::vars().collect(),
+                        },
+                    ));
+                baseline.log_startup_warning();
+                mgr = mgr
+                    .with_env_state_dir(state_dir)
+                    .with_env_baseline(baseline);
             }
         }
         // The effective-environment observation never reveals a value unless

@@ -30,7 +30,7 @@ use std::path::{Path, PathBuf};
 
 /// Environment variables that describe a tmux server we are not addressing.
 /// Stripped from every child so behaviour never depends on inheritance.
-pub const INHERITED_TMUX_VARS: [&str; 2] = ["TMUX", "TMUX_TMPDIR"];
+pub const INHERITED_TMUX_VARS: [&str; 3] = ["TMUX", "TMUX_PANE", "TMUX_TMPDIR"];
 
 /// A tmux binary, the socket every command it builds will address, and an
 /// optional server configuration file.

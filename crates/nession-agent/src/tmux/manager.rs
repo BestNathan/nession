@@ -7,13 +7,13 @@ use nession_protocol::contracts::session::v1::{
     validate_session_name, validate_session_ref, NormalizedSessionMetadata, SessionMetadata,
     SessionRef,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use super::cmd::{self, TmuxCmd};
-use super::env::{EffectiveOverlay, EnvManager, ShellAdapter, USER_ZDOTDIR_VAR};
+use super::env::{EffectiveOverlay, EnvManager, ShellAdapter};
 use super::ops::{TmuxDep, TmuxOps};
 use crate::session::metadata::{classify_tmux_error, require_instance, SessionMetadataStore};
 
@@ -160,7 +160,7 @@ const TMUX_CREATE_RECONCILE_TIMEOUT: Duration = Duration::from_secs(3);
 /// appearing after the deadline is this attempt's, instead of guessing from
 /// its name and killing a Session someone else owns. It is also reserved:
 /// environment profiles cannot control `NESSION_RUNTIME_*` keys.
-const CREATE_TOKEN_ENV: &str = "NESSION_RUNTIME_CREATE_TOKEN";
+pub(crate) const CREATE_TOKEN_ENV: &str = "NESSION_RUNTIME_CREATE_TOKEN";
 
 /// The environment variable carrying this tmux Session's instance identity.
 ///
@@ -224,6 +224,7 @@ const PARENT_SESSION_INSTANCE_ID_OPTION: &str = "@nession_parent_session_instanc
 /// that itself runs inside a nession Session must not inherit a stale token
 /// into the create it is performing. [`INSTANCE_ID_ENV`] is withheld for the
 /// same reason — every create states its own identity.
+#[cfg(test)]
 const NEVER_FORWARDED_ENV: [&str; 13] = [
     "TERM",
     "LANG",
@@ -242,6 +243,7 @@ const NEVER_FORWARDED_ENV: [&str; 13] = [
 
 /// Whether an inherited env var is withheld from a new session — either
 /// forced/stripped by policy, or superseded by a caller-supplied value.
+#[cfg(test)]
 fn skip_env(key: &str, caller_keys: &[&str]) -> bool {
     // A new Session must never inherit control state from a parent Session,
     // or the MCP credential from the Agent daemon without explicit binding.
@@ -267,6 +269,7 @@ fn skip_env(key: &str, caller_keys: &[&str]) -> bool {
 /// into the process environment. Image default keys are withheld too, so the
 /// values above are unambiguous even on tmux versions that disagree about a
 /// duplicated `-e` key.
+#[cfg(test)]
 fn base_session_environment(
     inherited: Vec<(String, String)>,
     image: &nession_sandbox::ImageRuntimeEnvironment,
@@ -538,6 +541,15 @@ impl SessionManager {
     /// Agent may display (#4711). Empty means every managed value is redacted.
     pub fn with_env_value_allowlist(mut self, allowlist: Vec<String>) -> Self {
         self.env = self.env.with_value_allowlist(allowlist);
+        self
+    }
+
+    /// Attach the Agent's immutable startup environment baseline (#4800).
+    pub fn with_env_baseline(
+        mut self,
+        baseline: Arc<crate::tmux::env_baseline::AgentEnvironmentBaseline>,
+    ) -> Self {
+        self.env = self.env.with_baseline(baseline);
         self
     }
 
@@ -1267,49 +1279,38 @@ impl SessionManager {
             },
         };
 
-        // The Agent's inherited shell controls are settled once here. A
-        // ZDOTDIR that names a parent Session's generated adapter is removed
-        // before it can become this Session's baseline (#4605); a legitimate
-        // custom ZDOTDIR and ordinary user variables stay part of the
-        // inherited environment.
-        let mut inherited: Vec<(String, String)> = std::env::vars().collect();
-        let stripped_managed_zdotdir = self.env.sanitize_inherited_environment(&mut inherited);
-        // The home this Session's shell will have: an explicit Session HOME
-        // wins over the inherited one. Used to replace a stripped ZDOTDIR and
-        // to make the zsh user-configuration fallback explicit.
-        let effective_home = overlay
-            .vars
-            .iter()
-            .rev()
-            .find(|(key, _)| key == "HOME")
-            .or_else(|| inherited.iter().rev().find(|(key, _)| key == "HOME"))
-            .map(|(_, value)| value.clone());
+        // Resolve the Session's shell from tmux default-shell -> Agent
+        // baseline SHELL -> passwd. Never re-read raw `std::env` here (#4800).
+        let tmux_default_shell = self.sdk_ops().default_shell().await.ok().flatten();
+        let resolved_shell = resolve_session_shell(
+            tmux_default_shell,
+            self.env.baseline().agent_variable("SHELL"),
+            passwd_login_shell(),
+        );
+
+        let sandbox_image_root = sandbox.is_some_and(|policy| {
+            policy.enabled
+                && policy
+                    .filesystem
+                    .as_ref()
+                    .and_then(|fs| fs.composition.as_ref())
+                    .and_then(|comp| comp.base.as_ref())
+                    .is_some()
+        });
 
         // A Session with a binding gets a Session-local shell adapter. The
-        // adapter is installed before the shell starts, because a zsh adapter
-        // is selected by ZDOTDIR and a bash adapter by the launch command.
+        // adapter consumes the Agent's immutable startup baseline provenance
+        // and target context (#4800) without re-reading parent binding.json.
         let adapter = match &binding {
             Some(_) => {
-                let tmux_default = self.tmux_dep().ops().default_shell().await.ok().flatten();
-                let shell = resolve_session_shell(
-                    tmux_default,
-                    std::env::var("SHELL").ok(),
-                    passwd_login_shell(),
-                );
-                let mut adapter = self.env.install_shell_adapter(name, shell.as_deref()).await;
-                // The inherited environment named a managed adapter, so the
-                // runtime fallback must be stated explicitly too: tmux's
-                // global environment may still carry the stale marker.
-                if stripped_managed_zdotdir
-                    && adapter.shell.as_deref() == Some("zsh")
-                    && adapter.user_zdotdir.is_none()
-                {
-                    if let Some(home) = &effective_home {
-                        adapter
-                            .env
-                            .push((USER_ZDOTDIR_VAR.to_string(), home.clone()));
-                    }
-                }
+                let adapter = self
+                    .env
+                    .install_shell_adapter_for_target(
+                        name,
+                        resolved_shell.as_deref(),
+                        sandbox_image_root,
+                    )
+                    .await;
                 if let Some(warning) = &adapter.warning {
                     warnings.push(format!("{name}: {warning}"));
                 }
@@ -1334,9 +1335,7 @@ impl SessionManager {
         //
         // This happens before the final environment is assembled because the
         // prepared composition owns the mounted toolchain directories and the
-        // bounded standard Config Env defaults (#3500). Mounts and the image
-        // environment therefore exist before the Coding Agent starts, and an
-        // already-running process never receives a retroactive change.
+        // bounded standard Config Env defaults (#3500, #4800).
         let mut sandbox_prepared = match sandbox {
             Some(policy) => {
                 // Validate even an explicitly disabled policy: a payload that
@@ -1352,13 +1351,7 @@ impl SessionManager {
                     );
                     };
                     let inner_command = if adapter.command.is_empty() {
-                        let tmux_default = self.sdk_ops().default_shell().await.ok().flatten();
-                        let shell = resolve_session_shell(
-                            tmux_default,
-                            std::env::var("SHELL").ok(),
-                            passwd_login_shell(),
-                        )
-                        .ok_or_else(|| {
+                        let shell = resolved_shell.clone().ok_or_else(|| {
                             anyhow::anyhow!(
                                 "could not resolve a shell to run inside the sandboxed Session"
                             )
@@ -1388,61 +1381,114 @@ impl SessionManager {
             .as_ref()
             .map(nession_sandbox::PreparedSandbox::image_environment)
             .unwrap_or_default();
-        let mut withheld: Vec<&str> = overlay.vars.iter().map(|(k, _)| k.as_str()).collect();
-        withheld.extend(adapter.env.iter().map(|(k, _)| k.as_str()));
         let has_ps1 = overlay.vars.iter().any(|(key, _)| key == "PS1");
 
-        // Inherited Agent environment < bounded image defaults (and the
-        // image's resolved PATH prepend) < explicit Session/Sandbox ENV.
-        let mut session_env =
-            base_session_environment(inherited, &image_environment, &overlay.vars, &withheld);
-        // Replace the stripped managed ZDOTDIR with the Session's own home.
-        // Without this, tmux's global environment (started by a contaminated
-        // Agent) would still supply the stale adapter path to this Session.
-        if stripped_managed_zdotdir {
-            if let Some(home) = &effective_home {
-                session_env.push(("ZDOTDIR".to_string(), home.clone()));
-            }
-        }
+        // Build RuntimeControls last: reserved and never overridable by image
+        // defaults or Session Profiles (#4800).
+        let mut runtime_controls: Vec<(String, String)> = Vec::new();
         if !has_ps1 {
-            session_env.push(("NESSION_RUNTIME_PS1".to_string(), DEFAULT_PS1.to_string()));
-            session_env.push((
+            runtime_controls.push(("NESSION_RUNTIME_PS1".to_string(), DEFAULT_PS1.to_string()));
+            runtime_controls.push((
                 "PROMPT_COMMAND".to_string(),
                 r#"[ -n "$NESSION_RUNTIME_PS1" ] && { PS1="$NESSION_RUNTIME_PS1"; unset NESSION_RUNTIME_PS1; }"#.to_string(),
             ));
         }
-        session_env.extend(claude_env);
-        // The instance identity the binding path was built from. This is what
-        // lets a reader of the same tmux Session (including one in a restarted
-        // Agent) derive that path without the name, and what marks the Session
-        // as fenced at all (#2974).
-        session_env.push((INSTANCE_ID_ENV.to_string(), instance_id.clone()));
-        // #4729: the Session's own identity context, and its declared parent
-        // when it has one. These are pushed after the caller's overlay and are
-        // reserved, so a profile or reapply can never substitute another
-        // Session's identity. An independent create states no parent at all.
-        session_env.push((SESSION_ID_ENV.to_string(), own_session_id.clone()));
-        session_env.push((SESSION_INSTANCE_ID_ENV.to_string(), instance_id.clone()));
+        runtime_controls.extend(claude_env);
+        runtime_controls.push((INSTANCE_ID_ENV.to_string(), instance_id.clone()));
+        runtime_controls.push((SESSION_ID_ENV.to_string(), own_session_id.clone()));
+        runtime_controls.push((SESSION_INSTANCE_ID_ENV.to_string(), instance_id.clone()));
         if let Some(parent) = &parent {
-            session_env.push((PARENT_SESSION_ID_ENV.to_string(), parent.session_id.clone()));
-            session_env.push((
+            runtime_controls.push((PARENT_SESSION_ID_ENV.to_string(), parent.session_id.clone()));
+            runtime_controls.push((
                 PARENT_SESSION_INSTANCE_ID_ENV.to_string(),
                 parent.instance_id.clone(),
             ));
         }
-        // This create's ownership fence, delivered by the `new-session` below.
-        // Profiles cannot set it: `NESSION_RUNTIME_*` keys are reserved.
-        session_env.push((CREATE_TOKEN_ENV.to_string(), token.to_string()));
-        // Last, so the adapter's ZDOTDIR cannot be overwritten by the agent's
-        // inherited environment.
-        session_env.extend(adapter.env.iter().cloned());
+        runtime_controls.push((CREATE_TOKEN_ENV.to_string(), token.to_string()));
+        runtime_controls.extend(adapter.env.iter().cloned());
         if let Some(prepared) = &sandbox_prepared {
-            session_env.extend(prepared.env().iter().cloned());
+            runtime_controls.extend(prepared.env().iter().cloned());
         }
-        let launch_command = sandbox_prepared
-            .as_ref()
-            .map(|prepared| prepared.command().to_vec())
-            .unwrap_or_else(|| adapter.command.clone());
+
+        // Single deterministic environment assembler (#4800):
+        // immutable Agent baseline < image defaults & composed PATH <
+        // explicit Session overlay < RuntimeControls.
+        // Captures exact pre-binding restoration values before overlay.
+        let mut extra_masks: Vec<String> = Vec::new();
+        if adapter.shell.as_deref() != Some("zsh") {
+            // Non-zsh / unbound Session must never inherit a stale managed
+            // ZDOTDIR from tmux's global environment.
+            extra_masks.push("ZDOTDIR".to_string());
+        }
+        let mut assembled = crate::tmux::env_baseline::assemble_session_environment(
+            self.env.baseline(),
+            &image_environment,
+            &overlay.vars,
+            &runtime_controls,
+            &extra_masks,
+        );
+        // When the Agent launched with a stripped managed ZDOTDIR and this is
+        // an unbound Session (no zsh adapter), explicitly set ZDOTDIR to the
+        // final target effective HOME if available so any stale global ZDOTDIR
+        // cannot leak through.
+        if self.env.baseline().stripped_managed_zdotdir() && adapter.shell.as_deref() != Some("zsh")
+        {
+            if let Some(home) = &assembled.effective_home {
+                assembled.env.retain(|(k, _)| k != "ZDOTDIR");
+                assembled.env.push(("ZDOTDIR".to_string(), home.clone()));
+                assembled.env_remove.retain(|k| k != "ZDOTDIR");
+            }
+        }
+
+        let launch_command = if let Some(prepared) = &sandbox_prepared {
+            prepared.command().to_vec()
+        } else if !adapter.command.is_empty() {
+            adapter.command.clone()
+        } else if !assembled.env_remove.is_empty() {
+            // When masking stale tmux global variables on a native Session
+            // with no explicit adapter command, launch the resolved login
+            // shell explicitly so `/usr/bin/env -u ...` unsets masked keys
+            // before the initial shell starts (#4800).
+            resolved_shell
+                .clone()
+                .map(|shell| vec![shell, "-l".to_string()])
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        // Required shell bootstrap, Sandbox, and Profile/overlay delivery must
+        // never fall back to post-start `send-keys export` (#4800). Bare
+        // unbound generic creates retain the SDK's proven legacy compatibility
+        // path (which still refuses retry on ambiguous stage-1 outcomes).
+        let require_prestart_env = binding.is_some()
+            || sandbox_prepared.is_some()
+            || adapter.supported
+            || !overlay.vars.is_empty();
+
+        // Required future-pane Session environment keys when pre-start
+        // contract is required (#4800).
+        let mut required_session_env_keys: Vec<String> = Vec::new();
+        if require_prestart_env {
+            required_session_env_keys.extend([
+                INSTANCE_ID_ENV.to_string(),
+                SESSION_ID_ENV.to_string(),
+                SESSION_INSTANCE_ID_ENV.to_string(),
+                CREATE_TOKEN_ENV.to_string(),
+            ]);
+            if parent.is_some() {
+                required_session_env_keys.push(PARENT_SESSION_ID_ENV.to_string());
+                required_session_env_keys.push(PARENT_SESSION_INSTANCE_ID_ENV.to_string());
+            }
+            for (key, _) in &adapter.env {
+                required_session_env_keys.push(key.clone());
+            }
+            for (key, _) in &overlay.vars {
+                required_session_env_keys.push(key.clone());
+            }
+        }
+
+        let pre_binding_baseline = assembled.pre_binding_baseline;
 
         // The creation fact is recorded as soon as `new-session` returns Ok:
         // from there on, a post-create failure or a cancelled future knows the
@@ -1450,14 +1496,21 @@ impl SessionManager {
         set_create_stage(progress, CreateStage::Requested);
         let outcome = match self
             .sdk_ops()
-            .new_session(&nession_tmux::ops::NewSession {
-                name: name.to_string(),
-                working_dir: working_dir.to_string(),
-                width,
-                height,
-                env: session_env,
-                command: launch_command,
-            })
+            .new_session_with_contract(
+                &nession_tmux::ops::NewSession {
+                    name: name.to_string(),
+                    working_dir: working_dir.to_string(),
+                    width,
+                    height,
+                    env: assembled.env,
+                    command: launch_command,
+                },
+                &nession_tmux::ops::NewSessionEnvContract {
+                    env_remove: assembled.env_remove,
+                    required_session_env_keys,
+                    require_prestart_env,
+                },
+            )
             .await
         {
             Ok(outcome) => {
@@ -1582,25 +1635,17 @@ impl SessionManager {
             }
 
             if let Some(binding) = binding {
-                // Baseline = what the Session would have had without the
-                // binding. Read from the Agent process environment *before*
-                // caller keys were withheld, so `MODE=default` can be restored
-                // later instead of being unset.
-                let inherited: HashMap<String, String> = std::env::vars()
-                    .filter(|(key, _)| !NEVER_FORWARDED_ENV.contains(&key.as_str()))
-                    .collect();
-                let baseline: BTreeMap<String, Option<String>> = overlay
-                    .vars
-                    .iter()
-                    .map(|(key, _)| (key.clone(), inherited.get(key).cloned()))
-                    .collect();
+                // Baseline = exact pre-binding view (sanitized Agent baseline
+                // + image defaults + composed PATH) captured before applying
+                // the Session Binding overlay (#4800). Never a second raw
+                // `std::env` read.
                 self.env
                     .record_created_binding(
                         name,
                         binding.revision,
                         binding.profiles,
                         &overlay,
-                        baseline,
+                        pre_binding_baseline,
                         &adapter,
                     )
                     .await
@@ -3555,7 +3600,9 @@ mod create_recovery_tests {
         let blocker = state_dir.join(&name);
         std::fs::write(&blocker, b"not a directory").expect("block the binding directory");
 
-        let mgr = manager_with_fake(&fake).with_env_state_dir(state_dir.clone());
+        let mgr = manager_with_fake(&fake)
+            .with_env_state_dir(state_dir.clone())
+            .with_inherited_shell_environment(Default::default());
         let snapshots = vec![snapshot("create.env")];
         let profiles = vec![profile("create.env")];
         let input = || SessionBindingInput {
@@ -3855,7 +3902,9 @@ esac"#,
         let name = unique_session_name("create-success");
         let fake = stateful_fake(dir.path(), &name, "", "");
         let state_dir = dir.path().join("env-state");
-        let mgr = manager_with_fake(&fake).with_env_state_dir(state_dir.clone());
+        let mgr = manager_with_fake(&fake)
+            .with_env_state_dir(state_dir.clone())
+            .with_inherited_shell_environment(Default::default());
         let snapshots = vec![snapshot("create.env")];
         let profiles = vec![profile("create.env")];
 
