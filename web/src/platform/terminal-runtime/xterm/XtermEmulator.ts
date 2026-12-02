@@ -605,6 +605,10 @@ export class XtermEmulator implements TerminalEmulator {
     this.terminal.paste(text);
   }
 
+  attachKeyEventHandler(handler: (event: KeyboardEvent) => boolean): void {
+    this.terminal.attachCustomKeyEventHandler(handler);
+  }
+
   clear(): void {
     this.pixelScroll.resetSubCell();
     this.terminal.clear();

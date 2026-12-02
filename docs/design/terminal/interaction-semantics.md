@@ -5,7 +5,9 @@
 
 One **TerminalInteractionController** owns PTY-bound bytes: keyboard (via xterm `onData`), semantic special keys (via xterm helper keyboard events), paste (`terminal.paste`), and committed IME text (`terminal.input`). UI adapters must not embed VT escape tables.
 
-**Control bytes are data.** Every byte a terminal interaction produces reaches the PTY unchanged — `Ctrl+D` (`0x04`) included, which Nession used to read as its own disconnect. Disconnect is an explicit product action and never inferred from a byte.
+**Control bytes are data on every data path.** Every byte a data-producing interaction supplies — xterm `onData`, paste, committed IME text, terminal replies, and the explicit programmatic input API — reaches the PTY unchanged, `0x04` included. Nession never infers disconnect from a byte it receives.
+
+**The interactive Ctrl+D chord is client intent, not data (#4872).** Plain Control+D pressed on an interactive client surface — the Web desktop keyboard, the App/mobile Terminal Keys capsule chord, and the native CLI key event — is consumed by that client before an encoder, Input Sequence allocation, or transport frame exists. It never reaches the PTY, so the accidental-EOF path that could end a one-pane Session is closed; key repeats are the same intent and are consumed the same way. This is the one deliberate exception to "every keyboard byte is forwarded," and it is owned by the client intent layer: the Agent, protocol, and tmux still treat any `0x04` they do receive as ordinary pane data, and no Agent/SDK filtering is introduced. Alt/Cmd variants encode different bytes and keep them; interactive Ctrl+C keeps its cancel semantics; native CLI detach remains its explicit detach key. The encoder itself still maps Ctrl+D to `0x04` for raw and programmatic callers.
 
 **Bracketed paste is xterm's mode, not an adapter's.** Paste enters through `terminal.paste`, so the wrapping follows whatever `?2004` state the terminal is in. An adapter that wraps a paste itself would be a second, disagreeing encoder. Desktop clipboard reaches it through xterm's own textarea; mobile through `MobileImeInput`; there is no capsule paste path by design (`terminal-capsule.md` §Anti-patterns).
 
@@ -63,7 +65,9 @@ and clears the modifier. Cancel clears it without a write. The mapping mirrors
 xterm's own keyboard evaluator for the exposed set: Ctrl+letter is the C0
 control byte, Alt+letter the ESC-prefixed meta form, Shift+Tab `CSI Z`, and a
 modified cursor/Delete key the mode-independent `CSI 1;<modifier>` form. The UI
-holds no escape table.
+holds no escape table. The one chord the interaction runtime consumes instead of
+encoding is Ctrl+D (#4872): it clears the one-shot modifier, allocates no input
+sequence, and sends no bytes.
 
 There is no key chain. The old long-press chain accumulated keys and sent them
 one after another, which is not a chord; it is retired, and ordinary taps keep

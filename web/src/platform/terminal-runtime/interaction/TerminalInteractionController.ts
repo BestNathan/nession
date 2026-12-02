@@ -194,19 +194,79 @@ export interface TerminalInteractionPort {
   paste(text: string): void;
   readModes(): { readonly applicationCursorKeysMode: boolean };
   onData(listener: (data: string) => void): TerminalDisposable;
+  /** Install the custom key-event guard; `false` suppresses xterm's encoding. */
+  attachKeyEventHandler(handler: (event: KeyboardEvent) => boolean): void;
+}
+
+/**
+ * The interactive Ctrl+D intent the product consumes (#4872).
+ *
+ * Exactly the plain Control+D chord. Alt/Cmd variants encode different bytes
+ * and keep their existing meaning; Shift is not excluded because a terminal
+ * cannot distinguish Ctrl+Shift+D from Ctrl+D once both encode to `0x04`, so
+ * letting it through would preserve the accidental-EOF path this policy
+ * removes. Key repeats are the same chord and are consumed the same way.
+ *
+ * This is a *client input-intent* rule. Raw bytes, paste, terminal replies and
+ * the explicit programmatic input APIs are not filtered by it.
+ */
+export function isInteractiveCtrlDPress(event: {
+  readonly ctrlKey: boolean;
+  readonly metaKey: boolean;
+  readonly altKey: boolean;
+  readonly key: string;
+}): boolean {
+  return (
+    event.ctrlKey &&
+    !event.altKey &&
+    !event.metaKey &&
+    event.key.toLowerCase() === 'd'
+  );
+}
+
+/** The same policy for a capsule one-shot chord (#4872). */
+export function isInteractiveCtrlDChord(
+  modifier: TerminalChordModifier,
+  key: TerminalChordKey,
+): boolean {
+  return modifier === 'ctrl' && key === 'D';
 }
 
 /**
  * Single authority for PTY-bound bytes: keyboard semantics, paste, and committed
  * text. UI adapters call this instead of hand-writing ANSI (#1096).
+ *
+ * One narrow product-policy exception (#4872): the *interactive* Ctrl+D intent
+ * is consumed here, before encoding and before any input sequence is allocated.
+ * Raw bytes (`sendPtyBytes`), paste, committed text and terminal replies keep
+ * their byte semantics; the Agent and SDK never filter `0x04`.
  */
 export class TerminalInteractionController {
   constructor(
     private readonly terminal: TerminalInteractionPort,
     private readonly sendToPty: (data: string) => void,
-  ) {}
+  ) {
+    // Physical keyboard: xterm asks this before encoding a key, so a blocked
+    // chord never produces `onData` and never reaches the input sequence.
+    this.terminal.attachKeyEventHandler((event) => this.guardKeyEvent(event));
+  }
 
-  /** Raw bytes already encoded for the PTY (includes Ctrl+D / EOT). */
+  private guardKeyEvent(event: KeyboardEvent): boolean {
+    if (!isInteractiveCtrlDPress(event)) {
+      return true;
+    }
+    // Consume the chord locally: no PTY bytes, no browser default (for example
+    // Chromium's bookmark shortcut on non-macOS platforms). Repeats follow the
+    // same branch because each repeat is another key event.
+    event.preventDefault();
+    return false;
+  }
+
+  /**
+   * Raw bytes already encoded for the PTY (paste output, terminal replies,
+   * explicit programmatic input). Includes Ctrl+D / EOT: the interactive
+   * shortcut policy above does not filter this path (#4872).
+   */
   sendPtyBytes(data: string): void {
     if (data.length === 0) { return; }
     this.sendToPty(data);
@@ -260,8 +320,13 @@ export class TerminalInteractionController {
    * The bytes come from {@link encodeTerminalChord}; this method exists so the
    * UI never composes an escape and so a chord takes the same `disableStdin`
    * gate and `onData` path as a physical keypress (#2710 SC-02/SC-03).
+   *
+   * The one consumed chord is interactive Ctrl+D (#4872): it allocates no
+   * input sequence and sends no bytes, including when the user taps it
+   * repeatedly. Every other chord keeps its encoding.
    */
   sendChord(modifier: TerminalChordModifier, key: TerminalChordKey): void {
+    if (isInteractiveCtrlDChord(modifier, key)) { return; }
     this.terminal.input(encodeTerminalChord(modifier, key), true);
   }
 
