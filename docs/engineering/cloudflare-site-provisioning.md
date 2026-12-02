@@ -167,7 +167,7 @@ allowlists or backend identity.
 | `CLOUDFLARE_ORIGIN_IPV4` | **Secret** | public-provider jobs only | existing **repository-level** Secret (correcting historical doc drift that described an environment Variable) |
 | `SEALED_SECRETS_CERT_PEM` | **Variable** | legacy `issue-tls` only (public controller cert, not a credential) | referenced by the workflow; provision at environment or repository level if absent |
 | `LAN_GATEWAY_IP` | Environment **Variable** | LAN jobs (fixed internal RFC1918 ingress IPv4) | **provision** (not configured anywhere today) |
-| `ADGUARD_API_URL` | Environment **Variable** | LAN jobs (bare `https://<internal-IPv4>[:port]`) | **provision** |
+| `ADGUARD_API_URL` | Environment **Variable** | LAN jobs (bare `http(s)://<internal-IPv4>[:port]`) | **provision** |
 | `ADGUARD_USERNAME` / `ADGUARD_PASSWORD` | Environment **Secrets** | LAN jobs only | **provision** |
 | `GOST_RELAY_URL` | **Secret** | LAN jobs (reuse the existing protected relay value; no duplicate credential) | existing **repository-level** Secret, already used by main-only identity/readback workflows |
 | `DNS_RESOLVER` | Environment **Variable** | LAN `verify` probes (internal resolver IPv4) | **provision** (optional until verify is used) |
@@ -284,8 +284,14 @@ changed.
 Execution is solely through the protected main-owned job-scoped GOST/VPN
 ([site-dns-tunnel.sh](../../scripts/ci/site-dns-tunnel.sh), reusing the #1616
 ownership pattern): the relay is scoped to the validated AdGuard endpoint only,
-the actual endpoint/port/TLS/authentication and rewrite API are preflighted,
-and job-owned processes/aliases/files are cleaned up on `always()`. The
+the actual endpoint/port/authentication and rewrite API are preflighted.
+HTTPS retains ordinary certificate verification. An HTTP-only internal
+AdGuard can use `http://<internal-IPv4>[:port]` (default 80); HTTP requires the
+existing protected `relay+wss://` transport, with plaintext only on the
+trusted LAN hop after the relay. No credentials or mutations follow redirects;
+no public IP, hostname, path, embedded credential, query or fragment is allowed.
+Job-owned processes/aliases/files are cleaned up on `always()`, restoring the
+same endpoint from the protected variable in the separate cleanup step. The
 K8s-API-only identity tunnel is not proof of AdGuard routing. There is no
 Kubernetes CronJob, DNS reconciler controller, ExternalDNS, or AdGuard
 credential in Kubernetes.
