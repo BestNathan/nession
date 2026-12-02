@@ -12,3 +12,6 @@
 - Non-goals: Agent-level UI, arbitrary absolute mount targets, dynamic Sandbox injection, Claude packaging migration, persistent bindings.
 
 Run by opening index.html through the shared prototype static site.
+
+## OCI Pull revision (2026-12-02)
+Library → Pull image opens a simulated external OCI reference/platform resolver. Try the prefilled GHCR toolchain, registry.example.com/team/knowledge:v1 or docker.io/library/ubuntu:24.04 (unsupported format). Resolve shows platform, size and pinned manifest; Pull imports into the same catalog without mounting, Pull and mount imports then opens the existing Mount confirmation, so failed mount leaves the imported image available. Repeated identical import deduplicates; conflicting local tag is refused. The two fixture origins and metadata are synthetic, not actual remote discovery, and digest abbreviations are illustrative. Production must use Server authorization, full digest, explicit local tag CAS/confirmation and actual progress. Prototype does not implement editable local tag, private credentials or real cancellation; these remain specified in the Issue. Seven pull model assertions passed during authoring (compatible, ordinary tar rejection, denied reference, platform rejection, publish, dedup, conflict). Browser and live registry/API/Pages verification remain pending.

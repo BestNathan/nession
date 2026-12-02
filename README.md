@@ -15,7 +15,7 @@
 
 ## Catalog
 
-| Session Image Mounts · Sandbox / Images · temporary lease and actual consumer observation | [#4887](https://github.com/BestNathan/nession/issues/4887) | [Interactive HTML](session-image-mounts-4887/index.html) · [Scenario & fidelity](session-image-mounts-4887/README.md) |
+| Session Image Mounts · OCI Registry Pull · Sandbox / Images · temporary lease and actual consumer observation | [#4887](https://github.com/BestNathan/nession/issues/4887) | [Interactive HTML](session-image-mounts-4887/index.html) · [Scenario & fidelity](session-image-mounts-4887/README.md) |
 
 | Native AGY Workspace · Session → AGY Peek → Conversations / Messages / Raw Transcripts / Artifacts · no auth/Profile UI · Web/App | [#4873](https://github.com/BestNathan/nession/issues/4873) | [Interactive HTML](agy-workspace-4873/index.html) · [Scenario & fidelity](agy-workspace-4873/README.md) |
 
