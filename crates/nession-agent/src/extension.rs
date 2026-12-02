@@ -1188,9 +1188,13 @@ mod tests {
         // Up by three for #4887: `agent.session.image.{mount,unmount,mounts}`
         // expose temporary read-only EROFS mounts and Session-scoped usage
         // observation through the Agent's shared MountManager.
+        // Up by one for #4869: `agent.directory.list` is the explicit-Agent,
+        // bounded immediate-children listing the Server relays for Project
+        // Existing Locations. It has no Session scope, so only the core
+        // socket serves it.
         assert_eq!(
             manifest.protocols.len(),
-            50,
+            51,
             "the surface is {:?}",
             manifest.protocols.keys().collect::<Vec<_>>()
         );

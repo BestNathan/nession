@@ -23,6 +23,7 @@ import { fixtureGitSurface } from './fixtureGit';
 import { fixtureGithubSurface } from './fixtureGithub';
 import { fixtureEnvSurface } from './fixtureEnv';
 import { useFixtureImages } from './fixtureImages';
+import { useFixtureAgentDirectory } from './fixtureAgentDirectory';
 import type { Surface } from '@/app/patterns/SessionHeader';
 import type { CapabilityId } from '@/product/capability';
 import { fixturePaneCommand } from './fixturePaneCommand';
@@ -159,13 +160,10 @@ export function FixtureShell() {
   // Canonical browser routes use HashRouter (`/#/fixture?pane=...`), so read
   // only the hash query here instead of coupling this deterministic fixture to
   // router context.
-  const queryIndex = window.location.hash.indexOf('?');
-  const search = queryIndex >= 0 ? window.location.hash.slice(queryIndex) : '';
-
+  const search = window.location.hash.replace(/^[^?]*/, '');
   // The Session metadata stub (#2789), installed for the route's lifetime so
   // the sidebar's Session rows resolve their display titles through the same
   // product path the shipped app uses. Absent `?sessionMetadata=` is legacy.
-
   const projectLayer = useFixtureProjectShell(search);
 
   // The same stub `FixtureApp` installs, for the same reason (#838): a
@@ -178,6 +176,7 @@ export function FixtureShell() {
   // Project Session defaults (#3649) need the same ENV catalog the shipped
   // shell reads, so the Web fixture can show availability and offer choices.
   useEffect(() => envApi.install(fixtureEnvSurface(search)), [search]);
+  useFixtureAgentDirectory(search);
   useFixtureImages(search);
 
   const {
@@ -229,7 +228,7 @@ export function FixtureShell() {
     <div
       data-testid="shell"
       data-sf-design="polish"
-      className="shell flex h-[100dvh] flex-col bg-background"
+      className="shell flex h-dvh flex-col bg-background"
     >
       <div className="relative flex min-h-0 flex-1 flex-col">
         <WorkspaceRegion

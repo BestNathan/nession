@@ -44,6 +44,9 @@ use nession_protocol::contracts::agent::v1::{
     AgentAddress, AgentAddressUpdatePayload, AgentHeartbeatPayload, AgentMetadata,
     AgentRegisterPayload, AgentStatus, HeartbeatMetadata,
 };
+use nession_protocol::contracts::directory::v1::{
+    effective_directory_limit, AgentDirectoryListPayload, DirectoryErrorKind, DirectoryListResponse,
+};
 use nession_protocol::contracts::env::v1::{
     AgentSessionEnvBindingReportEntry, AgentSessionEnvBindingReportPayload,
     AgentSessionEnvEffectiveGetResponsePayload, ServerSessionEnvBindingGetPayload,
@@ -341,6 +344,13 @@ pub struct ServerClient {
     metadata: AgentMetadata,
     /// Tmux manager for handling session commands.
     tmux: Arc<SessionManager>,
+    /// The Agent's one filesystem view (`#4869`). The P2P listener owns the
+    /// same [`FileOps`](crate::fs::ops::FileOps) instance through
+    /// `AgentServer`; the runtime hands that Arc here so Server-relayed
+    /// directory navigation and direct file browsing see one sandbox and one
+    /// mutation lock. `None` in direct test constructions makes the unit
+    /// answer `unsupported` rather than inventing a filesystem.
+    file_ops: Option<Arc<crate::fs::ops::FileOps>>,
     /// Verified server registry for scoped Session commands (#4601). `None`
     /// on a build/test without discovery: a scoped command is then refused
     /// rather than resolved against the primary server.
@@ -792,6 +802,7 @@ impl ServerClient {
             metadata,
             session_metadata: Arc::new(SessionMetadataStore::new(Arc::clone(&tmux))),
             tmux,
+            file_ops: None,
             #[cfg(unix)]
             discovery: None,
             agent_token,
@@ -851,6 +862,16 @@ impl ServerClient {
     /// The P2P listener and this central connection must serialize metadata
     /// writes against the same lock; the runtime builds one store and hands it
     /// to both.
+    /// Attach the Agent's one filesystem view (`#4869`).
+    ///
+    /// `runtime.rs` passes the same `Arc<FileOps>` its P2P listener holds, so a
+    /// Server-relayed directory read and a direct file-browser read resolve
+    /// paths and serialize mutations through one instance.
+    pub fn with_file_ops(mut self, file_ops: Arc<crate::fs::ops::FileOps>) -> Self {
+        self.file_ops = Some(file_ops);
+        self
+    }
+
     pub fn with_session_metadata(mut self, store: Arc<SessionMetadataStore>) -> Self {
         self.session_metadata = store;
         self
@@ -6346,6 +6367,81 @@ core_routes!(agent, msg, responses;
                         }
                     });
                     responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    // Explicit-Agent directory navigation (#4869). This is the Server-relayed
+    // counterpart of the P2P file browser's `agent.file.list`: one Agent, one
+    // immediate directory, directories only, bounded and explicitly truncated.
+    // It reuses the process's one `FileOps`; a construction without one refuses
+    // instead of opening a second filesystem view.
+    "agent.directory.list" => "agent.directory.list" => 1 => Query => {
+                    let request_id = msg
+                        .payload
+                        .get("request_id")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let payload: AgentDirectoryListPayload =
+                        match serde_json::from_value(msg.payload.clone()) {
+                            Ok(payload) => payload,
+                            Err(e) => {
+                                warn!("Invalid agent.directory.list payload: {e}");
+                                let response = DirectoryListResponse::refused(
+                                    DirectoryErrorKind::InvalidRequest,
+                                    format!("invalid payload: {e}"),
+                                );
+                                let mut value = serde_json::to_value(&response)
+                                    .unwrap_or_else(|_| serde_json::json!({"success": false}));
+                                if let Some(object) = value.as_object_mut() {
+                                    object.insert("request_id".to_string(), serde_json::json!(request_id));
+                                    object.insert("command".to_string(), serde_json::json!("directory.list"));
+                                }
+                                let message = serde_json::json!({
+                                    "msg_type": "server.agent.command-response",
+                                    "id": uuid::Uuid::new_v4().to_string(),
+                                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                                    "payload": value,
+                                });
+                                responses.send(WsMessage::Text(message.to_string())).await?;
+                                return Ok(());
+                            }
+                        };
+                    let limit = effective_directory_limit(payload.limit);
+                    let response = match agent.file_ops.as_ref() {
+                        Some(file_ops) => match file_ops
+                            .list_directories(&payload.path, limit as usize)
+                            .await
+                        {
+                            Ok(listing) => DirectoryListResponse {
+                                success: true,
+                                path: Some(listing.path),
+                                entries: listing.entries,
+                                truncated: listing.truncated,
+                                error: None,
+                                error_kind: None,
+                            },
+                            Err(error) => DirectoryListResponse::refused(
+                                crate::fs::ops::directory_error_kind(&error),
+                                format!("{error:#}"),
+                            ),
+                        },
+                        None => DirectoryListResponse::refused(
+                            DirectoryErrorKind::Unsupported,
+                            "this Agent has no filesystem view configured",
+                        ),
+                    };
+                    let mut value = serde_json::to_value(&response)
+                        .unwrap_or_else(|_| serde_json::json!({"success": false, "error_kind": "failed"}));
+                    if let Some(object) = value.as_object_mut() {
+                        object.insert("request_id".to_string(), serde_json::json!(request_id));
+                        object.insert("command".to_string(), serde_json::json!("directory.list"));
+                    }
+                    let message = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": value,
+                    });
+                    responses.send(WsMessage::Text(message.to_string())).await?;
     }
     "agent.session.image.mount" => "agent.session.image.mount" => 1 => Key(sandbox_session_by_name(&msg.payload)) => {
                     let payload: ServerSessionImageMountPayload =

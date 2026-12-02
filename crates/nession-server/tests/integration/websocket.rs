@@ -4636,3 +4636,226 @@ async fn healthy_idle_agent_leg_survives_full_watchdog() -> anyhow::Result<()> {
     );
     Ok(())
 }
+
+// ---------------------------------------------------------------------------
+// Explicit-Agent directory routing (#4869)
+// ---------------------------------------------------------------------------
+
+/// Register an Agent that advertises `agent.directory.list`.
+///
+/// Two fake Agents can each answer a command, so "which connection received
+/// it?" is observable instead of inferred from a registry read.
+async fn connect_directory_agent(
+    addr: std::net::SocketAddr,
+    agent_id: &str,
+) -> anyhow::Result<TestWs> {
+    let (mut ws, _) = connect_async(format!("ws://{addr}")).await?;
+    send_json(
+        &mut ws,
+        serde_json::json!({
+            "msg_type": "server.agent.register",
+            "id": format!("register-{agent_id}"),
+            "timestamp": current_timestamp(),
+            "payload": {
+                "agent_id": agent_id,
+                "hostname": "test_host",
+                "ip_address": "127.0.0.1",
+                "port": 8080,
+                "auth_token": "test_token",
+                "agent_token": agent_token_for(agent_id),
+                "protocol_manifest": {
+                    "provider": "test-agent",
+                    "protocols": {
+                        "agent.directory.list": {
+                            "versions": [1],
+                            "wire": ["agent.directory.list"]
+                        }
+                    }
+                },
+                "metadata": {
+                    "tmux_version": "3.3a",
+                    "os_version": "Linux",
+                    "nession_version": "0.1.0"
+                },
+            },
+        }),
+    )
+    .await?;
+    let reply = next_json(&mut ws).await?;
+    let payload = payload_of(&reply, "server.agent.register")?;
+    anyhow::ensure!(
+        payload.get("status").and_then(serde_json::Value::as_str) == Some("accepted"),
+        "directory agent registration must be accepted: {reply}"
+    );
+    Ok(ws)
+}
+
+fn directory_request(id: &str, agent_id: &str, path: &str) -> serde_json::Value {
+    serde_json::json!({
+        "msg_type": "server.agent.directory.list",
+        "id": id,
+        "timestamp": current_timestamp(),
+        "payload": { "agent_id": agent_id, "path": path },
+    })
+}
+
+fn directory_entry(name: &str) -> serde_json::Value {
+    serde_json::json!({
+        "name": name,
+        "path": name,
+        "full_path": format!("/host/{name}"),
+        "is_dir": true,
+        "size": 0,
+        "modified": 0,
+        "mime_type": "inode/directory",
+        "is_binary": false,
+    })
+}
+
+fn directory_command_reply(
+    request: &serde_json::Value,
+    name: &str,
+) -> anyhow::Result<serde_json::Value> {
+    let request_id = request
+        .pointer("/payload/request_id")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("directory command carries payload.request_id"))?;
+    Ok(serde_json::json!({
+        "msg_type": "server.agent.command-response",
+        "id": format!("response-{name}"),
+        "timestamp": current_timestamp(),
+        "payload": {
+            "request_id": request_id,
+            "command": "directory.list",
+            "success": true,
+            "path": "/host",
+            "entries": [directory_entry(name)],
+            "truncated": false,
+        },
+    }))
+}
+
+#[tokio::test]
+async fn test_directory_listing_is_delivered_only_to_the_named_agent() {
+    let (_db_dir, addr, handle) = start_ownership_server("directory_routing.db")
+        .await
+        .unwrap();
+    let mut agent_a = connect_directory_agent(addr, "dir-agent-a").await.unwrap();
+    let mut agent_b = connect_directory_agent(addr, "dir-agent-b").await.unwrap();
+    let mut client = connect_client(addr).await.unwrap();
+
+    // Two online Agents that both advertise the operation: the answer names
+    // the host, so routing is proved by *which* fake Agent received the
+    // command, not by both of them being online.
+    send_json(
+        &mut client,
+        directory_request("dir-a", "dir-agent-a", "/host/a"),
+    )
+    .await
+    .unwrap();
+    let command = tokio::time::timeout(std::time::Duration::from_secs(5), next_json(&mut agent_a))
+        .await
+        .expect("the Named Agent must receive the command")
+        .unwrap();
+    assert_eq!(command["msg_type"], "agent.directory.list", "{command}");
+    assert_eq!(command["payload"]["path"], "/host/a");
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            next_json(&mut agent_b)
+        )
+        .await
+        .is_err(),
+        "the other Agent must not receive the command"
+    );
+
+    send_json(
+        &mut agent_a,
+        directory_command_reply(&command, "from-a").unwrap(),
+    )
+    .await
+    .unwrap();
+    let reply = next_reply(&mut client, &["dir-a"], std::time::Duration::from_secs(5))
+        .await
+        .unwrap();
+    let payload = payload_of(&reply, "server.agent.directory.list").unwrap();
+    assert_eq!(payload["success"], true, "{reply}");
+    assert_eq!(payload["entries"][0]["name"], "from-a", "{reply}");
+
+    // Same request shape, other Agent: the other host answers.
+    send_json(
+        &mut client,
+        directory_request("dir-b", "dir-agent-b", "/host/b"),
+    )
+    .await
+    .unwrap();
+    let command_b =
+        tokio::time::timeout(std::time::Duration::from_secs(5), next_json(&mut agent_b))
+            .await
+            .expect("the second Agent must receive its own command")
+            .unwrap();
+    assert_eq!(command_b["payload"]["path"], "/host/b");
+    send_json(
+        &mut agent_b,
+        directory_command_reply(&command_b, "from-b").unwrap(),
+    )
+    .await
+    .unwrap();
+    let reply_b = next_reply(&mut client, &["dir-b"], std::time::Duration::from_secs(5))
+        .await
+        .unwrap();
+    let payload_b = payload_of(&reply_b, "server.agent.directory.list").unwrap();
+    assert_eq!(payload_b["entries"][0]["name"], "from-b", "{reply_b}");
+
+    // An older registered Agent advertising no such unit is refused before
+    // any command is sent, and stays usable for everything else.
+    let mut legacy = connect_agent(addr, "dir-agent-legacy").await.unwrap();
+    send_json(
+        &mut client,
+        directory_request("dir-legacy", "dir-agent-legacy", "/host/a"),
+    )
+    .await
+    .unwrap();
+    let legacy_reply = next_reply(
+        &mut client,
+        &["dir-legacy"],
+        std::time::Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    let legacy_payload = payload_of(&legacy_reply, "server.agent.directory.list").unwrap();
+    assert_eq!(legacy_payload["success"], false, "{legacy_reply}");
+    assert_eq!(
+        legacy_payload["error_kind"], "unsupported",
+        "{legacy_reply}"
+    );
+    assert!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            next_json(&mut legacy)
+        )
+        .await
+        .is_err(),
+        "an unsupported Agent must receive no directory command"
+    );
+
+    // An Agent the Server does not know is reported as offline, never
+    // borrowed from another online Agent.
+    send_json(
+        &mut client,
+        directory_request("dir-unknown", "dir-agent-unknown", "/host/a"),
+    )
+    .await
+    .unwrap();
+    let unknown_reply = next_reply(
+        &mut client,
+        &["dir-unknown"],
+        std::time::Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    let unknown_payload = payload_of(&unknown_reply, "server.agent.directory.list").unwrap();
+    assert_eq!(unknown_payload["error_kind"], "offline", "{unknown_reply}");
+
+    handle.abort();
+}
