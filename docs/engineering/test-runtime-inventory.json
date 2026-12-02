@@ -15192,7 +15192,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/standalone.rs",
-      "line": 4405,
+      "line": 4409,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
