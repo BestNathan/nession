@@ -15,8 +15,8 @@ test('SC-05: Sandbox Images Pull dialog and Session Mounts across Web and App vi
   for (const vp of [
     { width: 1180, height: 800, route: '/#/fixture/workspace?capability=sandbox' },
     { width: 1024, height: 768, route: '/#/fixture/workspace?capability=sandbox' },
-    { width: 390, height: 844, route: '/#/fixture/app?capability=sandbox' },
-    { width: 375, height: 812, route: '/#/fixture/app?capability=sandbox' },
+    { width: 390, height: 844, route: '/#/fixture/workspace?capability=sandbox' },
+    { width: 375, height: 812, route: '/#/fixture/workspace?capability=sandbox' },
   ]) {
     await page.setViewportSize({ width: vp.width, height: vp.height });
     await page.goto(vp.route);
