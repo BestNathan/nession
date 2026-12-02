@@ -1192,9 +1192,12 @@ mod tests {
                 "nession_claude_enter",
                 "nession_claude_submit",
                 "nession_claude_list_conversations",
-                "nession_claude_get_conversation"
+                "nession_claude_get_conversation",
+                "nession_agy_status",
+                "nession_agy_list_conversations",
+                "nession_agy_get_conversation",
             ],
-            "the exposed conversation surface is five Tools; raw transcript access is internal"
+            "the exposed MCP surface composes Claude (5 Tools) and AGY (3 read-only Tools); raw transcript access stays internal"
         );
     }
 }
