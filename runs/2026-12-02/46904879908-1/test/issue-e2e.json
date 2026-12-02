@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "1392fe5f755e76952d3b7be4c90b9ab20618106a",
+  "run_id": 46904879908,
+  "run_attempt": 1,
+  "plan_digest": "1aea9a8a449ca1227b6ad768a6abc38727da1421f6771f45aec372293b4e1e3f",
+  "artifact_digest": "sha256:9bce9c8a862877435431fbd1dd87bc76f897dcc9ac106dc43362ba13630b1b7b",
+  "results": [
+    {
+      "id": "terminal-attach-bootstrap",
+      "result": "Pass",
+      "discovered": 3,
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 145
+    },
+    {
+      "id": "terminal-io",
+      "result": "Pass",
+      "discovered": 41,
+      "passed": 41,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 1413
+    }
+  ]
+}
