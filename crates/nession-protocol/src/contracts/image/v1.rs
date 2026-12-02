@@ -524,6 +524,12 @@ pub struct ImageLibraryEntry {
     /// Known reference impact; absent when the caller may not observe it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub impact: Option<ImageReferenceImpact>,
+    /// Original OCI registry reference when imported via `server.image.pull.*` (#4887).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_ref: Option<String>,
+    /// Immutable remote Index or Manifest digest resolved at import time (#4887).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_digest: Option<String>,
 }
 
 /// `server.image.library.list`'s request.
@@ -1747,6 +1753,189 @@ pub struct ImageBuildRetryResponsePayload {
     pub error: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_kind: Option<String>,
+}
+
+// ============================================================================
+// OCI Registry Pull (#4887)
+// ============================================================================
+
+/// Typed error classification for OCI Registry Pull operations.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImagePullErrorKind {
+    InvalidReference,
+    UnsupportedPlatform,
+    UnsupportedFormat,
+    Unauthorized,
+    OriginDenied,
+    NotFound,
+    Conflict,
+    DigestMismatch,
+    Cancelled,
+    Unavailable,
+    Failed,
+}
+
+/// Lifecycle phase of an OCI Registry Pull operation.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImagePullPhase {
+    Resolving,
+    Downloading,
+    Verifying,
+    Publishing,
+    Ready,
+    Failed,
+    Cancelled,
+    Unknown,
+}
+
+/// `server.image.pull.resolve` — resolve and validate remote OCI/EROFS
+/// metadata without downloading the layer blob (#4887).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImagePullResolvePayload {
+    pub reference: String,
+    /// Target Linux platform, e.g. `"linux/amd64"` or `"linux/arm64"`.
+    pub platform: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credential_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_tag: Option<String>,
+}
+
+/// Pinned remote OCI/EROFS metadata returned by `server.image.pull.resolve`.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImagePullResolution {
+    pub resolution_id: String,
+    pub reference: String,
+    pub source_registry: String,
+    pub source_repository: String,
+    pub source_digest: String,
+    pub source_media_type: String,
+    pub selected_manifest_digest: String,
+    pub config_digest: String,
+    pub layer_digest: String,
+    pub image_kind: String,
+    pub platform: String,
+    pub layer_size: u64,
+    pub already_present: bool,
+    pub suggested_repository: String,
+    pub suggested_tag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing_tag_digest: Option<String>,
+}
+
+/// `server.image.pull.resolve`'s reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImagePullResolveResponsePayload {
+    pub success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<ImagePullResolution>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<ImagePullErrorKind>,
+}
+
+/// `server.image.pull.submit` — submit an idempotent OCI Pull for a pinned
+/// `resolution_id` with CAS tag expectation (#4887).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImagePullSubmitPayload {
+    pub request_id: String,
+    pub resolution_id: String,
+    pub local_repository: String,
+    pub local_tag: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_tag_digest: Option<String>,
+}
+
+/// Observed state of an OCI Registry Pull operation.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImagePullOperation {
+    pub operation_id: String,
+    pub request_id: String,
+    pub resolution_id: String,
+    pub reference: String,
+    pub local_repository: String,
+    pub local_tag: String,
+    pub phase: ImagePullPhase,
+    pub bytes_downloaded: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    pub source_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub config_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_digest: Option<String>,
+    pub platform: String,
+    pub already_present: bool,
+    pub updated_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<ImagePullErrorKind>,
+}
+
+/// `server.image.pull.submit`'s reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImagePullSubmitResponsePayload {
+    pub success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<ImagePullOperation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_tag_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<ImagePullErrorKind>,
+}
+
+/// `server.image.pull.get` — read the bounded progress/outcome of an OCI Pull
+/// operation (#4887).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ImagePullGetPayload {
+    pub operation_id: String,
+}
+
+/// `server.image.pull.get`'s reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImagePullGetResponsePayload {
+    pub success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<ImagePullOperation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<ImagePullErrorKind>,
 }
 
 /// `build-` followed by a non-empty UUID-shaped identity.

@@ -37,6 +37,7 @@ pub mod server;
 pub mod session;
 pub mod session_created;
 pub mod session_env;
+pub mod session_image_mounts;
 pub mod stream;
 pub mod sync;
 pub mod tmux;

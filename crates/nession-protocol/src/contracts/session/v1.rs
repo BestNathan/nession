@@ -3390,6 +3390,271 @@ pub struct ServerSessionSandboxFocusPayload {
 }
 
 // ============================================================================
+// Session-scoped EROFS Image mounts & observation (#4887)
+// ============================================================================
+
+/// Typed error classification for Session Image mount/unmount/observation.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionImageMountErrorKind {
+    Unsupported,
+    Unauthorized,
+    StaleInstance,
+    Conflict,
+    NotFound,
+    Busy,
+    Unavailable,
+    Failed,
+}
+
+/// Which subsystem owns a logical Image consumer in a Session.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionImageMountSource {
+    Manual,
+    Sandbox,
+    Capability,
+}
+
+/// The logical role an Image mount serves for a Session consumer.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionImageMountRole {
+    Directory,
+    Rootfs,
+    OverlayLower,
+    Toolchain,
+}
+
+/// The execution scope in which an observed path is meaningful.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionImageAccessScope {
+    NativeHost,
+    SandboxExecution,
+}
+
+/// Observed readability/accessibility of a logical Image mount.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionImageAccessibility {
+    Verified,
+    Unknown,
+    Unavailable,
+}
+
+/// Whether the Session Image usage observation is complete or partial.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionImageObservationCompleteness {
+    Complete,
+    Partial,
+    Unavailable,
+}
+
+/// `server.session.image.mount` — temporarily expose an authorized EROFS Image
+/// as a read-only local directory for an existing Native Session (#4887).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientSessionImageMountPayload {
+    pub session_id: String,
+    pub expected_instance_id: String,
+    pub request_id: String,
+    pub image_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+}
+
+/// `agent.session.image.mount` — Server-authorized mount request forwarded to
+/// the owning Agent.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerSessionImageMountPayload {
+    pub request_id: String,
+    pub session_name: String,
+    pub expected_instance_id: String,
+    pub client_request_id: String,
+    pub image_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_manifest_digest: Option<String>,
+    pub grant: ManagedImageGrant,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+}
+
+/// Outcome of an acquired (or replayed) manual Session Image mount.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionImageMountResult {
+    pub mount_id: String,
+    pub session_instance_id: String,
+    pub image_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_manifest_digest: Option<String>,
+    pub mount_digest: String,
+    pub generation: String,
+    pub physical_path: String,
+    pub access_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    pub read_only: bool,
+    pub state: String,
+}
+
+/// `server.session.image.mount` / `agent.session.image.mount` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionImageMountResponse {
+    pub success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount: Option<SessionImageMountResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<SessionImageMountErrorKind>,
+}
+
+/// `server.session.image.unmount` — release one manual lease owned by the
+/// exact Session incarnation (#4887).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientSessionImageUnmountPayload {
+    pub session_id: String,
+    pub expected_instance_id: String,
+    pub mount_id: String,
+}
+
+/// `agent.session.image.unmount` — Server-forwarded manual unmount request.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerSessionImageUnmountPayload {
+    pub request_id: String,
+    pub session_name: String,
+    pub expected_instance_id: String,
+    pub mount_id: String,
+}
+
+/// `server.session.image.unmount` / `agent.session.image.unmount` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionImageUnmountResponse {
+    pub success: bool,
+    pub mount_id: String,
+    pub released: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physical_unmounted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_consumers: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<SessionImageMountErrorKind>,
+}
+
+/// `server.session.image.mounts` — read-only Session-scoped observation of
+/// actual Image usage across manual mounts, Sandbox executions, and
+/// Image-backed capabilities (#4887).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientSessionImageMountsPayload {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_instance_id: Option<String>,
+}
+
+/// `agent.session.image.mounts` — Server-forwarded observation query.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerSessionImageMountsPayload {
+    pub request_id: String,
+    pub session_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_instance_id: Option<String>,
+}
+
+/// One observed logical Image consumer within a Session incarnation.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionImageUse {
+    pub mount_id: String,
+    pub consumer_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_manifest_digest: Option<String>,
+    pub mount_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<String>,
+    pub source: SessionImageMountSource,
+    pub role: SessionImageMountRole,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capability_id: Option<String>,
+    pub physical_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    pub access_scope: SessionImageAccessScope,
+    pub accessibility: SessionImageAccessibility,
+    pub state: String,
+    pub mounted: bool,
+    pub read_only: bool,
+    pub consumer_count: u32,
+    pub can_release: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// `server.session.image.mounts` / `agent.session.image.mounts` reply.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionImageMountsResponse {
+    pub success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_instance_id: Option<String>,
+    pub observed_at: i64,
+    pub completeness: SessionImageObservationCompleteness,
+    #[serde(default)]
+    pub uses: Vec<SessionImageUse>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<SessionImageMountErrorKind>,
+}
+
+// ============================================================================
 // Session route identity (#4601)
 // ============================================================================
 

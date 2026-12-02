@@ -3,8 +3,11 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Download,
+  HardDrive,
   RefreshCw,
 } from 'lucide-react';
+import { ImagePullDialog } from './ImagePullDialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -118,13 +121,13 @@ function ImageRow({
       aria-controls={`image-detail-${image.image_id}`}
       onClick={onToggle}
       className={cn(
-        'flex w-full min-w-0 items-center gap-2 rounded-[var(--nession-radius-control)] border border-transparent px-3 py-2 text-left transition-colors',
+        'flex w-full min-w-0 items-center gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-control)] border border-transparent px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)] text-left transition-colors',
         'hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
         expanded && 'bg-muted',
       )}
     >
-      <span className="flex min-w-0 flex-1 flex-col gap-1">
-        <span className="flex min-w-0 items-center justify-between gap-2">
+      <span className="flex min-w-0 flex-1 flex-col gap-[var(--nession-shell-space-1)]">
+        <span className="flex min-w-0 items-center justify-between gap-[var(--nession-shell-space-2)]">
           <span className={cn('min-w-0 truncate', chromeSansRole('primary'))}>
             {libraryTitle(entry)}
           </span>
@@ -144,9 +147,9 @@ function ImageRow({
         </span>
       </span>
       {expanded ? (
-        <ChevronDown aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+        <ChevronDown aria-hidden="true" className="size-[var(--nession-shell-space-4)] shrink-0 text-muted-foreground" />
       ) : (
-        <ChevronRight aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+        <ChevronRight aria-hidden="true" className="size-[var(--nession-shell-space-4)] shrink-0 text-muted-foreground" />
       )}
     </button>
   );
@@ -187,7 +190,7 @@ function TagOperationFields(props: TagOperationFieldsProps) {
           </DetailFact>
         </DetailFacts>
       ) : (
-        <div className="flex min-w-0 flex-wrap items-center gap-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-[var(--nession-shell-space-1)]">
           <Input
             type="text"
             value={props.tagName}
@@ -211,7 +214,7 @@ function TagOperationFields(props: TagOperationFieldsProps) {
       )}
       {operation.kind === 'remove' && needsReview && impact !== null && !impact.unknown ? (
         <label
-          className="flex min-w-0 items-center gap-2"
+          className="flex min-w-0 items-center gap-[var(--nession-shell-space-2)]"
           data-testid="images-tag-impact-confirm-label"
         >
           <input
@@ -271,7 +274,7 @@ function TagOperationSection({
   const state = useTagOperation(entry, operation, onClose, onChanged);
   return (
     <DetailSection title={tagOperationTitle(operation.kind)} level="h3">
-      <div data-testid="images-tag-operation" className="flex min-w-0 flex-col gap-2">
+      <div data-testid="images-tag-operation" className="flex min-w-0 flex-col gap-[var(--nession-shell-space-2)]">
         <TagOperationFields
           operation={operation}
           tagName={state.tagName}
@@ -385,12 +388,12 @@ function ImagesTagsSection({
         A Tag is a mutable repository-scoped reference. Moving or unlinking it never changes the
         immutable Manifest or a pinned consumer revision.
       </p>
-      <div className="flex min-w-0 flex-wrap items-center gap-1">
+      <div className="flex min-w-0 flex-wrap items-center gap-[var(--nession-shell-space-1)]">
         {entry.tags.map((tag) => (
           <span
             key={tag}
             data-testid="images-tag"
-            className="flex items-center gap-1 rounded-[var(--nession-radius-control)] border border-border px-2 py-1"
+            className="flex items-center gap-[var(--nession-shell-space-1)] rounded-[var(--nession-radius-control)] border border-border px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-1)]"
           >
             <span className={chromeMonoRole('code')}>{tag}</span>
             <Button
@@ -462,12 +465,12 @@ function ImagesDependenciesSection({ entry }: { entry: ImageLibraryEntry }) {
         </DetailFact>
       </DetailFacts>
       {entry.layers.length > 0 ? (
-        <ul className="flex min-w-0 flex-col gap-1">
+        <ul className="flex min-w-0 flex-col gap-[var(--nession-shell-space-1)]">
           {entry.layers.map((layer) => (
             <li
               key={`${layer.role}-${layer.digest}`}
               data-testid="images-detail-layer"
-              className="flex min-w-0 items-center gap-2"
+              className="flex min-w-0 items-center gap-[var(--nession-shell-space-2)]"
             >
               <span className={chromeSansRole('caption')}>{layer.role}</span>
               <span className={cn('min-w-0 truncate', chromeMonoRole('code'))}>
@@ -596,10 +599,10 @@ function BuildStatusBadge({ build }: { build: ImageBuildDescriptor }) {
 function ImageBuildDetail({ build }: { build: ImageBuildDescriptor }) {
   return (
     <div
-      className="flex min-w-0 flex-col gap-2 rounded-[var(--nession-radius-surface)] border border-border bg-muted/40 px-3 py-2"
+      className="flex min-w-0 flex-col gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-surface)] border border-border bg-muted/40 px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)]"
       data-testid="image-build-detail"
     >
-      <dl className="grid min-w-0 grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1">
+      <dl className="grid min-w-0 grid-cols-[max-content_minmax(0,1fr)] gap-x-[var(--nession-shell-space-3)] gap-y-[var(--nession-shell-space-1)]">
         <dt className={chromeSansRole('caption')}>Image id</dt>
         <dd className={cn('min-w-0 break-all', chromeMonoRole('code'))}>{build.image_id}</dd>
         <dt className={chromeSansRole('caption')}>Source adapter</dt>
@@ -637,18 +640,18 @@ function ImageBuildDetail({ build }: { build: ImageBuildDescriptor }) {
           </>
         ) : null}
       </dl>
-      <div className="flex min-w-0 flex-col gap-1">
+      <div className="flex min-w-0 flex-col gap-[var(--nession-shell-space-1)]">
         <h4 className={chromeSansRole('secondary')}>Attempt history</h4>
         {(build.attempts ?? []).length === 0 ? (
           <p className="text-muted-foreground" data-testid="image-build-attempts-empty">
             No attempt has finished yet.
           </p>
         ) : (
-          <ul className="flex min-w-0 flex-col gap-1" data-testid="image-build-attempts">
+          <ul className="flex min-w-0 flex-col gap-[var(--nession-shell-space-1)]" data-testid="image-build-attempts">
             {(build.attempts ?? []).map((attempt) => (
               <li
                 key={attempt.attempt}
-                className="min-w-0 rounded-[var(--nession-radius-control)] border border-border px-2 py-1"
+                className="min-w-0 rounded-[var(--nession-radius-control)] border border-border px-[var(--nession-shell-space-2)] py-[var(--nession-shell-space-1)]"
                 data-testid="image-build-attempt"
                 data-attempt={attempt.attempt}
                 data-attempt-status={attempt.status}
@@ -702,7 +705,7 @@ function ImageBuildRow({
       data-build-source={build.source.kind}
       data-selected={selected ? 'true' : undefined}
       className={cn(
-        'flex min-w-0 flex-col gap-2 rounded-[var(--nession-radius-control)] border border-border px-3 py-2',
+        'flex min-w-0 flex-col gap-[var(--nession-shell-space-2)] rounded-[var(--nession-radius-control)] border border-border px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)]',
         selected && 'bg-muted/30',
       )}
     >
@@ -711,13 +714,13 @@ function ImageBuildRow({
         data-testid="image-build-select"
         aria-expanded={selected}
         onClick={onSelect}
-        className="flex min-w-0 flex-col gap-1 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        className="flex min-w-0 flex-col gap-[var(--nession-shell-space-1)] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
-        <span className="flex min-w-0 items-center justify-between gap-2">
+        <span className="flex min-w-0 items-center justify-between gap-[var(--nession-shell-space-2)]">
           <span className={cn('min-w-0 truncate', chromeSansRole('primary'))}>
             {build.alias ?? build.build_id}
           </span>
-          <span className="flex shrink-0 items-center gap-1">
+          <span className="flex shrink-0 items-center gap-[var(--nession-shell-space-1)]">
             <BuildStatusBadge build={build} />
           </span>
         </span>
@@ -764,7 +767,7 @@ function ImageBuildRow({
           </span>
         ) : null}
       </button>
-      <span className="flex items-center gap-1">
+      <span className="flex items-center gap-[var(--nession-shell-space-1)]">
         {!terminal ? (
           <Button
             type="button"
@@ -926,7 +929,7 @@ function ComposeSourceRow({
 }) {
   return (
     <FormRow data-testid={`image-build-compose-row-${index}`}>
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex items-center justify-between gap-[var(--nession-shell-space-2)]">
         <span className={cn('text-muted-foreground', chromeSansRole('caption'))}>
           Source Image {index + 1}
         </span>
@@ -1019,7 +1022,7 @@ function ComposeSourceFields({
 }) {
   const referenced = draft.representation === 'referenced';
   return (
-    <div className="flex min-w-0 flex-col gap-2" data-testid="image-build-compose">
+    <div className="flex min-w-0 flex-col gap-[var(--nession-shell-space-2)]" data-testid="image-build-compose">
       {draft.sources.map((row, index) => (
         <ComposeSourceRow
           key={index}
@@ -1104,7 +1107,7 @@ function BuildSubmitActions({
         description="A mutable tag applied only after the bytes are ready."
         error={error}
         errorTestId="image-build-error-alias"
-        className="min-w-40 flex-1"
+        className="min-w-0 flex-1"
       >
         <Input
           id="image-build-alias"
@@ -1260,7 +1263,7 @@ function BuildStatusFilter({
 }) {
   return (
     <div
-      className="flex min-w-0 flex-wrap items-center gap-1"
+      className="flex min-w-0 flex-wrap items-center gap-[var(--nession-shell-space-1)]"
       role="group"
       aria-label="Filter build history by lifecycle"
       data-testid="image-builds-status-filter"
@@ -1288,7 +1291,7 @@ function BuildStatusFilter({
 function BuildSourceFilter({ builds }: { builds: ImageBuildsState }) {
   return (
     <div
-      className="flex min-w-0 flex-wrap items-center gap-1"
+      className="flex min-w-0 flex-wrap items-center gap-[var(--nession-shell-space-1)]"
       role="group"
       aria-label="Filter build history by source adapter"
       data-testid="image-builds-source-filter"
@@ -1315,7 +1318,7 @@ function BuildSourceFilter({ builds }: { builds: ImageBuildsState }) {
 
 function BuildHistoryFilters({ builds }: { builds: ImageBuildsState }) {
   return (
-    <div className="flex min-w-0 flex-col gap-1">
+    <div className="flex min-w-0 flex-col gap-[var(--nession-shell-space-1)]">
       <Input
         type="search"
         value={builds.query}
@@ -1368,7 +1371,7 @@ function BuildHistoryResults({
       ) : null}
       {retainedOnly && currentSelected ? (
         <div
-          className="flex min-w-0 flex-col gap-1 rounded-[var(--nession-radius-control)] border border-dashed border-border px-3 py-2"
+          className="flex min-w-0 flex-col gap-[var(--nession-shell-space-1)] rounded-[var(--nession-radius-control)] border border-dashed border-border px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-2)]"
           data-testid="image-build-selection-retained"
         >
           <p className="text-muted-foreground">
@@ -1385,7 +1388,7 @@ function BuildHistoryResults({
         </div>
       ) : null}
       {builds.builds.length > 0 ? (
-        <div className="flex max-h-80 min-w-0 flex-col gap-1 overflow-auto">
+        <div className="flex max-h-[var(--nession-shell-agents-panel-max-height)] min-w-0 flex-col gap-[var(--nession-shell-space-1)] overflow-auto">
           {builds.builds.map((build) => (
             <ImageBuildRow
               key={build.build_id}
@@ -1404,7 +1407,7 @@ function BuildHistoryResults({
 
 function BuildHistoryPager({ builds }: { builds: ImageBuildsState }) {
   return (
-    <div className="flex items-center justify-between gap-2 border-t border-border pt-1">
+    <div className="flex items-center justify-between gap-[var(--nession-shell-space-2)] border-t border-border pt-[var(--nession-shell-space-1)]">
       <span
         className={cn('text-muted-foreground', chromeSansRole('caption'))}
         data-testid="image-builds-page-label"
@@ -1413,7 +1416,7 @@ function BuildHistoryPager({ builds }: { builds: ImageBuildsState }) {
           ? '0 builds'
           : `${builds.offset + 1}–${builds.offset + builds.builds.length} of ${builds.total}`}
       </span>
-      <span className="flex items-center gap-1">
+      <span className="flex items-center gap-[var(--nession-shell-space-1)]">
         <Button
           type="button"
           size="sm"
@@ -1451,10 +1454,10 @@ export function ImagesBuildsPanel({ builds }: { builds: ImageBuildsState }) {
   };
   return (
     <div
-      className="flex min-w-0 flex-col gap-2 border-b border-border p-3"
+      className="flex min-w-0 flex-col gap-[var(--nession-shell-space-2)] border-b border-border p-[var(--nession-shell-space-3)]"
       data-testid="images-builds"
     >
-      <div className="flex min-w-0 items-center justify-between gap-2">
+      <div className="flex min-w-0 items-center justify-between gap-[var(--nession-shell-space-2)]">
         <h3 className={cn('min-w-0', chromeSansRole('title'))}>Build activity</h3>
         <Button
           type="button"
@@ -1497,10 +1500,16 @@ export function ImagesBuildsPanel({ builds }: { builds: ImageBuildsState }) {
   );
 }
 
-function ImagesLibraryHeader({ page }: { page: ImageLibraryPageState }) {
+function ImagesLibraryHeader({
+  page,
+  onOpenPull,
+}: {
+  page: ImageLibraryPageState;
+  onOpenPull?: () => void;
+}) {
   return (
-    <div className="flex min-w-0 flex-col gap-2 border-b border-border p-3">
-      <div className="flex min-w-0 items-center justify-between gap-2">
+    <div className="flex min-w-0 flex-col gap-[var(--nession-shell-space-2)] border-b border-border p-[var(--nession-shell-space-3)]">
+      <div className="flex min-w-0 items-center justify-between gap-[var(--nession-shell-space-2)]">
         <h2 className={cn('min-w-0', chromeSansRole('title'))}>Image Library</h2>
         <Button
           type="button"
@@ -1512,6 +1521,18 @@ function ImagesLibraryHeader({ page }: { page: ImageLibraryPageState }) {
         >
           <RefreshCw aria-hidden="true" />
         </Button>
+        {onOpenPull && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            data-testid="images-pull-open"
+            onClick={() => onOpenPull()}
+          >
+            <Download aria-hidden="true" />
+            Pull image
+          </Button>
+        )}
       </div>
       <p className={cn('text-muted-foreground', chromeSansRole('secondary'))}>
         Server-owned immutable images and mutable Tags. Agent cache readiness is observed
@@ -1539,7 +1560,7 @@ function ImagesLibraryHeader({ page }: { page: ImageLibraryPageState }) {
 
 function ImagesLibraryPager({ page }: { page: ImageLibraryPageState }) {
   return (
-    <div className="flex items-center justify-between gap-2 border-t border-border p-2">
+    <div className="flex items-center justify-between gap-[var(--nession-shell-space-2)] border-t border-border p-[var(--nession-shell-space-2)]">
       <span
         className={cn('text-muted-foreground', chromeSansRole('caption'))}
         data-testid="images-page-label"
@@ -1548,7 +1569,7 @@ function ImagesLibraryPager({ page }: { page: ImageLibraryPageState }) {
           ? '0 images'
           : `${page.offset + 1}–${page.offset + page.entries.length} of ${page.total}`}
       </span>
-      <span className="flex items-center gap-1">
+      <span className="flex items-center gap-[var(--nession-shell-space-1)]">
         <Button
           type="button"
           size="sm"
@@ -1578,15 +1599,18 @@ function ImagesLibraryRows({
   page,
   expandedImageId,
   onExpand,
+  onMountImage,
 }: {
   page: ImageLibraryPageState;
   expandedImageId: string | null;
   onExpand: (imageId: string | null) => void;
+  onMountImage?: (digest: string) => void;
 }) {
   return (
-    <div className="flex min-w-0 flex-col p-1">
+    <div className="flex min-w-0 flex-col p-[var(--nession-shell-space-1)]">
       {page.entries.map((entry) => {
         const expanded = entry.image.image_id === expandedImageId;
+        const mountDigest = entry.manifest_digest ?? entry.image.digest ?? null;
         return (
           <div key={entry.image.image_id} className="min-w-0">
             <ImageRow
@@ -1598,8 +1622,22 @@ function ImagesLibraryRows({
               <div
                 id={`image-detail-${entry.image.image_id}`}
                 data-testid="image-detail-row"
-                className="min-w-0 pb-2 pt-1"
+                className="min-w-0 pb-[var(--nession-shell-space-2)] pt-[var(--nession-shell-space-1)] flex flex-col gap-[var(--nession-shell-space-2)]"
               >
+                {onMountImage && entry.image.status === 'ready' && mountDigest && (
+                  <div className="flex justify-end px-[var(--nession-shell-space-2)]">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      data-testid="image-row-mount"
+                      onClick={() => onMountImage(mountDigest)}
+                    >
+                      <HardDrive aria-hidden="true" />
+                      Mount in Session
+                    </Button>
+                  </div>
+                )}
                 <ImagesDetail entry={entry} onTagsChanged={page.refresh} />
               </div>
             ) : null}
@@ -1614,10 +1652,14 @@ export function ImagesLibraryPanel({
   page,
   expandedImageId,
   onExpand,
+  onOpenPull,
+  onMountImage,
 }: {
   page: ImageLibraryPageState;
   expandedImageId: string | null;
   onExpand: (imageId: string | null) => void;
+  onOpenPull?: () => void;
+  onMountImage?: (digest: string) => void;
 }) {
   return (
     <section
@@ -1625,9 +1667,9 @@ export function ImagesLibraryPanel({
       aria-label="Server image inventory"
       className="flex min-w-0 flex-col"
     >
-      <ImagesLibraryHeader page={page} />
+      <ImagesLibraryHeader page={page} onOpenPull={onOpenPull} />
       {page.error ? (
-        <div className="flex flex-col items-start gap-2 p-4">
+        <div className="flex flex-col items-start gap-[var(--nession-shell-space-2)] p-[var(--nession-shell-space-4)]">
           <p
             className={cn('text-destructive', chromeSansRole('secondary'))}
             data-testid="images-error"
@@ -1640,7 +1682,7 @@ export function ImagesLibraryPanel({
         </div>
       ) : page.loading && page.entries.length === 0 ? (
         <p
-          className={cn('p-4 text-muted-foreground', chromeSansRole('secondary'))}
+          className={cn('p-[var(--nession-shell-space-4)] text-muted-foreground', chromeSansRole('secondary'))}
           data-testid="images-loading"
         >
           Reading the Server image inventory…
@@ -1656,6 +1698,7 @@ export function ImagesLibraryPanel({
           page={page}
           expandedImageId={expandedImageId}
           onExpand={onExpand}
+          onMountImage={onMountImage}
         />
       )}
       <ImagesLibraryPager page={page} />
@@ -1664,35 +1707,44 @@ export function ImagesLibraryPanel({
 }
 
 /**
- * The reusable Server Images management panel (#3181, #3408).
+ * The reusable Server Images management panel (#3181, #3408, #4887).
  *
  * The Image Library is a single list: activating a row expands its details
  * immediately underneath that row, and one row is expanded at a time. Builds
  * is the durable #3334 build surface. The owning Session's Sandbox supplies
- * the Agent-scoped Distribution view; this capability owns no Agent cache
- * observation itself.
+ * the Agent-scoped Distribution and Session-scoped Mounts views.
  */
 export function ImagesPanel({
   experience,
   distribution,
+  mounts,
+  onMountImage,
 }: {
   experience: 'web' | 'app';
   distribution?: React.ReactNode;
+  mounts?: React.ReactNode;
+  onMountImage?: (digest: string) => void;
 }) {
   const page = useImageLibraryPage(IMAGE_PAGE_SIZE);
   const builds = useImageBuilds(IMAGE_PAGE_SIZE);
-  const sections = distribution
-    ? (['library', 'builds', 'distribution'] as const)
-    : (['library', 'builds'] as const);
-  const [section, setSection] = useState<(typeof sections)[number]>('library');
+  const sections: readonly ('library' | 'builds' | 'distribution' | 'mounts')[] = [
+    'library',
+    'builds',
+    ...(distribution ? (['distribution'] as const) : []),
+    ...(mounts ? (['mounts'] as const) : []),
+  ];
+  const [section, setSection] = useState<'library' | 'builds' | 'distribution' | 'mounts'>(
+    'library',
+  );
   const [expandedImageId, setExpandedImageId] = useState<string | null>(null);
+  const [pullOpen, setPullOpen] = useState(false);
   return (
     <div
       data-testid="images-panel"
       data-experience={experience}
-      className="flex min-w-0 flex-col gap-3"
+      className="flex min-w-0 flex-col gap-[var(--nession-shell-space-3)]"
     >
-      <div className="flex min-w-0 items-center gap-1">
+      <div className="flex min-w-0 flex-wrap items-center gap-[var(--nession-shell-space-1)]">
         {sections.map((id) => (
           <Button
             key={id}
@@ -1703,7 +1755,13 @@ export function ImagesPanel({
             aria-pressed={section === id}
             onClick={() => setSection(id)}
           >
-            {id === 'library' ? 'Library' : id === 'builds' ? 'Builds' : 'Distribution'}
+            {id === 'library'
+              ? 'Library'
+              : id === 'builds'
+                ? 'Builds'
+                : id === 'distribution'
+                  ? 'Distribution'
+                  : 'Mounts'}
           </Button>
         ))}
       </div>
@@ -1712,12 +1770,22 @@ export function ImagesPanel({
           page={page}
           expandedImageId={expandedImageId}
           onExpand={setExpandedImageId}
+          onOpenPull={() => setPullOpen(true)}
+          onMountImage={onMountImage}
         />
       ) : section === 'builds' ? (
         <ImagesBuildsPanel builds={builds} />
-      ) : (
+      ) : section === 'distribution' ? (
         distribution
+      ) : (
+        mounts
       )}
+      <ImagePullDialog
+        open={pullOpen}
+        onOpenChange={setPullOpen}
+        onPulled={page.refresh}
+        onPullAndMount={onMountImage}
+      />
     </div>
   );
 }
@@ -1733,8 +1801,8 @@ export function ImagesWorkspace({
     <div
       data-testid="images-workspace"
       className={cn(
-        'flex min-w-0 flex-col gap-3',
-        ctx.experience === 'app' ? 'p-3' : 'h-full min-h-0 p-4',
+        'flex min-w-0 flex-col gap-[var(--nession-shell-space-3)]',
+        ctx.experience === 'app' ? 'p-[var(--nession-shell-space-3)]' : 'h-full min-h-0 p-[var(--nession-shell-space-4)]',
       )}
     >
       <ImagesPanel experience={ctx.experience} />

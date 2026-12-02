@@ -1185,13 +1185,16 @@ mod tests {
         // are served on both sockets, because the Agent owns the active-pane
         // snapshot and the Session writer whether the Server relayed the call
         // or a direct management client made it.
+        // Up by three for #4887: `agent.session.image.{mount,unmount,mounts}`
+        // expose temporary read-only EROFS mounts and Session-scoped usage
+        // observation through the Agent's shared MountManager.
         // Up by one for #4869: `agent.directory.list` is the explicit-Agent,
         // bounded immediate-children listing the Server relays for Project
         // Existing Locations. It has no Session scope, so only the core
         // socket serves it.
         assert_eq!(
             manifest.protocols.len(),
-            48,
+            51,
             "the surface is {:?}",
             manifest.protocols.keys().collect::<Vec<_>>()
         );

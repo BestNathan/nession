@@ -345,6 +345,10 @@ impl MountBackend for TransientRootfsBackend {
             digest: lower.digest().to_string(),
             mountpoint: lower.mountpoint().display().to_string(),
             generation: lower.generation().to_string(),
+            role: Some("rootfs".to_string()),
+            target: Some("/".to_string()),
+            manifest_digest: None,
+            resolved_manifest_digest: None,
         };
         if let Err(error) = crate::exec::write_recovery_pending(
             &self.settings,

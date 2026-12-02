@@ -250,15 +250,63 @@ pub async fn run(
         // the operator named that exact key here (#4711).
         mgr = mgr.with_env_value_allowlist(config.session_env.value_allowlist.clone());
         mgr.with_memory_threshold(Some(config.memory_threshold_percent));
-        // Sandbox host configuration and the execution reaper (#2681). The
-        // runtime is always present; `sandbox.enabled = false` makes every
-        // explicit policy fail closed with a backend-unavailable reason.
+        // Sandbox host configuration and the execution reaper (#2681), plus
+        // ONE shared Agent-owned EROFS MountManager injected into both
+        // SandboxRuntime (and its OverlayMountManager) and the temporary
+        // Session Image Mount manager (#4887).
+        let sandbox_state_dir = config
+            .sandbox
+            .state_dir
+            .clone()
+            .or_else(|| {
+                nession_common::paths::agent_dir()
+                    .ok()
+                    .map(|d| d.join("sandbox"))
+            })
+            .unwrap_or_else(|| std::path::PathBuf::from(".nession/agent/sandbox"));
+        #[cfg(target_os = "linux")]
+        let shared_mount_manager = {
+            let image_root = config
+                .effective_erofs_storage_dir()
+                .ok()
+                .and_then(|resolved| {
+                    crate::erofs_cache::identity_root(&resolved.path, &agent_id).ok()
+                });
+            crate::session_image_mounts::open_shared_mount_manager(
+                &sandbox_state_dir,
+                image_root.as_deref(),
+                std::path::Path::new("erofsfuse"),
+                std::path::Path::new("fusermount3"),
+                erofs_cache.clone(),
+            )
+        };
+        #[cfg(target_os = "linux")]
+        let sandbox = crate::sandbox_runtime::SandboxRuntime::from_config_with_mount_manager(
+            &config,
+            &agent_id,
+            erofs_cache.clone(),
+            shared_mount_manager.clone(),
+        );
+        #[cfg(not(target_os = "linux"))]
         let sandbox = crate::sandbox_runtime::SandboxRuntime::from_config(
             &config,
             &agent_id,
             erofs_cache.clone(),
         );
-        mgr = mgr.with_sandbox(Arc::clone(&sandbox));
+        #[cfg(target_os = "linux")]
+        let image_mounts = crate::session_image_mounts::SessionImageMountManager::new(
+            sandbox_state_dir,
+            erofs_cache.clone(),
+            shared_mount_manager,
+        );
+        #[cfg(not(target_os = "linux"))]
+        let image_mounts = crate::session_image_mounts::SessionImageMountManager::new(
+            sandbox_state_dir,
+            erofs_cache.clone(),
+        );
+        mgr = mgr
+            .with_sandbox(Arc::clone(&sandbox))
+            .with_image_mounts(Arc::clone(&image_mounts));
         // Agent-owned reusable Workspaces (#3407). The registry lives under
         // the Agent's durable data directory; if that directory is
         // unavailable, the API reports unavailable rather than falling back
@@ -291,6 +339,20 @@ pub async fn run(
         }
         Arc::new(mgr)
     };
+
+    // Reconcile Session Image Mount receipts BEFORE Sandbox orphan reclamation
+    // so live manual/capability consumers are adopted and protected (#4887).
+    if let Some(image_mounts) = tmux_for_client.image_mounts() {
+        if let Ok(sessions) = tmux_for_client.list_sessions().await {
+            let mut live_map = std::collections::HashMap::new();
+            for s in sessions {
+                if let Ok(inst) = tmux_for_client.session_instance_id(&s.name).await {
+                    live_map.insert(s.name, inst);
+                }
+            }
+            let _protected = image_mounts.reconcile_live_sessions(&live_map);
+        }
+    }
 
     // Reconcile Sandbox records left by a previous Agent process against the
     // tmux Sessions that actually exist. A failed listing is not "no

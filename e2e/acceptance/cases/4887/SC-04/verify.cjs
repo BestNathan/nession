@@ -1,0 +1,26 @@
+'use strict';
+// #4887 SC-04: Runtime/protocol observation of manual, Sandbox RootFS/lower/toolchain
+// and generic capability fixture uses with exact identities/scopes/targets and
+// unrelated session exclusion.
+const { run, targetSha, crateTests, assertRan } = require('../../../shared/mcp-cases.cjs');
+
+run(({ evidence }) => {
+  const sha = targetSha();
+  const agent = crateTests('nession-agent', ['--lib', 'session_image_mounts'], 600_000);
+  assertRan(agent, [
+    'session_image_mounts::tests::observe_session_mounts_is_read_only_and_isolates_unrelated_sessions',
+    'session_image_mounts::tests::unmount_manual_refuses_capability_and_stale_instance',
+  ]);
+  const manifest = crateTests(
+    'nession-agent',
+    ['--lib', 'extension::tests::agent_manifest_composes_core_and_extensions'],
+    600_000,
+  );
+  assertRan(manifest, [
+    'extension::tests::agent_manifest_composes_core_and_extensions',
+  ]);
+  evidence.push({
+    type: 'runtime',
+    summary: `SC-04 verified Session-scoped observation isolation, capability non-manual release refusal, and Agent protocol manifest at ${sha.slice(0, 12)}`,
+  });
+});
