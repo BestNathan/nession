@@ -62,7 +62,7 @@
           "identity",
           "ownership"
         ],
-        "updated_at": "2026-11-29T10:30:00Z"
+        "updated_at": "2026-12-02T09:10:00Z"
       },
       {
         "title": "CLI connection profiles and credential ownership",
@@ -125,6 +125,23 @@
           "skills"
         ],
         "updated_at": "2026-10-24T12:24:00Z"
+      },
+      {
+        "title": "Native Antigravity CLI extension and transcript contract",
+        "description": "Provider-native AGY extension ownership, Session-scoped discovery without auth management, fail-closed hook binding, single Raw Transcript Reader with generation/prefix cursors, MCP Tools, and TUI/ACP ownership fence (#4873)",
+        "path": "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
+        "status": "verified",
+        "categories": [
+          "agent",
+          "architecture",
+          "protocol",
+          "session",
+          "identity",
+          "ownership",
+          "security",
+          "web"
+        ],
+        "updated_at": "2026-12-02T09:10:00Z"
       },
       {
         "title": "Nession canonical hostname migration and cert-manager TLS consumption",
@@ -643,6 +660,7 @@
       "topics/engineering/claude-conversation-identity-resolution.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
       "topics/engineering/global-erofs-image-manager.md",
+      "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
       "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md",
       "topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md",
       "topics/engineering/nession-sandbox-policy-and-execution-isolation-architecture.md",
@@ -672,6 +690,7 @@
       "topics/engineering/cli-connection-profiles-and-credential-ownership.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
       "topics/engineering/global-erofs-image-manager.md",
+      "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
       "topics/engineering/nession-canonical-hostname-migration-and-cert-manager-tls-consumption.md",
       "topics/engineering/nession-cli-local-logs-and-startup-diagnostics.md",
       "topics/engineering/nession-cli-release-versioning-and-single-active-daemons.md",
@@ -756,6 +775,7 @@
     ],
     "identity": [
       "topics/engineering/claude-conversation-identity-resolution.md",
+      "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
       "topics/engineering/nession-canonical-hostname-migration-and-cert-manager-tls-consumption.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
       "topics/engineering/session-parent-association-and-incarnation-exact-relationship-ownership.md"
@@ -820,6 +840,7 @@
       "topics/app/app-mobile-spatial-navigation-and-terminal-touch-ownership.md",
       "topics/engineering/claude-conversation-identity-resolution.md",
       "topics/engineering/cli-connection-profiles-and-credential-ownership.md",
+      "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
       "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md",
       "topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md",
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
@@ -865,6 +886,7 @@
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
       "topics/engineering/claude-conversation-identity-resolution.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
+      "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
       "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md",
       "topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md",
       "topics/engineering/nession-websocket-runtime-architecture-and-message-dispatch.md",
@@ -933,6 +955,7 @@
       "topics/engineering/cli-connection-profiles-and-credential-ownership.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
       "topics/engineering/global-erofs-image-manager.md",
+      "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
       "topics/engineering/nession-canonical-hostname-migration-and-cert-manager-tls-consumption.md",
       "topics/engineering/nession-cli-local-logs-and-startup-diagnostics.md",
       "topics/engineering/nession-runtime-directories-and-daemon-process-state-ownership.md",
@@ -953,6 +976,7 @@
     ],
     "session": [
       "topics/engineering/claude-conversation-identity-resolution.md",
+      "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
       "topics/engineering/session-activity-ownership.md",
       "topics/engineering/session-environment-binding-and-effective-observation.md",
@@ -999,6 +1023,7 @@
     "web": [
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
+      "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
       "topics/engineering/session-activity-ownership.md",
       "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",

@@ -5,7 +5,7 @@ topic: engineering
 categories: ["agent","architecture","protocol","session","identity","ownership"]
 status: verified
 created_at: 2026-11-27T15:20:00Z
-updated_at: 2026-11-29T10:30:00Z
+updated_at: 2026-12-02T09:10:00Z
 sources: ["https://github.com/BestNathan/nession/issues/4664","https://github.com/BestNathan/nession/blob/235f63293b799dfc0d3f35a1938241780a090dc1/crates/nession-claude-code/src/resolution.rs","https://github.com/BestNathan/nession/blob/235f63293b799dfc0d3f35a1938241780a090dc1/crates/nession-claude-code/src/conversation.rs","https://github.com/BestNathan/nession/issues/4767","https://github.com/BestNathan/nession/pull/4769","https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-claude-code/src/conversation_resource.rs","https://github.com/BestNathan/nession/blob/862a25103e23e872d7a47a9451f497cba47d4495/crates/nession-mcp/src/distributed.rs"]
 ---
 
@@ -124,6 +124,8 @@ head: crate unit tests plus the protocol Gates (SCN-01, `verification:scoped`).
   — the same capability's MCP configuration surface.
 - [Session metadata and display identity ownership](session-metadata-and-display-identity-ownership.md)
   — the tmux-instance fence pattern the binding and history files share.
+- [Native Antigravity CLI extension and transcript contract](native-antigravity-cli-extension-and-transcript-contract.md)
+  — sibling provider-native AGY extension applying instance-fenced binding and a single Raw Transcript Reader without sharing Claude business types.
 
 ## Limits / when to revisit
 

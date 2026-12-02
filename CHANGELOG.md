@@ -1304,3 +1304,17 @@
 - Categories: acceptance, ci, e2e, release
 - Reason: Record #4859 Unified Evidence Infrastructure (canonical versioned evidence contract, single bounded provider registry, request-local shared reader, objective PR Quality/Triad collection without SC-prose gating, read-only compatibility projections, and unchanged Acceptance/writer trust boundaries) merged to main at 5d4e0d122855623d59920013e5b8c0057408560c (PR #4864)
 - Source: https://github.com/BestNathan/nession/issues/4859
+
+## 2026-12-02T09:10:00Z | create | Native Antigravity CLI extension and transcript contract
+- Path: topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md
+- Topic: engineering
+- Categories: agent, architecture, protocol, session, identity, ownership, security, web
+- Reason: Record #4873 native AGY Extension ownership, observed agy 1.5.21 compatibility matrix, user-owned auth boundary, fail-closed hook binding, single Raw Transcript Reader with generation/prefix cursors, read-only MCP Tools + nession-agy Skill, and TUI/ACP ownership fence at PR #4879 head 5d2895cd5
+- Source: https://github.com/BestNathan/nession/issues/4873
+
+## 2026-12-02T09:10:00Z | update | Claude conversation identity resolution
+- Path: topics/engineering/claude-conversation-identity-resolution.md
+- Topic: engineering
+- Categories: agent, architecture, protocol, session, identity, ownership
+- Reason: Add reciprocal cross-link to sibling native AGY extension and transcript contract article (#4873)
+- Source: https://github.com/BestNathan/nession/issues/4873
