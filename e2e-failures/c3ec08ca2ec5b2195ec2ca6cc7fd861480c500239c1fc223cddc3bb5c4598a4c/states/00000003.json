@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_failure_admission_state",
+  "fingerprint": "e2e1:c3ec08ca2ec5b2195ec2ca6cc7fd861480c500239c1fc223cddc3bb5c4598a4c",
+  "version": 3,
+  "epoch": 1,
+  "status": "claimed",
+  "analysis_id": "c3ec08ca2ec5b2195ec2ca6cc7fd861480c500239c1fc223cddc3bb5c4598a4c:1",
+  "lease_expires_at": "2026-12-02T19:18:09.842Z",
+  "dispatch_intent": {
+    "id": "c3ec08ca2ec5b2195ec2ca6cc7fd861480c500239c1fc223cddc3bb5c4598a4c:1",
+    "status": "reconcile",
+    "attempts": 1,
+    "last_attempt": {
+      "at": "2026-12-02T18:18:09.842Z",
+      "wake_run_id": 46938033665,
+      "wake_attempt": 1,
+      "mode": "wake",
+      "reason": "intake claim"
+    }
+  },
+  "bug_issue": null,
+  "first_source": {
+    "run_id": 42199932285,
+    "run_attempt": 1,
+    "target_sha": "0f3b2a012a9203a68ca5f38d56dd1393f6cf74b0"
+  },
+  "latest_observation": {
+    "run_id": 42199932285,
+    "run_attempt": 1,
+    "target_sha": "0f3b2a012a9203a68ca5f38d56dd1393f6cf74b0"
+  },
+  "prior_bug_issue": null,
+  "dispatch_run": null,
+  "last_decision": {
+    "action": "DISPATCH_UNCERTAIN",
+    "reason": "dispatch POST succeeded but the downstream run was not observable yet",
+    "at": "2026-12-02T18:18:09.842Z",
+    "by": "wake",
+    "wake_run_id": 46938033665,
+    "wake_attempt": 1
+  }
+}
