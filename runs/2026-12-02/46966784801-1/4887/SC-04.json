@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "79319e8cc9febb069ede2c784e64cb5b1b783b18a01d3df5374e81810c04a1b7",
+  "run_id": 46966784801,
+  "run_attempt": 1,
+  "issue": 4887,
+  "criterion": "SC-04",
+  "criterion_text": "Runtime/protocol Case observes manual, Sandbox RootFS/lower/toolchain and generic capability fixture uses with exact identities/scopes/targets; unrelated session excluded; physical mounted vs accessible unknown distinguished; partial/offline observation is not empty; capability lease remains while fixture runs, ends on exit, cannot be released by manual endpoint.",
+  "stage": "staging",
+  "target_sha": "7bdd8f77214ec9e1166245b73ef6e0dc77219321",
+  "contract_sha256": "813bc3a8e0a27cd4e478994685a355620d9818222015fb3348ceb670451d73a5",
+  "case_revision": "7bdd8f77214ec9e1166245b73ef6e0dc77219321",
+  "case_tree_sha": "e1085d9cd49c68cb699179a71ea530fabdcdefac",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-02T20:51:21.870Z",
+  "finished_at": "2026-12-02T20:53:29.837Z",
+  "duration_ms": 127967,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "SC-04 verified Session-scoped observation isolation, capability non-manual release refusal, and Agent protocol manifest at 7bdd8f77214e",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "SC-04 verified Session-scoped observation isolation, capability non-manual release refusal, and Agent protocol manifest at 7bdd8f77214e"
+        }
+      ],
+      "duration_ms": 121363,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46966784801,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "7bdd8f77214ec9e1166245b73ef6e0dc77219321",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46966784801",
+    "record_path": "runs/2026-12-02/46966784801-1/4887/SC-04.json",
+    "source_result_sha256": "f5ae46f00242203069535304b132f208eb22aa36c415d0cf0ddc0eace30c1f6e"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46966784801-1",
+    "sha256": "f5ae46f00242203069535304b132f208eb22aa36c415d0cf0ddc0eace30c1f6e",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46966784801",
+    "durability": "time-limited; object archival not configured"
+  }
+}

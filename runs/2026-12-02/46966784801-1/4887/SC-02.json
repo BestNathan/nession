@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "88656ec3d8c79da6ef7e10ff8d914958fa409123e81ab01310fb8e5734053d62",
+  "run_id": 46966784801,
+  "run_attempt": 1,
+  "issue": 4887,
+  "criterion": "SC-02",
+  "criterion_text": "On an approved isolated Linux FUSE/tmux runtime Case, Native Session mounts a real registered EROFS fixture, reads a sentinel and executes a compatible fixture binary at returned path without new Pane/Session; write fails, missing FUSE yields typed unsupported, cache verification alone is not reported as mounted.",
+  "stage": "staging",
+  "target_sha": "7bdd8f77214ec9e1166245b73ef6e0dc77219321",
+  "contract_sha256": "813bc3a8e0a27cd4e478994685a355620d9818222015fb3348ceb670451d73a5",
+  "case_revision": "7bdd8f77214ec9e1166245b73ef6e0dc77219321",
+  "case_tree_sha": "eaecbb0666c1022327e1fd3a4f0fd4f035e7210c",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-02T20:48:34.537Z",
+  "finished_at": "2026-12-02T20:48:48.360Z",
+  "duration_ms": 13822,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "SC-02 verified real EROFS FUSE mount (usage: [options] FILE SOURCE(s)), native tmux sentinel read & executable run, read-only write refusal, and clean unmount at 7bdd8f77214e",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "SC-02 verified real EROFS FUSE mount (usage: [options] FILE SOURCE(s)), native tmux sentinel read & executable run, read-only write refusal, and clean unmount at 7bdd8f77214e"
+        }
+      ],
+      "duration_ms": 7919,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46966784801,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "7bdd8f77214ec9e1166245b73ef6e0dc77219321",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46966784801",
+    "record_path": "runs/2026-12-02/46966784801-1/4887/SC-02.json",
+    "source_result_sha256": "25e63d0e3a3147c65f2b95b883468156a3fe3791899d82daed927654b9c0a143"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46966784801-1",
+    "sha256": "25e63d0e3a3147c65f2b95b883468156a3fe3791899d82daed927654b9c0a143",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46966784801",
+    "durability": "time-limited; object archival not configured"
+  }
+}
