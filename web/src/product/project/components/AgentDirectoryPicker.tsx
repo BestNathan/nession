@@ -107,6 +107,7 @@ function usePickerInteractions({
   location,
   path,
   agentId,
+  verification,
   browse,
   suggestions,
   wrapperRef,
@@ -117,6 +118,7 @@ function usePickerInteractions({
   location: ProjectLocationDraft;
   path: string;
   agentId: string;
+  verification: LocationVerification;
   browse: ReturnType<typeof useDirectoryBrowse>;
   suggestions: ReturnType<typeof useDirectorySuggestions>;
   wrapperRef: React.RefObject<HTMLDivElement | null>;
@@ -147,7 +149,11 @@ function usePickerInteractions({
     }
     setFocused(false);
     suggestions.clear();
-    if (agentId && path) {
+    // Re-read only when this exact pair has no settled answer. Moving focus to
+    // another control (including Project submit) must not replace an answer
+    // the user can already see, and Enter/direct actions remain the explicit
+    // retry path after an error.
+    if (agentId && path && verification.status === 'idle') {
       verifyCurrent();
     }
   };
@@ -244,6 +250,7 @@ export function AgentDirectoryPicker({
     location,
     path,
     agentId,
+    verification: current,
     browse,
     suggestions,
     wrapperRef,
