@@ -15,6 +15,8 @@
 
 ## Catalog
 
+| Terminal Reference · common and domain discovery, multi-capability Picker, independent layouts, Hover / Capsule | [#4877](https://github.com/BestNathan/nession/issues/4877) | [Interactive HTML](terminal-reference-4877/index.html) · [Scenario & fidelity](terminal-reference-4877/README.md) |
+
 | Session parent · flat default + optional exact-incarnation relationship mode, search/collapse/selection, unavailable parents | [#4729](https://github.com/BestNathan/nession/issues/4729) | [Interactive HTML](session-parent-4729/index.html) · [Scenario & fidelity](session-parent-4729/README.md) |
 
 | Session Environment Capsule · + → Peek → applied variables / Reapply / ordered binding; source freshness vs runtime convergence · Web/App | [#4711](https://github.com/BestNathan/nession/issues/4711) | [Interactive HTML](session-env-capsule-4711/index.html) · [Scenario & fidelity](session-env-capsule-4711/README.md) |
