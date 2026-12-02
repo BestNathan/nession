@@ -4248,8 +4248,12 @@ async fn assert_publishes_capability_skill(addr: SocketAddr, token: &str, label:
     names.sort();
     assert_eq!(
         names,
-        vec!["nession".to_string(), "nession-claude".to_string()],
-        "{label}: exactly the core and the registered capability Skill"
+        vec![
+            "nession".to_string(),
+            "nession-agy".to_string(),
+            "nession-claude".to_string(),
+        ],
+        "{label}: exactly the core and the registered capability Skills"
     );
 
     for skill in &skills {

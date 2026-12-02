@@ -78,6 +78,7 @@ describe('WorkspaceShell contextual capability presentation', () => {
       'workspace-tool-agent',
       'workspace-tool-env',
       'workspace-tool-sandbox',
+      'workspace-tool-agy',
       'workspace-tool-claude-code',
       'workspace-tool-git',
     ]);

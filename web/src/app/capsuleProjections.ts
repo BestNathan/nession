@@ -3,6 +3,7 @@ import type { LucideIcon } from 'lucide-react';
 import type { CapabilityId, CapabilityState } from '@/product/capability';
 import type { CapsuleDetail } from '@/product/terminal/capsule/types';
 import type { SessionProjectContext } from '@/product/project/types';
+import { AGY_ID, agyProjection } from '@/capabilities/agy';
 import { CLAUDE_CODE_ID, claudeCodeProjection } from '@/capabilities/claude-code';
 import { GIT_ID } from '@/capabilities/git';
 import {
@@ -171,6 +172,7 @@ export interface CapsuleProjectionBinding {
  * Terminal.
  */
 const CAPSULE_PROJECTIONS: readonly CapsuleProjectionBinding[] = [
+  agyProjection,
   claudeCodeProjection,
   terminalKeysProjection,
   projectProjection,
@@ -212,6 +214,7 @@ export const CAPSULE_PROJECTION_IDS: readonly CapabilityId[] = CAPSULE_PROJECTIO
 );
 
 export {
+  AGY_ID,
   CLAUDE_CODE_ID,
   ENV_CAPABILITY_ID,
   GIT_ID,

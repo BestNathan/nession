@@ -2341,6 +2341,7 @@ dependencies = [
  "if-addrs",
  "libc",
  "mime_guess",
+ "nession-agy",
  "nession-claude-code",
  "nession-common",
  "nession-erofs",
@@ -2375,6 +2376,27 @@ dependencies = [
  "tracing-subscriber",
  "unicode-width",
  "uuid",
+]
+
+[[package]]
+name = "nession-agy"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.21.7",
+ "chrono",
+ "nession-common",
+ "nession-mcp",
+ "nession-protocol",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "ts-rs",
 ]
 
 [[package]]
@@ -2628,6 +2650,7 @@ name = "nession-protocol-codegen"
 version = "1.2.0"
 dependencies = [
  "nession-agent",
+ "nession-agy",
  "nession-claude-code",
  "nession-git",
  "nession-github",
