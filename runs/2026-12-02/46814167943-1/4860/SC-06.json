@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "2b3cc71cc2edb8d9a96068c160c8f89336399e35d7130e15c95c4851c624eb0e",
+  "run_id": 46814167943,
+  "run_attempt": 1,
+  "issue": 4860,
+  "criterion": "SC-06",
+  "criterion_text": "All three MCP hosts on exact staging SHA route to intended Agent, return native image blocks and structured metadata; older unsupported target fails truthfully, unchanged tools still work; authenticated unauthorized/oversized calls are refused and no content appears in captured logs.",
+  "stage": "staging",
+  "target_sha": "4f33d66bdb1f401bc6f503b4c0758027a0474201",
+  "contract_sha256": "4eab13806bc7af8a24322f6fdd999f115c65e008a5fda63ecfd0f48cde5d935d",
+  "case_revision": "4f33d66bdb1f401bc6f503b4c0758027a0474201",
+  "case_tree_sha": "997f50492858638c24f7f90f9a98ba0ce4c9c428",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-02T05:06:15.063Z",
+  "finished_at": "2026-12-02T05:08:14.787Z",
+  "duration_ms": 119724,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "All four real MCP host shapes routed to the intended Agent, returned native PNG ImageContent with typed metadata, refused unsupported/unauthorized/oversized/stale calls truthfully, and kept terminal content out of diagnostics.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA 4f33d66bdb1f401bc6f503b4c0758027a0474201: the real Server-embedded, real Agent-embedded, Server-routed standalone and explicit direct-Agent standalone hosts each applied an ordered two-action input (delivery=applied, applied_actions=2) to the one targeted Agent, then captured text, image and both modes; every route named the same durable instance and the created Session was visible to an unchanged nession_agent_list_sessions"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA 4f33d66bdb1f401bc6f503b4c0758027a0474201: image and both modes returned a native rmcp ImageContent block on every route with image/png MIME and a decodable PNG signature whose byte_length matches the block and whose pixel geometry is cols×8 by rows×16; structuredContent carried the descriptor but never base64, and image-only mode carried no screen text"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA 4f33d66bdb1f401bc6f503b4c0758027a0474201: an Agent that does not implement the typed reply failed as unavailable naming typed capture with no structuredContent (no fallback to another Agent); stale instances conflicted on every route; image+history and a 65-action batch were refused as invalid_argument before reaching a target; a wrong credential received 401 with an empty body"
+        },
+        {
+          "type": "runtime",
+          "value": "exact SHA 4f33d66bdb1f401bc6f503b4c0758027a0474201: with the MCP SDK capped at INFO under a trace-level diagnostics subscriber, neither the captured screen marker nor the typed input text appeared in the captured logs on any host route, and the shipped logging filter proved the cap holds at trace"
+        }
+      ],
+      "duration_ms": 113117,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46814167943,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "4f33d66bdb1f401bc6f503b4c0758027a0474201",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46814167943",
+    "record_path": "runs/2026-12-02/46814167943-1/4860/SC-06.json",
+    "source_result_sha256": "5726457a052e35aff29632f6b4bc3c9a97aa200651bdbd28853a738d4095085b"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46814167943-1",
+    "sha256": "5726457a052e35aff29632f6b4bc3c9a97aa200651bdbd28853a738d4095085b",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46814167943",
+    "durability": "time-limited; object archival not configured"
+  }
+}
