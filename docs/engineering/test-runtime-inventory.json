@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 16,
-    "entries": 2033,
+    "entries": 2034,
     "references": 1195,
     "unresolved": 0
   },
@@ -8077,6 +8077,11 @@
     },
     {
       "file": "scripts/e2e-run-ingest-negative-selftest.mjs",
+      "owner": "scripts tooling",
+      "disposition": "tooling"
+    },
+    {
+      "file": "scripts/evidence/architecture-selftest.mjs",
       "owner": "scripts tooling",
       "disposition": "tooling"
     },
