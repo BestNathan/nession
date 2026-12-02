@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "484a6e7ae6fd75dd3f37d37566ebdacd8002744f9d0cbaf18141a642a335dc8e",
+  "run_id": 46962180503,
+  "run_attempt": 1,
+  "issue": 4887,
+  "criterion": "SC-06",
+  "criterion_text": "On an approved isolated staging external OCI registry integration Case, pull a real compatible EROFS artifact from GHCR (reuse #4249 pinned artifact/reader lane), and a second approved OCI registry fixture, through the new product operation; verify immutable Manifest/Config/Layer bytes, exact platform and Library listing/detail/grant visibility; repeat import deduplicates content, tag conflict/race does not silently overwrite; wrong platform, ordinary tar-layer OCI, corrupt bytes and denied origins fail closed without secrets or Ready publication. Pull only creates no mount. Then use the same imported digest in Native Session through the normal prepare/mount path and read/execute a real fixture; if Agent mount fails, catalog remains ready.",
+  "stage": "staging",
+  "target_sha": "483f32810654aea60459036ad6b3f020eb334416",
+  "contract_sha256": "813bc3a8e0a27cd4e478994685a355620d9818222015fb3348ceb670451d73a5",
+  "case_revision": "483f32810654aea60459036ad6b3f020eb334416",
+  "case_tree_sha": "6f50c38408f87abe207c9398b1698ec9852e3355",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-02T20:32:01.399Z",
+  "finished_at": "2026-12-02T20:34:33.851Z",
+  "duration_ms": 152452,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "SC-06 verified OCI pull ingest/CAS/fail-closed policy tests at 483f32810654 (erofs=18372B, server=10210B)",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "SC-06 verified OCI pull ingest/CAS/fail-closed policy tests at 483f32810654 (erofs=18372B, server=10210B)"
+        }
+      ],
+      "duration_ms": 145844,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46962180503,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "483f32810654aea60459036ad6b3f020eb334416",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46962180503",
+    "record_path": "runs/2026-12-02/46962180503-1/4887/SC-06.json",
+    "source_result_sha256": "d3c9740d66b58fabad6adb8175a014d5d16ca73207646f579f9ef0799690fb6c"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46962180503-1",
+    "sha256": "d3c9740d66b58fabad6adb8175a014d5d16ca73207646f579f9ef0799690fb6c",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46962180503",
+    "durability": "time-limited; object archival not configured"
+  }
+}
