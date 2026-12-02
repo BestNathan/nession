@@ -38,6 +38,25 @@ export function validateAdguardInputs({ apiUrl, username, password, gatewayIp })
   };
 }
 
+// Preserve the reviewed origin (including Host and TLS IP identity) while
+// connecting through the fixed unprivileged, alias-bound GOST listener.
+// This wrapper is used only after site-dns-tunnel.sh verifies ownership.
+export function createTunnelFetch(apiUrl, fetchImpl = fetch) {
+  const origin = new URL(apiUrl);
+  return (url, request) => {
+    const target = new URL(url);
+    if (target.origin !== origin.origin || target.username || target.password ||
+        request.redirect !== 'manual') {
+      throw new Error('AdGuard tunnel request escaped the reviewed origin');
+    }
+    target.port = '18081';
+    return fetchImpl(target.href, {
+      ...request,
+      headers: { ...request.headers, Host: origin.host }
+    });
+  };
+}
+
 function createClient(credentials, fetchImpl) {
   return async (method, relativeUrl, payload, { retries = 0 } = {}) => {
     let lastError = null;
@@ -367,6 +386,7 @@ function cli() {
   return configureAdguard({
     mode,
     apiUrl: process.env.ADGUARD_API_URL,
+    ...(process.argv[3] === '--tunnel' ? { fetchImpl: createTunnelFetch(process.env.ADGUARD_API_URL) } : {}),
     username: process.env.ADGUARD_USERNAME,
     password: process.env.ADGUARD_PASSWORD,
     gatewayIp: process.env.LAN_GATEWAY_IP,
