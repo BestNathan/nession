@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "201cf55eb83693f125a6da856fa62b72cb6f1a3b505e0ecd450b2a8bc6216739",
+  "run_id": 46792492866,
+  "run_attempt": 1,
+  "issue": 4680,
+  "criterion": "SC-05",
+  "criterion_text": "The expanded Capsule's normal-buffer clearance is reversible and consumed continuously with local history in correct order, with no jump at the join or unintended reflow. TUI and mouse-reporting modes preserve xterm wheel routing, correct coordinates, existing controller/input authorization and mode-aware geometry; local drags and inertia emit zero PTY input or scroll-triggered network requests. No TUI synthetic inertia or delayed wheel replay across mode/lease/session changes. Desktop mouse/wheel and keyboard behavior remain compatible.",
+  "stage": "staging",
+  "target_sha": "4a133e7e42f74129bd5a6ea84ae68be0f7155fb3",
+  "contract_sha256": "2f79113d5f056927d9a8bb2b7787585bca5ae681ee5607bf02431e4c1e84f5c6",
+  "case_revision": "4a133e7e42f74129bd5a6ea84ae68be0f7155fb3",
+  "case_tree_sha": "6c9f941ff8ddd7c67d2d7edb3501eac65b4be6d0",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-02T02:10:36.422Z",
+  "finished_at": "2026-12-02T02:10:44.855Z",
+  "duration_ms": 8433,
+  "verifiers": [
+    {
+      "type": "browser",
+      "entry": "verify.spec.js",
+      "result": "Pass",
+      "summary": "Playwright JSON confirms executed passing tests and assertions with no skips",
+      "evidence": [
+        {
+          "type": "browser",
+          "value": "Playwright discovered=1 passed=1 skipped=0 assertions=4"
+        }
+      ],
+      "execution": {
+        "discovered": 1,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "assertions": 4
+      },
+      "duration_ms": 2576,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46792492866,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "4a133e7e42f74129bd5a6ea84ae68be0f7155fb3",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46792492866",
+    "record_path": "runs/2026-12-02/46792492866-1/4680/SC-05.json",
+    "source_result_sha256": "e482a13982c368de75e68de48ae62ce67cba2fc1269b716675c05a8e8900990f"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46792492866-1",
+    "sha256": "e482a13982c368de75e68de48ae62ce67cba2fc1269b716675c05a8e8900990f",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46792492866",
+    "durability": "time-limited; object archival not configured"
+  }
+}

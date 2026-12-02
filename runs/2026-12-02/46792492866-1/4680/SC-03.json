@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "4e6a162d24094363f26046caed15d5863d8346516068b726bbcc2e6bd492cd51",
+  "run_id": 46792492866,
+  "run_attempt": 1,
+  "issue": 4680,
+  "criterion": "SC-03",
+  "criterion_text": "While output is arriving and a follow callback is pending, vertical claim immediately suspends follow before the first cell crossing; new output never resets a history anchor while dragging/coasting/browsing. Returning intentionally to actual visual bottom resumes follow exactly once after settling; panel open/close and buffer trim preserve the anchor where retained, with deterministic clamp if evicted. Tests start with pending follow work, without pre-settling it away.",
+  "stage": "staging",
+  "target_sha": "4a133e7e42f74129bd5a6ea84ae68be0f7155fb3",
+  "contract_sha256": "2f79113d5f056927d9a8bb2b7787585bca5ae681ee5607bf02431e4c1e84f5c6",
+  "case_revision": "4a133e7e42f74129bd5a6ea84ae68be0f7155fb3",
+  "case_tree_sha": "4d9e123a5f10c7033f345759cad216ec968ae0d2",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-02T02:10:19.926Z",
+  "finished_at": "2026-12-02T02:10:28.300Z",
+  "duration_ms": 8374,
+  "verifiers": [
+    {
+      "type": "browser",
+      "entry": "verify.spec.js",
+      "result": "Pass",
+      "summary": "Playwright JSON confirms executed passing tests and assertions with no skips",
+      "evidence": [
+        {
+          "type": "browser",
+          "value": "Playwright discovered=1 passed=1 skipped=0 assertions=3"
+        }
+      ],
+      "execution": {
+        "discovered": 1,
+        "passed": 1,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "assertions": 3
+      },
+      "duration_ms": 2516,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46792492866,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "4a133e7e42f74129bd5a6ea84ae68be0f7155fb3",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46792492866",
+    "record_path": "runs/2026-12-02/46792492866-1/4680/SC-03.json",
+    "source_result_sha256": "1420110bb1f2e536a82933de8e511bb2e0230db95ef90e1f6690766739691de7"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46792492866-1",
+    "sha256": "1420110bb1f2e536a82933de8e511bb2e0230db95ef90e1f6690766739691de7",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46792492866",
+    "durability": "time-limited; object archival not configured"
+  }
+}
