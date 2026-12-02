@@ -24,6 +24,11 @@ use crate::workspace_trust::WorkspaceTrust;
 /// The exact MCP Tool name.
 pub const NAME: &str = "nession_claude_enter";
 
+/// The approved Tool description (`#4825`).
+pub const DESCRIPTION: &str = "Enter a new or explicitly selected Claude conversation in one \
+     named Nession Session. Returns the actual verified conversation id, or a truthful \
+     pending/refused state; never redirects a busy or unknown Claude into a second writer.";
+
 /// The Tool's typed arguments.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -94,9 +99,7 @@ impl ToolHandler for NessionClaudeEnter {
     }
 
     fn description(&self) -> &str {
-        "Enter a new or explicitly selected Claude conversation in one named Nession \
-         Session. Returns the actual verified conversation id, or a truthful pending/refused \
-         state; never redirects a busy or unknown Claude into a second writer."
+        DESCRIPTION
     }
 
     fn input_schema(&self) -> Map<String, Value> {
@@ -182,6 +185,19 @@ fn output(agent_id: String, session_id: String, outcome: EnterOutcome) -> Claude
         observation: outcome.observation,
         detail: outcome.detail,
         observed_at: outcome.observed_at,
+    }
+}
+
+/// The approved descriptor, derived from the same constants and schemas the
+/// handler publishes (`#4825`).
+pub fn descriptor(provider: &str) -> nession_protocol::contracts::mcp::v1::McpToolDescriptor {
+    nession_protocol::contracts::mcp::v1::McpToolDescriptor {
+        name: NAME.to_string(),
+        provider: provider.to_string(),
+        description: DESCRIPTION.to_string(),
+        input_schema: Value::Object(schema_for::<ClaudeEnterInput>()),
+        output_schema: Value::Object(schema_for::<ClaudeEnterOutput>()),
+        routing: nession_protocol::contracts::mcp::v1::McpToolRouting::Agent,
     }
 }
 

@@ -21,6 +21,7 @@ export interface MobileImeTerminalPort {
   readonly element: HTMLElement | null;
   cellDimensions(): TerminalCellSize;
   readBuffer(): TerminalBufferSnapshot;
+  visualScrollOffsetPx?(): number;
   onCursorMove(listener: () => void): TerminalDisposable;
   onRender(listener: () => void): TerminalDisposable;
 }
@@ -284,8 +285,9 @@ export class MobileImeInput {
       const cell = this.cellDimensions;
       if (cell.width < 1 || cell.height < 1) { return; }
 
+      const visualOffsetPx = this.terminal.visualScrollOffsetPx?.() ?? 0;
       this.element.style.left = `${cursorX * cell.width}px`;
-      this.element.style.top = `${cursorY * cell.height}px`;
+      this.element.style.top = `${cursorY * cell.height - visualOffsetPx}px`;
       this.element.style.width = `${cell.width}px`;
       this.element.style.height = `${cell.height}px`;
       // The caret moved while the user is typing. Announce the target instead

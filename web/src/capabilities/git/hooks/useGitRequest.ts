@@ -1,65 +1,58 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 
 import { gitApi } from '../GitPlugin';
-import type { GitInvalidatedEvent } from '../types';
+import {
+  GitRequestFlight,
+  gitRequestTargetKey,
+  type GitRequestState,
+  type GitRequestTarget,
+} from '../requestFlight';
+
+export { gitRequestTargetKey };
+export type { GitRequestState, GitRequestTarget };
 
 /**
- * What a git request is addressed to. `agent_id` is routing, not context — the
- * server relays `extension.*` to the named agent and answers `missing agent_id`
- * without it.
- */
-export interface GitRequestTarget {
-  agent_id: string;
-  session: string;
-}
-
-/**
- * Identity of one Session's Git target.
- *
- * A mutation captures the target it was dispatched for and passes it back when
- * its answer arrives. The answer may only be adopted while that same target is
- * still the one this hook serves — a late A answer must not overwrite B.
- */
-export function gitRequestTargetKey(target: GitRequestTarget): string;
-export function gitRequestTargetKey(
-  target: GitRequestTarget | null | undefined,
-): string | null;
-export function gitRequestTargetKey(
-  target: GitRequestTarget | null | undefined,
-): string | null {
-  return target ? `${target.agent_id}\u0000${target.session}` : null;
-}
-
-export interface GitRequestState<T> {
-  data: T | null;
-  loading: boolean;
-  /** A transport failure — distinct from a state the agent answered with. */
-  error: string | null;
-}
-
-/**
- * One git request, pulled when the target changes and when the caller asks.
+ * One git read for one target, pulled on open and on explicit demand.
  *
  * ## Why this is shared
  *
  * Four questions in this capability are the same request with a different
  * answer: repository state, history, branches, worktrees. Each needs the same
  * three things — the target rebuilt only when the Session actually changes, a
- * generation guard so a response that arrives after the context moved on is
- * dropped rather than written over the new one, and pull-on-open rather than a
- * poll. Written four times those are four chances to disagree about staleness,
- * which is the failure a view cannot detect: it renders a stale answer as
- * confidently as a fresh one. A generation alone does not cover it either: two
- * reads can share one (the mount read and a manual Refresh), so `run` also
- * gives each started read an identity and only the latest-started one may
- * publish.
+ * fence so a response that arrives after the context moved on is dropped
+ * rather than written over the new one, and pull-on-open rather than a poll.
+ * Written four times those are four chances to disagree about staleness, which
+ * is the failure a view cannot detect: it renders a stale answer as
+ * confidently as a fresh one.
+ *
+ * ## One active read, one trailing refresh (#4456)
+ *
+ * A same-key burst must not dispatch overlapping reads. The first read starts;
+ * every explicit Refresh or invalidation while it is in flight sets a single
+ * **pending dirty bit** instead of starting another. When the active read
+ * settles, one trailing read is drained. A refresh that arrives during the
+ * trailing read sets the bit again, so demand is never lost and never
+ * amplified beyond one active plus one pending read per key.
+ *
+ * The ordering engine is {@link GitRequestFlight}; this hook owns only the
+ * React lifecycle and state publication. A target change detaches the old
+ * flight instead of waiting for it, so the new Session is read immediately,
+ * and a read whose target/generation/request identity is stale can neither
+ * publish data nor end a newer read's loading state.
+ *
+ * ## `apply` still wins
+ *
+ * A mutation's answer carries authoritative post-state. Adopting it takes the
+ * newest request identity, detaches the active read and clears the pending
+ * bit, so neither a stale read nor a drained refresh can replace the mutation's
+ * state.
  *
  * ## Pull-on-open, never a poll
  *
- * The model `#750`'s Open Question 3 settled on and `claude_code.list` already
- * used. The repository is resolved agent-side from the Session's *live* working
- * directory on every call, so a `cd` inside the Session is picked up by the
- * next request rather than needing to be pushed.
+ * The model `#750`'s Open Question 3 settled on. The repository is resolved
+ * agent-side from the Session's *live* working directory on every call, so a
+ * `cd` inside the Session is picked up by the next request rather than needing
+ * to be pushed.
  *
  * ## Mounting is the request
  *
@@ -90,123 +83,84 @@ export function useGitRequest<T>({
 } {
   const [state, setState] = useState<GitRequestState<T>>({
     data: null,
-    // Optimistic: the effect below starts a load on mount, so starting at
+    // Optimistic: the effect below starts a read on mount, so starting at
     // "not loading" would render an empty state for a frame before the request
     // had even left.
     loading: true,
     error: null,
   });
 
-  // Bumped whenever the Session changes; a response that arrives after the
-  // context moved on is dropped rather than written over the new one.
-  const generation = useRef(0);
-  // Identity of the most recently *started* read. `generation` moves when the
-  // target does — Session change, reconnect, invalidation — but a manual
-  // Refresh starts a read in the generation already in flight. Without this,
-  // two reads for one target are indistinguishable and whichever answers last
-  // wins, which is the stale one. Every started read takes the next number, so
-  // only the latest-started read can publish its terminal state; an older read
-  // can neither overwrite its data, clear its error, nor end its loading.
-  const requestSequence = useRef(0);
-  const lastInvalidationEpoch = useRef(0);
-  const target = useRef<GitRequestTarget | null>(null);
-
-  const run = useCallback(
-    async (forGeneration: number) => {
-      const current = target.current;
-      if (!current) {
-        return;
-      }
-      const forRequest = ++requestSequence.current;
-      setState((previous) => ({ ...previous, loading: true, error: null }));
-      let next: GitRequestState<T>;
-      try {
-        const data = await load(current);
-        next = { data, loading: false, error: null };
-      } catch (error) {
-        next = {
-          data: null,
-          loading: false,
-          error: error instanceof Error ? error.message : 'Could not reach the agent',
-        };
-      }
-      // Both identities must still be current: the latest-started read is the
-      // only authority for this target. A target change bumps `generation`
-      // first, so a read from the previous Session cannot publish either.
-      if (generation.current !== forGeneration || requestSequence.current !== forRequest) {
-        return;
-      }
-      setState(next);
-    },
-    [load],
+  // One controller per hook instance. It holds refs, not state; `useState` is
+  // the lazy-initialisation container so React StrictMode cannot construct a
+  // second active coordinator for one mounted hook.
+  const [flight] = useState(
+    () =>
+      new GitRequestFlight<T>(load, {
+        loading: () =>
+          setState((previous) => ({ ...previous, loading: true, error: null })),
+        publish: (next) => setState(next),
+      }),
   );
 
   useEffect(() => {
-    generation.current += 1;
-    lastInvalidationEpoch.current = 0;
-    const forGeneration = generation.current;
-    target.current = agentId && sessionId ? { agent_id: agentId, session: sessionId } : null;
-    setState({ data: null, loading: Boolean(target.current), error: null });
-    if (target.current) {
-      void run(forGeneration);
-    }
-    // The two ids are the dependencies, not a `target` object rebuilt on every
-    // render: identity would re-run this effect without anything having changed.
-  }, [run, agentId, sessionId]);
+    flight.setLoad(load);
+    // A new `load` describes a new question for the same target (a selected
+    // commit or file). It must re-read, or the previous answer would be
+    // presented as the new selection's.
+    flight.reload();
+  }, [flight, load]);
 
   useEffect(() => {
-    const onInvalidated = (event: GitInvalidatedEvent) => {
-      const current = target.current;
-      if (!current) {
-        return;
-      }
-      if (event.reason === 'reconnect') {
-        generation.current += 1;
-        void run(generation.current);
-        return;
-      }
-      if (event.agent_id !== current.agent_id || event.session !== current.session) {
-        return;
-      }
-      if (event.epoch <= lastInvalidationEpoch.current) {
-        return;
-      }
-      lastInvalidationEpoch.current = event.epoch;
-      generation.current += 1;
-      void run(generation.current);
+    flight.mount();
+    return () => {
+      flight.unmount();
     };
-    return gitApi.onInvalidated(onInvalidated);
-  }, [run]);
+  }, [flight]);
 
-  // A manual refresh is a new read, not a replay: `run` gives it the newest
-  // request identity, so any read already in flight for this target can no
-  // longer publish over it.
+  useEffect(() => {
+    flight.setTarget(
+      agentId && sessionId ? { agent_id: agentId, session: sessionId } : null,
+    );
+    return () => {
+      // A target change or unmount invalidates the generation: a late answer
+      // may not publish, and a requested trailing refresh is suppressed.
+      flight.detach();
+    };
+    // The two ids are the dependencies, not a `target` object rebuilt on every
+    // render: identity would re-run this effect without anything having changed.
+  }, [flight, agentId, sessionId]);
+
+  useEffect(() => {
+    // The transport's reconnect notification is the only push signal this
+    // capability consumes; the initial connect does not notify (#4455).
+    return gitApi.onReconnect(() => {
+      flight.reconnect();
+    });
+  }, [flight]);
+
+  /**
+   * An explicit refresh is demand for current data.
+   *
+   * While a read for this target is active it is one pending dirty bit, drained
+   * as a single trailing read. With nothing active it starts immediately.
+   */
   const refresh = useCallback(() => {
-    void run(generation.current);
-  }, [run]);
+    flight.refresh();
+  }, [flight]);
 
   /**
    * Adopt an authoritative answer the caller already holds.
    *
    * A mutation's response carries the post-mutation state, and re-querying it
    * would be a second read that can fail, race, or answer an older state than
-   * the one the mutation just proved. Taking the newest request identity makes
-   * any read already in flight unable to publish over this answer, exactly as a
-   * manual Refresh does.
+   * the one the mutation just proved.
    */
-  const apply = useCallback((data: T, forTarget?: GitRequestTarget) => {
-    // A mutation's answer can arrive after the Session changed. It must not
-    // overwrite the new target's state, and it must not take the newest
-    // request identity away from a read the new target already started.
-    if (
-      forTarget &&
-      gitRequestTargetKey(target.current) !== gitRequestTargetKey(forTarget)
-    ) {
-      return;
-    }
-    requestSequence.current += 1;
-    setState({ data, loading: false, error: null });
-  }, []);
+  const apply = useCallback(
+    (data: T, forTarget?: GitRequestTarget) => {
+      flight.apply(data, forTarget);
+    },
+    [flight],
+  );
 
   return { ...state, refresh, apply };
 }

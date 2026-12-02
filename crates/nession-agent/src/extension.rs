@@ -1095,8 +1095,9 @@ mod tests {
         let registry = compose_with_core(Vec::new(), served).unwrap();
         let manifest = registry.manifest();
 
-        // The core and peer-to-peer lists share eight ids (`session.create`,
-        // `session.kill`, `session.capture-preview`, `session.metadata.get` /
+        // The core and peer-to-peer lists share ten ids (`session.create`,
+        // `session.kill`, `session.capture-preview`, `session.capture` /
+        // `session.input` since #4860, `session.metadata.get` /
         // `session.metadata.update` since #2789, `session.metadata.patch` since
         // #4007, `session.list` since #565,
         // where the Server-hosted MCP node tools ask the Agent over the control
@@ -1110,8 +1111,8 @@ mod tests {
         // from a unit that was never wired up.
         assert_eq!(
             manifest.protocols.len(),
-            core.len() + p2p.len() - 8,
-            "the union is by id, so the eight shared units are counted once"
+            core.len() + p2p.len() - 10,
+            "the union is by id, so the ten shared units are counted once"
         );
         // The literal count is unchanged by #565: `session.list` was already in
         // the peer-to-peer list, so adding its control-channel arm grows both
@@ -1180,9 +1181,13 @@ mod tests {
         // digest and shape before it publishes on that owner's behalf.
         // Up by one for #4711: `agent.session.env.effective.get` answers a
         // value-free observation of what one Session actually holds.
+        // Up by two for #4860: `agent.session.capture` / `agent.session.input`
+        // are served on both sockets, because the Agent owns the active-pane
+        // snapshot and the Session writer whether the Server relayed the call
+        // or a direct management client made it.
         assert_eq!(
             manifest.protocols.len(),
-            45,
+            47,
             "the surface is {:?}",
             manifest.protocols.keys().collect::<Vec<_>>()
         );

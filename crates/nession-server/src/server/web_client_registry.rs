@@ -31,7 +31,6 @@ use super::outbound::{OutboundError, WsMessageSender};
 pub const AGENTS_CHANGED: &str = "server.agents.changed";
 pub const SESSIONS_CHANGED: &str = "server.sessions.changed";
 pub const COMMANDS_CHANGED: &str = "server.commands.changed";
-pub const GIT_INVALIDATED: &str = "agent.git.invalidated";
 /// A durable image build changed state (#3334). The payload carries the
 /// authoritative descriptor read from the build directory at that transition;
 /// a client that missed a push re-reads `server.image.build.get|list`.
@@ -237,31 +236,6 @@ impl WebClientRegistry {
             Ok(json) => self.broadcast(json),
             Err(e) => error!(
                 "WebClientRegistry: failed to serialize {SESSIONS_CHANGED}: {}",
-                e
-            ),
-        }
-    }
-
-    /// Broadcast `server.commands.changed` to all connected web clients to
-    /// notify them that the quick-command list has been modified.
-    /// Push `agent.git.invalidated` to every connected web client (#1008).
-    pub fn broadcast_git_invalidated(
-        &self,
-        payload: nession_protocol::contracts::session::v1::AgentGitInvalidatedPayload,
-    ) {
-        let envelope = serde_json::json!({
-            "msg_type": GIT_INVALIDATED,
-            "id": "",
-            "timestamp": std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs(),
-            "payload": payload,
-        });
-        match serde_json::to_string(&envelope) {
-            Ok(json) => self.broadcast(json),
-            Err(e) => error!(
-                "WebClientRegistry: failed to serialize {GIT_INVALIDATED}: {}",
                 e
             ),
         }

@@ -25,12 +25,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::Message as WsMessage;
 
-const TOKEN: &str = "server-test-token";
+pub(crate) const TOKEN: &str = "server-test-token";
 
-struct HttpResponse {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: String,
+pub(crate) struct HttpResponse {
+    pub(crate) status: u16,
+    pub(crate) headers: Vec<(String, String)>,
+    pub(crate) body: String,
 }
 
 impl HttpResponse {
@@ -67,7 +67,7 @@ impl HttpResponse {
         decoded
     }
 
-    fn json(&self) -> Value {
+    pub(crate) fn json(&self) -> Value {
         let body = self.decoded_body();
         if let Ok(value) = serde_json::from_str::<Value>(&body) {
             return value;
@@ -90,7 +90,9 @@ impl HttpResponse {
     }
 }
 
-async fn start_server(mcp: McpConfig) -> (SocketAddr, tokio::task::JoinHandle<()>, Arc<Database>) {
+pub(crate) async fn start_server(
+    mcp: McpConfig,
+) -> (SocketAddr, tokio::task::JoinHandle<()>, Arc<Database>) {
     let config = ServerConfig {
         listen_address: "127.0.0.1:0".to_string(),
         auth_token: "server-test-token".to_string(),
@@ -125,14 +127,41 @@ async fn start_server(mcp: McpConfig) -> (SocketAddr, tokio::task::JoinHandle<()
     (addr, handle, db)
 }
 
-fn enabled_mcp() -> McpConfig {
+pub(crate) fn enabled_mcp() -> McpConfig {
     McpConfig {
         enabled: true,
         ..Default::default()
     }
 }
 
-async fn send(
+/// The approved public descriptor for one canonical Tool, as the owning
+/// Agent's manifest carries it (#4825).
+///
+/// The routing tests below use real canonical contracts rather than invented
+/// Tool names: the Server publishes only descriptors in its source-pinned
+/// inventory, and a fixture that bypassed that rule would prove a catalog the
+/// product never serves.
+fn canonical_tool(name: &str) -> Value {
+    let catalog = nession_mcp::CanonicalOwnerCatalog::builtin().expect("canonical inventory");
+    let descriptor = catalog
+        .tool(name)
+        .unwrap_or_else(|| panic!("`{name}` is not in the approved public catalog"))
+        .descriptor
+        .clone();
+    serde_json::to_value(descriptor).expect("descriptor serializes")
+}
+
+fn canonical_manifest(tools: &[&str]) -> Value {
+    json!({
+        "manifest_version": 1,
+        "tools": tools
+            .iter()
+            .map(|name| canonical_tool(name))
+            .collect::<Vec<_>>(),
+    })
+}
+
+pub(crate) async fn send(
     addr: SocketAddr,
     method: &str,
     path: &str,
@@ -180,7 +209,7 @@ async fn send(
     })
 }
 
-async fn initialize(addr: SocketAddr) -> String {
+pub(crate) async fn initialize(addr: SocketAddr) -> String {
     let body = json!({
         "jsonrpc": "2.0",
         "id": 1,
@@ -202,7 +231,12 @@ async fn initialize(addr: SocketAddr) -> String {
         .to_string()
 }
 
-async fn call_tool(addr: SocketAddr, session: &str, name: &str, arguments: Value) -> Value {
+pub(crate) async fn call_tool(
+    addr: SocketAddr,
+    session: &str,
+    name: &str,
+    arguments: Value,
+) -> Value {
     let body = json!({
         "jsonrpc": "2.0",
         "id": 2,
@@ -217,7 +251,7 @@ async fn call_tool(addr: SocketAddr, session: &str, name: &str, arguments: Value
     response.json()["result"].clone()
 }
 
-fn text_of(result: &Value) -> Value {
+pub(crate) fn text_of(result: &Value) -> Value {
     let text = result["content"][0]["text"].as_str().expect("text content");
     serde_json::from_str(text).expect("tool text is JSON")
 }
@@ -497,6 +531,8 @@ async fn embedded_mcp_authenticates_and_lists_the_shared_catalog() {
             "nession_agent_list_sessions",
             "nession_agent_create_session",
             "nession_agent_kill_session",
+            "nession_agent_session_capture",
+            "nession_agent_session_input",
             "nession_agent_get_session_metadata",
             "nession_agent_update_session_metadata",
         ]
@@ -944,27 +980,7 @@ async fn embedded_mcp_terminates_a_session_and_then_refuses_it() {
 #[tokio::test]
 async fn a_registered_agent_can_route_a_tool_call_through_the_server() {
     let (addr, _server, _db) = start_server(enabled_mcp()).await;
-    let manifest = json!({
-        "manifest_version": 1,
-        "tools": [{
-            "name": "fixture_echo",
-            "provider": "fixture",
-            "description": "echo",
-            "input_schema": {
-                "type": "object",
-                "additionalProperties": false,
-                "required": ["agent_id", "message"],
-                "properties": {
-                    "agent_id": { "type": "string" },
-                    "message": { "type": "string" }
-                }
-            },
-            "output_schema": {
-                "type": "object",
-                "properties": { "message": { "type": "string" } }
-            }
-        }]
-    });
+    let manifest = canonical_manifest(&["nession_claude_status"]);
     let (mut target_sink, mut target_stream) =
         register_agent_with_manifest(addr, "agent-target", manifest).await;
     let _ = target_stream.next().await;
@@ -991,7 +1007,14 @@ async fn a_registered_agent_can_route_a_tool_call_through_the_server() {
                     "request_id": request_id,
                     "command": "mcp.tool.call",
                     "success": true,
-                    "result": { "message": "routed" },
+                    "result": {
+                        "agent_id": "agent-target",
+                        "session_id": "agent-target:work",
+                        "process": "running",
+                        "activity": "idle",
+                        "observation": "verified",
+                        "observed_at": "2026-12-01T00:00:00Z"
+                    },
                 }
             });
             let _ = target_sink
@@ -1011,8 +1034,11 @@ async fn a_registered_agent_can_route_a_tool_call_through_the_server() {
                 "timestamp": 0,
                 "payload": {
                     "agent_id": "agent-target",
-                    "tool": "fixture_echo",
-                    "arguments": { "agent_id": "agent-target", "message": "hi" }
+                    "tool": "nession_claude_status",
+                    "arguments": {
+                        "agent_id": "agent-target",
+                        "session_id": "agent-target:work"
+                    }
                 }
             })
             .to_string(),
@@ -1037,7 +1063,10 @@ async fn a_registered_agent_can_route_a_tool_call_through_the_server() {
         }
     };
     assert_eq!(reply["payload"]["success"], true, "{reply}");
-    assert_eq!(reply["payload"]["result"]["message"], "routed", "{reply}");
+    assert_eq!(
+        reply["payload"]["result"]["activity"], "idle",
+        "the routed reply is the owner's typed answer: {reply}"
+    );
     target.abort();
 }
 
@@ -1086,7 +1115,7 @@ async fn embedded_mcp_coordinates_resource_reads_across_agents() {
             let arguments = &parsed["payload"]["arguments"];
             let mut result = None;
             let mut error = None;
-            if tool == "fixture_resource_read" {
+            if tool == "nession_claude_get_conversation" {
                 let conversation = arguments["conversation_id"].as_str().unwrap_or_default();
                 if fake.unavailable.contains(&conversation) {
                     error = Some(json!({
@@ -1104,7 +1133,7 @@ async fn embedded_mcp_coordinates_resource_reads_across_agents() {
                 } else {
                     result = Some(json!({"state": "not_found"}));
                 }
-            } else if tool == "fixture_resource_list" {
+            } else if tool == "nession_claude_list_conversations" {
                 let items: Vec<Value> = fake
                     .list
                     .iter()
@@ -1141,65 +1170,10 @@ async fn embedded_mcp_coordinates_resource_reads_across_agents() {
     }
 
     fn manifest() -> Value {
-        json!({
-            "manifest_version": 1,
-            "tools": [
-                {
-                    "name": "fixture_resource_read",
-                    "provider": "test-agent",
-                    "description": "Read one resource by identity across Agents.",
-                    "input_schema": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                            "agent_id": { "type": ["string", "null"] },
-                            "conversation_id": { "type": "string" },
-                            "session_id": { "type": ["string", "null"] },
-                            "cursor": { "type": ["string", "null"] },
-                            "limit": { "type": ["integer", "null"] }
-                        }
-                    },
-                    "output_schema": {
-                        "type": "object",
-                        "properties": {
-                            "state": { "type": "string" },
-                            "agent_id": { "type": ["string", "null"] },
-                            "conversation_id": { "type": ["string", "null"] },
-                            "items": { "type": "array", "items": { "type": "object" } },
-                            "candidates": { "type": "array", "items": { "type": "object" } },
-                            "coverage": { "type": "object" }
-                        }
-                    },
-                    "routing": "resource_search"
-                },
-                {
-                    "name": "fixture_resource_list",
-                    "provider": "test-agent",
-                    "description": "List resources across Agents.",
-                    "input_schema": {
-                        "type": "object",
-                        "additionalProperties": false,
-                        "properties": {
-                            "agent_id": { "type": ["string", "null"] },
-                            "cwd": { "type": ["string", "null"] },
-                            "cursor": { "type": ["string", "null"] },
-                            "limit": { "type": ["integer", "null"] }
-                        }
-                    },
-                    "output_schema": {
-                        "type": "object",
-                        "properties": {
-                            "state": { "type": "string" },
-                            "items": { "type": "array", "items": { "type": "object" } },
-                            "next_cursor": { "type": ["string", "null"] },
-                            "has_more": { "type": "boolean" },
-                            "coverage": { "type": "object" }
-                        }
-                    },
-                    "routing": "resource_list"
-                }
-            ]
-        })
+        canonical_manifest(&[
+            "nession_claude_get_conversation",
+            "nession_claude_list_conversations",
+        ])
     }
 
     let (addr, _server, _db) = start_server(enabled_mcp()).await;
@@ -1233,7 +1207,7 @@ async fn embedded_mcp_coordinates_resource_reads_across_agents() {
     let unique = call_tool(
         addr,
         &session,
-        "fixture_resource_read",
+        "nession_claude_get_conversation",
         json!({ "conversation_id": "conv-1" }),
     )
     .await;
@@ -1253,7 +1227,7 @@ async fn embedded_mcp_coordinates_resource_reads_across_agents() {
     let ambiguous = call_tool(
         addr,
         &session,
-        "fixture_resource_read",
+        "nession_claude_get_conversation",
         json!({ "conversation_id": "conv-dup" }),
     )
     .await;
@@ -1273,7 +1247,7 @@ async fn embedded_mcp_coordinates_resource_reads_across_agents() {
     let explicit = call_tool(
         addr,
         &session,
-        "fixture_resource_read",
+        "nession_claude_get_conversation",
         json!({ "agent_id": "agent-a", "conversation_id": "conv-2" }),
     )
     .await;
@@ -1283,21 +1257,33 @@ async fn embedded_mcp_coordinates_resource_reads_across_agents() {
     let incomplete = call_tool(
         addr,
         &session,
-        "fixture_resource_read",
+        "nession_claude_get_conversation",
         json!({ "conversation_id": "conv-3" }),
     )
     .await;
-    assert_eq!(incomplete["isError"], true, "{incomplete}");
-    let incomplete_text = incomplete["content"][0]["text"].as_str().expect("text");
+    // A search with a coverage gap is a typed incomplete answer, never an
+    // authoritative `not_found` and never an error sentence without rows.
+    assert_eq!(incomplete["isError"], false, "{incomplete}");
+    let incomplete = text_of(&incomplete);
+    assert_eq!(incomplete["state"], "unavailable", "{incomplete}");
+    assert_eq!(incomplete["coverage"]["complete"], false, "{incomplete}");
     assert!(
-        incomplete_text.contains("incomplete"),
-        "an unavailable Agent must not become not_found: {incomplete_text}"
+        incomplete["coverage"]["agents"]
+            .as_array()
+            .expect("typed rows")
+            .iter()
+            .any(|row| {
+                row["agent_id"] == "agent-b"
+                    && row["state"] == "unavailable"
+                    && row["reason"] == "unavailable"
+            }),
+        "the non-answering Agent is distinguishable in coverage: {incomplete}"
     );
 
     let listed = call_tool(
         addr,
         &session,
-        "fixture_resource_list",
+        "nession_claude_list_conversations",
         json!({ "limit": 2 }),
     )
     .await;
@@ -1312,7 +1298,7 @@ async fn embedded_mcp_coordinates_resource_reads_across_agents() {
     let scoped = call_tool(
         addr,
         &session,
-        "fixture_resource_list",
+        "nession_claude_list_conversations",
         json!({ "agent_id": "agent-b", "limit": 5 }),
     )
     .await;

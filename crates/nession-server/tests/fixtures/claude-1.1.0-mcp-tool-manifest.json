@@ -1,0 +1,1604 @@
+{
+  "manifest_version": 1,
+  "tools": [
+    {
+      "description": "Observe one Nession Session's live Claude state on demand: process, busy/waiting/idle activity, waiting reason and the verified conversation id. Unknown or unobservable state is reported as such, never guessed.",
+      "input_schema": {
+        "additionalProperties": false,
+        "description": "The Tool's typed arguments.",
+        "properties": {
+          "agent_id": {
+            "description": "The Agent that owns the Session and executes the observation.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The Nession Session to observe, named `agent_id:session_name`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "name": "nession_claude_status",
+      "output_schema": {
+        "$defs": {
+          "ClaudeActivityState": {
+            "description": "Live interactive activity, when verified.",
+            "oneOf": [
+              {
+                "const": "busy",
+                "description": "Working on a turn.",
+                "type": "string"
+              },
+              {
+                "const": "waiting",
+                "description": "Waiting for input or approval.",
+                "type": "string"
+              },
+              {
+                "const": "idle",
+                "description": "Not working and not waiting.",
+                "type": "string"
+              },
+              {
+                "const": "unknown",
+                "description": "Not determinable; see `detail`.",
+                "type": "string"
+              }
+            ]
+          },
+          "ClaudeObservation": {
+            "description": "How the status was obtained.",
+            "oneOf": [
+              {
+                "const": "verified",
+                "description": "The verified Agent-view command answered for this Session.",
+                "type": "string"
+              },
+              {
+                "const": "absent",
+                "description": "No `claude` executable was found in the Session environment.",
+                "type": "string"
+              },
+              {
+                "const": "unsupported",
+                "description": "The CLI does not offer the verified Agent-view command.",
+                "type": "string"
+              },
+              {
+                "const": "cannot_observe",
+                "description": "The CLI exists but its answer could not be read truthfully.",
+                "type": "string"
+              },
+              {
+                "const": "unknown",
+                "description": "The process was seen but activity/identity could not be determined.",
+                "type": "string"
+              }
+            ]
+          },
+          "ClaudeProcessState": {
+            "description": "Whether a Claude process is running in the named Session.",
+            "oneOf": [
+              {
+                "const": "running",
+                "description": "A process was observed and proved to belong to this Session.",
+                "type": "string"
+              },
+              {
+                "const": "not_running",
+                "description": "The Session is observable and contains no Claude process.",
+                "type": "string"
+              },
+              {
+                "const": "unknown",
+                "description": "The Agent could not determine process membership.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "The Tool's typed success reply.",
+        "properties": {
+          "activity": {
+            "$ref": "#/$defs/ClaudeActivityState",
+            "description": "Busy, waiting, idle, or unknown."
+          },
+          "agent_id": {
+            "description": "The Agent that executed the observation.",
+            "type": "string"
+          },
+          "conversation_id": {
+            "description": "The verified conversation id, when one is bound to this Session.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detail": {
+            "description": "A bounded reason for a non-verified observation.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "observation": {
+            "$ref": "#/$defs/ClaudeObservation",
+            "description": "How the status was obtained."
+          },
+          "observed_at": {
+            "description": "RFC 3339 timestamp of the observation.",
+            "type": "string"
+          },
+          "process": {
+            "$ref": "#/$defs/ClaudeProcessState",
+            "description": "Running, not running, or unknown."
+          },
+          "session_id": {
+            "description": "The Session that was observed.",
+            "type": "string"
+          },
+          "waiting_for": {
+            "description": "What Claude reported it is waiting for, when it did.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "agent_id",
+          "session_id",
+          "process",
+          "activity",
+          "observation",
+          "observed_at"
+        ],
+        "type": "object"
+      },
+      "provider": "claude-code"
+    },
+    {
+      "description": "Enter a new or explicitly selected Claude conversation in one named Nession Session. Returns the actual verified conversation id, or a truthful pending/refused state; never redirects a busy or unknown Claude into a second writer.",
+      "input_schema": {
+        "$defs": {
+          "EnterMode": {
+            "description": "How `enter` selects the conversation.",
+            "oneOf": [
+              {
+                "const": "new",
+                "description": "Start a new conversation with a newly chosen UUID.",
+                "type": "string"
+              },
+              {
+                "const": "resume",
+                "description": "Resume an explicitly selected conversation.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "description": "The Tool's typed arguments.",
+        "properties": {
+          "agent_id": {
+            "description": "The Agent that owns the Session and executes the enter.",
+            "type": "string"
+          },
+          "conversation_id": {
+            "default": null,
+            "description": "The selected conversation id; required for `resume`, omitted for `new`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mode": {
+            "$ref": "#/$defs/EnterMode",
+            "description": "`new` starts a fresh conversation; `resume` selects an existing one."
+          },
+          "session_id": {
+            "description": "The Nession Session, named `agent_id:session_name`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "session_id",
+          "mode"
+        ],
+        "type": "object"
+      },
+      "name": "nession_claude_enter",
+      "output_schema": {
+        "$defs": {
+          "ClaudeActivityState": {
+            "description": "Live interactive activity, when verified.",
+            "oneOf": [
+              {
+                "const": "busy",
+                "description": "Working on a turn.",
+                "type": "string"
+              },
+              {
+                "const": "waiting",
+                "description": "Waiting for input or approval.",
+                "type": "string"
+              },
+              {
+                "const": "idle",
+                "description": "Not working and not waiting.",
+                "type": "string"
+              },
+              {
+                "const": "unknown",
+                "description": "Not determinable; see `detail`.",
+                "type": "string"
+              }
+            ]
+          },
+          "ClaudeObservation": {
+            "description": "How the status was obtained.",
+            "oneOf": [
+              {
+                "const": "verified",
+                "description": "The verified Agent-view command answered for this Session.",
+                "type": "string"
+              },
+              {
+                "const": "absent",
+                "description": "No `claude` executable was found in the Session environment.",
+                "type": "string"
+              },
+              {
+                "const": "unsupported",
+                "description": "The CLI does not offer the verified Agent-view command.",
+                "type": "string"
+              },
+              {
+                "const": "cannot_observe",
+                "description": "The CLI exists but its answer could not be read truthfully.",
+                "type": "string"
+              },
+              {
+                "const": "unknown",
+                "description": "The process was seen but activity/identity could not be determined.",
+                "type": "string"
+              }
+            ]
+          },
+          "ClaudeProcessState": {
+            "description": "Whether a Claude process is running in the named Session.",
+            "oneOf": [
+              {
+                "const": "running",
+                "description": "A process was observed and proved to belong to this Session.",
+                "type": "string"
+              },
+              {
+                "const": "not_running",
+                "description": "The Session is observable and contains no Claude process.",
+                "type": "string"
+              },
+              {
+                "const": "unknown",
+                "description": "The Agent could not determine process membership.",
+                "type": "string"
+              }
+            ]
+          },
+          "EnterStatus": {
+            "description": "What `enter` achieved.",
+            "oneOf": [
+              {
+                "const": "entered",
+                "description": "Claude is in the requested conversation and it was verified.",
+                "type": "string"
+              },
+              {
+                "const": "pending",
+                "description": "The command was sent but the resulting conversation is not yet verified.",
+                "type": "string"
+              },
+              {
+                "const": "refused",
+                "description": "Nothing was sent (busy/waiting/unknown target, or an unsupported path).",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "The Tool's typed success reply.",
+        "properties": {
+          "activity": {
+            "$ref": "#/$defs/ClaudeActivityState",
+            "description": "Activity after the attempt."
+          },
+          "agent_id": {
+            "description": "The Agent that executed the enter.",
+            "type": "string"
+          },
+          "conversation_id": {
+            "description": "The actual conversation id, when verified.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detail": {
+            "description": "A bounded reason for a non-entered answer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "observation": {
+            "$ref": "#/$defs/ClaudeObservation",
+            "description": "How the resulting state was observed."
+          },
+          "observed_at": {
+            "description": "RFC 3339 timestamp of the observation.",
+            "type": "string"
+          },
+          "process": {
+            "$ref": "#/$defs/ClaudeProcessState",
+            "description": "Process state after the attempt."
+          },
+          "session_id": {
+            "description": "The Session that was entered.",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/EnterStatus",
+            "description": "Entered / pending / refused."
+          }
+        },
+        "required": [
+          "agent_id",
+          "session_id",
+          "status",
+          "process",
+          "activity",
+          "observation",
+          "observed_at"
+        ],
+        "type": "object"
+      },
+      "provider": "claude-code"
+    },
+    {
+      "description": "Send one prompt line to the verified idle Claude conversation in one named Nession Session. Returns the actual verified conversation id and a truthful delivery phase (`input_sent`), never a fabricated execution result. A stale conversation id, a busy/waiting/unknown Claude, or a concurrent writer is refused without sending.",
+      "input_schema": {
+        "additionalProperties": false,
+        "description": "The Tool's typed arguments.",
+        "properties": {
+          "agent_id": {
+            "description": "The Agent that owns the Session and executes the submit.",
+            "type": "string"
+          },
+          "conversation_id": {
+            "description": "The verified conversation the caller expects; a mismatch refuses.",
+            "type": "string"
+          },
+          "prompt": {
+            "description": "One prompt line. Newlines and carriage returns are refused.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The Nession Session, named `agent_id:session_name`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "session_id",
+          "conversation_id",
+          "prompt"
+        ],
+        "type": "object"
+      },
+      "name": "nession_claude_submit",
+      "output_schema": {
+        "$defs": {
+          "ClaudeObservation": {
+            "description": "How the status was obtained.",
+            "oneOf": [
+              {
+                "const": "verified",
+                "description": "The verified Agent-view command answered for this Session.",
+                "type": "string"
+              },
+              {
+                "const": "absent",
+                "description": "No `claude` executable was found in the Session environment.",
+                "type": "string"
+              },
+              {
+                "const": "unsupported",
+                "description": "The CLI does not offer the verified Agent-view command.",
+                "type": "string"
+              },
+              {
+                "const": "cannot_observe",
+                "description": "The CLI exists but its answer could not be read truthfully.",
+                "type": "string"
+              },
+              {
+                "const": "unknown",
+                "description": "The process was seen but activity/identity could not be determined.",
+                "type": "string"
+              }
+            ]
+          },
+          "SubmitStatus": {
+            "description": "The truthful delivery phase. This is not an execution result.",
+            "oneOf": [
+              {
+                "const": "input_sent",
+                "description": "The input reached the interactive Claude process's PTY.",
+                "type": "string"
+              },
+              {
+                "const": "refused",
+                "description": "Nothing was sent (wrong/stale conversation, busy/waiting/unknown).",
+                "type": "string"
+              },
+              {
+                "const": "unknown",
+                "description": "Delivery could not be confirmed; read the conversation back before retrying.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "The Tool's typed success reply.",
+        "properties": {
+          "agent_id": {
+            "description": "The Agent that executed the submit.",
+            "type": "string"
+          },
+          "conversation_id": {
+            "description": "The verified actual conversation the input was addressed to.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "detail": {
+            "description": "A bounded reason for a non-sent answer.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "observation": {
+            "$ref": "#/$defs/ClaudeObservation",
+            "description": "How the target state was observed."
+          },
+          "observed_at": {
+            "description": "RFC 3339 timestamp of the observation.",
+            "type": "string"
+          },
+          "session_id": {
+            "description": "The Session that received the prompt.",
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/$defs/SubmitStatus",
+            "description": "The delivery phase (`input_sent`, `refused`, `unknown`)."
+          }
+        },
+        "required": [
+          "agent_id",
+          "session_id",
+          "status",
+          "observation",
+          "observed_at"
+        ],
+        "type": "object"
+      },
+      "provider": "claude-code"
+    },
+    {
+      "description": "List the Claude conversations visible to one named Nession Session, scoped to that Session's current working directory. Returns the canonical claude-code.conversations answer: stable conversation ids, the exact Session binding when current, opaque next_cursor pagination and a bounded limit. The list never selects or opens a conversation by recency.",
+      "input_schema": {
+        "additionalProperties": false,
+        "description": "The Tool's typed arguments.",
+        "properties": {
+          "agent_id": {
+            "description": "The Agent that owns the Session and executes the read.",
+            "type": "string"
+          },
+          "cursor": {
+            "default": null,
+            "description": "Continue from a previous response's opaque `next_cursor`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "default": null,
+            "description": "Requested conversation count; the Protocol Unit clamps it to 1..=200.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session_id": {
+            "description": "The Nession Session, named `agent_id:session_name`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "name": "nession_claude_list_conversations",
+      "output_schema": {
+        "$defs": {
+          "ConversationActivityV1": {
+            "description": "Whether a conversation is live relative to the Nession Session.\n\nA closed enum rather than a boolean, because \"Claude finished\" and \"the host\ncannot say\" are different facts: presenting the second as the first is a\nclaim the provider cannot support.",
+            "oneOf": [
+              {
+                "const": "active",
+                "description": "The Session is bound to this conversation and Claude is running now.",
+                "type": "string"
+              },
+              {
+                "const": "inactive",
+                "description": "Claude is not running for this conversation \u2014 either it finished, or\nthe Session's live Claude belongs to another one.",
+                "type": "string"
+              },
+              {
+                "const": "unknown",
+                "description": "The host could not say either way. Never presented as either of the\nother two.",
+                "type": "string"
+              }
+            ]
+          },
+          "ConversationBindingV1": {
+            "description": "The Session\u2194conversation relationship, when the host reported an exact one.\n\nCarried **beside** the items rather than on one of them: a binding is a fact\nabout the Session, not a property of the conversation \u2014 the same\nconversation is another Session's unbound list row. Absent when the host\nreported no binding, and absent when the binding's transcript is not among\nthis Session's current cwd (a stale binding is not the current one).",
+            "properties": {
+              "activity": {
+                "$ref": "#/$defs/ConversationActivityV1"
+              },
+              "conversation_id": {
+                "description": "The conversation the Session is bound to \u2014 one of `items[]`'s ids.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "conversation_id",
+              "activity"
+            ],
+            "type": "object"
+          },
+          "ConversationItemV1": {
+            "description": "One conversation: identity plus bounded display metadata.\n\nThis is **the** conversation shape of the provider \u2014 returned here in\n`items[]`, and returned by `claude-code.messages` as `conversation` for the\nconversation whose page was read. The retired unit carried two projections\nof this (a `Candidate` with metadata and an `Identity` without), and the Web\nhad to join them back by id to render a header; that join is why this is\none shape now.",
+            "properties": {
+              "cwd": {
+                "description": "The cwd the transcript itself recorded \u2014 not the directory it was\nfound in, which is not a usable index.",
+                "type": "string"
+              },
+              "id": {
+                "description": "The conversation's identity \u2014 Claude's own session id.\n\nSpelled `id` rather than `claude_session_id` because the value is\nalready inside the `claude-code` provider namespace. **Identity, never\ndisplay**: it is stable for the transcript, is returned unchanged to\n`claude-code.messages` as `conversation_id`, and is never inferred from\na title, a cwd or a timestamp.",
+                "type": "string"
+              },
+              "preview": {
+                "description": "What the user last asked, when Claude recorded it.\n\nDisplay metadata, never identity, exactly as `title` is.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "title": {
+                "description": "Claude's own title for the conversation, when it wrote one.\n\nDisplay metadata, never identity: two conversations may carry the same\ntitle, and no selection path reads this.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "updated_at": {
+                "description": "Newest timestamp the transcript carried, when it carried one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "cwd"
+            ],
+            "type": "object"
+          },
+          "ConversationsStateV1": {
+            "description": "Where the listing stands.\n\nThree states, and `not_found` is deliberately **not** one of them: a cwd\nthat holds no conversations is a successful answer with an empty list, not\na failure \u2014 `state: ready, items: []` says it structurally.",
+            "oneOf": [
+              {
+                "const": "ready",
+                "description": "The provider answered; `items` is the whole answer, empty or not.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "The provider cannot establish the Session's cwd, so it cannot say what\nis visible. Distinct from an empty list: nothing is wrong with the\ndirectory, the fact is simply out of reach.",
+                "type": "string"
+              },
+              {
+                "const": "error",
+                "description": "The listing was attempted and failed. `error` carries the reason.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "The answer.",
+        "properties": {
+          "binding": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ConversationBindingV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The exact Nession\u2194Claude binding, when one is known and current."
+          },
+          "cwd": {
+            "description": "The Session's cwd the listing was made at, when it could be established.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "description": "The reason, when `state` is `Error`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_more": {
+            "description": "Whether more conversations exist beyond this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "The conversations visible at `cwd`, newest first \u2014 a listing order, not\na selection.",
+            "items": {
+              "$ref": "#/$defs/ConversationItemV1"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Pass back to continue. Absent when there are no more conversations.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "state": {
+            "$ref": "#/$defs/ConversationsStateV1"
+          }
+        },
+        "required": [
+          "state",
+          "has_more"
+        ],
+        "type": "object"
+      },
+      "provider": "claude-code"
+    },
+    {
+      "description": "Read the ordered, paged timeline of exactly one Claude conversation named by conversation_id in one Nession Session. Reuses the canonical claude-code.messages answer: messages, tool calls with paired results, bounded payloads, opaque next_cursor pagination and the Unit's unreadable/unknown semantics. Without a cursor the newest page is returned (bounded latest observation); an unknown id is not_found and never selects another conversation.",
+      "input_schema": {
+        "additionalProperties": false,
+        "description": "The Tool's typed arguments.",
+        "properties": {
+          "agent_id": {
+            "description": "The Agent that owns the Session and executes the read.",
+            "type": "string"
+          },
+          "conversation_id": {
+            "description": "The conversation to read \u2014 one of the listed conversation ids.",
+            "type": "string"
+          },
+          "cursor": {
+            "default": null,
+            "description": "Continue from a previous response's opaque `next_cursor`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "default": null,
+            "description": "Requested item count; the Protocol Unit clamps it to 1..=200.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "session_id": {
+            "description": "The Nession Session, named `agent_id:session_name`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "session_id",
+          "conversation_id"
+        ],
+        "type": "object"
+      },
+      "name": "nession_claude_get_conversation",
+      "output_schema": {
+        "$defs": {
+          "ConversationActivityV1": {
+            "description": "Whether a conversation is live relative to the Nession Session.\n\nA closed enum rather than a boolean, because \"Claude finished\" and \"the host\ncannot say\" are different facts: presenting the second as the first is a\nclaim the provider cannot support.",
+            "oneOf": [
+              {
+                "const": "active",
+                "description": "The Session is bound to this conversation and Claude is running now.",
+                "type": "string"
+              },
+              {
+                "const": "inactive",
+                "description": "Claude is not running for this conversation \u2014 either it finished, or\nthe Session's live Claude belongs to another one.",
+                "type": "string"
+              },
+              {
+                "const": "unknown",
+                "description": "The host could not say either way. Never presented as either of the\nother two.",
+                "type": "string"
+              }
+            ]
+          },
+          "ConversationItemV1": {
+            "description": "One conversation: identity plus bounded display metadata.\n\nThis is **the** conversation shape of the provider \u2014 returned here in\n`items[]`, and returned by `claude-code.messages` as `conversation` for the\nconversation whose page was read. The retired unit carried two projections\nof this (a `Candidate` with metadata and an `Identity` without), and the Web\nhad to join them back by id to render a header; that join is why this is\none shape now.",
+            "properties": {
+              "cwd": {
+                "description": "The cwd the transcript itself recorded \u2014 not the directory it was\nfound in, which is not a usable index.",
+                "type": "string"
+              },
+              "id": {
+                "description": "The conversation's identity \u2014 Claude's own session id.\n\nSpelled `id` rather than `claude_session_id` because the value is\nalready inside the `claude-code` provider namespace. **Identity, never\ndisplay**: it is stable for the transcript, is returned unchanged to\n`claude-code.messages` as `conversation_id`, and is never inferred from\na title, a cwd or a timestamp.",
+                "type": "string"
+              },
+              "preview": {
+                "description": "What the user last asked, when Claude recorded it.\n\nDisplay metadata, never identity, exactly as `title` is.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "title": {
+                "description": "Claude's own title for the conversation, when it wrote one.\n\nDisplay metadata, never identity: two conversations may carry the same\ntitle, and no selection path reads this.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "updated_at": {
+                "description": "Newest timestamp the transcript carried, when it carried one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "cwd"
+            ],
+            "type": "object"
+          },
+          "MessageContentV1": {
+            "description": "One block of a message's body.\n\nA union rather than a bare `String` so a later version can add a content\nkind \u2014 a summarized reasoning block is the one actually expected \u2014 without\nmaking every existing client treat a new block as prose it cannot read.",
+            "oneOf": [
+              {
+                "description": "Prose. Carried verbatim: whether it is Markdown is the client's reading,\nand a provider that decided would be unable to change its mind.",
+                "properties": {
+                  "text": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "const": "text",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type",
+                  "text"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A block type this version does not model.\n\nKept as a position rather than dropped, so a message that carried one\ndoes not silently read as if it had not.",
+                "properties": {
+                  "type": {
+                    "const": "unknown",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "type"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "MessageItemV1": {
+            "description": "One thing that happened in the conversation, in order.\n\nTagged on `kind`, so the shape a client switches on is the shape it\ndeserializes. `id` is stable within the conversation, derived from the\ntranscript record, and is what a client keys identity reuse on across polls.",
+            "oneOf": [
+              {
+                "description": "A human or model turn, with its content blocks in order.",
+                "properties": {
+                  "content": {
+                    "description": "Never empty: a turn whose blocks were all unmodelled is\n[`MessageItemV1::Unknown`], not a message with no content.",
+                    "items": {
+                      "$ref": "#/$defs/MessageContentV1"
+                    },
+                    "type": "array"
+                  },
+                  "id": {
+                    "description": "Stable within the conversation, derived from the transcript record.",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "message",
+                    "type": "string"
+                  },
+                  "role": {
+                    "$ref": "#/$defs/MessageRoleV1"
+                  },
+                  "timestamp": {
+                    "description": "The record's own timestamp, RFC 3339, when it carried one.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "id",
+                  "role",
+                  "content"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A tool call, paired with its result when the transcript has one.",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "tool",
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "tool": {
+                    "$ref": "#/$defs/ToolActivityV1"
+                  }
+                },
+                "required": [
+                  "kind",
+                  "id",
+                  "tool"
+                ],
+                "type": "object"
+              },
+              {
+                "description": "A record this version does not model.\n\nCarried rather than dropped so a client can say \"some events were not\nshown\" instead of silently presenting a conversation with holes in it.",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "kind": {
+                    "const": "unknown",
+                    "type": "string"
+                  },
+                  "timestamp": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "id"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "MessageRoleV1": {
+            "description": "Who a message is from.",
+            "enum": [
+              "user",
+              "assistant"
+            ],
+            "type": "string"
+          },
+          "MessagesStateV1": {
+            "description": "Where the read of the requested conversation stands.\n\nFour states, all about the *read*. Whether Claude is still running is\n[`ConversationActivityV1`]'s answer, not a state; and \"nothing selected\" is\nnot a state either \u2014 that is what the sibling unit's list is for.",
+            "oneOf": [
+              {
+                "const": "ready",
+                "description": "The requested conversation was found and the page is the answer.",
+                "type": "string"
+              },
+              {
+                "const": "not_found",
+                "description": "No conversation with the requested id is visible at the Session's cwd.\n\nFinal \u2014 the response names no other conversation, because substituting\nthe binding or the newest for a request that named one would be a guess\nthe caller did not make (`#1005` decision 3).",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "The provider cannot establish the Session's cwd, so it cannot scope the\nread. Distinct from `NotFound`: nothing is wrong with the id, the scope\nis simply out of reach.",
+                "type": "string"
+              },
+              {
+                "const": "error",
+                "description": "The read was attempted and failed. `error` carries the reason.",
+                "type": "string"
+              }
+            ]
+          },
+          "PayloadKindV1": {
+            "description": "What a payload body is, so a client can choose a treatment without parsing.",
+            "oneOf": [
+              {
+                "const": "json",
+                "description": "Serialized JSON \u2014 render preformatted, not as prose.",
+                "type": "string"
+              },
+              {
+                "const": "text",
+                "description": "Anything else, kept verbatim.",
+                "type": "string"
+              }
+            ]
+          },
+          "PayloadV1": {
+            "description": "One bounded body of a tool call.\n\n`text` is always present when the body is; `truncated` is what tells a reader\nthe difference between a short result and a long one that was cut.",
+            "properties": {
+              "kind": {
+                "$ref": "#/$defs/PayloadKindV1"
+              },
+              "text": {
+                "type": "string"
+              },
+              "truncated": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "text",
+              "kind",
+              "truncated"
+            ],
+            "type": "object"
+          },
+          "ToolActivityV1": {
+            "description": "A tool call, paired with its result.",
+            "properties": {
+              "call_id": {
+                "description": "The `tool_use.id` this call was made under.\n\nCarried because it is the only thing that identifies a *call* rather than\na row: two `Bash` calls in one turn are told apart by this and by nothing\nelse. It is also what the client would need to correlate a live update,\nwhich is why it is on the wire rather than kept provider-side.",
+                "type": "string"
+              },
+              "input": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PayloadV1"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What the call was given, when the transcript recorded it."
+              },
+              "name": {
+                "description": "The tool's name, e.g. `Bash`.",
+                "type": "string"
+              },
+              "output": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/PayloadV1"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "What it produced, when a result was paired."
+              },
+              "status": {
+                "$ref": "#/$defs/ToolStatusV1"
+              },
+              "summary": {
+                "description": "A one-line description, truncated to [`TOOL_SUMMARY_CEILING`].",
+                "type": "string"
+              }
+            },
+            "required": [
+              "call_id",
+              "name",
+              "status",
+              "summary"
+            ],
+            "type": "object"
+          },
+          "ToolStatusV1": {
+            "description": "Where a tool call stands.\n\nA closed enum rather than a boolean, which cannot say \"we do not know yet\".",
+            "oneOf": [
+              {
+                "const": "running",
+                "description": "The call is the newest thing in the transcript and no result exists yet.\nOrdinary, not an error: a tool that is still running is what a live\nconversation looks like.",
+                "type": "string"
+              },
+              {
+                "const": "success",
+                "description": "A paired result reported success.",
+                "type": "string"
+              },
+              {
+                "const": "error",
+                "description": "A paired result reported failure.",
+                "type": "string"
+              },
+              {
+                "const": "unknown",
+                "description": "No result could be paired *and we cannot say why* \u2014 the call sits at a\npage edge and its result lies beyond the window this read searched.\n\nDeliberately distinct from [`ToolStatusV1::Running`]: \"still going\" and\n\"we did not look far enough\" are different facts, and presenting the\nsecond as the first is a claim the provider cannot support.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "The answer.",
+        "properties": {
+          "activity": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ConversationActivityV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether the conversation is live relative to the requesting Session."
+          },
+          "conversation": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ConversationItemV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The conversation the page is from \u2014 the full item shape, not an\nidentity projection. A client renders its header from this and never\njoins back against the list by id; the retired unit carried identity\nand metadata as two shapes and that join was the cost."
+          },
+          "error": {
+            "description": "The reason, when `state` is `Error`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "has_more": {
+            "description": "Whether older items exist beyond this page.",
+            "type": "boolean"
+          },
+          "items": {
+            "description": "The page, oldest-first within the page.",
+            "items": {
+              "$ref": "#/$defs/MessageItemV1"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "description": "Pass back to continue. Absent when there is nothing older.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "partial_tail": {
+            "description": "Whether the transcript ended mid-record when it was read.\n\n**Not an error.** A transcript being appended to routinely ends in a\npartial line, and the completed messages must still render.",
+            "type": "boolean"
+          },
+          "skipped": {
+            "description": "How many records were skipped as unrecognised.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "state": {
+            "$ref": "#/$defs/MessagesStateV1"
+          }
+        },
+        "required": [
+          "state",
+          "has_more",
+          "partial_tail",
+          "skipped"
+        ],
+        "type": "object"
+      },
+      "provider": "claude-code"
+    },
+    {
+      "description": "Read raw Claude transcript JSONL for one named Nession Session. Select a page with exactly one of conversation_id (the Session's own transcript) or transcript_id (any listed transcript), plus an opaque cursor and bounded limit; every physical line is returned, including unknown or non-JSON records, with partial_tail reporting an incomplete source line. Resolve a large record from a page placeholder with record_ref to receive one bounded chunk. No transcript file path is returned.",
+      "input_schema": {
+        "additionalProperties": false,
+        "description": "The Tool's typed arguments.\n\nExactly one mode is selected: either a page read (`conversation_id` xor\n`transcript_id`, plus optional `cursor`/`limit`) or a record read\n(`record_ref`, plus optional `offset`/`chunk_limit`).",
+        "properties": {
+          "agent_id": {
+            "description": "The Agent that owns the Session and executes the read.",
+            "type": "string"
+          },
+          "chunk_limit": {
+            "default": null,
+            "description": "Record mode: requested chunk length; the Unit clamps it to 256 KiB.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "conversation_id": {
+            "default": null,
+            "description": "Page mode: read this conversation's own raw transcript. Exactly one of\n`conversation_id` / `transcript_id` is required.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cursor": {
+            "default": null,
+            "description": "Page mode: continue from a previous response's opaque `next_cursor`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "limit": {
+            "default": null,
+            "description": "Page mode: requested record count; the Unit clamps it to 1..=200.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "offset": {
+            "default": null,
+            "description": "Record mode: byte offset within the record's line.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "record_ref": {
+            "default": null,
+            "description": "Record mode: resolve this page placeholder's opaque `record_ref`.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "session_id": {
+            "description": "The Nession Session, named `agent_id:session_name`.",
+            "type": "string"
+          },
+          "transcript_id": {
+            "default": null,
+            "description": "Page mode: read this transcript id (including a subagent transcript).",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "agent_id",
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "name": "nession_claude_get_transcript",
+      "output_schema": {
+        "$defs": {
+          "ConversationActivityV1": {
+            "description": "Whether a conversation is live relative to the Nession Session.\n\nA closed enum rather than a boolean, because \"Claude finished\" and \"the host\ncannot say\" are different facts: presenting the second as the first is a\nclaim the provider cannot support.",
+            "oneOf": [
+              {
+                "const": "active",
+                "description": "The Session is bound to this conversation and Claude is running now.",
+                "type": "string"
+              },
+              {
+                "const": "inactive",
+                "description": "Claude is not running for this conversation \u2014 either it finished, or\nthe Session's live Claude belongs to another one.",
+                "type": "string"
+              },
+              {
+                "const": "unknown",
+                "description": "The host could not say either way. Never presented as either of the\nother two.",
+                "type": "string"
+              }
+            ]
+          },
+          "TranscriptItemV1": {
+            "description": "One transcript: identity, its kind, and bounded display metadata.\n\nThe same shape is returned in `items[]` and, by\n`claude-code.transcript-items`, as the `transcript` whose page was read \u2014 so\na client renders a header from one object rather than joining the list\nagainst the page, which is the join `#1222` removed from the conversation\npair.",
+            "properties": {
+              "agent_id": {
+                "description": "The subagent's own id, for a sidechain.\n\nDistinct from `parent_id` because one session spawns many.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "created_at": {
+                "description": "When the transcript starts, from its first record.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cwd": {
+                "description": "The cwd the transcript **itself** recorded \u2014 not scope.\n\nFor a subagent that is frequently a subdirectory of its session's\n(measured: `\u2026/feat-session-attach-profile/web` under a session recorded\nat `\u2026/feat-session-attach-profile`), and it is scoped by its session, not\nby this. Reported because it is true, not because it selects.",
+                "type": "string"
+              },
+              "id": {
+                "description": "The transcript's identity, opaque to the caller.\n\n**Not** the upstream `sessionId`, which cannot serve as one: measured, a\nsubagent's own `sessionId` is sometimes its own and sometimes its\nparent's, so it does not tell two subagents of one session apart. This is\nderived from where the transcript lives, which always does.",
+                "type": "string"
+              },
+              "kind": {
+                "$ref": "#/$defs/TranscriptKindV1"
+              },
+              "parent_id": {
+                "description": "The session this transcript belongs to. Present for a sidechain only \u2014\na primary transcript *is* the session.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "preview": {
+                "description": "What the user last asked, when Claude recorded it.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "title": {
+                "description": "Claude's own title, when it wrote one.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "updated_at": {
+                "description": "Newest timestamp it carries.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "id",
+              "cwd",
+              "kind"
+            ],
+            "type": "object"
+          },
+          "TranscriptKindV1": {
+            "description": "Whether a transcript is a session's own, or a subagent's within it.\n\nTwo values and no `unknown`: the distinction is structural \u2014 a session's\ntranscript is the file the session *is*, a subagent's lives under it \u2014 so a\nprovider that cannot tell them apart cannot tell which files it is looking\nat, and that is a failure to answer rather than a state to report.",
+            "oneOf": [
+              {
+                "const": "primary",
+                "description": "A session's own transcript.",
+                "type": "string"
+              },
+              {
+                "const": "sidechain",
+                "description": "A subagent's transcript, belonging to the session that spawned it.",
+                "type": "string"
+              }
+            ]
+          },
+          "TranscriptRecordResponseV1": {
+            "description": "The answer: one chunk of one record.",
+            "properties": {
+              "error": {
+                "description": "The reason, when `state` is `Error`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "has_more": {
+                "description": "Whether more of the line exists after this chunk.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
+              "next_offset": {
+                "description": "Byte offset within the line where the next chunk starts.\n\nComputed from the file, not from the decoded string's length: invalid\nUTF-8 is decoded lossily, so a client counting encoded bytes could\novershoot or repeat a byte. Equal to `size_bytes` when the line ends.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "offset": {
+                "description": "Byte offset within the record's line where this chunk starts.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "raw": {
+                "description": "The chunk text. Empty when the requested offset is at the line's end.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "record_ref": {
+                "description": "The reference this chunk belongs to, echoed for correlation.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "size_bytes": {
+                "description": "The record line's total length in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "state": {
+                "$ref": "#/$defs/TranscriptRecordStateV1"
+              }
+            },
+            "required": [
+              "state"
+            ],
+            "type": "object"
+          },
+          "TranscriptRecordStateV1": {
+            "description": "Where a single-record read stands.",
+            "oneOf": [
+              {
+                "const": "ready",
+                "description": "The record was found and this chunk is part of it.",
+                "type": "string"
+              },
+              {
+                "const": "not_found",
+                "description": "The reference does not name a record visible to this Session.",
+                "type": "string"
+              },
+              {
+                "const": "stale_generation",
+                "description": "The reference was issued for different bytes.\n\nThe line it named was rewritten or the file replaced \u2014 even when the\nfile's first line is unchanged. The caller must reload the transcript\npage; this response carries no bytes, so a stale reference never returns\nchanged text under the old identity.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "The provider cannot establish the Session's cwd, so it cannot scope the\nread.",
+                "type": "string"
+              },
+              {
+                "const": "error",
+                "description": "The read was attempted and failed. `error` carries the reason.",
+                "type": "string"
+              }
+            ]
+          },
+          "TranscriptRecordV1": {
+            "description": "One raw record: identity, size and, when it fits, the original text.",
+            "properties": {
+              "offset": {
+                "description": "The line's byte offset within the transcript.\n\nCarried beside the opaque reference because it is useful for\ndiagnostics and stable ordering. It is not a filesystem path.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "raw": {
+                "description": "The original line text, when the page could carry it.\n\nAbsent \u2014 never truncated \u2014 when the record exceeds\n[`RECORD_INLINE_CEILING`] or the page's remaining\n[`PAGE_INLINE_BUDGET`]. Absence means \"resolve `record_ref`\"; it never\nmeans \"this record is empty\".",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "record_ref": {
+                "description": "Opaque, resource-scoped identity of this line.\n\nEncodes the transcript identity, the line's byte offset and a\nfingerprint of the line's own bytes. It is the identity a renderer keys\nits row on, and the only way to ask for the full record.",
+                "type": "string"
+              },
+              "size_bytes": {
+                "description": "The line's length in bytes.\n\nPresent on every record, including placeholders, so a client can say\nhow large a record is without fetching it.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "record_ref",
+              "offset",
+              "size_bytes"
+            ],
+            "type": "object"
+          },
+          "TranscriptRecordsResponseV1": {
+            "description": "The answer.",
+            "properties": {
+              "activity": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ConversationActivityV1"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Whether the transcript is live relative to the requesting Session."
+              },
+              "error": {
+                "description": "The reason, when `state` is `Error`.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "has_more": {
+                "description": "Whether older records exist beyond this page.",
+                "type": "boolean"
+              },
+              "next_cursor": {
+                "description": "Pass back to continue. Absent when there is nothing older.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "partial_tail": {
+                "description": "Whether the transcript ended mid-record when it was read.\n\n**Not an error.** The unfinished line is withheld until it is complete.",
+                "type": "boolean"
+              },
+              "records": {
+                "description": "The page, oldest-first, one entry per physical JSONL line.",
+                "items": {
+                  "$ref": "#/$defs/TranscriptRecordV1"
+                },
+                "type": "array"
+              },
+              "state": {
+                "$ref": "#/$defs/TranscriptRecordsStateV1"
+              },
+              "transcript": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/TranscriptItemV1"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "The transcript the page is from \u2014 the full item shape, so a client\nrenders its header from this without joining back to the list."
+              }
+            },
+            "required": [
+              "state",
+              "has_more",
+              "partial_tail"
+            ],
+            "type": "object"
+          },
+          "TranscriptRecordsStateV1": {
+            "description": "Where a read of the requested transcript stands.",
+            "oneOf": [
+              {
+                "const": "ready",
+                "description": "The requested transcript was found and the page is the answer.",
+                "type": "string"
+              },
+              {
+                "const": "not_found",
+                "description": "No transcript with the requested id is visible at the Session's cwd.\nFinal \u2014 the response names no other transcript.",
+                "type": "string"
+              },
+              {
+                "const": "unavailable",
+                "description": "The provider cannot establish the Session's cwd, so it cannot scope the\nread. Distinct from `NotFound`.",
+                "type": "string"
+              },
+              {
+                "const": "stale_cursor",
+                "description": "The cursor was not issued for this transcript, or the page it vouches\nfor was rewritten. The caller must restart from the newest page; the\nresponse carries no page, so stale bytes are never applied to a newer\nfile.",
+                "type": "string"
+              },
+              {
+                "const": "error",
+                "description": "The read was attempted and failed. `error` carries the reason.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "description": "The Tool's typed success reply: exactly one of `page`/`record` is present.",
+        "properties": {
+          "agent_id": {
+            "description": "The Agent that executed the read.",
+            "type": "string"
+          },
+          "page": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TranscriptRecordsResponseV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The raw page, for a page read."
+          },
+          "record": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/TranscriptRecordResponseV1"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "One record chunk, for a `record_ref` read."
+          },
+          "session_id": {
+            "description": "The Session the read was scoped to.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_id",
+          "session_id"
+        ],
+        "type": "object"
+      },
+      "provider": "claude-code"
+    }
+  ]
+}

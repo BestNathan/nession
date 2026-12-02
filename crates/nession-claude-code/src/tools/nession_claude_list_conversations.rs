@@ -37,6 +37,13 @@ use crate::protocol::conversations::ConversationBindingV1;
 /// The exact MCP Tool name.
 pub const NAME: &str = "nession_claude_list_conversations";
 
+/// The approved Tool description (`#4825`).
+pub const DESCRIPTION: &str = "List the Claude conversations this capability can read, newest \
+     first. Without a Session this is the authorized provider resource list; `cwd` is only an \
+     optional exact filter. A `session_id` selects the documented Session-filtered compatibility \
+     view (including its current binding). `agent_id` is optional: without one the routing host \
+     merges a bounded listing across accessible Agents and reports which Agents answered.";
+
 /// The Tool's typed arguments.
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -181,11 +188,7 @@ impl ToolHandler for NessionClaudeListConversations {
     }
 
     fn description(&self) -> &str {
-        "List the Claude conversations this capability can read, newest first. Without a \
-         Session this is the authorized provider resource list; `cwd` is only an optional exact \
-         filter. A `session_id` selects the documented Session-filtered compatibility view \
-         (including its current binding). `agent_id` is optional: without one the routing host \
-         merges a bounded listing across accessible Agents and reports which Agents answered."
+        DESCRIPTION
     }
 
     fn input_schema(&self) -> Map<String, Value> {
@@ -311,6 +314,19 @@ fn output_from(
         error: (state == McpResourceReadState::Error)
             .then_some(response.detail)
             .flatten(),
+    }
+}
+
+/// The approved descriptor, derived from the same constants and schemas the
+/// handler publishes (`#4825`).
+pub fn descriptor(provider: &str) -> nession_protocol::contracts::mcp::v1::McpToolDescriptor {
+    nession_protocol::contracts::mcp::v1::McpToolDescriptor {
+        name: NAME.to_string(),
+        provider: provider.to_string(),
+        description: DESCRIPTION.to_string(),
+        input_schema: Value::Object(schema_for::<ClaudeListConversationsInput>()),
+        output_schema: Value::Object(schema_for::<ClaudeListConversationsOutput>()),
+        routing: McpToolRouting::ResourceList,
     }
 }
 

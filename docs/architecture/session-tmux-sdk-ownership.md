@@ -60,6 +60,13 @@ Three rules make the chain a boundary rather than a directory layout:
    grammar.** Every production route — P2P server, central connector, watchers,
    CLI helpers, the plain-PTY backend — goes through it. The Agent supplies its
    binary, absolute socket and server configuration; it does not spawn tmux.
+   `TmuxOps` stays generic: `new_session_with_contract` accepts explicit
+   caller-supplied `NewSessionEnvContract` masks (`set-environment -r` and
+   pre-start `/usr/bin/env -u`), required future-pane keys, and
+   `require_prestart_env` refusal without learning Nession-specific env policy
+   (#4800). `show_environment` treats tmux's `-NAME` removal marker as absent
+   (`Ok(None)`), and `INHERITED_TMUX_VARS` strips `TMUX`, `TMUX_PANE`, and
+   `TMUX_TMPDIR` from every spawned tmux child.
 2. **Only Agent `SessionService` / `SessionRegistry` owns Session lifecycle**
    (create, kill, discover, environment policy, attachment lifetime). Transport
    adapters authenticate, validate a contract and call a Session operation; they
@@ -238,9 +245,8 @@ same `agent.terminal.*` handlers as a direct P2P attach.
 
 `runtime.rs` builds one `SessionManager`, wraps it in one `SessionService` and
 one `SessionRegistry`, and injects them into `AgentServer`, the central
-`ServerClient`, the provider registry, heartbeat, the session watcher, the git
-invalidation watcher and the workdir resolver. No entrypoint constructs its own
-tmux manager.
+`ServerClient`, the provider registry, heartbeat, the session watcher and the
+workdir resolver. No entrypoint constructs its own tmux manager.
 
 ### Test and script owners
 

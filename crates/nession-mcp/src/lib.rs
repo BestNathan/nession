@@ -76,6 +76,7 @@
 //! [`http::sniff`] plus [`McpService::serve`] there.
 
 pub mod backend;
+pub mod canonical;
 pub mod catalog;
 pub mod distributed;
 pub mod error;
@@ -96,7 +97,15 @@ pub mod remote;
 #[cfg(feature = "remote")]
 pub mod standalone;
 
-pub use backend::{ClusterBackend, NodeBackend, UnavailableClusterBackend, UnavailableNodeBackend};
+pub use backend::{
+    ClusterBackend, McpCapabilitySnapshot, NodeBackend, UnavailableClusterBackend,
+    UnavailableNodeBackend,
+};
+pub use canonical::{
+    capability_revision, contract_fingerprint, is_compatible, validate_descriptor,
+    validate_instance, CanonicalError, CanonicalOwnerCatalog, CanonicalTool, OwnerContractSet,
+    OwnerContractsDocument, OWNER_CONTRACTS_SCHEMA_VERSION,
+};
 pub use catalog::{CatalogError, CatalogSnapshot, McpCatalog};
 pub use error::{ToolError, ToolErrorKind};
 pub use provider::{

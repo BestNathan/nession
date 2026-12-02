@@ -140,6 +140,16 @@ fn unset_environment_args<'a>(session: &'a str, name: &'a str) -> [&'a str; 5] {
     ["set-environment", "-u", "-t", session, name]
 }
 
+/// The argument vector for one `set-environment -r` (removal marker).
+///
+/// Unlike `-u` (which deletes the session-table entry and lets tmux's global
+/// environment show through again), `-r` marks `name` as removed (`-NAME`) in
+/// the session table so future panes/windows do not inherit a stale value from
+/// tmux's global environment (#4800). Never mutates global tmux state.
+fn remove_environment_args<'a>(session: &'a str, name: &'a str) -> [&'a str; 5] {
+    ["set-environment", "-r", "-t", session, name]
+}
+
 /// The argument vector for reading tmux's default shell.
 ///
 /// `show-options -gv default-shell` — global (`-g`), value only (`-v`). The
@@ -336,6 +346,111 @@ fn pane_cursor_from_line(line: &str) -> Result<(u16, u16, u16)> {
     Ok((x, y, height))
 }
 
+/// One observation of the active pane, read as a single `display-message`
+/// answer (#4860).
+///
+/// [`PaneModeFlags`] and [`TmuxOps::pane_cursor`] answer separate questions and
+/// are right for the bootstrap, which can tolerate a nearby boundary between
+/// them. A Snapshot capture cannot: it is about to read the pane's grid and
+/// describe it with a cursor, and a resize between two queries would describe a
+/// screen that never existed. So the capture reads the pane identity, both
+/// dimensions, the cursor, the alternate-screen flag and the scrollback size
+/// from **one** format expansion.
+///
+/// `pane_id` is included because the same Session name can be recreated with a
+/// new pane; a capture that reads the grid by Session name re-checks this
+/// identity against the observation before trusting the bytes.
+///
+/// `history_size` is the number of scrollback rows tmux currently holds above
+/// the visible screen — the bound on what `-S -N` can return.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PaneObservation {
+    /// `#{pane_id}`, the pane's own identity (`%N`).
+    pub pane_id: String,
+    /// Visible grid width in cells.
+    pub pane_width: u16,
+    /// Visible grid height in cells.
+    pub pane_height: u16,
+    /// Cursor column, zero-based.
+    pub cursor_x: u16,
+    /// Cursor row, zero-based.
+    pub cursor_y: u16,
+    /// `?1049` state: the alternate screen is displayed.
+    pub alternate_on: bool,
+    /// Scrollback rows above the visible screen.
+    pub history_size: u32,
+}
+
+/// The format string for one pane observation, field for field in
+/// [`PaneObservation`]' order. Single const, like [`PANE_MODE_FORMAT`], so the
+/// query and the parse cannot disagree about the shape.
+const PANE_OBSERVATION_FORMAT: &str = concat!(
+    "#{pane_id} ",
+    "#{pane_width} ",
+    "#{pane_height} ",
+    "#{cursor_x} ",
+    "#{cursor_y} ",
+    "#{alternate_on} ",
+    "#{history_size}",
+);
+
+/// The argument vector for one pane observation, shaped like
+/// [`pane_cursor_args`] and for the same reasons.
+fn pane_observation_args(session: &str) -> [&str; 5] {
+    [
+        "display-message",
+        "-p",
+        "-t",
+        session,
+        PANE_OBSERVATION_FORMAT,
+    ]
+}
+
+/// Parse the observation line [`TmuxOps::pane_observation`] asks for.
+///
+/// Exactly seven fields, and every one checked: tmux expands an unknown format
+/// variable to nothing and exits 0 for a target that does not exist, so a short
+/// line means "this tmux could not answer". Falling back to a default grid or
+/// an "unknown" identity would let the capture describe a screen it never saw.
+fn pane_observation_from_line(line: &str) -> Result<PaneObservation> {
+    let fields: Vec<&str> = line.split_whitespace().collect();
+    let [pane_id, width, height, cursor_x, cursor_y, alternate, history] = fields.as_slice() else {
+        anyhow::bail!(
+            "expected 7 pane observation fields, got {}: {line:?}",
+            fields.len()
+        );
+    };
+    let width = width
+        .parse::<u16>()
+        .with_context(|| format!("pane_width in {line:?} is not a number"))?;
+    let height = height
+        .parse::<u16>()
+        .with_context(|| format!("pane_height in {line:?} is not a number"))?;
+    let cursor_x = cursor_x
+        .parse::<u16>()
+        .with_context(|| format!("cursor_x in {line:?} is not a number"))?;
+    let cursor_y = cursor_y
+        .parse::<u16>()
+        .with_context(|| format!("cursor_y in {line:?} is not a number"))?;
+    let alternate_on = match *alternate {
+        "0" => false,
+        "1" => true,
+        other => anyhow::bail!("alternate_on is neither 0 nor 1: {other:?}"),
+    };
+    let history_size = history
+        .parse::<u32>()
+        .with_context(|| format!("history_size in {line:?} is not a number"))?;
+    Ok(PaneObservation {
+        pane_id: (*pane_id).to_string(),
+        pane_width: width,
+        pane_height: height,
+        cursor_x,
+        cursor_y,
+        alternate_on,
+        history_size,
+    })
+}
+
 /// Parse the flags line [`TmuxOps::pane_mode_flags`] asks for.
 ///
 /// **Every field is checked, and a wrong count is an error.** tmux expands a
@@ -463,6 +578,28 @@ fn capture_pane_args<'a>(session: &'a str, from: &'a str) -> [&'a str; 10] {
     ]
 }
 
+/// The argument vector for capturing a pane's grid **without** joining wrapped
+/// rows: `capture-pane -t <session> -p -S <from> -E - -e` (#4860).
+///
+/// [`capture_pane_args`] adds `-J` because a client being fed a replay wants
+/// logical lines. A Snapshot capture is addressed by physical grid row instead:
+/// its cursor coordinates count rows, so a joined row would shift every row
+/// after it. `-e` and `-S`/`-E -` keep the same meaning as there; this vector
+/// is the same grammar with the one incompatible flag removed.
+fn capture_pane_styled_args<'a>(session: &'a str, from: &'a str) -> [&'a str; 9] {
+    [
+        "capture-pane",
+        "-t",
+        session,
+        "-p",
+        "-S",
+        from,
+        "-E",
+        "-",
+        "-e",
+    ]
+}
+
 /// The query that resolves a client's name from the process that owns it.
 ///
 /// `detach-client -t` takes a **client** target, and a session name is not one
@@ -537,6 +674,35 @@ pub struct NewSession {
     /// behaviour. Used by a Session-local shell adapter that has to install
     /// itself after the user's own startup files without editing them.
     pub command: Vec<String>,
+}
+
+/// Explicit pre-start environment and masking contract for
+/// [`TmuxOps::new_session_with_contract`] (#4800).
+///
+/// Keeps `nession-tmux` generic: the caller specifies which keys must be
+/// masked against tmux's global environment, which future-pane keys are
+/// required, and whether pre-start `-e` delivery is mandatory (no post-start
+/// `send-keys export` fallback).
+#[derive(Debug, Clone, Default)]
+pub struct NewSessionEnvContract {
+    /// Variables to mask against tmux's global environment (`set-environment -r`
+    /// for future panes, plus pre-start `/usr/bin/env -u` when launching a
+    /// command). Never mutates tmux's global environment.
+    pub env_remove: Vec<String>,
+    /// Keys whose `set-environment -t <session>` replay for future panes is
+    /// required before creation may report success.
+    pub required_session_env_keys: Vec<String>,
+    /// When `true`, `new-session -e` is required: a failure refuses cleanly
+    /// before user code and never falls back to post-start `send-keys export`.
+    pub require_prestart_env: bool,
+}
+
+impl NewSessionEnvContract {
+    /// Legacy generic consumer contract: allows `-e` fallback ONLY after
+    /// proving no session was created by the first attempt.
+    pub fn legacy_compatible() -> Self {
+        Self::default()
+    }
 }
 
 /// How a session was created, for a follow-up step only the fallback needs.
@@ -761,6 +927,27 @@ fn new_session_command_args(request: &NewSession) -> Vec<String> {
     args
 }
 
+/// Build the initial pane command argv, prefixing `/usr/bin/env -u <key> ...`
+/// when `env_remove` is non-empty and an explicit command argv was supplied
+/// (#4800).
+///
+/// This unsets stale tmux global variables in the initial process before user
+/// code starts without mutating tmux's global environment and without erasing
+/// tmux's own `TMUX` / `TMUX_PANE` assignment.
+fn build_masked_launch_command(command: &[String], env_remove: &[String]) -> Vec<String> {
+    if command.is_empty() || env_remove.is_empty() {
+        return command.to_vec();
+    }
+    let mut argv = Vec::with_capacity(1 + env_remove.len() * 2 + command.len());
+    argv.push("/usr/bin/env".to_string());
+    for key in env_remove {
+        argv.push("-u".to_string());
+        argv.push(key.clone());
+    }
+    argv.extend(command.iter().cloned());
+    argv
+}
+
 /// One `list-panes -a` row, in tmux's own terms.
 ///
 /// A **linked Window** appears once per Session that links it, with the same
@@ -945,6 +1132,12 @@ impl TmuxOps {
 
         let stdout = String::from_utf8_lossy(&output.stdout);
         let line = stdout.trim_end_matches(['\r', '\n']);
+        // tmux prints `-NAME` (exit 0) for a variable marked for removal via
+        // `set-environment -r`; that means the variable is masked/absent in
+        // this session (#4800).
+        if line.strip_prefix('-') == Some(name) {
+            return Ok(None);
+        }
         value_from_line(line).map(Some).with_context(|| {
             format!(
                 "tmux show-environment -t {session} {name} printed no NAME=VALUE line: {line:?}"
@@ -1006,6 +1199,31 @@ impl TmuxOps {
         }
         anyhow::bail!(
             "tmux set-environment -u -t {session} {name} failed: {} ({})",
+            output.status,
+            String::from_utf8_lossy(&output.stderr).trim()
+        )
+    }
+
+    /// Mark one variable as removed (`-NAME`) in a session's tmux environment:
+    /// `tmux set-environment -r -t <session> <name>` (#4800).
+    ///
+    /// Unlike [`Self::unset_environment`] (`-u`), which deletes the session
+    /// entry and lets tmux's global environment show through again, `-r` masks
+    /// a global value for future panes/windows in this session without mutating
+    /// tmux's global environment.
+    pub async fn remove_environment(&self, session: &str, name: &str) -> Result<()> {
+        let output = self
+            .command
+            .output(&remove_environment_args(session, name))
+            .await
+            .with_context(|| {
+                format!("failed to spawn tmux set-environment -r for {name} on session {session}")
+            })?;
+        if output.status.success() {
+            return Ok(());
+        }
+        anyhow::bail!(
+            "tmux set-environment -r -t {session} {name} failed: {} ({})",
             output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         )
@@ -1169,6 +1387,87 @@ impl TmuxOps {
         pane_cursor_from_line(line).with_context(|| {
             format!("tmux display-message -p -t {session} answered no pane cursor")
         })
+    }
+
+    /// One coherent observation of a Session's active pane (#4860).
+    ///
+    /// The capture needs more than the three cursor fields: the pane identity
+    /// and both dimensions tell it whether the grid it is about to read is the
+    /// same one the metadata describes, and `alternate_on` decides whether the
+    /// main-screen scrollback may be mixed into the visible capture. Read as
+    /// one `display-message` answer so a resize between two queries cannot
+    /// describe a pane that never existed.
+    pub async fn pane_observation(&self, session: &str) -> Result<PaneObservation> {
+        self.pane_observation_mode(session, false).await
+    }
+
+    /// [`pane_observation`](Self::pane_observation) without the stale-socket heal.
+    pub async fn pane_observation_observing(&self, session: &str) -> Result<PaneObservation> {
+        self.pane_observation_mode(session, true).await
+    }
+
+    async fn pane_observation_mode(
+        &self,
+        session: &str,
+        observing: bool,
+    ) -> Result<PaneObservation> {
+        let output = self
+            .output_args(&pane_observation_args(session), observing)
+            .await
+            .with_context(|| format!("failed to spawn tmux display-message for {session}"))?;
+        if !output.status.success() {
+            anyhow::bail!(
+                "tmux display-message -p -t {session} failed: {} ({})",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let line = stdout.trim_end_matches(['\r', '\n']);
+        pane_observation_from_line(line).with_context(|| {
+            format!("tmux display-message -p -t {session} answered no pane observation")
+        })
+    }
+
+    /// Capture the active pane's styled grid without joining wrapped rows.
+    ///
+    /// `from` is one argv entry exactly as tmux takes it: `-N` includes the
+    /// last N scrollback rows above the visible screen, and `0` captures only
+    /// the visible screen. The capture keeps `-e` (SGR attributes) and omits
+    /// `-J`: `-J` rejoins physical rows, which is right for a terminal replay
+    /// but wrong for a row-addressed snapshot. Byte-for-byte, this is the
+    /// authoritative grid the caller normalizes and renders.
+    pub async fn capture_pane_styled(&self, session: &str, from: &str) -> Result<Vec<u8>> {
+        self.capture_pane_styled_mode(session, from, false).await
+    }
+
+    /// [`capture_pane_styled`](Self::capture_pane_styled) without the stale-socket heal.
+    pub async fn capture_pane_styled_observing(
+        &self,
+        session: &str,
+        from: &str,
+    ) -> Result<Vec<u8>> {
+        self.capture_pane_styled_mode(session, from, true).await
+    }
+
+    async fn capture_pane_styled_mode(
+        &self,
+        session: &str,
+        from: &str,
+        observing: bool,
+    ) -> Result<Vec<u8>> {
+        let output = self
+            .output_args(&capture_pane_styled_args(session, from), observing)
+            .await
+            .with_context(|| format!("failed to spawn tmux capture-pane for {session}"))?;
+        if !output.status.success() {
+            anyhow::bail!(
+                "tmux capture-pane -t {session} -S {from} failed: {} ({})",
+                output.status,
+                String::from_utf8_lossy(&output.stderr).trim()
+            );
+        }
+        Ok(output.stdout)
     }
 
     /// Resize `session`'s window to `cols` × `rows` — the write counterpart of
@@ -1518,11 +1817,34 @@ impl TmuxOps {
     ///    releases did not guarantee it; the replay is best-effort and keeps
     ///    future panes correct on every supported version.
     pub async fn new_session(&self, request: &NewSession) -> Result<NewSessionOutcome> {
+        self.new_session_with_contract(request, &NewSessionEnvContract::legacy_compatible())
+            .await
+    }
+
+    /// Create one detached session under an explicit pre-start environment and
+    /// masking contract (#4800).
+    ///
+    /// * When `contract.env_remove` is non-empty and `request.command` is
+    ///   non-empty, wraps the initial command with `/usr/bin/env -u <key> ...`
+    ///   so stale global tmux values are unset before user code starts.
+    /// * When `contract.require_prestart_env` is `true`, a `new-session -e`
+    ///   failure returns `Err` immediately and never falls back to post-start
+    ///   `send-keys export`.
+    /// * When `contract.require_prestart_env` is `false`, the legacy fallback
+    ///   runs only after proving no session named `request.name` was created by
+    ///   the first attempt (never on an ambiguous outcome).
+    /// * Required masks (`contract.env_remove`) and required future-pane keys
+    ///   (`contract.required_session_env_keys`) are verified via
+    ///   `set-environment -r` / `set-environment` and fail explicitly on error.
+    pub async fn new_session_with_contract(
+        &self,
+        request: &NewSession,
+        contract: &NewSessionEnvContract,
+    ) -> Result<NewSessionOutcome> {
         let options = new_session_args(request);
+        let launch_command = build_masked_launch_command(&request.command, &contract.env_remove);
         // `-e` is a `new-session` flag, so it must come before the command:
-        // anything after the command belongs to that process. A bash adapter
-        // command followed by `-e TERM=...` made bash read the flags itself and
-        // exit, which on a Session at creation looked like a resize failure.
+        // anything after the command belongs to that process.
         let output = tokio::time::timeout(
             self.create_timeout,
             self.command.output_with(|cmd| {
@@ -1530,7 +1852,7 @@ impl TmuxOps {
                 for (key, value) in &request.env {
                     cmd.arg("-e").arg(format!("{key}={value}"));
                 }
-                cmd.args(&request.command);
+                cmd.args(&launch_command);
             }),
         )
         .await
@@ -1542,8 +1864,38 @@ impl TmuxOps {
         })??;
 
         if output.status.success() {
-            self.propagate_env_best_effort(request).await;
+            self.apply_session_env_contract(request, contract).await?;
             return Ok(NewSessionOutcome { used_e: true });
+        }
+
+        let stage1_err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        if contract.require_prestart_env {
+            anyhow::bail!(
+                "Failed to create session {} with required pre-start environment (`new-session -e`): {} ({})",
+                request.name,
+                output.status,
+                stage1_err
+            );
+        }
+
+        // Legacy fallback: only retry after proving stage 1 did NOT create a
+        // session with this name. An ambiguous check refuses to retry.
+        match self.session_exists(&request.name).await {
+            Ok(false) => {}
+            Ok(true) => {
+                anyhow::bail!(
+                    "Failed to create session {} (stage1 failed with '{}' and a session with that name now exists; refusing retry)",
+                    request.name,
+                    stage1_err
+                );
+            }
+            Err(check_err) => {
+                anyhow::bail!(
+                    "Failed to create session {} (stage1 failed with '{}'; could not prove absence before retry: {check_err:#})",
+                    request.name,
+                    stage1_err
+                );
+            }
         }
 
         let fallback_args = new_session_command_args(request);
@@ -1560,12 +1912,11 @@ impl TmuxOps {
             )
         })??;
         if !output2.status.success() {
-            let stage1_err = String::from_utf8_lossy(&output.stderr);
             let stage2_err = String::from_utf8_lossy(&output2.stderr);
             anyhow::bail!(
                 "Failed to create session {}: stage1 stderr: {}; stage2 stderr: {}",
                 request.name,
-                stage1_err.trim(),
+                stage1_err,
                 stage2_err.trim()
             );
         }
@@ -1584,25 +1935,61 @@ impl TmuxOps {
                     )
                 })?;
         }
-        self.propagate_env_best_effort(request).await;
+        self.apply_session_env_contract(request, contract).await?;
         Ok(NewSessionOutcome { used_e: false })
     }
 
-    /// Install the requested environment on the session for future windows.
-    ///
-    /// Best effort: the session already has the environment through `-e` or the
-    /// typed line, so a refused variable is observable but not the operation's
-    /// failure. The `-e` path still calls this because older supported tmux 3.x
-    /// releases did not guarantee that `-e` populated the Session environment.
-    async fn propagate_env_best_effort(&self, request: &NewSession) {
+    async fn session_exists(&self, name: &str) -> Result<bool> {
+        let sessions = self.list_sessions().await?;
+        Ok(sessions.iter().any(|session| session.name == name))
+    }
+
+    /// Install required masks (`-r`) and session environment entries for future
+    /// panes. Any failure on a key in `contract.env_remove` or
+    /// `contract.required_session_env_keys` fails explicitly; non-required keys
+    /// remain best-effort with a warning.
+    async fn apply_session_env_contract(
+        &self,
+        request: &NewSession,
+        contract: &NewSessionEnvContract,
+    ) -> Result<()> {
+        for key in &contract.env_remove {
+            if let Err(e) = self.remove_environment(&request.name, key).await {
+                if contract.require_prestart_env {
+                    return Err(e).with_context(|| {
+                        format!(
+                            "required mask (`set-environment -r`) for {key} on session {}",
+                            request.name
+                        )
+                    });
+                }
+                tracing::warn!(
+                    "best-effort mask (`set-environment -r`) for {key} on session {} failed: {e:#}",
+                    request.name
+                );
+            }
+        }
         for (key, value) in &request.env {
+            let is_required = contract
+                .required_session_env_keys
+                .iter()
+                .any(|req| req == key);
             if let Err(e) = self.set_environment(&request.name, key, value).await {
+                if is_required {
+                    return Err(e).with_context(|| {
+                        format!(
+                            "required future-pane env propagation for {key} on session {}",
+                            request.name
+                        )
+                    });
+                }
                 tracing::warn!(
                     "best-effort env propagation to future panes of session {} failed ({key}): {e:#}",
                     request.name
                 );
             }
         }
+        Ok(())
     }
 
     /// Create one detached Window in an existing Session.
@@ -2543,6 +2930,118 @@ mod tests {
     }
 
     #[test]
+    fn pane_observation_asks_for_identity_grid_cursor_and_screen_in_one_line() {
+        let argv = pane_observation_args("sess");
+        assert_eq!(
+            argv,
+            [
+                "display-message",
+                "-p",
+                "-t",
+                "sess",
+                PANE_OBSERVATION_FORMAT
+            ],
+            "`-p` and `-t` are load-bearing for the reasons window_size_args gives"
+        );
+        // One expansion, or a resize between two reads describes a screen that
+        // never existed. The order is the parse's order.
+        for (i, name) in [
+            "pane_id",
+            "pane_width",
+            "pane_height",
+            "cursor_x",
+            "cursor_y",
+            "alternate_on",
+            "history_size",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert_eq!(
+                PANE_OBSERVATION_FORMAT.split_whitespace().nth(i),
+                Some(format!("#{{{name}}}").as_str()),
+                "field {i} of the format is not {name}: {PANE_OBSERVATION_FORMAT:?}"
+            );
+        }
+        assert_eq!(argv.len(), 5, "arity is part of the grammar: {argv:?}");
+    }
+
+    #[test]
+    fn pane_observation_reads_the_line_tmux_prints() {
+        let observed = pane_observation_from_line("%3 120 40 7 12 0 250").unwrap();
+        assert_eq!(
+            observed,
+            PaneObservation {
+                pane_id: "%3".to_string(),
+                pane_width: 120,
+                pane_height: 40,
+                cursor_x: 7,
+                cursor_y: 12,
+                alternate_on: false,
+                history_size: 250,
+            }
+        );
+        let alternate = pane_observation_from_line(" %9 80 24 0 0 1 0 \n").unwrap();
+        assert!(alternate.alternate_on);
+        assert_eq!(alternate.history_size, 0);
+    }
+
+    #[test]
+    fn pane_observation_refuses_to_invent_a_screen() {
+        // A short line is tmux failing to answer (empty line, exit 0 for an
+        // unknown target), not a pane at 0×0 with no scrollback. Every arm
+        // here would otherwise let the capture describe bytes it never read.
+        for line in [
+            "",
+            "%3 120 40 7 12 0",
+            "%3 120 40 7 12 0 250 1",
+            "%3 120 x 7 12 0 250",
+            "%3 120 40 7 12 2 250",
+            "%3 120 40 7 12 0 z",
+        ] {
+            assert!(
+                pane_observation_from_line(line).is_err(),
+                "{line:?} is not a pane observation"
+            );
+        }
+    }
+
+    #[test]
+    fn capture_pane_styled_keeps_physical_rows_and_attributes() {
+        let argv = capture_pane_styled_args("sess", "-40");
+        assert_eq!(
+            argv,
+            [
+                "capture-pane",
+                "-t",
+                "sess",
+                "-p",
+                "-S",
+                "-40",
+                "-E",
+                "-",
+                "-e"
+            ]
+        );
+        assert!(
+            argv.contains(&"-e"),
+            "without -e the renderer cannot see attributes: {argv:?}"
+        );
+        assert!(
+            argv.contains(&"-S") && argv.contains(&"-40"),
+            "the history bound is one entry, so the sign cannot be dropped: {argv:?}"
+        );
+        // The mutation this pins: reusing the replay capture's `-J`. It joins
+        // wrapped rows, and a row-addressed snapshot's cursor coordinates
+        // would then point at rows that no longer exist.
+        assert!(
+            !argv.contains(&"-J"),
+            "a Snapshot capture is addressed by physical row: {argv:?}"
+        );
+        assert_eq!(argv.len(), 9, "arity is part of the grammar: {argv:?}");
+    }
+
+    #[test]
     fn size_from_line_reads_the_two_numbers_tmux_prints() {
         // Whitespace-separated, because that is tmux's word: it prints the two
         // numbers and a newline. A `split(' ')` instead would go red on the
@@ -2892,5 +3391,197 @@ mod tests {
     #[test]
     fn rejects_rows_with_unparseable_numbers() {
         assert!(session_summary_from_line("work||||not-a-number|1|0|80|24|/repo|claude").is_none());
+    }
+
+    #[test]
+    fn remove_environment_argv_uses_r_flag_and_session() {
+        assert_eq!(
+            remove_environment_args("work", "NESSION_MCP_TOKEN"),
+            ["set-environment", "-r", "-t", "work", "NESSION_MCP_TOKEN"]
+        );
+    }
+
+    #[test]
+    fn build_masked_launch_command_wraps_with_env_u() {
+        let cmd = vec!["/bin/zsh".to_string(), "-l".to_string()];
+        let masks = vec!["NESSION_MCP_TOKEN".to_string(), "STALE_VAR".to_string()];
+        assert_eq!(
+            build_masked_launch_command(&cmd, &masks),
+            vec![
+                "/usr/bin/env",
+                "-u",
+                "NESSION_MCP_TOKEN",
+                "-u",
+                "STALE_VAR",
+                "/bin/zsh",
+                "-l"
+            ]
+        );
+        // Empty command or empty masks stays unchanged.
+        assert!(build_masked_launch_command(&[], &masks).is_empty());
+        assert_eq!(build_masked_launch_command(&cmd, &[]), cmd);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn show_environment_treats_removal_marker_as_none() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("fake-tmux");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\nprintf '%s\\n' '-NESSION_MCP_TOKEN'\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cmd = TmuxCommand::new(
+            bin.to_string_lossy().into_owned(),
+            dir.path().join("t.sock"),
+        );
+        let ops = TmuxOps::new(cmd);
+        let value = ops
+            .show_environment("work", "NESSION_MCP_TOKEN")
+            .await
+            .expect("removal marker is a valid absent answer, not a parse error");
+        assert_eq!(value, None);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn new_session_with_required_prestart_never_falls_back_to_send_keys() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("invocations.log");
+        let bin = dir.path().join("fake-tmux");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\necho \"$@\" >> \"{}\"\necho 'unknown flag -e' >&2\nexit 1\n",
+                log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cmd = TmuxCommand::new(
+            bin.to_string_lossy().into_owned(),
+            dir.path().join("t.sock"),
+        );
+        let ops = TmuxOps::new(cmd);
+        let err = ops
+            .new_session_with_contract(
+                &NewSession {
+                    name: "strict-sess".to_string(),
+                    working_dir: "/tmp".to_string(),
+                    width: 80,
+                    height: 24,
+                    env: vec![("SECRET".to_string(), "value".to_string())],
+                    command: vec!["/bin/sh".to_string()],
+                },
+                &NewSessionEnvContract {
+                    env_remove: vec!["STALE".to_string()],
+                    required_session_env_keys: vec!["SECRET".to_string()],
+                    require_prestart_env: true,
+                },
+            )
+            .await
+            .expect_err("required pre-start failure must return Err");
+        assert!(format!("{err:#}").contains("required pre-start environment"));
+        let invocations = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            invocations.lines().count(),
+            1,
+            "must not retry without -e or call send-keys: {invocations}"
+        );
+        assert!(!invocations.contains("send-keys"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn new_session_legacy_fallback_refuses_retry_when_session_already_exists() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("invocations.log");
+        let bin = dir.path().join("fake-tmux");
+        std::fs::write(
+            &bin,
+            format!(
+                "#!/bin/sh\n\
+                 echo \"$@\" >> \"{log}\"\n\
+                 case \"$*\" in\n\
+                   *list-sessions*)\n\
+                     printf 'dup-sess||||1700000000|1|0|80|24|/tmp|sh\\n'\n\
+                     exit 0 ;;\n\
+                   *)\n\
+                     echo 'ambiguous failure' >&2\n\
+                     exit 1 ;;\n\
+                 esac\n",
+                log = log.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cmd = TmuxCommand::new(
+            bin.to_string_lossy().into_owned(),
+            dir.path().join("t.sock"),
+        );
+        let ops = TmuxOps::new(cmd);
+        let err = ops
+            .new_session(&NewSession {
+                name: "dup-sess".to_string(),
+                working_dir: "/tmp".to_string(),
+                width: 80,
+                height: 24,
+                env: vec![("K".to_string(), "V".to_string())],
+                command: Vec::new(),
+            })
+            .await
+            .expect_err("must refuse retry when session exists after stage1");
+        assert!(format!("{err:#}").contains("refusing retry"));
+        let invocations = std::fs::read_to_string(&log).unwrap();
+        assert!(!invocations.contains("send-keys"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn new_session_required_future_pane_key_failure_fails_create() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let bin = dir.path().join("fake-tmux");
+        std::fs::write(
+            &bin,
+            "#!/bin/sh\n\
+             case \"$*\" in\n\
+               *new-session*) exit 0 ;;\n\
+               *set-environment*REQUIRED_KEY*) echo 'denied' >&2; exit 1 ;;\n\
+               *set-environment*) exit 0 ;;\n\
+             esac\n\
+             exit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let cmd = TmuxCommand::new(
+            bin.to_string_lossy().into_owned(),
+            dir.path().join("t.sock"),
+        );
+        let ops = TmuxOps::new(cmd);
+        let err = ops
+            .new_session_with_contract(
+                &NewSession {
+                    name: "req-fail".to_string(),
+                    working_dir: "/tmp".to_string(),
+                    width: 80,
+                    height: 24,
+                    env: vec![("REQUIRED_KEY".to_string(), "1".to_string())],
+                    command: Vec::new(),
+                },
+                &NewSessionEnvContract {
+                    env_remove: Vec::new(),
+                    required_session_env_keys: vec!["REQUIRED_KEY".to_string()],
+                    require_prestart_env: true,
+                },
+            )
+            .await
+            .expect_err("required future-pane replay failure must return Err");
+        assert!(format!("{err:#}").contains("required future-pane env propagation"));
     }
 }

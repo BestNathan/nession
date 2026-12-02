@@ -23,9 +23,11 @@ use std::time::Duration;
 
 use nession_protocol::contracts::mcp::v1::{McpToolCallPayload, McpToolCallReply};
 use nession_protocol::contracts::session::v1::{
-    AgentSessionListPayload, SessionCreatePayload, SessionCreateResponse, SessionInitialMetadata,
-    SessionKillPayload, SessionKillResponse, SessionListResponse, SessionMetadataGetPayload,
-    SessionMetadataPatchPayload, SessionMetadataResponse, SessionRef,
+    AgentSessionListPayload, SessionCaptureMode, SessionCapturePayload, SessionCaptureResponse,
+    SessionCreatePayload, SessionCreateResponse, SessionInitialMetadata, SessionInputAction,
+    SessionInputPayload, SessionInputResponse, SessionKillPayload, SessionKillResponse,
+    SessionListResponse, SessionMetadataGetPayload, SessionMetadataPatchPayload,
+    SessionMetadataResponse, SessionRef,
 };
 use nession_protocol::Message;
 use serde_json::Value;
@@ -39,6 +41,14 @@ use crate::wire;
 
 /// A Session create can wait on tmux; give it more room than a prompt query.
 const CREATE_TIMEOUT: Duration = Duration::from_secs(35);
+
+/// A capture reads a coherent snapshot; the Agent bounds retries and tmux
+/// queries, so the client's window is wider than one query but finite.
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// An input batch can wait behind other Session mutations and the Agent's
+/// attach; it is not a prompt query.
+const INPUT_TIMEOUT: Duration = Duration::from_secs(35);
 
 /// An authenticated management connection to one Agent.
 pub struct AgentConnection {
@@ -171,6 +181,7 @@ impl AgentConnection {
                     McpToolCallPayload {
                         agent_id: agent_id.to_string(),
                         tool: tool.to_string(),
+                        contract: None,
                         arguments,
                     },
                 ),
@@ -254,6 +265,70 @@ impl AgentConnection {
             .await?;
         serde_json::from_value(payload).map_err(|source| ClientError::Reply {
             wire: wire::AGENT_SESSION_KILL.to_string(),
+            source,
+        })
+    }
+
+    /// `agent.session.capture` — one coherent Agent-owned snapshot of a
+    /// Session's screen and bounded scrollback (#4860).
+    ///
+    /// `expected_instance_id` is the caller-observed durable tmux instance and
+    /// is required by the Agent: a same-name replacement is refused as a
+    /// `conflict` rather than silently captured.
+    pub async fn capture_session(
+        &mut self,
+        name: &str,
+        expected_instance_id: &str,
+        mode: SessionCaptureMode,
+        history_lines: u32,
+    ) -> Result<SessionCaptureResponse, ClientError> {
+        let payload = self
+            .request(
+                proto_msg(
+                    wire::AGENT_SESSION_CAPTURE,
+                    SessionCapturePayload {
+                        name: name.to_string(),
+                        expected_instance_id: expected_instance_id.to_string(),
+                        mode,
+                        history_lines,
+                    },
+                ),
+                CAPTURE_TIMEOUT,
+            )
+            .await?;
+        serde_json::from_value(payload).map_err(|source| ClientError::Reply {
+            wire: wire::AGENT_SESSION_CAPTURE.to_string(),
+            source,
+        })
+    }
+
+    /// `agent.session.input` — one validated literal input batch (#4860).
+    ///
+    /// The reply is a delivery receipt: `refused` and `unknown` are delivered
+    /// answers, not transport errors.
+    pub async fn input_session(
+        &mut self,
+        name: &str,
+        expected_instance_id: &str,
+        actions: Vec<SessionInputAction>,
+        take_control: bool,
+    ) -> Result<SessionInputResponse, ClientError> {
+        let payload = self
+            .request(
+                proto_msg(
+                    wire::AGENT_SESSION_INPUT,
+                    SessionInputPayload {
+                        name: name.to_string(),
+                        expected_instance_id: expected_instance_id.to_string(),
+                        actions,
+                        take_control,
+                    },
+                ),
+                INPUT_TIMEOUT,
+            )
+            .await?;
+        serde_json::from_value(payload).map_err(|source| ClientError::Reply {
+            wire: wire::AGENT_SESSION_INPUT.to_string(),
             source,
         })
     }

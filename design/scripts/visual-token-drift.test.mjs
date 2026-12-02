@@ -66,6 +66,16 @@ test('unowned local variables and dynamic Tailwind metrics cannot circumvent the
     scanNonTokenStyleSource('export const cls = "gap-[var(--nession-rhythm-inline)]";', FILE, baseline),
     [],
   );
+  // Registered runtime-measured local CSS variables are owned by
+  // `LOCAL_CSS_VARIABLE_OWNERS` and enforced by `scanLocalVariableContracts`.
+  assert.deepEqual(
+    scanNonTokenStyleSource(
+      'export const v = "--nession-local-terminal-capsule-occlusion";',
+      'web/src/platform/terminal-runtime/capsule/occlusionScroll.ts',
+      baseline,
+    ),
+    [],
+  );
 });
 
 test('new files never inherit a legacy blob exemption', () => {

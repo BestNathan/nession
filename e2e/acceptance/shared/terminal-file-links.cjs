@@ -329,19 +329,146 @@ async function referencePoint(page, needle) {
   }, needle);
 }
 
+// #4796: a P2P transport loss between the click and the handoff's file read
+// surfaces through the product's own reason strings. These are the reasons
+// that mean "the Files source could not be reached", not "the reference is
+// missing, ambiguous or a directory"; only the former may be re-issued once
+// after the link is back. The negative #3187/#3414 expectations keep their
+// exact failure contract.
+const TRANSIENT_SOURCE_LOSS_REASONS = [
+  'Files source may be unavailable',
+  'Could not determine the Session',
+  'connection to the agent was interrupted',
+];
+
+function isTransientSourceLoss(reason) {
+  const text = String(reason ?? '');
+  return TRANSIENT_SOURCE_LOSS_REASONS.some((fragment) => text.includes(fragment));
+}
+
+/** What the Files handoff currently shows for one Experience. */
+async function filesHandoffState(page, experience) {
+  return page.evaluate((kind) => {
+    const testId = kind === 'app' ? 'files-app-handoff-error' : 'files-web-handoff-error';
+    const error = document.querySelector('[data-testid="' + testId + '"]');
+    const editors = Array.from(document.querySelectorAll('.cm-editor')).filter((element) => {
+      const rect = element.getBoundingClientRect();
+      return rect.width > 0 && rect.height > 0;
+    });
+    return {
+      // Visible editors are the positive result; the total is used only to
+      // reject a recovery that would inherit an older selection.
+      editors: editors.length,
+      allEditors: document.querySelectorAll('.cm-editor').length,
+      error: error ? (error.textContent || '') : null,
+    };
+  }, experience);
+}
+
+/**
+ * Wait for the handoff a positive activation can settle as: the visible editor
+ * or a visible failure. `pending` is deliberately a failure here — neither a
+ * resolved reference nor an observed source loss — and must not be mistaken
+ * for something to retry.
+ */
+async function waitForFilesHandoff(page, expect, experience, timeoutMs) {
+  let outcome = 'pending';
+  let reason = null;
+  await expect.poll(async () => {
+    const state = await filesHandoffState(page, experience);
+    reason = state.error;
+    if (state.editors > 0) {
+      outcome = 'editor';
+    } else if (state.error) {
+      outcome = 'error';
+    } else {
+      outcome = 'pending';
+    }
+    return outcome;
+  }, { timeout: timeoutMs, intervals: [100] }).not.toBe('pending');
+  return { outcome, reason };
+}
+
+/**
+ * Recover one activation that was refused because the Agent transport dropped
+ * before its file read. The observation is the product's source-unavailable
+ * reason; a missing/directory/ambiguous reference is never retried. After the
+ * link is usable again the reference is printed on the recovered transport and
+ * the same real click is issued exactly once.
+ *
+ * A previous handoff message can outlive the surface it belonged to (the Files
+ * pane stays mounted behind the Terminal), so the second result is only
+ * awaited as the editor. The activation itself must have started clean — see
+ * `activateReference`.
+ */
+async function recoverTransientSourceLoss(page, expect, needle, options) {
+  const experience = options.experience ?? 'web';
+  const surfaceTimeoutMs = options.surfaceTimeoutMs ?? 5_000;
+  const first = await waitForFilesHandoff(page, expect, experience, surfaceTimeoutMs);
+  if (first.outcome === 'editor') return false;
+  if (!isTransientSourceLoss(first.reason)) {
+    throw new Error('file reference failed for a non-transport reason: ' + first.reason);
+  }
+
+  await returnToTerminal(page, expect, experience);
+  await expect.poll(async () => {
+    const visible = await page.getByTestId('terminal-surface').isVisible().catch(() => false);
+    if (!visible) return false;
+    // '' means the attribute is not mounted yet; it is not a ready link.
+    const state = await terminalStreamState(page);
+    return state === 'synchronized' || state === 'degraded-live';
+  }, { timeout: 30_000, intervals: [100] }).toBe(true);
+  await waitForQuiet(page, expect);
+  // A recovered transport may not replay unproven history, so the reference is
+  // printed again instead of assumed to still be in the buffer.
+  await printReference(page, expect, needle);
+  await activateReference(page, needle, { touch: options.touch === true });
+  try {
+    await expect.poll(async () => {
+      const state = await filesHandoffState(page, experience);
+      return state.editors > 0;
+    }, { timeout: surfaceTimeoutMs, intervals: [100] }).toBe(true);
+  } catch {
+    const state = await filesHandoffState(page, experience);
+    throw new Error('file reference did not recover after the transport loss: '
+      + (state.error ?? 'no editor appeared'));
+  }
+  return true;
+}
+
 async function activateReference(page, needle, options = {}) {
+  const experience = options.experience ?? 'web';
+  // Recovery attributes its observation to *this* activation, so it requires a
+  // clean Files state: no pending handoff failure and no editor left from an
+  // earlier selection. The terminal-io cases that opt in start from a fresh
+  // Session; a caller with a prior selection would otherwise misread it.
+  const baseline = options.recoverSourceLoss
+    ? await filesHandoffState(page, experience)
+    : null;
+  if (baseline && (baseline.error || baseline.allEditors > 0)) {
+    throw new Error(
+      'recoverSourceLoss requires a clean Files handoff state; found: '
+      + (baseline.error ?? baseline.allEditors + ' existing editor(s)'),
+    );
+  }
   const point = await referencePoint(page, needle);
   if (options.touch) {
     await page.touchscreen.tap(point.x, point.y);
-    return point;
+  } else {
+    // Two moves, because xterm asks the link provider on hover and a synthetic
+    // click alone can arrive before the provider has answered.
+    await page.mouse.move(point.x, point.y);
+    await page.waitForTimeout(150);
+    await page.mouse.move(point.x, point.y);
+    await page.waitForTimeout(100);
+    await page.mouse.click(point.x, point.y);
   }
-  // Two moves, because xterm asks the link provider on hover and a synthetic
-  // click alone can arrive before the provider has answered.
-  await page.mouse.move(point.x, point.y);
-  await page.waitForTimeout(150);
-  await page.mouse.move(point.x, point.y);
-  await page.waitForTimeout(100);
-  await page.mouse.click(point.x, point.y);
+  if (options.recoverSourceLoss) {
+    if (typeof options.expect?.poll !== 'function') {
+      throw new Error('recoverSourceLoss requires the Playwright expect object');
+    }
+    await recoverTransientSourceLoss(page, options.expect, needle, options);
+  }
   return point;
 }
 

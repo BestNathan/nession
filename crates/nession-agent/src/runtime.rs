@@ -40,7 +40,6 @@ use crate::claude_session_context::TmuxSessionContext;
 use crate::config::AgentConfig;
 use crate::connection::ServerClient;
 use crate::extension::ExtensionRegistry;
-use crate::git_workdir::TmuxWorkdirResolver;
 use crate::identity;
 use crate::netdetect::build_advertised_addresses;
 use crate::netwatch;
@@ -50,7 +49,6 @@ use crate::session::activity::{
     ClaudeActivityProvider, SessionActivityCoordinator, ShellActivityProvider,
 };
 use crate::session_env::AgentSessionEnvironment;
-use crate::sync::git_invalidation::GitInvalidationWatcher;
 use crate::sync::heartbeat::HeartbeatLoop;
 use crate::sync::session_watcher::SessionWatcher;
 use crate::tmux::discovery::{DiscoveryPolicy, TmuxServerRegistry};
@@ -223,7 +221,27 @@ pub async fn run(
                     state_dir.display()
                 );
             } else {
-                mgr = mgr.with_env_state_dir(state_dir);
+                // Build one immutable Agent environment baseline per startup
+                // generation (#4800), after Agent identity and state root
+                // resolution and before accepting Session creates.
+                let baseline =
+                    Arc::new(crate::tmux::env_baseline::AgentEnvironmentBaseline::build(
+                        crate::tmux::env_baseline::BaselineInputs {
+                            agent_id: agent_id.clone(),
+                            config_scope: crate::tmux::env_baseline::agent_config_scope(
+                                &config_path,
+                                &state_dir,
+                            ),
+                            state_dir: state_dir.clone(),
+                            record_path: nession_common::paths::agent_env_baseline_path().ok(),
+                            config: config.session_env.clone(),
+                            raw_env: std::env::vars().collect(),
+                        },
+                    ));
+                baseline.log_startup_warning();
+                mgr = mgr
+                    .with_env_state_dir(state_dir)
+                    .with_env_baseline(baseline);
             }
         }
         // The effective-environment observation never reveals a value unless
@@ -415,6 +433,11 @@ pub async fn run(
         (Some(catalog), Some(context)) => Some((catalog, context)),
         _ => None,
     };
+    // #4860: the central connection reuses the listener's Session runtime, so a
+    // Server-relayed MCP capture/input sees the same attachments and
+    // ControlLease as a direct peer. `start` consumes the listener, so take the
+    // handles before it.
+    let (session_registry, session_service) = agent_server.session_runtime();
     let (server_handle, listen_addr) = agent_server
         .start()
         .await
@@ -490,6 +513,7 @@ pub async fn run(
             Arc::clone(&tmux_for_client),
             claude_mcp_host(&config, listen_addr),
             Arc::clone(&claude_activity),
+            &config.git,
         )?;
         // Activity providers come from the same composition that serves
         // the protocol routes (#3800), so a capability cannot contribute
@@ -524,6 +548,7 @@ pub async fn run(
             Arc::clone(&mutation_lane),
         )
         .with_session_metadata(session_metadata)
+        .with_session_runtime(session_registry, session_service)
         .with_session_created_hook(session_created);
         #[cfg(unix)]
         let server_client = match &discovery_registry {
@@ -719,38 +744,17 @@ pub async fn run(
         None
     };
 
-    // 8. Git repository invalidation watcher (#1008).
-    let git_invalidation_shutdown = if let Some(ref handle) = client_handle {
-        let resolve = Arc::new(TmuxWorkdirResolver::new(Arc::clone(&tmux_for_client)));
-        let watcher = GitInvalidationWatcher::new(
-            handle.clone(),
-            Arc::clone(&tmux_for_client),
-            resolve,
-            config.session_poll_interval_secs,
-        );
-        let shutdown_handle = watcher.shutdown_handle();
-        tokio::spawn(async move {
-            if let Err(e) = watcher.run().await {
-                error!("Git invalidation watcher error: {:#}", e);
-            }
-        });
-        info!("Git invalidation watcher started");
-        Some(shutdown_handle)
-    } else {
-        None
-    };
-
-    // 9. Start network change detector (sends address updates on interface changes).
+    // 8. Start network change detector (sends address updates on interface changes).
     if let Some(ref handle) = client_handle {
         netwatch::spawn_watcher(handle.clone(), config.clone(), port);
     }
 
-    // 10. Wait for shutdown signal (Ctrl+C or SIGTERM)
+    // 9. Wait for shutdown signal (Ctrl+C or SIGTERM)
     info!("Agent is running. Press Ctrl+C to stop.");
     wait_for_shutdown().await?;
     info!("Shutdown signal received, stopping components...");
 
-    // 11. Graceful shutdown of all components
+    // 10. Graceful shutdown of all components
     if let Err(e) = server_handle.shutdown().await {
         error!("Error shutting down agent server: {:#}", e);
     }
@@ -762,11 +766,6 @@ pub async fn run(
     if let Some(ref handle) = watcher_shutdown {
         if let Err(e) = handle.shutdown().await {
             error!("Error shutting down session watcher: {:#}", e);
-        }
-    }
-    if let Some(ref handle) = git_invalidation_shutdown {
-        if let Err(e) = handle.shutdown().await {
-            error!("Error shutting down git invalidation watcher: {:#}", e);
         }
     }
     #[cfg(unix)]
@@ -795,17 +794,38 @@ pub fn compose_providers(
     tmux: Arc<SessionManager>,
     claude_mcp_host: McpHostContext,
     claude_activity: Arc<ClaudeActivityProvider>,
+    git_config: &crate::config::GitConfig,
 ) -> Result<Arc<ExtensionRegistry>> {
-    // #750/#1290. The resolver is what keeps Git and GitHub inside the
-    // Session's own working directory: the client names a session, never a
-    // path. Both providers share the one injected resolver.
-    let workdir: Arc<dyn nession_git::WorkdirResolver> =
-        Arc::new(TmuxWorkdirResolver::new(Arc::clone(&tmux)));
+    // #750/#1290/#4457. The resolver is what keeps Git and GitHub inside the
+    // Session's own authorized execution: the client names a session, never a
+    // path. Both providers share the one injected resolver, which is the only
+    // thing that can see tmux, the Sandbox runtime and the Environment Binding.
     // #4080. Session-addressed providers resolve values through the Session's
     // Environment Binding (explicit overrides) before the Agent baseline. The
-    // Agent owns both halves, so it supplies the one boundary they share.
+    // Agent owns both halves, so it supplies the one boundary they share; the
+    // execution resolver materializes those overrides into its snapshot.
     let session_env: Arc<dyn nession_common::session_env::SessionEnvironment> =
         Arc::new(AgentSessionEnvironment::new(Arc::clone(&tmux)));
+    let execution: Arc<dyn nession_git::ExecutionContextResolver> =
+        Arc::new(crate::git_execution::TmuxExecutionContextResolver::new(
+            Arc::clone(&tmux),
+            Arc::clone(&session_env),
+        ));
+    // #4459. Providers emit closed-enum events; this Agent maps them onto the
+    // canonical metric catalog and optional sink. One adapter for both Git
+    // providers, because both children and requests belong to one capability.
+    let telemetry = Arc::new(crate::git_telemetry::RuntimeGitTelemetry::new());
+    let git_telemetry: Arc<dyn nession_git::telemetry::GitTelemetry> = telemetry.clone();
+    let github_telemetry: Arc<dyn nession_github::telemetry::GithubTelemetry> = telemetry.clone();
+    let git_for_github: Arc<dyn nession_git::telemetry::GitTelemetry> = telemetry;
+    // #4456. One budget for both Git providers: the local provider and the
+    // GitHub hosting context spawn through the same `GitCmd` owner, so they
+    // must account against the same Agent-wide process bound. The manager also
+    // receives the #4459 adapter so admission decisions are observable.
+    let git_execution = nession_git::GitExecutionManager::new_with_telemetry(
+        git_config.execution_limits(),
+        Arc::clone(&git_for_github),
+    );
     let extensions: Vec<Box<dyn AgentExtension>> = vec![
         // #1005. The context is what lets this provider resolve a Session's cwd
         // and whether Claude is running in it — the agent owns session
@@ -816,23 +836,35 @@ pub fn compose_providers(
                 .with_mcp_host(claude_mcp_host)
                 .with_claude_activity(claude_activity),
         ))),
-        Box::new(GitAgentExtension::new(
-            "git",
-            Arc::clone(&workdir),
-            Arc::clone(&session_env),
-        )),
+        // #4457. The provider binds every Git command to the Agent-resolved
+        // execution; a Sandbox execution is refused rather than downgraded to
+        // host Git. #4459 attaches the one capability telemetry adapter, and
+        // #4456 composes it with the Agent-wide execution budget.
+        Box::new(
+            GitAgentExtension::with_execution(
+                "git",
+                Arc::clone(&execution),
+                Arc::clone(&git_execution),
+            )
+            .with_telemetry(git_telemetry),
+        ),
         // #1290. One Git capability, two providers: local Git and the
         // read-only GitHub hosting context. The transport is credential-free
         // at composition; each Session-addressed request selects the
         // credential its Session binding (or the Agent baseline) provides
         // (#4080). An absent credential is an honest unavailable state, not a
-        // startup failure.
-        Box::new(GithubAgentExtension::new(
-            "git",
-            workdir,
-            Arc::new(GithubClient::api_transport()),
-            session_env,
-        )),
+        // startup failure. A Sandbox execution is explicitly unavailable
+        // rather than using host network (#4457).
+        Box::new(
+            GithubAgentExtension::with_execution(
+                "git",
+                execution,
+                Arc::new(GithubClient::api_transport()),
+                session_env,
+                git_execution,
+            )
+            .with_telemetry(git_for_github, github_telemetry),
+        ),
     ];
     // The third argument is the other half of what this runtime serves: the
     // Protocol Units whose handlers are the agent's own methods rather than an
@@ -1101,6 +1133,7 @@ mod tests {
                 "agent-test",
                 Arc::new(SessionManager::new()),
             )),
+            &crate::config::GitConfig::default(),
         )
         .expect("the runtime's own providers must compose");
         let manifest = registry.manifest();
@@ -1129,6 +1162,7 @@ mod tests {
                 "agent-test",
                 Arc::new(SessionManager::new()),
             )),
+            &crate::config::GitConfig::default(),
         )
         .expect("the runtime's own providers must compose");
         let providers = compose_activity_providers(

@@ -59,10 +59,10 @@ impl SessionEnvironment for AgentSessionEnvironment {
     }
 
     fn agent_variable(&self, key: &str) -> Option<String> {
-        // The Agent process environment is the inherited baseline for every
-        // Session this Agent creates. An empty value is returned as-is; the
-        // consumer decides whether empty means "no credential".
-        std::env::var(key).ok()
+        // Read from the Agent's immutable sanitized startup baseline (#4080,
+        // #4800), never a second raw `std::env::var` read. An empty value is
+        // returned as-is; withheld Session runtime controls return `None`.
+        self.tmux.env().baseline().agent_variable(key)
     }
 }
 

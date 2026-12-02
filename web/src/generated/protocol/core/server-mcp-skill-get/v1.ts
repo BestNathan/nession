@@ -87,6 +87,11 @@ export type McpToolCallError = {
  */
 kind: string, 
 /**
+ * A stable bounded reason for an `unsupported` refusal (#4825), e.g.
+ * `tool_contract_incompatible` or `tool_not_advertised`.
+ */
+reason?: string | null, 
+/**
  * The owner's message; never contains a credential.
  */
 message: string, };

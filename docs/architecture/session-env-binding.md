@@ -360,6 +360,107 @@ Any other shell degrades explicitly: Layers A and B still materialize, and the
 observed status is `unsupported_shell` rather than a claim that the current
 shell converged.
 
+### Agent-owned Environment Baseline and Shell Provenance (#4800)
+
+Agent runtime composition owns one immutable `AgentEnvironmentBaseline`
+(`crates/nession-agent/src/tmux/env_baseline.rs`) per startup generation,
+built once in `crates/nession-agent/src/runtime.rs` after Agent identity and
+state-root resolution and before accepting Session creates. CLI foreground,
+background, service, standalone, and restart launches all delegate to this
+single owner; the process environment is never mutated globally.
+
+**Launch classification and nested-launch limitation.** Startup inspects the
+raw launch environment once to classify `CleanHost` vs `ManagedNested` (any
+Nession Session/runtime control or managed adapter path). All known Nession
+controls (`TMUX`, `TMUX_PANE`, `TMUX_TMPDIR`, `NESSION_RUNTIME_*`,
+`NESSION_SESSION_*`, `NESSION_PARENT_SESSION_*`, `NESSON_*`, ambient
+`NESSION_MCP_TOKEN`, managed `ZDOTDIR`/`BASH_ENV`/`ENV`, and generated
+`PROMPT_COMMAND` hooks) are stripped from the sanitized baseline. Arbitrary
+ordinary variables carried into a nested launch cannot be proven to originate
+from a clean host solely from process env; unclassified ambient variables are
+never advertised as verified host defaults. When no trusted durable origin
+exists for a nested launch, configure `[session_env] zsh_origin` explicitly or
+restart the Agent from a clean host environment.
+
+**Typed shell provenance and resolution precedence.** `ZshProvenance` separates:
+
+- `ZshOriginKind`: `DefaultHome` (symbolic; resolves against each Session's
+  final effective target `HOME`, never pins a prior Session's `HOME`),
+  `ExplicitDirectory { path }`, or `Unknown { reason }`.
+- `ZshOriginSource`: `ExplicitAgentConfig`, `CleanHostLaunch`, `AgentRecord`,
+  `LegacyRecovery`, or `Unknown`.
+- `TargetAvailability`: `Available`, `Missing`, `Inaccessible`, `Invalid`, or
+  `NotObserved`.
+
+Resolution precedence (evaluated once per Agent startup generation):
+
+1. Explicit valid Agent config (`[session_env] zsh_origin = "default_home"` or
+   `zsh_origin = "explicit_directory"` with `zsh_zdotdir = "/abs/path"`). An
+   invalid explicit config fails validation or degrades explicitly without
+   silently picking another custom directory.
+2. Positively clean host launch (`CleanHost`): unset/empty `ZDOTDIR` is known
+   `DefaultHome`; a validated absolute non-managed `ZDOTDIR` is
+   `ExplicitDirectory`.
+3. Owner-verified Agent-scoped durable provenance (`~/.nession/agent/env-baseline.json`,
+   mode `0600` inside `0700`, `schema_version = 1`). Stores **non-secret
+   metadata only** (schema version, `agent_id`, `config_scope`, validated
+   `DefaultHome`/`ExplicitDirectory` origin, source, monotonic generation,
+   timestamp) — never raw ordinary ENV or credentials. Symlink escape, corrupt
+   JSON, unsupported schema, or foreign `agent_id`/`config_scope` fail closed.
+   Only clean known origins update the record; degraded/unknown startups never
+   overwrite the last known good record. A verified origin therefore survives
+   parent Session deletion and nested Agent restarts.
+4. One-time bounded legacy recovery (#4605 compatibility) from a parent
+   Session's `binding.json` and inherited `NESSION_RUNTIME_USER_ZDOTDIR` /
+   `NESSON_USER_ZDOTDIR` markers (selecting the first *valid* non-managed path;
+   conflicting candidates become `Unknown`; legacy `zdotdir_origin: null`
+   without `zdotdir_origin_kind` is never guessed as known `DefaultHome`).
+5. `Unknown` with safe `$HOME` fallback and one bounded, value-free Agent-start
+   diagnostic per generation.
+
+**Single environment assembly and restoration boundary.**
+`assemble_session_environment` composes:
+
+```text
+forced TERM/LANG < immutable sanitized AgentEnvironmentBaseline
+  < image defaults & composed PATH prepend
+  --- exact pre_binding_baseline captured here (no second std::env read) ---
+  < explicit Session Binding overlay
+  < RuntimeControls (adapter, identity, fence, Claude, Sandbox — always last)
+```
+
+`AgentSessionEnvironment::agent_variable` (#4080) reads from the same immutable
+baseline. Final effective target `HOME` is resolved after image defaults and
+overlay; for Sandbox image-root compositions, an unmapped host custom `ZDOTDIR`
+outside `/workspace`, `/home`, `/tmp`, `/opt` degrades safely to target `$HOME`
+without expanding mounts or falling back to Native.
+
+**Pre-start tmux delivery, allowed launch versions, and stale-global masking.**
+Session creation calls `TmuxOps::new_session_with_contract`:
+
+| Launch path | Minimum tmux version | Pre-start `-e` & `-r` contract | Fallback behavior |
+|---|---|---|---|
+| Bound Session, Sandbox Session, shell-adapter Session, or explicit ENV overlay | tmux >= 3.0 (`new-session -e` + `set-environment -r`) | `require_prestart_env = true`; required identity, adapter, mask (`-r`), and overlay keys must succeed | Refuses safely before user code; **never** falls back to post-start `send-keys export` |
+| Bare unbound generic Session (no binding, no Sandbox, no adapter, empty overlay) | tmux >= 3.0 preferred; legacy tmux < 3.0 compatibility | Best-effort `-r` masking; `INSTANCE_ID_ENV` still required post-create | Legacy stage-2 fallback runs **only** after proving no session was created by stage 1 (ambiguous stage-1 outcomes refuse retry) |
+
+Stale tmux global canaries (e.g., `NESSION_MCP_TOKEN` when not explicitly bound,
+stale markers/parent keys) are masked via pre-start `/usr/bin/env -u` and
+`tmux set-environment -r` (`-NAME` removal markers) without mutating tmux's
+global environment. Native `TMUX` and `TMUX_PANE` identities assigned by tmux
+are preserved; `TMUX_PANE` is reserved against inheritance and profiles.
+
+**Shell adapter phase parity.** Generated zsh `.zshenv` preserves a user
+`.zshenv` that dynamically changes `ZDOTDIR` via a non-exported
+`__nession_dynamic_user_zdotdir` consulted by `.zprofile`, `.zshrc`, `.zlogin`,
+and `.zlogout` (while still refusing managed targets and installing
+`__nession_env_sync`). Generated bash rcfile carries a non-exported
+`__nession_bashrc_active` reentrancy guard.
+
+**Adjacent ownership boundaries.** `#4711` owns UI/effective-observation
+projection without exposing raw paths/env; `#4601` owns server-scoped Session
+identity/discovery and external servers without adopting env bindings onto
+external Sessions.
+
 ### Original zsh configuration provenance (#4605)
 
 The Agent that composes a Session may itself have been launched from a Nession

@@ -1,6 +1,6 @@
 ---
 name: nession
-description: How Nession Sessions work over MCP — what a Session is, why it survives disconnecting, the agent_id:session_name identity spelling, incarnation and recovery semantics, the five Session Tools with their exact arguments, durable work-context metadata, and reading real tmux state before you create, update or kill anything.
+description: How Nession Sessions work over MCP — what a Session is, why it survives disconnecting, the agent_id:session_name identity spelling, incarnation and recovery semantics, the seven Session Tools with their exact arguments, observing the terminal as text or a native PNG, sending literal input under the ControlLease, durable work-context metadata, and reading real tmux state before you create, update or kill anything.
 ---
 
 # Session
@@ -45,9 +45,9 @@ together with the `agent_id` argument you pass beside it.
 A Session is valid with no Project association. A Project is not a Session type
 and not a parent registry.
 
-## The five Session Tools
+## The seven Session Tools
 
-All five require an explicit, non-empty `agent_id` and never fall back to the MCP
+All seven require an explicit, non-empty `agent_id` and never fall back to the MCP
 host (`references/agent.md`).
 
 | Tool | Arguments | Returns |
@@ -57,12 +57,16 @@ host (`references/agent.md`).
 | `nession_agent_get_session_metadata` | `agent_id`, `name` | `session_id`, `instance_id`, `metadata` |
 | `nession_agent_update_session_metadata` | `agent_id`, `name`, `expected_instance_id`, `expected_revision`, `patch` | `session_id`, `instance_id`, `metadata` |
 | `nession_agent_kill_session` | `agent_id`, `name`, `expected_instance_id` | `name` |
+| `nession_agent_session_capture` | `agent_id`, `name`, `expected_instance_id`, optional `mode` (`text` default, `image`, `both`), optional `history_lines` (0..=2000, text only) | capture snapshot metadata, `text` and/or image descriptor, plus readable text / native image blocks |
+| `nession_agent_session_input` | `agent_id`, `name`, `expected_instance_id`, `actions`, optional `take_control` (default false) | input receipt: `operation_id`, `delivery`, `applied_actions`, `applied_bytes`, optional `control_generation` |
 
 (`crates/nession-mcp/src/tools/nession_agent_list_sessions.rs:39-44,137-144`,
 `…/nession_agent_create_session.rs:24-59`,
 `…/nession_agent_get_session_metadata.rs:23-42`,
 `…/nession_agent_update_session_metadata.rs:25-38`,
-`…/nession_agent_kill_session.rs:25-34`.)
+`…/nession_agent_kill_session.rs:25-34`,
+`…/nession_agent_session_capture.rs:34-50`,
+`…/nession_agent_session_input.rs`.)
 
 `nession_agent_list_sessions` has **no** `force` argument — passing one is
 refused (`…/nession_agent_list_sessions.rs:314-324`). A forced live refresh
@@ -133,6 +137,52 @@ incarnation** with a different `instance_id`. That is why the guarded writes exi
   (`crates/nession-mcp/src/tools/nession_agent_kill_session.rs:7-12`).
 - The same fence guards metadata writes (`references/mcp.md`).
 
+## Observing and driving a live Session
+
+`nession_agent_session_capture` and `nession_agent_session_input` act on the
+Session's **active pane** on the named Agent, fenced by the same
+`expected_instance_id` as kill and metadata writes: a recreated same-name
+Session is a `conflict` and is never read or written by accident.
+
+**Capture is read-only.** It never attaches, resizes or takes the ControlLease,
+so it works with no Web client and does not displace a Controller. `mode` is
+`text` (default), `image` or `both`. The text half is the visible pane with
+ANSI/OSC/DCS/CSI and C0/C1 controls removed, printable Unicode, wide/combining
+characters, box drawing, indentation and physical row breaks preserved; invalid
+UTF-8 is replaced with `U+FFFD`. Only trailing ASCII padding is trimmed. The
+reply carries distinct `screen` and `history` fields; `history_lines` (0..=2000)
+returns bounded scrollback above the screen and is **rejected in image-only
+mode**. The alternate screen reports its displayed content and never mixes main
+history into it.
+
+The image half is a deterministic PNG rendered on the Agent from the same
+styled snapshot: fixed 8×16 cells, a bundled bitmap font and a fixed palette,
+with no browser, X server or GPU. It is a **native MCP image block**, not a
+base64 field; `structuredContent.image` carries only `mime_type`, `width_px`,
+`height_px` and `byte_length`. `missing_glyphs`/`unsupported_styles` disclose
+renderer limits. A renderer failure is an explicit Tool error, never a silent
+text-only success. Bounds: 256 KiB text, 4 million pixels, 2 MiB PNG; an
+oversized visible screen is a limit error, not a crop.
+
+**Input sends literal bytes, not a command.** `actions` is an ordered non-empty
+list of `{type:"text", text}` and `{type:"key", key}`. Text is literal UTF-8: no
+implicit Enter, no shell escaping or interpolation, and embedded CR/LF/ESC or
+other control bytes are refused. The v1 keys are Enter, Escape, Tab, Backspace,
+Delete, arrows, Home, End, PageUp/PageDown, Ctrl+C, Ctrl+L and Ctrl+D. The whole
+batch is validated before the first write (at most 64 actions / 16 KiB).
+
+The call joins the Session's existing writer lane as a scoped participant under
+the ControlLease. If another Controller holds the lease the default receipt is
+`refused`; `take_control=true` uses the canonical acquisition and fences the
+previous holder. It never resizes the grid. Without attached Web clients the
+Agent opens a temporary scoped attachment at the current geometry, writes, and
+releases only its own generation.
+
+Read the receipt, not the intent: `applied` means **written to the PTY**, never
+that a command ran or completed. `partial`/`unknown` mean the proven prefix
+and/or an unproven tail; inspect the Session with capture before any intentional
+retry. Never retry blindly, and never treat an ACK as process success.
+
 ## Creating and annotating
 
 `nession_agent_create_session` creates on the named Agent; optional
@@ -190,17 +240,20 @@ the Session list and metadata before retrying, and never retry blindly
 Read in this tree: `crates/nession-mcp/src/tools/nession_agent_list_sessions.rs`,
 `nession_agent_create_session.rs`, `nession_agent_get_session_metadata.rs`,
 `nession_agent_update_session_metadata.rs`, `nession_agent_kill_session.rs`,
+`nession_agent_session_capture.rs`, `nession_agent_session_input.rs`,
 `env_target.rs`, `crates/nession-mcp/src/pending_mutation.rs`,
 `crates/nession-protocol/src/contracts/session/v1.rs`,
+`crates/nession-agent/src/session/capture/`,
+`crates/nession-agent/src/session/scoped_input.rs`,
 `crates/nession-agent/src/tmux/manager.rs`,
 `crates/nession-agent/src/session/metadata.rs`,
 `crates/nession-server/src/server/handler/server_session_create_v1.rs`,
 `crates/nession-claude-code/src/tools/mod.rs`,
 `docs/architecture/mcp.md`, `docs/architecture/session-tmux-sdk-ownership.md`,
-`docs/design/product-model.md`.
+`docs/design/terminal/multi-client-ownership.md`, `docs/design/product-model.md`.
 
-Verified against workspace version `1.1.0` (`Cargo.toml:23`), newest observed
-release tag `v1.1.0`. The fields listed as absent (`status`, `activity`,
+Verified against workspace version `1.2.0` (`Cargo.toml:23`), newest observed
+release tag `v1.2.0`. The fields listed as absent (`status`, `activity`,
 `attention`) are absent from the MCP Session projection in this build; the Web
 contracts carry more, and `docs/design/product-model.md:130-164` describes the
 broader target model.

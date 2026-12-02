@@ -28,10 +28,10 @@ import {
 } from '@/generated/protocol/git/status/v2';
 import {
   type DiffRequest,
-  type DiffResponse,
   type DiffSourceV2,
   type FileDiff,
 } from '@/generated/protocol/git/diff/v2';
+import { type DiffResponse } from '@/generated/protocol/git/diff/v3';
 import {
   type StageRequest,
   type StageResponse,
@@ -160,14 +160,6 @@ export type GitBranchesOk = Extract<GitBranchesResponse, { state: 'ok' }>;
 export type GitRootOk = Extract<GitRootResponse, { state: 'ok' }>;
 export type GitWorktreesOk = Extract<GitWorktreesResponse, { state: 'ok' }>;
 export type GitPreviewOk = Extract<GitPreviewResponse, { state: 'ok' }>;
-
-/** `agent.git.invalidated` — repository state may be stale (#1008). */
-export interface GitInvalidatedEvent {
-  agent_id: string;
-  session: string;
-  epoch: number;
-  reason?: string;
-}
 
 export function isOk<T extends { state: string }>(
   response: T | GitUnavailable,

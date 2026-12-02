@@ -54,11 +54,11 @@ use nession_protocol::contracts::mcp::v1::{
     McpToolCallPayload, McpToolCallReply, McpToolManifest,
 };
 use nession_protocol::contracts::session::v1::{
-    AgentGitInvalidatedPayload, AgentSessionActivityPayload, AgentSessionUpdatePayload,
-    AgentTerminalResizePayload, ServerSessionCreatePayload, ServerSessionProcessesPayload,
-    ServerSessionSandboxContextPayload, ServerSessionSandboxEnterPayload,
-    ServerSessionSandboxFocusPayload, ServerSessionSandboxImagePreparePayload,
-    ServerSessionSandboxPreflightPayload, ServerSessionSandboxReturnPayload,
+    AgentSessionActivityPayload, AgentSessionUpdatePayload, AgentTerminalResizePayload,
+    ServerSessionCreatePayload, ServerSessionProcessesPayload, ServerSessionSandboxContextPayload,
+    ServerSessionSandboxEnterPayload, ServerSessionSandboxFocusPayload,
+    ServerSessionSandboxImagePreparePayload, ServerSessionSandboxPreflightPayload,
+    ServerSessionSandboxReturnPayload, SessionCapturePayload, SessionInputPayload,
     SessionMetadataPatchPayload, SessionMetadataUpdatePayload, SessionRef,
 };
 use nession_protocol::contracts::workspace::v1::{
@@ -96,6 +96,8 @@ use crate::protocol::core_routes;
 use crate::session::metadata::{
     attach_session_summaries, error_kind_and_detail, SessionMetadataStore,
 };
+use crate::session::registry::SessionRegistry;
+use crate::session::service::SessionService;
 use crate::tmux::env::profiles_from_snapshots;
 use crate::tmux::manager::{InitialSessionMetadata, SessionBindingInput, SessionManager};
 use nession_runtime::lane::KeyedLane;
@@ -265,7 +267,6 @@ pub mod msg_types {
     /// Binding after registration, so the Server's observed cache can be
     /// rebuilt from the runtime that owns it (#170).
     pub const AGENT_SESSION_ENV_BINDING: &str = "server.agent.session-env-binding";
-    pub const AGENT_GIT_INVALIDATED: &str = "server.agent.git-invalidated";
     pub const AGENT_ADDRESS_UPDATE: &str = "server.agent.address-update";
     /// Server asks the agent for its live tmux session list. Used by the web
     /// UI's force-refresh so the server can rebuild its registry from the
@@ -364,6 +365,12 @@ pub struct ServerClient {
     /// Shared with the P2P listener so a direct and a relayed create prepare
     /// identically; `None` in direct constructions (tests).
     session_created: Option<crate::session_created::SharedSessionCreatedHook>,
+    /// The same runtime registry and attach service the P2P listener uses
+    /// (#4860), so an MCP input relayed by the Server writes through the one
+    /// Session writer and ControlLease. `None` in direct constructions that do
+    /// not compose a Session runtime; those commands then refuse explicitly.
+    sessions: Option<Arc<SessionRegistry>>,
+    service: Option<Arc<SessionService>>,
 }
 
 /// The Session identity fields carried by an inventory update (#4601).
@@ -622,23 +629,6 @@ impl ServerClientHandle {
             .send_terminal_resize_at(session_id, incarnation, generation, frame(&msg)?)
     }
 
-    /// Queue a git repository invalidation for the central server to fan out (#1008).
-    pub fn send_git_invalidated(
-        &self,
-        session: &str,
-        epoch: u64,
-        reason: Option<String>,
-    ) -> Result<()> {
-        let payload = AgentGitInvalidatedPayload {
-            agent_id: self.agent_id.clone(),
-            session: session.to_string(),
-            epoch,
-            reason,
-        };
-        let msg = new_message(msg_types::AGENT_GIT_INVALIDATED, payload);
-        self.outbox.send_git_invalidated(session, frame(&msg)?)
-    }
-
     /// Request the client to shut down.
     pub async fn shutdown(&self) -> Result<()> {
         self.shutdown_tx
@@ -806,6 +796,8 @@ impl ServerClient {
             env_store: EnvStore::new(env_root),
             session_publish: Arc::new(Mutex::new(None)),
             session_created: None,
+            sessions: None,
+            service: None,
         }
     }
 
@@ -832,6 +824,22 @@ impl ServerClient {
         hook: crate::session_created::SharedSessionCreatedHook,
     ) -> Self {
         self.session_created = Some(hook);
+        self
+    }
+
+    /// Attach the Session runtime the P2P listener already owns (`#4860`).
+    ///
+    /// Composed by `runtime.rs`: a Server-relayed MCP capture or input must use
+    /// the same registry and attach policy as a direct peer, not a second
+    /// runtime. Without it those commands refuse explicitly instead of opening
+    /// a private path to tmux.
+    pub fn with_session_runtime(
+        mut self,
+        sessions: Arc<SessionRegistry>,
+        service: Arc<SessionService>,
+    ) -> Self {
+        self.sessions = Some(sessions);
+        self.service = Some(service);
         self
     }
 
@@ -5769,6 +5777,99 @@ core_routes!(agent, msg, responses;
                     });
                     responses.send(WsMessage::Text(response.to_string())).await?;
     }
+    "agent.session.capture" => "agent.session.capture" => 1 => Query => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    let parsed = serde_json::from_value::<SessionCapturePayload>(msg.payload.clone());
+                    let (success, error, error_kind, capture) = match parsed {
+                        Ok(payload) => match crate::session::capture::capture(&agent.tmux, &payload).await {
+                            Ok(capture) => (true, None, None, Some(capture)),
+                            Err(error) => {
+                                let (kind, detail) = error_kind_and_detail(&error);
+                                (false, Some(detail), Some(kind.to_string()), None)
+                            }
+                        },
+                        Err(error) => (
+                            false,
+                            Some(format!("invalid session capture request: {error}")),
+                            Some("invalid".to_string()),
+                            None,
+                        ),
+                    };
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": {
+                            "request_id": request_id,
+                            "command": "session.capture",
+                            "success": success,
+                            "error": error,
+                            "error_kind": error_kind,
+                            "capture": capture,
+                        }
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    "agent.session.input" => "agent.session.input" => 1 => Key(session_by_name(&msg.payload)) => {
+                    let request_id = str_field(&msg.payload, "request_id");
+                    let parsed = serde_json::from_value::<SessionInputPayload>(msg.payload.clone());
+                    let (success, error, error_kind, input) = match parsed {
+                        Ok(payload) => match (agent.sessions.as_ref(), agent.service.as_ref()) {
+                            (Some(sessions), Some(service)) => {
+                                match crate::session::scoped_input::send_input(
+                                    &agent.tmux,
+                                    service,
+                                    sessions,
+                                    &payload,
+                                )
+                                .await
+                                {
+                                    Ok(receipt) => {
+                                        // The receipt is the answer, including a refused
+                                        // or unproven delivery; its `error` says why.
+                                        let error = receipt.error.clone();
+                                        let error_kind = receipt.error_kind.clone();
+                                        (true, error, error_kind, Some(receipt))
+                                    }
+                                    Err(error) => {
+                                        let (kind, detail) = error_kind_and_detail(&error);
+                                        (false, Some(detail), Some(kind.to_string()), None)
+                                    }
+                                }
+                            }
+                            _ => (
+                                false,
+                                Some(
+                                    "this Agent was built without the Session runtime needed to \
+                                     type into a Session"
+                                        .to_string(),
+                                ),
+                                Some("unavailable".to_string()),
+                                None,
+                            ),
+                        },
+                        Err(error) => (
+                            false,
+                            Some(format!("invalid session input request: {error}")),
+                            Some("invalid".to_string()),
+                            None,
+                        ),
+                    };
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": {
+                            "request_id": request_id,
+                            "command": "session.input",
+                            "success": success,
+                            "error": error,
+                            "error_kind": error_kind,
+                            "input": input,
+                        }
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
     "agent.session.metadata.get" => "agent.session.metadata.get" => 1 => Key(session_by_name(&msg.payload)) => {
                     let request_id = str_field(&msg.payload, "request_id");
                     let name = str_field(&msg.payload, "name");
@@ -6644,48 +6745,13 @@ core_routes!(agent, msg, responses;
                     let reply = match (agent.mcp_catalog.as_ref(), agent.mcp_tool_context.as_ref()) {
                         (Some(catalog), Some(context)) => {
                             match serde_json::from_value::<McpToolCallPayload>(msg.payload.clone()) {
-                                Ok(call) if call.agent_id == agent.agent_id => {
-                                    let snapshot = catalog.snapshot();
-                                    if !snapshot
-                                        .contributions()
-                                        .iter()
-                                        .any(|tool| tool.name == call.tool)
-                                    {
-                                        McpToolCallReply::failure(
-                                            "not_found",
-                                            format!(
-                                                "this Agent does not advertise contributed Tool `{}`",
-                                                call.tool
-                                            ),
-                                        )
-                                    } else {
-                                        match call.arguments.as_object().cloned() {
-                                            Some(arguments) => {
-                                                match snapshot
-                                                    .call(context, &call.tool, Some(arguments))
-                                                    .await
-                                                {
-                                                    Ok(value) => McpToolCallReply::success(value),
-                                                    Err(error) => McpToolCallReply::failure(
-                                                        error.kind.as_str(),
-                                                        error.message,
-                                                    ),
-                                                }
-                                            }
-                                            None => McpToolCallReply::failure(
-                                                "invalid_argument",
-                                                "`arguments` must be an object",
-                                            ),
-                                        }
-                                    }
-                                }
-                                Ok(call) => McpToolCallReply::failure(
-                                    "invalid_argument",
-                                    format!(
-                                        "this Agent is '{}', not '{}'",
-                                        agent.agent_id, call.agent_id
-                                    ),
-                                ),
+                                Ok(call) => crate::mcp_call::execute_contributed_tool(
+                                    catalog,
+                                    context,
+                                    &agent.agent_id,
+                                    &call,
+                                )
+                                .await,
                                 Err(error) => McpToolCallReply::failure(
                                     "invalid_argument",
                                     format!("the call does not match its contract: {error}"),

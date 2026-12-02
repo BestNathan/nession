@@ -97,6 +97,8 @@ No model-side Git/Bash/network/Issue write access is added.
 
 ## Evidence
 
+Generic PR exact-head Quality aggregate and available Web/Rust/Tooling/Triad observations are collected automatically by the trusted-main Unified Evidence Infrastructure (`scripts/evidence/`, documented in [unified-evidence-infrastructure.md](../../../docs/architecture/unified-evidence-infrastructure.md)) without requiring special Issue prose or SC mapping. Evidence items are read-only facts (`establishes_sc_verdict: false`), never automatic verdicts; visibility of a skipped path-scoped Gate never creates an execution obligation for unrelated source-only SCs.
+
 Evidence must be concrete enough for another reviewer/validator to understand what was proven.
 
 Prefer:

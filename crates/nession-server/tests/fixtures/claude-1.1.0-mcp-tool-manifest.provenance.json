@@ -1,0 +1,18 @@
+{
+  "release": "https://github.com/BestNathan/nession/releases/tag/v1.1.0",
+  "asset": "nession-1.1.0-darwin-arm64.tar.gz",
+  "sha256": "6f3fe78a6a1849088d3ef03f71abe21edc02ff5e7787fa7770ecfd5d1c2723da",
+  "checksum_source": "release asset checksums.txt, verified with shasum -a 256 before extraction",
+  "captured_field": "server.agent.register payload.mcp_tool_manifest",
+  "captured_from": "nession-agent 1.1.0 (darwin arm64) running with an isolated HOME, tmux socket, config and tokens; [mcp] enabled = true",
+  "captured_at": "2026-12-01T13:50:00Z",
+  "tool_names": [
+    "nession_claude_status",
+    "nession_claude_enter",
+    "nession_claude_submit",
+    "nession_claude_list_conversations",
+    "nession_claude_get_conversation",
+    "nession_claude_get_transcript"
+  ],
+  "note": "A stock 1.1.0 Agent advertises no mcp_tool_manifest; the released binary only derives one when its [mcp] host is enabled. The captured manifest is the real registration payload, not a reconstruction."
+}

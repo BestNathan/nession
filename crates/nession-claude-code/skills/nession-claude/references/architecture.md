@@ -95,11 +95,14 @@ never to a default and never to the newest conversation.
 - **Tools**: the five Claude Tools appear in `tools/list` with both an input and
   an output schema. A per-Agent Tool must declare a required top-level
   `agent_id` string; a resource read may declare it optional and must declare
-  its `routing` mode (`resource_search` / `resource_list`). One Tool name means
-  one contract across the fleet, so the Server refuses a manifest whose
-  descriptor differs from another Agent's. A mixed-version fleet therefore keeps
-  the previous valid generation until its Agents agree; upgrade Agents and the
-  Server together.
+  its `routing` mode (`resource_search` / `resource_list`). One Tool name has
+  one approved canonical contract, selected by the source-pinned owner
+  inventory rather than by registration order or Agent version. Each target is
+  evaluated per Tool: unchanged contracts stay usable on every Agent, while a
+  changed contract is `unsupported` (`tool_contract_incompatible`) only on the
+  target that advertises it. A mixed-version fleet therefore keeps working; only
+  the changed Tools require upgrading the Agent you address, and there is no
+  fleet-wide agreement or minimum-version gate.
 - **Skills**: the same provider that contributes the Tools declares **one**
   product Skill, root `nession-claude`, owner `claude-code`, versioned by the
   build that packaged it. Everything the manifest advertises — frontmatter,
@@ -121,14 +124,14 @@ never to a default and never to the newest conversation.
   revisions, so a page cannot silently duplicate or lose an item.
 - **Server-mediated reads**: a Server-attached or Server-routed client reaches
   contributed Tools through the Server's routing; the Server never executes a
-  Session operation itself. A Server cannot receive bundle bytes over the wire —
-  it publishes a capability Skill only when it holds a locally built package
-  that proves byte-identical to what an Agent announced, and otherwise keeps the
-  Tools routed and the core Skill published while logging the refusal. In this
-  build the Server builds that catalog without bundled capability sources, so
-  expect a Server-mounted endpoint to *route* the Claude Tools while this Skill
-  is served by the owning Agent's own endpoint. Discover it rather than assuming
-  it: ask the endpoint you are connected to what it publishes.
+  Session operation itself. The Server publishes a capability Skill only after it
+  has obtained the announced bundle from its owning Agent over the authenticated
+  internal lane (`agent.mcp.skill.fetch`) and re-verified the identity, byte
+  digest, file count, size and package layout; a standalone host obtains the
+  same verified bytes from the Server (`server.mcp.skill.get`). Tool routing is
+  independent of that publication: a bundle the Server cannot fetch or verify
+  keeps the Tools routed and the Skill unpublished. Ask the endpoint you are
+  connected to what it publishes rather than assuming a Skill is present.
 
 ## Boundaries this architecture enforces
 
@@ -148,8 +151,7 @@ never to a default and never to the newest conversation.
 
 ## Provenance and version scope
 
-Repository paths read for this reference (worktree
-`feat-4579-mcp-product-skills`):
+Repository paths read for this reference (per-Agent compatibility in `#4825`):
 
 - `crates/nession-claude-code/src/tools/mod.rs`, `control.rs`,
   `conversation_reader.rs`, `conversation_resource.rs`, `agent_view.rs`,
@@ -157,18 +159,19 @@ Repository paths read for this reference (worktree
   `composer.rs`, `workspace_trust.rs`, `skill_assets.rs`, `plugin.rs`,
   `protocol/mod.rs`,
   `protocol/{conversations,messages,transcript_records,transcript_record}/v1.rs`
-- `crates/nession-agent/src/runtime.rs`, `claude_control.rs`,
+- `crates/nession-agent/src/runtime.rs`, `mcp_call.rs`, `claude_control.rs`,
   `claude_session_context.rs`, `claude_binding.rs`, `server/mcp.rs`,
   `session/activity/claude.rs`
-- `crates/nession-mcp/src/{provider,catalog,distributed,skills,skill_assets,error,service,tool}.rs`,
+- `crates/nession-mcp/src/{provider,catalog,canonical,distributed,skills,skill_assets,error,service,tool}.rs`,
   `crates/nession-mcp/src/tools/mod.rs`,
+  `crates/nession-mcp/catalog/mcp-owner-contracts.v1.json`,
   `crates/nession-protocol/src/contracts/mcp/v1.rs`
-- `crates/nession-server/src/server/{mcp,extension_tools,websocket}.rs`
+- `crates/nession-server/src/server/{mcp,extension_tools,skill_distribution,websocket}.rs`
 - `crates/nession-agent/tests/integration/mcp.rs`
 - `docs/architecture/claude-code-mcp.md`, `docs/architecture/mcp.md`
 
-Verified against the workspace at version `1.1.0` (`Cargo.toml`), whose latest
-release tag is `v1.1.0`. This describes the capability as it exists in this
+Verified against the workspace at version `1.2.0` (`Cargo.toml`), whose latest
+release tag is `v1.2.0`. This describes the capability as it exists in this
 tree: the five Claude Tools, two projected read paths, the internal raw Units
 used by the Web/App inspector, and one product Skill. Anything not in this list
 is not shipped by this capability, whatever later plans say.

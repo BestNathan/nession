@@ -29,6 +29,7 @@ use nession_mcp::provider::{McpToolProvider, ToolProviderError};
 use nession_mcp::skills::{McpSkillContribution, SkillPackageError};
 use nession_mcp::tool::non_empty;
 use nession_mcp::{ToolError, ToolHandler};
+use nession_protocol::contracts::mcp::v1::McpToolDescriptor;
 
 use crate::control::{ClaudeControl, ClaudeSessionTarget};
 use crate::conversation_reader::ClaudeConversationReader;
@@ -61,6 +62,31 @@ pub(crate) fn validate_target(
         agent_id: agent_id.to_string(),
         session_id: session_id.to_string(),
     })
+}
+
+/// Tool names this capability has retired and will never serve again.
+///
+/// `nession_claude_get_transcript` was removed by the `#4767` owner decision:
+/// raw transcript records remain internal Protocol Units and a Web/App
+/// inspector, never an MCP capability. An old Agent that still announces it is
+/// recorded as unsupported, not published or routed (`#4825`).
+pub const RETIRED_TOOL_NAMES: &[&str] = &["nession_claude_get_transcript"];
+
+/// The contracts this build approves for the public catalog (`#4825`).
+///
+/// Derived from exactly the constants and schema types the composed handlers
+/// publish — never a second hand-written schema. The checked-in owner-contract
+/// inventory is generated from this function and a drift test fails when the
+/// two disagree.
+pub fn published_descriptors() -> Vec<McpToolDescriptor> {
+    let provider = crate::skill_assets::CLAUDE_SKILL_OWNER;
+    vec![
+        nession_claude_status::descriptor(provider),
+        nession_claude_enter::descriptor(provider),
+        nession_claude_submit::descriptor(provider),
+        nession_claude_list_conversations::descriptor(provider),
+        nession_claude_get_conversation::descriptor(provider),
+    ]
 }
 
 /// Every Claude control and read Tool, composed explicitly by the owning Agent.
@@ -154,6 +180,32 @@ mod skill_consistency {
             nession_claude_list_conversations::NAME,
             nession_claude_get_conversation::NAME,
         ]
+    }
+
+    /// The checked-in inventory is the source-pinned catalog a Server reads
+    /// (`#4825`). It must be exactly the contracts this build publishes.
+    #[test]
+    fn the_checked_in_owner_inventory_matches_this_build() {
+        let text = include_str!("../../../nession-mcp/catalog/mcp-owner-contracts.v1.json");
+        let document: nession_mcp::OwnerContractsDocument =
+            serde_json::from_str(text).expect("owner inventory JSON");
+        let section = document
+            .owners
+            .iter()
+            .find(|owner| owner.owner_id == crate::skill_assets::CLAUDE_SKILL_OWNER)
+            .expect("the claude-code owner inventory section");
+        assert_eq!(
+            section.tools,
+            published_descriptors(),
+            "regenerate crates/nession-mcp/catalog/mcp-owner-contracts.v1.json"
+        );
+        assert_eq!(
+            section.retired_tools,
+            RETIRED_TOOL_NAMES
+                .iter()
+                .map(|name| (*name).to_string())
+                .collect::<Vec<_>>()
+        );
     }
 
     #[test]

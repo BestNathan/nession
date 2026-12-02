@@ -17,7 +17,7 @@ use rmcp::model::Tool;
 use serde_json::{Map, Value};
 
 use crate::error::ToolError;
-use crate::tool::{ToolContext, ToolHandler};
+use crate::tool::{ToolContext, ToolHandler, ToolReply};
 
 /// Why a registry could not be built.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -40,7 +40,7 @@ pub enum RegistryError {
 /// empty object, `{ "type": "object" }`, and fields that say nothing about
 /// their value) without pretending to re-implement a schema validator in the
 /// Registry.
-fn output_schema_problem(schema: &Map<String, Value>) -> Option<&'static str> {
+pub(crate) fn output_schema_problem(schema: &Map<String, Value>) -> Option<&'static str> {
     if schema.get("type").and_then(Value::as_str) != Some("object") {
         return Some("the schema does not describe an object");
     }
@@ -144,6 +144,19 @@ impl ToolRegistry {
         name: &str,
         arguments: Option<Map<String, Value>>,
     ) -> Result<Value, ToolError> {
+        self.call_reply(context, name, arguments)
+            .await
+            .map(|reply| reply.structured)
+    }
+
+    /// Invoke one registered Tool and keep its full reply, including any
+    /// native content blocks.
+    pub async fn call_reply(
+        &self,
+        context: &ToolContext,
+        name: &str,
+        arguments: Option<Map<String, Value>>,
+    ) -> Result<ToolReply, ToolError> {
         let Some(position) = self.positions.get(name) else {
             return Err(ToolError::invalid_argument(format!(
                 "unknown tool `{name}`"
@@ -154,7 +167,9 @@ impl ToolRegistry {
                 "the Tool registry lost a handler after startup",
             ));
         };
-        handler.call(context, arguments.unwrap_or_default()).await
+        handler
+            .call_reply(context, arguments.unwrap_or_default())
+            .await
     }
 }
 
