@@ -10,8 +10,8 @@
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { loadRegistry, ZONE } from './site-registry/site-registry.mjs';
+import { execCf, listExactRecords } from './configure-cloudflare-site.mjs';
 
-const API = 'https://api.cloudflare.com/client/v4';
 const READABLE = 'readable';
 const DENIED = 'denied';
 const ERROR = 'error';
@@ -95,18 +95,32 @@ export function sanitizeRuleset(result) {
   };
 }
 
-async function getJson(token, path) {
-  const response = await fetch(API + path, {
-    headers: { Authorization: 'Bearer ' + token, Accept: 'application/json' },
-    signal: AbortSignal.timeout(30000)
-  });
-  let body = null;
+// cf's pinned error formatter writes a status and the exact request path
+// to stderr. Unknown, wrapped or ambiguous output is not a proven 404.
+// Only retain status; never publish free-text errors, headers or bodies.
+export function cfErrorStatus(stderr, expectedPath) {
+  const lines = String(stderr ?? '').split(/\r?\n/).map(line =>
+    line.replace(/^[\s|│]+|[\s|│]+$/g, ''));
+  const matched = lines.filter(line =>
+    /^(401 Unauthorized|403 Forbidden|404 Not Found) · HTTP /.test(line));
+  if (matched.length !== 1) return 0;
+  const match = /^(401 Unauthorized|403 Forbidden|404 Not Found) · HTTP (.+)$/.exec(matched[0]);
+  if (!match || match[2] !== expectedPath) return 0;
+  return Number(match[1].slice(0, 3));
+}
+
+export async function readCf(args, token, expectedPath, cfExec = execCf) {
   try {
-    body = await response.json();
-  } catch {
-    body = null;
+    const output = await cfExec(args, token);
+    const result = JSON.parse(output.stdout);
+    if (result === null || typeof result !== 'object') {
+      return summarizeEndpoint(0, null);
+    }
+    return summarizeEndpoint(200, { success: true, result });
+  } catch (error) {
+    const status = cfErrorStatus(error?.stderr, expectedPath);
+    return summarizeEndpoint(status, null);
   }
-  return summarizeEndpoint(response.status, body);
 }
 
 function endpointSummary(endpoint) {
@@ -118,22 +132,31 @@ function endpointSummary(endpoint) {
   };
 }
 
-export async function buildReadback({ token, zoneId, site, sourceSha, gitopsRevision }) {
-  const paths = {
-    ssl_setting: '/zones/' + zoneId + '/settings/ssl',
-    universal_ssl: '/zones/' + zoneId + '/ssl/universal/settings',
-    config_phase: '/zones/' + zoneId + '/rulesets/phases/' + RULESET_PHASES.config + '/entrypoint',
-    origin_phase: '/zones/' + zoneId + '/rulesets/phases/' + RULESET_PHASES.origin + '/entrypoint',
-    page_rules: '/zones/' + zoneId + '/pagerules',
-    dns_record: '/zones/' + zoneId + '/dns_records?name=' + encodeURIComponent(site.hostname)
+export async function buildReadback({ token, zoneId, site, sourceSha, gitopsRevision, cfExec = execCf }) {
+  if (!/^[0-9a-f]{32}$/i.test(zoneId ?? '')) throw new Error('Invalid Cloudflare zone ID');
+  const zone = '/zones/' + zoneId;
+  const commands = {
+    ssl_setting: [['zones', 'settings', 'get', 'ssl'], zone + '/settings/ssl'],
+    universal_ssl: [['ssl', 'universal', 'settings', 'get'], zone + '/ssl/universal/settings'],
+    config_phase: [['rulesets', 'entrypoint', 'get', RULESET_PHASES.config],
+      zone + '/rulesets/phases/' + RULESET_PHASES.config + '/entrypoint'],
+    origin_phase: [['rulesets', 'entrypoint', 'get', RULESET_PHASES.origin],
+      zone + '/rulesets/phases/' + RULESET_PHASES.origin + '/entrypoint'],
+    page_rules: [['page-rules', 'list'], zone + '/pagerules']
   };
   const endpoints = {};
-  for (const [name, path] of Object.entries(paths)) {
-    endpoints[name] = await getJson(token, path);
+  for (const [name, [args, path]] of Object.entries(commands)) {
+    endpoints[name] = await readCf([...args, '--zone', zoneId], token, path, cfExec);
+  }
+  try {
+    const result = await listExactRecords(site, { token, zoneId }, cfExec);
+    endpoints.dns_record = summarizeEndpoint(200, { success: true, result });
+  } catch {
+    endpoints.dns_record = summarizeEndpoint(0, null);
   }
   const dnsResult = endpoints.dns_record.result;
   const record = Array.isArray(dnsResult)
-    ? dnsResult.find(entry => entry?.name === site.hostname) ?? dnsResult[0] ?? null
+    ? dnsResult.find(entry => entry?.name === site.hostname && entry.type === 'A') ?? null
     : null;
   const permissions = Object.fromEntries(
     Object.entries(endpoints).map(([name, endpoint]) => [name, endpoint.permission])
@@ -185,7 +208,8 @@ export async function buildReadback({ token, zoneId, site, sourceSha, gitopsRevi
         ? {
             id: record.id ?? null,
             type: record.type ?? null,
-            content: record.content ?? null,
+            // The proxied origin address is a protected environment secret.
+            content: null,
             proxied: record.proxied ?? null,
             ttl: record.ttl ?? null
           }

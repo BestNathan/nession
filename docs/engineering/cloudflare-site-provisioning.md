@@ -341,3 +341,35 @@ Relevant Cloudflare documentation:
 - https://developers.cloudflare.com/api/resources/ips/methods/list/
 - https://developers.cloudflare.com/api/resources/zones/methods/get/
 - https://developers.cloudflare.com/ssl/edge-certificates/universal-ssl/limitations/
+
+
+## Direct official cf commands (#4868)
+
+The existing DNS and SSL scripts invoke native cf commands directly, without
+a new Provider or Runner framework. GitHub Actions extracts the already published
+cf 1.0.0-rc.2 EROFS toolchain from the immutable GHCR index
+`sha256:fa98b3e8fa0c3e5cfc9edd43c502dea6f911e008f84fbd0901f2abc0e1215a92`
+(#4241). The install step verifies index, amd64 manifest and layer hashes with
+anonymous public registry access and no GitHub package token or Cloudflare credentials. The credential-free
+dry-run contract validates exact methods and zone-scoped paths with the actual
+binary; a synthetic loopback API fixture checks real pagination metadata, HTTP
+403/404 and PATCH output without contacting Cloudflare. No source rebuild or floating package install occurs during hourly plan.
+
+DNS calls use zones get, ips list, dns records list/create/edit/delete. Edit is
+PATCH; delete uses --force only after existing exact-record approval. List uses
+--name-exact, all types and explicit pages; stdout is JSON and stderr result_info
+proves completeness. SSL readback and apply use zone settings, universal SSL,
+page-rules and rulesets entrypoint commands with explicit --zone (the CLI otherwise
+defaults rulesets to account scope). Missing/forbidden status must match the exact
+pinned CLI error format and request path; ambiguity fails closed. The apply script
+checks reviewed current state, re-reads immediately before mutation and verifies
+unrelated rules remain unchanged. A residual external concurrent-writer race
+exists because there is no atomic CAS. The existing receipt records no raw CLI
+errors or origin address. Unknown mutation outcome requires fresh inventory,
+not alternate writer or blind retry. Existing registry, approval, ownership,
+readback and deployment safeguards remain in place.
+
+The legacy Origin CA issuance REST call remains independently retirement-gated;
+its DNS preflight uses cf. AdGuard, native cert-manager and nsible are unchanged.
+Nitops bootstrap migration and protected live readback are separate remaining
+deliverables; do not interpret source-only checks as live proof.

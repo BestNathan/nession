@@ -12,8 +12,11 @@
 // the token.
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { isDeepStrictEqual } from 'node:util';
+import { loadRegistry } from './site-registry/site-registry.mjs';
+import { execCf } from './configure-cloudflare-site.mjs';
+import { readCf, selectPublicSite } from './cloudflare-ssl-readback.mjs';
 
-const API = 'https://api.cloudflare.com/client/v4';
 export const SSL_PHASE = 'http_config_settings';
 export const PLAN_KIND = 'cloudflare-ssl-readback';
 export const RULE_DESCRIPTION = 'Nession #4719 MCP Full (strict)';
@@ -43,8 +46,17 @@ export function mergeRules(existingRules, hostname) {
       JSON.stringify(current.action_parameters ?? null) === JSON.stringify(rule.action_parameters);
     if (same) return { changed: false, rule, rules: existing };
   }
-  const others = existing.filter(entry => entry?.expression !== rule.expression);
-  return { changed: true, rule, rules: [...others, rule] };
+  if (sameExpression.length > 1 ||
+      sameExpression.some(entry => entry.action !== 'set_config' ||
+        Object.keys(entry.action_parameters ?? {}).some(key => key !== 'ssl'))) {
+    throw new Error('ssl-apply: conflicting host rules; refusing to replace other settings');
+  }
+  // Replace the existing rule in place, preserving its identity and other
+  // metadata; append only when there is no exact-host rule.
+  const rules = sameExpression.length === 1
+    ? existing.map(entry => entry === sameExpression[0] ? { ...entry, ...rule } : entry)
+    : [...existing, rule];
+  return { changed: true, rule, rules };
 }
 
 export function validatePlan(readback, { sourceSha, gitopsRevision, hostname }) {
@@ -79,27 +91,19 @@ export function sanitizeRuleset(result) {
   };
 }
 
-async function request(token, method, path, body) {
-  const response = await fetch(API + path, {
-    method,
-    headers: {
-      Authorization: 'Bearer ' + token,
-      Accept: 'application/json',
-      ...(body ? { 'Content-Type': 'application/json' } : {})
-    },
-    body: body ? JSON.stringify(body) : undefined,
-    signal: AbortSignal.timeout(30000)
-  });
-  let payload = null;
-  try {
-    payload = await response.json();
-  } catch {
-    payload = null;
-  }
-  const errors = Array.isArray(payload?.errors)
-    ? payload.errors.map(error => ({ code: error?.code ?? null, message: error?.message ?? null }))
-    : [];
-  return { status: response.status, ok: response.ok && payload?.success !== false, payload, errors };
+// Strip only provider-generated version/timestamp fields when comparing
+// unrelated rules across versions. Keep rule identity, order and all other fields.
+function comparableRule(rule) {
+  const { version, last_updated, ...rest } = rule;
+  return rest;
+}
+
+export function sameUnrelatedRules(before, after, hostname) {
+  const expression = buildRule(hostname).expression;
+  return isDeepStrictEqual(
+    before.filter(rule => rule.expression !== expression).map(comparableRule),
+    after.filter(rule => rule.expression !== expression).map(comparableRule)
+  );
 }
 
 async function main() {
@@ -108,7 +112,7 @@ async function main() {
   const planPath = process.env.SITE_PLAN_RECEIPT ?? '';
   const sourceSha = process.env.SOURCE_SHA ?? '';
   const gitopsRevision = process.env.GITOPS_REVISION ?? '';
-  if (!token || !zoneId) {
+  if (!token || !/^[0-9a-f]{32}$/i.test(zoneId)) {
     console.error('ssl-apply: CLOUDFLARE_API_TOKEN / CLOUDFLARE_ZONE_ID unavailable');
     process.exitCode = 1;
     return;
@@ -119,7 +123,13 @@ async function main() {
     return;
   }
   const readback = JSON.parse(fs.readFileSync(planPath, 'utf8'));
-  const hostname = readback.hostname;
+  const site = selectPublicSite(loadRegistry().registry, process.env.TARGET_ENVIRONMENT,
+    process.env.SITE_SELECTION || readback.site);
+  if (!site || site.id !== readback.site || site.environment !== readback.environment ||
+      readback.zone_id !== zoneId) {
+    throw new Error('ssl-apply: reviewed site/environment/zone identity mismatch');
+  }
+  const hostname = site.hostname;
   const planErrors = validatePlan(readback, { sourceSha, gitopsRevision, hostname });
   if (planErrors.length) {
     console.error('ssl-apply: ' + planErrors.join('; '));
@@ -128,14 +138,21 @@ async function main() {
   }
 
   const phasePath = '/zones/' + zoneId + '/rulesets/phases/' + SSL_PHASE + '/entrypoint';
-  const current = await request(token, 'GET', phasePath);
+  const getPhase = () => readCf(['rulesets', 'entrypoint', 'get', SSL_PHASE,
+    '--zone', zoneId], token, phasePath);
+  const current = await getPhase();
   if (current.status !== 200 && current.status !== 404) {
-    console.error('ssl-apply: read ' + SSL_PHASE + ' failed with HTTP ' + current.status + ' ' + JSON.stringify(current.errors));
-    process.exitCode = 1;
-    return;
+    throw new Error('ssl-apply: configuration phase read failed or is unproven');
   }
-  const existing = current.status === 200 ? current.payload?.result : null;
-  const existingRules = Array.isArray(existing?.rules) ? existing.rules : [];
+  const existing = current.status === 200 ? current.result : null;
+  if (current.status === 200 && (!Array.isArray(existing?.rules) || !existing.id)) {
+    throw new Error('ssl-apply: malformed current ruleset');
+  }
+  if (readback.endpoints?.config_phase?.status !== current.status ||
+      !isDeepStrictEqual(readback.current?.config_phase ?? null, sanitizeRuleset(existing))) {
+    throw new Error('ssl-apply: configuration phase changed since reviewed plan');
+  }
+  const existingRules = existing?.rules ?? [];
   const merged = mergeRules(existingRules, hostname);
   const result = {
     schema_version: 1,
@@ -155,39 +172,38 @@ async function main() {
   if (merged.changed) {
     const body = {
       name: existing?.name ?? 'Nession #4719 Configuration Rules',
-      description: 'Host-scoped Full (strict) for the Nession staging MCP cutover (#4719)',
-      rules: merged.rules
+      description: existing?.description ?? 'Host-scoped Full (strict) for Nession MCP (#4719)',
+      rules: merged.rules.map(comparableRule)
     };
-    const written = await request(token, 'PUT', phasePath, body);
-    if (!written.ok) {
-      console.error('ssl-apply: write ' + SSL_PHASE + ' failed with HTTP ' + written.status + ' ' + JSON.stringify(written.errors));
-      result.errors = written.errors;
-      const out = process.env.SITE_SSL_RESULT_OUT;
-      if (out) fs.writeFileSync(out, JSON.stringify(result, null, 2) + '\n');
-      process.exitCode = 1;
-      return;
+    // Re-read immediately before the one native PUT. Cloudflare does not
+    // provide a compare-and-swap guarantee here; external writers can race.
+    const fresh = await getPhase();
+    if (fresh.status !== current.status || !isDeepStrictEqual(fresh.result, current.result)) {
+      throw new Error('ssl-apply: ruleset changed before write; obtain a new plan');
     }
-    result.after = sanitizeRuleset(written.payload?.result);
+    try {
+      await execCf(['rulesets', 'entrypoint', 'update', SSL_PHASE,
+        '--zone', zoneId, '--body', JSON.stringify(body)], token);
+    } catch {
+      throw new Error('ssl-apply: cf write failed; read fresh state before retrying');
+    }
   } else {
     result.after = sanitizeRuleset(existing);
   }
 
-  const verified = await request(token, 'GET', phasePath);
+  const verified = await getPhase();
   if (verified.status !== 200) {
-    console.error('ssl-apply: verification read failed with HTTP ' + verified.status);
+    console.error('ssl-apply: verification read failed or is unproven');
     result.errors = verified.errors;
     process.exitCode = 1;
     return;
   }
-  const verifiedRules = Array.isArray(verified.payload?.result?.rules) ? verified.payload.result.rules : [];
-  const present = verifiedRules.some(rule =>
-    rule?.expression === 'http.host eq "' + hostname + '"' &&
-    rule?.action === 'set_config' &&
-    rule?.action_parameters?.ssl === 'strict'
-  );
-  result.after = sanitizeRuleset(verified.payload.result);
-  if (!present) {
-    console.error('ssl-apply: verification did not find the host-scoped strict rule');
+  if (!Array.isArray(verified.result?.rules)) throw new Error('ssl-apply: malformed post-write ruleset');
+  const verifiedRules = verified.result.rules;
+  const present = !mergeRules(verifiedRules, hostname).changed;
+  result.after = sanitizeRuleset(verified.result);
+  if (!present || !sameUnrelatedRules(existingRules, verifiedRules, hostname)) {
+    console.error('ssl-apply: verification found a missing strict rule or changed unrelated rules');
     process.exitCode = 1;
     return;
   }
