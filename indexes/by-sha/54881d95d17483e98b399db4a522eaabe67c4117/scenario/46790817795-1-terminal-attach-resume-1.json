@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 46790817795,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "feat/4680-mobile-terminal-scroll-staging",
+    "target_sha": "54881d95d17483e98b399db4a522eaabe67c4117",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/46790817795",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "a2debd8c6fd46d8cd29c1c17cd2488ceb59fbecfeee95815766818b774a50094"
+  },
+  "record": "runs/2026-12-02/46790817795-1/scenario/terminal-attach-resume-1.json",
+  "execution_id": "08b974f2962d3e372243622c59fdfcda5a837aca6b2daeed17779085d786dace"
+}
