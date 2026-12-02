@@ -370,6 +370,45 @@ test.describe('Terminal I/O', () => {
     ).__e2e4872Sent ?? []);
   }
 
+  type RecordedKeydown = {
+    key: string;
+    ctrlKey: boolean;
+    shiftKey: boolean;
+    altKey: boolean;
+    metaKey: boolean;
+    defaultPrevented: boolean;
+  };
+
+  /**
+   * Record keydown events after the page's own handlers have run. A forwarded
+   * Ctrl+D is encoded by xterm, which calls `preventDefault`+`stopPropagation`
+   * (xterm's `cancel`), so it never reaches this bubble listener at all. A
+   * consumed Ctrl+D reaches it with `defaultPrevented === true`. This makes
+   * delivery observable instead of inferring it from "no frame was sent".
+   */
+  async function recordKeydowns(page: import('@playwright/test').Page): Promise<void> {
+    await page.evaluate(() => {
+      const holder = window as typeof window & { __e2e4872Keydowns?: RecordedKeydown[] };
+      holder.__e2e4872Keydowns = [];
+      window.addEventListener('keydown', (event) => {
+        holder.__e2e4872Keydowns!.push({
+          key: event.key,
+          ctrlKey: event.ctrlKey,
+          shiftKey: event.shiftKey,
+          altKey: event.altKey,
+          metaKey: event.metaKey,
+          defaultPrevented: event.defaultPrevented,
+        });
+      });
+    });
+  }
+
+  async function recordedKeydowns(page: import('@playwright/test').Page): Promise<RecordedKeydown[]> {
+    return page.evaluate(() => (
+      window as typeof window & { __e2e4872Keydowns?: RecordedKeydown[] }
+    ).__e2e4872Keydowns ?? []);
+  }
+
   /** Decode every `agent.terminal.input` frame the page sent. */
   function terminalInputBytes(frames: readonly string[]): Buffer[] {
     const inputs: Buffer[] = [];
@@ -412,15 +451,38 @@ test.describe('Terminal I/O', () => {
   ): Promise<void> {
     await waitForInteractiveShell(page);
     await recordSentFrames(page);
+    await recordKeydowns(page);
     const identityBefore = sessionIdentity(sessionName);
 
     if (surface === 'physical') {
-      await page.locator('.xterm-helper-textarea').focus();
+      const textarea = page.locator('.xterm-helper-textarea');
+      await textarea.focus();
+      await expect(textarea).toBeFocused();
       for (let press = 0; press < 3; press += 1) {
         await page.keyboard.press('Control+d');
       }
+      // The three physical Ctrl+D keydowns must reach this page and be
+      // consumed. A pre-fix build lets xterm encode and cancel them, so the
+      // bubble recorder would see none.
+      const chordKeydowns = (await recordedKeydowns(page)).filter(
+        (event) => event.key.toLowerCase() === 'd' && event.ctrlKey &&
+          !event.altKey && !event.metaKey,
+      );
+      expect(chordKeydowns).toHaveLength(3);
+      for (const keydown of chordKeydowns) {
+        expect(keydown.defaultPrevented).toBe(true);
+      }
     } else {
       await openCapsuleCapability(page, 'terminal-keys');
+      // Positive control: a non-consumed chord from the same projection sends
+      // its byte. Without this, a no-op click that never reached sendChord
+      // would also produce "no Ctrl+D frame".
+      await page.getByTestId('terminal-modifier-ctrl').click();
+      await page.getByTestId('chord-letter-C').click();
+      await expect
+        .poll(async () => terminalInputBytes(await sentFrames(page))
+          .some((bytes) => bytes.includes(0x03)), { timeout: 5_000 })
+        .toBe(true);
       for (let press = 0; press < 3; press += 1) {
         await page.getByTestId('terminal-modifier-ctrl').click();
         await page.getByTestId('chord-letter-D').click();

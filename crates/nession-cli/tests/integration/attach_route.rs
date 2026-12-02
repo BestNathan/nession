@@ -1092,6 +1092,36 @@ mod interactive_ctrl_d_pty {
         }
     }
 
+    /// Waits until the pane's foreground command is exactly `expected`.
+    ///
+    /// The CLI's input path can drop a keystroke when remote output wins the
+    /// select (#4695 Phase 1 owns that reader lifetime). Confirming the pane
+    /// actually runs `sleep` before sending Ctrl+C keeps the interrupt
+    /// assertion from passing on a prompt where no foreground process started.
+    async fn wait_for_foreground_command(
+        tmux: &SessionManager,
+        session_name: &str,
+        expected: &str,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let current = tmux
+                .tmux_dep()
+                .ops()
+                .display_message(&format!("={session_name}:"), "#{pane_current_command}")
+                .await
+                .expect("read the pane foreground command");
+            if current == expected {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the isolated pane never ran {expected:?}; its foreground command is {current:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     /// Waits until the CLI has stopped writing to its terminal.
     ///
     /// The attach replays the Session screen and the shell redraws it; until
@@ -1286,12 +1316,19 @@ mod interactive_ctrl_d_pty {
         wait_for_pane(&tmux, &session_name, "Zq4872").await;
 
         // Ctrl+C keeps its documented cancel semantics: it is not part of the
-        // Ctrl+D policy. If the byte were consumed locally instead of
-        // forwarded, the foreground `sleep` would keep running and the next
-        // command could not execute before this wait expires.
+        // Ctrl+D policy. The pane must actually run the foreground `sleep`
+        // before the byte is sent; otherwise a dropped Enter would leave the
+        // shell at its prompt and the later command would prove nothing about
+        // the interrupt. If the byte were consumed locally instead of
+        // forwarded, `sleep` would keep running and the next command could not
+        // execute before this wait expires.
         type_line(&output, &mut writer, "sleep 30").await;
         write_pty(&mut writer, b"\r");
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        wait_for_foreground_command(&tmux, &session_name, "sleep").await;
+        // Let the Enter's prompt redraw drain and the reader's 100ms poll
+        // window expire before the interrupt exists on the input side
+        // (#4695 Phase 1).
+        wait_for_cli_quiet(&output, Duration::from_millis(500)).await;
         write_pty(&mut writer, &[0x03]); // Ctrl+C
         wait_for_pty_output(&output, "^C", "the terminal's interrupt echo").await;
         wait_for_cli_quiet(&output, Duration::from_millis(500)).await;

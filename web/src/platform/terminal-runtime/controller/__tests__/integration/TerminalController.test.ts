@@ -217,19 +217,22 @@ describe('TerminalController', () => {
 
     const textarea = controller.terminal!.element?.querySelector('.xterm-helper-textarea');
     expect(textarea).not.toBeNull();
-    const event = new KeyboardEvent('keydown', {
+    // jsdom reports keyCode 0 unless it is supplied; xterm's keyboard evaluator
+    // is keyCode-driven, so without 68 a pre-fix build would encode nothing and
+    // these no-send/queue assertions could pass vacuously.
+    const ctrlDInit = {
       key: 'd',
       ctrlKey: true,
       bubbles: true,
       cancelable: true,
-    });
+      keyCode: 68,
+      which: 68,
+    } as KeyboardEventInit & { keyCode: number; which: number };
+    const event = new KeyboardEvent('keydown', ctrlDInit);
     textarea!.dispatchEvent(event);
     textarea!.dispatchEvent(new KeyboardEvent('keydown', {
-      key: 'd',
-      ctrlKey: true,
+      ...ctrlDInit,
       repeat: true,
-      bubbles: true,
-      cancelable: true,
     }));
 
     expect(event.defaultPrevented).toBe(true);

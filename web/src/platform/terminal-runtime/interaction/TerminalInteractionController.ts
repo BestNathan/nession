@@ -201,11 +201,11 @@ export interface TerminalInteractionPort {
 /**
  * The interactive Ctrl+D intent the product consumes (#4872).
  *
- * Exactly the plain Control+D chord. Alt/Cmd variants encode different bytes
- * and keep their existing meaning; Shift is not excluded because a terminal
- * cannot distinguish Ctrl+Shift+D from Ctrl+D once both encode to `0x04`, so
- * letting it through would preserve the accidental-EOF path this policy
- * removes. Key repeats are the same chord and are consumed the same way.
+ * Exactly the Control+D chord. Alt/Cmd variants are different chords and keep
+ * their existing meaning. Shift is included deliberately: xterm does not
+ * encode Ctrl+Shift+D as `0x04`, but it is the same physical shortcut, and
+ * letting it fall through would leave the browser's own handling in place.
+ * Key repeats are the same chord and are consumed the same way.
  *
  * This is a *client input-intent* rule. Raw bytes, paste, terminal replies and
  * the explicit programmatic input APIs are not filtered by it.

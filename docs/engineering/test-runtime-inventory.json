@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 16,
-    "entries": 2032,
+    "entries": 2033,
     "references": 1195,
     "unresolved": 0
   },
@@ -985,7 +985,7 @@
       "file": "crates/nession-cli/src/terminal/raw.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 610
+      "line": 612
     },
     {
       "file": "crates/nession-cli/src/update/cache.rs",
@@ -7517,6 +7517,11 @@
     },
     {
       "file": "e2e/acceptance/cases/4860/SC-06/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4872/SC-04/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -18339,7 +18344,7 @@
     },
     {
       "file": "e2e/tests/browser/terminal-io.spec.ts",
-      "line": 396,
+      "line": 435,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -18348,7 +18353,7 @@
     },
     {
       "file": "e2e/tests/browser/terminal-io.spec.ts",
-      "line": 911,
+      "line": 973,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",

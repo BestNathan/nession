@@ -322,6 +322,14 @@ describe('TerminalInteractionController — interactive Ctrl+D policy (#4872)', 
     expect(repeat.defaultPrevented).toBe(true);
 
     expect(pressKey(ctrlD())).toBe(false);
+
+    // Shift+Ctrl+D is the same physical shortcut. xterm would not encode it as
+    // 0x04, but the guard still consumes it so it cannot fall through to the
+    // browser's own handler.
+    const shifted = ctrlD({ shiftKey: true });
+    expect(pressKey(shifted)).toBe(false);
+    expect(shifted.defaultPrevented).toBe(true);
+
     expect(sent).toEqual([]);
     unbind();
   });

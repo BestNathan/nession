@@ -128,8 +128,10 @@ impl Drop for RawTerminal {
 ///
 /// The policy is client-owned and checked before [`key_event_to_bytes`], so the
 /// remote PTY receives no EOF and an accidental repeat cannot end the Session.
-/// It covers the plain Control+D chord only: Alt/Cmd variants encode different
-/// bytes, and Ctrl+C keeps its documented cancel/detach behavior.
+/// It covers the plain Control+D chord only: Alt/Cmd variants are excluded,
+/// and Ctrl+C keeps its documented cancel/detach behavior. Ctrl+Alt+D is also
+/// excluded here; it already encodes to `0x04` through the encoder's Ctrl
+/// branch and that existing byte behavior is preserved.
 ///
 /// The encoder below deliberately still maps Ctrl+D to `0x04`: raw and
 /// programmatic callers (and the eventual converged runtime in #4695) own byte
@@ -379,9 +381,9 @@ impl<T: TerminalTransport> TerminalSession<T> {
     /// Run the forwarding loop. Enters raw mode for the duration of the call
     /// and restores the terminal before returning — including on error.
     ///
-    /// `detach_key` is a key sequence (default `Ctrl-b d`) that triggers a
-    /// graceful detach. When the user presses it, we send no bytes to the
-    /// remote and instead return `Ok(())`.
+    /// `detach_key` is the key event (the CLI passes a single `Ctrl-b`) that
+    /// triggers a graceful detach. When the user presses it, we send no bytes
+    /// to the remote and instead return `Ok(())`.
     pub async fn run(mut self, detach_key: Option<KeyEvent>) -> Result<()> {
         let mut raw = RawTerminal::enter()?;
         let (cols, rows) = RawTerminal::size().unwrap_or((80, 24));
