@@ -1,22 +1,29 @@
 name: E2E / Full Failure Intake
 on:
   workflow_run:
-    workflows: ["E2E / Full Regression"]
+    workflows:
+      - "E2E / Full Regression"
+      # Unprivileged owner/main request. Its completion wakes the privileged
+      # recover job below; the request workflow itself has no Store credential
+      # and no write permission (see e2e-failure-dispatch-request.yml).
+      - "E2E / Failure Dispatch Request"
     types: [completed]
 permissions:
   actions: write
   contents: write
-concurrency:
-  group: acceptance-results-ingest
-  cancel-in-progress: false
+  issues: read
 jobs:
   ingest:
+    concurrency:
+      group: acceptance-results-ingest
+      cancel-in-progress: false
     # Canonical Main Full failures enter #2327 dedup independently of
     # convergence (#3465): periodic schedule, explicit Main manual run, and
     # historical push receipts. The rendered run-name is the REST target
     # evidence (`display_title`, also observed in `name`); it must bind the
     # exact Main source SHA. PR-comment and other-ref dispatches never match.
     if: >-
+      github.event_name == 'workflow_run' &&
       github.repository == 'BestNathan/nession' &&
       github.event.workflow_run.repository.full_name == github.repository &&
       github.event.workflow_run.head_repository.full_name == github.repository &&
@@ -225,53 +232,222 @@ jobs:
           fi
           jq -e '.dispatch_allowed == false and .agent_invocations == 0 and .bug_writes == 0' \
             "$RUNNER_TEMP/full-failure-intake/admission-result.json" >/dev/null
-          echo "Per-ID CAS admission projection published; dispatching one analysis per newly claimed fingerprint." >> "$GITHUB_STEP_SUMMARY"
+          echo "Per-ID CAS admission projection published; the outbox routes every claimed and reconcile-needed outcome through one planner." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Dispatch one analysis per newly claimed fingerprint
+      - name: Run the bounded failure dispatch outbox
         if: steps.classify.outputs.classification == 'test_failure'
         env:
           GH_TOKEN: ${{ github.token }}
-          STORE_PUSH_TOKEN: ${{ steps.agent_store_app.outputs.token }}
           STORE: ${{ github.workspace }}/agent-store-repo
           ADMISSION_RESULT: ${{ runner.temp }}/full-failure-intake/admission-result.json
           SOURCE_RUN_ID: ${{ github.event.workflow_run.id }}
           SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          WAKE_RUN_ID: ${{ github.run_id }}
+          WAKE_ATTEMPT: ${{ github.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          dispatch=trusted/scripts/e2e-failure-analysis-outbox.mjs
+          node trusted/scripts/e2e-failure-analysis-run-inventory.mjs self-test
+          node "$dispatch" self-test
+          status=0
+          node "$dispatch" run \
+            --store "$STORE" --mode ingest \
+            --repo "$GITHUB_REPOSITORY" --ref main \
+            --admission-result "$ADMISSION_RESULT" \
+            --wake-run-id "$WAKE_RUN_ID" --wake-attempt "$WAKE_ATTEMPT" \
+            --limit 20 \
+            --summary-out "$RUNNER_TEMP/full-failure-intake/outbox-summary.json" || status=$?
+          {
+            echo '```json'
+            if [[ -f "$RUNNER_TEMP/full-failure-intake/outbox-summary.json" ]]; then
+              jq '{partial_failure, counts, outcomes: [.outcomes[] | {fingerprint, result, reason, run_id, run_attempt}]}' \
+                "$RUNNER_TEMP/full-failure-intake/outbox-summary.json"
+            else
+              echo '{"error":"outbox summary was not written"}'
+            fi
+            echo '```'
+            echo "Dispatch outbox drained; ambiguous or partial outcomes remain fenced as reconcile and are never retried without a complete inventory."
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
+      - name: Upload the dispatch audit
+        if: always() && steps.classify.outputs.classification == 'test_failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-failure-dispatch-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/full-failure-intake/outbox-summary.json
+          if-no-files-found: warn
+          retention-days: 30
+
+  recover:
+    # The unprivileged owner/main request workflow has no Store credential.
+    # This trusted-main job re-reads the completed request Run over REST,
+    # verifies its exact identity and bounded title, and only then mints the
+    # scoped App token. `inventory` never mutates the Store; `redrive` is
+    # bounded by the attested request and never re-runs Full.
+    if: >-
+      github.event_name == 'workflow_run' &&
+      github.repository == 'BestNathan/nession' &&
+      github.event.workflow_run.repository.full_name == github.repository &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.path == '.github/workflows/e2e-failure-dispatch-request.yml' &&
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.status == 'completed' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'BestNathan'
+    concurrency:
+      group: e2e-failure-dispatch-recover
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Checkout trusted Main intake code only
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: trusted
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify the dispatch and inventory contracts
+        run: |
+          set -euo pipefail
+          node trusted/scripts/e2e-failure-analysis-run-inventory.mjs self-test
+          node trusted/scripts/e2e-failure-analysis-outbox.mjs self-test
+      - name: Authenticate the owner/main request and parse its bounded title
+        id: request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REQUEST_RUN_ID: ${{ github.event.workflow_run.id }}
+          REQUEST_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_json="$RUNNER_TEMP/e2e-failure-dispatch-request.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$REQUEST_RUN_ID" > "$run_json"
+          jq -e --arg repo "$GITHUB_REPOSITORY" --argjson id "$REQUEST_RUN_ID" --argjson attempt "$REQUEST_ATTEMPT" '
+            .id == $id and .run_attempt == $attempt and
+            .path == ".github/workflows/e2e-failure-dispatch-request.yml" and
+            .event == "workflow_dispatch" and
+            .head_branch == "main" and
+            .repository.full_name == $repo and
+            .head_repository.full_name == $repo and
+            .status == "completed" and
+            .conclusion == "success" and
+            .actor.login == "BestNathan"
+          ' "$run_json" >/dev/null
+          title="$(jq -er '.display_title' "$run_json")"
+          pattern='^E2E Failure Dispatch Request mode=(inventory|redrive);limit=([1-9][0-9]?);fingerprint=(e2e1:[a-f0-9]{64})?;reason=([A-Za-z0-9 .,_:/#-]{0,100})$'
+          [[ "$title" =~ $pattern ]] || {
+            echo "::error::request Run title is not a recognized bounded request" >&2; exit 1; }
+          mode="${BASH_REMATCH[1]}"
+          request_limit="${BASH_REMATCH[2]}"
+          fingerprint="${BASH_REMATCH[3]}"
+          requested_reason="${BASH_REMATCH[4]}"
+          if (( request_limit > 20 )); then
+            echo "::error::request limit must be 1-20" >&2; exit 1
+          fi
+          if [[ "$mode" == "redrive" ]] && (( ${#requested_reason} < 8 )); then
+            echo "::error::redrive request requires an authorization reason" >&2; exit 1
+          fi
+          request_actor="$(jq -er '.actor.login' "$run_json")"
+          reason="manual request ${REQUEST_RUN_ID}/${REQUEST_ATTEMPT} by ${request_actor}: ${requested_reason}"
+          {
+            echo "mode=$mode"
+            echo "fingerprint=$fingerprint"
+            echo "limit=$request_limit"
+            echo "reason=$reason"
+          } >> "$GITHUB_OUTPUT"
+      - name: Mint scoped App token for the authoritative Store
+        id: store_app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.RUN_STORE_WRITER_APP_ID }}
+          private-key: ${{ secrets.RUN_STORE_WRITER_APP_PRIVATE_KEY }}
+          repositories: nession
+          permission-contents: write
+      - name: Fetch the authoritative agent-store
+        env:
+          STORE_PUSH_TOKEN: ${{ steps.store_app.outputs.token }}
         shell: bash
         run: |
           set -euo pipefail
           [[ -n "$STORE_PUSH_TOKEN" ]]
-          dispatch=trusted/scripts/e2e-failure-analysis-dispatch.mjs
-          gh run list --repo "$GITHUB_REPOSITORY" --workflow agent-e2e-failure-analysis.yml             --limit 20 --json databaseId,attempt,displayTitle,event,status             > "$RUNNER_TEMP/analysis-runs.json"
-          while IFS= read -r fingerprint; do
-            [[ -n "$fingerprint" ]] || continue
-            node "$dispatch" plan "$STORE" "$fingerprint" "$RUNNER_TEMP/plan.json"
-            action="$(jq -r .action "$RUNNER_TEMP/plan.json")"
-            if [[ "$action" == RECONCILE ]]; then
-              node "$dispatch" reconcile "$STORE" "$fingerprint"                 "$RUNNER_TEMP/analysis-runs.json" "$RUNNER_TEMP/plan.json"
-              action="$(jq -r .action "$RUNNER_TEMP/plan.json")"
+          mkdir agent-store-repo
+          git -C agent-store-repo init
+          git -C agent-store-repo remote add origin "https://x-access-token:$STORE_PUSH_TOKEN@github.com/$GITHUB_REPOSITORY.git"
+          git -C agent-store-repo fetch --depth=1 origin agent-store
+          git -C agent-store-repo checkout -B agent-store FETCH_HEAD
+      - name: Read the authoritative outbox inventory
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STORE: ${{ github.workspace }}/agent-store-repo
+          MODE: ${{ steps.request.outputs.mode }}
+          INPUT_FINGERPRINT: ${{ steps.request.outputs.fingerprint }}
+          INPUT_LIMIT: ${{ steps.request.outputs.limit }}
+          WAKE_RUN_ID: ${{ github.run_id }}
+          WAKE_ATTEMPT: ${{ github.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--store "$STORE" --mode inventory --repo "$GITHUB_REPOSITORY" --ref main
+            --wake-run-id "$WAKE_RUN_ID" --wake-attempt "$WAKE_ATTEMPT")
+          [[ -z "$INPUT_FINGERPRINT" ]] || args+=(--fingerprint "$INPUT_FINGERPRINT")
+          args+=(--summary-out "$RUNNER_TEMP/outbox-inventory.json")
+          status=0
+          node trusted/scripts/e2e-failure-analysis-outbox.mjs run "${args[@]}" || status=$?
+          {
+            echo '```json'
+            if [[ -f "$RUNNER_TEMP/outbox-inventory.json" ]]; then
+              jq '{store_head, run_inventory, entries: [.entries[] | {fingerprint, analysis_id, status, head_version, lease_expires_at, lease_expired, dispatch_intent, dispatch_run, bug_issue, decision, matching_runs}]}' \
+                "$RUNNER_TEMP/outbox-inventory.json"
+            else
+              echo '{"error":"inventory summary was not written"}'
             fi
-            case "$action" in
-              DISPATCH)
-                analysis_id="$(jq -r .analysis_id "$RUNNER_TEMP/plan.json")"
-                request="$(jq -c .request "$RUNNER_TEMP/plan.json")"
-                echo "Dispatching analysis ${analysis_id} for ${fingerprint}"
-                gh workflow run agent-e2e-failure-analysis.yml --ref main                   -f analysis_id="$analysis_id" -f request_json="$request"
-                # A dispatch POST has no response body. Fence redelivery until a
-                # downstream run search proves whether it landed.
-                node "$dispatch" ambiguous "$STORE" "$fingerprint" > /dev/null
-                ;;
-              ADOPT)
-                node "$dispatch" record "$STORE" "$fingerprint"                   "$(jq -r .run_id "$RUNNER_TEMP/plan.json")"                   "$(jq -r .run_attempt "$RUNNER_TEMP/plan.json")" > /dev/null
-                ;;
-              *)
-                echo "No dispatch for ${fingerprint}: ${action}"
-                ;;
-            esac
-          done < <(jq -r '.outcomes[] | select(.status=="ANALYSIS_CLAIMED") | .fingerprint' "$ADMISSION_RESULT")
-          git -C "$STORE" add -A
-          node trusted/scripts/run-store-integrity.mjs staged agent-store "$STORE"
-          if ! git -C "$STORE" diff --cached --quiet; then
-            git -C "$STORE" -c user.name=nession-store-writer               -c user.email=nession-store-writer@users.noreply.github.com               commit -m "e2e: record failure analysis dispatch intents $SOURCE_RUN_ID attempt $SOURCE_ATTEMPT"
-            node trusted/scripts/run-store-cas-push.mjs agent-store "$STORE"
-          fi
-          echo "Dispatch outbox drained; ambiguous POSTs remain fenced as reconcile until a run search proves the outcome." >> "$GITHUB_STEP_SUMMARY"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Run the bounded authorized redrive
+        if: steps.request.outputs.mode == 'redrive'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          STORE: ${{ github.workspace }}/agent-store-repo
+          INPUT_FINGERPRINT: ${{ steps.request.outputs.fingerprint }}
+          INPUT_REASON: ${{ steps.request.outputs.reason }}
+          INPUT_LIMIT: ${{ steps.request.outputs.limit }}
+          WAKE_RUN_ID: ${{ github.run_id }}
+          WAKE_ATTEMPT: ${{ github.run_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--store "$STORE" --mode redrive --repo "$GITHUB_REPOSITORY" --ref main
+            --reason "$INPUT_REASON" --limit "$INPUT_LIMIT"
+            --wake-run-id "$WAKE_RUN_ID" --wake-attempt "$WAKE_ATTEMPT"
+            --summary-out "$RUNNER_TEMP/outbox-recovery.json")
+          [[ -z "$INPUT_FINGERPRINT" ]] || args+=(--fingerprint "$INPUT_FINGERPRINT")
+          status=0
+          node trusted/scripts/e2e-failure-analysis-outbox.mjs run "${args[@]}" || status=$?
+          {
+            echo '```json'
+            if [[ -f "$RUNNER_TEMP/outbox-recovery.json" ]]; then
+              jq '{partial_failure, counts, outcomes: [.outcomes[] | {fingerprint, analysis_id, result, reason, run_id, run_attempt, next_eligible_at}]}' \
+                "$RUNNER_TEMP/outbox-recovery.json"
+            else
+              echo '{"error":"recovery summary was not written"}'
+            fi
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+      - name: Upload the inventory and recovery audit
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-failure-outbox-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/outbox-inventory.json
+            ${{ runner.temp }}/outbox-recovery.json
+          if-no-files-found: warn
+          retention-days: 30
