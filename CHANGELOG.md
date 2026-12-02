@@ -1339,3 +1339,9 @@
 - Categories: app, files, media, ownership, presentation, protocol, safety, web
 - Reason: Clarify the effective Agent file access policy for #4869: the file root is a browse anchor, absolute/.. /outside-root symlinks are intentionally resolved, agent_id routes answers rather than isolating filesystems, and read-only agent.directory.list is immediate-children only with explicit bounds and no permission widening, at PR #4901 head d1ca2b7be
 - Source: https://github.com/BestNathan/nession/issues/4869
+## 2026-12-02T15:31:59Z | update | Web terminal emulator engine and component ownership
+- Path: topics/terminal/web-terminal-emulator-engine-and-component-ownership.md
+- Topic: terminal
+- Categories: architecture, ownership, terminal, web
+- Reason: Reconcile the #4872 interactive Ctrl+D policy with #4695 SC-01 (only the plain Control+D chord carved out; remaining forwarding and reader-lifetime contract retained) and #4860 (explicit key action remains programmatic 0x04), and cite the canonical terminal docs at PR #4897 head 1c51ad15e plus the executable public Pages readback Case
+- Source: https://github.com/BestNathan/nession/issues/4872
