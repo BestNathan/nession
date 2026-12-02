@@ -1494,8 +1494,11 @@ pub struct SessionCaptureText {
 pub struct SessionCaptureImage {
     /// Always `image/png` in this version.
     pub mime_type: String,
+    /// The rendered image's width in pixels.
     pub width_px: u32,
+    /// The rendered image's height in pixels.
     pub height_px: u32,
+    /// The encoded PNG's byte length.
     pub byte_length: u64,
     /// Glyphs the deterministic renderer had no bitmap for. They are rendered
     /// with a visible fallback and counted here rather than silently dropped.
@@ -1524,15 +1527,22 @@ pub struct SessionCaptureResponse {
     pub snapshot_id: String,
     /// RFC 3339 UTC timestamp of the capture.
     pub captured_at: String,
+    /// Which halves this snapshot carries.
     pub mode: SessionCaptureMode,
+    /// The visible pane's height in terminal rows.
     pub rows: u16,
+    /// The visible pane's width in terminal columns.
     pub cols: u16,
+    /// The cursor position and whether it belongs to this snapshot.
     pub cursor: SessionCaptureCursor,
+    /// How many history rows the reply actually carries.
     pub history_lines_returned: u32,
     /// True when more history existed above the returned window.
     pub history_truncated: bool,
+    /// The normalized text half, when requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<SessionCaptureText>,
+    /// The rendered image half, when requested.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<SessionCaptureImage>,
 }
@@ -1574,11 +1584,15 @@ pub struct ClientSessionCapturePayload {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebSessionCaptureResponse {
+    /// Whether the Server delivered a capture.
     pub success: bool,
+    /// Why the call failed, when it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The stable machine-readable classification of `error`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_kind: Option<String>,
+    /// The Agent's snapshot, when the capture succeeded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture: Option<SessionCaptureResponse>,
 }
@@ -1684,19 +1698,25 @@ pub enum SessionInputDelivery {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionInputResponse {
+    /// The Session's display name, as the caller addressed it.
     pub name: String,
+    /// The durable tmux incarnation the batch was checked against.
     pub instance_id: String,
     /// Opaque identity of this input batch.
     pub operation_id: String,
+    /// How much of the batch reached the existing PTY.
     pub delivery: SessionInputDelivery,
+    /// Actions whose write returned as applied to the PTY.
     pub applied_actions: u32,
     /// Bytes proven written to the PTY for the applied prefix.
     pub applied_bytes: u64,
     /// The ControlLease generation this batch used, when one was established.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_generation: Option<u64>,
+    /// Why the delivery was not fully applied, when it was not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The stable machine-readable classification of `error`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_kind: Option<String>,
 }
@@ -1706,11 +1726,15 @@ pub struct SessionInputResponse {
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WebSessionInputResponse {
+    /// Whether the Server delivered an input receipt (not necessarily applied).
     pub success: bool,
+    /// Why the call failed, when it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The stable machine-readable classification of `error`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error_kind: Option<String>,
+    /// The Agent's delivery receipt, when the call reached it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub input: Option<SessionInputResponse>,
 }

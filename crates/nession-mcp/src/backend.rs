@@ -35,7 +35,8 @@ use nession_protocol::contracts::session::v1::{
     ClientSessionCreatePayload, ClientSessionCreateResponsePayload,
     ClientSessionEnvBindingGetPayload, ClientSessionEnvBindingReapplyPayload,
     ClientSessionEnvBindingResponsePayload, ClientSessionEnvBindingSetPayload,
-    SessionInitialMetadata, SessionKillResponse, SessionMetadataPatchPayload,
+    SessionCapturePayload, SessionCaptureResponse, SessionInitialMetadata, SessionInputPayload,
+    SessionInputResponse, SessionKillResponse, SessionMetadataPatchPayload,
     SessionMetadataResponse, SessionRef, WebSessionsListResponse,
 };
 use serde_json::{Map, Value};
@@ -202,6 +203,37 @@ pub trait NodeBackend: Send + Sync {
         name: &str,
         expected_instance_id: &str,
     ) -> Result<SessionKillResponse, ToolError>;
+
+    /// `nession_agent_session_capture` (#4860).
+    ///
+    /// The Agent that owns the Session resolves the durable incarnation, reads
+    /// the active pane and derives text/image from one snapshot. A host that
+    /// cannot reach any Agent answers with an explicit refusal rather than a
+    /// local tmux read.
+    async fn capture_session(
+        &self,
+        _agent_id: &str,
+        _request: SessionCapturePayload,
+    ) -> Result<SessionCaptureResponse, ToolError> {
+        Err(ToolError::unavailable(
+            "this MCP host cannot capture a Session on the named Agent",
+        ))
+    }
+
+    /// `nession_agent_session_input` (#4860).
+    ///
+    /// The Agent validates the batch and writes through the Session runtime
+    /// under the ControlLease. The default refuses; a host never falls back to
+    /// a local `send-keys` path.
+    async fn input_session(
+        &self,
+        _agent_id: &str,
+        _request: SessionInputPayload,
+    ) -> Result<SessionInputResponse, ToolError> {
+        Err(ToolError::unavailable(
+            "this MCP host cannot type into a Session on the named Agent",
+        ))
+    }
 
     /// `nession_agent_get_session_metadata` (#4007).
     ///

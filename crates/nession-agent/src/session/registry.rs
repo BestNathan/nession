@@ -437,21 +437,29 @@ impl SessionRegistry {
     ///
     /// Releases the lease only when this batch acquired it **and** the
     /// generation is still the one it took; a takeover that superseded it is
-    /// never restored. The attachment is returned when no peer and no
-    /// participant remains, so the caller closes it outside every lock.
-    pub(crate) async fn end_scoped(&self, lease: ScopedLease) -> Option<AttachedSession> {
+    /// never restored. A temporary attachment this release leaves empty is
+    /// closed here, outside every lock.
+    pub(crate) async fn end_scoped(&self, lease: &ScopedLease) {
+        let session_name = lease.session_name.clone();
         let finish = self.finish_scoped(lease);
         deliver_control_notice(finish.notice).await;
-        finish.removed
+        if let Some(removed) = finish.removed {
+            if let Err(error) = close(&removed.backend).await {
+                tracing::warn!(
+                    "terminal session {session_name}: failed to close the scoped attachment: {error:#}"
+                );
+            }
+        }
     }
 
     /// Cancellation-safe cleanup used by the batch's drop guard.
     ///
     /// The registry state is restored synchronously; a control-change notice
-    /// is delivered on a spawned task when a runtime exists. Any attachment
-    /// this leaves empty is dropped here, and each backend's own `Drop` is the
-    /// documented last-resort detach.
-    pub(crate) fn abandon_scoped(&self, lease: ScopedLease) {
+    /// and the close of an attachment this release leaves empty are delivered
+    /// on spawned tasks when a runtime exists. Without one, each backend's own
+    /// `Drop` is the documented last-resort detach.
+    pub(crate) fn abandon_scoped(&self, lease: &ScopedLease) {
+        let session_name = lease.session_name.clone();
         let finish = self.finish_scoped(lease);
         if let Some((peers, changed)) = finish.notice {
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
@@ -460,10 +468,22 @@ impl SessionRegistry {
                 });
             }
         }
-        drop(finish.removed);
+        if let Some(removed) = finish.removed {
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    if let Err(error) = close(&removed.backend).await {
+                        tracing::warn!(
+                            "terminal session {session_name}: failed to close the abandoned scoped attachment: {error:#}"
+                        );
+                    }
+                });
+            } else {
+                drop(removed);
+            }
+        }
     }
 
-    fn finish_scoped(&self, lease: ScopedLease) -> ScopedFinish {
+    fn finish_scoped(&self, lease: &ScopedLease) -> ScopedFinish {
         let (removed, notice) = {
             let mut guard = self.lock();
             let Some(session) = guard.get_mut(&lease.session_name) else {

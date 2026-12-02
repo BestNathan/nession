@@ -25,20 +25,15 @@
 use unicode_width::UnicodeWidthChar;
 
 /// A terminal colour as the capture needs to reproduce it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(crate) enum Color {
     /// The terminal's own default.
+    #[default]
     Default,
     /// Palette index 0–255.
     Indexed(u8),
     /// 24-bit RGB.
     Rgb(u8, u8, u8),
-}
-
-impl Default for Color {
-    fn default() -> Self {
-        Self::Default
-    }
 }
 
 /// The attributes that survive to a Snapshot cell.
@@ -232,10 +227,8 @@ fn consume_string(chars: &mut std::iter::Peekable<std::str::Chars<'_>>, terminat
         if next == terminator {
             // An ESC terminator is the two-byte ST (`ESC \`); the backslash
             // itself is part of the sequence.
-            if terminator == '\u{1b}' {
-                if chars.peek() == Some(&'\\') {
-                    chars.next();
-                }
+            if terminator == '\u{1b}' && chars.peek() == Some(&'\\') {
+                chars.next();
             }
             return;
         }
@@ -255,8 +248,7 @@ fn apply_sgr(style: &mut Style, params: &str) {
         .filter_map(|part| part.parse::<u16>().ok())
         .collect();
     let mut index = 0;
-    while index < numbers.len() {
-        let value = numbers[index];
+    while let Some(&value) = numbers.get(index) {
         index += 1;
         match value {
             0 => *style = Style::default(),
@@ -276,12 +268,14 @@ fn apply_sgr(style: &mut Style, params: &str) {
             27 => style.reverse = false,
             28 => style.hidden = false,
             29 => style.strikethrough = false,
-            30..=37 => style.fg = Color::Indexed((value - 30) as u8),
+            // The match arms bound every palette value to 0..=15, so these
+            // conversions cannot truncate; the fallback keeps the parser total.
+            30..=37 => style.fg = Color::Indexed(u8::try_from(value - 30).unwrap_or(0)),
             39 => style.fg = Color::Default,
-            40..=47 => style.bg = Color::Indexed((value - 40) as u8),
+            40..=47 => style.bg = Color::Indexed(u8::try_from(value - 40).unwrap_or(0)),
             49 => style.bg = Color::Default,
-            90..=97 => style.fg = Color::Indexed((value - 90 + 8) as u8),
-            100..=107 => style.bg = Color::Indexed((value - 100 + 8) as u8),
+            90..=97 => style.fg = Color::Indexed(u8::try_from(value - 90 + 8).unwrap_or(0)),
+            100..=107 => style.bg = Color::Indexed(u8::try_from(value - 100 + 8).unwrap_or(0)),
             38 | 48 => {
                 let Some(&kind) = numbers.get(index) else {
                     continue;

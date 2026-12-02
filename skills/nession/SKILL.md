@@ -69,7 +69,7 @@ never claim a capability that is not advertised.
 | Configure an Agent or Server; choose between config file and env vars | `references/configuration.md` |
 | Deploy with Docker/Compose or Kubernetes; TLS, ports, auth prerequisites | `references/deployment.md` |
 | Discover Agents, read their real state, act on one explicitly | `references/agent.md` |
-| Create, inspect, resume or stop a Session; understand durability | `references/session.md` |
+| Create, inspect, resume, observe or drive a Session; understand durability | `references/session.md` |
 | Understand what a Project is (and is not) | `references/project.md` |
 | Inspect or bind an environment; Base/Toolchain/EROFS/Sandbox limits | `references/environment.md` |
 | Connect over MCP; discover Tools and Skills; interpret results | `references/mcp.md` |

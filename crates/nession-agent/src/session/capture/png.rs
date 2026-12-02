@@ -65,7 +65,22 @@ const PALETTE: [Rgb; 16] = [
 ];
 
 fn palette(index: u8) -> Rgb {
-    PALETTE[usize::from(index) % PALETTE.len()]
+    PALETTE
+        .get(usize::from(index) % PALETTE.len())
+        .copied()
+        .unwrap_or(DEFAULT_FG)
+}
+
+/// The six levels of the 6×6×6 colour cube, indexed by step 0..=5.
+fn cube_level(step: u8) -> u8 {
+    match step {
+        0 => 0,
+        1 => 95,
+        2 => 135,
+        3 => 175,
+        4 => 215,
+        _ => 255,
+    }
 }
 
 fn indexed_256(index: u8) -> Rgb {
@@ -73,11 +88,11 @@ fn indexed_256(index: u8) -> Rgb {
         0..=15 => palette(index),
         16..=231 => {
             let n = index - 16;
-            let steps = [0u8, 95, 135, 175, 215, 255];
-            let r = steps[usize::from(n / 36)];
-            let g = steps[usize::from((n % 36) / 6)];
-            let b = steps[usize::from(n % 6)];
-            (r, g, b)
+            (
+                cube_level(n / 36),
+                cube_level((n % 36) / 6),
+                cube_level(n % 6),
+            )
         }
         232..=255 => {
             let level = 8 + (index - 232) * 10;
@@ -140,15 +155,16 @@ pub(crate) fn render(
         usize::from(cols)
     ];
 
-    for row_index in 0..usize::from(rows) {
+    for row_index in 0..rows {
         let cells = screen
-            .get(row_index)
+            .get(usize::from(row_index))
             .map(|row| row.padded(cols))
             .unwrap_or_else(|| blank_cells.clone());
-        let mut column = 0usize;
+        let row_y = u32::from(row_index) * CELL_HEIGHT_PX;
+        let mut column = 0u32;
         for cell in cells {
-            let cell_width = usize::from(cell.width.max(1));
-            if column + cell_width > usize::from(cols) {
+            let cell_width = u32::from(cell.width.max(1));
+            if column + cell_width > u32::from(cols) {
                 // tmux never places a wide glyph in the last column without
                 // the room for it; truncating such a cell keeps the image
                 // geometry exact instead of overflowing the grid.
@@ -171,9 +187,9 @@ pub(crate) fn render(
             fill_rect(
                 &mut pixels,
                 width_px,
-                column as u32 * CELL_WIDTH_PX,
-                row_index as u32 * CELL_HEIGHT_PX,
-                cell_width as u32 * CELL_WIDTH_PX,
+                column * CELL_WIDTH_PX,
+                row_y,
+                cell_width * CELL_WIDTH_PX,
                 CELL_HEIGHT_PX,
                 bg,
             );
@@ -184,10 +200,10 @@ pub(crate) fn render(
                         Some(bitmap) => draw_glyph(
                             &mut pixels,
                             width_px,
-                            column as u32 * CELL_WIDTH_PX,
-                            row_index as u32 * CELL_HEIGHT_PX,
-                            cell_width as u32,
-                            &bitmap,
+                            column * CELL_WIDTH_PX,
+                            row_y,
+                            cell_width,
+                            bitmap,
                             fg,
                         ),
                         None => {
@@ -196,10 +212,10 @@ pub(crate) fn render(
                                 draw_glyph(
                                     &mut pixels,
                                     width_px,
-                                    column as u32 * CELL_WIDTH_PX,
-                                    row_index as u32 * CELL_HEIGHT_PX,
-                                    cell_width as u32,
-                                    &fallback,
+                                    column * CELL_WIDTH_PX,
+                                    row_y,
+                                    cell_width,
+                                    fallback,
                                     fg,
                                 );
                             }
@@ -264,10 +280,10 @@ fn draw_glyph(
     x: u32,
     y: u32,
     cell_width: u32,
-    bitmap: &[u8; 8],
+    bitmap: [u8; 8],
     color: Rgb,
 ) {
-    for (glyph_y, bits) in bitmap.iter().enumerate() {
+    for (&bits, glyph_y) in bitmap.iter().zip(0u32..) {
         for glyph_x in 0..8u32 {
             // font8x8 stores each row LSB-first: bit 0 is the leftmost pixel.
             if bits & (1 << glyph_x) == 0 {
@@ -276,7 +292,7 @@ fn draw_glyph(
             for stretch_y in 0..2u32 {
                 for stretch_x in 0..cell_width {
                     let px = x + glyph_x * cell_width + stretch_x;
-                    let py = y + glyph_y as u32 * 2 + stretch_y;
+                    let py = y + glyph_y * 2 + stretch_y;
                     let offset = (py as usize * image_width as usize + px as usize) * 3;
                     if let Some(pixel) = pixels.get_mut(offset..offset + 3) {
                         pixel.copy_from_slice(&[color.0, color.1, color.2]);
@@ -295,13 +311,15 @@ fn encode_png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
     header.extend_from_slice(&width.to_be_bytes());
     header.extend_from_slice(&height.to_be_bytes());
     header.extend_from_slice(&[8, 2, 0, 0, 0]); // 8-bit RGB, deflate, filter 0, no interlace
-    write_chunk(&mut png, b"IHDR", &header);
+    write_chunk(&mut png, *b"IHDR", &header);
 
     let row_bytes = width as usize * 3;
     let mut raw = Vec::with_capacity((row_bytes + 1) * height as usize);
-    for row in 0..height as usize {
-        raw.push(0); // filter type 0 (None) for every scanline
-        raw.extend_from_slice(&rgb[row * row_bytes..(row + 1) * row_bytes]);
+    if row_bytes > 0 {
+        for row in rgb.chunks(row_bytes) {
+            raw.push(0); // filter type 0 (None) for every scanline
+            raw.extend_from_slice(row);
+        }
     }
     let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
     // Writing into a Vec cannot fail; the fallback keeps the function total
@@ -310,17 +328,17 @@ fn encode_png(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
         .write_all(&raw)
         .and_then(|()| encoder.finish())
         .unwrap_or_default();
-    write_chunk(&mut png, b"IDAT", &compressed);
-    write_chunk(&mut png, b"IEND", &[]);
+    write_chunk(&mut png, *b"IDAT", &compressed);
+    write_chunk(&mut png, *b"IEND", &[]);
     png
 }
 
-fn write_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    out.extend_from_slice(kind);
+fn write_chunk(out: &mut Vec<u8>, kind: [u8; 4], data: &[u8]) {
+    out.extend_from_slice(&u32::try_from(data.len()).unwrap_or(u32::MAX).to_be_bytes());
+    out.extend_from_slice(&kind);
     out.extend_from_slice(data);
     let mut crc_input = Vec::with_capacity(4 + data.len());
-    crc_input.extend_from_slice(kind);
+    crc_input.extend_from_slice(&kind);
     crc_input.extend_from_slice(data);
     out.extend_from_slice(&crc32(&crc_input).to_be_bytes());
 }
@@ -389,8 +407,10 @@ mod tests {
 
     #[test]
     fn unsupported_styles_are_counted_not_fabricated() {
-        let mut style = Style::default();
-        style.underline = true;
+        let style = Style {
+            underline: true,
+            ..Default::default()
+        };
         let row = StyledRow {
             cells: vec![super::super::ansi::Cell {
                 text: "x".into(),

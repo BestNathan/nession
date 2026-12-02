@@ -61,7 +61,7 @@ argument error, not a transport failure (`docs/architecture/mcp.md:352-353`). A
 capability absent from `tools/list` is not available over MCP even if the product
 describes it (`references/architecture.md`).
 
-The seventeen baseline Tools in this build (`crates/nession-mcp/src/tools/mod.rs:71-89`):
+The nineteen baseline Tools in this build (`crates/nession-mcp/src/tools/mod.rs:71-89`):
 
 ```text
 nession_server_list_agents
@@ -75,7 +75,15 @@ nession_server_session_env_binding_reapply
 nession_agent_list_sessions          nession_agent_create_session
 nession_agent_kill_session           nession_agent_get_session_metadata
 nession_agent_update_session_metadata
+nession_agent_session_capture        nession_agent_session_input
 ```
+
+Most Tools return their structured reply as both text and `structuredContent`.
+`nession_agent_session_capture` additionally appends native content blocks: a
+readable text block for the captured screen/history and, for image modes, a
+native MCP `ImageContent` PNG block. The base64 never appears in
+`structuredContent`; the `image` descriptor carries only MIME, geometry and
+byte length (`references/session.md`).
 
 ## Catalog revisions
 
@@ -284,7 +292,7 @@ Read in this tree: `crates/nession-mcp/src/lib.rs`, `service.rs`, `catalog.rs`,
 
 Verified against workspace version `1.2.0` (`Cargo.toml:23`), newest observed
 release tag `v1.2.0`; the endpoint reports that version in `initialize`
-(`crates/nession-mcp/src/service.rs:467-472`). The seventeen baseline Tools and the
+(`crates/nession-mcp/src/service.rs:467-472`). The nineteen baseline Tools and the
 Skills wire surface (`skills/list`, `skills/get`, `resources/read`,
 `extensions["io.modelcontextprotocol/skills"]`) are this build's; any
 extension-contributed Tool you see is owned by one registered Agent and is

@@ -37,7 +37,8 @@ use nession_protocol::contracts::session::v1::{
     ClientSessionCreatePayload, ClientSessionCreateResponsePayload,
     ClientSessionEnvBindingGetPayload, ClientSessionEnvBindingReapplyPayload,
     ClientSessionEnvBindingResponsePayload, ClientSessionEnvBindingSetPayload,
-    SessionInitialMetadata, SessionKillResponse, SessionMetadataPatchPayload,
+    SessionCapturePayload, SessionCaptureResponse, SessionInitialMetadata, SessionInputPayload,
+    SessionInputResponse, SessionKillResponse, SessionMetadataPatchPayload,
     SessionMetadataResponse, SessionRef, WebSessionsListResponse,
 };
 use rmcp::model::{CallToolRequestParams, ContentBlock, ProtocolVersion};
@@ -286,6 +287,52 @@ impl NodeBackend for Recorder {
             "node.kill:{agent_id}:{name}:{expected_instance_id}"
         ));
         typed(json!({ "name": name }))
+    }
+
+    async fn capture_session(
+        &self,
+        agent_id: &str,
+        request: SessionCapturePayload,
+    ) -> Result<SessionCaptureResponse, ToolError> {
+        self.push(format!(
+            "node.capture:{agent_id}:{}:{}:{:?}:{}",
+            request.name, request.expected_instance_id, request.mode, request.history_lines
+        ));
+        typed(json!({
+            "name": request.name,
+            "instance_id": request.expected_instance_id,
+            "snapshot_id": "snapshot-fixture",
+            "captured_at": "2026-01-01T00:00:00.000Z",
+            "mode": "text",
+            "rows": 1,
+            "cols": 2,
+            "cursor": { "row": 0, "col": 1, "known": true },
+            "history_lines_returned": 0,
+            "history_truncated": false,
+            "text": { "screen": "ok", "history": "", "history_omitted": false }
+        }))
+    }
+
+    async fn input_session(
+        &self,
+        agent_id: &str,
+        request: SessionInputPayload,
+    ) -> Result<SessionInputResponse, ToolError> {
+        self.push(format!(
+            "node.input:{agent_id}:{}:{}:{}",
+            request.name,
+            request.expected_instance_id,
+            request.actions.len()
+        ));
+        typed(json!({
+            "name": request.name,
+            "instance_id": request.expected_instance_id,
+            "operation_id": "operation-fixture",
+            "delivery": "applied",
+            "applied_actions": request.actions.len(),
+            "applied_bytes": 5,
+            "control_generation": 1
+        }))
     }
 
     async fn get_session_metadata(
@@ -703,6 +750,8 @@ async fn modern_stateless_requests_need_no_initialize_and_advertise_tools() {
             "nession_agent_list_sessions",
             "nession_agent_create_session",
             "nession_agent_kill_session",
+            "nession_agent_session_capture",
+            "nession_agent_session_input",
             "nession_agent_get_session_metadata",
             "nession_agent_update_session_metadata",
         ]
@@ -861,7 +910,7 @@ async fn every_successful_tool_call_returns_declared_structured_content() {
         .as_array()
         .expect("tools")
         .clone();
-    assert_eq!(tools.len(), 17);
+    assert_eq!(tools.len(), 19);
     let calls = [
         ("nession_server_list_agents", json!({})),
         ("nession_server_project_list", json!({})),
@@ -919,6 +968,23 @@ async fn every_successful_tool_call_returns_declared_structured_content() {
                 "agent_id": "agent-1",
                 "name": "dev",
                 "expected_instance_id": "instance-a"
+            }),
+        ),
+        (
+            "nession_agent_session_capture",
+            json!({
+                "agent_id": "agent-1",
+                "name": "dev",
+                "expected_instance_id": "instance-a"
+            }),
+        ),
+        (
+            "nession_agent_session_input",
+            json!({
+                "agent_id": "agent-1",
+                "name": "dev",
+                "expected_instance_id": "instance-a",
+                "actions": [{ "type": "text", "text": "hello" }]
             }),
         ),
         (
@@ -1191,7 +1257,7 @@ async fn the_legacy_initialize_lifecycle_still_works() {
             .as_array()
             .expect("tools")
             .len(),
-        17
+        19
     );
 
     let call = request(
@@ -1673,7 +1739,7 @@ async fn the_official_client_negotiates_modern_protocol_without_initialize() {
     assert_eq!(info.protocol_version, ProtocolVersion::V_2026_07_28);
 
     let tools = running.list_tools(None).await.expect("tools/list");
-    assert_eq!(tools.tools.len(), 17);
+    assert_eq!(tools.tools.len(), 19);
 
     let result = running
         .call_tool(CallToolRequestParams::new("nession_server_list_agents"))
@@ -1708,7 +1774,7 @@ async fn the_official_client_keeps_the_legacy_lifecycle() {
     );
 
     let tools = running.list_tools(None).await.expect("tools/list");
-    assert_eq!(tools.tools.len(), 17);
+    assert_eq!(tools.tools.len(), 19);
     let result = running
         .call_tool(
             CallToolRequestParams::new("nession_agent_create_session").with_arguments(

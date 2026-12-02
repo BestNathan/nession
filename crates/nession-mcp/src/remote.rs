@@ -35,12 +35,13 @@ use nession_protocol::contracts::project::v1::{
     ProjectGetPayload, ProjectGetResponsePayload, ProjectListResponsePayload,
 };
 use nession_protocol::contracts::session::v1::{
-    ClientSessionCreatePayload, ClientSessionCreateResponsePayload,
+    ClientSessionCapturePayload, ClientSessionCreatePayload, ClientSessionCreateResponsePayload,
     ClientSessionEnvBindingGetPayload, ClientSessionEnvBindingReapplyPayload,
     ClientSessionEnvBindingResponsePayload, ClientSessionEnvBindingSetPayload,
-    ServerSessionListReply, SessionInitialMetadata, SessionKillResponse,
-    SessionMetadataPatchPayload, SessionMetadataResponse, SessionRef, SessionRefusal,
-    WebSessionMetadataPatchPayload, WebSessionsListResponse,
+    ClientSessionInputPayload, ServerSessionListReply, SessionCapturePayload,
+    SessionCaptureResponse, SessionInitialMetadata, SessionInputPayload, SessionInputResponse,
+    SessionKillResponse, SessionMetadataPatchPayload, SessionMetadataResponse, SessionRef,
+    SessionRefusal, WebSessionMetadataPatchPayload, WebSessionsListResponse,
 };
 use serde_json::Map;
 use std::time::Duration;
@@ -498,6 +499,66 @@ impl NodeBackend for ServerRoutedNodeBackend {
         })
     }
 
+    async fn capture_session(
+        &self,
+        agent_id: &str,
+        request: SessionCapturePayload,
+    ) -> Result<SessionCaptureResponse, ToolError> {
+        let mut connection = self.connect_to_agent(agent_id).await?;
+        // The Server authorizes the Session target and relays the typed request
+        // to the owning Agent; the reply is the Agent's own snapshot (#4860).
+        let reply = connection
+            .capture_session(ClientSessionCapturePayload {
+                session_id: format!("{agent_id}:{}", request.name),
+                expected_instance_id: request.expected_instance_id,
+                mode: request.mode,
+                history_lines: request.history_lines,
+            })
+            .await
+            .map_err(map_client_error);
+        close_server(connection).await;
+        let reply = reply?;
+        if !reply.success {
+            return Err(delivered_refusal(
+                reply.error,
+                reply.error_kind,
+                "the Server refused the capture",
+            ));
+        }
+        reply.capture.ok_or_else(|| {
+            ToolError::backend("the Server reported success for a capture without a snapshot")
+        })
+    }
+
+    async fn input_session(
+        &self,
+        agent_id: &str,
+        request: SessionInputPayload,
+    ) -> Result<SessionInputResponse, ToolError> {
+        let mut connection = self.connect_to_agent(agent_id).await?;
+        let reply = connection
+            .input_session(ClientSessionInputPayload {
+                session_id: format!("{agent_id}:{}", request.name),
+                expected_instance_id: request.expected_instance_id,
+                actions: request.actions,
+                take_control: request.take_control,
+            })
+            .await
+            .map_err(map_client_error);
+        close_server(connection).await;
+        let reply = reply?;
+        if !reply.success {
+            return Err(delivered_refusal(
+                reply.error,
+                reply.error_kind,
+                "the Server refused the input",
+            ));
+        }
+        reply.input.ok_or_else(|| {
+            ToolError::backend("the Server reported success for input without a receipt")
+        })
+    }
+
     async fn get_session_metadata(
         &self,
         agent_id: &str,
@@ -662,6 +723,44 @@ impl NodeBackend for RemoteNodeBackend {
         Ok(reply.map_err(map_direct_kill_error)?)
     }
 
+    async fn capture_session(
+        &self,
+        agent_id: &str,
+        request: SessionCapturePayload,
+    ) -> Result<SessionCaptureResponse, ToolError> {
+        self.ensure_target(agent_id)?;
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .capture_session(
+                &request.name,
+                &request.expected_instance_id,
+                request.mode,
+                request.history_lines,
+            )
+            .await;
+        Self::close(connection).await;
+        reply.map_err(map_direct_session_error)
+    }
+
+    async fn input_session(
+        &self,
+        agent_id: &str,
+        request: SessionInputPayload,
+    ) -> Result<SessionInputResponse, ToolError> {
+        self.ensure_target(agent_id)?;
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .input_session(
+                &request.name,
+                &request.expected_instance_id,
+                request.actions,
+                request.take_control,
+            )
+            .await;
+        Self::close(connection).await;
+        reply.map_err(map_direct_session_error)
+    }
+
     async fn get_session_metadata(
         &self,
         agent_id: &str,
@@ -745,6 +844,42 @@ fn map_direct_kill_error(error: ClientError) -> ToolError {
             ToolError::new(ToolErrorKind::from_wire(&code), message)
         }
         other => map_client_error(other),
+    }
+}
+
+/// Map a direct-Agent capture/input failure (#4860).
+///
+/// These owners classify every refusal they deliver (`invalid`, `conflict`,
+/// `not_found`, `unavailable`); those keep their kind and the owner's own
+/// sentence. A transport failure keeps the shared client mapping.
+fn map_direct_session_error(error: ClientError) -> ToolError {
+    match error {
+        ClientError::AgentRefused { code, message, .. }
+            if matches!(
+                code.as_str(),
+                "invalid" | "conflict" | "not_found" | "unavailable"
+            ) =>
+        {
+            ToolError::new(ToolErrorKind::from_wire(&code), message)
+        }
+        other => map_client_error(other),
+    }
+}
+
+/// Turn a routed Server refusal into the stable Tool error.
+///
+/// A classified refusal keeps its kind; a legacy unclassified one keeps the
+/// backend mapping, and the fallback sentence is only used when the Server
+/// gave no message at all.
+fn delivered_refusal(
+    error: Option<String>,
+    error_kind: Option<String>,
+    fallback: &str,
+) -> ToolError {
+    let message = error.unwrap_or_else(|| fallback.to_string());
+    match error_kind {
+        Some(kind) => ToolError::new(ToolErrorKind::from_wire(&kind), message),
+        None => ToolError::backend(message),
     }
 }
 

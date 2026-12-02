@@ -15,8 +15,9 @@ use std::net::SocketAddr;
 use std::path::Path;
 use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use base64::Engine as _;
 use futures_util::{SinkExt, StreamExt};
 use nession_agent::config::{AgentConfig, AttachMode};
 use nession_agent::connection::{ServerClient, ServerClientHandle};
@@ -24,6 +25,8 @@ use nession_agent::extension::ExtensionRegistry;
 use nession_agent::p2p_auth::P2pAuth;
 use nession_agent::server::websocket::{AgentServer, AgentServerContext};
 use nession_agent::session::metadata::SessionMetadataStore;
+use nession_agent::session::registry::SessionRegistry;
+use nession_agent::session::service::SessionService;
 use nession_agent::tmux::manager::SessionManager;
 use nession_common::config::{McpConfig, ServerConfig};
 use nession_common::SecretString;
@@ -323,6 +326,11 @@ async fn register_real_agent_with(
         nession_agent::protocol::served_descriptors().expect("served descriptors"),
     )
     .expect("extension registry");
+    // Production composes the P2P listener's Session runtime into the central
+    // connection (`#4860`); the Server-relayed capture/input path must reuse
+    // the same attach policy rather than report a missing runtime.
+    let sessions = Arc::new(SessionRegistry::new());
+    let service = Arc::new(SessionService::new(Arc::clone(&tmux), AttachMode::Plain));
     let client = ServerClient::new(
         format!("ws://{server_addr}"),
         SERVER_TOKEN,
@@ -340,7 +348,8 @@ async fn register_real_agent_with(
         SecretString::new(AGENT_TOKEN),
         nession_agent::execution::mutation_scheduler(),
     )
-    .with_session_metadata(session_metadata);
+    .with_session_metadata(session_metadata)
+    .with_session_runtime(sessions, service);
     let (handle, _interval) = client.connect_and_run().await.expect("register agent");
     handle
 }
@@ -886,7 +895,7 @@ async fn standalone_query_token_authentication_is_opt_in() {
             .as_array()
             .expect("tools")
             .len(),
-        17
+        19
     );
 
     for target in [
@@ -961,7 +970,7 @@ async fn standalone_routes_agent_session_tools_through_the_server() {
 
     let session = initialize_with(mcp_addr, MCP_TOKEN).await;
     let tools = tools_of(mcp_addr, MCP_TOKEN).await;
-    assert_eq!(tools.as_array().expect("tools").len(), 17);
+    assert_eq!(tools.as_array().expect("tools").len(), 19);
 
     let agents = call_tool(
         mcp_addr,
@@ -2660,6 +2669,508 @@ async fn session_metadata_tools_share_owner_truth_across_hosts() {
     server_task.abort();
 }
 
+/// Captures formatted tracing output so a test can prove terminal content was
+/// not written to diagnostics.
+#[derive(Clone, Default)]
+struct CapturedLogs(Arc<Mutex<Vec<u8>>>);
+
+impl CapturedLogs {
+    fn lossy(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().expect("captured logs")).into_owned()
+    }
+}
+
+impl std::io::Write for CapturedLogs {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        const CAP: usize = 8 * 1024 * 1024;
+        let mut logs = self.0.lock().expect("captured logs");
+        if logs.len() < CAP {
+            logs.extend_from_slice(bytes);
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for CapturedLogs {
+    type Writer = CapturedLogs;
+
+    fn make_writer(&'a self) -> Self::Writer {
+        self.clone()
+    }
+}
+
+async fn send_input(
+    addr: SocketAddr,
+    token: &str,
+    session: &str,
+    name: &str,
+    instance: &str,
+    text: &str,
+) -> Value {
+    call_tool(
+        addr,
+        token,
+        session,
+        "nession_agent_session_input",
+        json!({
+            "agent_id": AGENT_ID,
+            "name": name,
+            "expected_instance_id": instance,
+            "actions": [
+                { "type": "text", "text": text },
+                { "type": "key", "key": "enter" }
+            ]
+        }),
+    )
+    .await
+}
+
+async fn wait_for_marker(
+    addr: SocketAddr,
+    token: &str,
+    session: &str,
+    name: &str,
+    instance: &str,
+    marker: &str,
+) -> Value {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let capture = call_tool(
+            addr,
+            token,
+            session,
+            "nession_agent_session_capture",
+            json!({
+                "agent_id": AGENT_ID,
+                "name": name,
+                "expected_instance_id": instance,
+                "mode": "text"
+            }),
+        )
+        .await;
+        assert_eq!(capture["isError"], false, "{capture}");
+        let screen = capture["structuredContent"]["text"]["screen"]
+            .as_str()
+            .unwrap_or_default();
+        if screen.contains(marker) {
+            return capture;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "input marker never appeared: {capture}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+fn native_image(result: &Value) -> (&str, Vec<u8>) {
+    let image = result["content"]
+        .as_array()
+        .expect("content blocks")
+        .iter()
+        .find(|block| block["type"] == "image")
+        .unwrap_or_else(|| panic!("no native image block: {result}"));
+    let mime = image["mimeType"].as_str().expect("image mime");
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(image["data"].as_str().expect("image data"))
+        .expect("base64 image");
+    (mime, bytes)
+}
+
+/// #4860 SC-06: the same Agent-owned capture/input contract is served by the
+/// Server-embedded, Agent-embedded, Server-routed and explicit direct-Agent
+/// hosts on the named Agent. Every route returns the same structured metadata
+/// and a native PNG block, input receipts report the write evidence, a target
+/// that does not implement the typed reply is a truthful `unavailable`, an
+/// unchanged Tool keeps working, unauthorized/invalid/oversized calls are
+/// refused, and no screen or input content reaches captured diagnostics.
+#[tokio::test]
+async fn session_capture_and_input_are_native_across_hosts() {
+    let logs = CapturedLogs::default();
+    // Mirror the shipped process filter: the most permissive level, with the
+    // MCP SDK capped at INFO by `nession_common::logging` and the standalone
+    // binary because its DEBUG/TRACE events carry full Tool payloads (#4860).
+    let filter = tracing_subscriber::EnvFilter::new("trace");
+    let filter = filter.add_directive("rmcp=info".parse().expect("valid rmcp cap"));
+    let subscriber = tracing_subscriber::fmt()
+        .with_writer(logs.clone())
+        .with_env_filter(filter)
+        .finish();
+    assert!(
+        tracing::subscriber::set_global_default(subscriber).is_ok(),
+        "this test needs the process-wide tracing capture"
+    );
+
+    let (server_addr, server_task, _db) = start_server_with_mcp(true).await;
+    let shared = Box::leak(Box::new(tempfile::tempdir().expect("shared dir")));
+    let shared_tmux = Arc::new(SessionManager::new());
+    let shared_store = Arc::new(SessionMetadataStore::with_root(
+        Arc::clone(&shared_tmux),
+        shared.path().join("sessions"),
+    ));
+    let (agent_addr, agent_handle) = start_agent_with(
+        AGENT_TOKEN,
+        true,
+        AGENT_ID,
+        Arc::clone(&shared_tmux),
+        Arc::clone(&shared_store),
+        shared.path().to_string_lossy().into_owned(),
+    )
+    .await;
+    let server_client = register_real_agent_with(
+        server_addr,
+        AGENT_ID,
+        Arc::clone(&shared_tmux),
+        Arc::clone(&shared_store),
+    )
+    .await;
+    let routed_dir = tempfile::tempdir().expect("routed dir");
+    let mut routed = spawn_standalone(&write_routed_config(routed_dir.path(), server_addr));
+    let routed_addr = await_listen_addr(&mut routed.0).await;
+    let direct_dir = tempfile::tempdir().expect("direct dir");
+    let mut direct = spawn_standalone(&write_direct_config(
+        direct_dir.path(),
+        server_addr,
+        agent_addr,
+    ));
+    let direct_addr = await_listen_addr(&mut direct.0).await;
+
+    let server_session = initialize_with(server_addr, SERVER_TOKEN).await;
+    let agent_session = initialize_with(agent_addr, AGENT_TOKEN).await;
+    let routed_session = initialize_with(routed_addr, MCP_TOKEN).await;
+    let direct_session = initialize_with(direct_addr, MCP_TOKEN).await;
+
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = call_tool(
+            server_addr,
+            SERVER_TOKEN,
+            &server_session,
+            "nession_server_list_agents",
+            json!({}),
+        )
+        .await;
+        let online = text_of(&listed)["agents"].as_array().is_some_and(|agents| {
+            agents
+                .iter()
+                .any(|agent| agent["agent_id"] == AGENT_ID && agent["status"] == "online")
+        });
+        if online {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Agent never registered with the Server: {listed}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+
+    let name = unique_name("capture-hosts");
+    let marker = format!("session-4860-{}", uuid::Uuid::new_v4());
+    let created = call_tool(
+        server_addr,
+        SERVER_TOKEN,
+        &server_session,
+        "nession_agent_create_session",
+        json!({ "agent_id": AGENT_ID, "name": name }),
+    )
+    .await;
+    assert_eq!(created["isError"], false, "{created}");
+    let identity = text_of(&created)["instance_id"]
+        .as_str()
+        .expect("create reports the durable instance")
+        .to_string();
+
+    let hosts = [
+        (server_addr, SERVER_TOKEN, &server_session, "server"),
+        (agent_addr, AGENT_TOKEN, &agent_session, "agent"),
+        (routed_addr, MCP_TOKEN, &routed_session, "routed"),
+        (direct_addr, MCP_TOKEN, &direct_session, "direct"),
+    ];
+    for (addr, token, session, label) in hosts {
+        let command = format!("echo {marker}-{label}");
+        let input = send_input(addr, token, session, &name, &identity, &command).await;
+        assert_eq!(input["isError"], false, "{label}: {input}");
+        let receipt = &input["structuredContent"];
+        assert_eq!(receipt["delivery"], "applied", "{label}: {input}");
+        assert_eq!(receipt["applied_actions"], 2, "{label}: {input}");
+        assert!(
+            receipt["operation_id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty()),
+            "{label}: {input}"
+        );
+
+        let text_capture = wait_for_marker(
+            addr,
+            token,
+            session,
+            &name,
+            &identity,
+            &format!("{marker}-{label}"),
+        )
+        .await;
+        let structured = &text_capture["structuredContent"];
+        assert_eq!(structured["mode"], "text", "{label}: {text_capture}");
+        assert!(
+            structured.get("image").is_none(),
+            "{label}: text mode must not carry an image descriptor"
+        );
+        assert!(
+            text_capture["content"][1]["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(&format!("{marker}-{label}"))),
+            "{label}: the readable text block must carry the screen"
+        );
+
+        let image_capture = call_tool(
+            addr,
+            token,
+            session,
+            "nession_agent_session_capture",
+            json!({
+                "agent_id": AGENT_ID,
+                "name": name,
+                "expected_instance_id": identity,
+                "mode": "image"
+            }),
+        )
+        .await;
+        assert_eq!(image_capture["isError"], false, "{label}: {image_capture}");
+        let structured = &image_capture["structuredContent"];
+        assert!(structured.get("text").is_none(), "{label}: image-only");
+        let descriptor = &structured["image"];
+        assert_eq!(descriptor["mime_type"], "image/png", "{label}");
+        assert!(
+            descriptor.get("png_b64").is_none(),
+            "{label}: base64 must not enter structuredContent"
+        );
+        let (mime, bytes) = native_image(&image_capture);
+        assert_eq!(mime, "image/png", "{label}");
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "{label}");
+        assert_eq!(
+            descriptor["byte_length"].as_u64(),
+            Some(u64::try_from(bytes.len()).expect("image length")),
+            "{label}"
+        );
+        assert_eq!(
+            descriptor["width_px"].as_u64(),
+            structured["cols"].as_u64().map(|cols| cols * 8),
+            "{label}"
+        );
+        assert_eq!(
+            descriptor["height_px"].as_u64(),
+            structured["rows"].as_u64().map(|rows| rows * 16),
+            "{label}"
+        );
+
+        let both = call_tool(
+            addr,
+            token,
+            session,
+            "nession_agent_session_capture",
+            json!({
+                "agent_id": AGENT_ID,
+                "name": name,
+                "expected_instance_id": identity,
+                "mode": "both",
+                "history_lines": 5
+            }),
+        )
+        .await;
+        assert_eq!(both["isError"], false, "{label}: {both}");
+        let structured = &both["structuredContent"];
+        assert!(
+            structured["text"]["screen"]
+                .as_str()
+                .is_some_and(|screen| screen.contains(&format!("{marker}-{label}"))),
+            "{label}: {both}"
+        );
+        assert_eq!(structured["image"]["mime_type"], "image/png", "{label}");
+        let (_, bytes) = native_image(&both);
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "{label}");
+    }
+
+    // A stale incarnation is the same classified conflict on every route.
+    for (addr, token, session, label) in [
+        (server_addr, SERVER_TOKEN, &server_session, "server"),
+        (agent_addr, AGENT_TOKEN, &agent_session, "agent"),
+        (routed_addr, MCP_TOKEN, &routed_session, "routed"),
+        (direct_addr, MCP_TOKEN, &direct_session, "direct"),
+    ] {
+        let stale = call_tool(
+            addr,
+            token,
+            session,
+            "nession_agent_session_capture",
+            json!({
+                "agent_id": AGENT_ID,
+                "name": name,
+                "expected_instance_id": "00000000-0000-4000-8000-000000000000"
+            }),
+        )
+        .await;
+        assert_eq!(stale["isError"], true, "{label}: {stale}");
+        assert_eq!(
+            text_of(&stale)["error"]["kind"],
+            "conflict",
+            "{label}: {stale}"
+        );
+    }
+
+    // Invalid limits are refused before any target is asked.
+    let image_history = call_tool(
+        server_addr,
+        SERVER_TOKEN,
+        &server_session,
+        "nession_agent_session_capture",
+        json!({
+            "agent_id": AGENT_ID,
+            "name": name,
+            "expected_instance_id": identity,
+            "mode": "image",
+            "history_lines": 5
+        }),
+    )
+    .await;
+    assert_eq!(image_history["isError"], true, "{image_history}");
+    assert_eq!(text_of(&image_history)["error"]["kind"], "invalid_argument");
+
+    let oversized_actions: Vec<Value> = (0..65)
+        .map(|_| json!({ "type": "text", "text": "x" }))
+        .collect();
+    let oversized = call_tool(
+        server_addr,
+        SERVER_TOKEN,
+        &server_session,
+        "nession_agent_session_input",
+        json!({
+            "agent_id": AGENT_ID,
+            "name": name,
+            "expected_instance_id": identity,
+            "actions": oversized_actions
+        }),
+    )
+    .await;
+    assert_eq!(oversized["isError"], true, "{oversized}");
+    assert_eq!(text_of(&oversized)["error"]["kind"], "invalid_argument");
+
+    // A target that does not implement the typed reply is an explicit
+    // `unavailable`, never a fabricated snapshot or a fallback to another
+    // Agent. An unchanged Tool on the same host keeps working.
+    let (mock_task, _mock_log) = register_and_answer(server_addr).await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let listed = call_tool(
+            server_addr,
+            SERVER_TOKEN,
+            &server_session,
+            "nession_server_list_agents",
+            json!({}),
+        )
+        .await;
+        let online = text_of(&listed)["agents"].as_array().is_some_and(|agents| {
+            agents
+                .iter()
+                .any(|agent| agent["agent_id"] == CLUSTER_AGENT && agent["status"] == "online")
+        });
+        if online {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "mock Agent never registered: {listed}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let unsupported = call_tool(
+        routed_addr,
+        MCP_TOKEN,
+        &routed_session,
+        "nession_agent_session_capture",
+        json!({
+            "agent_id": CLUSTER_AGENT,
+            "name": "work",
+            "expected_instance_id": "00000000-0000-4000-8000-000000000000"
+        }),
+    )
+    .await;
+    assert_eq!(unsupported["isError"], true, "{unsupported}");
+    let error = text_of(&unsupported);
+    assert_eq!(error["error"]["kind"], "unavailable", "{unsupported}");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("typed capture")),
+        "{unsupported}"
+    );
+    assert!(
+        unsupported.get("structuredContent").is_none(),
+        "an unsupported target must not produce structured success"
+    );
+
+    let unchanged = call_tool(
+        routed_addr,
+        MCP_TOKEN,
+        &routed_session,
+        "nession_agent_list_sessions",
+        json!({ "agent_id": AGENT_ID }),
+    )
+    .await;
+    assert_eq!(unchanged["isError"], false, "{unchanged}");
+    assert!(
+        text_of(&unchanged)["sessions"]
+            .as_array()
+            .is_some_and(|sessions| sessions.iter().any(|entry| entry["name"] == name)),
+        "{unchanged}"
+    );
+
+    // Inbound authentication is endpoint-owned and refuses before any Tool ran.
+    let unauthorized_body = json!({
+        "jsonrpc": "2.0",
+        "id": 9,
+        "method": "tools/call",
+        "params": {
+            "name": "nession_agent_session_capture",
+            "arguments": {
+                "agent_id": AGENT_ID,
+                "name": name,
+                "expected_instance_id": identity
+            }
+        }
+    })
+    .to_string();
+    let unauthorized = send(
+        agent_addr,
+        "POST",
+        Some("wrong-agent-token"),
+        None,
+        &unauthorized_body,
+    )
+    .await
+    .expect("unauthorized response");
+    assert_eq!(unauthorized.status, 401, "{}", unauthorized.body);
+    assert!(unauthorized.body.is_empty());
+
+    // The captured screen and the typed input text never reach diagnostics.
+    let captured = logs.lossy();
+    assert!(
+        !captured.contains(&marker),
+        "terminal content reached diagnostics: {captured}"
+    );
+
+    mock_task.abort();
+    terminate_and_wait(&mut routed.0).await;
+    terminate_and_wait(&mut direct.0).await;
+    let _ = server_client.shutdown().await;
+    let _ = agent_handle.shutdown().await;
+    server_task.abort();
+}
+
 /// #4081 SC-02/SC-04: one valid Create input carrying initial work context
 /// through Server-embedded, Agent-embedded, Server-routed standalone and
 /// explicit direct-Agent standalone hosts results in the same normalized
@@ -2909,7 +3420,7 @@ async fn all_three_hosts_share_one_tool_catalog() {
     let agent_tools = tools_of(agent_addr, AGENT_TOKEN).await;
     let standalone_tools = tools_of(standalone_addr, MCP_TOKEN).await;
 
-    assert_eq!(server_tools.as_array().expect("tools").len(), 17);
+    assert_eq!(server_tools.as_array().expect("tools").len(), 19);
     let names: Vec<_> = server_tools
         .as_array()
         .expect("tools")
@@ -2934,6 +3445,8 @@ async fn all_three_hosts_share_one_tool_catalog() {
             "nession_agent_list_sessions",
             "nession_agent_create_session",
             "nession_agent_kill_session",
+            "nession_agent_session_capture",
+            "nession_agent_session_input",
             "nession_agent_get_session_metadata",
             "nession_agent_update_session_metadata",
         ]
@@ -3500,7 +4013,7 @@ async fn catalog_revision_and_list_changed_are_explicit_and_runtime_state_does_n
 
     let first = legacy.list_tools(None).await.expect("tools/list");
     let first_revision = catalog_revision(&first);
-    assert_eq!(first.tools.len(), 17);
+    assert_eq!(first.tools.len(), 19);
 
     // Reading and calling do not alter the catalog generation.
     let _ = legacy
@@ -3509,7 +4022,7 @@ async fn catalog_revision_and_list_changed_are_explicit_and_runtime_state_does_n
         .expect("tools/call");
     let stable = legacy.list_tools(None).await.expect("tools/list");
     assert_eq!(catalog_revision(&stable), first_revision);
-    assert_eq!(stable.tools.len(), 17);
+    assert_eq!(stable.tools.len(), 19);
 
     // Ordinary Session runtime work is not a catalog event either.
     let _ = legacy
@@ -3525,7 +4038,7 @@ async fn catalog_revision_and_list_changed_are_explicit_and_runtime_state_does_n
         .expect("session create");
     let after_session = legacy.list_tools(None).await.expect("tools/list");
     assert_eq!(catalog_revision(&after_session), first_revision);
-    assert_eq!(after_session.tools.len(), 17);
+    assert_eq!(after_session.tools.len(), 19);
 
     // Installing a manifest is an explicit catalog change: the connected
     // legacy session receives the list-change notification and the next list

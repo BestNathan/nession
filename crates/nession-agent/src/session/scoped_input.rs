@@ -125,7 +125,8 @@ pub(crate) async fn send_input(
     // and any lease this batch acquired even if the request future is dropped.
     let mut guard = LeaseGuard {
         registry,
-        lease: Some(lease),
+        lease,
+        released: false,
     };
     deliver_control_notice(notice).await;
 
@@ -165,7 +166,7 @@ pub(crate) async fn send_input(
     for (index, action_bytes) in encoded.iter().enumerate() {
         let write = tokio::time::timeout(
             TMUX_QUERY_TIMEOUT,
-            registry.write_scoped(guard.lease.as_ref().expect("lease present"), action_bytes),
+            registry.write_scoped(&guard.lease, action_bytes),
         )
         .await;
         match write {
@@ -482,26 +483,30 @@ fn encode_key(key: SessionInputKey, application_cursor: bool) -> &'static [u8] {
 /// Cancellation-safe cleanup of one scoped participant and the lease it took.
 struct LeaseGuard<'a> {
     registry: &'a SessionRegistry,
-    lease: Option<ScopedLease>,
+    lease: ScopedLease,
+    released: bool,
 }
 
 impl LeaseGuard<'_> {
     async fn release(&mut self) {
-        if let Some(lease) = self.lease.take() {
-            let _removed = self.registry.end_scoped(lease).await;
+        if !self.released {
+            self.released = true;
+            self.registry.end_scoped(&self.lease).await;
         }
     }
 }
 
 impl Drop for LeaseGuard<'_> {
     fn drop(&mut self) {
-        if let Some(lease) = self.lease.take() {
-            self.registry.abandon_scoped(lease);
+        if !self.released {
+            self.released = true;
+            self.registry.abandon_scoped(&self.lease);
         }
     }
 }
 
 /// Build a receipt for a write that failed after `applied_actions` successes.
+#[allow(clippy::too_many_arguments)]
 fn failure_receipt(
     payload: &SessionInputPayload,
     instance: &str,
@@ -711,5 +716,333 @@ mod tests {
             }
         }
         let _writer: Box<dyn TmuxSession> = Box::new(Fake);
+    }
+
+    // ── Real private-tmux input (#4860 SC-04/SC-05) ─────────────────────────
+
+    use std::sync::Arc;
+
+    use crate::config::AttachMode;
+    use crate::server::outbound::P2pOutbound;
+    use crate::session::registry::{FirstSubscriber, InputRejected};
+    use crate::session::terminal::state::InputSequence;
+
+    struct RealSession {
+        guard: crate::test_support::TestSession,
+        tmux: Arc<SessionManager>,
+        registry: Arc<SessionRegistry>,
+        service: Arc<SessionService>,
+        instance: String,
+    }
+
+    impl RealSession {
+        fn name(&self) -> &str {
+            self.guard.name()
+        }
+    }
+
+    async fn real_session(prefix: &str) -> RealSession {
+        let guard = crate::test_support::TestSession::new(prefix);
+        let tmux = Arc::new(SessionManager::new());
+        tmux.create_session(
+            guard.name(),
+            80,
+            24,
+            &std::env::temp_dir().to_string_lossy(),
+            &[],
+        )
+        .await
+        .expect("create a real private Session");
+        let instance = tmux
+            .session_instance_id(guard.name())
+            .await
+            .expect("the created Session has a durable instance");
+        let registry = Arc::new(SessionRegistry::new());
+        let service = Arc::new(SessionService::new(Arc::clone(&tmux), AttachMode::Plain));
+        RealSession {
+            guard,
+            tmux,
+            registry,
+            service,
+            instance,
+        }
+    }
+
+    fn text(value: &str) -> SessionInputAction {
+        SessionInputAction::Text {
+            text: value.to_string(),
+        }
+    }
+
+    fn enter() -> SessionInputAction {
+        SessionInputAction::Key {
+            key: SessionInputKey::Enter,
+        }
+    }
+
+    fn input_payload(
+        runtime: &RealSession,
+        actions: Vec<SessionInputAction>,
+        take_control: bool,
+    ) -> SessionInputPayload {
+        SessionInputPayload {
+            name: runtime.name().to_string(),
+            expected_instance_id: runtime.instance.clone(),
+            actions,
+            take_control,
+        }
+    }
+
+    async fn wait_for_file(path: &std::path::Path) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+        loop {
+            if path.exists() {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the submitted command never created {}",
+                path.display()
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn literal_text_waits_for_an_explicit_enter_and_releases_the_temp_runtime() {
+        let runtime = real_session("input-literal").await;
+        let name = runtime.name().to_string();
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let file = dir.path().join("typed-by-input");
+        let command = format!("touch '{}'", file.display());
+
+        let typed = send_input(
+            &runtime.tmux,
+            &runtime.service,
+            &runtime.registry,
+            &input_payload(&runtime, vec![text(&command)], false),
+        )
+        .await
+        .expect("a proven write is a receipt");
+        assert_eq!(typed.delivery, SessionInputDelivery::Applied);
+        assert_eq!(typed.applied_actions, 1);
+        assert_eq!(
+            typed.applied_bytes,
+            u64::try_from(command.len()).expect("fits")
+        );
+        assert!(typed.error.is_none(), "{typed:?}");
+        assert!(
+            !runtime.registry.is_attached(&name),
+            "the temporary runtime is released when the batch ends"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        assert!(
+            !file.exists(),
+            "literal text alone never implies Enter; the line was submitted"
+        );
+
+        let submitted = send_input(
+            &runtime.tmux,
+            &runtime.service,
+            &runtime.registry,
+            &input_payload(&runtime, vec![enter()], false),
+        )
+        .await
+        .expect("the explicit Enter is written");
+        assert_eq!(submitted.delivery, SessionInputDelivery::Applied);
+        assert_eq!(submitted.applied_actions, 1);
+        assert_eq!(submitted.applied_bytes, 1);
+        wait_for_file(&file).await;
+        assert!(
+            !runtime.registry.is_attached(&name),
+            "each batch leaves no writer behind"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_invalid_batch_writes_nothing_and_attaches_nothing() {
+        let runtime = real_session("input-invalid").await;
+        let name = runtime.name().to_string();
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let file = dir.path().join("never-written");
+        let command = format!("touch '{}'", file.display());
+
+        let error = send_input(
+            &runtime.tmux,
+            &runtime.service,
+            &runtime.registry,
+            &input_payload(&runtime, vec![text(&command), text("\n")], false),
+        )
+        .await
+        .expect_err("literal text carrying a control character is invalid");
+        assert!(
+            error.to_string().starts_with("invalid:"),
+            "the refusal names the invalid batch: {error}"
+        );
+        assert!(
+            !runtime.registry.is_attached(&name),
+            "validation runs before a writer is attached"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(
+            !file.exists(),
+            "no prefix of an invalid batch reached the PTY"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_recreated_session_conflicts_before_any_byte_is_written() {
+        let runtime = real_session("input-stale").await;
+        let name = runtime.name().to_string();
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let file = dir.path().join("stale-write");
+        let command = format!("touch '{}'", file.display());
+
+        runtime
+            .tmux
+            .kill_session(&name)
+            .await
+            .expect("kill the original Session");
+        runtime
+            .tmux
+            .create_session(&name, 80, 24, &std::env::temp_dir().to_string_lossy(), &[])
+            .await
+            .expect("recreate the same name as a new incarnation");
+
+        let error = send_input(
+            &runtime.tmux,
+            &runtime.service,
+            &runtime.registry,
+            &input_payload(&runtime, vec![text(&command), enter()], false),
+        )
+        .await
+        .expect_err("the old incarnation is refused");
+        assert!(
+            error.to_string().contains("conflict"),
+            "the refusal is an incarnation conflict: {error}"
+        );
+        assert!(
+            !runtime.registry.is_attached(&name),
+            "the refused batch never attached to the replacement"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(
+            !file.exists(),
+            "the replacement's shell never received the old incarnation's bytes"
+        );
+    }
+
+    async fn attach_web_controller(
+        runtime: &RealSession,
+    ) -> (crate::session::registry::NewAttachment, Arc<()>) {
+        let backend = runtime
+            .service
+            .attach(runtime.name(), 80, 24, None)
+            .await
+            .expect("attach a real Web controller backend");
+        let writer = into_writer(backend);
+        let token = Arc::new(());
+        let (outbound, _receiver) = P2pOutbound::new();
+        let attachment = runtime
+            .registry
+            .insert_new(
+                runtime.name(),
+                writer,
+                80,
+                FirstSubscriber {
+                    client_id: "web",
+                    subscription_id: Some("tab-web"),
+                    peer_token: &token,
+                    outbound,
+                },
+            )
+            .expect("the first subscription becomes the controller");
+        (attachment, token)
+    }
+
+    #[tokio::test]
+    async fn a_web_controller_lease_is_refused_until_take_control_and_the_old_generation_is_fenced()
+    {
+        let runtime = real_session("input-lease").await;
+        let name = runtime.name().to_string();
+        let (_attachment, token) = attach_web_controller(&runtime).await;
+        let dir = tempfile::tempdir().expect("a scratch directory");
+        let file = dir.path().join("leased-write");
+        let command = format!("touch '{}'", file.display());
+        let before = runtime
+            .tmux
+            .tmux_dep()
+            .ops()
+            .pane_observation(&name)
+            .await
+            .expect("observe the pane before input");
+
+        let refused = send_input(
+            &runtime.tmux,
+            &runtime.service,
+            &runtime.registry,
+            &input_payload(&runtime, vec![text(&command), enter()], false),
+        )
+        .await
+        .expect("a held lease is a refusal receipt, not an error");
+        assert_eq!(refused.delivery, SessionInputDelivery::Refused);
+        assert_eq!(refused.error_kind.as_deref(), Some("conflict"));
+        assert_eq!(refused.applied_actions, 0);
+        assert_eq!(refused.control_generation, None);
+        assert!(
+            runtime.registry.is_attached(&name),
+            "a refused batch leaves the Web runtime untouched"
+        );
+        assert!(!file.exists(), "the refused bytes never reached the pane");
+
+        let applied = send_input(
+            &runtime.tmux,
+            &runtime.service,
+            &runtime.registry,
+            &input_payload(&runtime, vec![text(&command), enter()], true),
+        )
+        .await
+        .expect("take_control acquires the lease");
+        assert_eq!(applied.delivery, SessionInputDelivery::Applied);
+        assert_eq!(applied.applied_actions, 2);
+        assert_eq!(
+            applied.control_generation,
+            Some(2),
+            "the takeover advanced the generation the Web controller held"
+        );
+        wait_for_file(&file).await;
+        assert!(
+            runtime.registry.is_attached(&name),
+            "the Web runtime survives the scoped participant's release"
+        );
+
+        let after = runtime
+            .tmux
+            .tmux_dep()
+            .ops()
+            .pane_observation(&name)
+            .await
+            .expect("observe the pane after input");
+        assert_eq!(
+            (after.pane_width, after.pane_height),
+            (before.pane_width, before.pane_height),
+            "input never resizes the shared terminal"
+        );
+
+        let stale = runtime
+            .registry
+            .apply_input(
+                &name,
+                "web",
+                &token,
+                Some(1),
+                InputSequence::Unsequenced,
+                "ZQ==",
+            )
+            .await;
+        assert!(
+            matches!(stale, Err(InputRejected::NotController)),
+            "the fenced generation can no longer write: {stale:?}"
+        );
     }
 }
