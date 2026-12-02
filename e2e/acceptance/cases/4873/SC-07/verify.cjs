@@ -38,12 +38,12 @@ run(({ evidence }) => {
 
   const mcpSkills = crateTests(
     'nession-mcp',
-    ['--test', 'integration', 'standalone::installed_product_skills_match_the_same_catalog_across_all_three_hosts'],
+    ['--test', 'integration', 'standalone::all_three_hosts_publish_the_registered_capability_skill'],
     900_000,
     env,
   );
   assertRan(mcpSkills, [
-    'standalone::installed_product_skills_match_the_same_catalog_across_all_three_hosts',
+    'standalone::all_three_hosts_publish_the_registered_capability_skill',
   ]);
 
   const agentCompose = crateTests(
