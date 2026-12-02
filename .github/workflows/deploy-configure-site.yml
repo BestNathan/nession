@@ -247,6 +247,8 @@ jobs:
           retention-days: 90
       - name: Clean up only job-owned VPN and temporary files
         if: always()
+        env:
+          ADGUARD_API_URL: ${{ vars.ADGUARD_API_URL }}
         run: bash scripts/ci/site-dns-tunnel.sh cleanup
 
   public-plan:
@@ -439,6 +441,8 @@ jobs:
           retention-days: 90
       - name: Clean up only job-owned VPN and temporary files
         if: always()
+        env:
+          ADGUARD_API_URL: ${{ vars.ADGUARD_API_URL }}
         run: bash scripts/ci/site-dns-tunnel.sh cleanup
 
   public-apply:

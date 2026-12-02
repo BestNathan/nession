@@ -90,9 +90,12 @@ function approval(site, operation, scope) {
 
 test('management endpoint, credentials and gateway inputs are strictly validated', () => {
   for (const badUrl of [
-    'http://192.168.2.53', 'https://user:pass@192.168.2.53',
+    'http://8.8.4.4', 'https://user:pass@192.168.2.53',
     'https://192.168.2.53/control', 'https://192.168.2.53/?x=1',
-    'https://8.8.4.4', 'not-a-url'
+    'https://8.8.4.4', 'not-a-url', 'http://adguard.internal',
+    'http://192.168.2.053', 'http://192.168.2.53:080',
+    'http://192.168.2.53:0', 'http://192.168.2.53:65536',
+    'http://192.168.2.53/#x', 'http://192.168.2.53\n'
   ]) {
     assert.throws(() => validateAdguardInputs({
       apiUrl: badUrl, username, password, gatewayIp: gateway
@@ -107,10 +110,40 @@ test('management endpoint, credentials and gateway inputs are strictly validated
   const valid = validateAdguardInputs({ apiUrl, username, password, gatewayIp: gateway });
   assert.equal(valid.base, apiUrl);
   assert.equal(valid.auth, auth);
+  for (const base of ['http://192.168.2.53', 'http://192.168.2.53:3000']) {
+    const http = validateAdguardInputs({ apiUrl: base, username, password, gatewayIp: gateway });
+    assert.equal(http.base, base);
+    assert.equal(http.auth, auth);
+  }
   assert.throws(() => validateResolverAddress('8.8.8.8'), /RFC1918/);
   assert.equal(validateResolverAddress('192.168.2.53'), '192.168.2.53');
   assert.throws(() => validateRewriteList([{ domain: 'x' }]), /failed validation/);
   assert.throws(() => validateRewriteList(null), /readback missing/);
+});
+
+test('HTTP plan uses the exact endpoint and rejects redirects without following them', async () => {
+  const fake = fakeAdguard();
+  const base = 'http://192.168.2.53:3000';
+  const requests = [];
+  const fetchImpl = async (url, request) => {
+    requests.push(url);
+    assert.equal(request.redirect, 'manual');
+    assert.equal(new URL(url).origin, base);
+    return fake.fetchImpl(url, request);
+  };
+  const plan = await configureAdguard(params(fake, { mode: 'plan', apiUrl: base, fetchImpl }));
+  assert.ok(plan.receipt);
+  assert.equal(requests.length, 2);
+  let calls = 0;
+  await assert.rejects(configureAdguard(params(fake, {
+    mode: 'plan', apiUrl: base, fetchImpl: async (url, request) => {
+      calls++;
+      assert.equal(request.redirect, 'manual');
+      assert.equal(new URL(url).origin, base);
+      return new Response(null, { status: 302, headers: { Location: 'https://example.invalid/' } });
+    }
+  })), /redirect rejected/);
+  assert.equal(calls, 1);
 });
 
 test('plan is read-only and renders the exact enabled canonical host set', async () => {
