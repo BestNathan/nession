@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "54881d95d17483e98b399db4a522eaabe67c4117",
+  "run_id": 46790817737,
+  "run_attempt": 1,
+  "plan_digest": "395263b3aafddf9fa2af8706a63557c40bb55b5b3cfde9fe27ca98b59db514a3",
+  "artifact_digest": "sha256:598d4d356af463a65590f5acdea86a174e9df2320a4db46106f94a0b03126c4e",
+  "results": [
+    {
+      "id": "fixture-app",
+      "result": "Pass",
+      "discovered": 24,
+      "passed": 24,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 274
+    },
+    {
+      "id": "terminal-io",
+      "result": "Pass",
+      "discovered": 37,
+      "passed": 37,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 1292
+    }
+  ]
+}
