@@ -32,7 +32,40 @@ export interface RepositoryEfficiency {
   open_prs?: number | null;
 }
 
+export interface AnalyticsLineCounts {
+  physical: number;
+  code: number;
+  comment_only: number;
+  blank: number;
+  unknown: number;
+  inline_comment: number;
+}
+
+export interface AnalyticsGroup extends AnalyticsLineCounts { name: string; }
+
+export interface AnalyticsDay {
+  date: string;
+  status: 'partial' | 'unavailable' | 'not_applicable';
+  commit: string | null;
+  physical: number | null;
+  files: number | null;
+  blank: number | null;
+  additions: number | null;
+  deletions: number | null;
+  churn: number | null;
+  semantic: {total: AnalyticsLineCounts; language: AnalyticsGroup[]; purpose: AnalyticsGroup[]; module: AnalyticsGroup[]} | null;
+}
+
+export interface RepositoryAnalytics {
+  schema_version: 1;
+  status: 'partial' | 'unavailable';
+  metrics_sha: string | null;
+  series: 'semantic-history-preview-v1' | 'inventory-history-preview-v1' | null;
+  days: AnalyticsDay[];
+}
+
 export interface RepositorySection {
+  analytics?: RepositoryAnalytics;
   available?: boolean;
   sha?: string | null;
   generated_at?: string | null;
