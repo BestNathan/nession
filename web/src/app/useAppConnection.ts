@@ -8,6 +8,7 @@ import { agentDirectoryApi, agentsApi } from '@/product/agent';
 import { sessionsApi } from '@/product/session';
 import { serverApi } from '@/platform/server';
 import { envApi } from '@/capabilities/env';
+import { agyApi } from '@/capabilities/agy';
 import { claudeCodeApi } from '@/capabilities/claude-code';
 import { commandsApi } from '@/capabilities/commands';
 import { sandboxApi, workspaceApi } from '@/capabilities/sandbox';
@@ -40,6 +41,7 @@ const SERVER_PLUGINS = [
   sessionsApi,
   serverApi,
   envApi,
+  agyApi,
   claudeCodeApi,
   gitApi,
   githubApi,
