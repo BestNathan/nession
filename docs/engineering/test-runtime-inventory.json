@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 17,
-    "entries": 2046,
-    "references": 1193,
+    "entries": 2050,
+    "references": 1196,
     "unresolved": 0
   },
   "crates": [
@@ -7596,6 +7596,26 @@
     },
     {
       "file": "e2e/acceptance/cases/4860/SC-06/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4873/SC-02/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4873/SC-05/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4873/SC-07/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4873/SC-08/verify.spec.js",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -18365,6 +18385,33 @@
       "effect": "resolve/read",
       "disposition": "case-owned-root",
       "reference": "const root = path.join(os.tmpdir(), 'nession-4825-sc02-' + sha);",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4873/SC-02/verify.cjs",
+      "line": 26,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "env: { ...process.env, HOME: fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sc02-ver-')) },",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4873/SC-02/verify.cjs",
+      "line": 86,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sc02-home-'));",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4873/SC-05/verify.cjs",
+      "line": 22,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "const isolatedHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-sc05-acp-'));",
       "replacement": "Case-owned root from makeRoot/createRunRoot"
     },
     {
