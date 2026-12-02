@@ -1185,9 +1185,13 @@ mod tests {
         // are served on both sockets, because the Agent owns the active-pane
         // snapshot and the Session writer whether the Server relayed the call
         // or a direct management client made it.
+        // Up by one for #4869: `agent.directory.list` is the explicit-Agent,
+        // bounded immediate-children listing the Server relays for Project
+        // Existing Locations. It has no Session scope, so only the core
+        // socket serves it.
         assert_eq!(
             manifest.protocols.len(),
-            47,
+            48,
             "the surface is {:?}",
             manifest.protocols.keys().collect::<Vec<_>>()
         );
