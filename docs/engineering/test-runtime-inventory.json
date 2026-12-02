@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 16,
-    "entries": 2009,
+    "entries": 2018,
     "references": 1183,
     "unresolved": 0
   },
@@ -7274,6 +7274,41 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/acceptance/cases/4680/SC-01/verify.spec.js",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4680/SC-02/verify.spec.js",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4680/SC-03/verify.spec.js",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4680/SC-04/verify.spec.js",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4680/SC-05/verify.spec.js",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4680/SC-06/verify.spec.js",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4680/SC-08/verify.spec.js",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/acceptance/cases/4711/SC-01/verify.spec.js",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -9849,6 +9884,11 @@
       "disposition": "web-unit"
     },
     {
+      "file": "web/src/platform/terminal-runtime/scroll/__tests__/unit/mobileScrollPhysics.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
       "file": "web/src/platform/terminal-runtime/view/__tests__/unit/TerminalGeometry.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
@@ -9890,6 +9930,11 @@
     },
     {
       "file": "web/src/platform/terminal-runtime/xterm/__tests__/unit/XtermMetrics.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
+      "file": "web/src/platform/terminal-runtime/xterm/__tests__/unit/XtermPixelScroll.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
     },
