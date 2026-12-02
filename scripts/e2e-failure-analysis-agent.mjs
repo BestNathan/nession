@@ -186,6 +186,7 @@ function selfTest() {
   };
   const workspace = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'e2e-analysis-'));
   const outFile = path.join(workspace, 'diagnosis.json');
+  const telemetryFile = path.join(workspace, 'agent-telemetry.json');
   const modelResult = JSON.stringify({
     failure_category: 'product_regression',
     failed_test_ids: ['terminal-attach'],
@@ -204,22 +205,44 @@ function selfTest() {
     return { session_id: 'fixture', num_turns: 1, usage: { input_tokens: 2, output_tokens: 1 }, result };
   };
   // The runner must pass a restricted, read-only prompt and accept a valid diagnosis.
+  // The telemetry file exercises the real write path: fingerprint-scoped analysis
+  // has no Issue, so its execution trace must allow issue:null.
+  const priorGithubEnv = Object.fromEntries(['GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT', 'GITHUB_REPOSITORY']
+    .map((key) => [key, process.env[key]]));
+  process.env.GITHUB_RUN_ID = '40170599831';
+  process.env.GITHUB_RUN_ATTEMPT = '1';
+  process.env.GITHUB_REPOSITORY = 'BestNathan/nession';
   return (async () => {
-    const diagnosis = await runE2eFailureAnalysis({
-      request, workspace, outFile, runModel: withModel(modelResult),
-    });
-    assert.equal(diagnosis.source_run_id, 40170599831);
-    assert.equal(diagnosis.fingerprint, request.fingerprint);
-    assert.equal(JSON.parse(fs.readFileSync(outFile, 'utf8')).failure_category, 'product_regression');
-    assert.equal(seen.length, 1);
-    // A second call must fail closed when the model returns a schema-invalid
-    // diagnosis instead of writing it to disk.
-    const bad = JSON.stringify({ failure_category: 'regression' });
-    await assert.rejects(() => runE2eFailureAnalysis({
-      request, workspace, outFile: path.join(workspace, 'bad.json'), runModel: withModel(bad),
-    }), /unexpected diagnosis fields|invalid failure category/);
-    assert.equal(fs.existsSync(path.join(workspace, 'bad.json')), false);
-    fs.rmSync(workspace, { recursive: true, force: true });
+    try {
+      const diagnosis = await runE2eFailureAnalysis({
+        request, workspace, outFile, telemetryFile, runModel: withModel(modelResult),
+      });
+      assert.equal(diagnosis.source_run_id, 40170599831);
+      assert.equal(diagnosis.fingerprint, request.fingerprint);
+      assert.equal(JSON.parse(fs.readFileSync(outFile, 'utf8')).failure_category, 'product_regression');
+      assert.equal(seen.length, 1);
+      const summary = JSON.parse(fs.readFileSync(telemetryFile, 'utf8'));
+      assert.equal(summary.task.type, 'e2e-failure-analysis');
+      assert.equal(summary.task.issue, null);
+      const trace = JSON.parse(fs.readFileSync(
+        path.join(workspace, 'agent-execution-trace.json'), 'utf8'));
+      assert.equal(trace.task.type, 'e2e-failure-analysis');
+      assert.equal(trace.task.issue, null);
+      assert.equal(trace.task.id, 'analysis-' + request.fingerprint.slice(5, 17));
+      // A second call must fail closed when the model returns a schema-invalid
+      // diagnosis instead of writing it to disk.
+      const bad = JSON.stringify({ failure_category: 'regression' });
+      await assert.rejects(() => runE2eFailureAnalysis({
+        request, workspace, outFile: path.join(workspace, 'bad.json'), runModel: withModel(bad),
+      }), /unexpected diagnosis fields|invalid failure category/);
+      assert.equal(fs.existsSync(path.join(workspace, 'bad.json')), false);
+    } finally {
+      for (const [key, value] of Object.entries(priorGithubEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
     console.log('e2e failure analysis runner self-test: passed');
   })();
 }
