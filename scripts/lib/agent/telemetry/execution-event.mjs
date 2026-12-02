@@ -30,7 +30,9 @@ export function makeExecutionEvent(context, type, sequence, data) {
   if (!EVENTS.has(type) || !Number.isInteger(sequence) || sequence < 0) reject('invalid event identity');
   if (!context || !/^[a-z][a-z0-9-]*$/.test(context.agent_id ?? '') ||
       !/^[a-z][a-z0-9-]*$/.test(context.role ?? '') ||
-      !Number.isInteger(context.issue) || context.issue <= 0 ||
+      // issue:null is normalized here; the trace validator owns the task-type
+      // policy that restricts it to fingerprint-scoped tasks.
+      (context.issue !== null && (!Number.isInteger(context.issue) || context.issue <= 0)) ||
       !Number.isInteger(context.github_run_id) || context.github_run_id <= 0 ||
       !Number.isInteger(context.github_run_attempt) || context.github_run_attempt <= 0) reject('invalid execution identity');
   const allowedData = {
