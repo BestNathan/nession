@@ -1,12 +1,12 @@
 ---
 title: "Project declaration and Workspace location ownership"
-description: "First-class server-owned Project declaration of Git source, Existing Locations, Session defaults and an image digest reference, plus the Project maintenance UI, Project-aware Existing Session creation with Session-owned ENV bindings and initial metadata, durable Session→Project membership and the context-sensed Project capability"
+description: "First-class server-owned Project declaration of Git source, Existing Locations, Session defaults and an image digest reference, plus the Project maintenance UI, Agent-scoped directory discovery and observational location validation, Project-aware Existing Session creation with Session-owned ENV bindings and initial metadata, durable Session→Project membership and the context-sensed Project capability"
 topic: engineering
 categories: ["architecture", "project", "workspace", "session", "ownership", "server", "protocol"]
 status: verified
 created_at: 2026-11-09T01:09:24Z
-updated_at: 2026-11-30T15:28:17Z
-sources: ["https://github.com/BestNathan/nession/issues/3021", "https://github.com/BestNathan/nession/pull/3046", "https://github.com/BestNathan/nession/blob/54e3044acd9641eb9990af8a6d638869654e4425/docs/design/project.md", "https://github.com/BestNathan/nession/blob/54e3044acd9641eb9990af8a6d638869654e4425/crates/nession-protocol/src/contracts/project/v1.rs", "https://github.com/BestNathan/nession/blob/54e3044acd9641eb9990af8a6d638869654e4425/crates/nession-server/src/db/migration/m005_projects.rs", "https://github.com/BestNathan/nession/issues/3025", "https://github.com/BestNathan/nession/pull/3064", "https://github.com/BestNathan/nession/blob/0929326e13c4349a5798064e931789b27d84597a/crates/nession-protocol/src/contracts/session/v1.rs", "https://github.com/BestNathan/nession/blob/0929326e13c4349a5798064e931789b27d84597a/crates/nession-server/src/server/handler/server_session_create_v1.rs", "https://github.com/BestNathan/nession/blob/0929326e13c4349a5798064e931789b27d84597a/web/src/app/patterns/ProjectsSection.tsx", "https://github.com/BestNathan/nession/blob/0929326e13c4349a5798064e931789b27d84597a/web/src/product/project/components/ProjectDetail.tsx", "https://github.com/BestNathan/nession/issues/3082", "https://github.com/BestNathan/nession/pull/3102", "https://github.com/BestNathan/nession/pull/3120", "https://github.com/BestNathan/nession/blob/5e9a2d82118a8ea4da2b2418af6b161d86bf3841/docs/architecture/erofs-image-manager.md", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/crates/nession-protocol/src/contracts/session/v1.rs", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/crates/nession-server/src/db/migration/m006_session_project_bindings.rs", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/crates/nession-server/src/server/handler/server_session_project_set_v1.rs", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/crates/nession-server/src/registry/session.rs", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/web/src/capabilities/project/model.ts", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/web/src/app/workspace/ProjectWorkspaceView.tsx", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/e2e/acceptance/cases/3082/SC-07/verify.cjs", "https://github.com/BestNathan/nession/issues/4761", "https://github.com/BestNathan/nession/pull/4764", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/crates/nession-mcp/src/tools/nession_server_project_session_create.rs", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/crates/nession-server/src/server/handler/server_session_create_v1.rs", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/docs/architecture/mcp.md"]
+updated_at: 2026-12-02T15:29:39Z
+sources: ["https://github.com/BestNathan/nession/issues/3021", "https://github.com/BestNathan/nession/pull/3046", "https://github.com/BestNathan/nession/blob/54e3044acd9641eb9990af8a6d638869654e4425/docs/design/project.md", "https://github.com/BestNathan/nession/blob/54e3044acd9641eb9990af8a6d638869654e4425/crates/nession-protocol/src/contracts/project/v1.rs", "https://github.com/BestNathan/nession/blob/54e3044acd9641eb9990af8a6d638869654e4425/crates/nession-server/src/db/migration/m005_projects.rs", "https://github.com/BestNathan/nession/issues/3025", "https://github.com/BestNathan/nession/pull/3064", "https://github.com/BestNathan/nession/blob/0929326e13c4349a5798064e931789b27d84597a/crates/nession-protocol/src/contracts/session/v1.rs", "https://github.com/BestNathan/nession/blob/0929326e13c4349a5798064e931789b27d84597a/crates/nession-server/src/server/handler/server_session_create_v1.rs", "https://github.com/BestNathan/nession/blob/0929326e13c4349a5798064e931789b27d84597a/web/src/app/patterns/ProjectsSection.tsx", "https://github.com/BestNathan/nession/blob/0929326e13c4349a5798064e931789b27d84597a/web/src/product/project/components/ProjectDetail.tsx", "https://github.com/BestNathan/nession/issues/3082", "https://github.com/BestNathan/nession/pull/3102", "https://github.com/BestNathan/nession/pull/3120", "https://github.com/BestNathan/nession/blob/5e9a2d82118a8ea4da2b2418af6b161d86bf3841/docs/architecture/erofs-image-manager.md", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/crates/nession-protocol/src/contracts/session/v1.rs", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/crates/nession-server/src/db/migration/m006_session_project_bindings.rs", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/crates/nession-server/src/server/handler/server_session_project_set_v1.rs", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/crates/nession-server/src/registry/session.rs", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/web/src/capabilities/project/model.ts", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/web/src/app/workspace/ProjectWorkspaceView.tsx", "https://github.com/BestNathan/nession/blob/a1f90a2ef226dba1a578e0dd7330157819bce3c5/e2e/acceptance/cases/3082/SC-07/verify.cjs", "https://github.com/BestNathan/nession/issues/4761", "https://github.com/BestNathan/nession/pull/4764", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/crates/nession-mcp/src/tools/nession_server_project_session_create.rs", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/crates/nession-server/src/server/handler/server_session_create_v1.rs", "https://github.com/BestNathan/nession/blob/8259b0b9671e97cd6331ad83ff75f40296bd4859/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/issues/4869", "https://github.com/BestNathan/nession/pull/4901", "https://github.com/BestNathan/nession/blob/d1ca2b7be4b2435ff9f7ddea05cec9b643d4266f/docs/design/project.md", "https://github.com/BestNathan/nession/blob/d1ca2b7be4b2435ff9f7ddea05cec9b643d4266f/docs/architecture/agent-file-access.md"]
 ---
 
 # Project declaration and Workspace location ownership
@@ -29,6 +29,16 @@ image, a Workspace, or a persistent `ProjectEnvironment`.
   never clones, mutates or deletes them because a Project is edited or deleted.
   An offline or unknown Agent does not prevent persistence: desired references
   are stored, Agent availability is an observation.
+- **Location discovery is Agent-scoped and observational (#4869).** The shared
+  picker reads immediate child directories from the row's selected Agent over a
+  new generic `agent.directory.list/v1` (no Session, no ambient/fallback
+  Agent); it never invents a host path. Verification is a point-in-time
+  observation of one `(agent_id, path)`, not Project state: a readable
+  directory is verified; missing/file/denied/malformed answers are invalid and
+  block a newly added or changed row; offline/unsupported/timeout remain
+  unverified and may save with an explicit warning; unchanged settings
+  declarations remain editable and deletable. Nothing is persisted, and
+  Session creation still validates the actual working directory.
 - **The Server owns identity and persistence.** Identities are minted as
   `project-<uuid>`; `m005_projects` stores name/description, JSON-encoded source,
   locations and defaults, image digest and timestamps in SQLite. A restart
@@ -183,6 +193,20 @@ source-aligned staging Cases
 Existing target, the supported Managed fixture, immediate Get/list, a
 fresh-store restart readback and the duplicate/unsupported-peer partial
 outcomes.
+
+#4869 (PR #4901, head `d1ca2b7be`) adds the directory picker to the Project
+create/settings form. The wire is a minimal version-compatible Agent directory
+query rather than a Project-specific filesystem API: `agent.directory.list/v1`
+names `agent_id` explicitly, reuses `FileEntry`, returns immediate directories
+only, and bounds the answer (default 200, max 500, 10,000-entry scan cap with
+explicit `truncated`). The Server relays only to an Agent whose manifest
+carries the unit and refuses malformed answers instead of filtering them; a
+missing/legacy Agent is `offline`/`unsupported`, never borrowed from another
+online Agent. Candidate and verification requests are fenced by row identity,
+Agent, connection generation, path and revision, so a switched or removed row
+cannot consume a stale answer. The picker does not change Project schema,
+CRUD wire, storage or Session requirements; the client-only row id is stripped
+before the declaration is sent.
 
 ## Limits and when to revisit
 

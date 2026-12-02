@@ -1325,3 +1325,17 @@
 - Categories: architecture, ownership, terminal, web
 - Reason: Record #4872 interactive client Ctrl+D intent policy: one xterm key guard plus capsule chord and native CLI key event consumed before encoding/sequence allocation, while raw/paste/programmatic 0x04, Ctrl+C, detach and Agent/SDK byte semantics stay unchanged; #4695 SC-01 and #4860 boundaries reconciled at PR #4897 exact head 1392fe5f7
 - Source: https://github.com/BestNathan/nession/issues/4872
+
+## 2026-12-02T15:29:39Z | update | Project declaration and Workspace location ownership
+- Path: topics/engineering/project-declaration-and-workspace-location-ownership.md
+- Topic: engineering
+- Categories: architecture, project, workspace, session, ownership, server, protocol
+- Reason: Record #4869 Agent-scoped directory discovery and observational validation for Existing Locations: explicit-agent_id generic directory wire, immediate directory candidates/Browse, verified/invalid/unverified save semantics, unchanged settings declarations retained, no persisted inventory or Session requirement, and race fencing at PR #4901 head d1ca2b7be
+- Source: https://github.com/BestNathan/nession/issues/4869
+
+## 2026-12-02T15:29:39Z | update | Files capability identity, creation context and safe mutation ownership
+- Path: topics/web/files-capability-identity-creation-context-and-safe-mutation-ownership.md
+- Topic: web
+- Categories: app, files, media, ownership, presentation, protocol, safety, web
+- Reason: Clarify the effective Agent file access policy for #4869: the file root is a browse anchor, absolute/.. /outside-root symlinks are intentionally resolved, agent_id routes answers rather than isolating filesystems, and read-only agent.directory.list is immediate-children only with explicit bounds and no permission widening, at PR #4901 head d1ca2b7be
+- Source: https://github.com/BestNathan/nession/issues/4869

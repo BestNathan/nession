@@ -287,7 +287,7 @@
       },
       {
         "title": "Project declaration and Workspace location ownership",
-        "description": "First-class server-owned Project declaration of Git source, Existing Locations, Session defaults and an image digest reference, plus the Project maintenance UI, Project-aware Existing Session creation with Session-owned ENV bindings and initial metadata, durable Session→Project membership and the context-sensed Project capability",
+        "description": "First-class server-owned Project declaration of Git source, Existing Locations, Session defaults and an image digest reference, plus the Project maintenance UI, Agent-scoped directory discovery and observational location validation, Project-aware Existing Session creation with Session-owned ENV bindings and initial metadata, durable Session→Project membership and the context-sensed Project capability",
         "path": "topics/engineering/project-declaration-and-workspace-location-ownership.md",
         "status": "verified",
         "categories": [
@@ -299,7 +299,7 @@
           "server",
           "protocol"
         ],
-        "updated_at": "2026-11-30T15:28:17Z"
+        "updated_at": "2026-12-02T15:29:39Z"
       },
       {
         "title": "Session Activity ownership",
@@ -456,7 +456,7 @@
     "web": [
       {
         "title": "Files capability identity, creation context and safe mutation ownership",
-        "description": "Agent-host Files is source-scoped: a FileRef names its provider, creation freezes one destination when the form opens, Terminal references resolve against the Session CWD at activation time, and mutations refuse silent overwrites or stale writes instead of trusting a path alone",
+        "description": "Agent-host Files is source-scoped: a FileRef names its provider, creation freezes one destination when the form opens, Terminal references resolve against the Session CWD at activation time, and mutations refuse silent overwrites or stale writes instead of trusting a path alone; the file root is a browse anchor, not an isolation boundary, and explicit-Agent directory discovery inherits that policy",
         "path": "topics/web/files-capability-identity-creation-context-and-safe-mutation-ownership.md",
         "status": "verified",
         "categories": [
@@ -469,7 +469,7 @@
           "safety",
           "web"
         ],
-        "updated_at": "2026-11-11T00:19:24Z"
+        "updated_at": "2026-12-02T15:29:39Z"
       },
       {
         "title": "Git capability local repository and read-only GitHub hosting context ownership",

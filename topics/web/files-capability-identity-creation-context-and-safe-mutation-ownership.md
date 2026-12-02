@@ -1,12 +1,12 @@
 ---
 title: "Files capability identity, creation context and safe mutation ownership"
-description: "Agent-host Files is source-scoped: a FileRef names its provider, creation freezes one destination when the form opens, Terminal references resolve against the Session CWD at activation time, and mutations refuse silent overwrites or stale writes instead of trusting a path alone"
+description: "Agent-host Files is source-scoped: a FileRef names its provider, creation freezes one destination when the form opens, Terminal references resolve against the Session CWD at activation time, and mutations refuse silent overwrites or stale writes instead of trusting a path alone; the file root is a browse anchor, not an isolation boundary, and explicit-Agent directory discovery inherits that policy"
 topic: web
 categories: ["app", "files", "media", "ownership", "presentation", "protocol", "safety", "web"]
 status: verified
 created_at: 2026-11-05T10:32:06Z
-updated_at: 2026-11-11T00:19:24Z
-sources: ["https://github.com/BestNathan/nession/issues/2751", "https://github.com/BestNathan/nession/pull/2771", "https://github.com/BestNathan/nession/blob/9230d49c3a3ae51e5cfe9f3c4551743135486950/docs/design/design-system/patterns/file-workspace.md", "https://github.com/BestNathan/nession/blob/9230d49c3a3ae51e5cfe9f3c4551743135486950/crates/nession-protocol/src/contracts/file/v1.rs", "https://github.com/BestNathan/nession/blob/9230d49c3a3ae51e5cfe9f3c4551743135486950/crates/nession-agent/src/fs/ops.rs", "https://github.com/BestNathan/nession/blob/9230d49c3a3ae51e5cfe9f3c4551743135486950/web/src/capabilities/files/model/fileRef.ts", "https://github.com/BestNathan/nession/blob/9230d49c3a3ae51e5cfe9f3c4551743135486950/web/src/capabilities/files/model/createTarget.ts", "https://github.com/BestNathan/nession/blob/9230d49c3a3ae51e5cfe9f3c4551743135486950/web/src/capabilities/files/hooks/useFileViewer.ts", "https://github.com/BestNathan/nession/issues/2876", "https://github.com/BestNathan/nession/pull/2909", "https://github.com/BestNathan/nession/blob/abeebc119fde48de10befb24a596fa8d8a97fed2/web/src/shared/file-viewer/FileContentViewer.tsx", "https://github.com/BestNathan/nession/blob/abeebc119fde48de10befb24a596fa8d8a97fed2/web/src/shared/file-viewer/presentation.ts", "https://github.com/BestNathan/nession/blob/abeebc119fde48de10befb24a596fa8d8a97fed2/web/src/capabilities/files/components/FileViewer.tsx","https://github.com/BestNathan/nession/issues/3187","https://github.com/BestNathan/nession/pull/3230","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/web/src/app/workspace/terminalFileReference.ts","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/web/src/product/terminal/workspaceFileLinks.ts","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/web/src/app/experiences/web/FilesWebLayout.tsx","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/web/src/capabilities/files/hooks/useFileViewer.ts","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/web/src/capabilities/files/README.md","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/docs/architecture/terminal-engine.md"]
+updated_at: 2026-12-02T15:29:39Z
+sources: ["https://github.com/BestNathan/nession/issues/2751", "https://github.com/BestNathan/nession/pull/2771", "https://github.com/BestNathan/nession/blob/9230d49c3a3ae51e5cfe9f3c4551743135486950/docs/design/design-system/patterns/file-workspace.md", "https://github.com/BestNathan/nession/blob/9230d49c3a3ae51e5cfe9f3c4551743135486950/crates/nession-protocol/src/contracts/file/v1.rs", "https://github.com/BestNathan/nession/blob/9230d49c3a3ae51e5cfe9f3c4551743135486950/crates/nession-agent/src/fs/ops.rs", "https://github.com/BestNathan/nession/blob/9230d49c3a3ae51e5cfe9f3c4551743135486950/web/src/capabilities/files/model/fileRef.ts", "https://github.com/BestNathan/nession/blob/9230d49c3a3ae51e5cfe9f3c4551743135486950/web/src/capabilities/files/model/createTarget.ts", "https://github.com/BestNathan/nession/blob/9230d49c3a3ae51e5cfe9f3c4551743135486950/web/src/capabilities/files/hooks/useFileViewer.ts", "https://github.com/BestNathan/nession/issues/2876", "https://github.com/BestNathan/nession/pull/2909", "https://github.com/BestNathan/nession/blob/abeebc119fde48de10befb24a596fa8d8a97fed2/web/src/shared/file-viewer/FileContentViewer.tsx", "https://github.com/BestNathan/nession/blob/abeebc119fde48de10befb24a596fa8d8a97fed2/web/src/shared/file-viewer/presentation.ts", "https://github.com/BestNathan/nession/blob/abeebc119fde48de10befb24a596fa8d8a97fed2/web/src/capabilities/files/components/FileViewer.tsx","https://github.com/BestNathan/nession/issues/3187","https://github.com/BestNathan/nession/pull/3230","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/web/src/app/workspace/terminalFileReference.ts","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/web/src/product/terminal/workspaceFileLinks.ts","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/web/src/app/experiences/web/FilesWebLayout.tsx","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/web/src/capabilities/files/hooks/useFileViewer.ts","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/web/src/capabilities/files/README.md","https://github.com/BestNathan/nession/blob/02eee2f7e655c81b8d05d5b4885e8966e44f92f6/docs/architecture/terminal-engine.md", "https://github.com/BestNathan/nession/issues/4869", "https://github.com/BestNathan/nession/pull/4901", "https://github.com/BestNathan/nession/blob/d1ca2b7be4b2435ff9f7ddea05cec9b643d4266f/docs/architecture/agent-file-access.md", "https://github.com/BestNathan/nession/blob/d1ca2b7be4b2435ff9f7ddea05cec9b643d4266f/crates/nession-agent/src/fs/sandbox.rs"]
 ---
 
 # Files capability identity, creation context and safe mutation ownership
@@ -99,6 +99,28 @@ paths outside it are deliberately reachable for terminal parity, so this
 capability must never present the root as an isolation boundary. Sandbox
 policy, mounts, capabilities and unsupported-backend failures remain #2681's.
 
+The same resolver owns the effective access policy for every Agent file read,
+including the read-only `agent.directory.list/v1` directory operation added
+for Project Existing Locations (#4869):
+
+- absolute paths, `..` and outside-root symlinks are resolved as given; the
+  effective authorization is the Agent process's host account plus the
+  authenticated Server session that reached it;
+- `agent_id` selects **which Agent answers**, not a per-Agent filesystem
+  sandbox. Two Agents running as the same host account can read each other's
+  absolute paths, so routing exclusivity is proven with distinguishable
+  answerers, not by path isolation; and
+- directory discovery is immediate-children only, directories only, bounded
+  (default 200, max 500, 10,000-entry scan cap with explicit `truncated`), and
+  performs no recursion, content read, `mkdir` or mutation. The Server refuses
+  a malformed answer rather than filtering it, and an Agent without the
+  manifest unit is `unsupported` rather than silently timed out.
+
+The canonical current policy is
+[Agent file access policy](https://github.com/BestNathan/nession/blob/d1ca2b7be4b2435ff9f7ddea05cec9b643d4266f/docs/architecture/agent-file-access.md).
+A future root-only file policy would be a visible contract change, not an
+implicit UI expectation.
+
 ## Byte/text boundary
 
 Chunked reads advance the request offset by the raw byte count the Agent
@@ -138,3 +160,4 @@ consume rather than the current browse-root convention.
 
 - [Nession Sandbox policy and execution isolation architecture](../engineering/nession-sandbox-policy-and-execution-isolation-architecture.md) — the Sandbox owner; Agent-host Files is not that policy.
 - [Git Changes read-only worktree preview and repository-scoped file read authority](git-changes-read-only-worktree-preview-and-repository-scoped-file-read-authority.md) — a separate Session/repository-bound read for Git rows; it does not inherit this browse-root authority.
+- [Project declaration and Workspace location ownership](../engineering/project-declaration-and-workspace-location-ownership.md) — Existing Locations consume this Agent browse-root and read-only directory authority for Agent-scoped discovery and observational validation.
