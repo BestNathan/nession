@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "5f74ab3a2c0ca04c42ff9f4fe0e3f9c4c1c48d1966ecb46c0de1389c7c4b2444",
+  "run_id": 46804096325,
+  "run_attempt": 1,
+  "issue": 4800,
+  "criterion": "SC-03",
+  "criterion_text": "Real isolated Agent+tmux+zsh lifecycle: clean default/custom launches, nested managed launch with valid durable origin, parent deletion after snapshot, repeated creates and Agent restart with contaminated inherited controls retain correct source and target HOME, distinct adapter identity, no recursion, no spurious Unknown for positively known DefaultHome. Legacy unknown/corrupt remains degraded; existing unrelated Session PIDs/state and bindings unchanged. Test actual foreground/background CLI runtime path, with service wrapper argument/config tests separately; no service-manager installation on shared runner.",
+  "stage": "staging",
+  "target_sha": "21ee64c809f72b52c63c56760a746f2d82439ca2",
+  "contract_sha256": "dba3d2c045824b55c08ed56f3ec395dc5ce50afaddb8bb9776997ede4e3c9f1c",
+  "case_revision": "21ee64c809f72b52c63c56760a746f2d82439ca2",
+  "case_tree_sha": "226075738ac38d21aa49a2ec98a42a5f83f2c37b",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Error",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-02T03:51:10.286Z",
+  "finished_at": "2026-12-02T04:01:10.609Z",
+  "duration_ms": 600324,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Error",
+      "summary": "verifier timed out",
+      "evidence": [],
+      "duration_ms": 600076,
+      "infrastructure_error": "timeout"
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 46804096325,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "21ee64c809f72b52c63c56760a746f2d82439ca2",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/46804096325",
+    "record_path": "runs/2026-12-02/46804096325-1/4800/SC-03.json",
+    "source_result_sha256": "0f3b2bf753b94e3df5895f3101eb62a68e6128fa77fbaf5d363afe52d6946bb3"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-46804096325-1",
+    "sha256": "0f3b2bf753b94e3df5895f3101eb62a68e6128fa77fbaf5d363afe52d6946bb3",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/46804096325",
+    "durability": "time-limited; object archival not configured"
+  }
+}
