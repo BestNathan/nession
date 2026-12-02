@@ -1045,4 +1045,73 @@ mod tests {
             "the fenced generation can no longer write: {stale:?}"
         );
     }
+
+    struct Hanging;
+
+    #[async_trait::async_trait]
+    impl TmuxSession for Hanging {
+        async fn write_input(&mut self, _data: &[u8]) -> Result<()> {
+            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            Ok(())
+        }
+        async fn resize(&mut self, _cols: u16, _rows: u16) -> Result<()> {
+            Ok(())
+        }
+        fn viewport(&self) -> (u16, u16) {
+            (80, 24)
+        }
+        fn session_name(&self) -> &str {
+            "hanging"
+        }
+        async fn close(&mut self) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    /// #4860 SC-07: a write that never completes is bounded, reported as
+    /// `unknown` (nothing is claimed applied) and never retried.
+    #[tokio::test]
+    async fn a_write_that_never_completes_is_an_unknown_receipt_not_a_retry() {
+        let runtime = real_session("input-timeout").await;
+        let name = runtime.name().to_string();
+        let lease = runtime
+            .registry
+            .insert_scoped(&name, Box::new(Hanging), 80, "web-hanging")
+            .unwrap_or_else(|_| panic!("a scoped runtime with a hanging backend"));
+
+        let started = tokio::time::Instant::now();
+        let response = send_input(
+            &runtime.tmux,
+            &runtime.service,
+            &runtime.registry,
+            &input_payload(&runtime, vec![text("x"), text("y")], true),
+        )
+        .await
+        .expect("a timeout is a receipt, not an error");
+        assert_eq!(response.delivery, SessionInputDelivery::Unknown);
+        assert_eq!(response.applied_actions, 0);
+        assert_eq!(response.applied_bytes, 0);
+        assert_eq!(response.error_kind.as_deref(), Some("unavailable"));
+        assert!(
+            response
+                .error
+                .as_deref()
+                .is_some_and(|message| message.contains("did not finish writing")),
+            "{response:?}"
+        );
+        assert!(
+            started.elapsed() >= TMUX_QUERY_TIMEOUT,
+            "the receipt waited for the bounded write"
+        );
+        assert!(
+            runtime.registry.is_attached(&name),
+            "the controller's runtime survives the timed-out batch"
+        );
+
+        runtime.registry.end_scoped(&lease).await;
+        assert!(
+            !runtime.registry.is_attached(&name),
+            "cleanup removed the test runtime"
+        );
+    }
 }
