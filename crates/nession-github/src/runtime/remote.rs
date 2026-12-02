@@ -259,11 +259,42 @@ mod tests {
         remotes: Vec<nession_git::GitRemote>,
         upstream: Option<&str>,
     ) -> RepositoryContext {
+        // A synthetic but structurally real identity: these tests exercise
+        // remote selection, not filesystem discovery. The resource identity is
+        // taken from an existing directory so it is a valid value.
+        let existing = std::env::temp_dir();
+        let path = nession_git::PathIdentity::from_path(&existing).unwrap();
+        let execution = nession_git::SessionExecution::new(
+            "agent1:test",
+            "instance-1",
+            "%1",
+            Some(1),
+            nession_git::ExecutionBackend::Native,
+            "/repo",
+            std::collections::BTreeMap::new(),
+            nession_git::ExecutionToolchain {
+                identity: "native-host".to_string(),
+                source: nession_git::ToolchainSource::NativeHost,
+            },
+        )
+        .identity();
+        let index = nession_git::RepositoryFileIdentity::read(&existing.join("index"));
         RepositoryContext {
             root: "/repo".into(),
+            git_dir: "/repo/.git".into(),
+            common_git_dir: "/repo/.git".into(),
+            index: index.clone(),
+            head: Some("0".repeat(40)),
             branch: Some("feature/x".into()),
             upstream: upstream.map(str::to_string),
             remotes,
+            execution,
+            resource: nession_git::RepositoryResourceIdentity {
+                worktree: path.clone(),
+                git_dir: path.clone(),
+                common_git_dir: path,
+                index,
+            },
         }
     }
 

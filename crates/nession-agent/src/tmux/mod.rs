@@ -5,6 +5,7 @@ pub mod control;
 #[cfg(unix)]
 pub mod discovery;
 pub mod env;
+pub mod env_baseline;
 /// Inventory/operations on admitted external servers (#4601); Unix only.
 #[cfg(unix)]
 pub mod external;

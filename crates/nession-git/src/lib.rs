@@ -14,8 +14,13 @@
 //! and [`runtime`] for what serves them.
 //!
 //! - [`protocol`] — the typed requests, responses and `ProtocolDescriptor`s.
+//! - [`execution`] — the Agent-authorized execution context a command binds to
+//!   (#4457): Session instance, active Pane, backend, working directory and
+//!   approved environment. A Sandbox context is refused, never downgraded.
 //! - [`runtime::cmd`] — the only place a `git` process is spawned: explicit
 //!   `-C`, scrubbed environment, timeout, mutating subcommands refused.
+//! - [`runtime::context`] — Git-native repository discovery plus the
+//!   execution/physical resource identity caches and mutation locks use.
 //! - [`runtime::security`] — path and byte boundaries; the client may name a
 //!   relative path inside the repository and nothing else.
 //! - [`runtime::status`] — `--porcelain=v2` parsing, including unmerged
@@ -41,9 +46,10 @@
 //! a tmux server and the agent never spawns git.
 
 pub mod agent;
-pub mod invalidation;
+pub mod execution;
 pub mod protocol;
 pub mod runtime;
+pub mod telemetry;
 
 // The implementation modules keep their flat public paths — `nession_git::cmd`
 // and `nession_git::status` are what this crate's tests and the agent name —
@@ -51,12 +57,23 @@ pub mod runtime;
 // implementation. A re-export is a path, not a second definition; there is
 // still one file behind each of these.
 pub use runtime::{
-    branches, cmd, context, diff, log, mutate, preview, security, snapshot, status, worktrees,
+    branches, cmd, context, diff, log, mutate, precondition, preview, security, snapshot, status,
+    worktrees,
 };
 
-pub use agent::{GitAgentExtension, WorkdirResolver};
+pub use agent::GitAgentExtension;
 pub use cmd::{GitCmd, GitOutput};
-pub use context::{GitRemote, RepositoryContext};
+pub use context::{
+    GitRemote, PathIdentity, RepositoryContext, RepositoryFileIdentity, RepositoryResourceIdentity,
+};
+pub use execution::{
+    ContextUnavailable, ExecutionBackend, ExecutionContextResolver, ExecutionIdentity,
+    ExecutionToolchain, SandboxExecution, SessionExecution, ToolchainSource,
+};
+pub use runtime::availability::GitAvailabilityCache;
+pub use runtime::execution::{
+    GitExecutionError, GitExecutionLimits, GitExecutionManager, GitExecutionStats, GitOperationKind,
+};
 
 // The wire shapes come from `protocol/`, not from the module of the same name
 // under `runtime/`. Those modules now hold only what *does* something with

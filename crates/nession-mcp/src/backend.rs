@@ -27,6 +27,7 @@ use nession_protocol::contracts::env::v1::{
     ClientEnvGetResponsePayload, ClientEnvListResponsePayload, ClientEnvWritePayload,
     ClientEnvWriteResponsePayload,
 };
+use nession_protocol::contracts::mcp::v1::McpAgentCapability;
 use nession_protocol::contracts::project::v1::{
     ProjectGetPayload, ProjectGetResponsePayload, ProjectListResponsePayload,
 };
@@ -34,12 +35,28 @@ use nession_protocol::contracts::session::v1::{
     ClientSessionCreatePayload, ClientSessionCreateResponsePayload,
     ClientSessionEnvBindingGetPayload, ClientSessionEnvBindingReapplyPayload,
     ClientSessionEnvBindingResponsePayload, ClientSessionEnvBindingSetPayload,
-    SessionInitialMetadata, SessionKillResponse, SessionMetadataPatchPayload,
+    SessionCapturePayload, SessionCaptureResponse, SessionInitialMetadata, SessionInputPayload,
+    SessionInputResponse, SessionKillResponse, SessionMetadataPatchPayload,
     SessionMetadataResponse, SessionRef, WebSessionsListResponse,
 };
 use serde_json::{Map, Value};
 
 use crate::error::ToolError;
+
+/// The per-Agent capability evidence a routing host can read (`#4825`).
+///
+/// `None` from [`ClusterBackend::mcp_capabilities`] means the host has no
+/// capability view (a pre-#4825 Server, or a local catalog that does not
+/// advertise remote targets). A distributed read then classifies only what it
+/// observed, instead of inventing an `unsupported` state.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct McpCapabilitySnapshot {
+    /// One row per registered Agent, including Agents with no validated
+    /// manifest.
+    pub agents: Vec<McpAgentCapability>,
+    /// The Server's fingerprint of these contract facts, excluding liveness.
+    pub revision: Option<String>,
+}
 use crate::tools::nession_agent_create_session::SessionCreatedOutput;
 use crate::tools::nession_agent_list_sessions::SessionListOutput;
 
@@ -52,6 +69,16 @@ use crate::tools::nession_agent_list_sessions::SessionListOutput;
 pub trait ClusterBackend: Send + Sync {
     /// `nession_server_list_agents` — the Server registry's Agent view.
     async fn list_agents(&self) -> Result<WebAgentsListResponse, ToolError>;
+
+    /// Per-Agent Tool capability evidence (`#4825`).
+    ///
+    /// A routing host uses this to classify offline/unsupported/incompatible
+    /// candidates before fan-out, so a partial search can say which Agents did
+    /// not answer and why. The default `Ok(None)` is a truthful "this host has
+    /// no capability view", not evidence that every target is incompatible.
+    async fn mcp_capabilities(&self) -> Result<Option<McpCapabilitySnapshot>, ToolError> {
+        Ok(None)
+    }
 
     /// The Server's `server.session.list` view for Project association reads.
     ///
@@ -176,6 +203,37 @@ pub trait NodeBackend: Send + Sync {
         name: &str,
         expected_instance_id: &str,
     ) -> Result<SessionKillResponse, ToolError>;
+
+    /// `nession_agent_session_capture` (#4860).
+    ///
+    /// The Agent that owns the Session resolves the durable incarnation, reads
+    /// the active pane and derives text/image from one snapshot. A host that
+    /// cannot reach any Agent answers with an explicit refusal rather than a
+    /// local tmux read.
+    async fn capture_session(
+        &self,
+        _agent_id: &str,
+        _request: SessionCapturePayload,
+    ) -> Result<SessionCaptureResponse, ToolError> {
+        Err(ToolError::unavailable(
+            "this MCP host cannot capture a Session on the named Agent",
+        ))
+    }
+
+    /// `nession_agent_session_input` (#4860).
+    ///
+    /// The Agent validates the batch and writes through the Session runtime
+    /// under the ControlLease. The default refuses; a host never falls back to
+    /// a local `send-keys` path.
+    async fn input_session(
+        &self,
+        _agent_id: &str,
+        _request: SessionInputPayload,
+    ) -> Result<SessionInputResponse, ToolError> {
+        Err(ToolError::unavailable(
+            "this MCP host cannot type into a Session on the named Agent",
+        ))
+    }
 
     /// `nession_agent_get_session_metadata` (#4007).
     ///

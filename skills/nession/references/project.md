@@ -163,7 +163,7 @@ cannot confirm.
 There is no MCP Tool that creates, updates or deletes a Project, and none that
 sets, unsets, moves or converts a Session's Project association: the Web's
 `server.session.project.set` remains its only owner and the MCP views merely
-observe its current result (`crates/nession-mcp/src/tools/mod.rs:71-89`;
+observe its current result (`crates/nession-mcp/src/tools/mod.rs:75-95`;
 `docs/architecture/mcp.md:241-243`). A Project declaration you need but cannot
 find in `nession_server_project_list` is a gap to report to the operator, not
 something to forge by creating an unbound Session and assuming it counts.

@@ -17,7 +17,10 @@ use nession_agent::server::websocket::{AgentServer, AgentServerContext};
 use nession_agent::session::metadata::SessionMetadataStore;
 use nession_agent::tmux::manager::SessionManager;
 use nession_client::AgentConnection;
-use nession_protocol::contracts::session::v1::{SessionMetadataPatch, SessionMetadataPatchPayload};
+use nession_protocol::contracts::session::v1::{
+    SessionCaptureMode, SessionInputAction, SessionInputDelivery, SessionInputKey,
+    SessionMetadataPatch, SessionMetadataPatchPayload,
+};
 
 const AGENT_ID: &str = "client-test-agent";
 const AGENT_TOKEN: &str = "client-test-agent-token";
@@ -136,6 +139,76 @@ async fn the_agent_connection_lists_creates_and_kills_over_the_agent_token() {
         .expect("refusal reply");
     assert!(!stale.success);
     assert_eq!(stale.error_kind.as_deref(), Some("conflict"));
+
+    // #4860: the typed capture and input units decode the Agent's own
+    // snapshot and delivery receipt, and a stale incarnation is the Agent's
+    // delivered `conflict`, not a transport failure.
+    let capture = connection
+        .capture_session(&name, &instance, SessionCaptureMode::Text, 0)
+        .await
+        .expect("capture");
+    assert_eq!(capture.name, name);
+    assert_eq!(capture.instance_id, instance);
+    assert!(capture.text.is_some(), "text mode must carry the text half");
+    assert!(
+        capture.image.is_none(),
+        "text mode must not render an image"
+    );
+
+    let stale_capture = connection
+        .capture_session(
+            &name,
+            "00000000-0000-4000-8000-000000000000",
+            SessionCaptureMode::Text,
+            0,
+        )
+        .await
+        .expect_err("a stale incarnation must be refused");
+    match stale_capture {
+        nession_client::ClientError::AgentRefused { code, .. } => {
+            assert_eq!(code, "conflict");
+        }
+        other => panic!("expected a delivered conflict refusal, got {other:?}"),
+    }
+
+    let input = connection
+        .input_session(
+            &name,
+            &instance,
+            vec![
+                SessionInputAction::Text {
+                    text: "echo client-input".to_string(),
+                },
+                SessionInputAction::Key {
+                    key: SessionInputKey::Enter,
+                },
+            ],
+            false,
+        )
+        .await
+        .expect("input");
+    assert_eq!(input.name, name);
+    assert_eq!(input.delivery, SessionInputDelivery::Applied);
+    assert_eq!(input.applied_actions, 2);
+    assert!(input.applied_bytes > 0, "applied bytes must be proven");
+
+    let stale_input = connection
+        .input_session(
+            &name,
+            "00000000-0000-4000-8000-000000000000",
+            vec![SessionInputAction::Key {
+                key: SessionInputKey::Enter,
+            }],
+            false,
+        )
+        .await
+        .expect_err("a stale incarnation must be refused");
+    match stale_input {
+        nession_client::ClientError::AgentRefused { code, .. } => {
+            assert_eq!(code, "conflict");
+        }
+        other => panic!("expected a delivered conflict refusal, got {other:?}"),
+    }
 
     // #4302: a kill carrying a stale incarnation is a delivered `conflict`
     // refusal, and the current Session keeps running.

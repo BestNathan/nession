@@ -348,10 +348,13 @@ describe('follow-bottom scheduling (#2879 SC-01)', () => {
   it('does not follow when the user entered history before the frame fired', () => {
     const { frames, port, occlusion } = makeOcclusion();
     occlusion.afterOutputWhileFollowing();
+    const lateOuter = frames.callbacks[0]!;
     occlusion.enterHistory();
 
-    frames.runNextFrame();
-    frames.runNextFrame();
+    // Entering history cancels the queued follow job immediately (#4680 SC-03)
+    // and any stale callback that still fires is a no-op.
+    expect(frames.cancelled).toEqual([1]);
+    lateOuter(0);
 
     expect(port.scrollToBottom).not.toHaveBeenCalled();
   });

@@ -11,6 +11,8 @@ pub mod nession_agent_create_session;
 pub mod nession_agent_get_session_metadata;
 pub mod nession_agent_kill_session;
 pub mod nession_agent_list_sessions;
+pub mod nession_agent_session_capture;
+pub mod nession_agent_session_input;
 pub mod nession_agent_update_session_metadata;
 pub mod nession_server_env_delete;
 pub mod nession_server_env_get;
@@ -53,6 +55,8 @@ pub fn baseline_handlers() -> Vec<Arc<dyn ToolHandler>> {
         Arc::new(nession_agent_list_sessions::NessionAgentListSessions),
         Arc::new(nession_agent_create_session::NessionAgentCreateSession),
         Arc::new(nession_agent_kill_session::NessionAgentKillSession),
+        Arc::new(nession_agent_session_capture::NessionAgentSessionCapture),
+        Arc::new(nession_agent_session_input::NessionAgentSessionInput),
         Arc::new(nession_agent_get_session_metadata::NessionAgentGetSessionMetadata),
         Arc::new(nession_agent_update_session_metadata::NessionAgentUpdateSessionMetadata),
     ]
@@ -84,6 +88,8 @@ pub const TOOL_NAMES: &[&str] = &[
     "nession_agent_list_sessions",
     "nession_agent_create_session",
     "nession_agent_kill_session",
+    "nession_agent_session_capture",
+    "nession_agent_session_input",
     "nession_agent_get_session_metadata",
     "nession_agent_update_session_metadata",
 ];
@@ -113,8 +119,9 @@ pub(crate) mod test_support {
         ClientSessionCreatePayload, ClientSessionCreateResponsePayload,
         ClientSessionEnvBindingGetPayload, ClientSessionEnvBindingReapplyPayload,
         ClientSessionEnvBindingResponsePayload, ClientSessionEnvBindingSetPayload,
-        SessionInitialMetadata, SessionKillResponse, SessionMetadataPatchPayload,
-        SessionMetadataResponse, SessionRef, WebSessionsListResponse,
+        SessionCaptureMode, SessionCapturePayload, SessionCaptureResponse, SessionInitialMetadata,
+        SessionInputAction, SessionInputPayload, SessionInputResponse, SessionKillResponse,
+        SessionMetadataPatchPayload, SessionMetadataResponse, SessionRef, WebSessionsListResponse,
     };
 
     /// What one Tool call asked the backend for.
@@ -141,6 +148,8 @@ pub(crate) mod test_support {
             Option<SessionRef>,
         ),
         KillSession(String, String, String),
+        CaptureSession(String, String, String, SessionCaptureMode, u32),
+        InputSession(String, String, String, Vec<SessionInputAction>, bool),
         GetSessionMetadata(String, String),
         UpdateSessionMetadata(String, SessionMetadataPatchPayload),
     }
@@ -162,6 +171,10 @@ pub(crate) mod test_support {
         pub create_session_reply: Mutex<Option<Value>>,
         /// Canned reply for the Agent metadata get/update seams.
         pub metadata_reply: Mutex<Value>,
+        /// Optional explicit capture reply; `None` answers a small text capture.
+        pub capture_reply: Mutex<Option<Value>>,
+        /// Canned input receipt.
+        pub input_reply: Mutex<Value>,
     }
 
     impl Default for Recording {
@@ -181,6 +194,16 @@ pub(crate) mod test_support {
                     "success": true,
                     "metadata": { "revision": 0, "tags": [] },
                     "instance_id": "instance-a"
+                })),
+                capture_reply: Mutex::new(None),
+                input_reply: Mutex::new(json!({
+                    "name": "dev",
+                    "instance_id": "instance-a",
+                    "operation_id": "operation-fixture",
+                    "delivery": "applied",
+                    "applied_actions": 1,
+                    "applied_bytes": 1,
+                    "control_generation": 1
                 })),
             }
         }
@@ -244,6 +267,14 @@ pub(crate) mod test_support {
 
         pub fn set_metadata_reply(&self, reply: Value) {
             *self.metadata_reply.lock().expect("metadata reply") = reply;
+        }
+
+        pub fn set_capture_reply(&self, reply: Value) {
+            *self.capture_reply.lock().expect("capture reply") = Some(reply);
+        }
+
+        pub fn set_input_reply(&self, reply: Value) {
+            *self.input_reply.lock().expect("input reply") = reply;
         }
 
         fn metadata_reply(&self) -> Result<SessionMetadataResponse, ToolError> {
@@ -530,6 +561,59 @@ pub(crate) mod test_support {
                 .map_err(|error| ToolError::backend(error.to_string()))
         }
 
+        async fn capture_session(
+            &self,
+            agent_id: &str,
+            request: SessionCapturePayload,
+        ) -> Result<SessionCaptureResponse, ToolError> {
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::CaptureSession(
+                    agent_id.to_string(),
+                    request.name.clone(),
+                    request.expected_instance_id.clone(),
+                    request.mode,
+                    request.history_lines,
+                ));
+            let explicit = self.capture_reply.lock().expect("capture reply").clone();
+            let reply = explicit.unwrap_or_else(|| {
+                json!({
+                    "name": request.name,
+                    "instance_id": request.expected_instance_id,
+                    "snapshot_id": "snapshot-fixture",
+                    "captured_at": "2026-01-01T00:00:00.000Z",
+                    "mode": "text",
+                    "rows": 2,
+                    "cols": 2,
+                    "cursor": { "row": 0, "col": 0, "known": true },
+                    "history_lines_returned": 0,
+                    "history_truncated": false,
+                    "text": { "screen": "ok", "history": "", "history_omitted": false }
+                })
+            });
+            serde_json::from_value(reply).map_err(|error| ToolError::backend(error.to_string()))
+        }
+
+        async fn input_session(
+            &self,
+            agent_id: &str,
+            request: SessionInputPayload,
+        ) -> Result<SessionInputResponse, ToolError> {
+            self.calls
+                .lock()
+                .expect("recording lock")
+                .push(Recorded::InputSession(
+                    agent_id.to_string(),
+                    request.name.clone(),
+                    request.expected_instance_id.clone(),
+                    request.actions.clone(),
+                    request.take_control,
+                ));
+            let reply = self.input_reply.lock().expect("input reply").clone();
+            serde_json::from_value(reply).map_err(|error| ToolError::backend(error.to_string()))
+        }
+
         async fn get_session_metadata(
             &self,
             agent_id: &str,
@@ -597,7 +681,7 @@ mod tests {
     fn every_registered_tool_advertises_a_documented_output_contract() {
         let catalog = registry().expect("registry");
         let tools = catalog.list();
-        assert_eq!(tools.len(), 17, "the catalog is exactly 17 Tools");
+        assert_eq!(tools.len(), 19, "the catalog is exactly 19 Tools");
         for tool in tools {
             let schema = tool
                 .output_schema
@@ -752,6 +836,23 @@ mod tests {
                 }),
             ),
             (
+                "nession_agent_session_capture",
+                serde_json::json!({
+                    "agent_id": "agent-a",
+                    "name": "dev",
+                    "expected_instance_id": "instance-a"
+                }),
+            ),
+            (
+                "nession_agent_session_input",
+                serde_json::json!({
+                    "agent_id": "agent-a",
+                    "name": "dev",
+                    "expected_instance_id": "instance-a",
+                    "actions": [{ "type": "text", "text": "x" }]
+                }),
+            ),
+            (
                 "nession_agent_get_session_metadata",
                 serde_json::json!({ "agent_id": "agent-a", "name": "dev" }),
             ),
@@ -766,7 +867,7 @@ mod tests {
                 }),
             ),
         ];
-        assert_eq!(calls.len(), 17);
+        assert_eq!(calls.len(), 19);
         for (name, input) in calls {
             let reply = catalog
                 .call(&context(&recorder), name, Some(arguments(input)))

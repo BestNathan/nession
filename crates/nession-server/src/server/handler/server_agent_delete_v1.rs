@@ -161,7 +161,7 @@ impl ConnectionHandler {
         // offline transition which keeps the Tools listed and refuses at call
         // time.
         if let Some(tools) = self.extension_tools.as_ref() {
-            if let Err(error) = tools.set_manifest(agent_id, None) {
+            if let Err(error) = tools.clear_manifest(agent_id) {
                 tracing::warn!(
                     agent = %agent_id,
                     "could not clear the deleted Agent's MCP Tool manifest: {error}"

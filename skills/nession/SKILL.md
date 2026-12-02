@@ -47,8 +47,11 @@ never claim a capability that is not advertised.
 
 - Every `nession_agent_*` Tool acts on the **explicitly named** Agent. There is no
   fallback to "the host running MCP", even when MCP runs on that host.
-- Extension-contributed Tools (for example a Claude capability) are advertised by
-  one owning Agent and routed to it. They always name their owning Agent too.
+- Extension-contributed Tools (for example a Claude capability) are executed by
+  the Agent they are routed to. A per-Agent Tool requires its owning `agent_id`;
+  a resource-routed read may omit it and be searched across authorized Agents.
+  An explicit target is never substituted, and an incompatible target answers
+  `unsupported`, not `not_found`.
 - A capability being advertised does not mean its runtime is online. Discover the
   real state with a Tool before mutating.
 - This bundle teaches Nession's own product capabilities. It deliberately excludes
@@ -66,7 +69,7 @@ never claim a capability that is not advertised.
 | Configure an Agent or Server; choose between config file and env vars | `references/configuration.md` |
 | Deploy with Docker/Compose or Kubernetes; TLS, ports, auth prerequisites | `references/deployment.md` |
 | Discover Agents, read their real state, act on one explicitly | `references/agent.md` |
-| Create, inspect, resume or stop a Session; understand durability | `references/session.md` |
+| Create, inspect, resume, observe or drive a Session; understand durability | `references/session.md` |
 | Understand what a Project is (and is not) | `references/project.md` |
 | Inspect or bind an environment; Base/Toolchain/EROFS/Sandbox limits | `references/environment.md` |
 | Connect over MCP; discover Tools and Skills; interpret results | `references/mcp.md` |

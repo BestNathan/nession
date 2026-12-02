@@ -48,6 +48,9 @@ sha2.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+# #4825 SC-02: create the isolated Sessions of the release-pinned mixed-version
+# test through the one explicit `-S <socket>` process chokepoint.
+nession-tmux = { path = "../nession-tmux" }
 # `start_paused` lets the create-deadline tests advance virtual time instead of
 # sleeping 30 wall-clock seconds (#3344).
 tokio = { workspace = true, features = ["test-util"] }

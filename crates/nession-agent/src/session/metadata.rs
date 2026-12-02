@@ -437,6 +437,24 @@ pub(crate) fn classify_tmux_error(message: &str) -> anyhow::Error {
     }
 }
 
+/// Classify an already-prefixed Session error or classify a raw tmux failure.
+///
+/// MCP-facing observation/input paths (#4860) must keep the classifications
+/// they already own (`invalid:`, `conflict:`) and add `not_found:` or
+/// `unavailable:` to everything else exactly once.
+pub(crate) fn classify_session_error(error: anyhow::Error) -> anyhow::Error {
+    let message = format!("{error:#}");
+    if message.starts_with("invalid:")
+        || message.starts_with("conflict:")
+        || message.starts_with("not_found:")
+        || message.starts_with("unavailable:")
+    {
+        error
+    } else {
+        classify_tmux_error(&message)
+    }
+}
+
 /// Refuse a mutation aimed at a different durable instance than the caller
 /// read.
 ///

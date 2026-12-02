@@ -43,8 +43,12 @@ use nession_protocol::contracts::env::v1::{
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use tokio::fs;
 
+#[cfg(test)]
+use super::env_baseline::BaselineInputs;
+use super::env_baseline::{AgentEnvironmentBaseline, ZshOriginKind, ZshOriginSource};
 use super::ops::TmuxDep;
 
 /// The overlay script the interactive shell sources. It contains only the
@@ -63,7 +67,7 @@ const SHELL_REVISION_VAR: &str = "NESSION_RUNTIME_ENV_SHELL_REVISION";
 /// The validated original user `ZDOTDIR` a Session's zsh adapter forwards.
 pub(crate) const USER_ZDOTDIR_VAR: &str = "NESSION_RUNTIME_USER_ZDOTDIR";
 /// Pre-#3757 name of [`USER_ZDOTDIR_VAR`], read as compatibility input only.
-const LEGACY_USER_ZDOTDIR_VAR: &str = "NESSON_USER_ZDOTDIR";
+pub(crate) const LEGACY_USER_ZDOTDIR_VAR: &str = "NESSON_USER_ZDOTDIR";
 
 /// Marker file identifying a directory as a Nession-generated zsh adapter.
 ///
@@ -153,6 +157,10 @@ pub(crate) struct ShellAdapter {
     /// The validated original user configuration directory this adapter
     /// forwards (zsh), if one was available. Never a Nession-managed adapter.
     pub user_zdotdir: Option<String>,
+    /// Typed zsh provenance kind recorded beside `user_zdotdir` (#4800).
+    pub zdotdir_origin_kind: Option<ZshOriginKind>,
+    /// Typed zsh provenance source recorded beside `user_zdotdir` (#4800).
+    pub zdotdir_origin_source: Option<ZshOriginSource>,
     /// A bounded, value-free explanation when an inherited runtime control was
     /// rejected and the adapter fell back to the Session HOME.
     pub warning: Option<String>,
@@ -167,6 +175,8 @@ impl ShellAdapter {
             supported: false,
             reason: Some(reason.into()),
             user_zdotdir: None,
+            zdotdir_origin_kind: None,
+            zdotdir_origin_source: None,
             warning: None,
         }
     }
@@ -178,6 +188,7 @@ impl ShellAdapter {
 /// Settled once at the canonical producer. Production reads them from the
 /// Agent environment; a caller (or test) that composes the Agent differently
 /// can state them explicitly instead of mutating the process environment.
+#[cfg(test)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct InheritedShellEnvironment {
     /// The Agent's inherited `ZDOTDIR`, if any.
@@ -186,6 +197,7 @@ pub(crate) struct InheritedShellEnvironment {
     pub user_zdotdir: Option<String>,
 }
 
+#[cfg(test)]
 impl InheritedShellEnvironment {
     /// Read the values from this Agent process's environment.
     pub(crate) fn from_process() -> Self {
@@ -199,6 +211,7 @@ impl InheritedShellEnvironment {
 }
 
 /// How a Session's zsh adapter should find the user's original startup files.
+#[cfg(test)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct ZshUserConfiguration {
     /// A validated absolute directory that is not a Nession managed adapter.
@@ -236,6 +249,13 @@ struct StoredBinding {
     /// path. Absent (or `None`) means the wrapper's `$HOME` fallback applies.
     #[serde(default)]
     zdotdir_origin: Option<String>,
+    /// Typed zsh origin kind distinguishing known `DefaultHome` from legacy
+    /// absence or degraded `Unknown` (#4800). Additive and backward-compatible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    zdotdir_origin_kind: Option<ZshOriginKind>,
+    /// Typed zsh origin source (#4800). Additive and backward-compatible.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    zdotdir_origin_source: Option<ZshOriginSource>,
     status: String,
     /// The last tmux mutation failure. Never the adapter's explanation.
     last_error: Option<String>,
@@ -261,8 +281,11 @@ pub struct EnvManager {
     state_dir: PathBuf,
     /// The tmux everything this manager runs is addressed to.
     tmux: TmuxDep,
-    /// The Agent environment that selects a Session's original zsh
-    /// configuration, settled once at construction.
+    /// Immutable per-startup-generation Agent environment baseline (#4800).
+    baseline: Arc<AgentEnvironmentBaseline>,
+    /// Legacy test override retained for existing unit tests that construct
+    /// `InheritedShellEnvironment` directly.
+    #[cfg(test)]
     inherited_shell: InheritedShellEnvironment,
     /// Exact key names whose observed values the Agent may show in an
     /// effective-environment observation. Empty by default: a key is redacted
@@ -274,12 +297,28 @@ pub struct EnvManager {
 impl EnvManager {
     /// Create an `EnvManager` whose per-Session state lives under `state_dir`.
     pub fn new(state_dir: PathBuf) -> Self {
+        let baseline = Arc::new(AgentEnvironmentBaseline::from_process_without_record(
+            state_dir.clone(),
+        ));
         Self {
             state_dir,
             tmux: TmuxDep::global(),
+            baseline,
+            #[cfg(test)]
             inherited_shell: InheritedShellEnvironment::from_process(),
             value_allowlist: Vec::new(),
         }
+    }
+
+    /// Replace the Agent's immutable environment baseline (#4800).
+    pub fn with_baseline(mut self, baseline: Arc<AgentEnvironmentBaseline>) -> Self {
+        self.baseline = baseline;
+        self
+    }
+
+    /// The Agent's immutable environment baseline for this startup generation.
+    pub fn baseline(&self) -> &Arc<AgentEnvironmentBaseline> {
+        &self.baseline
     }
 
     /// Set the exact keys whose observed values may be shown.
@@ -303,6 +342,28 @@ impl EnvManager {
         mut self,
         inherited_shell: InheritedShellEnvironment,
     ) -> Self {
+        let mut raw_env: Vec<(String, String)> = std::env::vars()
+            .filter(|(k, _)| {
+                k != "ZDOTDIR"
+                    && k != USER_ZDOTDIR_VAR
+                    && k != LEGACY_USER_ZDOTDIR_VAR
+                    && !super::env_baseline::is_never_forwarded_inherited_key(k)
+            })
+            .collect();
+        if let Some(zdotdir) = &inherited_shell.zdotdir {
+            raw_env.push(("ZDOTDIR".to_string(), zdotdir.clone()));
+        }
+        if let Some(user_zdotdir) = &inherited_shell.user_zdotdir {
+            raw_env.push((USER_ZDOTDIR_VAR.to_string(), user_zdotdir.clone()));
+        }
+        self.baseline = Arc::new(AgentEnvironmentBaseline::build(BaselineInputs {
+            agent_id: String::new(),
+            config_scope: self.state_dir.to_string_lossy().into_owned(),
+            state_dir: self.state_dir.clone(),
+            record_path: None,
+            config: crate::config::SessionEnvConfig::default(),
+            raw_env,
+        }));
         self.inherited_shell = inherited_shell;
         self
     }
@@ -317,6 +378,9 @@ impl EnvManager {
     /// Move the durable per-Session state to `state_dir`. Production uses the
     /// Agent's own directory; tests use a temporary one.
     pub fn with_state_dir(mut self, state_dir: PathBuf) -> Self {
+        self.baseline = Arc::new(AgentEnvironmentBaseline::from_process_without_record(
+            state_dir.clone(),
+        ));
         self.state_dir = state_dir;
         self
     }
@@ -445,6 +509,8 @@ impl EnvManager {
                 adapter: false,
                 adapter_reason: None,
                 zdotdir_origin: None,
+                zdotdir_origin_kind: None,
+                zdotdir_origin_source: None,
                 status: STATUS_IN_SYNC.to_string(),
                 last_error: None,
                 updated_at: now_secs(),
@@ -616,6 +682,8 @@ impl EnvManager {
             adapter: adapter.supported,
             adapter_reason: adapter.reason.clone(),
             zdotdir_origin: adapter.user_zdotdir.clone(),
+            zdotdir_origin_kind: adapter.zdotdir_origin_kind.clone(),
+            zdotdir_origin_source: adapter.zdotdir_origin_source,
             status: if adapter.supported {
                 STATUS_IN_SYNC.to_string()
             } else {
@@ -971,10 +1039,25 @@ impl EnvManager {
     /// else degrades explicitly: the binding still materializes into tmux and
     /// future processes, and the observed status says the current shell is not
     /// supported rather than pretending it converged.
+    #[cfg(test)]
     pub(crate) async fn install_shell_adapter(
         &self,
         session_name: &str,
         shell_path: Option<&str>,
+    ) -> ShellAdapter {
+        self.install_shell_adapter_for_target(session_name, shell_path, false)
+            .await
+    }
+
+    /// Install the Session-local shell adapter for `shell_path` in the
+    /// Session's execution target (`sandbox_image_root = true` means host
+    /// directories outside `/workspace`, `/home`, `/tmp`, `/opt` are not
+    /// mounted in the Sandbox rootfs).
+    pub(crate) async fn install_shell_adapter_for_target(
+        &self,
+        session_name: &str,
+        shell_path: Option<&str>,
+        sandbox_image_root: bool,
     ) -> ShellAdapter {
         let Some(shell_path) = shell_path.filter(|path| !path.is_empty()) else {
             return ShellAdapter::unsupported(None, "tmux reported no default shell");
@@ -985,7 +1068,10 @@ impl EnvManager {
                 Ok(adapter) => adapter,
                 Err(e) => ShellAdapter::unsupported(Some("bash".to_string()), format!("{e:#}")),
             },
-            Some("zsh") => match self.install_zsh_adapter(session_name).await {
+            Some("zsh") => match self
+                .install_zsh_adapter(session_name, sandbox_image_root)
+                .await
+            {
                 Ok(adapter) => adapter,
                 Err(e) => ShellAdapter::unsupported(Some("zsh".to_string()), format!("{e:#}")),
             },
@@ -1017,27 +1103,58 @@ impl EnvManager {
             supported: true,
             reason: None,
             user_zdotdir: None,
+            zdotdir_origin_kind: None,
+            zdotdir_origin_source: None,
             warning: None,
         })
     }
 
-    async fn install_zsh_adapter(&self, session_name: &str) -> Result<ShellAdapter> {
+    async fn install_zsh_adapter(
+        &self,
+        session_name: &str,
+        sandbox_image_root: bool,
+    ) -> Result<ShellAdapter> {
         let dir = self.session_dir(session_name).join("shell").join("zsh");
         write_zsh_adapter_files(&dir).await?;
         let mut env = self.adapter_env(session_name);
-        // Only a *validated* original user directory is forwarded. An
-        // inherited Nession adapter path is recognized as managed provenance
-        // and never becomes this Session's user baseline (#4605). When none is
-        // available the wrapper uses the Session's `$HOME` at runtime — the
-        // home the shell itself will have, not the Agent service's.
-        let user_configuration = self.resolve_zsh_user_configuration().await;
-        if let Some(reason) = user_configuration.degraded_reason {
-            tracing::warn!("session {session_name}: {reason}");
-        }
-        let warning = user_configuration
-            .degraded_reason
-            .map(|reason| format!("the zsh adapter degraded its user configuration: {reason}"));
-        if let Some(directory) = &user_configuration.directory {
+        // Consume the Agent's immutable startup baseline provenance (#4800)
+        // instead of re-reading parent binding.json on every create.
+        let provenance = self.baseline.zsh_provenance();
+        let (directory, origin_kind, warning) = match &provenance.kind {
+            ZshOriginKind::DefaultHome => (None, ZshOriginKind::DefaultHome, None),
+            ZshOriginKind::ExplicitDirectory { path } => {
+                if sandbox_image_root && !is_sandbox_image_target_path(Path::new(path)) {
+                    let reason = "the Agent's host zsh user directory is not mapped into this \
+                                  Sandbox image root; the Session target HOME applies"
+                        .to_string();
+                    (
+                        None,
+                        ZshOriginKind::Unknown {
+                            reason: reason.clone(),
+                        },
+                        Some(format!(
+                            "the zsh adapter degraded its user configuration: {reason}"
+                        )),
+                    )
+                } else {
+                    (
+                        Some(path.clone()),
+                        ZshOriginKind::ExplicitDirectory { path: path.clone() },
+                        None,
+                    )
+                }
+            }
+            ZshOriginKind::Unknown { reason } => (
+                None,
+                ZshOriginKind::Unknown {
+                    reason: reason.clone(),
+                },
+                Some(format!(
+                    "the zsh adapter degraded its user configuration: {reason}"
+                )),
+            ),
+        };
+        if let Some(directory) = &directory {
             env.push((USER_ZDOTDIR_VAR.to_string(), directory.clone()));
         }
         env.push(("ZDOTDIR".to_string(), dir.to_string_lossy().into_owned()));
@@ -1047,7 +1164,9 @@ impl EnvManager {
             command: Vec::new(),
             supported: true,
             reason: None,
-            user_zdotdir: user_configuration.directory,
+            user_zdotdir: directory,
+            zdotdir_origin_kind: Some(origin_kind),
+            zdotdir_origin_source: Some(provenance.source),
             warning,
         })
     }
@@ -1060,6 +1179,7 @@ impl EnvManager {
     /// producer either recovers a validated original directory (the parent
     /// Session's durable record, then the inherited marker) or degrades to the
     /// Session `$HOME` fallback and reports it (#4605).
+    #[cfg(test)]
     pub(crate) async fn resolve_zsh_user_configuration(&self) -> ZshUserConfiguration {
         let Some(inherited) = self
             .inherited_shell
@@ -1120,6 +1240,7 @@ impl EnvManager {
     /// Returns whether a managed `ZDOTDIR` was removed, so the create path can
     /// replace it with the Session's own home instead of letting tmux's global
     /// environment supply the stale adapter path.
+    #[cfg(test)]
     pub(crate) fn sanitize_inherited_environment(&self, vars: &mut Vec<(String, String)>) -> bool {
         let stripped_managed_zdotdir = vars
             .iter()
@@ -1182,6 +1303,7 @@ impl EnvManager {
 
     /// The durable origin recorded by the Session that owns a managed adapter
     /// path, when it is still a validated non-managed directory.
+    #[cfg(test)]
     async fn recover_zsh_origin(&self, session_dir: &Path) -> Option<String> {
         let bytes = fs::read(session_dir.join(BINDING_STATE_FILE)).await.ok()?;
         let state: StoredBinding = serde_json::from_slice(&bytes).ok()?;
@@ -1566,7 +1688,7 @@ fn untrusted_state_observed(error: &anyhow::Error) -> SessionEnvObservedState {
 /// the base value wins.
 fn reserved_key_reason(key: &str) -> Option<&'static str> {
     match key {
-        "TMUX" => Some("tmux would stop addressing Nession's own server"),
+        "TMUX" | "TMUX_PANE" => Some("tmux would stop addressing Nession's own server"),
         "TMUX_TMPDIR" => Some("tmux isolation is the explicit socket, never this variable"),
         "TERM" => Some("the Session's terminal policy is owned by Nession"),
         "LANG" => Some("locale policy is owned by Nession"),
@@ -1620,8 +1742,16 @@ fn shell_kind(path: &str) -> Option<String> {
     }
 }
 
-fn sanitize_component(session_name: &str) -> String {
+pub(crate) fn sanitize_component(session_name: &str) -> String {
     session_name.replace(['/', '\\'], "_")
+}
+
+/// Whether `path` lies inside one of the standard mounted target directories
+/// of an image-root Sandbox (`/workspace`, `/home`, `/tmp`, `/opt`).
+fn is_sandbox_image_target_path(path: &Path) -> bool {
+    ["/workspace", "/home", "/tmp", "/opt"]
+        .iter()
+        .any(|prefix| path.starts_with(prefix))
 }
 
 fn now_secs() -> u64 {
@@ -1707,11 +1837,11 @@ async fn write_zsh_adapter_files_if_changed(dir: &Path) -> Result<bool> {
     Ok(true)
 }
 
-fn adapter_has_marker(dir: &Path) -> bool {
+pub(crate) fn adapter_has_marker(dir: &Path) -> bool {
     dir.join(ZSH_ADAPTER_MARKER_FILE).is_file()
 }
 
-fn adapter_has_header(dir: &Path) -> bool {
+pub(crate) fn adapter_has_header(dir: &Path) -> bool {
     let Some(prefix) = read_bounded_prefix(&dir.join(".zshenv"), 256) else {
         return false;
     };
@@ -1729,7 +1859,7 @@ fn read_bounded_prefix(path: &Path, limit: usize) -> Option<Vec<u8>> {
 
 /// Whether `path` is inside `root`, comparing symlink-resolved identities when
 /// both exist.
-fn path_is_under(path: &Path, root: &Path) -> bool {
+pub(crate) fn path_is_under(path: &Path, root: &Path) -> bool {
     match (path.canonicalize(), root.canonicalize()) {
         (Ok(path), Ok(root)) => path.starts_with(&root),
         _ => path.starts_with(root),
@@ -1782,6 +1912,10 @@ async fn read_state_session_name(path: &Path) -> Option<String> {
 const BASH_ADAPTER: &str = r#"# Nession Session-local bash adapter (#170 Phase B).
 # This file is generated per Session. It sources the user's normal startup
 # configuration; it never replaces or edits it.
+if [ -n "${__nession_bashrc_active:-}" ]; then
+  return 0
+fi
+__nession_bashrc_active=1
 if [ -r /etc/profile ]; then
   . /etc/profile
 fi
@@ -1811,6 +1945,7 @@ case "${PROMPT_COMMAND:-}" in
   "") PROMPT_COMMAND="__nession_env_sync" ;;
   *) PROMPT_COMMAND="__nession_env_sync;$PROMPT_COMMAND" ;;
 esac
+unset __nession_bashrc_active
 "#;
 
 /// The zsh adapter files. `.zshenv` is read by every zsh invocation, so it only
@@ -1864,7 +1999,7 @@ __nession_note_missing_target() {
   fi
 }
 
-__nession_user_zdotdir="${NESSION_RUNTIME_USER_ZDOTDIR:-$HOME}"
+__nession_user_zdotdir="${__nession_dynamic_user_zdotdir:-${NESSION_RUNTIME_USER_ZDOTDIR:-$HOME}}"
 if [ -n "$__nession_user_zdotdir" ]; then
   __nession_user_target=1
   if [ "$__nession_user_zdotdir" = "$__nession_session_zdotdir" ]; then
@@ -1897,8 +2032,17 @@ const ZSH_ZSHENV_BODY: &str = r#"    if [ -r "$__nession_user_zdotdir/.zshenv" ]
       . "$__nession_user_zdotdir/.zshenv"
     fi"#;
 
-const ZSH_ZSHENV_EXTRA: &str = r#"# A user .zshenv may change ZDOTDIR. Keep the Session-local startup chain ours;
-# the user's own files are sourced explicitly by the wrappers below.
+const ZSH_ZSHENV_EXTRA: &str = r#"# A user .zshenv may dynamically change ZDOTDIR (#4800). Track that change in
+# a non-exported variable so later startup phases (.zprofile/.zshrc/.zlogin/
+# .zlogout) consult the user's dynamic directory while keeping ZDOTDIR on the
+# Session-local adapter so our prompt hook still loads.
+if [ "${ZDOTDIR:-}" != "$__nession_session_zdotdir" ] && [ -n "${ZDOTDIR:-}" ]; then
+  if ! __nession_is_managed_zdotdir "$ZDOTDIR"; then
+    __nession_dynamic_user_zdotdir="$ZDOTDIR"
+  else
+    __nession_note_managed_target
+  fi
+fi
 ZDOTDIR="$__nession_session_zdotdir"
 export ZDOTDIR"#;
 
@@ -5422,5 +5566,547 @@ export ZDOTDIR
                 .contains("legacy-value-canary"),
             "the observed value is redacted by default"
         );
+    }
+
+    // ========================================================================
+    // Issue #4800 Runtime & Acceptance Tests (SC-03, SC-04, SC-05, SC-06)
+    // ========================================================================
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn env_baseline_sc03_lifecycle_clean_nested_parent_deleted_and_restart() {
+        use crate::tmux::env_baseline::{
+            AgentEnvironmentBaseline, BaselineInputs, ZshOriginKind, ZshOriginSource,
+        };
+        use crate::tmux::manager::{SessionBindingInput, SessionManager};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("env-bindings");
+        let record_path = dir.path().join("env-baseline.json");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let home_dir = dir.path().join("home");
+        std::fs::create_dir_all(&home_dir).unwrap();
+
+        // 1. Clean host Agent startup persists DefaultHome provenance record.
+        let baseline1 = Arc::new(AgentEnvironmentBaseline::build(BaselineInputs {
+            agent_id: "agent-4800".to_string(),
+            config_scope: "test-scope-4800".to_string(),
+            state_dir: state_dir.clone(),
+            record_path: Some(record_path.clone()),
+            config: crate::config::SessionEnvConfig::default(),
+            raw_env: vec![
+                ("HOME".to_string(), home_dir.to_string_lossy().into_owned()),
+                (
+                    "PATH".to_string(),
+                    std::env::var("PATH").unwrap_or_default(),
+                ),
+                ("SHELL".to_string(), "/bin/zsh".to_string()),
+            ],
+        }));
+        assert_eq!(baseline1.zsh_provenance().kind, ZshOriginKind::DefaultHome);
+        assert_eq!(
+            baseline1.zsh_provenance().source,
+            ZshOriginSource::CleanHostLaunch
+        );
+        assert!(record_path.is_file());
+
+        let mgr1 = SessionManager::new()
+            .with_env_state_dir(state_dir.clone())
+            .with_env_baseline(baseline1);
+
+        let snap = snapshot("base.env", &[("SC03_KEY", "v1")]);
+        let profiles = profiles_from_snapshots(std::slice::from_ref(&snap), "session");
+        let session_a = TestSession::new("sc03-parent");
+        let session_c = TestSession::new("sc03-unrelated");
+
+        let out_a = mgr1
+            .create_session_with_binding(
+                session_a.name(),
+                80,
+                24,
+                &home_dir.to_string_lossy(),
+                SessionBindingInput {
+                    revision: 1,
+                    profiles: &profiles,
+                    snapshots: std::slice::from_ref(&snap),
+                },
+            )
+            .await
+            .expect("create parent session A");
+        assert!(
+            out_a.warnings.is_empty(),
+            "clean default launch must not emit Unknown warning: {:?}",
+            out_a.warnings
+        );
+
+        // Create unrelated Session C whose state/binding must remain intact.
+        mgr1.create_session_with_binding(
+            session_c.name(),
+            80,
+            24,
+            &home_dir.to_string_lossy(),
+            SessionBindingInput {
+                revision: 1,
+                profiles: &profiles,
+                snapshots: std::slice::from_ref(&snap),
+            },
+        )
+        .await
+        .expect("create unrelated session C");
+
+        // 2. Delete parent Session A's state directory completely!
+        let parent_zsh = state_dir.join(session_a.name()).join("shell/zsh");
+        std::fs::remove_dir_all(state_dir.join(session_a.name())).unwrap();
+
+        // 3. Restart Agent from contaminated nested environment pointing at deleted parent.
+        let baseline2 = Arc::new(AgentEnvironmentBaseline::build(BaselineInputs {
+            agent_id: "agent-4800".to_string(),
+            config_scope: "test-scope-4800".to_string(),
+            state_dir: state_dir.clone(),
+            record_path: Some(record_path.clone()),
+            config: crate::config::SessionEnvConfig::default(),
+            raw_env: vec![
+                ("HOME".to_string(), home_dir.to_string_lossy().into_owned()),
+                (
+                    "PATH".to_string(),
+                    std::env::var("PATH").unwrap_or_default(),
+                ),
+                ("SHELL".to_string(), "/bin/zsh".to_string()),
+                (
+                    "ZDOTDIR".to_string(),
+                    parent_zsh.to_string_lossy().into_owned(),
+                ),
+                (
+                    "NESSION_SESSION_ID".to_string(),
+                    format!("agent-4800:{}", session_a.name()),
+                ),
+                ("TMUX_PANE".to_string(), "%999".to_string()),
+            ],
+        }));
+        assert_eq!(baseline2.zsh_provenance().kind, ZshOriginKind::DefaultHome);
+        assert_eq!(
+            baseline2.zsh_provenance().source,
+            ZshOriginSource::AgentRecord
+        );
+        assert!(baseline2.startup_warning().is_none());
+
+        let mgr2 = SessionManager::new()
+            .with_env_state_dir(state_dir.clone())
+            .with_env_baseline(baseline2);
+        let session_b = TestSession::new("sc03-child");
+        let out_b = mgr2
+            .create_session_with_binding(
+                session_b.name(),
+                80,
+                24,
+                &home_dir.to_string_lossy(),
+                SessionBindingInput {
+                    revision: 1,
+                    profiles: &profiles,
+                    snapshots: std::slice::from_ref(&snap),
+                },
+            )
+            .await
+            .expect("create child session B after restart");
+        assert!(
+            out_b.warnings.is_empty(),
+            "recovered AgentRecord DefaultHome must not emit spurious Unknown warning: {:?}",
+            out_b.warnings
+        );
+
+        // Verify Session B's zsh adapter uses its own distinct adapter dir and
+        // recovered AgentRecord DefaultHome provenance (even on Linux where
+        // tmux's default-shell may be bash).
+        let zsh_adapter_b = mgr2
+            .env()
+            .install_shell_adapter_for_target(session_b.name(), Some("/bin/zsh"), false)
+            .await;
+        assert!(zsh_adapter_b.warning.is_none());
+        assert_eq!(
+            zsh_adapter_b.zdotdir_origin_kind,
+            Some(ZshOriginKind::DefaultHome)
+        );
+        assert_eq!(
+            zsh_adapter_b.zdotdir_origin_source,
+            Some(ZshOriginSource::AgentRecord)
+        );
+        let zdotdir_b = zsh_adapter_b
+            .env
+            .iter()
+            .find(|(k, _)| k == "ZDOTDIR")
+            .map(|(_, v)| v.as_str())
+            .expect("zsh adapter ZDOTDIR");
+        assert!(zdotdir_b.contains(session_b.name()));
+        assert!(!zdotdir_b.contains(session_a.name()));
+
+        if let Some(obs_b) = mgr2.env().observe(session_b.name()).await {
+            if obs_b.shell.as_deref() == Some("zsh") {
+                let live_zdotdir_b = mgr2
+                    .tmux_dep()
+                    .ops()
+                    .show_environment(session_b.name(), "ZDOTDIR")
+                    .await
+                    .unwrap()
+                    .expect("Session B live ZDOTDIR");
+                assert!(live_zdotdir_b.contains(session_b.name()));
+                assert!(!live_zdotdir_b.contains(session_a.name()));
+            }
+        }
+
+        let obs_c = mgr2
+            .env()
+            .observe(session_c.name())
+            .await
+            .expect("Session C binding survived Agent restart");
+        assert_eq!(obs_c.applied_revision, 1);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn env_baseline_sc04_stale_global_canary_masked_on_initial_and_future_panes() {
+        use crate::tmux::env_baseline::{AgentEnvironmentBaseline, BaselineInputs};
+        use crate::tmux::manager::{SessionBindingInput, SessionManager};
+
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("env-bindings");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let home_dir = dir.path().join("home");
+        std::fs::create_dir_all(&home_dir).unwrap();
+
+        let baseline = Arc::new(AgentEnvironmentBaseline::build(BaselineInputs {
+            agent_id: "agent-4800-sc04".to_string(),
+            config_scope: "test-scope-sc04".to_string(),
+            state_dir: state_dir.clone(),
+            record_path: None,
+            config: crate::config::SessionEnvConfig::default(),
+            raw_env: vec![
+                ("HOME".to_string(), home_dir.to_string_lossy().into_owned()),
+                (
+                    "PATH".to_string(),
+                    std::env::var("PATH").unwrap_or_default(),
+                ),
+                ("SHELL".to_string(), "/bin/sh".to_string()),
+                (
+                    "NESSION_MCP_TOKEN".to_string(),
+                    "ambient-canary-must-not-leak".to_string(),
+                ),
+            ],
+        }));
+
+        let mgr = SessionManager::new()
+            .with_env_state_dir(state_dir.clone())
+            .with_env_baseline(baseline);
+
+        // Ensure the private tmux server is running by creating a seed session,
+        // then inject a stale global canary into tmux's global environment.
+        let seed = TestSession::new("sc04-seed");
+        mgr.create_session(seed.name(), 80, 24, &home_dir.to_string_lossy(), &[])
+            .await
+            .expect("seed session");
+
+        let status = mgr
+            .tmux_dep()
+            .ops()
+            .command()
+            .output(&[
+                "set-environment",
+                "-g",
+                "NESSION_MCP_TOKEN",
+                "stale-global-canary",
+            ])
+            .await
+            .expect("inject global canary");
+        assert!(status.status.success());
+
+        // Create Session WITHOUT binding NESSION_MCP_TOKEN: canary must be masked!
+        let snap = snapshot("safe.env", &[("SAFE_VAR", "ok")]);
+        let profiles = profiles_from_snapshots(std::slice::from_ref(&snap), "session");
+        let s_masked = TestSession::new("sc04-masked");
+        mgr.create_session_with_binding(
+            s_masked.name(),
+            80,
+            24,
+            &home_dir.to_string_lossy(),
+            SessionBindingInput {
+                revision: 1,
+                profiles: &profiles,
+                snapshots: &[snap],
+            },
+        )
+        .await
+        .expect("create masked session");
+
+        // Verify tmux session table holds removal marker (show_environment -> None).
+        let session_token = mgr
+            .tmux_dep()
+            .ops()
+            .show_environment(s_masked.name(), "NESSION_MCP_TOKEN")
+            .await
+            .expect("show_environment on masked key");
+        assert_eq!(
+            session_token, None,
+            "stale global canary must be masked in session environment"
+        );
+
+        // Verify tmux global environment was NOT mutated by Session creation.
+        let global_out = mgr
+            .tmux_dep()
+            .ops()
+            .command()
+            .output(&["show-environment", "-g", "NESSION_MCP_TOKEN"])
+            .await
+            .expect("show global canary");
+        assert!(
+            String::from_utf8_lossy(&global_out.stdout).contains("stale-global-canary"),
+            "Session creation must never mutate tmux global state"
+        );
+
+        // Verify explicit Profile binding of NESSION_MCP_TOKEN still works!
+        let snap_auth = snapshot(
+            "mcp.env",
+            &[("NESSION_MCP_TOKEN", "authorized-profile-token")],
+        );
+        let profiles_auth = profiles_from_snapshots(std::slice::from_ref(&snap_auth), "session");
+        let s_auth = TestSession::new("sc04-auth");
+        mgr.create_session_with_binding(
+            s_auth.name(),
+            80,
+            24,
+            &home_dir.to_string_lossy(),
+            SessionBindingInput {
+                revision: 1,
+                profiles: &profiles_auth,
+                snapshots: &[snap_auth],
+            },
+        )
+        .await
+        .expect("create authorized session");
+        let auth_val = mgr
+            .tmux_dep()
+            .ops()
+            .show_environment(s_auth.name(), "NESSION_MCP_TOKEN")
+            .await
+            .unwrap();
+        assert_eq!(auth_val.as_deref(), Some("authorized-profile-token"));
+
+        // Clean up the global canary on the test server.
+        let _ = mgr
+            .tmux_dep()
+            .ops()
+            .command()
+            .output(&["set-environment", "-g", "-u", "NESSION_MCP_TOKEN"])
+            .await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn env_baseline_sc05_zsh_dynamic_zdotdir_and_bash_phases() {
+        // The zsh phase test runs where zsh exists (macOS developer host and
+        // the macOS SC-05 Case lane); the Linux Rust CI runner does not ship
+        // zsh, matching `the_zsh_adapter_converges_at_the_next_prompt_and_preserves_user_config`.
+        let zsh_shell = ["/bin/zsh", "/usr/bin/zsh"]
+            .into_iter()
+            .find(|path| std::path::Path::new(path).exists());
+        let Some(zsh_shell) = zsh_shell else {
+            eprintln!(
+                "zsh not available on this host; skipping the zsh dynamic ZDOTDIR phase test"
+            );
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let home_dir = dir.path().join("home");
+        let dynamic_dir = dir.path().join("dynamic-zsh");
+        let adapter_dir = dir.path().join("adapter-zsh");
+        let trace_file = dir.path().join("zsh-phases.log");
+        std::fs::create_dir_all(&home_dir).unwrap();
+        std::fs::create_dir_all(&dynamic_dir).unwrap();
+        write_zsh_adapter_files(&adapter_dir).await.unwrap();
+
+        // User's $HOME/.zshenv dynamically redirects ZDOTDIR to dynamic_dir!
+        std::fs::write(
+            home_dir.join(".zshenv"),
+            format!(
+                "echo 'home:.zshenv' >> \"{}\"\nexport ZDOTDIR=\"{}\"\n",
+                trace_file.display(),
+                dynamic_dir.display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(
+            dynamic_dir.join(".zprofile"),
+            format!("echo 'dynamic:.zprofile' >> \"{}\"\n", trace_file.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            dynamic_dir.join(".zshrc"),
+            format!("echo 'dynamic:.zshrc' >> \"{}\"\n", trace_file.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            dynamic_dir.join(".zlogin"),
+            format!("echo 'dynamic:.zlogin' >> \"{}\"\n", trace_file.display()),
+        )
+        .unwrap();
+        std::fs::write(
+            dynamic_dir.join(".zlogout"),
+            format!("echo 'dynamic:.zlogout' >> \"{}\"\n", trace_file.display()),
+        )
+        .unwrap();
+
+        // Run a real login interactive zsh with the adapter ZDOTDIR.
+        let output = tokio::process::Command::new(zsh_shell) // not-tmux: real zsh phase test
+            .args([
+                "-l",
+                "-i",
+                "-c",
+                "typeset -f __nession_env_sync >/dev/null && echo HOOK_OK",
+            ])
+            .env_clear()
+            .env("HOME", &home_dir)
+            .env(
+                "PATH",
+                std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string()),
+            )
+            .env("ZDOTDIR", &adapter_dir)
+            .output()
+            .await
+            .expect("run real zsh");
+        assert!(
+            output.status.success(),
+            "zsh failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(stdout.contains("HOOK_OK"), "stdout: {stdout}");
+
+        let trace = std::fs::read_to_string(&trace_file).unwrap();
+        let lines: Vec<&str> = trace.lines().collect();
+        assert_eq!(
+            lines,
+            vec![
+                "home:.zshenv",
+                "dynamic:.zprofile",
+                "dynamic:.zshrc",
+                "dynamic:.zlogin",
+                "dynamic:.zlogout",
+            ],
+            "dynamic ZDOTDIR set in .zshenv must drive later startup and logout phases once each"
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn env_baseline_sc06_image_path_restoration_and_provenance_invariance() {
+        use crate::tmux::env_baseline::{
+            assemble_session_environment, AgentEnvironmentBaseline, BaselineInputs,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let state_dir = dir.path().join("env-bindings");
+        let record_path = dir.path().join("env-baseline.json");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let target_home = dir.path().join("sandbox-home");
+        std::fs::create_dir_all(&target_home).unwrap();
+
+        let baseline = Arc::new(AgentEnvironmentBaseline::build(BaselineInputs {
+            agent_id: "agent-4800-sc06".to_string(),
+            config_scope: "test-scope-sc06".to_string(),
+            state_dir: state_dir.clone(),
+            record_path: Some(record_path.clone()),
+            config: crate::config::SessionEnvConfig::default(),
+            raw_env: vec![
+                ("HOME".to_string(), "/Users/host-user".to_string()),
+                ("PATH".to_string(), "/usr/bin:/bin".to_string()),
+            ],
+        }));
+        let record_before = std::fs::read_to_string(&record_path).unwrap();
+
+        // Compose with synthetic image defaults + path_prepend, then apply & clear profile.
+        let image = nession_sandbox::ImageRuntimeEnvironment {
+            defaults: vec![
+                ("IMAGE_ONLY".to_string(), "from-image".to_string()),
+                (
+                    "HOME".to_string(),
+                    target_home.to_string_lossy().into_owned(),
+                ),
+            ],
+            path_prepend: vec!["/opt/synth/bin".to_string()],
+        };
+        let snap1 = snapshot(
+            "override.env",
+            &[("IMAGE_ONLY", "from-profile"), ("PATH", "/profile/bin")],
+        );
+        let overlay1 = EnvManager::merge_snapshots(std::slice::from_ref(&snap1)).unwrap();
+        let assembled = assemble_session_environment(&baseline, &image, &overlay1.vars, &[], &[]);
+        assert_eq!(
+            assembled.effective_home.as_deref(),
+            Some(target_home.to_string_lossy().as_ref())
+        );
+
+        let session = TestSession::new("sc06-restore");
+        let mut env_mgr = EnvManager::new(state_dir.clone()).with_baseline(baseline);
+        env_mgr.with_tmux(TmuxDep::global());
+        // Create the backing tmux session with the assembled env.
+        env_mgr
+            .tmux()
+            .ops()
+            .new_session(&nession_tmux::ops::NewSession {
+                name: session.name().to_string(),
+                working_dir: target_home.to_string_lossy().into_owned(),
+                width: 80,
+                height: 24,
+                env: assembled.env,
+                command: Vec::new(),
+            })
+            .await
+            .unwrap();
+
+        let adapter = env_mgr
+            .install_shell_adapter_for_target(session.name(), Some("/bin/zsh"), true)
+            .await;
+        let profiles1 = profiles_from_snapshots(&[snap1], "session");
+        env_mgr
+            .record_created_binding(
+                session.name(),
+                1,
+                &profiles1,
+                &overlay1,
+                assembled.pre_binding_baseline,
+                &adapter,
+            )
+            .await
+            .unwrap();
+
+        // Clear the binding (revision 2, empty profiles) -> must restore image default & composed PATH!
+        env_mgr
+            .apply_binding(session.name(), 2, &[], &[])
+            .await
+            .expect("clear binding");
+        assert_eq!(
+            env_mgr
+                .tmux()
+                .ops()
+                .show_environment(session.name(), "IMAGE_ONLY")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("from-image"),
+            "clearing binding must restore pre-binding image default"
+        );
+        assert_eq!(
+            env_mgr
+                .tmux()
+                .ops()
+                .show_environment(session.name(), "PATH")
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("/opt/synth/bin:/usr/bin:/bin"),
+            "clearing binding must restore pre-binding composed PATH"
+        );
+
+        // Agent provenance record must be completely unchanged by profile operations.
+        let record_after = std::fs::read_to_string(&record_path).unwrap();
+        assert_eq!(record_before, record_after);
     }
 }

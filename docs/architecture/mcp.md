@@ -28,7 +28,7 @@ MCP client ── Streamable HTTP /mcp ──▶ nession-mcp
 
 ## Tools
 
-The baseline catalog has seventeen Tools:
+The baseline catalog has nineteen Tools:
 
 | Semantic owner | Tool | Operation |
 |---|---|---|
@@ -49,6 +49,8 @@ The baseline catalog has seventeen Tools:
 | Agent | `nession_agent_kill_session` | `agent.session.kill` on the named Agent, bound to the caller-observed instance |
 | Agent | `nession_agent_get_session_metadata` | Agent-owned Session work context (title/description/tags/revision + instance identity) |
 | Agent | `nession_agent_update_session_metadata` | Agent-owned partial metadata update with incarnation + revision preconditions |
+| Agent | `nession_agent_session_capture` | read the named Agent's active Session pane as normalized text, a deterministic PNG, or both from one snapshot |
+| Agent | `nession_agent_session_input` | ordered literal text and allowlisted key actions through the Session's ControlLease lane |
 
 A host that composes Extension contributions (`#3778`) advertises them after
 these under the same typed contract.
@@ -86,10 +88,85 @@ disconnected guarded kill keeps the outcome-indeterminate semantics below —
 and a queued kill that starts only after a replacement now refuses as a
 `conflict` instead of terminating the successor.
 
+### Session capture and input (#4860)
+
+Two Agent-owned Tools observe and drive an existing Session. Both require
+`agent_id`, `name` and the caller-observed `expected_instance_id`; a missing,
+empty or stale target is a typed `invalid`/`conflict` refusal, never a fallback
+to the MCP host, a same-name replacement or another Agent.
+
+`nession_agent_session_capture` reads the active pane and is a strict
+**Observer**: it never attaches, resizes or takes the ControlLease, and it works
+with no Web client attached. `mode` is `text` (default), `image` or `both`.
+`history_lines` is bounded to 0..=2000, is text-only, and requesting it with
+`mode=image` is an `invalid_argument` before any target is asked.
+
+- One bounded styled `capture-pane` answer is parsed per call; the text and the
+  image are derived from that same immutable grid, so they cannot describe
+  different screens. The pane observation before and after the capture must
+  agree on pane id, geometry, alternate-screen state and durable instance; three
+  bounded attempts, then an explicit `unavailable` mismatch refusal. The cursor
+  is reported as known only when that observation proved one.
+- Text is normalized by a real state machine, not a regular expression: CSI,
+  OSC, DCS and lone ESC sequences are consumed whole; C0/C1 controls, DEL and
+  bare carriage returns are dropped; printable Unicode, wide and combining
+  characters, box drawing, indentation, blank lines and physical row breaks are
+  preserved; invalid UTF-8 becomes `U+FFFD` by stated policy. `screen` and
+  `history` are distinct fields, and the alternate screen never mixes main-screen
+  history into the displayed content. Only trailing ASCII padding is trimmed
+  from the text half; the cells keep it for the image.
+- The image is a deterministic, headless PNG rendered on the Agent from the
+  styled cells: fixed 8×16 cell geometry, a bundled licensed bitmap font, a fixed
+  palette, reverse/hidden/bold applied, wide glyphs stretched. It needs no
+  browser, X server or GPU, and renders from that immutable grid after the tmux
+  read completes; no screenshot file persists. Missing glyphs and unsupported styles are counted
+  and disclosed, never fabricated. The PNG bytes travel as a native MCP image
+  content block; `structuredContent` carries only the image descriptor
+  (`mime_type`, `width_px`, `height_px`, `byte_length`) and never base64. A
+  renderer failure or missing bytes is an explicit Tool error, not a text-only
+  success.
+- Bounds are checked before allocation or transport: at most 256 KiB of text
+  (oldest history is dropped at a row boundary, and an oversized visible screen
+  is an explicit limit error rather than a crop), at most 4 million pixels and
+  2 MiB of PNG.
+
+`nession_agent_session_input` sends an ordered, non-empty action list of
+`{type:"text", text}` and `{type:"key", key}`. Text is literal UTF-8 with no
+implicit Enter and no shell escaping or interpolation; embedded CR, LF, ESC and
+other control bytes are refused because Enter, Escape and Tab are explicit key
+actions. The v1 key allowlist is Enter, Escape, Tab, Backspace, Delete, arrows,
+Home, End, PageUp/PageDown, Ctrl+C, Ctrl+L and Ctrl+D. The whole batch is
+validated (shape, key names, encoded size) before the first write; at most 64
+actions and 16 KiB encoded bytes.
+
+Input enters the existing Session writer and ControlLease generation lane as an
+authenticated scoped participant, not a second input authority and not tmux
+`send-keys` around attached clients. With another Controller holding the lease,
+the default is a `refused` receipt; `take_control=true` uses the canonical
+acquisition, advances the generation and fences the previous holder. Without
+attached Web clients the Agent opens a temporary scoped attachment at the
+observed geometry (no resize), writes the batch, and releases only its own
+lease generation. A backend that cannot establish authority refuses.
+
+The receipt reports `delivery` as `applied`, `partial`, `refused` or `unknown`,
+with `applied_actions`/`applied_bytes` and the operation id. `applied` means the
+bytes were written to the PTY through the authoritative owner — never that a
+command ran or completed; there is no exit code or success inference. A failure
+or timeout after a write started is `unknown`/`partial` and must be observed
+before any intentional retry; nothing is retried automatically. Input text is
+never logged.
+
+The three hosting modes reach the same Agent truth: the Agent-embedded host
+serves `agent.session.capture` / `agent.session.input` directly, the
+Server-embedded and Server-routed standalone hosts relay the typed payloads
+through `server.session.capture` / `server.session.input`, and the direct
+standalone backend dials the Agent. An Agent or Server build that does not
+advertise the Tool is unsupported, not a local fallback.
+
 The four Project Tools are Server-owned. `project_list`/`project_get` read the
 Project declaration store and work while every Agent is offline. The two
-Session Tools are **creation/query views over the one Session domain**, never a
-second Session registry or a Project-owned runtime.
+Project Session Tools are **creation/query views over the one Session domain**,
+never a second Session registry or a Project-owned runtime.
 
 ### Removed Tools
 
@@ -100,7 +177,7 @@ routes and Web/CLI behavior are unchanged**; only the MCP names are gone.
 |---|---|
 | `nession_server_list_sessions` | `nession_agent_list_sessions` with an explicit `agent_id` |
 | `nession_server_get_info` | no MCP replacement (Server diagnostics stay on the Web/CLI) |
-| `nession_server_capture_session_preview` | no replacement: shell observation is a future capability contract, not a preview alias |
+| `nession_server_capture_session_preview` | no replacement by that name: the distinct Agent-owned `nession_agent_session_capture` contract (`#4860`) observes the active pane with instance fencing and native image content; the legacy Web preview route is unchanged |
 | `nession_server_get_session_attach_info` | no MCP replacement (attach is an interactive terminal action) |
 | `nession_server_create_session` | `nession_agent_create_session` |
 | `nession_server_kill_session` | `nession_agent_kill_session` |
@@ -130,12 +207,36 @@ A read Tool may instead declare `routing: resource_search` or
 * without an `agent_id`, the hosting routing layer owns a bounded fan-out —
   at most 32 Agents (online first; offline/degraded Agents are still candidates
   so their silence is unavailable coverage, not absence), 8 concurrent calls, a
-  5 s per-Agent timeout and a 15 s global deadline. Duplicate answers are an
-  explicit `ambiguous` result; Agents that cannot answer make the search
-  incomplete, never an authoritative `not_found`;
-* a listing cursor is opaque, bound to its query (`tool` + filter + page size)
-  and pins its Agent scope plus per-Agent revisions. A changed provider
-  revision returns `listing_changed` instead of duplicating or losing rows;
+  5 s per-Agent timeout and a 15 s global deadline. A larger scope is explicitly
+  refused. Every in-scope candidate appears exactly once in the typed
+  `coverage.agents` rows (`searched`, `unsupported`, `unavailable`, `error`
+  with a bounded reason); `complete` is true only when every candidate actually
+  answered at the query boundary. `searched_agents`/`unavailable_agents` remain
+  the compatible projection, where `unsupported`/`error`/unknown count as
+  unavailable, never as searched. Duplicate answers across Agents are an
+  explicit `ambiguous` with source-qualified candidates; owner-local ambiguity
+  is preserved even if only one Agent answered.
+* a search with no matches and complete coverage is an authoritative
+  `state: not_found`; no matches with a coverage gap is `state: unavailable`
+  carrying the coverage and a detail sentence, never a global absence. If every
+  candidate is confirmed unsupported, the search remains a typed incomplete
+  answer, not an absence. A route-level `not_found` from a peer means "this
+  Agent does not advertise the Tool" and is classified `unsupported`, never
+  consumed as resource absence. An explicitly named Agent's incompatibility is
+  a Tool error, never a distributed fallback.
+* a listing cursor is opaque, scope-bound to its query (`tool` + filter + page
+  size), pins its Agent scope and is checked against the current capability
+  revision; a caller-crafted cursor never adds unauthorized targets. A
+  capability generation change, revision drift or recovery that would reorder
+  an already emitted page produces an explicit restart/conflict, not a partial
+  continuation claiming a globally ordered snapshot. Items keep
+  `(agent_id, resource_id)` identity (the same resource id may exist on
+  different Agents), sort newest `updated_at` first with deterministic
+  Agent/resource tie-breaks, and a stable fully covered merge neither
+  duplicates nor loses rows. A failed page is retried within a finite bound; a
+  permanently unsupported source becomes a terminal coverage gap without a
+  continuation cursor. A partial listing is best effort, not a complete cluster
+  inventory; a fully searched empty listing is `ready` with empty `items`.
 * the owning Agent still validates every argument and enforces its own
   authorized-root/containment boundary. The routing layer never parses a
   semantic reply body beyond the provider-neutral `state`/`coverage` fields.
@@ -191,6 +292,8 @@ its semantic backend use:
 | Agent Session list | `SessionListOutput` + `SessionSummary` | Tool module |
 | Agent Session create | `SessionCreatedOutput` | Tool module |
 | Agent Session metadata get/update | `SessionMetadataOutput` + `SessionMetadata` | Tool module + Protocol contract |
+| Agent Session capture | `CaptureOutput` + `SessionCaptureResponse` | Tool module + Protocol contract |
+| Agent Session input | `InputOutput` + `SessionInputResponse` | Tool module + Protocol contract |
 
 The Agent Session list/create replies have one MCP projection because the three
 hosting modes reach the same Agent truth through different Protocol wires (the
@@ -207,13 +310,20 @@ their own services — so an untyped owner reply cannot become a successful Tool
 result.
 
 A successful `tools/call` result carries the reply both as text content and as
-MCP `structuredContent` conforming to the declared `outputSchema`. Text and
-structured content are the same JSON value. A business refusal or tool error is
-`isError: true` and carries **no** `structuredContent`: the output schema
-describes success only, and an error never masquerades as a conforming success
-result. The source-pinned exporter, semantic digest, publication validation and
-Documents reader all require and hash both schemas; a missing or malformed
-output contract fails publication.
+MCP `structuredContent` conforming to the declared `outputSchema`. For the
+established value-reply Tools, text and structured content are the same JSON
+value. A Tool whose success includes bytes a JSON document cannot carry — the
+native PNG of `nession_agent_session_capture` — returns the typed
+[`ToolReply`](../../crates/nession-mcp/src/tool.rs): the structured reply stays
+the `outputSchema` value, and `ToolContent::Text`/`ToolContent::Image` blocks
+are appended as additional `content` entries. Image bytes never appear in
+`structuredContent`, and a Tool that does not need extra blocks uses
+`ToolReply::from_value`, so existing replies are unchanged. A business refusal
+or tool error is `isError: true` and carries **no** `structuredContent`: the
+output schema describes success only, and an error never masquerades as a
+conforming success result. The source-pinned exporter, semantic digest,
+publication validation and Documents reader all require and hash both schemas;
+a missing or malformed output contract fails publication.
 
 ## Project-context Session access (#3910)
 
@@ -413,6 +523,8 @@ crates/nession-mcp/src/
     ├── nession_agent_kill_session.rs
     ├── nession_agent_get_session_metadata.rs
     ├── nession_agent_update_session_metadata.rs
+    ├── nession_agent_session_capture.rs
+    ├── nession_agent_session_input.rs
     ├── env_target.rs           # shared source/agent target and Session identity validation
     ├── nession_server_env_list.rs
     ├── nession_server_env_get.rs
@@ -451,7 +563,7 @@ unconfigured optional backend's Tools only by an explicit, tested policy; a
 temporarily offline target keeps the Tool listed and answers with a truthful
 unavailable error, never a changed identity or schema.
 
-### Extension-contributed Tools (`#3778`)
+### Extension-contributed Tools (`#3778`, per-Tool compatibility `#4825`)
 
 The Extension owns a contributed Tool's semantics and its typed contract; the
 owning Agent composes the `McpToolProvider` explicitly and executes the Tool;
@@ -464,26 +576,96 @@ and a provider is never reached by side-effect registration. Live runtime state
 — a Session appearing, an Extension switching between idle and busy, a
 transient disconnect — is not a catalog mutation.
 
+#### The source-pinned canonical owner catalog (`#4825`)
+
+A public Tool name has **one approved typed contract**, selected by a generated,
+release-bound owner inventory — never by connection order, node count,
+lexicographic order or an Agent's software version. The inventory is
+`crates/nession-mcp/catalog/mcp-owner-contracts.v1.json`; it is generated from
+each capability owner's composed `ToolHandler` descriptors with
+`cargo run -p nession-claude-code --bin nession-claude-mcp-inventory` and
+checked in. `CanonicalOwnerCatalog::builtin()` embeds it with `include_str!`.
+It is **data, not a crate dependency**: `nession-server` and `nession-mcp`
+stay extension-agnostic and never name Claude. A new extension contract is
+published only by regenerating and reviewing that inventory under the owner's
+change; a newer Agent cannot silently change a public contract on its own.
+
+The inventory also owns retirement. `retired_tools` names are never published
+or routed, even when an old Agent still announces them. The current retirement
+is `nession_claude_get_transcript` (`#4767`); the Claude conversation surface
+is five Tools (status, enter, submit, list, get).
+
+Compatibility is decided **per Tool, per target**: the semantic owner
+(`provider`), public name and routing must agree, and the input and output
+schemas must be equal after normalization. JSON object key order is immaterial;
+annotation-only keywords (`description`, `title`, `$schema`, `$comment`,
+`examples`) are ignored. `default`, `required`, types, enums, bounds,
+`additionalProperties` and every other keyword remain semantic, so a
+description-only edit is compatible while a new optional parameter, a changed
+output or a changed routing is not. Compatibility is never inferred from a
+name or input alone, a release number, JSON Schema subtyping or a schema union.
+The derived `sha256:` contract fingerprint is the contract identity a caller
+may name on a call.
+
+#### Per-Agent capability facts and dispatch
+
 An Agent advertises its contributions in `server.agent.register` as a typed
 `McpToolManifest` (`mcp_tool_manifest`): the exact name, owning provider,
 description, input schema and output schema of each contributed Tool. The
 manifest is derived from the same catalog the Agent's embedded endpoint serves,
-so it cannot advertise a Tool the Agent cannot execute. The Server validates it
-— supported manifest version, one contract per Tool name across the fleet, a
-required `agent_id` argument, a typed output contract — and merges the
-compatible Tools into its own catalog generation. A refused manifest leaves the
-previous generation live and is logged; the Agent still registers and serves
-its Sessions. `server.mcp.tools.list` exposes the validated merged manifest (a
-standalone host adopts it at startup); `server.mcp.tool.call` and
-`agent.mcp.tool.call` carry one explicitly targeted call.
+so it cannot advertise a Tool the Agent cannot execute. The Server validates
+the envelope — supported manifest version, bounded sizes, valid names,
+descriptor structure, typed output schema, routable `agent_id` — and keeps one
+capability fact per authenticated `agent_id` and connection generation.
+
+Evaluation is per Tool, not per manifest: `compatible` (the exact canonical
+contract), `incompatible` (same name, different semantic contract),
+`not_advertised` (the target did not claim a canonical name), `retired` (the
+owner retired the name), `unapproved` (a foreign owner claims the name) and
+`invalid` (a malformed or isolated entry). A well-formed incompatible
+contribution is **retained as target evidence**, not treated as a catalog
+failure; only `compatible` rows can execute. A malformed entry is isolated and
+never published or routed. An unreadable manifest envelope makes the target
+unvalidated (`manifest_unvalidated`) instead of keeping a stale route, and a
+valid newer registration replaces the earlier fact; a superseded connection's
+manifest never authorizes a call. A manifest this Server cannot validate does
+not fail Agent registration: the Agent still registers and serves its Sessions,
+while its contributed Tools stay unroutable.
+
+The public catalog advertises the **canonical descriptors**, and includes a
+name once at least one current registration advertises it (compatible or
+incompatible) — so a caller can discover the capability and receive an explicit
+`unsupported` answer instead of a silently missing Tool. A reconnect that
+advertises the same facts is not a catalog event; only an actual public
+definition change advances the generation and may emit
+`notifications/tools/list_changed`. An offline target keeps its Tools listed and
+answers `unavailable`; an incompatible target answers `unsupported`; there is
+never a cross-Agent fallback.
 
 Every contributed call names a non-empty `agent_id` in its own arguments.
 Server-embedded and Server-routed standalone hosts broker it to exactly that
 Agent through the canonical Agent route; direct-Agent standalone mode uses the
 P2P unit; an Agent-embedded host executes only Tools its own catalog
-advertises. An offline Agent keeps its Tools listed and answers `unavailable`;
-an unknown Agent, or a Tool absent from that Agent's validated manifest, is
-`not_found`. There is never a cross-Agent fallback.
+advertises. Dispatch resolves the target's **current** fact, validates the
+caller's arguments against the canonical input schema, refuses a non-compatible
+target **before contacting it**, pins the send to the registration generation
+that was checked, and verifies a successful reply against the canonical output
+schema. A target refusal is a Tool error with `kind: unsupported` and a stable
+`reason` (`tool_contract_incompatible`, `tool_not_advertised`,
+`manifest_unvalidated`, `tool_retired`, `tool_not_approved`); a
+generation change between check and send is `unavailable` with
+`capability_generation_changed`. Offline/timeout, invalid arguments,
+authorization failure, unknown Agent and an owner's successful
+`state: not_found` remain distinct. A mutation is never replayed on reconnect or
+timeout, and a rejected call is never rerouted to another Agent.
+
+`server.mcp.tools.list` exposes the validated merged manifest plus the per-Agent
+capability rows and a capability revision (a standalone host adopts the manifest
+at startup); `server.mcp.tool.call` and `agent.mcp.tool.call` carry one
+explicitly targeted call. The capability rows are also the read-only
+diagnostics surface for compatibility: they name the target, its reported
+software version, each Tool's state/reason and its own contract fingerprint.
+There is no extra public Tool for diagnostics.
 
 Each catalog generation has a monotonic revision, exposed as
 `_meta["nession/catalogRevision"]` on `tools/list`. Only an explicit manifest
@@ -497,6 +679,31 @@ TTL. The source-pinned static export (Pages/Documents) is built from the
 baseline registry, never from a runtime manifest: a dynamic Agent capability
 can change what an endpoint advertises, never the Rust-owned contract source
 that publication verifies.
+
+#### Operational diagnostics
+
+Compatibility and coverage outcomes are emitted as structured, bounded tracing
+events: one summary and per-Tool lines at registration (Tool name, typed state,
+stable reason, target contract fingerprint, reported software version), and one
+event per distributed search/list (`tool`, `operation`, `complete` and one count
+per coverage state). Agent identifiers, conversation identifiers and free-form
+detail stay ordinary log fields and are **never** metric label values; the
+bounded state/reason vocabulary is what an operational metric may group on.
+This keeps the transport-scoped `ws_*` metric catalog untouched while giving
+upgrade and coverage diagnosis a stable, low-cardinality source.
+
+#### Mixed-version upgrades
+
+An ordinary upgrade is per Agent: unchanged Tools keep working while changed
+Tools are refused only on the not-yet-upgraded target. Restarting the Server is
+not required — reconnection re-evaluates the fact, so registration order,
+restart, upgrade and downgrade converge to the same per-Tool result. A caller
+that needs a changed Tool must target an Agent whose registration serves the
+canonical contract; there is no cluster-wide minimum-version gate and no
+release-version comparison. The 1.1.0 → 1.2.0 matrix is concrete:
+status/enter/submit stay compatible, `get`/`list` are incompatible because
+`#4767` changed their contracts, and a 1.1.0 Agent never makes the retired raw
+transcript Tool routable through a 1.2.0 host.
 
 `McpService` owns the protocol lifecycle, transport, inbound authentication,
 Origin policy, body size, concurrency and deadlines. A handler only validates

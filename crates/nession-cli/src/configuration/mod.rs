@@ -293,6 +293,7 @@ pub enum FieldKind {
     LogRotation,
     /// `none` or `allowlist` for tmux discovery admission.
     DiscoveryAdmission,
+    ZshOriginMode,
 }
 
 /// One editable field: its dotted key and typed value shape.
@@ -432,6 +433,26 @@ pub const AGENT_FIELDS: &[FieldSpec] = &[
         kind: FieldKind::OptionalString,
     },
     FieldSpec {
+        key: "git.max_child_processes",
+        kind: FieldKind::UsizeNonZero,
+    },
+    FieldSpec {
+        key: "git.max_reads_per_worktree",
+        kind: FieldKind::UsizeNonZero,
+    },
+    FieldSpec {
+        key: "git.max_outstanding_operations",
+        kind: FieldKind::UsizeNonZero,
+    },
+    FieldSpec {
+        key: "git.read_deadline_ms",
+        kind: FieldKind::U64,
+    },
+    FieldSpec {
+        key: "git.mutation_deadline_ms",
+        kind: FieldKind::U64,
+    },
+    FieldSpec {
         key: "registry.enabled",
         kind: FieldKind::Bool,
     },
@@ -458,6 +479,14 @@ pub const AGENT_FIELDS: &[FieldSpec] = &[
     FieldSpec {
         key: "session_env.value_allowlist",
         kind: FieldKind::StringList,
+    },
+    FieldSpec {
+        key: "session_env.zsh_origin",
+        kind: FieldKind::ZshOriginMode,
+    },
+    FieldSpec {
+        key: "session_env.zsh_zdotdir",
+        kind: FieldKind::OptionalString,
     },
     FieldSpec {
         key: "sandbox.enabled",
@@ -1044,6 +1073,17 @@ fn apply_field(document: &mut toml_edit::DocumentMut, spec: &FieldSpec, value: &
             };
             toml_edit::value(parsed)
         }
+        FieldKind::ZshOriginMode => {
+            let parsed = match value.to_ascii_lowercase().as_str() {
+                "auto" => "auto",
+                "default_home" => "default_home",
+                "explicit_directory" => "explicit_directory",
+                other => anyhow::bail!(
+                    "expected 'auto', 'default_home', or 'explicit_directory', got '{other}'"
+                ),
+            };
+            toml_edit::value(parsed)
+        }
     };
 
     set_path(document, spec.key, item)
@@ -1198,6 +1238,7 @@ mod tests {
                 && *key != "registry"
                 && *key != "session_env"
                 && *key != "tmux"
+                && *key != "git"
         }) {
             assert!(
                 AGENT_FIELDS.iter().any(|field| field.key == key),
@@ -1243,6 +1284,17 @@ mod tests {
             .expect("agent session_env table");
         for key in agent_session_env.keys() {
             let dotted = format!("session_env.{key}");
+            assert!(
+                AGENT_FIELDS.iter().any(|field| field.key == dotted),
+                "AgentConfig field '{dotted}' is missing from AGENT_FIELDS"
+            );
+        }
+        let agent_git = agent_table
+            .get("git")
+            .and_then(toml::Value::as_table)
+            .expect("agent git table");
+        for key in agent_git.keys() {
+            let dotted = format!("git.{key}");
             assert!(
                 AGENT_FIELDS.iter().any(|field| field.key == dotted),
                 "AgentConfig field '{dotted}' is missing from AGENT_FIELDS"

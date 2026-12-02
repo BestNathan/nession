@@ -61,7 +61,7 @@ argument error, not a transport failure (`docs/architecture/mcp.md:352-353`). A
 capability absent from `tools/list` is not available over MCP even if the product
 describes it (`references/architecture.md`).
 
-The seventeen baseline Tools in this build (`crates/nession-mcp/src/tools/mod.rs:71-89`):
+The nineteen baseline Tools in this build (`crates/nession-mcp/src/tools/mod.rs:75-95`):
 
 ```text
 nession_server_list_agents
@@ -75,7 +75,15 @@ nession_server_session_env_binding_reapply
 nession_agent_list_sessions          nession_agent_create_session
 nession_agent_kill_session           nession_agent_get_session_metadata
 nession_agent_update_session_metadata
+nession_agent_session_capture        nession_agent_session_input
 ```
+
+Most Tools return their structured reply as both text and `structuredContent`.
+`nession_agent_session_capture` additionally appends native content blocks: a
+readable text block for the captured screen/history and, for image modes, a
+native MCP `ImageContent` PNG block. The base64 never appears in
+`structuredContent`; the `image` descriptor carries only MIME, geometry and
+byte length (`references/session.md`).
 
 ## Catalog revisions
 
@@ -84,10 +92,12 @@ Tools and Skills live in **one immutable catalog generation**, revision 1 upward
 
 - `tools/list`, `skills/list` and `skills/get` carry
   `_meta["nession/catalogRevision"]` (`crates/nession-mcp/src/service.rs:512-515,602-608,650-653`).
-- Only an explicit host reconfiguration — an Extension install/enable/disable or a
-  manifest change — advances it. A Session being created, an Agent reconnecting or
-  an Extension going idle is **not** a catalog event
-  (`crates/nession-mcp/src/catalog.rs:17-21`).
+- Only an explicit host reconfiguration — an Extension install/enable/disable or
+  a change to the advertised canonical name set — advances it. A Session being
+  created, an Agent reconnecting, an Extension going idle, or a target merely
+  becoming compatible/incompatible is **not** a catalog event: the public
+  descriptor is the canonical one either way
+  (`crates/nession-mcp/src/catalog.rs:17-21`; `docs/architecture/mcp.md:580-593`).
 - `tools/list` and the Skill listings carry `ttlMs` 300000 and a private cache
   scope, so re-read rather than caching across a long task. A legacy session may
   receive `notifications/tools/list_changed`; a stateless modern client simply
@@ -179,8 +189,16 @@ One shape, in every hosting mode (`crates/nession-mcp/src/service.rs:753-784`):
   `{"error":{"kind":"…","message":"…"}}`; a tool-level failure is a `tools/call`
   result, not a JSON-RPC transport error (`error.rs:1-7`).
 
-Stable `kind` spellings (`error.rs:26-37`): `invalid_argument`, `not_found`,
-`unavailable`, `timeout`, `conflict`, `backend`. `conflict` means a precondition you
+Stable `kind` spellings (`error.rs:26-40`): `invalid_argument`, `not_found`,
+`unavailable`, `unsupported`, `timeout`, `conflict`, `backend`. `unsupported`
+means the named target cannot serve this Tool under the approved public
+contract; its `reason` distinguishes `tool_not_advertised`,
+`tool_contract_incompatible`, `manifest_unvalidated`, `tool_retired` and
+`tool_not_approved`. Do not retry an `unsupported` call against the same target:
+either name a target whose contract is compatible, or wait for the owner to
+publish and the target to adopt a new approved contract. `not_found` stays an
+actual missing resource (or an unknown target of a baseline `nession_agent_*`
+Tool), never "this Agent cannot serve this Tool". `conflict` means a precondition you
 supplied is stale — a replaced Session incarnation or an old revision; re-read
 instead of blind-retrying (`tools/nession_agent_get_session_metadata.rs:68-87`).
 Executor limits: saturation returns `timeout` ("the MCP tool executor is saturated;
@@ -208,23 +226,51 @@ substituting local state (`docs/architecture/mcp.md:353-356,603-605`).
 ## Extension-contributed Tools
 
 An Extension's Tools are composed into the same catalog and advertised after the
-baseline under the same typed contract (`crates/nession-mcp/src/tools/mod.rs:33-38`).
+baseline under the same typed contract (`crates/nession-mcp/src/tools/mod.rs:36-41`).
 
-- A contributed Tool **always names its owning Agent**: the catalog refuses one
-  whose input schema lacks a required top-level `agent_id` string, and a routed
-  call with an empty `agent_id` is refused with "`agent_id` must name the Agent
-  that owns this Tool" (`catalog.rs:82-91,133-152`; `provider.rs:168-188`).
-- A routing host executes nothing itself; it forwards to the Agent you named
-  (`provider.rs:129-135`).
+- **One public contract per name.** A public Tool name is approved once by the
+  source-pinned canonical owner catalog
+  (`crates/nession-mcp/catalog/mcp-owner-contracts.v1.json`), independent of
+  registration order, node count or Agent version. `tools/list` advertises that
+  canonical input/output schema, never a target's copy
+  (`crates/nession-mcp/src/canonical.rs:121`; `docs/architecture/mcp.md:491-520`).
+- **Compatibility is per Tool, per target.** Same owner, name and routing plus
+  input and output schemas equal after normalization (object key order and
+  `description`/`title`/`$schema`/`$comment`/`examples` are ignored) is
+  compatible. A changed input/output/routing/owner, a retired name or an
+  unvalidated manifest is not; none of them makes the Tool public under a
+  different contract, and none makes it disappear from a compatible target
+  (`crates/nession-mcp/src/canonical.rs:251-257`).
+- **Every call executes on an explicitly resolved owner.** A per-Agent
+  contributed Tool requires a non-empty `agent_id`
+  (`catalog.rs:82-91,133-152`; `provider.rs:168-188`); a resource-routed read
+  may omit it and let the routing host search the authorized Agents (#4767). An
+  explicitly named Agent is never substituted, and there is **never** a
+  cross-Agent fallback.
+- A routing host executes nothing itself; it forwards to the owning Agent(s)
+  after validating arguments against the canonical schema
+  (`provider.rs:129-135`). A per-Agent call is dispatched exactly once to the
+  Agent named; a resource-routed read may fan out to its authorized candidates.
+  A rejected or timed-out mutation is never replayed.
+- Refusals are explicit: an unknown Agent is `unavailable` (`agent_unknown`),
+  an offline Agent is `unavailable` (`agent_offline`), a manifest this host
+  cannot validate is `unsupported` (`manifest_unvalidated`), a Tool the target
+  does not advertise is `unsupported` (`tool_not_advertised`), a different
+  semantic contract is `unsupported` (`tool_contract_incompatible`), a retired
+  name is `unsupported` (`tool_retired`), and a foreign owner claiming the name
+  is `unsupported` (`tool_not_approved`). A registration that changes between
+  the compatibility check and the send is `unavailable`
+  (`capability_generation_changed`). None of these is `not_found`
+  (`docs/architecture/mcp.md:522-572`).
 - Contributions reach other hosts through a typed Tool manifest carrying the
   provider identity and both schemas at manifest version 1
   (`crates/nession-protocol/src/contracts/mcp/v1.rs:17,23-105`). A standalone host
-  adopts it at startup; a Server that cannot supply it leaves the baseline catalog
-  only — contributed Tools are never invented
+  adopts the Server's validated manifest at startup; a Server that cannot supply
+  it leaves the baseline catalog only — contributed Tools are never invented
   (`crates/nession-mcp/src/standalone.rs:255-303`).
-- An offline owning Agent keeps its Tools listed and answers `unavailable`; an
-  unknown Agent or a Tool missing from that Agent's manifest is `not_found`; there
-  is never a cross-Agent fallback (`docs/architecture/mcp.md:384-390`).
+- The retired raw transcript Tool remains retired: an old Agent announcing it
+  does not make it public or routable through a new host
+  (`docs/architecture/mcp.md:505-508`).
 - Providers are never enumerated by `tools/list` or `tools/call`, and a rejected catalog
   update keeps the previous generation (`lib.rs:27-35`).
 
@@ -244,10 +290,11 @@ Read in this tree: `crates/nession-mcp/src/lib.rs`, `service.rs`, `catalog.rs`,
 `docs/architecture/mcp.md`, `skills/nession/SKILL.md`, and the packaged
 `rmcp-3.9.0` model for the extension identifier.
 
-Verified against workspace version `1.1.0` (`Cargo.toml:23`), newest observed
-release tag `v1.1.0`; the endpoint reports that version in `initialize`
-(`crates/nession-mcp/src/service.rs:467-472`). The seventeen baseline Tools and the
+Verified against workspace version `1.2.0` (`Cargo.toml:23`), newest observed
+release tag `v1.2.0`; the endpoint reports that version in `initialize`
+(`crates/nession-mcp/src/service.rs:467-472`). The nineteen baseline Tools and the
 Skills wire surface (`skills/list`, `skills/get`, `resources/read`,
 `extensions["io.modelcontextprotocol/skills"]`) are this build's; any
 extension-contributed Tool you see is owned by one registered Agent and is
-versioned separately from this bundle.
+versioned separately from this bundle. The canonical owner catalog and the
+per-Tool compatibility resolver landed with `#4825`.

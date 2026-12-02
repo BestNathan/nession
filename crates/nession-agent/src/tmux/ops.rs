@@ -22,7 +22,7 @@
 //! bypassed. The injected arm is the one that is fixed by construction — that
 //! is what injecting means.
 
-pub use nession_tmux::ops::{PaneModeFlags, TmuxOps};
+pub use nession_tmux::ops::{PaneModeFlags, PaneObservation, TmuxOps};
 
 use super::cmd::{self, TmuxCmd};
 

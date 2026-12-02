@@ -126,10 +126,50 @@ describe('GitPlugin', () => {
         type: 'git.diff',
         payload: diffReq,
       });
+      // This manifest offers only v2, so the fallback must name v2 and the
+      // response is the v2 shape (snapshot mandatory) the client still reads.
+      expect(surface.requests[0]?.payload).toMatchObject({ contract_version: 2 });
 
       surface.resolveNext('git.diff', {
         state: 'ok',
         diff: { path: 'src/a.ts', text: '+x', binary: false, truncated_bytes: 0, truncated: false },
+      });
+      await expect(pending).resolves.toMatchObject({ state: 'ok' });
+    });
+
+    it('prefers git.diff v3 and still reads a v2-only agent', async () => {
+      const surface = createMockPluginSurface();
+      surface.protocols.publish(
+        new Map([
+          [
+            'a1',
+            {
+              ...AGENT_MANIFEST,
+              protocols: {
+                ...AGENT_MANIFEST.protocols,
+                'git.diff': { versions: [2, 3] },
+              },
+            },
+          ],
+        ]),
+      );
+      const versioned = new GitPlugin();
+      versioned.install(surface);
+
+      const pending = versioned.gitDiff(diffReq);
+      expect(surface.requests[0]).toMatchObject({
+        type: 'git.diff',
+        payload: { contract_version: 3 },
+      });
+      surface.resolveNext('git.diff', {
+        state: 'ok',
+        diff: {
+          path: 'src/a.ts',
+          text: '+x',
+          binary: false,
+          truncated_bytes: 0,
+          truncated: false,
+        },
       });
       await expect(pending).resolves.toMatchObject({ state: 'ok' });
     });
@@ -306,22 +346,65 @@ describe('GitPlugin', () => {
     });
   });
 
-  describe('agent.git.invalidated', () => {
-    it('notifies listeners for matching agent and session', () => {
+  describe('transport reconnect', () => {
+    it('notifies listeners only after the connected transport drops and returns', () => {
       const teardown = plugin.install(surface);
-      const seen: unknown[] = [];
-      const unsub = plugin.onInvalidated((event) => {
-        seen.push(event);
+      let calls = 0;
+      const unsub = plugin.onReconnect(() => {
+        calls += 1;
+      });
+
+      // The initial socket is not a reconnect: mount reads already cover it.
+      surface.setConnectionState('connected');
+      expect(calls).toBe(0);
+
+      surface.setConnectionState('reconnecting');
+      expect(calls).toBe(0);
+      surface.setConnectionState('connected');
+      expect(calls).toBe(1);
+
+      unsub();
+      surface.setConnectionState('disconnected');
+      surface.setConnectionState('connected');
+      expect(calls).toBe(1);
+      teardown();
+    });
+
+    it('does not treat the first connection as a reconnect when installed while down', () => {
+      const offline = createMockPluginSurface('disconnected');
+      const teardown = plugin.install(offline);
+      let calls = 0;
+      plugin.onReconnect(() => {
+        calls += 1;
+      });
+
+      offline.setConnectionState('connecting');
+      offline.setConnectionState('connected');
+      expect(calls, 'the first socket is the initial connection').toBe(0);
+
+      // The next return is a real reconnect for this binding.
+      offline.setConnectionState('reconnecting');
+      offline.setConnectionState('connected');
+      expect(calls).toBe(1);
+      teardown();
+    });
+
+    it('does not subscribe to the retired agent.git.invalidated notification', () => {
+      // #4455 removed the Git invalidation event entirely. A stray push from
+      // an older peer is inert: it reaches no Git listener and starts no read.
+      const teardown = plugin.install(surface);
+      let calls = 0;
+      plugin.onReconnect(() => {
+        calls += 1;
       });
 
       surface.pushMessage('agent.git.invalidated', {
         agent_id: 'a1',
         session: 'work',
-        epoch: 3,
+        epoch: 9,
       });
 
-      expect(seen).toEqual([{ agent_id: 'a1', session: 'work', epoch: 3 }]);
-      unsub();
+      expect(calls).toBe(0);
       teardown();
     });
   });

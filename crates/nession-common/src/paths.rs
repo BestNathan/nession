@@ -188,6 +188,15 @@ pub fn agent_env_bindings_dir() -> io::Result<PathBuf> {
     agent_dir().map(|d| d.join("env-bindings"))
 }
 
+/// Durable Agent-owned shell provenance record: ~/.nession/agent/env-baseline.json (#4800).
+///
+/// Stores non-secret metadata only (schema version, owner Agent identity,
+/// config scope, validated zsh origin kind/source, generation and timestamp).
+/// Never stores raw ordinary environment variables or credentials.
+pub fn agent_env_baseline_path() -> io::Result<PathBuf> {
+    agent_dir().map(|d| d.join("env-baseline.json"))
+}
+
 /// Server logs directory: ~/.nession/server/logs
 pub fn server_logs_dir() -> io::Result<PathBuf> {
     server_dir().map(|d| d.join("logs"))

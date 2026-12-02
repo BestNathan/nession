@@ -69,6 +69,12 @@ pub const SERVER_SESSION_CREATE: &str = "server.session.create";
 /// `server.session.kill` — kill one session.
 pub const SERVER_SESSION_KILL: &str = "server.session.kill";
 
+/// `server.session.capture` — one Session's Agent-owned snapshot (#4860).
+pub const SERVER_SESSION_CAPTURE: &str = "server.session.capture";
+
+/// `server.session.input` — one validated literal input batch (#4860).
+pub const SERVER_SESSION_INPUT: &str = "server.session.input";
+
 /// `server.session.metadata.get` — one Session's Agent-owned work context.
 pub const SERVER_SESSION_METADATA_GET: &str = "server.session.metadata.get";
 
@@ -164,6 +170,12 @@ pub const AGENT_SESSION_CREATE: &str = "agent.session.create";
 
 /// `agent.session.kill` — kill a tmux Session on the Agent.
 pub const AGENT_SESSION_KILL: &str = "agent.session.kill";
+
+/// `agent.session.capture` — one Session's Agent-owned snapshot (#4860).
+pub const AGENT_SESSION_CAPTURE: &str = "agent.session.capture";
+
+/// `agent.session.input` — one validated literal input batch (#4860).
+pub const AGENT_SESSION_INPUT: &str = "agent.session.input";
 
 /// `agent.session.metadata.get` — one Agent Session's work context.
 pub const AGENT_SESSION_METADATA_GET: &str = "agent.session.metadata.get";
