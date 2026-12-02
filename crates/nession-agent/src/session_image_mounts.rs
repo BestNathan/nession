@@ -451,50 +451,52 @@ impl SessionImageMountManager {
                 );
             }
 
-            {
+            let race_winner: Option<SessionImageMountReceipt> = {
                 let mut guard = lock(&self.leases);
                 // Re-check alias / request races before committing.
-                if let Some(existing_id) = guard
+                let existing = guard
                     .by_request
                     .get(&(session_instance_id.to_string(), request_id.to_string()))
-                    .cloned()
-                {
-                    if let Some(existing) = guard.by_mount_id.get(&existing_id).cloned() {
-                        drop(guard);
-                        self.remove_receipt(&receipt.mount_id);
-                        if let Some(ref ap) = alias_path {
-                            let _ = remove_owned_alias(ap, &physical_path);
-                        }
-                        let _ = release_on_blocking(
-                            Arc::clone(&manager),
-                            receipt.mount_digest,
-                            receipt.consumer_id,
-                            Some(receipt.generation),
-                        )
-                        .await;
-                        return SessionImageMountResponse {
-                            success: true,
-                            mount: Some(receipt_to_result(&existing, "mounted")),
-                            pending: None,
-                            operation_id: None,
-                            error: None,
-                            error_kind: None,
-                        };
+                    .and_then(|existing_id| guard.by_mount_id.get(existing_id))
+                    .cloned();
+                if existing.is_none() {
+                    if let Some(ref alias_name) = receipt.alias {
+                        guard.by_alias.insert(
+                            (session_instance_id.to_string(), alias_name.clone()),
+                            receipt.mount_id.clone(),
+                        );
                     }
-                }
-                if let Some(ref alias_name) = receipt.alias {
-                    guard.by_alias.insert(
-                        (session_instance_id.to_string(), alias_name.clone()),
+                    guard.by_request.insert(
+                        (session_instance_id.to_string(), request_id.to_string()),
                         receipt.mount_id.clone(),
                     );
+                    guard
+                        .by_mount_id
+                        .insert(receipt.mount_id.clone(), receipt.clone());
                 }
-                guard.by_request.insert(
-                    (session_instance_id.to_string(), request_id.to_string()),
-                    receipt.mount_id.clone(),
-                );
-                guard
-                    .by_mount_id
-                    .insert(receipt.mount_id.clone(), receipt.clone());
+                existing
+            };
+
+            if let Some(existing) = race_winner {
+                self.remove_receipt(&receipt.mount_id);
+                if let Some(ref ap) = alias_path {
+                    let _ = remove_owned_alias(ap, &physical_path);
+                }
+                let _ = release_on_blocking(
+                    Arc::clone(&manager),
+                    receipt.mount_digest,
+                    receipt.consumer_id,
+                    Some(receipt.generation),
+                )
+                .await;
+                return SessionImageMountResponse {
+                    success: true,
+                    mount: Some(receipt_to_result(&existing, "mounted")),
+                    pending: None,
+                    operation_id: None,
+                    error: None,
+                    error_kind: None,
+                };
             }
 
             SessionImageMountResponse {
@@ -1517,5 +1519,183 @@ mod tests {
             reply.error_kind,
             Some(SessionImageMountErrorKind::Unauthorized)
         );
+
+        // Also prove stale-instance rejection on a manual mount owned by inst-a.
+        let manual = SessionImageMountReceipt {
+            mount_id: "mnt-1".to_string(),
+            consumer_id: "manual:inst-a:mnt-1".to_string(),
+            session_name: "sess-a".to_string(),
+            session_instance_id: "inst-a".to_string(),
+            request_id: "req-manual-1".to_string(),
+            image_digest: "sha256:3333333333333333333333333333333333333333333333333333333333333333"
+                .to_string(),
+            resolved_manifest_digest: None,
+            mount_digest: "sha256:4444444444444444444444444444444444444444444444444444444444444444"
+                .to_string(),
+            component_digests: vec![],
+            generation: "gen-2".to_string(),
+            physical_path: "/tmp/nonexistent-mount-2".to_string(),
+            alias: None,
+            alias_path: None,
+            source: SessionImageMountSource::Manual,
+            role: SessionImageMountRole::Directory,
+            capability_id: None,
+            capability_pid: None,
+            created_at: 2,
+        };
+        {
+            let mut guard = lock(&mgr.leases);
+            guard.by_request.insert(
+                ("inst-a".to_string(), "req-manual-1".to_string()),
+                "mnt-1".to_string(),
+            );
+            guard.by_mount_id.insert("mnt-1".to_string(), manual);
+        }
+        let stale_reply = mgr.unmount_manual("inst-stale", "mnt-1").await;
+        assert!(!stale_reply.success);
+        assert_eq!(
+            stale_reply.error_kind,
+            Some(SessionImageMountErrorKind::StaleInstance)
+        );
+    }
+
+    #[tokio::test]
+    async fn mount_manual_duplicate_request_id_is_idempotent() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(target_os = "linux")]
+        let mgr = SessionImageMountManager::new(dir.path().to_path_buf(), None, None);
+        #[cfg(not(target_os = "linux"))]
+        let mgr = SessionImageMountManager::new(dir.path().to_path_buf(), None);
+
+        let existing = SessionImageMountReceipt {
+            mount_id: "mnt-idemp-1".to_string(),
+            consumer_id: "manual:inst-a:mnt-idemp-1".to_string(),
+            session_name: "sess-a".to_string(),
+            session_instance_id: "inst-a".to_string(),
+            request_id: "req-idem-1".to_string(),
+            image_digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                .to_string(),
+            resolved_manifest_digest: Some(
+                "sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                    .to_string(),
+            ),
+            mount_digest: "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+                .to_string(),
+            component_digests: vec![],
+            generation: "gen-idem".to_string(),
+            physical_path: "/var/lib/nession/erofs-mounts/cccc".to_string(),
+            alias: Some("tools".to_string()),
+            alias_path: Some("/var/lib/nession/session-mounts/inst-a/tools".to_string()),
+            source: SessionImageMountSource::Manual,
+            role: SessionImageMountRole::Directory,
+            capability_id: None,
+            capability_pid: None,
+            created_at: 10,
+        };
+        {
+            let mut guard = lock(&mgr.leases);
+            guard.by_request.insert(
+                ("inst-a".to_string(), "req-idem-1".to_string()),
+                "mnt-idemp-1".to_string(),
+            );
+            guard
+                .by_mount_id
+                .insert("mnt-idemp-1".to_string(), existing);
+        }
+
+        let dummy_grant = ManagedImageGrant {
+            role: nession_protocol::contracts::session::v1::ManagedImageRole::Base,
+            digest: "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+                .to_string(),
+            path: "/v2/test/manifests/sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa".to_string(),
+            target: None,
+            objects: vec![],
+        };
+        let replay = mgr
+            .mount_manual(
+                "sess-a",
+                "inst-a",
+                "req-idem-1",
+                "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                None,
+                &dummy_grant,
+                Some("tools"),
+                "http://127.0.0.1:0",
+                "",
+            )
+            .await;
+        assert!(replay.success);
+        let mount = replay.mount.expect("idempotent replay must return mount");
+        assert_eq!(mount.mount_id, "mnt-idemp-1");
+        assert_eq!(
+            mount.image_digest,
+            "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
+        assert_eq!(
+            mount.resolved_manifest_digest.as_deref(),
+            Some("sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        );
+        assert_eq!(
+            mount.mount_digest,
+            "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+        );
+        assert_ne!(mount.image_digest, mount.mount_digest);
+    }
+
+    #[test]
+    fn observe_session_mounts_never_acquires_or_creates_state() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(target_os = "linux")]
+        let mgr = SessionImageMountManager::new(dir.path().to_path_buf(), None, None);
+        #[cfg(not(target_os = "linux"))]
+        let mgr = SessionImageMountManager::new(dir.path().to_path_buf(), None);
+
+        let obs = mgr.observe_session_mounts("sess-empty", "inst-empty", None);
+        assert!(obs.success);
+        assert!(obs.uses.is_empty());
+        assert!(lock(&mgr.leases).by_mount_id.is_empty());
+        assert!(!mgr.receipts_dir().exists());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn single_shared_mount_manager_arc_is_injected_into_sandbox_and_session_mounts() {
+        let dir = tempfile::tempdir().unwrap();
+        let image_root = dir.path().join("images");
+        std::fs::create_dir_all(&image_root).unwrap();
+        let shared = open_shared_mount_manager(
+            dir.path(),
+            Some(&image_root),
+            Path::new("erofsfuse"),
+            Path::new("fusermount3"),
+            None,
+        )
+        .expect("shared MountManager opens");
+
+        let mut cfg = crate::config::AgentConfig::default();
+        cfg.sandbox.state_dir = Some(dir.path().to_path_buf());
+        let sandbox = crate::sandbox_runtime::SandboxRuntime::from_config_with_mount_manager(
+            &cfg,
+            "agent-test",
+            None,
+            Some(Arc::clone(&shared)),
+        );
+        let session_mounts = SessionImageMountManager::new(
+            dir.path().to_path_buf(),
+            None,
+            Some(Arc::clone(&shared)),
+        );
+
+        let sandbox_mgr = sandbox
+            .settings()
+            .mount_manager
+            .as_ref()
+            .expect("SandboxRuntime holds injected MountManager");
+        let session_mgr = session_mounts
+            .mount_manager()
+            .expect("SessionImageMountManager holds injected MountManager");
+        assert!(Arc::ptr_eq(&shared, sandbox_mgr));
+        assert!(Arc::ptr_eq(&shared, &session_mgr));
+        assert!(shared.snapshot().is_empty());
     }
 }
