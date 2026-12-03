@@ -526,9 +526,7 @@ jobs:
             exit 1
           }
           # The trusted site digest binds each independently loaded analytics month.
-          if [[ -f pages/scripts/verify-published-analytics.mjs ]]; then
-            node pages/scripts/verify-published-analytics.mjs "$url" "$EXPECTED_SHA" "$json" "$EXPECTED_DATA_SHA256"
-          fi
+          node pages/scripts/verify-published-analytics.mjs "$url" "$EXPECTED_SHA" "$json" "$EXPECTED_DATA_SHA256"
           # Verify the complete trusted closure (both HTML entrypoints and every
           # compiled JS/CSS/static asset) against the anonymous HTTPS bytes. The
           # expected manifest digest is the trusted build output; a matching main
