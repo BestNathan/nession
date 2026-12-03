@@ -1,21 +1,30 @@
 name: Metrics / Repository Analytics
 
-# Only the default branch scheduler is authorized. No branch-selectable
-# manual trigger, workflow_run payload, or PR source is admitted.
+# This trusted-main writer wakes only from the default branch scheduler or
+# from a completed `Metrics / Replay Request` run. The request workflow itself
+# is unprivileged and branch-dispatchable; the authorize step below re-reads
+# the source Run/Attempt, workflow identity, owner actor and current main SHA
+# through GitHub REST before any collection or publication work. No arbitrary
+# workflow_run payload, repository_dispatch or branch-selected dispatch is
+# admitted.
 on:
   schedule:
     - cron: '31 */4 * * *'
+  workflow_run:
+    workflows: ["Metrics / Replay Request"]
+    types: [completed]
 
 permissions:
   contents: read
 
 jobs:
   collect:
-    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' && github.event_name == 'schedule'
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_run')
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
       contents: read
+      actions: read
     outputs:
       prepared: ${{ steps.prepare.outputs.prepared }}
     steps:
@@ -33,13 +42,21 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Authenticate owner/main replay request using GitHub REST
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/metrics-replay-source.mjs authorize
       - name: Install locked parser dependencies without lifecycle scripts
         run: npm ci --ignore-scripts --prefix scripts/repository-analytics/parser-deps
       - name: Verify native grammar and collector fixtures
         run: |
           ./gates/run repo-metrics-selftest
           node --test scripts/repository-analytics/native-parser-check.mjs
+      # Benchmark evidence belongs to the periodic scheduled lane. An owner
+      # replay exists to recover a dropped publication wake, not to repeat the
+      # expensive multi-run benchmark.
       - name: Isolated performance and determinism benchmark
+        if: github.event_name == 'schedule'
         run: |
           set -euo pipefail
           # The benchmark day is deterministic for the source SHA, never the
@@ -53,7 +70,7 @@ jobs:
             --scenarios cold-full-stock,warm-full-stock,cold-day,warm-day,cold-7day \
             --out "$RUNNER_TEMP/repository-analytics-benchmark.json"
       - name: Preserve benchmark evidence
-        if: always()
+        if: always() && github.event_name == 'schedule'
         uses: actions/upload-artifact@v4
         with:
           name: repository-analytics-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
@@ -89,7 +106,7 @@ jobs:
 
   publish:
     needs: collect
-    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && needs.collect.result == 'success' && needs.collect.outputs.prepared == 'true'
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_run') && needs.collect.result == 'success' && needs.collect.outputs.prepared == 'true'
     concurrency:
       group: metrics-writer
       cancel-in-progress: false
