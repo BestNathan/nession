@@ -11,6 +11,27 @@ GATE_SUCCESS='the tmux socket checker detects every known unsafe spawn form'
 GATE_FAILURE='the tmux socket checker stopped catching a violation it claims to prevent'
 GATE_REPAIR='fix the checker/fixture; do not loosen the explicit-socket invariant'
 GATE_OWNER='scripts/check-tmux-socket.sh + scripts/check-tmux-socket-selftest.sh'
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=(
+  'crates/**/*.rs'
+  'justfile'
+  'scripts/**/*.ts'
+  'scripts/**/*.js'
+  'scripts/**/*.sh'
+  'scripts/**/*.yml'
+  'scripts/**/*.yaml'
+  'e2e/**/*.ts'
+  'e2e/**/*.js'
+  'e2e/**/*.sh'
+  'e2e/**/*.yml'
+  'e2e/**/*.yaml'
+  'deploy/**/*.ts'
+  'deploy/**/*.js'
+  'deploy/**/*.sh'
+  'deploy/**/*.yml'
+  'deploy/**/*.yaml'
+)
+GATE_REQUIRES=('bash')
 
 gate_check() {
   gate_require_path './scripts/check-tmux-socket-selftest.sh' 'Restore ./scripts/check-tmux-socket-selftest.sh.' || return $?

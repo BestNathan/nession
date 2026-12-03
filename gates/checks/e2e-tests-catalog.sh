@@ -11,6 +11,9 @@ GATE_SUCCESS='E2E regression file IDs are unique, deterministic and discoverable
 GATE_FAILURE='E2E file IDs conflict, are unsafe or the tests catalog is empty'
 GATE_REPAIR='repair e2e/tests file naming and the canonical e2e/runner/test-catalog.cjs owner'
 GATE_OWNER='e2e/runner/test-catalog.cjs'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=('e2e/run' 'e2e/runner/test-catalog-selftest.cjs' 'e2e/runner/test-catalog.cjs')
+GATE_REQUIRES=('node')
 
 gate_check() {
   gate_require_command node "Install Node.js and rerun the catalog Gate." || return $?

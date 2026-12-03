@@ -10,6 +10,9 @@ GATE_SUCCESS='the versioned parallel entrypoints, exact public allowlist/paths, 
 GATE_FAILURE='a parallel-gateway policy, route fixture or rollout receipt escaped private/disabled/wildcard exposure, HK->SLB chaining, Higress TLS, stale revision or premature retirement rules'
 GATE_REPAIR='repair the site-registry gateway policy/rollout owners and their negative fixtures; never weaken the reviewed topology or retirement evidence'
 GATE_OWNER='scripts/ci/site-registry/gateway-policy.mjs + scripts/ci/site-registry/gateway-rollout.mjs + scripts/ci/site-registry/retire-origin-ca.mjs + docs/engineering/parallel-gateway-contract.md'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=('docs/engineering/parallel-gateway-contract.md' 'scripts/ci/site-registry/*')
+GATE_REQUIRES=('node')
 
 gate_check() {
   gate_require_command node "Install Node.js to verify the parallel gateway policy and rollout receipts." || return $?

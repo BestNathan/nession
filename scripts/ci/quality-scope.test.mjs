@@ -115,8 +115,8 @@ test('Case Smoke selects before build, no-case PR skips runtime, main runs gener
 test('legacy PR heads use trusted Main selector without moving source SHA',()=>{
   const y=fs.readFileSync(path.join(root,'.github/workflows/ci-quality.yml'),'utf8');
   assert.ok(y.includes('- name: Checkout trusted Quality selector'));
-  assert.ok(y.includes('ref: main\n          path: trusted'));
-  assert.ok(y.includes('node trusted/scripts/ci/quality-scope.mjs "$RUNNER_TEMP/quality-changed-paths"'));
+  assert.ok(y.includes("ref: ${{ steps.policy.outputs.sha }}\n          path: trusted"));
+  assert.ok(y.includes('node ../trusted/scripts/ci/quality-scope.mjs "$RUNNER_TEMP/quality-changed-paths"'));
   assert.ok(y.includes('git diff --no-renames --name-only -z "$base" "$target"'));
   assert.ok(y.includes('[[ "$(git rev-parse HEAD)" == "$PR_HEAD_SHA" ]] || exit 1'));
 });

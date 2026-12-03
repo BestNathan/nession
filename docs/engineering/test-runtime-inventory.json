@@ -18916,16 +18916,16 @@
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
-      "reference": "const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nession-ci-scope-'));",
+      "reference": "const workspace=fs.mkdtempSync(path.join(os.tmpdir(),'nession-ci-scope-'));",
       "replacement": "private mktemp/tooling root"
     },
     {
       "file": "scripts/ci-trigger-scope-selftest.mjs",
-      "line": 102,
+      "line": 107,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
-      "reference": "} finally {fs.rmSync(dir,{recursive:true,force:true});}",
+      "reference": "} finally {fs.rmSync(workspace,{recursive:true,force:true});}",
       "replacement": "private mktemp/tooling root"
     },
     {

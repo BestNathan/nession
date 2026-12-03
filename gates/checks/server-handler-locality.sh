@@ -11,6 +11,9 @@ GATE_SUCCESS='each versioned Server Unit resolves to one leaf and one canonical 
 GATE_FAILURE='route identity, implementation path, version, control or relay ownership is inconsistent'
 GATE_REPAIR='repair routes.rs and the matching versioned handler module; do not duplicate manifests or fake relay handlers'
 GATE_OWNER='scripts/server-handler-locality.mjs + crates/nession-server/src/server/handler'
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=('crates/nession-server/src/server/**' 'scripts/server-handler-locality.mjs')
+GATE_REQUIRES=('node')
 
 gate_check() {
   gate_require_command node "Install Node.js and rerun the gate." || return $?
