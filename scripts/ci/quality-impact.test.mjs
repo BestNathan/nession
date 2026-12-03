@@ -26,6 +26,16 @@ test('the hosted Quality planning shell parses with YAML block indentation remov
   execFileSync('bash',['-n'],{input:shell,stdio:['pipe','pipe','pipe']});
 });
 
+test('a skipped matrix ancestor does not suppress required Quality lanes or Web dist',() => {
+  for (const [job,flag] of Object.entries({'instruction-check':'instruction','workflow-check':'workflow','tooling-check':'tooling','web-tests':'web'})) {
+    const header=yaml.split('  '+job+':\n')[1].split('    runs-on:')[0];
+    assert.ok(header.includes('!cancelled()') && header.includes("needs.scope.result == 'success'") &&
+      header.includes("needs.atomic-receipts.result == 'success'") && header.includes("needs.scope.outputs."+flag+" == 'true'"),job);
+  }
+  const dist=yaml.split('  web-dist:\n')[1].split('    runs-on:')[0];
+  assert.ok(dist.includes('!cancelled()') && dist.includes("needs.web-check.result == 'success'"));
+});
+
 test('the atomic candidate inventory includes every live CI suite and direct invocation',() => {
   const ids=new Set(qualityProfiles.flatMap(name=>readSuite(root,name)));
   for (const id of ['instruction-contract','workflow-conventions','web-test-unit',

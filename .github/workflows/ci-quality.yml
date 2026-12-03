@@ -654,7 +654,7 @@ jobs:
 
   instruction-check:
     needs: [scope, atomic-receipts]
-    if: needs.scope.outputs.instruction == 'true'
+    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.instruction == 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -682,7 +682,7 @@ jobs:
 
   workflow-check:
     needs: [scope, atomic-receipts]
-    if: needs.scope.outputs.workflow == 'true'
+    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.workflow == 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -875,7 +875,7 @@ jobs:
 
   tooling-check:
     needs: [scope, atomic-receipts]
-    if: needs.scope.outputs.tooling == 'true'
+    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.tooling == 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - name: Confirm selected tooling Gate outcomes
@@ -946,7 +946,7 @@ jobs:
 
   web-tests:
     needs: [scope, atomic-receipts]
-    if: needs.scope.outputs.web == 'true'
+    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.web == 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -1019,7 +1019,7 @@ jobs:
   # until BOTH applicable Web and Tooling Gate families have succeeded.
   web-dist:
     needs: [scope, web-check]
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.scope.outputs.web == 'true' && needs.web-check.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.scope.outputs.web == 'true' && needs.web-check.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
