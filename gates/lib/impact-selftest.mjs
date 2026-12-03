@@ -47,6 +47,7 @@ test('positive source and build dependencies, own Gate changes and mixed monoton
     ['crates/nession-protocol/src/lib.rs', ['protocol-codegen-drift','rust-test-unit']],
     ['gates/checks/rust-format.sh', ['rust-format']],
     ['gates/lib/common.sh', [...rust,...web]],
+    ['scripts/ci/quality-scope.mjs', [...rust,...web]],
   ]) {
     const selected = idsFor([file]);
     for (const id of expected) assert.ok(selected.includes(id), file + ' needs ' + id);

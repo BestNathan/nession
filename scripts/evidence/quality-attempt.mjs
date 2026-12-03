@@ -214,4 +214,3 @@ export function observedAtomicGateJobs(run,jobs) {
   assert.equal(new Set(gates.map(g=>g.id)).size,gates.length,'duplicate Gate execution');
   return {digest:identity.digest,verifierId:verifier.id,gates,scopeId:scope.id};
 }
-
