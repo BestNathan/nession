@@ -303,9 +303,14 @@ jobs:
           GOBIN="$tools" GOSUMDB=sum.golang.org GOTOOLCHAIN=auto go install github.com/boyter/scc/v3@v3.5.0
           git fetch --no-tags origin refs/heads/main
           main_sha="$(git rev-parse FETCH_HEAD)"
+          # Closed days are derived from the analyzed SHA, never the workflow
+          # clock: the committer day in the records timezone minus one/two.
+          day="$(TZ=Asia/Shanghai git show -s --format=%cd --date=format:%Y-%m-%d "$main_sha")"
+          to="$(date -u -d "$day -1 day" +%F)"
+          from="$(date -u -d "$day -2 days" +%F)"
           node scripts/repository-analytics/verify-real.mjs "$GITHUB_WORKSPACE" "$main_sha" \
             "$GITHUB_WORKSPACE/scripts/repository-analytics/parser-deps" "$tools/scc" "$tools/cloc" \
-            "$RUNNER_TEMP/repository-analytics-verification.json"
+            "$from" "$to" "$RUNNER_TEMP/repository-analytics-verification.json"
       - name: Preserve independent repository analytics verification
         if: needs.scope.outputs.analytics == 'true' && hashFiles('scripts/repository-analytics/verify-real.mjs') != ''
         uses: actions/upload-artifact@v4
