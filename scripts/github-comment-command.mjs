@@ -25,6 +25,11 @@ export const SITE_CONFIG_SITES = Object.freeze([
 ]);
 export const SITE_CONFIG_READ_ONLY_ACTIONS = Object.freeze(['plan', 'verify', 'plan-delete']);
 export const SITE_CONFIG_RECEIPT_ACTIONS = Object.freeze(['apply', 'reconcile', 'delete', 'ssl-apply']);
+// #4918: the dispatched Run identity must stay comment-bound and self-describing.
+// The surface and every typed request field are part of the audit identity, not
+// an authority; the deploy preflight re-reads the original comment and matches
+// them before any protected job.
+export const SITE_CONFIG_SOURCE_KINDS = Object.freeze(['issue', 'pr']);
 const SITE_CONFIG = Object.freeze({
   kind: 'any', handler: 'site-config', workflow: 'deploy-configure-site.yml',
 });
@@ -166,6 +171,11 @@ export function commandPlan(event, comment, issue, pr, permission) {
     base_sha: pr.base.sha, base_ref: pr.base.ref,
   };
 }
+export function siteConfigSourceKind(plan) {
+  if (plan?.kind === 'pull_request') return 'pr';
+  if (plan?.kind === 'issue') return 'issue';
+  throw Error('site-config plan requires an Issue or PR source kind');
+}
 export function workflowTitle(plan) {
   if (plan.handler === 'audit') return 'Comment Audit #' + plan.issue_number + ' comment:' + plan.comment_id;
   if (plan.handler === 'accept') return 'Comment Accept #' + plan.issue_number + ' comment:' + plan.comment_id;
@@ -174,7 +184,9 @@ export function workflowTitle(plan) {
   if (plan.handler === 'develop') return 'Comment Develop #' + plan.issue_number + ' comment:' + plan.comment_id;
   if (plan.handler === 'case') return 'Comment Case #' + plan.issue_number + ' ' + plan.criterion + ' comment:' + plan.comment_id;
   if (plan.handler === 'e2e-full') return 'Comment E2E #' + plan.issue_number + ' comment:' + plan.comment_id;
-  if (plan.handler === 'site-config') return 'Comment Site Config #' + plan.issue_number + ' comment:' + plan.comment_id;
+  if (plan.handler === 'site-config') return 'Comment Site Config ' +
+    siteConfigSourceKind(plan) + ' #' + plan.issue_number + ' ' + plan.action + ' ' +
+    plan.environment + ' ' + plan.site + ' comment:' + plan.comment_id;
   throw Error('unknown handler');
 }
 export function dispatchInputs(plan) {
@@ -202,6 +214,7 @@ export function dispatchInputs(plan) {
         plan_run_id: plan.plan_run_id ?? '',
         source_comment_id: String(plan.comment_id),
         issue_number: String(plan.issue_number),
+        source_kind: siteConfigSourceKind(plan),
       };
     case 'develop-result': return {};
     default: throw Error('unknown handler');
@@ -373,8 +386,9 @@ function fixtures() {
   check(sitePlan?.handler === 'site-config' && sitePlan.action === 'plan' &&
     sitePlan.environment === 'staging' && sitePlan.site === 'staging-server' &&
     sitePlan.plan_run_id === '' && sitePlan.kind === 'issue', 'Site Config Issue plan');
-  check(workflowTitle(sitePlan) === 'Comment Site Config #12 comment:333',
-    'Site Config run identity is comment-bound');
+  check(workflowTitle(sitePlan) ===
+    'Comment Site Config issue #12 plan staging staging-server comment:333',
+    'Site Config run identity is comment-bound and self-describing');
   const applyText = '/site-config apply staging staging-server --plan-run 47013044147';
   const applyComment = { ...siteComment, body: applyText, author_association: 'OWNER' };
   const applySite = commandPlan({ ...siteEvent, comment: { ...siteEvent.comment, body: applyText } },
@@ -384,7 +398,8 @@ function fixtures() {
   const applyDispatch = dispatchInputs(applySite);
   check(applyDispatch.environment === 'staging' && applyDispatch.site === 'staging-server' &&
     applyDispatch.action === 'apply' && applyDispatch.plan_run_id === '47013044147' &&
-    applyDispatch.source_comment_id === '333' && applyDispatch.issue_number === '12',
+    applyDispatch.source_comment_id === '333' && applyDispatch.issue_number === '12' &&
+    applyDispatch.source_kind === 'issue',
     'Site Config dispatch binds every typed field and the original comment');
   check(!Object.hasOwn(applyDispatch, 'target_sha') && !Object.hasOwn(applyDispatch, 'target_ref'),
     'Site Config never forwards PR/head execution authority');
@@ -411,6 +426,11 @@ function fixtures() {
     prIssue, livePr, 'write');
   check(sitePrPlan?.handler === 'site-config' && sitePrPlan.kind === 'pull_request' &&
     sitePrPlan.target_sha === livePr.head.sha, 'Site Config PR request context');
+  check(workflowTitle(sitePrPlan) ===
+    'Comment Site Config pr #12 plan staging staging-server comment:333',
+    'Site Config PR Run identity names the PR surface');
+  check(dispatchInputs(sitePrPlan).source_kind === 'pr',
+    'Site Config PR dispatch carries the verified surface kind');
   check(!Object.hasOwn(dispatchInputs(sitePrPlan), 'target_sha') &&
     !Object.hasOwn(dispatchInputs(sitePrPlan), 'target_ref'),
     'Site Config PR comment cannot select PR HEAD execution');

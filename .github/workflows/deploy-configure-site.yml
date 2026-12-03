@@ -1,10 +1,14 @@
 name: Deploy / Configure Site
-# Comment-dispatched runs carry a unique comment-bound title so the Router can
-# deduplicate one accepted comment identity. Manual/push/schedule keep the
-# stable workflow identity.
+# Comment-dispatched runs carry a unique comment-bound, self-describing title
+# (surface, number, action, environment, site, comment) so the Router can
+# deduplicate one accepted comment identity and auditors can read the verified
+# request from Run facts. Manual/push/schedule keep the stable workflow identity.
 run-name: >-
   ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.source_comment_id)
-      && format('Comment Site Config #{0} comment:{1}', github.event.inputs.issue_number, github.event.inputs.source_comment_id)
+      && format('Comment Site Config {0} #{1} {2} {3} {4} comment:{5}',
+           github.event.inputs.source_kind, github.event.inputs.issue_number,
+           github.event.inputs.action, github.event.inputs.environment,
+           github.event.inputs.site, github.event.inputs.source_comment_id)
       || 'Deploy / Configure Site' }}
 # Main-owned, human-approved split-DNS reconciliation for the reviewed site
 # registry (#4589, extends #3963/#3992). Canonical identity/visibility owner:
@@ -78,6 +82,11 @@ on:
         type: string
         required: false
         default: ''
+      source_kind:
+        description: Verified surface of the bound comment (issue or pr)
+        type: string
+        required: false
+        default: ''
   # Trusted main site-contract change -> read-only plan. Ordinary source and
   # release builds never touch these paths, so they cannot trigger DNS work.
   push:
@@ -135,6 +144,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SOURCE_COMMENT_ID: ${{ inputs.source_comment_id || '' }}
           SOURCE_ISSUE_NUMBER: ${{ inputs.issue_number || '' }}
+          SOURCE_KIND: ${{ inputs.source_kind || '' }}
           TARGET_ACTION: ${{ inputs.action || '' }}
           TARGET_ENVIRONMENT: ${{ inputs.environment || '' }}
           TARGET_SITE: ${{ inputs.site || '' }}

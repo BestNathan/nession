@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { commandPlan, parseCommand, workflowTitle, dispatchInputs } from './github-comment-command.mjs';
+import {
+  commandPlan, parseCommand, workflowTitle, dispatchInputs, siteConfigSourceKind,
+} from './github-comment-command.mjs';
 import { resolveCaseTarget } from './github-comment-case-request.mjs';
 import { verifyLiveBugDevelopSource } from './lib/agent/orchestration/bug-develop-comment.mjs';
 
@@ -74,6 +76,7 @@ function outputs(plan) {
     criterion: plan.criterion ?? '', stage: plan.stage ?? '',
     environment: plan.environment ?? '', action: plan.action ?? '', site: plan.site ?? '',
     plan_run_id: plan.plan_run_id ?? '',
+    source_kind: plan.handler === 'site-config' ? siteConfigSourceKind(plan) : '',
     platform: plan.platform ?? '', runtime_profile: plan.runtime_profile ?? '',
   })) {
     if (!/^[a-z_]+$/.test(key) || /[\r\n]/.test(String(value))) throw Error('invalid output');
@@ -92,6 +95,8 @@ function matchesPlan(plan) {
     (plan.action ?? '') === (process.env.EXPECTED_ACTION ?? '') &&
     (plan.site ?? '') === (process.env.EXPECTED_SITE ?? '') &&
     (plan.plan_run_id ?? '') === (process.env.EXPECTED_PLAN_RUN ?? '') &&
+    (plan.handler === 'site-config' ? siteConfigSourceKind(plan) : '') ===
+      (process.env.EXPECTED_SOURCE_KIND ?? '') &&
     (plan.platform ?? '') === (process.env.EXPECTED_PLATFORM ?? '') &&
     (plan.runtime_profile ?? '') === (process.env.EXPECTED_RUNTIME_PROFILE ?? '');
 }
@@ -404,7 +409,8 @@ async function selfTest() {
     assert.equal(await resolve(siteEvent, async path =>
       path.endsWith('/collaborators/BestNathan/permission') ? { permission: 'read' } :
         siteReader(path)), null, 'read permission cannot request Site Config');
-    assert.equal(workflowTitle(sitePlan), 'Comment Site Config #17 comment:88');
+    assert.equal(workflowTitle(sitePlan),
+      'Comment Site Config issue #17 plan staging staging-server comment:88');
     let siteDispatch = null, siteDispatched = false;
     const siteRun = { display_title: workflowTitle(sitePlan), event: 'workflow_dispatch',
       head_branch: 'main', repository: repo, head_repository: repo,
@@ -421,7 +427,7 @@ async function selfTest() {
     })).state, 'dispatched');
     assert.deepEqual(siteDispatch, { ref: 'main', inputs: {
       environment: 'staging', site: 'staging-server', action: 'plan', plan_run_id: '',
-      source_comment_id: '88', issue_number: '17',
+      source_comment_id: '88', issue_number: '17', source_kind: 'issue',
     } }, 'Site Config dispatch binds source and typed fields only');
     let duplicateDispatch = false;
     assert.equal((await dispatch(sitePlan, async (path, options = {}) => {
@@ -447,6 +453,8 @@ async function selfTest() {
     assert.equal(sitePrPlan.site, 'staging-mcp');
     assert.equal(Object.hasOwn(dispatchInputs(sitePrPlan), 'target_sha'), false,
       'PR Site Config routes the trusted workflow, not PR HEAD');
+    assert.equal(dispatchInputs(sitePrPlan).source_kind, 'pr',
+      'PR Site Config dispatch names the PR surface');
     // #3488: post-Controller wake must authenticate the exact completed
     // source Run before issuing exactly one GITHUB_TOKEN workflow_dispatch.
     const dev={...plan,handler:'develop',command:'/develop dev-qwen-01',

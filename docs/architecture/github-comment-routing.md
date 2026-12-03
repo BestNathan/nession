@@ -137,14 +137,18 @@ and stale payloads. Read-only actions require repository write+; mutations are
 restricted to the repository owner. The PR HEAD is never dispatched or checked
 out: `Deploy / Configure Site` always runs the exact trusted `main` workflow.
 
-Dispatch binds `source_comment_id` and `issue_number` in optional inputs and a
-unique `Comment Site Config #<issue> comment:<id>` Run title; dedup and
-acknowledgment reuse the existing router identity, so one accepted comment
-cannot cause a second dispatch. Before any protected Environment/credential
-job, `Deploy / Configure Site` independently re-fetches the original comment
-and matches every typed parameter in a non-secret preflight. A bot actor or a
-Run title is never proof; manual, push and scheduled triggers remain unchanged,
-and a bot manual dispatch without an original comment is rejected.
+Dispatch binds `source_comment_id`, `issue_number` and the verified surface
+`source_kind` in optional inputs and a unique self-describing
+`Comment Site Config <issue|pr> #<number> <action> <environment> <site>
+comment:<id>` Run title; the title records the request identity so Run facts
+alone name the verified surface and typed parameters. Dedup and acknowledgment
+reuse the existing router identity, so one accepted comment cannot cause a
+second dispatch. Before any protected Environment/credential job,
+`Deploy / Configure Site` independently re-fetches the original comment and
+matches every typed parameter, including the re-derived surface, in a
+non-secret preflight. A bot actor or a Run title is never proof; manual, push
+and scheduled triggers remain unchanged, and a bot manual dispatch without an
+original comment (or with a surface kind but no comment) is rejected.
 
 Activation requires two authorized real read-only staging comment requests
 (one open Issue, one same-repository PR), each producing one trusted-main Run
