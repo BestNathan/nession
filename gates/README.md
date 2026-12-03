@@ -173,3 +173,19 @@ verification rules. The legacy scope API projects the same Gate decisions for
 callers which consume applicability flags. New Gate input declarations belong
 beside the Gate. The [dependency audit](dependency-audit.md) records the
 pre-activation consumer inventory.
+
+### Inspecting a proposed Quality policy
+
+Run **CI / Quality Policy Preflight** from protected `main` with the
+40-character candidate commit SHA. The dispatch revision supplies the
+inspection code and baseline. The job reads the candidate's Git objects and
+archives both manifests and any compatibility blockers in
+`quality-preflight-<run>-<attempt>`. Each manifest identifies the policy
+commit, complete tree, component object IDs and scope output mappings.
+
+For a missing component or output, fix the named producer at the candidate
+revision. For a lost Gate input or suite obligation, restore the declaration
+and run a new comparison against the current baseline. Record the dispatch
+SHA, candidate SHA, run and attempt with the review. This static comparison
+supplies evidence for review. Activation also requires execution evidence and
+an authorized transaction for the same candidate and baseline.

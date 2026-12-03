@@ -6,6 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import test from 'node:test';
 import {atomicQualityPlan,qualityJobOutputs} from './quality-plan.mjs';
+import {compareBundles,inspectBundle} from './quality-plan-bundle.mjs';
 import {qualityProfiles} from './quality-scope.mjs';
 import {producerScope} from './quality-producers.mjs';
 
@@ -40,7 +41,7 @@ function fixture(t) {
     fs.mkdirSync(path.dirname(path.join(source,file)),{recursive:true});
     fs.writeFileSync(path.join(source,file),data);
   };
-  return {source,plan,commit:()=>commit(source),write};
+  return {trusted,source,plan,commit:()=>commit(source),write};
 }
 
 test('exact tooling impact drives capability setup and independent artifact obligations',t=>{
@@ -108,4 +109,54 @@ test('native, WS, Web artifact, analytics and workflow producers are scoped inde
   assert.equal(flags(['scripts/lib/agent/orchestration/dispatch-intent.mjs']).controller,true);
   assert.ok(Object.values(producerScope([],true).flags).every(Boolean));
   assert.ok(Object.values(producerScope([]).flags).every(v=>!v));
+});
+
+test('independent preflight binds component modes, output producers and obligations to one immutable revision',t=>{
+  const {source,write,commit}=fixture(t);
+  // Exercise the exact production components even when CI only materializes a
+  // shallow source checkout. No candidate policy module is imported.
+  for (const dir of ['scripts/ci','scripts/evidence','gates/lib']) {
+    fs.mkdirSync(path.join(source,dir),{recursive:true});
+    for (const filename of fs.readdirSync(path.join(root,dir))) {
+      if (/^(quality-.*\.(mjs|sh)|reader\.mjs|common\.sh|catalog\.mjs|impact\.mjs)$/.test(filename)) {
+        fs.copyFileSync(path.join(root,dir,filename),path.join(source,dir,filename));
+      }
+    }
+  }
+  fs.copyFileSync(path.join(root,'gates/run'),path.join(source,'gates/run'));
+  const baseline=commit();
+  const bundle=inspectBundle(source,baseline);
+  assert.equal(bundle.revision,baseline);
+  assert.match(bundle.manifestDigest,/^[a-f0-9]{64}$/);
+  assert.deepEqual(compareBundles(source,baseline,baseline).blockers,[]);
+  assert.throws(()=>inspectBundle(source,'HEAD'),/full policy commit/);
+  assert.throws(()=>inspectBundle(source,bundle.tree),/must be a commit/);
+
+  const planner='scripts/ci/quality-plan.mjs';
+  write(planner,'throw Error("candidate planner must never run during static inspection");');
+  assert.deepEqual(inspectBundle(source,baseline),bundle,'dirty files must not enter a sealed manifest');
+  const broken=commit();
+  const comparison=compareBundles(source,baseline,broken);
+  assert.notEqual(comparison.candidate.manifestDigest,bundle.manifestDigest);
+  assert.notDeepEqual(comparison.candidate.objects.planner,bundle.objects.planner);
+  assert.deepEqual(comparison.candidate.objects.verifier,bundle.objects.verifier);
+
+  const gate='gates/checks/rust-format.sh';
+  const original=fs.readFileSync(path.join(source,gate),'utf8');
+  write(gate,original.replace('crates/**/*.rs','narrow/**/*.rs'));
+  assert.ok(compareBundles(source,baseline,commit()).blockers.some(b=>b.id==='rust-format' && b.reason==='removed-declared-input'));
+  write(gate,original);
+  const dispatch='.github/workflows/ci-quality.yml';
+  const yaml=fs.readFileSync(path.join(source,dispatch),'utf8');
+  write(dispatch,yaml.replace(/^      bootstrap:.*\n/m,''));
+  assert.throws(()=>inspectBundle(source,commit()),/incomplete scope output/);
+  write(dispatch,yaml.replace('steps.plan.outputs.bootstrap','steps.plan.outputs.matrix'));
+  assert.throws(()=>inspectBundle(source,commit()),/wrong producer/);
+  write(dispatch,yaml.replace('fromJSON(needs.scope.outputs.bootstrap)','fromJSON(needs.scope.outputs.unknown)'));
+  assert.throws(()=>inspectBundle(source,commit()),/undeclared scope output/);
+  write(dispatch,yaml);
+  fs.unlinkSync(path.join(source,planner));
+  assert.throws(()=>inspectBundle(source,commit()),/missing planner component/);
+  fs.symlinkSync('quality-impact.mjs',path.join(source,planner));
+  assert.throws(()=>inspectBundle(source,commit()),/unexpected mode/);
 });
