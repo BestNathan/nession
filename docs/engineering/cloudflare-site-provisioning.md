@@ -260,13 +260,16 @@ only: this workflow always executes trusted `main`, never PR HEAD code, and
 never receives PR SHA/ref execution authority.
 
 The Router dispatches this workflow on `main` with only the original
-`source_comment_id`, `issue_number`, and typed action/environment/site/plan-run
-inputs, under a unique `Comment Site Config #<issue> comment:<id>` Run title.
-The `verify` job has no Environment or provider credential and independently
-re-fetches the original comment, re-authenticates its author/permission and
-matches every typed input before any protected plan/apply job runs. A bot actor
-or Run title is never trusted as proof. Manual, push and scheduled triggers are
-unchanged; a bot manual dispatch without an original comment is rejected.
+`source_comment_id`, `issue_number`, verified `source_kind` (issue/pr), and
+typed action/environment/site/plan-run inputs, under a unique self-describing
+`Comment Site Config <issue|pr> #<number> <action> <environment> <site>
+comment:<id>` Run title. The `verify` job has no Environment or provider
+credential and independently re-fetches the original comment, re-authenticates
+its author/permission, re-derives the surface from the live target and matches
+every typed input before any protected plan/apply job runs. A bot actor or Run
+title is never trusted as proof. Manual, push and scheduled triggers are
+unchanged; a bot manual dispatch without an original comment, or any dispatch
+carrying a surface kind without a bound comment, is rejected.
 Existing Environment protection, approvals and plan-receipt authentication are
 never bypassed. No new executor, credential, DNS/TLS provider behavior,
 Evidence provider or Acceptance protocol is introduced.

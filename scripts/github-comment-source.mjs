@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { parseCommand, commandPlan } from './github-comment-command.mjs';
+import { parseCommand, commandPlan, siteConfigSourceKind } from './github-comment-command.mjs';
 import { resolveAcceptComment } from './issue-lifecycle-reconcile.mjs';
 
 const REPO = 'BestNathan/nession';
@@ -75,7 +75,7 @@ export function verifiedPrSource(issueNumber, commentId, ref, sha, issue, commen
 // every typed dispatch input before any protected environment/credential job.
 export function siteConfigSourceRequest({
   repository, ref, eventName, actor, sourceCommentId, sourceIssueNumber,
-  action, environment, site, planRunId,
+  sourceKind, action, environment, site, planRunId,
 }) {
   if (repository !== REPO || ref !== 'refs/heads/main')
     throw Error('site-config source check must run on trusted main');
@@ -83,7 +83,11 @@ export function siteConfigSourceRequest({
     throw Error('unsupported site-config trigger');
   const commentValue = String(sourceCommentId ?? '');
   const issueValue = String(sourceIssueNumber ?? '');
+  const kindValue = String(sourceKind ?? '');
   if (commentValue === '' && issueValue === '') {
+    // A surface kind without an original comment would only shape the Run
+    // identity, never a verified request; reject the inconsistent dispatch.
+    if (kindValue !== '') throw Error('source kind requires an original comment');
     if (eventName === 'workflow_dispatch' && actor === 'github-actions[bot]')
       throw Error('unauthorized bot dispatch without an original comment');
     return { kind: 'manual' };
@@ -94,11 +98,14 @@ export function siteConfigSourceRequest({
     throw Error('comment dispatch must be a trusted-main Actions bot request');
   if (!/^[1-9][0-9]{0,15}$/.test(commentValue) || !/^[1-9][0-9]{0,15}$/.test(issueValue))
     throw Error('invalid comment source identity');
+  if (kindValue !== 'issue' && kindValue !== 'pr')
+    throw Error('invalid comment source kind');
   return {
     kind: 'comment', commentId: Number(commentValue), issueNumber: Number(issueValue),
     expected: {
       action: String(action ?? ''), environment: String(environment ?? ''),
       site: String(site ?? ''), plan_run_id: String(planRunId ?? ''),
+      source_kind: kindValue,
     },
   };
 }
@@ -117,7 +124,8 @@ export function verifiedSiteConfigPlan(issueNumber, commentId, expected, issue, 
       plan.action !== expected?.action ||
       plan.environment !== expected?.environment ||
       plan.site !== expected?.site ||
-      (plan.plan_run_id ?? '') !== (expected?.plan_run_id ?? ''))
+      (plan.plan_run_id ?? '') !== (expected?.plan_run_id ?? '') ||
+      siteConfigSourceKind(plan) !== (expected?.source_kind ?? ''))
     throw Error('unverified or stale site-config comment source');
   return plan;
 }
@@ -129,6 +137,7 @@ async function verifySiteConfig() {
     actor: process.env.GITHUB_ACTOR,
     sourceCommentId: process.env.SOURCE_COMMENT_ID,
     sourceIssueNumber: process.env.SOURCE_ISSUE_NUMBER,
+    sourceKind: process.env.SOURCE_KIND,
     action: process.env.TARGET_ACTION,
     environment: process.env.TARGET_ENVIRONMENT,
     site: process.env.TARGET_SITE,
@@ -157,7 +166,8 @@ async function verifySiteConfig() {
     request.expected, issue, comment, pr, permission);
   console.log('Verified original /site-config ' + plan.action + ' ' + plan.environment +
     ' ' + plan.site + (plan.plan_run_id ? ' plan-run:' + plan.plan_run_id : '') +
-    ' #' + request.issueNumber + ' comment:' + request.commentId);
+    ' ' + siteConfigSourceKind(plan) + ' #' + request.issueNumber +
+    ' comment:' + request.commentId);
 }
 
 async function verifyPr() {
@@ -236,44 +246,54 @@ function selfTest() {
   // #4918: dispatch identity, source identity and typed parameters all fail
   // closed before any protected Site Config job or credential is available.
   const sourceEnv = { repository: REPO, ref: 'refs/heads/main',
-    eventName: 'workflow_dispatch', actor: 'github-actions[bot]',
+    eventName: 'workflow_dispatch', actor: 'github-actions[bot]', sourceKind: 'issue',
     action: 'plan', environment: 'staging', site: 'staging-server', planRunId: '' };
-  assert.throws(() => siteConfigSourceRequest({ ...sourceEnv,
+  assert.throws(() => siteConfigSourceRequest({ ...sourceEnv, sourceKind: '',
     sourceCommentId: '', sourceIssueNumber: '' }), /unauthorized bot dispatch/);
-  assert.equal(siteConfigSourceRequest({ ...sourceEnv, eventName: 'push',
+  assert.equal(siteConfigSourceRequest({ ...sourceEnv, eventName: 'push', sourceKind: '',
     actor: 'BestNathan', sourceCommentId: '', sourceIssueNumber: '' }).kind, 'manual');
-  assert.equal(siteConfigSourceRequest({ ...sourceEnv, eventName: 'push',
+  assert.equal(siteConfigSourceRequest({ ...sourceEnv, eventName: 'push', sourceKind: '',
     actor: 'github-actions[bot]', sourceCommentId: '', sourceIssueNumber: '' }).kind,
   'manual', 'bot pushes keep the existing main path trigger');
-  assert.equal(siteConfigSourceRequest({ ...sourceEnv, eventName: 'schedule',
+  assert.equal(siteConfigSourceRequest({ ...sourceEnv, eventName: 'schedule', sourceKind: '',
     actor: 'github-actions[bot]', sourceCommentId: '', sourceIssueNumber: '' }).kind, 'manual');
   assert.equal(siteConfigSourceRequest({ ...sourceEnv, eventName: 'workflow_dispatch',
-    actor: 'BestNathan', sourceCommentId: '', sourceIssueNumber: '' }).kind, 'manual');
+    sourceKind: '', actor: 'BestNathan', sourceCommentId: '',
+    sourceIssueNumber: '' }).kind, 'manual');
   for (const [change, pattern] of [
-    [{ sourceCommentId: '', sourceIssueNumber: '' }, /unauthorized bot dispatch/],
+    [{ sourceCommentId: '', sourceIssueNumber: '', sourceKind: '' },
+      /unauthorized bot dispatch/],
     [{ sourceCommentId: '99', sourceIssueNumber: '' }, /partial comment source/],
     [{ sourceCommentId: '', sourceIssueNumber: '9' }, /partial comment source/],
     [{ sourceIssueNumber: '9', sourceCommentId: '99', actor: 'BestNathan' }, /trusted-main Actions bot/],
     [{ sourceIssueNumber: '9', sourceCommentId: '99', eventName: 'push' }, /trusted-main Actions bot/],
     [{ sourceIssueNumber: '9', sourceCommentId: '99', ref: 'refs/heads/feat/x' }, /trusted main/],
     [{ sourceIssueNumber: '9', sourceCommentId: '99', repository: 'other/repo' }, /trusted main/],
-    [{ eventName: 'pull_request_target', actor: 'BestNathan',
+    [{ eventName: 'pull_request_target', actor: 'BestNathan', sourceKind: '',
       sourceCommentId: '', sourceIssueNumber: '' }, /unsupported site-config trigger/],
     [{ sourceIssueNumber: '0', sourceCommentId: '99' }, /invalid comment source/],
     [{ sourceIssueNumber: '-1', sourceCommentId: '99' }, /invalid comment source/],
     [{ sourceIssueNumber: '9', sourceCommentId: '01' }, /invalid comment source/],
     [{ sourceIssueNumber: '9', sourceCommentId: 'abc' }, /invalid comment source/],
+    [{ sourceIssueNumber: '9', sourceCommentId: '99', sourceKind: '' },
+      /invalid comment source kind/],
+    [{ sourceIssueNumber: '9', sourceCommentId: '99', sourceKind: 'pull_request' },
+      /invalid comment source kind/],
+    [{ sourceCommentId: '', sourceIssueNumber: '', sourceKind: 'issue' },
+      /source kind requires an original comment/],
+    [{ sourceCommentId: '', sourceIssueNumber: '', sourceKind: 'pr' },
+      /source kind requires an original comment/],
   ]) assert.throws(() => siteConfigSourceRequest({ ...sourceEnv, ...change }), pattern);
   assert.deepEqual(siteConfigSourceRequest({ ...sourceEnv,
     sourceCommentId: '99', sourceIssueNumber: '9' }), {
     kind: 'comment', commentId: 99, issueNumber: 9,
     expected: { action: 'plan', environment: 'staging',
-      site: 'staging-server', plan_run_id: '' },
+      site: 'staging-server', plan_run_id: '', source_kind: 'issue' },
   });
   const siteComment = { ...comment, body: '/site-config plan staging staging-server',
     created_at: '2026-12-03T01:00:00Z', updated_at: '2026-12-03T01:00:00Z' };
   const expected = { action: 'plan', environment: 'staging',
-    site: 'staging-server', plan_run_id: '' };
+    site: 'staging-server', plan_run_id: '', source_kind: 'issue' };
   assert.equal(verifiedSiteConfigPlan(9, 99, expected, issue, siteComment, null, 'write')
     .handler, 'site-config');
   assert.throws(() => verifiedSiteConfigPlan(9, 99,
@@ -288,15 +308,17 @@ function selfTest() {
   assert.throws(() => verifiedSiteConfigPlan(9, 99, expected,
     { ...issue, state: 'closed' }, siteComment, null, 'write'), /unverified or stale/);
   const applyExpected = { action: 'apply', environment: 'staging',
-    site: 'staging-server', plan_run_id: '47013044147' };
+    site: 'staging-server', plan_run_id: '47013044147', source_kind: 'issue' };
   const applyComment = { ...siteComment,
     body: '/site-config apply staging staging-server --plan-run 47013044147' };
   assert.throws(() => verifiedSiteConfigPlan(9, 99, applyExpected, issue,
     applyComment, null, 'write'), /unverified or stale/);
   assert.equal(verifiedSiteConfigPlan(9, 99, applyExpected, issue,
     { ...applyComment, author_association: 'OWNER' }, null, 'admin').action, 'apply');
-  assert.equal(verifiedSiteConfigPlan(9, 99, expected, prIssue, siteComment, pr, 'write')
-    .kind, 'pull_request');
+  assert.throws(() => verifiedSiteConfigPlan(9, 99, expected, prIssue, siteComment, pr, 'write'),
+    /unverified or stale/, 'a PR comment cannot satisfy an Issue-bound surface kind');
+  assert.equal(verifiedSiteConfigPlan(9, 99, { ...expected, source_kind: 'pr' },
+    prIssue, siteComment, pr, 'write').kind, 'pull_request');
 
   console.log('github-comment-source: source-bound Audit/Acceptance/PR positive and hostile fixtures passed');
 }

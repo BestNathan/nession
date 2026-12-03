@@ -77,14 +77,15 @@ test('dispatch inputs are fixed choices; no arbitrary hostname/IP/URL/shell/bran
     assert.ok(new RegExp(input + ':\\s*\\n[\\s\\S]*?type: choice').test(dispatch), input);
   }
   assert.ok(/plan_run_id:\s*\n[\s\S]*?type: string/.test(dispatch));
-  for (const input of ['source_comment_id', 'issue_number']) {
+  for (const input of ['source_comment_id', 'issue_number', 'source_kind']) {
     const block = dispatchInputBlock(input);
     assert.ok(block.includes('type: string'), input);
     assert.ok(block.includes("default: ''"), input);
   }
   const inputNames = [...dispatch.matchAll(/^      ([a-z_]+):$/gm)].map(match => match[1]);
   assert.deepEqual(inputNames.sort(),
-    ['action', 'environment', 'issue_number', 'plan_run_id', 'site', 'source_comment_id']);
+    ['action', 'environment', 'issue_number', 'plan_run_id', 'site', 'source_comment_id',
+      'source_kind']);
   for (const forbidden of ['hostname', 'fqdn', 'ip', 'url', 'shell', 'branch', 'ref', 'command',
     'target_sha', 'target_ref']) {
     assert.equal(inputNames.includes(forbidden), false, forbidden);
@@ -98,16 +99,21 @@ test('Site Config comment grammar mirrors the reviewed workflow choices', () => 
   assert.deepEqual(choiceOptions(dispatchInputBlock('action')), [...SITE_CONFIG_ACTIONS]);
   assert.deepEqual(choiceOptions(dispatchInputBlock('environment')), [...SITE_CONFIG_ENVIRONMENTS]);
   assert.deepEqual(choiceOptions(dispatchInputBlock('site')), [...SITE_CONFIG_SITES]);
-  assert.equal(workflowTitle({ handler: 'site-config', issue_number: 7, comment_id: 9 }),
-    'Comment Site Config #7 comment:9');
-  assert.ok(text.includes("format('Comment Site Config #{0} comment:{1}'"));
+  assert.equal(workflowTitle({ handler: 'site-config', kind: 'issue', issue_number: 7,
+    action: 'plan', environment: 'staging', site: 'staging-server', comment_id: 9 }),
+    'Comment Site Config issue #7 plan staging staging-server comment:9');
+  assert.equal(workflowTitle({ handler: 'site-config', kind: 'pull_request', issue_number: 7,
+    action: 'verify', environment: 'staging', site: 'staging-mcp', comment_id: 9 }),
+    'Comment Site Config pr #7 verify staging staging-mcp comment:9');
+  assert.ok(text.includes("format('Comment Site Config {0} #{1} {2} {3} {4} comment:{5}'"));
+  assert.ok(text.includes('github.event.inputs.source_kind'));
   assert.ok(text.includes("|| 'Deploy / Configure Site'"));
 });
 
 test('comment dispatch revalidates the original source before protected jobs', () => {
   const section = jobSection('verify');
   assert.ok(section.includes('scripts/github-comment-source.mjs verify-site-config'));
-  for (const input of ['SOURCE_COMMENT_ID', 'SOURCE_ISSUE_NUMBER',
+  for (const input of ['SOURCE_COMMENT_ID', 'SOURCE_ISSUE_NUMBER', 'SOURCE_KIND',
     'TARGET_ACTION', 'TARGET_ENVIRONMENT', 'TARGET_SITE', 'TARGET_PLAN_RUN_ID']) {
     assert.ok(section.includes(input), input);
   }
