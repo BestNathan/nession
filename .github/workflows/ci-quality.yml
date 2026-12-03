@@ -287,6 +287,31 @@ jobs:
         run: |
           npm ci --ignore-scripts --prefix scripts/repository-analytics/parser-deps
           node --test scripts/repository-analytics/native-parser-check.mjs
+      - name: Compare real repository revision with independent LOC tools
+        if: ${{ hashFiles('scripts/repository-analytics/verify-real.mjs') != '' }}
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/repository-analytics-tools"
+          mkdir -p "$tools"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://raw.githubusercontent.com/AlDanial/cloc/465ed6d12883781f59c6e6e34b3c458f7b83a2b1/cloc \
+            -o "$tools/cloc"
+          [[ "$(git hash-object "$tools/cloc")" == 3c730cffaaf7f279efc4e94a6b13c7b93e8eb5b7 ]]
+          chmod 755 "$tools/cloc"
+          GOBIN="$tools" GOSUMDB=sum.golang.org GOTOOLCHAIN=auto go install github.com/boyter/scc/v3@v3.5.0
+          git fetch --no-tags origin refs/heads/main
+          main_sha="$(git rev-parse FETCH_HEAD)"
+          node scripts/repository-analytics/verify-real.mjs "$GITHUB_WORKSPACE" "$main_sha" \
+            "$GITHUB_WORKSPACE/scripts/repository-analytics/parser-deps" "$tools/scc" "$tools/cloc" \
+            "$RUNNER_TEMP/repository-analytics-verification.json"
+      - name: Preserve independent repository analytics verification
+        if: ${{ hashFiles('scripts/repository-analytics/verify-real.mjs') != '' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: repository-analytics-verification
+          path: ${{ runner.temp }}/repository-analytics-verification.json
+          if-no-files-found: error
+          retention-days: 14
 
   web-tests:
     needs: scope

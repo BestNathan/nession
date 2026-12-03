@@ -2,6 +2,7 @@ import { readFile, mkdir, writeFile } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeProjection, validateProjection } from './project.mjs';
+import { loadRepositoryAnalytics } from './repository-analytics.mjs';
 import { loadKnowledge, validatePublicKnowledge } from './knowledge-project.mjs';
 import {loadDocuments,projectProtocolSchema,validPublicDocuments}
   from './documents-project.mjs';
@@ -359,7 +360,7 @@ const acceptanceE2E=await loadPinnedE2E({root:acceptance,expectedSha:acceptanceS
   runWindowTruncated:scopedE2ERuns?.truncated??false,at:generatedAt});
 const refs=Object.fromEntries(['metrics','acceptance-results','task-results','agent-store'].map((name,index)=>[name,allRefs[index]]));
 const result=validateProjection(makeProjection({
-  repository,agent,registry,issues,pulls,workflowRuns,issueTimelines,prReviews,
+  repository,repositoryAnalytics:loadRepositoryAnalytics(metrics,process.env.METRICS_SHA),agent,registry,issues,pulls,workflowRuns,issueTimelines,prReviews,
   issueRunSource,acceptanceE2E,agentStoreSource,agentResultObservations,
   lineageEvidence,refs,storeMeta,
   meta:{ generated_at:generatedAt,main_sha:process.env.SOURCE_MAIN_SHA,metrics_sha:process.env.METRICS_SHA,

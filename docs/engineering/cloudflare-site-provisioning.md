@@ -290,6 +290,11 @@ AdGuard can use `http://<internal-IPv4>[:port]` (default 80); HTTP requires the
 existing protected `relay+wss://` transport, with plaintext only on the
 trusted LAN hop after the relay. No credentials or mutations follow redirects;
 no public IP, hostname, path, embedded credential, query or fragment is allowed.
+The runner binds only its owned internal-IP loopback alias on fixed unprivileged
+port 18081 and forwards to the configured remote port (80, 443 or explicit);
+the client preserves the original Host and TLS address and checks tunnel
+ownership before sending credentials. Failure diagnostics emit only fixed
+process/listener/curl-status/hint categories, never raw relay logs.
 Job-owned processes/aliases/files are cleaned up on `always()`, restoring the
 same endpoint from the protected variable in the separate cleanup step. The
 K8s-API-only identity tunnel is not proof of AdGuard routing. There is no

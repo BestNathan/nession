@@ -245,6 +245,10 @@
             "kind": "immutable"
           },
           {
+            "pattern": "^repository\\/daily\\/(\\d{4})\\/(\\d{2})\\/(\\d{2})\\/(semantic-history-preview-v1|inventory-history-preview-v1)\\.json$",
+            "kind": "immutable"
+          },
+          {
             "pattern": "^(?:metrics|agent-metrics|repo-metrics)\\.json$",
             "kind": "projection"
           },
