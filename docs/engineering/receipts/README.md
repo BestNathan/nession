@@ -42,6 +42,16 @@ kept next to the executable owner that consumes them.
   `Acceptance / Orchestrator` Agent; it is developer evidence, not a trusted
   CI receipt.
 
+- [`4867-repository-analytics-evidence.md`](4867-repository-analytics-evidence.md)
+  — **present (2026-12-03).** SC-02/SC-03/SC-05 resource and precision
+  evidence for [#4867](https://github.com/BestNathan/nession/issues/4867) on
+  fixed Main `0579a3613f8a967cb64fea839d816f32192582e1`: three isolated runs
+  per cold/warm/day/3-day/7-day scenario plus a 13-batch 90-day backfill with
+  process-tree RSS, cache hit/miss/parse counts and canonical digests, and the
+  25-sample `cloc`/`scc` comparison. Machine-readable reports under
+  [`4867/`](4867/). Consumed by the PR-stage `Acceptance / Orchestrator` Agent;
+  developer evidence, not a trusted CI receipt.
+
 Rules: receipts contain public facts only (revisions, gateway identity,
 certificate serial/SAN/expiry, probe outcomes, Run/Attempt). Never record tokens,
 private keys or sealed material. A receipt is a point-in-time attestation; when
