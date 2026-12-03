@@ -20,8 +20,8 @@ const required = (args, name) => {
   if (!value || value.startsWith('--')) throw new Error('--' + name + ' is required');
   return value;
 };
-function execute(command, args, cwd = root) {
-  const child = spawnSync(command, args, { cwd, stdio: 'inherit', env: process.env });
+function execute(command, args, cwd = root, env = process.env) {
+  const child = spawnSync(command, args, { cwd, stdio: 'inherit', env });
   if (child.error) throw child.error;
   return child.status ?? 2;
 }
@@ -343,9 +343,26 @@ function tests(args) {
       reporters = ['--reporter=json,html'];
     }
   }
+  // Standalone Pages specs consume a compiled artifact, never product Web.
+  // The selected and full lanes use the same canonical spec IDs. Build the
+  // independent UI once before Playwright, with no credential-bearing env.
+  const pagesSpecs = registry.filter(test => test.id.startsWith('pages-'));
+  const needsPages = hasAll || (suite && pagesSpecs.some(test => test.file.includes(suite))) ||
+    selected.some(file => pagesSpecs.some(test => test.file === file));
+  let browserEnv = process.env;
+  if (needsPages) {
+    const pages = at('pages');
+    const ui = at('pages', '.build', 'ui');
+    const buildEnv = Object.fromEntries(['PATH', 'HOME', 'LANG', 'LC_ALL', 'TMPDIR', 'CI'].filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]]));
+    const install = execute('npm', ['ci', '--ignore-scripts'], pages, buildEnv);
+    if (install !== 0) return install;
+    const build = execute('npm', ['run', 'build:ui'], pages, { ...buildEnv, PAGES_UI_OUT_DIR: ui });
+    if (build !== 0) return build;
+    browserEnv = { ...process.env, PAGES_E2E_DIST: ui };
+  }
   return execute('npx', ['playwright', 'test', ...selected, ...(suite ? [suite] : []),
     ...reporters,
-    ...(update ? ['--update-snapshots=all'] : [])], at('e2e'));
+    ...(update ? ['--update-snapshots=all'] : [])], at('e2e'), browserEnv);
 }
 function scenario(args) {
   const id = args[0];

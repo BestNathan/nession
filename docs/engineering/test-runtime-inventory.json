@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 16,
-    "entries": 2034,
+    "entries": 2035,
     "references": 1195,
     "unresolved": 0
   },
@@ -7862,6 +7862,11 @@
     },
     {
       "file": "e2e/tests/browser/pages-overview.spec.ts",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/tests/browser/pages-repository-analytics.spec.ts",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -21049,7 +21054,7 @@
     },
     {
       "file": "scripts/run-store-integrity-selftest.mjs",
-      "line": 208,
+      "line": 213,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
