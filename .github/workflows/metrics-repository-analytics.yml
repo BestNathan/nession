@@ -39,6 +39,27 @@ jobs:
         run: |
           ./gates/run repo-metrics-selftest
           node --test scripts/repository-analytics/native-parser-check.mjs
+      - name: Isolated performance and determinism benchmark
+        run: |
+          set -euo pipefail
+          # The benchmark day is deterministic for the source SHA, never the
+          # workflow clock: the committer day in the records timezone minus one.
+          day="$(TZ=Asia/Shanghai git show -s --format=%cd --date=format:%Y-%m-%d "$GITHUB_SHA")"
+          bench_to="$(date -u -d "$day -1 day" +%F)"
+          node scripts/repository-analytics/benchmark.mjs \
+            --repo "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" \
+            --parser-dir "$GITHUB_WORKSPACE/scripts/repository-analytics/parser-deps" \
+            --to "$bench_to" --runs 3 \
+            --scenarios cold-full-stock,warm-full-stock,cold-day,warm-day,cold-7day \
+            --out "$RUNNER_TEMP/repository-analytics-benchmark.json"
+      - name: Preserve benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: repository-analytics-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repository-analytics-benchmark.json
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Prepare missing closed days from pinned Git objects
         id: prepare
         run: |
@@ -48,9 +69,10 @@ jobs:
           node scripts/repository-analytics/reconcile.mjs \
             "$GITHUB_WORKSPACE" "$GITHUB_SHA" "$GITHUB_WORKSPACE/metrics-store" "$store_sha" \
             "$RUNNER_TEMP/analytics-candidates" "$GITHUB_WORKSPACE/scripts/repository-analytics/parser-deps" \
+            "$RUNNER_TEMP/analytics-facts.sqlite" \
             > "$RUNNER_TEMP/analytics-summary.json"
           cat "$RUNNER_TEMP/analytics-summary.json" >> "$GITHUB_STEP_SUMMARY"
-          jq -e '.series == "semantic-history-preview-v1" and (.prepared | type == "number" and . >= 0 and . <= 7)' "$RUNNER_TEMP/analytics-summary.json"
+          jq -e '.series == "semantic-history-preview-v2" and (.prepared | type == "number" and . >= 0 and . <= 7)' "$RUNNER_TEMP/analytics-summary.json"
           if [[ "$(jq -r .prepared "$RUNNER_TEMP/analytics-summary.json")" == 0 ]]; then
             echo "prepared=false" >> "$GITHUB_OUTPUT"
           else
@@ -100,7 +122,7 @@ jobs:
           set -euo pipefail
           [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           node scripts/repository-analytics/stage.mjs \
-            "$RUNNER_TEMP/analytics-candidates" "$GITHUB_WORKSPACE/metrics-store" semantic-history-preview-v1
+            "$RUNNER_TEMP/analytics-candidates" "$GITHUB_WORKSPACE/metrics-store" semantic-history-preview-v2
           node "${GITHUB_WORKSPACE}/scripts/run-store-integrity.mjs" staged metrics "${GITHUB_WORKSPACE}/metrics-store"
           cd metrics-store
           if git diff --cached --quiet; then
