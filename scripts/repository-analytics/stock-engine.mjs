@@ -144,11 +144,15 @@ export function createStockEngine({ cwd, store, resolver }) {
     const groups = [...semantic.groups.values()].sort((a, b) => order(a.language, b.language) || order(a.content_kind, b.content_kind) || order(a.origin, b.origin) || order(a.module, b.module) || order(a.purpose, b.purpose));
     const fileGroups = [...semantic.fileGroups.values()].sort((a, b) => order(a.language, b.language) || order(a.content_kind, b.content_kind) || order(a.origin, b.origin) || order(a.module, b.module) || order(a.purpose, b.purpose));
     if (totals.physical_lines !== semantic.total.physical || totals.blank_lines !== semantic.total.blank) throw Error('stock semantic totals do not reconcile');
+    // A snapshot is an immutable value consumed by record payload digests.
+    // The engine keeps mutating its live counters/maps during later advances,
+    // so every nested counter object must be copied here; aliasing them would
+    // change an earlier day's payload bytes after its sha256 was computed.
     return {
       commit: current,
       tree: currentTree,
-      totals: { ...totals, directories: dirs.size, by_extension: byExtension },
-      semantic: { version: SEMANTIC_VERSION, total: { ...semantic.total }, groups, file_groups: fileGroups, diagnostics: { ...semantic.diagnostics } },
+      totals: { ...totals, directories: dirs.size, by_kind: { ...totals.by_kind }, by_extension: byExtension.map(value => ({ ...value })) },
+      semantic: { version: SEMANTIC_VERSION, total: { ...semantic.total }, groups: groups.map(group => ({ ...group })), file_groups: fileGroups.map(group => ({ ...group })), diagnostics: { ...semantic.diagnostics } },
     };
   }
 

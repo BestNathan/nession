@@ -48,13 +48,21 @@ test('incremental stock path index and aggregates equal the full oracle across a
     chmodSync(join(cwd, 'src/b.rs'), 0o755);
     writeFileSync(join(cwd, 'src/b.rs'), 'fn b() {}\nfn c() {}\n');
     chain.push(commit('delete add mode change'));
+    const retained = [];
     for (const sha of chain) {
       const incremental = engine.advance(sha);
+      retained.push({ sha, snapshot: incremental });
       assert.equal(incremental.commit, sha);
       assert.equal(canonicalJson({ totals: incremental.totals, semantic: incremental.semantic }), oracle(sha), 'incremental snapshot differs from full oracle at ' + sha);
       assert.equal(incremental.totals.physical_lines, incremental.totals.blank_lines + incremental.semantic.total.code + incremental.semantic.total.comment_only + incremental.semantic.total.unknown);
       // Directory references survive add/remove and never go negative.
       assert.ok(incremental.totals.directories >= 0);
+    }
+    // A snapshot is the immutable value hashed into a record payload; a later
+    // advance must never change an earlier snapshot's canonical bytes, or a
+    // multi-day reconcile emits a payload whose sha256 no longer matches.
+    for (const { sha, snapshot } of retained) {
+      assert.equal(canonicalJson({ totals: snapshot.totals, semantic: snapshot.semantic }), oracle(sha), 'snapshot mutated after later advances at ' + sha);
     }
     // Replaying the same commit is idempotent.
     const last = engine.snapshot();
