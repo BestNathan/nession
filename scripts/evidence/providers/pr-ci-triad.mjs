@@ -4,8 +4,6 @@
 // and jobs to expose normalized workflow/job facts and both standard and visual
 // pr_ci_triad compatibility attestations without SC prose gating.
 
-import {readQualityAttemptJobs} from '../quality-attempt.mjs';
-import {IncompleteAttemptJobs,readAttemptJobs} from '../reader.mjs';
 import { EXECUTION_LIFECYCLE_STATUSES, buildEvidence } from '../contract.mjs';
 import { attestPrCiTriad } from '../../acceptance-pr-ci-triad.mjs';
 
@@ -112,12 +110,13 @@ export function createPrCiTriadProvider() {
           const jobsPath = '/repos/' + repo + '/actions/runs/' + selected.id +
             '/attempts/' + selected.run_attempt + '/jobs?per_page=100';
           try {
-            const get = url => reader.getJson(url);
-            jobsPayload = spec.key === 'quality' ? await readQualityAttemptJobs(get,selected,jobsPath) :
-              await readAttemptJobs(get,jobsPath);
+            jobsPayload = await reader.getJson(jobsPath);
           } catch (error) {
-            paginationHit ||= error instanceof IncompleteAttemptJobs;
             errors.push(spec.key + ' jobs readback failed: ' + (error instanceof Error ? error.message : String(error)));
+          }
+          if (jobsPayload && (Number(jobsPayload.total_count ?? 0) > 100 ||
+              (Array.isArray(jobsPayload.jobs) && jobsPayload.jobs.length > 100))) {
+            paginationHit = true;
           }
           // ci-quality.yml runs/jobs are already emitted by ci.pr-quality;
           // emit normalized workflow/job facts for e2e-tests and case-smoke here.

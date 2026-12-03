@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const qualityFile = '.github/workflows/ci-quality.yml';
-const sources = ['gates/suites/quality-rust.gates', 'gates/suites/quality-tooling.gates', 'gates/suites/quality-web-ci.gates', qualityFile];
+const sources = ['gates/suites/quality-rust.gates', 'gates/suites/quality-tooling.gates', qualityFile];
 const pairs = [
   ['dev-workspace-commit', ['dev-workspace-selftest'], 'tooling'],
   ['dev-workspace-push', ['dev-workspace-selftest'], 'tooling'],
@@ -42,17 +42,31 @@ const pairs = [
 ];
 
 const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
+function getSelected(quality, rust, tooling) {
+  // Canonical suites are ID-only. Web checks explicitly select Gates in a
+  // post-npm-ci runner step, so no Node-only Gate needs a fake suite.
+  function suiteIds(text) {
+    return text.split(/\r?\n/).map(x => x.trim()).filter(x => x && !x.startsWith('#'));
+  }
+  const webCommands = quality.split(/\r?\n/).map(x => x.trim())
+    .filter(x => x.startsWith('run: ./gates/run ') || x.startsWith('./gates/run '));
+  return {
+    tooling: new Set(suiteIds(tooling)),
+    rust: new Set(suiteIds(rust)),
+    web: new Set(webCommands.flatMap(line => line.replace(/^run:\s*/, '').split(/\s+/).slice(1))
+      .filter(x => /^[a-z0-9][a-z0-9-]*$/.test(x))),
+  };
+}
 function check(loaded) {
   const errors = [];
-  const [rust, tooling, web, quality] = sources.map(p => loaded.get(p) ?? '');
+  const [rust, tooling, quality] = sources.map(p => loaded.get(p) ?? '');
   if (!/^\s*pull_request:\s*$/m.test(quality) ||
       !/branches:\s*\[staging,\s*main\]/.test(quality) ||
-      !quality.includes('node scripts/ci/quality-plan.mjs ../source') ||
-      !quality.includes('./gates/run "$GATE_ID"')) {
-    errors.push('Quality PR must route the protected atomic profile to the Gate executor');
+      !quality.includes('./gates/run --suite quality-rust') ||
+      !quality.includes('./gates/run --suite quality-tooling')) {
+    errors.push('Quality PR must unconditionally execute Rust and tooling suites');
   }
-  const suiteIds = text => new Set(text.split(/\r?\n/).map(x=>x.trim()).filter(x=>x && !x.startsWith('#')));
-  const selected = {rust:suiteIds(rust),tooling:suiteIds(tooling),web:suiteIds(web)};
+  const selected = getSelected(quality, rust, tooling);
   for (const [detector, tests, surface] of pairs) {
     if (!fs.existsSync(path.join(ROOT, 'gates/checks', detector + '.sh'))) {
       errors.push('missing canonical detector: ' + detector);
@@ -93,7 +107,9 @@ for (const [detector, tests, surface] of pairs) {
     const copy = new Map(initial);
     const lines = copy.get(file).split(/\r?\n/);
     const mutated = lines.map(line => {
-      if (line.trim() === id) return '# mutation removed ' + id;
+      if (surface === 'web' && line.includes('run: ./gates/run ') && line.split(/\s+/).includes(id))
+        return line.split(/\s+/).filter(x => x !== id).join(' ');
+      if (surface !== 'web' && line.trim() === id) return '# mutation removed ' + id;
       return line;
     });
     copy.set(file, mutated.join('\n'));

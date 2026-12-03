@@ -3,8 +3,6 @@
 // authenticated GitHub REST snapshot per PR head, independent of SC prose,
 // natural-language regex, or Issue number.
 
-import {readQualityAttemptJobs} from '../quality-attempt.mjs';
-import {IncompleteAttemptJobs} from '../reader.mjs';
 import { EXECUTION_LIFECYCLE_STATUSES, buildEvidence } from '../contract.mjs';
 import {
   attestPrRequiredQuality,
@@ -126,16 +124,19 @@ export function createPrQualityProvider() {
 
       let jobsPayload = null;
       let jobsError = null;
-      let paginationHit = false;
       try {
-        jobsPayload = await readQualityAttemptJobs(url => reader.getJson(url), run, jobsPath);
+        jobsPayload = await reader.getJson(jobsPath);
       } catch (error) {
-        paginationHit = error instanceof IncompleteAttemptJobs;
         jobsError = error instanceof Error ? error.message : String(error);
       }
 
       const jobsArray = Array.isArray(jobsPayload?.jobs) ? jobsPayload.jobs : null;
-
+      const paginationHit = Boolean(
+        jobsPayload && (
+          Number(jobsPayload.total_count ?? 0) >= 100 ||
+          (jobsArray && jobsArray.length >= 100)
+        )
+      );
 
       // Derive all four canonical PR Quality compatibility attestations from
       // this SINGLE authenticated snapshot — zero duplicate GitHub reads.
@@ -266,7 +267,7 @@ export function createPrQualityProvider() {
         : invalidIdentityCount > 0
           ? invalidIdentityCount + ' exact-attempt job/step identity(ies) with invalid/missing lifecycle status skipped'
           : paginationHit
-            ? 'incomplete exact-attempt Quality jobs'
+            ? 'exact-attempt Quality jobs hit 100-item pagination limit'
             : !jobsArray
               ? 'exact-attempt Quality jobs unavailable'
               : null;

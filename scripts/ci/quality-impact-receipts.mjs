@@ -32,27 +32,6 @@ export function verifyGateResults(requiredIds, log, reportDigest) {
   return observed;
 }
 
-export function qualityArtifactNames(report) {
-  return {
-    'ws-runtime-baseline':'ws-runtime-baseline-'+report.head,
-    'analytics-verification':'repository-analytics-verification',
-    'main-web-dist':'nession-web-dist-'+report.attempt,
-  };
-}
-
-export function verifyJobArtifact(artifacts,name,job,run,report) {
-  assert.equal(artifacts.total_count,artifacts.artifacts.length,'incomplete artifacts');
-  const artifact = unique(artifacts.artifacts.filter(a => a.name === name),'missing/duplicate artifact '+name);
-  assert.ok(positive(artifact.id) && !artifact.expired && artifact.size_in_bytes > 0);
-  assert.equal(artifact.workflow_run?.id,run.id);
-  assert.equal(artifact.workflow_run?.head_sha,report.head);
-  assert.match(artifact.digest,/^sha256:[0-9a-f]{64}$/);
-  const created = Date.parse(artifact.created_at);
-  assert.ok(created >= Date.parse(job.started_at) && created <= Date.parse(job.completed_at),
-    name+' was not created during the authenticated job attempt');
-  return artifact;
-}
-
 // Callbacks supply the existing authenticated GitHub API read surfaces for the
 // named repository. Query by job ID and run attempt, never a path claimed by
 // candidate code. Gate stdout is diagnostic, even when its job is authenticated.
@@ -120,8 +99,22 @@ export async function verifyLegacyQuality({expectedReport, run, jobs, readJobLog
       assert.equal(job.conclusion,'skipped','unexpected producer '+job.name);
     }
   }
-  const verifyArtifact = (name,job) => verifyJobArtifact(artifacts,name,job,run,report);
-  const requiredArtifacts = qualityArtifactNames(report);
+  const requiredArtifacts = {
+    'ws-runtime-baseline':'ws-runtime-baseline-'+report.head,
+    'analytics-verification':'repository-analytics-verification',
+    'main-web-dist':'nession-web-dist-'+report.attempt,
+  };
+  const verifyArtifact = (name,job) => {
+    assert.equal(artifacts.total_count,artifacts.artifacts.length,'incomplete artifacts');
+    const artifact = unique(artifacts.artifacts.filter(a => a.name === name),'missing/duplicate artifact '+name);
+    assert.ok(positive(artifact.id) && !artifact.expired && artifact.size_in_bytes > 0);
+    assert.equal(artifact.workflow_run?.id,run.id);
+    assert.equal(artifact.workflow_run?.head_sha,report.head);
+    assert.match(artifact.digest,/^sha256:[0-9a-f]{64}$/);
+    const created = Date.parse(artifact.created_at);
+    assert.ok(created >= Date.parse(job.started_at) && created <= Date.parse(job.completed_at),
+      name+' was not created during the authenticated job attempt');
+  };
   verifyArtifact('quality-impact-'+report.runId+'-'+report.attempt,scope);
   for (const obligation of report.inline) {
     if (obligation.decision === 'required' && requiredArtifacts[obligation.id]) {

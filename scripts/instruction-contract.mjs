@@ -3,7 +3,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { readSuite } from '../gates/lib/catalog.mjs';
 import { spawnSync } from 'node:child_process';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -230,20 +229,48 @@ function validatePreCommitInstructionRouter(root, errors) {
 
   const text = fs.readFileSync(file, 'utf8');
 
-  // gate-router-contract exercises staged deletions, renames, changed path
-  // matching and execution. This instruction owner guards hook membership.
-  if (!/^\s*exec \.\/gates\/route pre-commit\s*$/m.test(text)) {
-    errors.push(relativePath + ': must delegate staged instruction changes to gates/route');
-  }
-  validateBashSyntax(root, 'gates/route', errors);
-  try {
-    if (!readSuite(root, 'pre-commit').includes('instruction-contract')) {
-      errors.push('pre-commit suite: instruction changes must invoke instruction-contract');
+  // The modern hook delegates to the canonical Gate router and stage suite.
+  if (/^\s*exec \.\/gates\/route pre-commit\s*$/m.test(text)) {
+    const routePath = 'gates/route';
+    const route = path.join(root, routePath);
+    validateBashSyntax(root, routePath, errors);
+    if (!fs.existsSync(route)) return;
+    const routing = fs.readFileSync(route, 'utf8');
+    if (!routing.includes('git diff --cached --name-only') ||
+        /git diff --cached --name-only[^\n]*--diff-filter/.test(routing)) {
+      errors.push(routePath + ': staged diff must include deletions, renames, and type changes');
     }
-  } catch (error) {
-    errors.push('pre-commit suite: ' + error.message);
+    const buckets = routing.includes('(^|/)(AGENTS|CLAUDE)') &&
+      routing.includes('^\\.agents/') && routing.includes('^\\.claude/skills/');
+    if (!buckets) errors.push(routePath + ': missing instruction-surface routing');
+    const suitePath = path.join(root, 'gates/suites/pre-commit.gates');
+    const suite = fs.existsSync(suitePath) ? fs.readFileSync(suitePath, 'utf8') : '';
+    if (!/^instruction-contract\s*$/m.test(suite) ||
+        !routing.includes('exec ./gates/run "' + '$' + '{ids[@]}"')) {
+      errors.push(routePath + ': instruction changes must invoke instruction-contract');
+    }
+    return;
   }
-
+  // Accept the original single-Gate router and the canonical Gate-ID array
+  // router, but preserve the critical full staged-change and coverage checks.
+  const allStaged = text.includes('STAGED_ALL=$(git diff --cached --name-only)') ||
+    text.includes('STAGED_ALL="$(git diff --cached --name-only)"');
+  if (!allStaged) {
+    errors.push(`${relativePath}: STAGED_ALL must include staged deletions, renames, and type changes (no ACM-only diff filter)`);
+  }
+  const legacyRouter = text.includes('STAGED_INSTRUCTIONS=') &&
+    text.includes('./gates/run instruction-contract');
+  const gateIdRouter = text.includes('matches_staged') &&
+    text.includes('GATE_IDS+=(instruction-contract)') &&
+    text.includes('exec ./gates/run "${GATE_IDS[@]}"');
+  const hasInstructionBuckets = text.includes('(^|/)(AGENTS|CLAUDE)') &&
+    text.includes('^\\.agents/') && text.includes('^\\.claude/skills/');
+  if (!legacyRouter && (!gateIdRouter || !hasInstructionBuckets)) {
+    errors.push(`${relativePath}: missing instruction-surface routing`);
+  }
+  if (!legacyRouter && !gateIdRouter) {
+    errors.push(`${relativePath}: instruction changes must invoke instruction-contract`);
+  }
 }
 
 export function validateInstructionTree(root = DEFAULT_ROOT) {

@@ -136,7 +136,7 @@ A suite is an ordered list of Gate IDs.
 
 Suite files contain no commands, environment setup, repair prose, changed-file globs, secrets, or inline shell.
 
-Routers read immutable source ranges and pass the Gate-owned declarations to the shared impact analyzer. Hooks execute the selected IDs on the pinned index tree or exact pushed commit. Replay a hook plan with `gates/impact` as described in `gates/README.md`.
+Changed-file selection belongs to routers, which pass the selected IDs to `gates/run`.
 
 ## 8. Router review
 

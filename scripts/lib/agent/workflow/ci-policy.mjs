@@ -4,7 +4,7 @@
 // new check catalog. This module composes existing trusted owners:
 //   - server-side branch protection (the required-check policy; never inferred
 //     from workflow YAML);
-//   - `scripts/ci/quality-scope.mjs` (stable contexts projected from atomic Gates and producers);
+//   - `scripts/ci/quality-scope.mjs` (Quality family applicability);
 //   - the Issue-selected E2E/Case applicability supplied by their existing
 //     trusted selectors;
 //   - `scripts/staging-convergence-automerge.mjs` (the merge-admission status
@@ -46,8 +46,10 @@ function qualityDeclaration(name, { applicability: applies, category = 'source' 
   };
 }
 
-// Required check names are stable across Quality planner versions. web-check
-// enforces the entire selected plan. rust-check reports the scoped Rust result.
+// The Quality workflow jobs are path-scoped. `web-check` is the stable
+// required aggregate and always runs on a PR; `rust-check` is skipped (at the
+// stable context) only when the trusted trusted-main scope proves the Rust
+// family not applicable.
 export function qualityChecksFromFamilies(families) {
   if (families == null || typeof families !== 'object' || Array.isArray(families) ||
       typeof families.rust !== 'boolean' || typeof families.web !== 'boolean' ||
@@ -178,22 +180,10 @@ export async function readChangedPaths({ fetchGitHub, pullNumber, maxFiles = 300
           file.filename.split('/').includes('..')) {
         reject('invalid changed path');
       }
-      if (file.status === 'renamed') {
-        const previous = file.previous_filename;
-        if (typeof previous !== 'string' || !previous || previous.length > 500 ||
-            previous.startsWith('/') || previous.split('/').includes('..')) reject('invalid previous changed path');
-        paths.push(previous);
-      }
       paths.push(file.filename);
       if (paths.length > maxFiles) return { paths: [], families: null };
     }
-    if (files.length < 100) {
-      // The GitHub file list carries paths, not candidate declarations. A new
-      // Gate or edited suite can add a capability/producer absent from the
-      // observer's protected checkout. Only the source-bound planner knows it.
-      const policyChange = paths.some(file => /^gates\/(checks\/[^/]+\.sh|suites\/[^/]+\.gates)$/.test(file));
-      return { paths, families: policyChange ? null : selectQualityFamilies(paths) };
-    }
+    if (files.length < 100) return { paths, families: selectQualityFamilies(paths) };
   }
   return { paths: [], families: null };
 }

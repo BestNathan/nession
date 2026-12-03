@@ -1,4 +1,4 @@
-# Fast, diff-scoped local checks. Gate declarations own applicability.
+# Fast, diff-scoped local checks. gates/route owns applicability.
 dev-workspace-commit
 rust-format
 test-isolation

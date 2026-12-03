@@ -5,9 +5,6 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
-import {readSuite} from '../../gates/lib/catalog.mjs';
-import {qualityProfiles} from './quality-scope.mjs';
-import {approvedGroupSteps,scheduleGateJobs} from './quality-execution.mjs';
 import {digest} from '../../gates/lib/impact.mjs';
 import {comparePolicies, gateConsumers, inlineObligations, qualifyPlans, qualityShadow,workflow} from './quality-impact.mjs';
 import {verifyGateResults,verifyLegacyQuality} from './quality-impact-receipts.mjs';
@@ -19,51 +16,20 @@ const gate = (id, changes={}) => ({...fixture,id,...changes});
 const policy = (gates,suites) => ({gates,suites,consumers:[{job:'tooling-check',suites:['tools'],ids:[]}]});
 const old = policy([gate('alpha'),gate('beta')],{tools:['alpha','beta']});
 
-test('the hosted Quality planning shell parses with YAML block indentation removed',() => {
-  const step = yaml.split('      - name: Plan exact-source Quality Gates and producers\n')[1].split('      - name:')[0];
-  const shell = step.split('        run: |\n')[1].replace(/^ {10}/gm,'');
-  assert.ok(shell.includes('scripts/ci/quality-plan.mjs'));
-  execFileSync('bash',['-n'],{input:shell,stdio:['pipe','pipe','pipe']});
-});
-
-test('a skipped matrix ancestor does not suppress required Quality lanes or Web dist',() => {
-  for (const [job,flag] of Object.entries({'instruction-check':'instruction','workflow-check':'workflow','tooling-check':'tooling','web-tests':'web'})) {
-    const header=yaml.split('  '+job+':\n')[1].split('    runs-on:')[0];
-    assert.ok(header.includes('!cancelled()') && header.includes("needs.scope.result == 'success'") &&
-      header.includes("needs.atomic-receipts.result == 'success'") && header.includes("needs.scope.outputs."+flag+" == 'true'"),job);
-  }
-  const dist=yaml.split('  web-dist:\n')[1].split('    runs-on:')[0];
-  assert.ok(dist.includes('!cancelled()') && dist.includes("needs.web-check.result == 'success'"));
-});
-
 test('the atomic candidate inventory includes every live CI suite and direct invocation',() => {
-  const ids=new Set(qualityProfiles.flatMap(name=>readSuite(root,name)));
+  const calls=gateConsumers(yaml);
+  assert.deepEqual(calls.flatMap(c => c.suites).sort(),['quality-rust','quality-tooling']);
   for (const id of ['instruction-contract','workflow-conventions','web-test-unit',
     'design-token-boundary-selftest','pre-push-diff-base-selftest','acceptance-executor-selftest',
-    'acceptance-agent-selftest','web-build-artifact-selftest']) assert.ok(ids.has(id),id);
-  const worker=yaml.split('  gate:\n')[1].split('  atomic-receipts:\n')[0];
-  assert.ok(worker.includes('strategy:') && worker.includes('fail-fast: false'));
-  assert.ok(worker.includes('Execute Gate ${{ matrix.id }}') && worker.includes('./gates/run "$GATE_ID"'));
-  for (const step of ['Install Web dependencies','Set up Rust','Install tmux','Install Cargo coverage tool']) {
-    assert.ok(worker.includes('- name: '+step+'\n        if: contains(matrix.requires,'),step);
+    'acceptance-agent-selftest','web-build-artifact-selftest']) {
+    assert.ok(calls.some(c => c.ids.includes(id)),id);
   }
+  assert.throws(() => gateConsumers(yaml.replace('./gates/run instruction-contract','./gates/run "$IDS"')),/unrecognized/);
+  assert.throws(() => gateConsumers(yaml.replace('./gates/run instruction-contract','true')),/missing Quality consumer/);
   assert.ok(yaml.includes('working-directory: source'));
   assert.ok(yaml.includes('working-directory: trusted'));
-  assert.ok(yaml.includes('node scripts/ci/quality-plan.mjs ../source'));
+  assert.ok(yaml.includes('node scripts/ci/quality-impact.mjs shadow ../source'));
   assert.ok(yaml.includes('quality-impact-${{ github.run_id }}-${{ github.run_attempt }}'));
-});
-
-test('bounded compatible groups reuse setup, qualify new Gates independently and reject altered static commands',() => {
-  const ids=[...approvedGroupSteps()].slice(0,25);
-  const planned=scheduleGateJobs([{os:'linux',requires:['node'],ids:[...ids,'new-gate']},
-    {os:'linux',requires:['cargo'],ids:['rust-coverage']}],new Set(ids));
-  const groups=planned.include.filter(row=>row.kind==='group');
-  assert.deepEqual(groups.map(group=>group.ids.length),[12,12]);
-  const singles=planned.include.filter(row=>row.kind==='gate');
-  assert.deepEqual(singles.map(job=>job.id).sort(),[ids.at(-1),'new-gate','rust-coverage'].sort());
-  assert.deepEqual(planned.include.flatMap(row=>row.ids).sort(),[...ids,'new-gate','rust-coverage'].sort());
-  assert.throws(()=>approvedGroupSteps(yaml.replace('run: trusted/scripts/ci/quality-lightweight.sh execute '+ids[0],
-    'run: echo fake-pass')),/unexpected static Gate command/);
 });
 
 test('a rerun reuses the first protected policy SHA and rejects missing or non-ancestor pins', t => {

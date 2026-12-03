@@ -13,7 +13,6 @@ GATE_MATCH_MODE='strict'
 GATE_INPUTS=(
   'scripts/lib/git-diff-base.sh'
   'scripts/test-pre-push-diff-base.sh'
-  'gates/lib/hook-impact.mjs'
   'gates/route'
   '.githooks/pre-push'
 )

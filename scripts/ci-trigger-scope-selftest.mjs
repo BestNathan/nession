@@ -35,7 +35,7 @@ function classifier() {
     else break;
   }
   const script=body.join('\n');
-  assert.ok(script.includes('git merge-base') && script.includes('git diff --no-renames --name-only -z') && script.includes('git rev-parse "$target^1"') && sources.quality.includes('node scripts/ci/quality-plan.mjs ../source'),
+  assert.ok(script.includes('git merge-base') && script.includes('git diff --no-renames --name-only -z') && script.includes('git rev-parse "$target^1"') && script.includes('node ../trusted/scripts/ci/quality-scope.mjs'),
     'Quality selector must use exact PR diff');
   return script;
 }
@@ -51,21 +51,21 @@ for(const key of ['quality','e2e','cases']){
 }
 const script=classifier();
 const cases=[
-  {name:'controller-only', files:['.github/workflows/agent-controller-dispatch.yml'], e2e:false,cases:false,scenario:false},
-  {name:'rust-only', files:['crates/nession-server/src/lib.rs'], e2e:true,cases:true,scenario:true},
-  {name:'web-only', files:['web/src/App.tsx'], e2e:true,cases:true,scenario:false},
-  {name:'web-terminal', files:['web/src/product/terminal/index.ts'], e2e:true,cases:true,scenario:true},
-  {name:'acceptance-case', files:['e2e/acceptance/cases/1258/SC-03/verify.js'], e2e:true,cases:true,scenario:false},
-  {name:'scenario', files:['e2e/scenarios/terminal-attach-resume.mjs'], e2e:true,cases:true,scenario:true},
-  {name:'fixture-only', files:['e2e/fixtures/agent-development/qwen-repair-source.md'], e2e:true,cases:true,scenario:false},
-  {name:'shared-gate', files:['gates/checks/quality.sh'], e2e:true,cases:true,scenario:false},
-  {name:'shared-script', files:['scripts/acceptance-case-smoke-select.mjs'], e2e:true,cases:true,scenario:false},
-  {name:'cargo-lock', files:['Cargo.lock'], e2e:true,cases:true,scenario:true},
-  {name:'rust-clippy-config', files:['clippy.toml'], e2e:false,cases:false,scenario:false},
-  {name:'quality-yaml', files:['.github/workflows/ci-quality.yml'], e2e:false,cases:false,scenario:false},
-  {name:'e2e-yaml', files:['.github/workflows/e2e-tests.yml'], e2e:true,cases:false,scenario:false},
-  {name:'case-yaml', files:['.github/workflows/acceptance-case-smoke.yml'], e2e:false,cases:true,scenario:false},
-  {name:'docs-only', files:['docs/engineering/notes.md'], e2e:false,cases:false,scenario:false},
+  {name:'controller-only', files:['.github/workflows/agent-controller-dispatch.yml'], quality:[false,false,false,true,false], e2e:false,cases:false,scenario:false},
+  {name:'rust-only', files:['crates/nession-server/src/lib.rs'], quality:[true,false,false,false,false], e2e:true,cases:true,scenario:true},
+  {name:'web-only', files:['web/src/App.tsx'], quality:[false,true,true,false,false], e2e:true,cases:true,scenario:false},
+  {name:'web-terminal', files:['web/src/product/terminal/index.ts'], quality:[false,true,true,false,false], e2e:true,cases:true,scenario:true},
+  {name:'acceptance-case', files:['e2e/acceptance/cases/1258/SC-03/verify.js'], quality:[false,false,true,false,false], e2e:true,cases:true,scenario:false},
+  {name:'scenario', files:['e2e/scenarios/terminal-attach-resume.mjs'], quality:[false,false,true,false,false], e2e:true,cases:true,scenario:true},
+  {name:'fixture-only', files:['e2e/fixtures/agent-development/qwen-repair-source.md'], quality:[false,false,false,false,false], e2e:true,cases:true,scenario:false},
+  {name:'shared-gate', files:['gates/checks/quality.sh'], quality:[true,true,true,false,false], e2e:true,cases:true,scenario:false},
+  {name:'shared-script', files:['scripts/acceptance-case-smoke-select.mjs'], quality:[false,false,true,false,false], e2e:true,cases:true,scenario:false},
+  {name:'cargo-lock', files:['Cargo.lock'], quality:[true,false,false,false,false], e2e:true,cases:true,scenario:true},
+  {name:'rust-clippy-config', files:['clippy.toml'], quality:[true,false,false,false,false], e2e:false,cases:false,scenario:false},
+  {name:'quality-yaml', files:['.github/workflows/ci-quality.yml'], quality:[true,true,true,true,false], e2e:false,cases:false,scenario:false},
+  {name:'e2e-yaml', files:['.github/workflows/e2e-tests.yml'], quality:[false,false,false,true,false], e2e:true,cases:false,scenario:false},
+  {name:'case-yaml', files:['.github/workflows/acceptance-case-smoke.yml'], quality:[false,false,true,true,false], e2e:false,cases:true,scenario:false},
+  {name:'docs-only', files:['docs/engineering/notes.md'], quality:null, e2e:false,cases:false,scenario:false},
 ];
 function git(dir,args) {
   const r=spawnSync('git',args,{cwd:dir,encoding:'utf8'});
@@ -83,7 +83,7 @@ function select(files,eventName='pull_request') {
     fs.writeFileSync(path.join(dir,'base.txt'),'base\n');
     // A historical PR head deliberately has no selector; trusted Main owns it.
     fs.mkdirSync(path.join(workspace,'trusted','scripts','ci'),{recursive:true});
-    fs.writeFileSync(path.join(workspace,'trusted/scripts/ci/policy'),'distinct protected policy');
+    fs.copyFileSync(path.join(root,'scripts/ci/quality-scope.mjs'),path.join(workspace,'trusted/scripts/ci/quality-scope.mjs'));
 
     const trusted=path.join(workspace,'trusted');
     git(trusted,['init','-q']);git(trusted,['add','.']);
@@ -103,12 +103,7 @@ function select(files,eventName='pull_request') {
     }});
     assert.equal(result.status,0,'Quality scope failed: '+result.stderr+' '+result.stdout);
     const values=Object.fromEntries(fs.readFileSync(output,'utf8').trim().split('\n').map(s=>s.split('=')));
-    assert.equal(values.base,base);
-    assert.equal(values.head,head);
-    assert.equal(values.policy,git(trusted,['rev-parse','HEAD']));
-    const raw=fs.readFileSync(path.join(dir,'quality-changed-paths'),'utf8');
-    return raw.split('\0').slice(0,-1);
-
+    return ['rust','web','tooling','workflow','instruction'].map(key=>values[key]==='true');
   } finally {fs.rmSync(workspace,{recursive:true,force:true});}
 }
 for(const fixture of cases) {
@@ -119,8 +114,13 @@ for(const fixture of cases) {
     const expected=key==='scenario'?fixture.scenario:true;
     assert.equal(matched,expected,key+' trigger mismatch for '+fixture.name);
   }
-  for (const event of ['pull_request','push']) {
-    assert.deepEqual(select(fixture.files,event),fixture.files.slice().sort(),event+' changed paths for '+fixture.name);
-  }
+  if(fixture.quality!==null)
+    assert.deepEqual(select(fixture.files),fixture.quality,
+      'Quality PR jobs incorrectly selected for '+fixture.name);
+  // A main-push owns its independent exact-commit source scope. Inapplicable
+  // module jobs must remain skipped, not pass because the workflow is green.
+  assert.deepEqual(select(fixture.files,'push'),
+    fixture.quality??[false,false,false,false,false],
+    'Quality merged-SHA jobs incorrectly selected for '+fixture.name);
 }
 console.log('CI trigger scopes: '+cases.length+' exact-diff regression fixtures passed');

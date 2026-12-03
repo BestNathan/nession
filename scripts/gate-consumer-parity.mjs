@@ -17,16 +17,11 @@ const required = [
   [
     wf('ci-quality'),
     [
-      'node scripts/ci/quality-plan.mjs ../source "$RUNNER_TEMP/quality-impact.json"',
-      './gates/run "$GATE_ID"',
-      'node scripts/ci/quality-atomic-receipts.mjs verify-matrix "$RUNNER_TEMP/quality-plan/quality-impact.json"'
+      "./gates/run --suite quality-rust",
+      "./gates/run --suite quality-tooling",
+      "./gates/run design-system-full web-eslint web-typecheck web-test-unit web-test-integration"
     ]
   ],
-  ['gates/suites/quality-web-ci.gates', [
-    'design-system-full','web-eslint','web-typecheck','web-test-unit','web-test-integration',
-    'design-token-boundary-selftest','pre-push-diff-base-selftest','acceptance-executor-selftest',
-    'acceptance-agent-selftest','web-build-artifact-selftest',
-  ]],
   [
     wf('release-staging'),
     [

@@ -53,24 +53,12 @@ const jobs=[
 // A skipped job is an inapplicable outcome, not fabricated execution.
 // Use the canonical Rust required-step spelling supplied by the attestor.
 jobs[4].steps[0].name="Verify Rust and Acceptance Gates";
-// This staging fixture predates atomic Quality. The attestor authenticates
-// its protected Main policy independently of the PR's own source tree.
-const historicalPolicy='f'.repeat(40);
-const mainPush={...run,id:98,event:'push',head_branch:'main',head_sha:historicalPolicy,
-  created_at:'2025-12-31T23:00:00Z'};
-function reader({listed=[run],readback=run,jobList=jobs,firstPr=pr,lastPr=firstPr,history=[mainPush],
+function reader({listed=[run],readback=run,jobList=jobs,firstPr=pr,lastPr=firstPr,
     owningIssue={number:issue,state:'open'}}={}){
   let pulls=0;
   return async endpoint=>{
     if(endpoint.endsWith('/pulls/'+prNumber))return ++pulls===1?firstPr:lastPr;
     if(endpoint.endsWith('/issues/'+issue))return owningIssue;
-    const url=new URL(endpoint,'https://api.github.com');
-    if(url.pathname.endsWith('/actions/workflows/ci-quality.yml/runs') && url.searchParams.get('event')==='push') {
-      assert.equal(url.searchParams.get('branch'),'main');
-      assert.equal(url.searchParams.get('created'),'<='+run.created_at);
-      return {total_count:history.length,workflow_runs:history};
-    }
-    if(endpoint.endsWith('/git/trees/'+historicalPolicy)) return {truncated:false,tree:[]};
     if(endpoint.includes('/actions/workflows/ci-quality.yml/runs?'))
       return {total_count:listed.length,workflow_runs:listed};
     if(endpoint.endsWith('/actions/runs/102/attempts/1/jobs?per_page=100'))
@@ -99,8 +87,6 @@ assert.equal(verified.next.transitions.at(-1).target_sha,sha);
 assert.equal(verified.next.transitions.at(-1).attempt,1);
 assert.equal((await plan({state:verified.next,expectedVersion:verified.next.version})).status,'pending');
 for(const overrides of [
-  {history:[]},
-  {history:[{...mainPush,head_branch:'staging'}]},
   {listed:[{...run,pull_requests:[]}]},
   {listed:[{...run,pull_requests:[{...run.pull_requests[0],number:prNumber+1}]}]},
   {listed:[{...run,head_sha:'2'.repeat(40)}]},

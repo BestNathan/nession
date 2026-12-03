@@ -18426,7 +18426,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 387,
+      "line": 351,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -18435,7 +18435,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 427,
+      "line": 391,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -18921,7 +18921,7 @@
     },
     {
       "file": "scripts/ci-trigger-scope-selftest.mjs",
-      "line": 112,
+      "line": 107,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -18975,74 +18975,74 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 11,
+      "line": 32,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
-      "reference": "const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-router-'));",
+      "reference": "const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-gate-router-'));",
       "replacement": "private mktemp/tooling root"
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 19,
-      "kind": "process-spawn",
-      "effect": "execute",
-      "disposition": "tooling-owned-root",
-      "reference": "const git = (...args) => execFileSync('git', args, {cwd: repo, env, encoding: 'utf8'}).trim();",
-      "replacement": "private mktemp/tooling root"
-    },
-    {
-      "file": "scripts/gate-router-selftest.mjs",
-      "line": 27,
+      "line": 51,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
-      "reference": "fs.rmSync(capture, {force: true});",
+      "reference": "fs.rmSync(capture, { force: true });",
       "replacement": "private mktemp/tooling root"
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 60,
-      "kind": "process-spawn",
-      "effect": "execute",
-      "disposition": "tooling-owned-root",
-      "reference": "execFileSync('git', ['-C', process.env.FIXTURE_PUSH_REPO, 'update-ref', process.env.FIXTURE_MOVE_REF, process.env.FIXTURE_NEW_OBJECT]);",
-      "replacement": "private mktemp/tooling root"
-    },
-    {
-      "file": "scripts/gate-router-selftest.mjs",
-      "line": 63,
-      "kind": "process-spawn",
-      "effect": "execute",
-      "disposition": "tooling-owned-root",
-      "reference": "execFileSync('git', ['update-index', '--force-remove', 'fixture-marker']);",
-      "replacement": "private mktemp/tooling root"
-    },
-    {
-      "file": "scripts/gate-router-selftest.mjs",
-      "line": 66,
-      "kind": "process-spawn",
-      "effect": "execute",
-      "disposition": "tooling-owned-root",
-      "reference": "cwd: process.cwd(), head: execFileSync('git', ['rev-parse', 'HEAD'], {encoding:'utf8'}).trim(),",
-      "replacement": "private mktemp/tooling root"
-    },
-    {
-      "file": "scripts/gate-router-selftest.mjs",
-      "line": 234,
+      "line": 138,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
-      "reference": "fs.rmSync(temp, {recursive:true, force:true});",
+      "reference": "fs.rmSync(dir, { recursive: true, force: true });",
       "replacement": "private mktemp/tooling root"
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 237,
-      "kind": "process-spawn",
-      "effect": "execute",
+      "line": 147,
+      "kind": "delete",
+      "effect": "delete",
       "disposition": "tooling-owned-root",
-      "reference": "execFileSync(process.execPath, [path.join(root, 'scripts/gate-staged-snapshot-selftest.mjs')], {",
+      "reference": "} finally { fs.rmSync(dir, { recursive: true, force: true }); }",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/gate-router-selftest.mjs",
+      "line": 156,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "tooling-owned-root",
+      "reference": "} finally { fs.rmSync(dir, { recursive: true, force: true }); }",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/gate-router-selftest.mjs",
+      "line": 175,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "tooling-owned-root",
+      "reference": "} finally { fs.rmSync(dir, { recursive: true, force: true }); }",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/gate-router-selftest.mjs",
+      "line": 192,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "tooling-owned-root",
+      "reference": "fs.rmSync(capture, { force: true });",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/gate-router-selftest.mjs",
+      "line": 268,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "tooling-owned-root",
+      "reference": "fs.rmSync(dir, { recursive: true, force: true });",
       "replacement": "private mktemp/tooling root"
     },
     {
@@ -19056,7 +19056,7 @@
     },
     {
       "file": "scripts/gate-staged-snapshot-selftest.mjs",
-      "line": 92,
+      "line": 89,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -19065,7 +19065,7 @@
     },
     {
       "file": "scripts/gate-staged-snapshot-selftest.mjs",
-      "line": 122,
+      "line": 119,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -19074,7 +19074,7 @@
     },
     {
       "file": "scripts/gate-staged-snapshot-selftest.mjs",
-      "line": 184,
+      "line": 181,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -19515,7 +19515,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/quality-reconcile-selftest.mjs",
-      "line": 120,
+      "line": 106,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -19524,7 +19524,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/quality-reconcile-selftest.mjs",
-      "line": 130,
+      "line": 116,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -19533,7 +19533,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/quality-reconcile-selftest.mjs",
-      "line": 222,
+      "line": 208,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -19542,7 +19542,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/quality-reconcile-selftest.mjs",
-      "line": 234,
+      "line": 220,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
