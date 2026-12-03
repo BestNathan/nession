@@ -20,6 +20,9 @@ import {collectToolchain4241} from './acceptance-toolchain-4241-evidence.mjs';
 import {invalidatedConvergenceWriter4059Row,collectConvergenceWriter4059,
   validConvergenceWriterReceipt} from './acceptance-convergence-writer-4137.mjs';
 
+import { intakePredicate, protectIntakeProjection } from './acceptance-intake-predicates.mjs';
+import { readFullFailureIntake, readClassifierReplay } from './evidence/full-failure-intake.mjs';
+
 const SHA = /^[0-9a-f]{40}$/i;
 const TRUSTED_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
 
@@ -72,6 +75,8 @@ export function decideIssueClosure(issue, associatedPrs, options = {}) {
         'convergence-writer operation receipt (#4137)' };
     }
   }
+  const intake = intakeClosureLocators(issue);
+  if (!intake.qualified) return {action:'pending',reason:intake.reason};
   if (!Array.isArray(associatedPrs) || associatedPrs.length === 0) {
     return { action: 'pending', reason: 'no verified implementation PR association' };
   }
@@ -523,6 +528,54 @@ export async function qualifyConvergenceWriter4059Closure(repository, issue, tok
     : { qualified: false,
       reason: 'no authenticated convergence-writer operation receipt at SC-02 source (#4137)' };
 }
+
+/** Only criterion-scoped projection citations are locators; the lifecycle
+ * independently reauthenticates the source before either closure path. */
+export function intakeClosureLocators(issue) {
+  const success=parseSuccessCriteria(extractSection(issue.body,'Success Criteria'));
+  const report=parseAcceptanceReport(extractSection(issue.body,'Acceptance Report'));
+  const plan=validateAcceptancePlan(issue.body,success.criteria.keys(),report.rows);
+  const locators=[];
+  for (const criterion of success.criteria.values()) {
+    const row=report.rows.get(criterion.id);
+    const contract={...criterion,...plan.plan?.get(criterion.id)};
+    const predicate=intakePredicate(contract);
+    if (!predicate || row?.stage!=='post-merge') continue;
+    const text=String(row.evidence??'');
+    const ref=/^run [1-9][0-9]*; ref ([a-f0-9]{40}); source agent(?:-[a-z0-9-]+)?;/.exec(text);
+    const tag=predicate==='full-intake-admission-replay'?'trusted-classifier-replay':'trusted-live-intake';
+    const loc=new RegExp('(?:^|; )'+tag+': consumer run ([1-9][0-9]*) attempt ([1-9][0-9]*);').exec(text);
+    if (row.result!=='Pass' || !ref || !loc || !loc.slice(1).every(n=>Number.isSafeInteger(Number(n))))
+      return {qualified:false,reason:criterion.id+' lacks an authenticated '+predicate+' projection citation'};
+    locators.push({contract,predicate,sha:ref[1],id:Number(loc[1]),attempt:Number(loc[2]),text,tag});
+  }
+  return {qualified:true,locators};
+}
+export async function qualifyIntakeClosure(repository,issue,token,request=githubRequest,getLog=null) {
+  const parsed=intakeClosureLocators(issue);
+  if (!parsed.qualified) return parsed;
+  const getText=getLog??(async path=>{
+    const response=await fetch('https://api.github.com'+path,{headers:{
+      Accept:'application/vnd.github+json',Authorization:'Bearer '+token,
+      'X-GitHub-Api-Version':'2022-11-28','User-Agent':'nession-issue-lifecycle'}});
+    if (!response.ok) throw Error('Intake job log unavailable: '+response.status);
+    const log=await response.text();
+    if (log.length>1048576) throw Error('Intake log exceeds bound');
+    return log;
+  });
+  for (const l of parsed.locators) {
+    try {
+      const read=l.predicate==='full-intake-admission-replay'?readClassifierReplay:readFullFailureIntake;
+      const receipt=await read(repository,l.sha,l.id,l.attempt,{getJson:p=>request(p,{token}),getText});
+      const verified=protectIntakeProjection(l.contract,{result:'Pass'},l.sha,receipt,receipt);
+      const citation=verified.evidence?.[0];
+      if (verified.result!=='Pass' || citation?.type!==l.tag || !l.text.includes(l.tag+': '+citation.value+';'))
+        return {qualified:false,reason:l.contract.id+' Intake citation disagrees with authenticated source'};
+    } catch (error) {return {qualified:false,reason:l.contract.id+' Intake source unavailable: '+error.message};}
+  }
+  return {qualified:true};
+}
+
 function repoParts(repository) {
   const match = /^([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)$/.exec(repository || '');
   if (!match) throw Error('invalid GITHUB_REPOSITORY');
@@ -1021,6 +1074,8 @@ export async function assessNativeCompletedIssueSource(repository, number, token
       return {qualified:false,reason:'convergence writer: '+writer.reason};
     }
   }
+  const intake = await qualifyIntakeClosure(repository,issue,token,request);
+  if (!intake.qualified) return {qualified:false,reason:intake.reason};
   return {qualified:true,reason:'merged source and Quality verified'};
 }
 
@@ -1080,6 +1135,8 @@ async function reconcileIssue(repository, number, token, { includePr = null,
         prs:prs.map(pr => pr.number)};
     }
   }
+  const intake = await qualifyIntakeClosure(repository,issue,token,request);
+  if (!intake.qualified) return {action:'pending',reason:intake.reason,prs:prs.map(pr=>pr.number)};
   // Re-read before mutation: a later Issue edit or reopen must not be raced by
   // a stale evaluation. GitHub's Issues API has no compare-and-set PATCH.
   const fresh = await request(prefix + '/issues/' + number, { token });
@@ -1290,6 +1347,17 @@ async function handleManual(event, repository, actor, token, request = githubReq
 }
 
 async function selfTest() {
+  const intakeSha='5758f9340517b1c91e4e77f650dd5e8707a7af06';
+  const intakeIssue={number:4042,state:'open',labels:[{name:'bug'}],body:[
+    '## Success Criteria','- [x] SC-05: Downstream failure intake distinguishes admission-only failure/no candidate artifact from test assertion failures',
+    '## Acceptance Report','| Criterion | Stage | Result | Evidence |','|---|---|---|---|',
+    '| SC-05 | post-merge | Pass | run 46607729947; ref '+intakeSha+'; source agent-qwen; workflow: run 46599044465 success |'
+  ].join('\n')};
+  assert.equal(decideIssueClosure(intakeIssue,[{number:1,merged_at:'now',base:{ref:'main'}}]).action,'pending');
+  const forged={...intakeIssue,body:intakeIssue.body.replace('workflow: run 46599044465 success','trusted-live-intake: consumer run 46607686845 attempt 1; fabricated')};
+  assert.equal(intakeClosureLocators(forged).qualified,true);
+  assert.equal((await qualifyIntakeClosure('BestNathan/nession',forged,'fixture',async()=>{throw Error('skipped or unrelated source')})).qualified,false);
+
   // Fixture runs are not a manual workflow dispatch. A rerun's ambient
   // GITHUB_RUN_ATTEMPT=2 must not change deterministic mock expectations,
   // while handleManual still rejects real manual retries.

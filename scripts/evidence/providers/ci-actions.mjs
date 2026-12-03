@@ -7,7 +7,7 @@ import { bindingsFor } from '../bindings.mjs';
 import { executeBindings } from '../codecs.mjs';
 import { sourceContext } from '../source-context.mjs';
 import { computeReuseComparison } from '../../acceptance-ci-evidence.mjs';
-import { collectFullFailureIntakeFacts } from '../../acceptance-full-failure-intake-proof.mjs';
+import { collectFullFailureIntakeFacts } from '../full-failure-intake.mjs';
 import {
   appendBindingEvidence,
   providerResult,
