@@ -51,10 +51,12 @@ export function datesBetween(from, to, now = Date.now()) {
   return Array.from({ length: count }, (_, i) => new Date(first.start + 8 * 3_600_000 + i * DAY).toISOString().slice(0, 10));
 }
 
-export function collectRange({ cwd, head, from, to, now = Date.now(), inventoryCollector, semanticCollector = null, semanticIdentity = null }) {
+export function collectRange({ cwd, head, from, to, onlyDates = null, now = Date.now(), inventoryCollector, semanticCollector = null, semanticIdentity = null }) {
   if (typeof inventoryCollector !== 'function') throw Error('inventory collector required');
   if (Boolean(semanticCollector) !== Boolean(semanticIdentity)) throw Error('semantic collector and identity must be supplied together');
-  const dates = datesBetween(from, to, now);
+  const range = datesBetween(from, to, now);
+  if (onlyDates !== null && (!Array.isArray(onlyDates) || !onlyDates.length || new Set(onlyDates).size !== onlyDates.length || onlyDates.some(d => !range.includes(d)))) throw Error('invalid selected dates');
+  const dates = onlyDates === null ? range : range.filter(d => onlyDates.includes(d));
   const chain = mainline(cwd, head);
   const cache = new Map(), semanticCache = new Map();
   let previous = null;
