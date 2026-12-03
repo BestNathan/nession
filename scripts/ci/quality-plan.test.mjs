@@ -187,3 +187,47 @@ test('failed scope exits nonzero and emits complete parseable outputs for skippe
   assert.deepEqual(JSON.parse(lines.bootstrap),{});
   assert.deepEqual(JSON.parse(lines.matrix),{include:[]});
 });
+
+test('owner review needs a first-attempt protected dispatch and binds the sealed proposal to an independent job',async()=>{
+  const {ownerDispatch,reviewRequest,reviewedPreflight}=await import('./quality-plan-review.mjs');
+  const {digest}=await import('../../gates/lib/impact.mjs');
+  const name='BestNathan/nession',control='1'.repeat(40),policy='2'.repeat(40);
+  const owner={id:42,login:'BestNathan'};
+  const repo={full_name:name,id:7,owner};
+  const env={GITHUB_REPOSITORY:name,GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:'refs/heads/main',
+    GITHUB_REF_PROTECTED:'true',GITHUB_RUN_ATTEMPT:'1',GITHUB_ACTOR:owner.login,
+    GITHUB_TRIGGERING_ACTOR:owner.login,GITHUB_ACTOR_ID:'42'};
+  const event={repository:repo,sender:owner};
+  assert.equal(ownerDispatch(env,event,repo),42);
+  for (const patch of [{GITHUB_ACTOR_ID:'41'},{GITHUB_RUN_ATTEMPT:'2'},{GITHUB_REF:'refs/heads/candidate'},
+    {GITHUB_TRIGGERING_ACTOR:'another'},{GITHUB_REF_PROTECTED:'false'}]) {
+    assert.throws(()=>ownerDispatch({...env,...patch},event,repo));
+  }
+  const manifest=revision=>({revision,manifestDigest:digest({revision})});
+  const report={schemaVersion:1,baseline:manifest(control),candidate:manifest(policy),blockers:[]};
+  const request=reviewRequest({operation:'recover',policy,source:policy,active:control,control,
+    manifest:report.candidate.manifestDigest,preflightRun:'123',preflightAttempt:'1'});
+  assert.throws(()=>reviewRequest({...request,policy:'main'}));
+  assert.throws(()=>reviewRequest({...request,operation:'force'}));
+  const run={id:123,run_attempt:1,repository:repo,head_repository:repo,path:'.github/workflows/ci-quality-policy-preflight.yml',
+    event:'workflow_dispatch',head_branch:'main',head_sha:control,status:'completed',conclusion:'success'};
+  const job={id:45,run_id:123,run_attempt:1,head_sha:control,name:'inspect',status:'completed',conclusion:'success',
+    started_at:'2026-01-01T00:00:01Z',completed_at:'2026-01-01T00:00:03Z',
+    steps:['Validate immutable revisions','Inspect policy components and obligations','Preserve exact revision comparison']
+      .map(name=>({name,status:'completed',conclusion:'success'}))};
+  const artifact={id:5,name:'quality-preflight-123-1',expired:false,size_in_bytes:300,
+    digest:'sha256:'+'e'.repeat(64),workflow_run:{id:123,head_sha:control},created_at:'2026-01-01T00:00:02Z'};
+  const get=async route=>{
+    if (route.endsWith('/attempts/1')) return run;
+    if (route.includes('/jobs?')) return {total_count:1,jobs:[job]};
+    if (route.includes('/artifacts?')) return {total_count:1,artifacts:[artifact]};
+    if (route.endsWith('/git/commits/'+policy)) return {sha:policy};
+    if (route.includes('/compare/')) return {merge_base_commit:{sha:control}};
+    throw Error('unexpected fixture route '+route);
+  };
+  assert.equal((await reviewedPreflight(request,get,()=>report)).artifact,5);
+  await assert.rejects(reviewedPreflight({...request,manifest:'f'.repeat(64)},get,()=>report));
+  await assert.rejects(reviewedPreflight(request,get,()=>({...report,blockers:[{reason:'removed-gate'}]})));
+  job.steps.pop();
+  await assert.rejects(reviewedPreflight(request,get,()=>report),/Preserve exact revision comparison/);
+});
