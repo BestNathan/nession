@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_failure_admission_state",
+  "fingerprint": "e2e1:2443a4110a7a66a6b7d5362c90b60e1c42dfe4616089d58d90ba8b57c406d51c",
+  "version": 4,
+  "epoch": 1,
+  "status": "in_flight",
+  "analysis_id": "2443a4110a7a66a6b7d5362c90b60e1c42dfe4616089d58d90ba8b57c406d51c:1",
+  "lease_expires_at": "2026-12-03T20:46:40.156Z",
+  "dispatch_intent": {
+    "id": "2443a4110a7a66a6b7d5362c90b60e1c42dfe4616089d58d90ba8b57c406d51c:1",
+    "status": "committed",
+    "attempts": 1,
+    "last_attempt": {
+      "at": "2026-12-02T18:18:09.842Z",
+      "wake_run_id": 46938033665,
+      "wake_attempt": 1,
+      "mode": "wake",
+      "reason": "intake claim"
+    },
+    "run_id": 46938224432,
+    "run_attempt": 1
+  },
+  "bug_issue": null,
+  "first_source": {
+    "run_id": 40801551641,
+    "run_attempt": 1,
+    "target_sha": "1f58bec37ad568b01bbd2091d8278f7556c4be3e"
+  },
+  "latest_observation": {
+    "run_id": 40801551641,
+    "run_attempt": 1,
+    "target_sha": "1f58bec37ad568b01bbd2091d8278f7556c4be3e"
+  },
+  "prior_bug_issue": null,
+  "dispatch_run": {
+    "run_id": 46938224432,
+    "run_attempt": 1
+  },
+  "last_decision": {
+    "action": "DISPATCH_COMMITTED",
+    "reason": "downstream run identity observed",
+    "at": "2026-12-03T19:46:40.156Z",
+    "by": "wake",
+    "wake_run_id": 47188552305,
+    "wake_attempt": 1,
+    "run_id": 46938224432,
+    "run_attempt": 1
+  }
+}
