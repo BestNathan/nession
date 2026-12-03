@@ -3,6 +3,7 @@ import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeProjection, validateProjection } from './project.mjs';
 import { loadRepositoryAnalytics } from './repository-analytics.mjs';
+import {splitAnalytics} from './analytics-shards.mjs';
 import { loadKnowledge, validatePublicKnowledge } from './knowledge-project.mjs';
 import {loadDocuments,projectProtocolSchema,validPublicDocuments}
   from './documents-project.mjs';
@@ -359,8 +360,9 @@ const acceptanceE2E=await loadPinnedE2E({root:acceptance,expectedSha:acceptanceS
   workflowRuns:scopedE2ERuns?.runs??null,
   runWindowTruncated:scopedE2ERuns?.truncated??false,at:generatedAt});
 const refs=Object.fromEntries(['metrics','acceptance-results','task-results','agent-store'].map((name,index)=>[name,allRefs[index]]));
+const analytics=splitAnalytics(loadRepositoryAnalytics(metrics,process.env.METRICS_SHA),process.env.METRICS_SHA);
 const result=validateProjection(makeProjection({
-  repository,repositoryAnalytics:loadRepositoryAnalytics(metrics,process.env.METRICS_SHA),agent,registry,issues,pulls,workflowRuns,issueTimelines,prReviews,
+  repository,repositoryAnalyticsIndex:analytics.index,agent,registry,issues,pulls,workflowRuns,issueTimelines,prReviews,
   issueRunSource,acceptanceE2E,agentStoreSource,agentResultObservations,
   lineageEvidence,refs,storeMeta,
   meta:{ generated_at:generatedAt,main_sha:process.env.SOURCE_MAIN_SHA,metrics_sha:process.env.METRICS_SHA,
@@ -375,6 +377,7 @@ const workflowGraph=projectWorkflowGraph(Object.fromEntries(yamlFiles),
   generatedAt);
 await mkdir(join(out,'data'),{recursive:true});
 await writeFile(join(out,'data/site.json'),JSON.stringify(result,null,2)+'\n',{mode:0o644});
+for(const [file,bytes] of analytics.files)await writeFile(join(out,file),bytes,{mode:0o644});
 await writeFile(join(out,'data/workflows.json'),JSON.stringify(workflowGraph,null,2)+'\n',{mode:0o644});
 await writeFile(join(out,'data/knowledge.json'),JSON.stringify(knowledge,null,2)+'\n',{mode:0o644});
 await writeFile(join(out,'data/documents.json'),JSON.stringify(documents,null,2)+'\n',{mode:0o644});
