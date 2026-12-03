@@ -77,6 +77,7 @@ export const CATALOG = [
   ['metrics-agent-telemetry', 'metrics-ingest.yml', 'Metrics Ingest', 'metrics-agent-telemetry.yml', 'Metrics / Agent Telemetry Ingest', 'metrics'],
   ['metrics-replay-request', 'metrics-replay-request.yml', 'Metrics / Replay Request', 'metrics-replay-request.yml', 'Metrics / Replay Request', 'metrics'],
   ['metrics-repository', 'repo-metrics.yml', 'Repository Metrics', 'metrics-repository.yml', 'Metrics / Repository Health', 'metrics'],
+  ['metrics-repository-analytics', 'metrics-repository-analytics.yml', 'Metrics / Repository Analytics', 'metrics-repository-analytics.yml', 'Metrics / Repository Analytics', 'metrics'],
   ['release-staging', 'staging.yml', 'Staging', 'release-staging.yml', 'Release / Staging Artifacts', 'delivery'],
   ['release-staging-convergence', 'release-staging-convergence.yml', 'Release / Staging Convergence', 'release-staging-convergence.yml', 'Release / Staging Convergence', 'delivery'],
   ['release-production', 'release.yml', 'Release', 'release-production.yml', 'Release / Production', 'delivery'],

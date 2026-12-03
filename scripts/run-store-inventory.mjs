@@ -43,6 +43,47 @@ export function findDirectGitPushes(workflow){
   }
   return pushes;
 }
+
+function verifyAnalyticsWorkflow(body) {
+  const trigger=body.split(/^permissions:\s*$/m)[0];
+  if(!/^on:\s*\n  schedule:\s*\n    - cron: '31 \*\/4 \* \* \*'\s*$/m.test(trigger) ||
+     [...trigger.matchAll(/^  ([a-z_]+):/gm)].map(x=>x[1]).join(',')!=='schedule')
+    fail('analytics writer must be schedule-only');
+  if(!/^permissions:\s*\n  contents: read\s*\n\njobs:/m.test(body)||/^concurrency:/m.test(body))
+    fail('analytics writer must be read-only by default and job-scoped');
+  const jobs=body.split(/^jobs:\s*$/m)[1]??'';
+  if([...jobs.matchAll(/^  ([a-z-]+):\s*$/gm)].map(x=>x[1]).join(',')!=='collect,publish')
+    fail('analytics writer job inventory drift');
+  const collect=jobs.split(/^  publish:\s*$/m)[0],publish=jobs.split(/^  publish:\s*$/m)[1]??'';
+  const guard="github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' && github.event_name == 'schedule'";
+  if(!collect.includes('    if: '+guard+'\n')||
+     !publish.includes('    if: '+guard+" && needs.collect.result == 'success' && needs.collect.outputs.prepared == 'true'\n")||
+     !publish.includes('    needs: collect\n'))
+    fail('analytics writer source or dependency guard drift');
+  if(!/^    permissions:\s*\n      contents: read\s*$/m.test(collect)||
+     !/^    permissions:\s*\n      contents: write\s*$/m.test(publish)||
+     [collect,publish].some(job=>(job.match(/^    permissions:/gm)||[]).length!==1)||
+     /secrets\.|contents:\s*write|create-github-app-token|run-store-cas-push/.test(collect))
+    fail('analytics collector must not hold writer credentials');
+  if(!/^    concurrency:\s*\n      group: metrics-writer\s*\n      cancel-in-progress: false\s*$/m.test(publish)||
+     !collect.includes('npm ci --ignore-scripts --prefix scripts/repository-analytics/parser-deps')||
+     !collect.includes('node --test scripts/repository-analytics/native-parser-check.mjs')||
+     !collect.includes('node scripts/repository-analytics/reconcile.mjs')||
+     !publish.includes('node scripts/repository-analytics/stage.mjs')||
+     !publish.includes('run-store-integrity.mjs" staged metrics')||
+     !publish.includes('run-store-receipt-verify.mjs')||
+     /npm (?:ci|install)|node .*native-parser-check/.test(publish))
+    fail('analytics publication validation or isolation contract drift');
+  const stage=publish.indexOf('node scripts/repository-analytics/stage.mjs'),audit=publish.indexOf('run-store-integrity.mjs" staged metrics'),token=publish.indexOf('actions/create-github-app-token@'),cas=publish.indexOf('run-store-cas-push.mjs'),receipt=publish.indexOf('run-store-receipt-verify.mjs');
+  if(!(stage<audit&&audit<token&&token<cas&&cas<receipt))fail('analytics publisher must validate before credentials and verify after CAS');
+  for(const job of [collect,publish]){
+    if((job.match(/ref: \$\{\{ github.sha }}/g)||[]).length!==1||
+       (job.match(/ref: metrics/g)||[]).length!==1||
+       (job.match(/actions\/checkout@v4/g)||[]).length!==2)
+      fail('analytics writer checkout identity drift');
+  }
+}
+
 export function checkInventory(manifest,workflows){
   if(manifest?.schema_version!==1||manifest.kind!=='run_store_writer_inventory'||
      manifest.repository!==REPO||!Array.isArray(manifest.stores))
@@ -401,13 +442,14 @@ export function checkInventory(manifest,workflows){
          /^  workflow_dispatch:\s*$/m.test(triggers)||
          (/^  repository_dispatch:\s*$/m.test(triggers)&&!reviewerWake&&!caseIngestWake))
         fail('untrusted manual dispatch/trigger on privileged Store writer: '+writer.workflow);
-      const trustedSource=writer.workflow==='.github/workflows/metrics-repository.yml'
+      const trustedSource=(writer.workflow==='.github/workflows/metrics-repository.yml'||writer.workflow==='.github/workflows/metrics-repository-analytics.yml')
         ? body.includes('ref: ${{ github.sha }}')&&
           body.includes("github.ref == 'refs/heads/main'")
         : writer.workflow==='.github/workflows/metrics-agent-telemetry.yml'
           ? metricsWriterJob.includes('ref: main') : body.includes('ref: main');
       if(!trustedSource)
         fail('privileged Store writer must checkout trusted main without persisted credentials: '+writer.workflow);
+      if(writer.workflow==='.github/workflows/metrics-repository-analytics.yml')verifyAnalyticsWorkflow(body);
       if(writer.workflow==='.github/workflows/metrics-repository.yml'){
         const request=workflows.get('.github/workflows/metrics-replay-request.yml');
         // The manual workflow can execute at an attacker-selected ref, so it
@@ -542,7 +584,7 @@ function selfTest(){
     {...trusted,GITHUB_EVENT_NAME:'push',GITHUB_REPOSITORY:'attacker/fork'},
     {...trusted,GITHUB_EVENT_NAME:'push',GITHUB_SHA:'main'},
   ]) assert.throws(()=>assertTrustedLiveContext(invalid),/trusted main/);
-  assert.equal(success.writers,15);
+  assert.equal(success.writers,16);
   const missingPathPolicy=JSON.parse(JSON.stringify(manifest));
   delete missingPathPolicy.stores[0].path_policy;
   assert.throws(()=>checkInventory(missingPathPolicy,sources),/path-policy inventory drift/);

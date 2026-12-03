@@ -1,0 +1,184 @@
+name: Metrics / Repository Analytics
+
+# Only the default branch scheduler is authorized. No branch-selectable
+# manual trigger, workflow_run payload, or PR source is admitted.
+on:
+  schedule:
+    - cron: '31 */4 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  collect:
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' && github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+    outputs:
+      prepared: ${{ steps.prepare.outputs.prepared }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: metrics
+          path: metrics-store
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install locked parser dependencies without lifecycle scripts
+        run: npm ci --ignore-scripts --prefix scripts/repository-analytics/parser-deps
+      - name: Verify native grammar and collector fixtures
+        run: |
+          ./gates/run repo-metrics-selftest
+          node --test scripts/repository-analytics/native-parser-check.mjs
+      - name: Isolated performance and determinism benchmark
+        run: |
+          set -euo pipefail
+          # The benchmark day is deterministic for the source SHA, never the
+          # workflow clock: the committer day in the records timezone minus one.
+          day="$(TZ=Asia/Shanghai git show -s --format=%cd --date=format:%Y-%m-%d "$GITHUB_SHA")"
+          bench_to="$(date -u -d "$day -1 day" +%F)"
+          node scripts/repository-analytics/benchmark.mjs \
+            --repo "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" \
+            --parser-dir "$GITHUB_WORKSPACE/scripts/repository-analytics/parser-deps" \
+            --to "$bench_to" --runs 3 \
+            --scenarios cold-full-stock,warm-full-stock,cold-day,warm-day,cold-7day \
+            --out "$RUNNER_TEMP/repository-analytics-benchmark.json"
+      - name: Preserve benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: repository-analytics-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/repository-analytics-benchmark.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Prepare missing closed days from pinned Git objects
+        id: prepare
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          store_sha="$(git -C metrics-store rev-parse HEAD)"
+          node scripts/repository-analytics/reconcile.mjs \
+            "$GITHUB_WORKSPACE" "$GITHUB_SHA" "$GITHUB_WORKSPACE/metrics-store" "$store_sha" \
+            "$RUNNER_TEMP/analytics-candidates" "$GITHUB_WORKSPACE/scripts/repository-analytics/parser-deps" \
+            "$RUNNER_TEMP/analytics-facts.sqlite" \
+            > "$RUNNER_TEMP/analytics-summary.json"
+          cat "$RUNNER_TEMP/analytics-summary.json" >> "$GITHUB_STEP_SUMMARY"
+          jq -e '.series == "semantic-history-preview-v2" and (.prepared | type == "number" and . >= 0 and . <= 7)' "$RUNNER_TEMP/analytics-summary.json"
+          if [[ "$(jq -r .prepared "$RUNNER_TEMP/analytics-summary.json")" == 0 ]]; then
+            echo "prepared=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "prepared=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Upload validated data-only candidates
+        if: steps.prepare.outputs.prepared == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: repository-analytics-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/analytics-candidates/*.json
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: collect
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' && github.event_name == 'schedule' && needs.collect.result == 'success' && needs.collect.outputs.prepared == 'true'
+    concurrency:
+      group: metrics-writer
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/checkout@v4
+        with:
+          ref: metrics
+          path: metrics-store
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: repository-analytics-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/analytics-candidates
+      - name: Validate and stage immutable daily records before minting credentials
+        id: stage
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          node scripts/repository-analytics/stage.mjs \
+            "$RUNNER_TEMP/analytics-candidates" "$GITHUB_WORKSPACE/metrics-store" semantic-history-preview-v2
+          node "${GITHUB_WORKSPACE}/scripts/run-store-integrity.mjs" staged metrics "${GITHUB_WORKSPACE}/metrics-store"
+          cd metrics-store
+          if git diff --cached --quiet; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "metrics: append daily repository analytics"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Mint scoped App token for orphan Run Store updates
+        if: (vars.RUN_STORE_WRITER_MODE == '' || vars.RUN_STORE_WRITER_MODE == 'app') && steps.stage.outputs.changed == 'true'
+        id: store_app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.RUN_STORE_WRITER_APP_ID }}
+          private-key: ${{ secrets.RUN_STORE_WRITER_APP_PRIVATE_KEY }}
+          repositories: nession
+          permission-contents: write
+      - name: Reject unrecognized writer mode or unavailable App token
+        if: steps.stage.outputs.changed == 'true'
+        env:
+          WRITER_MODE: ${{ vars.RUN_STORE_WRITER_MODE }}
+          APP_TOKEN: ${{ steps.store_app.outputs.token }}
+        run: |
+          set -euo pipefail
+          case "$WRITER_MODE" in
+            legacy) ;;
+            ''|app) [[ -n "$APP_TOKEN" ]] || { echo "::error::No App token; refuse legacy fallback" >&2; exit 1; } ;;
+            *) echo "::error::Unsupported RUN_STORE_WRITER_MODE" >&2; exit 1 ;;
+          esac
+      - name: Publish only validated immutable daily records
+        if: steps.stage.outputs.changed == 'true'
+        env:
+          STORE_PUSH_TOKEN: ${{ vars.RUN_STORE_WRITER_MODE == 'legacy' && secrets.GITHUB_TOKEN || steps.store_app.outputs.token }}
+        run: |
+          set -euo pipefail
+          cd metrics-store
+          trap 'git remote set-url origin "https://github.com/${GITHUB_REPOSITORY}.git"' EXIT
+          git remote set-url origin "https://x-access-token:${STORE_PUSH_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          node "${GITHUB_WORKSPACE}/scripts/run-store-cas-push.mjs" metrics "${GITHUB_WORKSPACE}/metrics-store"
+      - name: Verify exact persisted record bytes
+        if: steps.stage.outputs.changed == 'true'
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          receipts=("$RUNNER_TEMP"/run-store-receipts/*.json)
+          (( ${#receipts[@]} > 0 ))
+          for file in "${receipts[@]}"; do
+            node scripts/run-store-receipt-verify.mjs "$file" "$GITHUB_WORKSPACE/metrics-store" metrics
+          done
+      - name: Preserve Run Store post-commit receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: run-store-receipt-${{ github.run_id }}-${{ github.run_attempt }}-repository-analytics
+          path: ${{ runner.temp }}/run-store-receipts
+          if-no-files-found: ignore
+          retention-days: 14
