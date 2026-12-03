@@ -31,6 +31,9 @@ incremental = true
 debug = 0                          # test binaries: zero debug info, fastest compile
 opt-level = 0
 
+[profile.test.package.nession-common]
+debug = "line-tables-only"
+
 [workspace.dependencies]
 tokio = { version = "1.35", features = ["full"] }
 # The Server/Agent HTTP ingress and WebSocket Upgrade owner (#3439). The hosts

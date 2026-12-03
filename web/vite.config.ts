@@ -93,6 +93,7 @@ export default defineConfig(({ mode }) => {
         extends: true,
         test: {
           name: 'unit',
+          logHeapUsage: true,
           include: ['src/**/__tests__/unit/**/*.test.{ts,tsx}'],
           environment: 'node',
           css: false,
