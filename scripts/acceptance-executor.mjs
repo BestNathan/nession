@@ -31,6 +31,8 @@ import {
   formatCollectionDiagnostics,
 } from './evidence/index.mjs';
 import { githubGet, githubJobLog } from './acceptance-ci-evidence.mjs';
+import { enforceAdmissionIntakeProof, protectIntakeProjection, eligibleIntakeReceipt, intakePredicate, selfTestFullFailureIntakeProof } from './acceptance-intake-predicates.mjs';
+import { readFullFailureIntake, readClassifierReplay } from './evidence/full-failure-intake.mjs';
 import {enforceConvergenceWriter4059,mayProjectConvergenceWriter4059,
   enforceNativeConvergenceAdmission4477,mayProjectNativeConvergenceAdmission4477,
   invalidatedConvergenceWriter4059Row}
@@ -139,6 +141,7 @@ export function buildAcceptanceContext(issue, stage, options = {}) {
         criterion: criterion.id,
         text: criterion.text,
         stage: canonicalAcceptanceStage(row.stage),
+        ...(contract.plan?.get(criterion.id)?.evidence_predicate ? {evidence_predicate: contract.plan.get(criterion.id).evidence_predicate, evidence_source_run:contract.plan.get(criterion.id).evidence_source_run, evidence_source_attempt:contract.plan.get(criterion.id).evidence_source_attempt} : {}),
         current_result: row.result,
         current_evidence: row.evidence,
       };
@@ -856,7 +859,10 @@ export function applyAcceptanceResultToBody(body, normalized, options = {}) {
     if (!row) throw new Error('unknown criterion ' + result.criterion);
     if (canonicalAcceptanceStage(row.stage) !== stage) throw new Error(result.criterion + ' belongs to ' + row.stage + ', not requested stage ' + stage);
     if (!expected.includes(result.criterion)) throw new Error('criterion ' + result.criterion + ' was not selected for this partial acceptance result');
-    resultMap.set(result.criterion, result);
+    resultMap.set(result.criterion, stage === 'post-merge'
+      ? protectIntakeProjection({...contract.criteria.get(result.criterion), ...contract.plan?.get(result.criterion)}, result, normalized.target_ref,
+          normalized.intake_receipts?.[result.criterion], options.intakeReadbacks?.[result.criterion])
+      : result);
   }
   const missing = expected.filter((id) => !resultMap.has(id));
   if (missing.length) throw new Error('acceptance result is missing criteria: ' + missing.join(', '));
@@ -1186,7 +1192,7 @@ function normalizeCommand(contextFile, rawFile, outFile, source) {
   // Trusted prepare-time source lineage is retained only as a locator;
   // the Issue writer re-authenticates it from independent GitHub REST.
   const frozen = {
-    ...gated,
+    ...enforceAdmissionIntakeProof(context, gated),
     ...(context.pr_quality_recovery
       ? {pr_quality_recovery: context.pr_quality_recovery} : {}),
     ...(context.pr_head_advance
@@ -1201,7 +1207,7 @@ function isSupersededRunError(error) {
   return error instanceof Error && /^SC-\d{2,} has newer acceptance run \d+; refusing stale run \d+$/.test(error.message);
 }
 
-function applyCommand(issueNumber, resultFile) {
+async function applyCommand(issueNumber, resultFile) {
   const issue = fetchIssue(issueNumber);
   // A prepared Acceptance result is not authority to rewrite an Issue that
   // the native lifecycle has already closed while this Run was in flight.
@@ -1298,6 +1304,23 @@ function applyCommand(issueNumber, resultFile) {
   // Concurrent Acceptance runs may finish out of order. Never project older
   // evidence over a newer run, but treat the superseded updater as a no-op.
   // All other contract, provenance and result validation errors still fail.
+  const intakeReadbacks = {};
+  if (stageOf(normalized.stage) === 'post-merge') {
+    const intakeContract = parseContract(issue.body);
+    for (const id of normalized.selected_criteria ?? normalized.criteria.map(c=>c.criterion)) {
+      const criterion = {...intakeContract.criteria.get(id), ...intakeContract.plan?.get(id)};
+      const predicate = intakePredicate(criterion);
+      const receipt = normalized.intake_receipts?.[id];
+      if (!eligibleIntakeReceipt(receipt,normalized.target_ref,predicate,criterion)) continue;
+      try {
+        const read = predicate === 'full-intake-admission-replay' ? readClassifierReplay : readFullFailureIntake;
+        intakeReadbacks[id] = await read(receipt.repository, normalized.target_ref,
+          receipt.consumer_run_id, receipt.consumer_run_attempt, {getJson:githubGet,getText:githubJobLog});
+      } catch (error) {
+        console.log(id+' Intake readback unavailable; criterion remains Pending: '+error.message);
+      }
+    }
+  }
   let updated;
   try {
     const conflicts = [...new Set(priorAcceptedPrRefs(issue.body, normalized))];
@@ -1308,7 +1331,7 @@ function applyCommand(issueNumber, resultFile) {
       : null;
     updated = applyAcceptanceResultToBody(issue.body, normalized,
       { prSourceSupersession: proof,
-        prSourceReplacement: replacementReadback });
+        prSourceReplacement: replacementReadback, intakeReadbacks });
   } catch (error) {
     if (isSupersededRunError(error)) {
       console.log('superseded acceptance run ' + normalized.run_id + ' for requirement #' + issueNumber + '; newer Issue evidence preserved');
@@ -1404,7 +1427,25 @@ function selfTestClosedIssueGuard() {
   assert.equal(writes, 1);
 }
 
-function selfTest() {
+async function selfTest() {
+  await selfTestFullFailureIntakeProof();
+  // Exercise the actual projector and closure gate, not just the predicate.
+  const intakeSha = '5758f9340517b1c91e4e77f650dd5e8707a7af06';
+  const intakeBody = fixtureBody()
+    .replace('failing acceptance stays unchecked', 'Downstream failure intake distinguishes admission-only failure/no candidate artifact from test assertion failures')
+    .replace('- [ ] SC-01 deterministic update works', '- [x] SC-01 deterministic update works')
+    .replace('| SC-01 | staging | Pending | implementation pending |', '| SC-01 | staging | Pass | run 99; ref abc123; source agent; fixture passed |');
+  const intakeContext = buildAcceptanceContext({number: 4042, body: intakeBody}, 'post-merge',
+    {targetRef: intakeSha, runId: 46607729947});
+  const forgedIntake = normalizeAcceptanceResult(intakeContext, {criteria:[{criterion:'SC-02',result:'Pass',
+    summary:'unrelated green publisher', evidence:[{type:'workflow',value:'run 46599044465 success; intake 46607686845 skipped'}]}]}, 'agent-qwen');
+  const projectedIntake = applyAcceptanceResultToBody(intakeBody, forgedIntake);
+  assert.match(projectedIntake, /SC-02 [|] post-merge [|] Pending [|]/);
+  assert.match(projectedIntake, /SC-01 [|] staging [|] Pass [|] run 99/);
+  assert.match(projectedIntake, /missing authenticated live admission-only Intake classification/);
+  assert.equal(validateRequirementBody(projectedIntake, {mode:'closure'}).ok, false);
+  assert.equal(enforceAdmissionIntakeProof(intakeContext, forgedIntake).criteria[0].result, 'Pending');
+
   selfTestClosedIssueGuard();
   assert.equal(selfTestPrCiTriad(), true);
   // #4231: the aggregate Quality receipt is visible to the model only for an
