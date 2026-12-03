@@ -1,0 +1,35 @@
+{
+  "schema_version": 1,
+  "kind": "agent_execution_trace",
+  "identity": {
+    "workflow_id": "agent-staging-convergence-review",
+    "github_run_id": 44985527852,
+    "github_run_attempt": 1,
+    "unique_run_name": "44985527852-1-conflict-4258",
+    "repository": "BestNathan/nession"
+  },
+  "task": {
+    "id": "conflict-4258",
+    "type": "staging-convergence-conflict-review",
+    "issue": 2953,
+    "target_sha": "83068cd43dcdcfa6fad54f973b1177ee8be766cd",
+    "pr": 4258
+  },
+  "agent": {
+    "id": "staging-convergence-reviewer",
+    "role": "analyst",
+    "provider": "claude-code",
+    "harness_sha256": null
+  },
+  "timing": {
+    "started_at": "2026-11-22T04:36:19.003Z",
+    "finished_at": "2026-11-22T04:36:19.003Z"
+  },
+  "coverage": {
+    "model": "unobserved",
+    "tools": "unobserved",
+    "skills": "unobserved",
+    "mcp": "unobserved"
+  },
+  "events": []
+}
