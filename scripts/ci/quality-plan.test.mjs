@@ -8,6 +8,7 @@ import test from 'node:test';
 import {atomicQualityPlan,qualityJobOutputs} from './quality-plan.mjs';
 import {compareBundles,inspectBundle} from './quality-plan-bundle.mjs';
 import {qualityProfiles} from './quality-scope.mjs';
+import {digest} from '../../gates/lib/impact.mjs';
 import {producerScope} from './quality-producers.mjs';
 
 const root = fileURLToPath(new URL('../../',import.meta.url));
@@ -56,6 +57,13 @@ test('exact tooling impact drives capability setup and independent artifact obli
   assert.deepEqual(JSON.parse(outputs.bootstrap),{});
   assert.deepEqual(JSON.parse(outputs.matrix),report.matrix);
   assert.equal(outputs.receipt_digest,report.reportDigest);
+  const seal=({reportDigest:unused,...payload})=>({...payload,reportDigest:digest(payload)});
+  const {web,...missingWeb}=report.flags;
+  assert.throws(()=>qualityJobOutputs(seal({...report,flags:missingWeb})),/incomplete Quality applicability/);
+  assert.throws(()=>qualityJobOutputs(seal({...report,flags:{...report.flags,web:String(web)}})),/invalid web applicability/);
+  assert.throws(()=>qualityJobOutputs({...report,reportDigest:'0'.repeat(64)}),/invalid Quality plan digest/);
+  assert.throws(()=>qualityJobOutputs(seal({...report,matrix:{include:[]}})),/matrix and selected Gates differ/);
+
   assert.ok(report.selectedIds.includes('evidence-architecture'));
   assert.ok(report.selectedIds.includes('tmux-socket-isolation'));
   assert.equal(new Set(report.selectedIds).size,report.selectedIds.length);
@@ -159,4 +167,23 @@ test('independent preflight binds component modes, output producers and obligati
   assert.throws(()=>inspectBundle(source,commit()),/missing planner component/);
   fs.symlinkSync('quality-impact.mjs',path.join(source,planner));
   assert.throws(()=>inspectBundle(source,commit()),/unexpected mode/);
+});
+
+test('failed scope exits nonzero and emits complete parseable outputs for skipped steps',t=>{
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'quality-plan-error-'));
+  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}));
+  const out=path.join(tmp,'outputs'),artifact=path.join(tmp,'plan.json');
+  assert.throws(()=>execFileSync(process.execPath,[path.join(root,'scripts/ci/quality-plan.mjs'),tmp,artifact],{
+    env:{...env,QUALITY_SCOPE:'{invalid',GITHUB_OUTPUT:out},stdio:'pipe',
+  }),error=>error.status===2);
+  const report=JSON.parse(fs.readFileSync(artifact,'utf8'));
+  assert.equal(report.enforcement,'planning-error');
+  const lines=Object.fromEntries(fs.readFileSync(out,'utf8').trim().split('\n').map(line=>line.split('=')));
+  assert.equal(lines.receipt_digest,report.reportDigest);
+  assert.equal(lines.atomic,'true');
+  assert.equal(lines.has_gates,'false');
+  assert.equal(lines.rust,'true');
+  assert.equal(lines.web,'true');
+  assert.deepEqual(JSON.parse(lines.bootstrap),{});
+  assert.deepEqual(JSON.parse(lines.matrix),{include:[]});
 });

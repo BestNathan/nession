@@ -21,7 +21,7 @@ const definitions = [
 ];
 const checks = definitions.map(([id,,inputs]) => ({
   id, mode:'strict', inputs, requires:[], implicitInputs:['.github/workflows/ci-quality.yml',
-    'scripts/ci/quality-plan.mjs','scripts/ci/quality-producers.mjs'],
+    'scripts/ci/quality-plan.mjs','scripts/ci/quality-plan-outputs.mjs','scripts/ci/quality-producers.mjs'],
 }));
 
 export function producerScope(paths,emptyIntegration = false) {
