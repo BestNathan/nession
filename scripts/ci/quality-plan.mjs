@@ -71,6 +71,12 @@ export function atomicQualityPlan({policyRoot,sourceRoot,policySha,base,head,rep
   return {...report,reportDigest:digest(report)};
 }
 
+// Actions evaluates step env expressions even for skipped legacy steps.
+export function qualityJobOutputs(report) {
+  return {...report.flags,atomic:true,has_gates:report.selectedIds.length>0,
+    matrix:JSON.stringify(report.matrix),receipt_digest:report.reportDigest,bootstrap:'{}'};
+}
+
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [sourceRoot,output] = process.argv.slice(2);
   const {policy:policySha,base,head}=JSON.parse(process.env.QUALITY_SCOPE);
@@ -79,8 +85,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   try {
     const report = atomicQualityPlan({...identity,policyRoot:fileURLToPath(new URL('../../',import.meta.url)),sourceRoot});
     fs.writeFileSync(output,JSON.stringify(report)+'\n');
-    const outputs = {...report.flags,atomic:true,has_gates:!!report.selectedIds.length,
-      matrix:JSON.stringify(report.matrix),receipt_digest:report.reportDigest};
+    const outputs = qualityJobOutputs(report);
     fs.appendFileSync(process.env.GITHUB_OUTPUT,Object.entries(outputs).map(([k,v])=>k+'='+v+'\n').join(''));
     console.log('Quality atomic plan: '+JSON.stringify({...identity,selected:report.selectedIds.length,digest:report.reportDigest}));
   } catch (error) {
