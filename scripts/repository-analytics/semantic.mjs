@@ -1,18 +1,24 @@
 import { posix } from 'node:path';
+import { PARSER_VERSIONS } from './tree-parser.mjs';
+import { detectSignals } from './inventory.mjs';
+import { LINE_MAP_VERSION, PURPOSE_STATE, decodeLines, encodeLineByte, linePurpose } from './line-map.mjs';
 
-export const SEMANTIC_VERSION = 'semantic-preview-v1';
+export const SEMANTIC_VERSION = 'semantic-preview-v2';
+export const SEMANTIC_IDENTITY = Object.freeze({ ...PARSER_VERSIONS, semantic: SEMANTIC_VERSION, line_map: LINE_MAP_VERSION });
 const LANGUAGES = Object.freeze({ '.rs': 'Rust', '.ts': 'TypeScript', '.tsx': 'TSX', '.js': 'JavaScript', '.jsx': 'JSX', '.mjs': 'JavaScript', '.cjs': 'JavaScript', '.sh': 'Shell', '.py': 'Python', '.sql': 'SQL', '.css': 'CSS', '.scss': 'SCSS', '.html': 'HTML', '.json': 'JSON', '.yaml': 'YAML', '.yml': 'YAML', '.toml': 'TOML', '.md': 'Markdown', '.mdx': 'MDX' });
 const CONFIG = new Set(['JSON', 'YAML', 'TOML']);
 const DOC = new Set(['Markdown', 'MDX']);
 
-export function classifyPath(path, text = '') {
+// Path classification consumes persisted header signals, never source text.
+// This is what lets a warm fact cache classify every path without a read.
+export function classifyPathSignals(path, signals = {}) {
   if (path === null) return { language: 'unknown', content_kind: 'unknown', purpose: 'unclassified', module: 'unknown', origin: 'unknown', tags: [], rule: 'unknown-path' };
   const name = posix.basename(path), ext = posix.extname(path).toLowerCase();
   const parts = path.split('/');
-  const language = Object.hasOwn(LANGUAGES, ext) ? LANGUAGES[ext] : /^Dockerfile(?:\.|$)/.test(name) ? 'Dockerfile' : /^#![^\n]*\b(?:bash|sh|zsh)\b/.test(text) ? 'Shell' : /^#![^\n]*\bpython[\d.]*\b/.test(text) ? 'Python' : 'unknown';
+  const language = Object.hasOwn(LANGUAGES, ext) ? LANGUAGES[ext] : /^Dockerfile(?:\.|$)/.test(name) ? 'Dockerfile' : signals.shebang_language ?? 'unknown';
   const content_kind = DOC.has(language) ? 'documentation' : CONFIG.has(language) || language === 'Dockerfile' || /(?:^|\.)lock$/.test(name) ? 'configuration' : language === 'unknown' ? 'unknown' : 'source';
   const module = parts[0] === 'crates' && parts.length > 2 ? parts.slice(0, 2).join('/') : parts.length > 1 ? parts[0] : 'root';
-  const origin = parts.some(p => ['vendor', 'third_party', 'node_modules'].includes(p)) ? 'vendor' : parts.includes('generated') || /^(?:Cargo\.lock|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/.test(name) || /^\s*(?:\/\/|#|\/\*)[^\n]*\b(?:automatically generated|do not edit|@generated)\b/i.test(text.slice(0, 4096)) ? 'generated' : 'authored';
+  const origin = parts.some(p => ['vendor', 'third_party', 'node_modules'].includes(p)) ? 'vendor' : parts.includes('generated') || /^(?:Cargo\.lock|package-lock\.json|pnpm-lock\.yaml|yarn\.lock)$/.test(name) || signals.generated_marker ? 'generated' : 'authored';
   let purpose = 'unclassified', rule = 'no-match';
   const tags = [];
   const set = (p, r) => { purpose = p; rule = r; };
@@ -36,6 +42,10 @@ export function classifyPath(path, text = '') {
   return { language, content_kind, purpose, module, origin, tags, rule };
 }
 
+export function classifyPath(path, text = '') {
+  return classifyPathSignals(path, detectSignals(text));
+}
+
 function checkedRanges(ranges, length) {
   let end = 0;
   return [...ranges].sort((a, b) => a.start - b.start || a.end - b.end).map(r => {
@@ -43,6 +53,74 @@ function checkedRanges(ranges, length) {
     end = r.end;
     return r;
   });
+}
+
+// ECMAScript WhiteSpace + LineTerminator, matching String.prototype.trim().
+function whitespaceCode(code) {
+  return code === 9 || code === 10 || code === 11 || code === 12 || code === 13 || code === 32 ||
+    code === 0xa0 || code === 0x1680 || (code >= 0x2000 && code <= 0x200a) ||
+    code === 0x2028 || code === 0x2029 || code === 0x202f || code === 0x205f ||
+    code === 0x3000 || code === 0xfeff;
+}
+
+function hasNonWhitespace(text, start, end) {
+  for (let i = start; i < end; i++) if (!whitespaceCode(text.charCodeAt(i))) return true;
+  return false;
+}
+
+function physicalLineCount(text) {
+  if (text === '') return 0;
+  let count = 0;
+  for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) === 10) count++;
+  return text.endsWith('\n') ? count : count + 1;
+}
+
+// Canonical line partitioner. It returns one compact byte per physical line,
+// never a per-line object; aggregation and flow consume the bytes directly.
+// The map is path-independent: purpose state is retained for every file and
+// only product classifications consult it.
+export function partitionLineMap(text, parsed = null) {
+  const comments = checkedRanges(parsed?.comments ?? [], text.length);
+  const tests = checkedRanges(parsed?.tests ?? [], text.length);
+  const length = physicalLineCount(text);
+  const map = Buffer.allocUnsafe(length);
+  let start = 0, ci = 0, ti = 0, line = 0;
+  while (line < length) {
+    const newline = text.indexOf('\n', start);
+    const end = newline === -1 ? text.length : newline;
+    while (ci < comments.length && comments[ci].end <= start) ci++;
+    while (ti < tests.length && tests[ti].end <= start) ti++;
+    const blank = !hasNonWhitespace(text, start, end);
+    let outsideNonWhitespace = false, inComment = false, cursor = start;
+    for (let i = ci; i < comments.length && comments[i].start < end; i++) {
+      const a = Math.max(start, comments[i].start), b = Math.min(end, comments[i].end);
+      if (hasNonWhitespace(text, cursor, a)) outsideNonWhitespace = true;
+      if (hasNonWhitespace(text, a, b)) inComment = true;
+      if (b > cursor) cursor = b;
+    }
+    if (hasNonWhitespace(text, cursor, end)) outsideNonWhitespace = true;
+    let testedNonWhitespace = false, untestedNonWhitespace = false;
+    cursor = start;
+    for (let i = ti; i < tests.length && tests[i].start < end; i++) {
+      const a = Math.max(start, tests[i].start), b = Math.min(end, tests[i].end);
+      if (hasNonWhitespace(text, cursor, a)) untestedNonWhitespace = true;
+      if (hasNonWhitespace(text, a, b)) testedNonWhitespace = true;
+      if (b > cursor) cursor = b;
+    }
+    if (hasNonWhitespace(text, cursor, end)) untestedNonWhitespace = true;
+    const kind = blank ? 'blank' : !parsed || parsed.error ? 'unknown'
+      : outsideNonWhitespace ? 'code' : inComment ? 'comment_only' : 'unknown';
+    let purposeState = PURPOSE_STATE.product;
+    if (!parsed || parsed.error) purposeState = PURPOSE_STATE.unclassified;
+    else if (testedNonWhitespace && untestedNonWhitespace) purposeState = PURPOSE_STATE.unclassified;
+    else if (testedNonWhitespace) purposeState = PURPOSE_STATE.test;
+    else if (blank && tests[ti] && tests[ti].start <= start && tests[ti].end > start) purposeState = PURPOSE_STATE.test;
+    else if (parsed.purposeSupported === false) purposeState = PURPOSE_STATE.unclassified;
+    map[line++] = encodeLineByte({ kind, inline_comment: kind === 'code' && inComment, purposeState });
+    if (newline === -1) break;
+    start = newline + 1;
+  }
+  return map;
 }
 
 export function summarizeLines(lines) {
@@ -55,44 +133,16 @@ export function summarizeLines(lines) {
   return counts;
 }
 
-// Ranges use JS UTF-16 code-unit offsets and half-open ends. Blank physical
-// lines take precedence even inside a multiline comment or literal.
+// Debug/test projection of partitionLineMap. Production consumers use the
+// compact bytes; this wrapper keeps fixture assertions readable.
 export function partitionLines(text, classification, parsed = null) {
-  const physical = text === '' ? [] : text.split('\n');
-  if (text.endsWith('\n')) physical.pop();
-  const comments = checkedRanges(parsed?.comments ?? [], text.length);
-  const tests = checkedRanges(parsed?.tests ?? [], text.length);
-  let start = 0, ci = 0, ti = 0;
-  return physical.map((line, index) => {
-    const end = start + line.length;
-    while (ci < comments.length && comments[ci].end <= start) ci++;
-    while (ti < tests.length && tests[ti].end <= start) ti++;
-    let cursor = start, outside = '', inComment = false;
-    for (let i = ci; i < comments.length && comments[i].start < end; i++) {
-      const a = Math.max(start, comments[i].start), b = Math.min(end, comments[i].end);
-      outside += text.slice(cursor, a);
-      inComment ||= text.slice(a, b).trim() !== '';
-      cursor = b;
-    }
-    outside += text.slice(cursor, end);
-    const blank = line.trim() === '';
-    const kind = blank ? 'blank' : !parsed || parsed.error ? 'unknown' : outside.trim() !== '' ? 'code' : inComment ? 'comment_only' : 'unknown';
-    let purpose = classification.purpose;
-    if (purpose === 'product' && parsed && !parsed.error) {
-      let next = start, untested = '', tested = '';
-      for (let i = ti; i < tests.length && tests[i].start < end; i++) {
-        const a = Math.max(start, tests[i].start), b = Math.min(end, tests[i].end);
-        untested += text.slice(next, a); tested += text.slice(a, b); next = b;
-      }
-      untested += text.slice(next, end);
-      if (tested.trim()) purpose = untested.trim() ? 'unclassified' : 'test';
-      else if (blank && tests[ti]?.start <= start && tests[ti]?.end > start) purpose = 'test';
-      else if (parsed.purposeSupported === false) purpose = 'unclassified';
-    } else if (purpose === 'product' && (!parsed || parsed.error)) purpose = 'unclassified';
-    const result = { line: index + 1, kind, purpose, inline_comment: kind === 'code' && inComment };
-    start = end + 1;
-    return result;
-  });
+  const map = partitionLineMap(text, parsed);
+  return decodeLines(map).map((line, index) => ({
+    line: index + 1,
+    kind: line.kind,
+    purpose: linePurpose(classification, map[index]),
+    inline_comment: line.inline_comment,
+  }));
 }
 
 export function summarizeSemantic(files) {

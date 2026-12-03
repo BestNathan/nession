@@ -3,10 +3,10 @@ import assert from 'node:assert/strict';
 import {payloadDigest} from '../../scripts/repository-analytics/snapshot.mjs';
 import {projectDailyRecord,validateAnalyticsProjection} from '../scripts/repository-analytics.mjs';
 
-const sha='a'.repeat(40),date='2026-12-01',series='semantic-history-preview-v1';
+const sha='a'.repeat(40),date='2026-12-01',series='semantic-history-preview-v2';
 const counts={physical:5,code:2,comment_only:1,blank:1,unknown:1,inline_comment:1};
 function fixture(){
-  const payload={schema_version:1,series,date,timezone:'Asia/Shanghai',cutoff:'2026-12-01T16:00:00.000Z',provenance:'reconstructed',source:{commit:sha,tree:sha},quality:{status:'partial'},stock:{physical_lines:5,tracked_entries:2,blank_lines:1,semantic:{version:'semantic-preview-v1',total:counts,groups:[{...counts,language:'Rust',purpose:'test',module:'/home/private',raw:'not public'}]}},flow:{additions:3,deletions:1,churn:4,semantics:'git-first-parent-physical-numstat-v1'}};
+  const payload={schema_version:1,series,date,timezone:'Asia/Shanghai',cutoff:'2026-12-01T16:00:00.000Z',provenance:'reconstructed',source:{commit:sha,tree:sha},quality:{status:'partial'},stock:{physical_lines:5,tracked_entries:2,blank_lines:1,semantic:{version:'semantic-preview-v2',total:counts,groups:[{...counts,language:'Rust',purpose:'test',module:'/home/private',raw:'not public'}]}},flow:{additions:3,deletions:1,churn:4,semantics:'git-first-parent-physical-numstat-v1'}};
   return {payload,sha256:payloadDigest(payload)};
 }
 test('projects exact measured counters and fixed category names only',()=>{

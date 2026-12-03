@@ -4,7 +4,8 @@ import { mkdtempSync, mkdirSync, writeFileSync, symlinkSync, rmSync } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { collectInventory, classifyBlob, physicalLineCounts } from './inventory.mjs';
+import { classifyBlob, physicalLineCounts } from './inventory.mjs';
+import { collectInventory } from './fact-resolver.mjs';
 
 test('physical and encoding policy', () => {
   for (const [s, expected] of [['', [0, 0]], ['a\n', [1, 0]], ['a\n\n', [2, 1]], ['a\r\n \r\nb', [3, 1]], ['a\rb', [1, 0]]]) {
@@ -26,7 +27,8 @@ test('immutable Git tree, raw paths, repeated blobs and dirty checkout', () => {
     writeFileSync(join(cwd, 'src/b.rs'), 'one\n\ntwo'); writeFileSync(join(cwd, 'empty'), '');
     writeFileSync(join(cwd, 'image.bin'), Buffer.from([0, 255])); symlinkSync('src/a.rs', join(cwd, 'link'));
     writeFileSync(join(cwd, 'tab\tnewline\n.ts'), 'x\n');
-    if (process.platform !== 'win32') writeFileSync(Buffer.concat([Buffer.from(cwd + '/'), Buffer.from([255])]), 'x');
+    // APFS rejects non-UTF-8 names (EILSEQ); Linux CI still proves raw path bytes.
+    if (process.platform === 'linux') writeFileSync(Buffer.concat([Buffer.from(cwd + '/'), Buffer.from([255])]), 'x');
     git('add', '.'); git('commit', '-m', 'fixture'); const sha = git('rev-parse', 'HEAD');
     git('update-index', '--add', '--cacheinfo', `160000,${sha},submodule`); git('commit', '-m', 'gitlink');
     const commit = git('rev-parse', 'HEAD');
@@ -39,10 +41,10 @@ test('immutable Git tree, raw paths, repeated blobs and dirty checkout', () => {
     assert.equal(cold.files.filter(f => f.oid === cold.files.find(f => f.path === 'src/a.rs').oid).length, 2);
     assert.equal(cold.files.find(f => f.path === 'src/a.rs').lines.physical, 3);
     assert.equal(cold.files.find(f => f.path === 'tab\tnewline\n.ts').lines.physical, 1);
-    assert.equal(cold.files.filter(f => f.path === null).length, process.platform === 'win32' ? 0 : 1);
+    assert.equal(cold.files.filter(f => f.path === null).length, process.platform === 'linux' ? 1 : 0);
     assert.equal(cold.totals.tracked_entries, cold.files.length);
     assert.equal(Object.values(cold.totals.by_kind).reduce((a, b) => a + b, 0), cold.files.length);
-    assert.equal(cold.totals.physical_lines, process.platform === 'win32' ? 7 : 8);
+    assert.equal(cold.totals.physical_lines, process.platform === 'linux' ? 8 : 7);
     assert.throws(() => collectInventory(cwd, 'HEAD'), /immutable commit/);
   } finally { rmSync(cwd, { recursive: true, force: true }); }
 });

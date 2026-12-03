@@ -1,5 +1,8 @@
-import { createHash } from 'node:crypto';
 import { dayWindow, mainline, resolveDay, physicalFlow } from './history.mjs';
+import { canonicalJson, payloadDigest } from './canonical.mjs';
+import { INVENTORY_SERIES, SEMANTIC_SERIES } from './series.mjs';
+
+export { canonicalJson, payloadDigest };
 
 const DAY = 86_400_000;
 const counters = () => ({ entries: 0, text_files: 0, blob_bytes: 0, physical_lines: 0, blank_lines: 0 });
@@ -31,18 +34,6 @@ export function summarizeInventory(inventory) {
   return { ...totals, by_extension: [...groups.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, value]) => value) };
 }
 
-export function canonicalJson(value) {
-  if (value === null || typeof value === 'string' || typeof value === 'boolean') return JSON.stringify(value);
-  if (typeof value === 'number' && Number.isSafeInteger(value)) return JSON.stringify(value);
-  if (Array.isArray(value)) return '[' + value.map(canonicalJson).join(',') + ']';
-  if (value && typeof value === 'object' && Object.getPrototypeOf(value) === Object.prototype) return '{' + Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + canonicalJson(value[key])).join(',') + '}';
-  throw Error('unsupported canonical JSON value');
-}
-
-export function payloadDigest(payload) {
-  return createHash('sha256').update(canonicalJson(payload)).digest('hex');
-}
-
 export function datesBetween(from, to, now = Date.now()) {
   const first = dayWindow(from), last = dayWindow(to);
   if (last.start < first.start || last.end > now) throw Error('range must contain only closed days in ascending order');
@@ -51,7 +42,7 @@ export function datesBetween(from, to, now = Date.now()) {
   return Array.from({ length: count }, (_, i) => new Date(first.start + 8 * 3_600_000 + i * DAY).toISOString().slice(0, 10));
 }
 
-export function collectRange({ cwd, head, from, to, onlyDates = null, now = Date.now(), inventoryCollector, semanticCollector = null, semanticIdentity = null, semanticFlowCollector = null }) {
+export function collectRange({ cwd, head, from, to, onlyDates = null, now = Date.now(), inventoryCollector, semanticCollector = null, semanticIdentity = null, semanticFlowCollector = null, stockEngine = null, metrics = null }) {
   if (typeof inventoryCollector !== 'function') throw Error('inventory collector required');
   if (Boolean(semanticCollector) !== Boolean(semanticIdentity) || Boolean(semanticCollector) !== Boolean(semanticFlowCollector)) throw Error('semantic collector, identity and flow must be supplied together');
   const range = datesBetween(from, to, now);
@@ -63,6 +54,15 @@ export function collectRange({ cwd, head, from, to, onlyDates = null, now = Date
   function stockAt(sha) {
     if (sha === null) return null;
     if (previous?.commit === sha) return previous;
+    if (stockEngine) {
+      // Incremental owner: full oracle on first use, raw tree deltas after.
+      const started = performance.now();
+      const snapshot = stockEngine.advance(sha, metrics);
+      if (metrics) metrics.stock_ms = (metrics.stock_ms ?? 0) + Math.round(performance.now() - started);
+      if (snapshot.commit !== sha) throw Error('stock engine returned another revision');
+      previous = { commit: sha, tree: snapshot.tree, totals: { ...snapshot.totals, semantic: snapshot.semantic } };
+      return previous;
+    }
     const inventory = inventoryCollector(cwd, sha, { cache });
     if (inventory.commit !== sha) throw Error('collector returned another revision');
     const totals = summarizeInventory(inventory);
@@ -77,9 +77,15 @@ export function collectRange({ cwd, head, from, to, onlyDates = null, now = Date
     // Before the repository's root there is no previous snapshot; delta is
     // absent rather than presenting a synthetic zero-stock repository.
     const delta = stock && baseline ? Object.fromEntries(['tracked_entries', 'regular_files', 'blob_bytes', 'directories', 'physical_lines', 'blank_lines'].map(k => [k, stock.totals[k] - baseline.totals[k]])) : null;
+    const flowStarted = performance.now();
     const flow = physicalFlow(cwd, resolved);
-    if(flow&&semanticFlowCollector)flow.semantic=semanticFlowCollector(cwd,resolved,flowCache);
-    const payload = { schema_version: 1, series: semanticCollector ? 'semantic-history-preview-v1' : 'inventory-history-preview-v1', date, timezone: resolved.timezone,
+    if (metrics) metrics.physical_flow_ms = (metrics.physical_flow_ms ?? 0) + Math.round(performance.now() - flowStarted);
+    if(flow&&semanticFlowCollector){
+      const semanticStarted = performance.now();
+      flow.semantic=semanticFlowCollector(cwd,resolved,flowCache);
+      if (metrics) metrics.semantic_flow_ms = (metrics.semantic_flow_ms ?? 0) + Math.round(performance.now() - semanticStarted);
+    }
+    const payload = { schema_version: 1, series: semanticCollector ? SEMANTIC_SERIES : INVENTORY_SERIES, date, timezone: resolved.timezone,
       cutoff: resolved.cutoff, provenance: resolved.provenance, reconstruction_algorithm: resolved.algorithm,
       source: stock ? { commit: stock.commit, tree: stock.tree, baseline: resolved.baseline } : null,
       stock: stock?.totals ?? null, delta, flow,

@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {canonicalJson,payloadDigest} from './snapshot.mjs';
 import {validateStoredRecord,validatePublicDetails} from './record.mjs';
-import {PARSER_VERSIONS} from './tree-parser.mjs';
+import {SEMANTIC_IDENTITY} from './semantic.mjs';
 import {auditStagedRunStore} from '../run-store-integrity.mjs';
 import {execFileSync} from 'node:child_process';
 import {mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
@@ -41,11 +41,11 @@ test('actual staged Git Store refuses invalid bytes and immutable rewrites',()=>
 test('semantic record projects exact cross dimensions and source-only SLOC',()=>{
  const p=fixture(),counts={physical:1,code:1,comment_only:0,blank:0,unknown:0,inline_comment:0},zero={physical:0,code:0,comment_only:0,blank:0,unknown:0,inline_comment:0};
  const g={language:'Rust',content_kind:'source',origin:'authored',module:'crates/nession-agent',purpose:'product'};
- p.series='semantic-history-preview-v1';p.semantic_identity=PARSER_VERSIONS;
+ p.series='semantic-history-preview-v2';p.semantic_identity=SEMANTIC_IDENTITY;
  p.quality={status:'partial',inventory:'measured',language:'partial',purpose:'partial',reason:'semantic_coverage_and_flow_incomplete'};
- p.stock.semantic={version:'semantic-preview-v1',total:counts,groups:[{...g,...counts}],file_groups:[{...g,text_files:1}],diagnostics:{parser_unavailable:0,parse_error:0,unclassified_lines:0}};
+ p.stock.semantic={version:'semantic-preview-v2',total:counts,groups:[{...g,...counts}],file_groups:[{...g,text_files:1}],diagnostics:{parser_unavailable:0,parse_error:0,unclassified_lines:0}};
  p.flow.semantic={semantics:'git-first-parent-semantic-line-map-v1',additions:counts,deletions:zero,groups:[{...g,additions:counts,deletions:zero}],nontext_changes:0,reclassified_lines:0};
- const projected=validateStoredRecord(encode(p),path.replace('inventory-history','semantic-history'));
+ const projected=validateStoredRecord(encode(p),path.replace('inventory-history-preview-v1','semantic-history-preview-v2'));
  assert.equal(projected.detail.semantic.authored_sloc,1);
  assert.equal(projected.detail.semantic.code_additions,1);
  assert.equal(projected.detail.semantic.cross[0].purpose,'product');

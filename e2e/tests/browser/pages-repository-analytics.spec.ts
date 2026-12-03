@@ -37,7 +37,7 @@ test('month details load on demand, filter exact groups and reject corrupted byt
   semantic:{total:counts,language:[{name:'Rust',...counts}],purpose:[{name:'test',...counts}],module:[{name:'crates/nession-agent',...counts}]},
   detail:{inventory:{regular_files:1,text:1,binary:0,unknown:0,symlink:0,gitlink:0,lfs_pointer:0,blob_bytes:100,directories:1},extensions:[{name:'.rs',entries:1,text_files:1,physical:6,blank:1}],stock_delta:6,
    semantic:{authored_sloc:3,parsed_sloc:3,generated_physical:0,vendor_physical:0,code_additions:3,code_deletions:0,reclassified_lines:0,diagnostics:{parser_unavailable:0,parse_error:0,unclassified_lines:0},cross:[{...group,...counts}],file_groups:[{...group,text_files:1}]}}};
- const payload={schema_version:1,status:'partial',metrics_sha:sha,series:'semantic-history-preview-v1',days:[day]};
+ const payload={schema_version:1,status:'partial',metrics_sha:sha,series:'semantic-history-preview-v2',days:[day]};
  const bytes=JSON.stringify(payload)+'\n';
  const {semantic,detail,...stock}=day;
  const index={schema_version:1,summary:{...payload,days:[{...stock,semantic:null}]},months:[{month:'2026-10',sha256:createHash('sha256').update(bytes).digest('hex'),bytes:Buffer.byteLength(bytes),count:1}]};

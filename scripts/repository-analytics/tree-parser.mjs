@@ -5,10 +5,34 @@ import { resolve } from 'node:path';
 export const PARSER_VERSIONS = Object.freeze({ 'tree-sitter': '0.21.1', 'tree-sitter-bash': '0.23.3', 'tree-sitter-rust': '0.21.0', 'tree-sitter-typescript': '0.21.2', 'tree-sitter-javascript': '0.21.4' });
 const COMMENT_TYPES = new Set(['comment', 'line_comment', 'block_comment']);
 const RUST_TEST_ATTRIBUTES = new Set(['#[test]', '#[tokio::test]', '#[async_std::test]', '#[cfg(test)]']);
+const GAP_COMMENT = /\/\*[\s\S]*?\*\/|\/\/[^\n]*/g;
 
-function rangeOf(node, text) {
+function native(node) {
+  return typeof node.childCount === 'number' && typeof node.child === 'function';
+}
+
+// Bounded direct-child iteration. Native trees expose childCount/child(i);
+// synthetic fixtures expose namedChildren only. This avoids materializing a
+// second namedChildren array for every visited native node.
+function directChildren(node) {
+  if (native(node)) {
+    const out = [];
+    for (let i = 0; i < node.childCount; i++) {
+      const child = node.child(i);
+      if (child) out.push(child);
+    }
+    return out;
+  }
+  if (!Array.isArray(node.namedChildren)) throw Error('missing syntax node children');
+  return node.namedChildren;
+}
+
+function spanOf(node, text) {
   const start = node.startIndex, end = node.endIndex;
-  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start || end > text.length || text.slice(start, end) !== node.text) throw Error('parser offset convention mismatch');
+  if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end <= start || end > text.length) throw Error('parser offset convention mismatch');
+  // Synthetic fixtures must still prove their declared text matches offsets.
+  // Native nodes are not re-sliced: node.text would allocate each subtree.
+  if (!native(node) && text.slice(start, end) !== node.text) throw Error('parser offset convention mismatch');
   return { start, end };
 }
 
@@ -22,61 +46,94 @@ function mergeRanges(ranges) {
   return result;
 }
 
-// Attribute direct top-level statements to recognized test imports. An
-// unbound test-like call is ambiguous; a function name alone is not evidence.
-function javascriptTestRanges(root,text) {
-  const recognized=new Set(['vitest','@playwright/test','node:test','@jest/globals']);
-  const names=new Set(['test','it','describe','suite','beforeEach','afterEach','beforeAll','afterAll']);
-  const aliases=new Set(),ranges=[];
-  let supported=true;
-  for(const node of root.namedChildren){
-    if(node.type!=='import_statement')continue;
-    const source=node.childForFieldName?.('source');
-    if(!source||!recognized.has(source.text.slice(1,-1)))continue;
-    for(const clause of node.namedChildren.filter(n=>n.type==='import_clause')){
-      for(const child of clause.namedChildren){
-        if(child.type==='named_imports'){
-          for(const spec of child.namedChildren){
-            if(spec.type!=='import_specifier')continue;
-            const name=spec.childForFieldName?.('name')?.text;
-            const alias=spec.childForFieldName?.('alias')?.text;
-            if(names.has(name))aliases.add(alias??name);
-          }
-        }else if(child.type==='identifier'&&source.text.slice(1,-1)==='node:test')aliases.add(child.text);
-        else if(child.type==='namespace_import')supported=false;
-      }
-    }
-    ranges.push(rangeOf(node,text));
+// tree-sitter-typescript 0.21.2 drops JSDoc comments that appear between
+// tokens of an interface body (a grammar gap; verified against the pinned
+// grammar). Any text that is not part of a direct child is parser trivia:
+// whitespace plus comments the grammar failed to expose. Scanning those gaps
+// recovers the real comments without ever inspecting string, template,
+// regex, JSX-text or heredoc child content. This is what keeps interface JSDoc
+// out of executable SLOC.
+function gapCommentRanges(node, children, text, out) {
+  // A leaf's whole span is a token (string, regex, JSX text, heredoc body),
+  // not parser trivia. Scanning it would let literal "//" become a comment.
+  if (children.length === 0) return;
+  let gapStart = node.startIndex;
+  for (const child of children) {
+    if (child.startIndex > gapStart) scanGap(text, gapStart, child.startIndex, out);
+    if (child.endIndex > gapStart) gapStart = child.endIndex;
   }
-  for(const node of root.namedChildren){
-    if(node.type!=='expression_statement')continue;
-    const call=node.namedChildren?.[0];
-    if(call?.type!=='call_expression')continue;
-    const fn=call.childForFieldName?.('function');
-    if(!fn)continue;
-    const base=fn.type==='identifier'?fn.text:fn.type==='member_expression'?fn.childForFieldName?.('object')?.text:null;
-    if(aliases.has(base))ranges.push(rangeOf(node,text));
-    else if(names.has(base))supported=false;
-  }
-  return {ranges,supported};
+  if (node.endIndex > gapStart) scanGap(text, gapStart, node.endIndex, out);
 }
 
-// Only actual AST comment and attribute nodes are used. Text matching is
-// restricted to the syntax node, never applied to an arbitrary source line.
+function scanGap(text, start, end, out) {
+  const gap = text.slice(start, end);
+  if (!gap.includes('/')) return;
+  GAP_COMMENT.lastIndex = 0;
+  for (const match of gap.matchAll(GAP_COMMENT)) {
+    const commentStart = start + match.index;
+    out.push({ start: commentStart, end: commentStart + match[0].length });
+  }
+}
+
+// Attribute direct top-level statements to recognized test imports. An
+// unbound test-like call is ambiguous; a function name alone is not evidence.
+function javascriptTestRanges(root, text) {
+  const recognized = new Set(['vitest', '@playwright/test', 'node:test', '@jest/globals']);
+  const names = new Set(['test', 'it', 'describe', 'suite', 'beforeEach', 'afterEach', 'beforeAll', 'afterAll']);
+  const aliases = new Set(), ranges = [];
+  let supported = true;
+  const top = directChildren(root);
+  for (const node of top) {
+    if (node.type !== 'import_statement') continue;
+    const source = node.childForFieldName?.('source');
+    if (!source || !recognized.has(source.text.slice(1, -1))) continue;
+    for (const clause of directChildren(node)) {
+      if (clause.type !== 'import_clause') continue;
+      for (const child of directChildren(clause)) {
+        if (child.type === 'named_imports') {
+          for (const spec of directChildren(child)) {
+            if (spec.type !== 'import_specifier') continue;
+            const name = spec.childForFieldName?.('name')?.text;
+            const alias = spec.childForFieldName?.('alias')?.text;
+            if (names.has(name)) aliases.add(alias ?? name);
+          }
+        } else if (child.type === 'identifier' && source.text.slice(1, -1) === 'node:test') aliases.add(child.text);
+        else if (child.type === 'namespace_import') supported = false;
+      }
+    }
+    ranges.push(spanOf(node, text));
+  }
+  for (const node of top) {
+    if (node.type !== 'expression_statement') continue;
+    const call = directChildren(node)[0];
+    if (call?.type !== 'call_expression') continue;
+    const fn = call.childForFieldName?.('function');
+    if (!fn) continue;
+    const base = fn.type === 'identifier' ? fn.text : fn.type === 'member_expression' ? fn.childForFieldName?.('object')?.text : null;
+    if (aliases.has(base)) ranges.push(spanOf(node, text));
+    else if (names.has(base)) supported = false;
+  }
+  return { ranges, supported };
+}
+
+// Only actual AST comment nodes (plus grammar-gap trivia) are used. Text
+// matching is restricted to verified gossip-free spans.
 export function syntaxRanges(root, text, language) {
   if (root.hasError) return { error: true };
   const comments = [], tests = [];
-  const stack = [root];
   let purposeSupported = language === 'Rust';
-  if (['TypeScript','TSX','JavaScript','JSX'].includes(language)) {
-    const js=javascriptTestRanges(root,text);
-    tests.push(...js.ranges); purposeSupported=js.supported;
+  if (['TypeScript', 'TSX', 'JavaScript', 'JSX'].includes(language)) {
+    const js = javascriptTestRanges(root, text);
+    tests.push(...js.ranges); purposeSupported = js.supported;
   }
+  const stack = [root];
   while (stack.length) {
     const node = stack.pop();
-    if (COMMENT_TYPES.has(node.type)) { comments.push(rangeOf(node, text)); continue; }
-    const children = node.namedChildren;
-    if (!Array.isArray(children)) throw Error('missing syntax node children');
+    if (COMMENT_TYPES.has(node.type)) { comments.push(spanOf(node, text)); continue; }
+    const children = directChildren(node);
+    // Gaps between direct children are trivia by construction: recover
+    // comments the pinned grammar failed to expose (interface JSDoc).
+    gapCommentRanges(node, children, text, comments);
     if (language === 'Rust') {
       let pending = [], test = false;
       for (const child of children) {
@@ -91,7 +148,7 @@ export function syntaxRanges(root, text, language) {
           if (pending.length) pending.push(child);
         } else {
           if (test && pending.length) {
-            const first = rangeOf(pending[0], text), last = rangeOf(child, text);
+            const first = spanOf(pending[0], text), last = spanOf(child, text);
             tests.push({ start: first.start, end: last.end });
           }
           pending = []; test = false;
@@ -99,7 +156,10 @@ export function syntaxRanges(root, text, language) {
       }
       if (test) purposeSupported = false;
     }
-    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+    for (let i = children.length - 1; i >= 0; i--) {
+      const child = children[i];
+      if (native(child) ? child.isNamed : true) stack.push(child);
+    }
   }
   return { comments: mergeRanges(comments), tests: mergeRanges(tests), purposeSupported };
 }
@@ -127,12 +187,12 @@ export function loadParsers(directory) {
     // node-tree-sitter 0.21's default callback buffer is 32K UTF-16
     // units. Large strings must not rely on native partial-string slicing.
     // An explicit parser budget keeps unsupported large files observable.
-    if(text.length>2*1024*1024)return {error:true,reason:'parser_input_budget'};
+    if (text.length > 2 * 1024 * 1024) return { error: true, reason: 'parser_input_budget' };
     try {
-      const tree=parser.parse(text,null,{bufferSize:Math.max(32768,text.length+1)});
-      return syntaxRanges(tree.rootNode,text,language);
-    } catch(error) {
-      throw new Error('native parser '+language+' failed for '+text.length+' UTF-16 units: '+error.message,{cause:error});
+      const tree = parser.parse(text, null, { bufferSize: Math.max(32768, text.length + 1) });
+      return syntaxRanges(tree.rootNode, text, language);
+    } catch (error) {
+      throw new Error('native parser ' + language + ' failed for ' + text.length + ' UTF-16 units: ' + error.message, { cause: error });
     }
   };
 }

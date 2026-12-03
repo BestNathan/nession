@@ -1,15 +1,16 @@
 import { execFileSync } from 'node:child_process';
+import { recordGitCall } from './git-stats.mjs';
 
 const DAY = 86_400_000;
 const OFFSET = 8 * 3_600_000;
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
 function git(cwd, args, attributeSource = null) {
-  return execFileSync('git', args, {
+  return recordGitCall(execFileSync('git', args, {
     cwd, maxBuffer: 64 * 1024 * 1024, timeout: 120_000,
     env: { ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0', ...(attributeSource ? {GIT_ATTR_SOURCE: attributeSource} : {}) },
     stdio: ['ignore', 'pipe', 'pipe'],
-  });
+  }));
 }
 
 export function dayWindow(date) {

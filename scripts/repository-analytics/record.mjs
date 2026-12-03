@@ -1,8 +1,9 @@
 import {payloadDigest,canonicalJson} from './snapshot.mjs';
 import {dayWindow} from './history.mjs';
-import {PARSER_VERSIONS} from './tree-parser.mjs';
+import {SEMANTIC_VERSION, SEMANTIC_IDENTITY} from './semantic.mjs';
+import {DAILY_PATH, SERIES, isSemanticSeries} from './series.mjs';
+export {DAILY_PATH, SERIES};
 export const SHA = /^[0-9a-f]{40}$/;
-export const SERIES = ['semantic-history-preview-v1', 'inventory-history-preview-v1'];
 export const LANGUAGES = new Set(['Rust','TypeScript','TSX','JavaScript','JSX','Shell','Python','SQL','CSS','SCSS','HTML','JSON','YAML','TOML','Markdown','MDX','Dockerfile','unknown']);
 export const PURPOSES = new Set(['product','test','gate','automation','ci_cd','deployment','pages','knowledge','skills','tooling','configuration','other','unclassified']);
 const MODULES = new Set(['root','crates','web','pages','e2e','scripts','gates','automation','deploy','docs','design','skills','.github','.agents','.claude','unknown']);
@@ -44,9 +45,9 @@ export function projectDailyRecord(record, expectedDate, expectedSeries) {
   require(s && ['physical_lines','tracked_entries','blank_lines'].every(k=>count(s[k])) && s.blank_lines<=s.physical_lines, 'invalid inventory');
   require(f && ['additions','deletions','churn'].every(k=>count(f[k])) && f.churn===f.additions+f.deletions && f.semantics==='git-first-parent-physical-numstat-v1','invalid physical flow');
   Object.assign(result,{commit:p.source.commit,physical:s.physical_lines,files:s.tracked_entries,blank:s.blank_lines,additions:f.additions,deletions:f.deletions,churn:f.churn});
-  if(expectedSeries===SERIES[0]){
+  if(isSemanticSeries(expectedSeries)){
     const semantic=s.semantic;
-    require(semantic?.version==='semantic-preview-v1' && Array.isArray(semantic.groups) && semantic.groups.length<=4096,'invalid semantic groups');
+    require(semantic?.version===SEMANTIC_VERSION && Array.isArray(semantic.groups) && semantic.groups.length<=4096,'invalid semantic groups');
     const total=lineCounts(semantic.total);
     require(total.physical===result.physical && total.blank===result.blank,'semantic inventory mismatch');
     const rows=semantic.groups.map(g=>{
@@ -60,7 +61,6 @@ export function projectDailyRecord(record, expectedDate, expectedSeries) {
 }
 
 
-export const DAILY_PATH=/^repository\/daily\/(\d{4})\/(\d{2})\/(\d{2})\/(semantic-history-preview-v1|inventory-history-preview-v1)\.json$/;
 function exactKeys(value,keys,label){
   require(value && typeof value==='object' && !Array.isArray(value) && Object.keys(value).length===keys.length && keys.every(k=>Object.hasOwn(value,k)),'invalid '+label+' fields');
 }
@@ -81,15 +81,15 @@ export function validateStoredRecord(bytes,path){
   exactKeys(record,['payload','sha256'],'record');
   require(bytes.equals(Buffer.from(canonicalJson(record)+'\n')),'noncanonical record bytes');
   const p=record.payload;
-  const semantic=series===SERIES[0];
+  const semantic=isSemanticSeries(series);
   exactKeys(p,['schema_version','series','date','timezone','cutoff','provenance','reconstruction_algorithm','source','stock','delta','flow','quality',...(semantic?['semantic_identity']:[])],'payload');
   exactKeys(p.quality,['status','inventory','language','purpose','reason'],'quality');
   require(p.reconstruction_algorithm==='first-parent-committer-prefix-v1','unknown reconstruction algorithm');
   const projected=projectDailyRecord(record,date,series);
   if(semantic){
     const id=p.semantic_identity;
-    exactKeys(id,Object.keys(PARSER_VERSIONS),'semantic identity');
-    require(Object.entries(PARSER_VERSIONS).every(([k,v])=>id[k]===v),'invalid parser version');
+    exactKeys(id,Object.keys(SEMANTIC_IDENTITY),'semantic identity');
+    require(Object.entries(SEMANTIC_IDENTITY).every(([k,v])=>id[k]===v),'invalid semantic identity');
   }
   if(p.quality.status!=='partial'){
     require(p.delta===null&&p.quality.inventory==='unavailable'&&p.quality.language==='unavailable'&&p.quality.purpose==='unavailable','invalid unavailable day');
