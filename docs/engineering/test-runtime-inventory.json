@@ -20118,7 +20118,7 @@
     },
     {
       "file": "scripts/lib/agent/providers/claude-resume-selftest.mjs",
-      "line": 154,
+      "line": 167,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
