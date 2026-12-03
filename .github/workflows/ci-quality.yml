@@ -282,6 +282,11 @@ jobs:
           fallback: none
       - name: Verify repository tooling Gates
         run: ./gates/run --suite quality-tooling
+      - name: Verify locked native repository analytics grammars
+        if: ${{ hashFiles('scripts/repository-analytics/parser-deps/package-lock.json') != '' }}
+        run: |
+          npm ci --ignore-scripts --prefix scripts/repository-analytics/parser-deps
+          node --test scripts/repository-analytics/native-parser-check.mjs
 
   web-tests:
     needs: scope

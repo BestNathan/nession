@@ -32,6 +32,7 @@ const catalog = [
   ['store-governance-audit','evidence','Run Store governance checks'],
   ['metrics-agent-telemetry','evidence','Ingest verified agent execution measurements'],
   ['metrics-repository','evidence','Measure repository health and throughput'],
+  ['metrics-repository-analytics','evidence','Collect closed-day immutable repository analytics'],
   ['metrics-replay-request','evidence','Trusted replay request entrypoint'],
   ['release-staging','delivery','Build and publish staging artifacts'],
   ['release-production','delivery','Version-gated production release'],
