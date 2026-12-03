@@ -8,8 +8,18 @@ case "$stage" in
   pre-commit|pre-push) ;;
   *) echo "usage: ./gates/route pre-commit|pre-push" >&2; exit 2 ;;
 esac
+compare=false
+if [ "$#" -eq 2 ] && [ "$2" = --compare ]; then compare=true; shift; fi
 [ "$#" -eq 1 ] || { echo "unexpected Gate router arguments" >&2; exit 2; }
 
+if [ "$compare" = true ]; then
+  comparison="$(mktemp -d "${TMPDIR:-/tmp}/gate-hook-comparison.XXXXXX")"
+  trap 'rm -rf "$comparison"' EXIT
+  : > "$comparison/ranges"
+  if [ "$stage" = pre-commit ]; then
+    git write-tree > "$comparison/index" || exit 2
+  fi
+fi
 changed=""
 broad=false
 # Disable Git rename detection: both old and new paths must be routed.
@@ -42,6 +52,9 @@ else
       echo "→ pre-push: unprovable Git diff; checking full pre-push Gate suite" >&2
       broad=true
       continue
+    fi
+    if [ "$compare" = true ]; then
+      printf '%s %s\n' "$remote_sha" "$local_sha" >> "$comparison/ranges"
     fi
     changed="${changed}${changed:+$'\n'}${delta}"
   done
@@ -117,4 +130,8 @@ while IFS= read -r line || [ -n "$line" ]; do
   fi
 done < "$suite"
 [ "${#ids[@]}" -gt 0 ] || { echo "→ $stage selected no Gates" >&2; exit 2; }
-exec ./gates/run "${ids[@]}"
+if [ "$compare" = true ]; then
+  node ./gates/lib/compare-hook.mjs "$stage" "$comparison" "$broad" "${ids[@]}"
+else
+  exec ./gates/run "${ids[@]}"
+fi

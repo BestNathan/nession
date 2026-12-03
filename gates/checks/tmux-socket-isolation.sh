@@ -11,6 +11,9 @@ GATE_SUCCESS='every repository tmux spawn uses an explicit private socket'
 GATE_FAILURE='a tmux invocation can reach the user'"'"'s default tmux server'
 GATE_REPAIR='route the call through the canonical tmux helper or pass the required private `-S` socket'
 GATE_OWNER='scripts/check-tmux-socket.sh'
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=('crates/**/*.rs' 'scripts/**' 'e2e/**' 'deploy/**' 'justfile')
+GATE_REQUIRES=('bash')
 
 gate_check() {
   gate_require_path './scripts/check-tmux-socket.sh' 'Restore ./scripts/check-tmux-socket.sh.' || return $?

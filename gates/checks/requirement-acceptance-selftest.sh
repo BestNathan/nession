@@ -11,6 +11,22 @@ GATE_SUCCESS='requirement acceptance parser/gate fixtures pass'
 GATE_FAILURE='requirement acceptance validation failed its deterministic fixtures'
 GATE_REPAIR='fix the validator/fixture without weakening Success Criteria or Acceptance Report semantics'
 GATE_OWNER='scripts/requirement-acceptance.mjs; scripts/issue-lifecycle-reconcile.mjs'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=(
+  'scripts/acceptance-convergence-writer-4137.mjs'
+  'scripts/acceptance-executor.mjs'
+  'scripts/acceptance-intake-predicates.mjs'
+  'scripts/acceptance-plan.mjs'
+  'scripts/acceptance-pr-web-quality-receipt.mjs'
+  'scripts/acceptance-toolchain-4241-evidence.mjs'
+  'scripts/agent-evidence-waker.mjs'
+  'scripts/evidence/full-failure-intake.mjs'
+  'scripts/github-comment-command.mjs'
+  'scripts/issue-lifecycle-reconcile.mjs'
+  'scripts/requirement-acceptance.mjs'
+  'scripts/select-merged-agents.mjs'
+)
+GATE_REQUIRES=('node')
 
 gate_check() {
   gate_require_command node "Install Node.js and rerun the gate." || return $?

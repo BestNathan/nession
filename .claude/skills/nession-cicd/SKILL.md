@@ -126,6 +126,20 @@ For workflow-runtime failure, inspect the exact run/job/step and separate:
 
 Do not blind-retry deterministic failures.
 
+### Atomic Quality shadow
+
+Quality still enforces the established family jobs, including inline native, WS baseline, workflow, analytics, Web aggregate and dist producers. On PRs the scope job resolves protected Main before source checkout, persists its full SHA as an immutable Run artifact and reuses it on later attempts. A Main push uses its own SHA. Each scope attempt records the exact base, head and policy. The initial implementation PR can only record `trusted-planner-unavailable` until the reviewed planner exists on protected Main.
+
+Download `quality-impact-<run>-<attempt>` to inspect the baseline plan, the statically read target plan, the actual legacy Gate IDs per job, inline producer steps, capability groups, additional obligations and proposed omissions. A candidate with unreadable declarations produces `candidate-unavailable`. A removed stable ID, capability or suite obligation, an unregistered new Gate, or a changed Quality execution/receipt producer yields `migration-blocked`. Both states veto cutover. Review each proposed omission against the Gate's declared dependency boundary before authorizing a scheduling change.
+
+For a completed eligible attempt, use the reviewed script and the exact report to read back the existing GitHub Jobs, logs and artifacts:
+
+```bash
+node scripts/ci/quality-impact-receipts.mjs quality-impact.json
+```
+
+The reader checks the protected ancestry and execution producer blobs, scope digest, exact Run/Attempt/SHA, job conclusions, per-job executed Gate IDs and inline producers. It requires one successful result for each planned Gate in that legacy job. The same Gate can currently run in multiple legacy jobs. GitHub authenticates job/step status. Gate exit records in the source job log are diagnostic because source code can affect its runner. Atomic enforcement requires an independently trusted producer for per-Gate outcomes and separate exact-source evidence from the activated policy, including a relevant Rust/Web positive case and an isolated tooling case. Retain existing enforcement while that evidence or approval is pending.
+
 ## 5. Requirement acceptance
 
 Acceptance execution belongs to `nession-acceptance`; issue structure belongs to `nession-writing-requirements`.

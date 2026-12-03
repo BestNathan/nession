@@ -11,6 +11,13 @@ GATE_SUCCESS='verified E2E proof rejects foreign SHA/digest; Agent proposals req
 GATE_FAILURE='Issue E2E evidence/proposal trust boundary can be bypassed'
 GATE_REPAIR='repair scripts/issue-e2e-gate.mjs or scripts/issue-e2e-proposal.mjs'
 GATE_OWNER='scripts/issue-e2e-gate.mjs + scripts/issue-e2e-proposal.mjs'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=(
+  'scripts/issue-e2e-contract.mjs'
+  'scripts/issue-e2e-gate.mjs'
+  'scripts/issue-e2e-proposal.mjs'
+)
+GATE_REQUIRES=('node')
 
 gate_check() {
   gate_require_command node "Install Node.js before running the Issue E2E Gate." || return $?

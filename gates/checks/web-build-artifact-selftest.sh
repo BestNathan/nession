@@ -9,6 +9,9 @@ GATE_SUCCESS='Web dist restore enforces SHA, producer, env, checksums and font l
 GATE_FAILURE='Web build artifact integrity positive or negative fixture failed'
 GATE_REPAIR='fix scripts/ci/web-build-artifact.mjs and its cases without bypassing the checks'
 GATE_OWNER='scripts/ci/web-build-artifact.mjs'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=('scripts/ci/web-build-artifact.mjs' 'scripts/ci/web-dist-source-attestation.mjs')
+GATE_REQUIRES=('git' 'node' 'npm')
 gate_check() {
   gate_require_command node "Install Node.js to run the Web artifact Gate." || return $?
   gate_require_command npm "Install npm for version-bound artifact tests." || return $?

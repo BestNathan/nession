@@ -123,6 +123,13 @@ Usually not Gates: installation, artifact upload, deployment operation itself, m
 
 The adapter contract fields and helper APIs are documented in `gates/README.md` and existing checks. Copy the shape of a nearby Gate, not a stale prose snippet.
 
+Declare the checked inputs, dependencies, match mode and capabilities beside
+the Gate metadata. Use the static catalog to review the effective inputs and
+the impact CLI to replay representative positive and negative diffs. Keep an
+unresolved dependency boundary loose. See the [declaration contract and
+examples](../../../gates/README.md#gate-owned-impact-declarations) before adding
+a Gate or changing strict matching.
+
 ## 7. Suites
 
 A suite is an ordered list of Gate IDs.

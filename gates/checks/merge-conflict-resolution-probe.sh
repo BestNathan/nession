@@ -10,6 +10,20 @@ GATE_SUCCESS='Git repair strategies, bounded real large-blob model context and P
 GATE_FAILURE='a stale source, unresolved merge, unrelated edit or invalid candidate was accepted'
 GATE_REPAIR='fix scripts/merge-conflict-resolution-probe.mjs while preserving immutable source-pair verification'
 GATE_OWNER='scripts/merge-conflict-resolution-probe.mjs'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=(
+  'scripts/agent-workflow-telemetry.mjs'
+  'scripts/lib/agent/providers/claude-code.mjs'
+  'scripts/lib/agent/telemetry/execution-trace.mjs'
+  'scripts/lib/agent/telemetry/prompt.mjs'
+  'scripts/lib/agent/telemetry/run-name.mjs'
+  'scripts/merge-conflict-file-policy.mjs'
+  'scripts/merge-conflict-probe-agent.mjs'
+  'scripts/merge-conflict-resolution-probe.mjs'
+  'scripts/staging-convergence-conflict-publisher.mjs'
+  'scripts/staging-convergence-repair-runner.mjs'
+)
+GATE_REQUIRES=('git' 'node')
 
 gate_check() {
   gate_require_command node 'Install Node.js for conflict probe fixtures.' || return $?

@@ -11,6 +11,21 @@ GATE_SUCCESS='the Web TypeScript program type-checks with zero errors'
 GATE_FAILURE='TypeScript reported one or more type errors'
 GATE_REPAIR='fix the type/contract at its owner and rerun the gate'
 GATE_OWNER='web/tsconfig.json + Web TypeScript source'
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=(
+  'web/src/**'
+  'web/public/**'
+  'web/package.json'
+  'web/package-lock.json'
+  'web/.npmrc'
+  '.npmrc'
+  'web/tsconfig*.json'
+  'web/vite.config.*'
+  'web/.env*'
+  'design/generated/**'
+  'crates/nession-protocol/src/contracts/**'
+)
+GATE_REQUIRES=('node' 'npm' 'web-deps')
 
 gate_check() {
   gate_require_command npx "Install Node/npm tooling and rerun the gate." || return $?
