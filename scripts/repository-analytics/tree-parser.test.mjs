@@ -18,11 +18,11 @@ test('AST range adapter, UTF-16 offsets and nested test attributes', () => {
   assert.throws(() => syntaxRanges(wrong, text, 'Rust'), /offset convention/);
 });
 
-test('unsupported purpose remains unknown; no implicit parser installation', () => {
+test('ordinary TypeScript product source is classified; no implicit parser installation', () => {
   const text = 'const n = 1;';
   const root = node('program', text, 0, text.length, []);
   const spans = syntaxRanges(root, text, 'TypeScript');
   const line = partitionLines(text, classifyPath('web/src/a.ts'), spans)[0];
-  assert.equal(line.kind, 'code'); assert.equal(line.purpose, 'unclassified');
+  assert.equal(line.kind, 'code'); assert.equal(line.purpose, 'product');
   assert.throws(() => loadParsers('/definitely-not-installed-repository-parser-fixture'), /ENOENT/);
 });

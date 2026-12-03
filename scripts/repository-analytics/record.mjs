@@ -1,5 +1,6 @@
 import {payloadDigest,canonicalJson} from './snapshot.mjs';
 import {dayWindow} from './history.mjs';
+import {PARSER_VERSIONS} from './tree-parser.mjs';
 export const SHA = /^[0-9a-f]{40}$/;
 export const SERIES = ['semantic-history-preview-v1', 'inventory-history-preview-v1'];
 export const LANGUAGES = new Set(['Rust','TypeScript','TSX','JavaScript','JSX','Shell','Python','SQL','CSS','SCSS','HTML','JSON','YAML','TOML','Markdown','MDX','Dockerfile','unknown']);
@@ -87,8 +88,8 @@ export function validateStoredRecord(bytes,path){
   const projected=projectDailyRecord(record,date,series);
   if(semantic){
     const id=p.semantic_identity;
-    exactKeys(id,['tree-sitter','tree-sitter-rust','tree-sitter-typescript','tree-sitter-javascript'],'semantic identity');
-    require(Object.values(id).every(v=>typeof v==='string'&&/^\d+\.\d+\.\d+$/.test(v)),'invalid parser version');
+    exactKeys(id,Object.keys(PARSER_VERSIONS),'semantic identity');
+    require(Object.entries(PARSER_VERSIONS).every(([k,v])=>id[k]===v),'invalid parser version');
   }
   if(p.quality.status!=='partial'){
     require(p.delta===null&&p.quality.inventory==='unavailable'&&p.quality.language==='unavailable'&&p.quality.purpose==='unavailable','invalid unavailable day');

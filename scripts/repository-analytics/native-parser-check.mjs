@@ -36,3 +36,16 @@ test('native TSX comments, unsupported languages and malformed input stay explic
   assert.equal(parse('Python','print(1)\n'),null);
   assert.equal(parse('Rust','fn broken( {').error,true);
 });
+
+test('native Bash heredoc, quotes and actual comment are distinct',()=>{
+  const text='#!/bin/bash\nprintf "%s" "# literal" # trailing\ncat <<EOF\n# heredoc text\nEOF\n# real\n';
+  const lines=analyze('scripts/example.sh',text);
+  assert.deepEqual(lines.map(l=>l.kind),['comment_only','code','code','code','code','comment_only']);
+  assert.equal(summarizeLines(lines).inline_comment,1);
+});
+test('native TypeScript imported test aliases and ordinary product lines',()=>{
+  const lines=analyze('web/src/mixed.ts','import { test as check } from "vitest";\nexport const x = 1;\ncheck("example", () => {\n  const y = x;\n});\n');
+  assert.deepEqual(lines.map(l=>l.purpose),['test','product','test','test','test']);
+  const ambiguous=analyze('web/src/ambiguous.ts','test("not bound", () => {});\n');
+  assert.equal(ambiguous[0].purpose,'unclassified');
+});
