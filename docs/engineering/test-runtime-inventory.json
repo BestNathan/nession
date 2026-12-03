@@ -19515,7 +19515,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/quality-reconcile-selftest.mjs",
-      "line": 106,
+      "line": 120,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -19524,7 +19524,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/quality-reconcile-selftest.mjs",
-      "line": 116,
+      "line": 130,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -19533,7 +19533,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/quality-reconcile-selftest.mjs",
-      "line": 208,
+      "line": 222,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -19542,7 +19542,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/quality-reconcile-selftest.mjs",
-      "line": 220,
+      "line": 234,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
