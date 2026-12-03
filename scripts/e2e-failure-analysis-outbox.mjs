@@ -178,10 +178,20 @@ function isLocalPrePost(error) {
   return LOCAL_PRE_POST.some((needle) => text.includes(needle));
 }
 
-function matchingRun(inventory, analysisId) {
+function matchingRun(inventory, analysisId, excluded = new Set()) {
   if (!inventory || !Array.isArray(inventory.runs)) return [];
   const title = analysisTitle(analysisId);
-  return inventory.runs.filter((run) => run.display_title === title);
+  return inventory.runs.filter((run) => run.display_title === title && !excluded.has(run.id));
+}
+
+// A retry keeps the same analysis id, so the previous attempt's run still
+// matches the title. It is history, not the run this attempt created.
+function previousRunIds(state) {
+  const ids = new Set();
+  for (const run of [state?.last_failed_run, state?.dispatch_run]) {
+    if (Number.isSafeInteger(run?.run_id) && run.run_id > 0) ids.add(run.run_id);
+  }
+  return ids;
 }
 
 export function runOutbox(options) {
@@ -279,19 +289,19 @@ function processFingerprint(fingerprintValue, context) {
     base.analysis_id = admission.state.analysis_id;
     base.state_version = admission.version;
     base.planned_action = planned.action;
-    if (planned.action === 'DISPATCH') return dispatchCandidate(fingerprintValue, planned, context, base);
+    if (planned.action === 'DISPATCH') return dispatchCandidate(fingerprintValue, planned, context, base, admission.state);
     if (planned.action === 'RECONCILE') {
       const runInventory = candidateInventory(context);
       summary.inventory = runInventory;
       const reconciled = reconcile({ store, fingerprint: fingerprintValue,
         inventory: runInventory, now, mode: dispatchMode });
       base.planned_action = reconciled.action;
-      if (reconciled.action === 'DISPATCH') return dispatchCandidate(fingerprintValue, reconciled, context, base);
+      if (reconciled.action === 'DISPATCH') return dispatchCandidate(fingerprintValue, reconciled, context, base, admission.state);
       if (reconciled.action === 'ADOPT') return adoptCandidate(fingerprintValue, reconciled, context, base);
       if (reconciled.action === 'RETRY') {
         const receipt = retryable({ store, fingerprint: fingerprintValue, wakeRunId, wakeAttempt,
           reason: reconciled.reason, runId: reconciled.run_id, runAttempt: reconciled.run_attempt,
-          now });
+          mode: dispatchMode, now });
         const persisted = persistOrRefresh(store, `e2e: mark analysis retryable ${fingerprintValue} ${wakeRunId}`);
         if (!persisted.ok) return { ...base, result: 'PERSIST_FAILED', reason: persisted.error,
           next_eligible_at: receipt.next_eligible_at };
@@ -321,9 +331,10 @@ function blockCandidate(fingerprintValue, reason, context, base) {
 }
 
 function adoptCandidate(fingerprintValue, decision, context, base) {
-  const { store, wakeRunId, wakeAttempt, now } = context;
+  const { store, wakeRunId, wakeAttempt, mode, now } = context;
   const receipt = record({ store, fingerprint: fingerprintValue, runId: decision.run_id,
-    runAttempt: decision.run_attempt, wakeRunId, wakeAttempt, now });
+    runAttempt: decision.run_attempt, wakeRunId, wakeAttempt,
+    mode: mode === 'redrive' ? 'manual' : 'wake', now });
   const persisted = persistOrRefresh(store, `e2e: adopt analysis run ${decision.run_id}/${decision.run_attempt} ${fingerprintValue}`);
   if (!persisted.ok) return { ...base, result: 'PERSIST_FAILED', reason: persisted.error,
     run_id: decision.run_id, run_attempt: decision.run_attempt };
@@ -333,8 +344,10 @@ function adoptCandidate(fingerprintValue, decision, context, base) {
     replayed: receipt.replayed === true };
 }
 
-function dispatchCandidate(fingerprintValue, decision, context, base) {
+function dispatchCandidate(fingerprintValue, decision, context, base, state) {
   const { store, repo, ref, wakeRunId, wakeAttempt, mode, now, observeAttempts, observeDelayMs } = context;
+  const dispatchMode = mode === 'redrive' ? 'manual' : 'wake';
+  const excludedRuns = previousRunIds(state);
   const expectedId = fingerprintValue.slice(5) + ':' + String(decision.analysis_id ?? '').split(':')[1];
   if (!decision.request || decision.request.fingerprint !== fingerprintValue ||
       !ANALYSIS_ID.test(decision.analysis_id ?? '') || decision.analysis_id !== expectedId) {
@@ -346,7 +359,7 @@ function dispatchCandidate(fingerprintValue, decision, context, base) {
   if (bug.action === 'BLOCKED') return blockCandidate(fingerprintValue, bug.reason, context, base);
   if (bug.action === 'LINK') {
     const receipt = linkBug({ store, fingerprint: fingerprintValue, wakeRunId, wakeAttempt,
-      bugIssue: bug.bug_issue, mode: mode === 'redrive' ? 'manual' : 'wake', now });
+      bugIssue: bug.bug_issue, mode: dispatchMode, now });
     const persisted = persistOrRefresh(store, `e2e: link existing Bug #${bug.bug_issue} ${fingerprintValue} ${wakeRunId}`);
     if (!persisted.ok) return { ...base, result: 'PERSIST_FAILED', reason: persisted.error };
     return { ...base, result: 'LINKED_EXISTING_BUG', reason: 'verified existing Bug suppressed the model call',
@@ -356,7 +369,7 @@ function dispatchCandidate(fingerprintValue, decision, context, base) {
   // Write-ahead intent is durable BEFORE the POST. A failed persist means no
   // external effect and no dispatch.
   attempt({ store, fingerprint: fingerprintValue, wakeRunId, wakeAttempt,
-    reason: mode === 'redrive' ? 'manual redrive' : 'intake claim', mode: mode === 'redrive' ? 'manual' : 'wake', now });
+    reason: mode === 'redrive' ? 'manual redrive' : 'intake claim', mode: dispatchMode, now });
   const attempted = persistOrRefresh(store,
     `e2e: record analysis dispatch attempt ${decision.analysis_id} ${wakeRunId}`);
   if (!attempted.ok) return { ...base, result: 'PERSIST_FAILED', reason: attempted.error };
@@ -375,10 +388,10 @@ function dispatchCandidate(fingerprintValue, decision, context, base) {
     const receipt = local
       ? localFailure({ store, fingerprint: fingerprintValue, wakeRunId, wakeAttempt,
         reason: 'local pre-POST invocation failed: ' + detail,
-        mode: mode === 'redrive' ? 'manual' : 'wake', now })
+        mode: dispatchMode, now })
       : ambiguous({ store, fingerprint: fingerprintValue, wakeRunId, wakeAttempt,
         reason: 'dispatch outcome is uncertain: ' + detail,
-        mode: mode === 'redrive' ? 'manual' : 'wake', now });
+        mode: dispatchMode, now });
     const persisted = persistOrRefresh(store,
       `e2e: record ${local ? 'local' : 'uncertain'} dispatch outcome ${fingerprintValue} ${wakeRunId}`);
     if (!persisted.ok) return { ...base, result: 'PERSIST_FAILED', reason: persisted.error };
@@ -392,7 +405,7 @@ function dispatchCandidate(fingerprintValue, decision, context, base) {
   for (let index = 0; index < Math.max(1, observeAttempts); index += 1) {
     if (index > 0) sleep(observeDelayMs);
     const runInventory = fetchInventory(repo);
-    const matches = matchingRun(runInventory, decision.analysis_id);
+    const matches = matchingRun(runInventory, decision.analysis_id, excludedRuns);
     if (matches.length === 1) { observed = matches[0]; break; }
     if (matches.length > 1) { duplicate = matches; break; }
   }
@@ -408,7 +421,7 @@ function dispatchCandidate(fingerprintValue, decision, context, base) {
       }
       const receipt = retryable({ store, fingerprint: fingerprintValue, wakeRunId, wakeAttempt,
         reason: 'analysis run ended ' + String(observed.conclusion), runId: observed.id,
-        runAttempt: observed.attempt, now });
+        runAttempt: observed.attempt, mode: dispatchMode, now });
       const persisted = persistOrRefresh(store,
         `e2e: mark observed failed analysis retryable ${fingerprintValue} ${wakeRunId}`);
       if (!persisted.ok) return { ...base, result: 'PERSIST_FAILED', reason: persisted.error };
@@ -422,7 +435,7 @@ function dispatchCandidate(fingerprintValue, decision, context, base) {
   }
   const receipt = ambiguous({ store, fingerprint: fingerprintValue, wakeRunId, wakeAttempt,
     reason: 'dispatch POST succeeded but the downstream run was not observable yet',
-    mode: mode === 'redrive' ? 'manual' : 'wake', now });
+    mode: dispatchMode, now });
   const persisted = persistOrRefresh(store,
     `e2e: record ambiguous analysis dispatch ${fingerprintValue} ${wakeRunId}`);
   if (!persisted.ok) return { ...base, result: 'PERSIST_FAILED', reason: persisted.error };
@@ -606,7 +619,7 @@ function selfTest() {
       event: 'workflow_dispatch', head_branch: 'main', repository: { full_name: REPO },
       status: 'in_progress', conclusion: null,
       display_title: 'E2E Failure Analysis ' + first.analysis_id,
-      head_sha: 'c'.repeat(40), created_at: '2026-12-01T08:01:00Z',
+      head_sha: 'c'.repeat(40), created_at: '2026-12-01T08:05:30Z',
     }] }]);
     const summary2 = run(['--store', store, '--mode', 'redrive', '--repo', REPO, '--ref', REF,
       '--fingerprint', first.fingerprint, '--reason', 'bounded adoption after fix',
@@ -626,7 +639,7 @@ function selfTest() {
       event: 'workflow_dispatch', head_branch: 'main', repository: { full_name: REPO },
       status: 'completed', conclusion: 'failure',
       display_title: 'E2E Failure Analysis ' + first.analysis_id,
-      head_sha: 'c'.repeat(40), created_at: '2026-12-01T08:01:00Z',
+      head_sha: 'c'.repeat(40), created_at: '2026-12-01T08:05:30Z',
     }] }]);
     const lateFailure = run(['--store', store, '--mode', 'redrive', '--repo', REPO, '--ref', REF,
       '--fingerprint', first.fingerprint, '--reason', 'late analysis failure recovery check',
@@ -837,6 +850,49 @@ function selfTest() {
     assert.equal(summary11.outcomes[0].prior_bug_issue, 6161);
     assert.equal(workflowCalls().length, 6, 'a prior-epoch closed Bug must not suppress the new analysis');
     writeIssues([]);
+
+    // A manual retry after the late analysis failure must ignore the previous
+    // failed run (same analysis id) and adopt the new attempt's run instead of
+    // treating the pair as an external duplicate.
+    const retryRun = (id, status, conclusion = null, attempt = 1) => ({
+      id, run_attempt: attempt, path: '.github/workflows/agent-e2e-failure-analysis.yml',
+      event: 'workflow_dispatch', head_branch: 'main', repository: { full_name: REPO },
+      status, conclusion, display_title: 'E2E Failure Analysis ' + first.analysis_id,
+      head_sha: 'c'.repeat(40), created_at: '2026-12-01T09:25:00Z',
+    });
+    writePages([{ total_count: 2, workflow_runs: [
+      { ...retryRun(4242, 'completed', 'failure'), created_at: '2026-12-01T08:01:00Z' },
+      retryRun(5252, 'in_progress'),
+    ] }]);
+    const summary2c = run(['--store', store, '--mode', 'redrive', '--repo', REPO, '--ref', REF,
+      '--fingerprint', first.fingerprint, '--reason', 'retry after late analysis failure',
+      '--wake-run-id', '914', '--limit', '1', '--observe-attempts', '1',
+      '--now', '2026-12-01T09:30:00Z',
+      '--summary-out', path.join(root, 'summary2c.json')]);
+    const summary2cData = JSON.parse(fs.readFileSync(path.join(root, 'summary2c.json'), 'utf8'));
+    assert.equal(summary2cData.outcomes[0].result, 'ADOPTED');
+    assert.equal(summary2cData.outcomes[0].run_id, 5252);
+    assert.equal(workflowCalls().length, 7, 'a bounded manual retry posts exactly once');
+    assert.equal(state(first.fingerprint).dispatch_intent.attempts, 2);
+    assert.equal(state(first.fingerprint).dispatch_run.run_id, 5252);
+    assert.equal(state(first.fingerprint).last_decision.by, 'manual');
+    // A committed retry is re-verified by its exact run id; the older failed
+    // run must not be adopted as the current attempt.
+    writePages([{ total_count: 2, workflow_runs: [
+      { ...retryRun(4242, 'completed', 'failure'), created_at: '2026-12-01T08:01:00Z' },
+      { ...retryRun(5252, 'completed', 'failure'), created_at: '2026-12-01T09:25:00Z' },
+    ] }]);
+    const summary2d = run(['--store', store, '--mode', 'redrive', '--repo', REPO, '--ref', REF,
+      '--fingerprint', first.fingerprint, '--reason', 're-verify committed retry run',
+      '--wake-run-id', '915', '--limit', '1', '--observe-attempts', '1',
+      '--now', '2026-12-01T09:40:00Z',
+      '--summary-out', path.join(root, 'summary2d.json')]);
+    const summary2dData = JSON.parse(fs.readFileSync(path.join(root, 'summary2d.json'), 'utf8'));
+    assert.equal(summary2dData.outcomes[0].result, 'RETRY_DEFERRED');
+    assert.equal(workflowCalls().length, 7, 'terminal verification must not re-POST');
+    assert.equal(state(first.fingerprint).dispatch_intent.attempts, 2);
+    assert.equal(state(first.fingerprint).last_failed_run.run_id, 5252);
+    assert.equal(state(first.fingerprint).last_decision.by, 'manual');
 
     console.log('e2e failure analysis outbox self-test: PASS');
   } finally {

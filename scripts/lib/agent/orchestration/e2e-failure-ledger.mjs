@@ -189,7 +189,20 @@ export function recordE2EFailureObservation(root, observation, {
   const decision = decideAdmission(current.state, fp, new Date(nowMs).toISOString(), linkedIssue);
   const observationPath = appendObservation(root, p, observation, fp.fingerprint, decision, nowMs);
   let state = current.state;
-  if (['CLAIM_NEW', 'RETRY_SAME_TASK', 'CLAIM_RECURRENCE', 'LINK_EXISTING_BUG_NO_AGENT'].includes(decision.action)) {
+  if (decision.action === 'RETRY_SAME_TASK') {
+    // A later observation of the same fingerprint joins the existing durable
+    // retry; it must never rebuild the claim and erase last_failed_run, the
+    // dispatch intent or the backoff that fences the next POST. Only the
+    // observation projection advances.
+    state = {
+      ...current.state,
+      version: current.version + 1,
+      latest_observation: { run_id: observation.source.run_id,
+        run_attempt: observation.source.run_attempt,
+        target_sha: observation.source.target_sha },
+    };
+    writeState(root, p, current.version, state);
+  } else if (['CLAIM_NEW', 'CLAIM_RECURRENCE', 'LINK_EXISTING_BUG_NO_AGENT'].includes(decision.action)) {
     const epoch = decision.epoch;
     const analysisId = digest + ':' + epoch;
     state = {
@@ -301,6 +314,9 @@ export function markFailureDispatchAttempt(root, fingerprintValue, {
       attempts: attempts + 1,
       last_attempt: { at: now, wake_run_id: wakeRunId, wake_attempt: wakeAttempt, mode, reason: text },
     },
+    // The new attempt has no acknowledged run yet. last_failed_run retains the
+    // previous run for audit and for excluding it from the new attempt's search.
+    dispatch_run: null,
     lease_expires_at: new Date(Date.parse(now) + leaseMs).toISOString(),
     last_decision: { action: 'DISPATCH_ATTEMPT', reason: text, at: now,
       by: mode, wake_run_id: wakeRunId, wake_attempt: wakeAttempt },
@@ -392,11 +408,12 @@ export function markFailureDispatchLocalFailure(root, fingerprintValue, {
 // id and epoch never change.
 export function markFailureAnalysisRetryable(root, fingerprintValue, {
   now = new Date().toISOString(), reason, runId, runAttempt, wakeRunId, wakeAttempt = 1,
-  backoffMs = 15 * 60 * 1000,
+  mode = 'wake', backoffMs = 15 * 60 * 1000,
 } = {}) {
   if (!Number.isFinite(Date.parse(now))) fail('invalid retry clock');
   checkedWake(wakeRunId, wakeAttempt);
   const text = checkedReason(reason, 'analysis retry reason');
+  if (!['wake', 'manual'].includes(mode)) fail('invalid dispatch mode');
   if (!POSITIVE(runId) || !POSITIVE(runAttempt)) fail('invalid analysis run identity');
   if (!Number.isSafeInteger(backoffMs) || backoffMs < 60_000 || backoffMs > 24 * 60 * 60 * 1000) {
     fail('invalid analysis retry backoff');
@@ -425,7 +442,7 @@ export function markFailureAnalysisRetryable(root, fingerprintValue, {
     last_failed_run: { run_id: runId, run_attempt: runAttempt },
     lease_expires_at: new Date(Date.parse(now) + backoffMs).toISOString(),
     last_decision: { action: 'ANALYSIS_RETRYABLE', reason: text, at: now,
-      by: 'wake', wake_run_id: wakeRunId, wake_attempt: wakeAttempt,
+      by: mode, wake_run_id: wakeRunId, wake_attempt: wakeAttempt,
       run_id: runId, run_attempt: runAttempt,
       next_eligible_at: new Date(Date.parse(now) + backoffMs).toISOString() },
   };
@@ -703,6 +720,19 @@ function selfTest() {
     });
     assert.equal(thirdAttempt.state.dispatch_intent.attempts, 3);
     assert.equal(thirdAttempt.state.status, 'retryable_failure');
+    assert.equal(thirdAttempt.state.dispatch_run, null,
+      'a new attempt must not keep the previous committed run as its identity');
+    assert.equal(thirdAttempt.state.last_failed_run.run_id, 777);
+    // A failed retry attempt is the new committed run for this attempt, even
+    // though the previous failed run remains in history.
+    const retriedFailure = markFailureAnalysisRetryable(root, second.fingerprint, {
+      now: '2026-10-24T15:00:00Z', reason: 'retry attempt ended failure',
+      runId: 779, runAttempt: 1, wakeRunId: 902, mode: 'manual',
+    });
+    assert.equal(retriedFailure.state.status, 'retryable_failure');
+    assert.equal(retriedFailure.state.dispatch_run.run_id, 779);
+    assert.equal(retriedFailure.state.last_failed_run.run_id, 779);
+    assert.equal(retriedFailure.state.last_decision.by, 'manual');
     const blocked = recordFailureDispatchBlocked(root, second.fingerprint, {
       now: '2026-10-24T14:41:00Z', reason: 'bounded analysis attempts exhausted',
       wakeRunId: 902,
@@ -766,6 +796,50 @@ function selfTest() {
     assert.throws(() => markFailureDispatchAttempt(root, fourth.fingerprint, {
       now: '2026-10-24T13:44:00Z', wakeRunId: 906,
     }), /immutable ledger collision|stale ledger CAS version/);
+    // A later observation of the same fingerprint during a durable retry must
+    // join the existing attempt state, not rebuild a fresh claim that loses the
+    // failed-run history and the reconcile intent.
+    const retryObservation = { ...observation,
+      source: { ...observation.source, run_id: 604, completed_at: '2026-10-24T16:00:00Z' },
+      results: [{ ...observation.results[0], test_id: 'terminal-retry-observation',
+        assertion_code: 'expected durable retry observation',
+        stable_frame: 'web/src/terminal/Retry.spec.ts:44',
+        affected_invariant: 'terminal-retry-observation' }] };
+    const fifth = recordE2EFailureObservation(root, retryObservation,
+      { now: '2026-10-24T16:01:00Z' });
+    assert.equal(fifth.status, 'ANALYSIS_CLAIMED');
+    markFailureDispatchAttempt(root, fifth.fingerprint, {
+      now: '2026-10-24T16:02:00Z', wakeRunId: 910,
+    });
+    recordFailureDispatchCommitted(root, fifth.fingerprint, {
+      now: '2026-10-24T16:03:00Z', runId: 811, runAttempt: 1, wakeRunId: 910,
+    });
+    markFailureAnalysisRetryable(root, fifth.fingerprint, {
+      now: '2026-10-24T16:04:00Z', reason: 'analysis run ended failure',
+      runId: 811, runAttempt: 1, wakeRunId: 910,
+    });
+    markFailureDispatchAttempt(root, fifth.fingerprint, {
+      now: '2026-10-24T16:20:00Z', wakeRunId: 911, reason: 'retry after backoff',
+    });
+    const ambiguousRetry = markFailureDispatchAmbiguous(root, fifth.fingerprint, {
+      now: '2026-10-24T16:21:00Z', wakeRunId: 911,
+    });
+    assert.equal(ambiguousRetry.state.dispatch_intent.status, 'reconcile');
+    const rejoined = recordE2EFailureObservation(root, retryObservation,
+      { now: '2026-10-24T16:30:00Z' });
+    assert.equal(rejoined.status, 'ANALYSIS_CLAIMED');
+    const rejoinedHead = JSON.parse(fs.readFileSync(path.join(root, 'e2e-failures',
+      fifth.fingerprint.slice(5), 'head.json'), 'utf8'));
+    const rejoinedState = JSON.parse(fs.readFileSync(path.join(root, rejoinedHead.path), 'utf8'));
+    assert.equal(rejoinedState.version, ambiguousRetry.state.version + 1);
+    assert.equal(rejoinedState.status, 'retryable_failure');
+    assert.equal(rejoinedState.dispatch_intent.status, 'reconcile');
+    assert.equal(rejoinedState.dispatch_intent.attempts, 2);
+    assert.equal(rejoinedState.dispatch_run, null);
+    assert.equal(rejoinedState.last_failed_run.run_id, 811);
+    assert.equal(rejoinedState.last_decision.action, 'DISPATCH_UNCERTAIN');
+    assert.equal(rejoinedState.latest_observation.run_id, 604);
+    assert.equal(rejoinedState.first_source.run_id, 604);
     console.log('e2e-failure-ledger self-test: PASS');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }

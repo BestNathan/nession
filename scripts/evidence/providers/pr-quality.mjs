@@ -3,7 +3,7 @@
 // authenticated GitHub REST snapshot per PR head, independent of SC prose,
 // natural-language regex, or Issue number.
 
-import { buildEvidence } from '../contract.mjs';
+import { EXECUTION_LIFECYCLE_STATUSES, buildEvidence } from '../contract.mjs';
 import {
   attestPrRequiredQuality,
   attestPrRustQuality,
@@ -19,6 +19,16 @@ function isPositiveInt(value) {
   return Number.isSafeInteger(value) && value > 0;
 }
 
+function jobCandidatesInvalid(jobsArray, run) {
+  return [...jobsArray]
+    .filter((job) =>
+      job && isPositiveInt(job.id) && typeof job.name === 'string' && job.name.trim() &&
+      job.run_id === run.id &&
+      (job.run_attempt == null || job.run_attempt === run.run_attempt)
+    )
+    .filter((job) => !EXECUTION_LIFECYCLE_STATUSES.includes(job.status)).length;
+}
+
 function selectExactHeadQualityRuns(runs, repo, sha) {
   const target = sha.toLowerCase();
   return (Array.isArray(runs) ? runs : [])
@@ -26,6 +36,7 @@ function selectExactHeadQualityRuns(runs, repo, sha) {
       run?.name === WORKFLOW_NAME &&
       [WORKFLOW_PATH, WORKFLOW_PATH + '@refs/heads/main'].includes(run.path) &&
       run.event === 'pull_request' &&
+      EXECUTION_LIFECYCLE_STATUSES.includes(run.status) &&
       String(run.head_sha ?? '').toLowerCase() === target &&
       run.repository?.full_name === repo &&
       run.head_repository?.full_name === repo &&
@@ -39,14 +50,17 @@ function selectExactHeadQualityRuns(runs, repo, sha) {
 }
 
 function compactSteps(steps) {
-  if (!Array.isArray(steps)) return [];
-  return steps
-    .filter((step) => step && typeof step.name === 'string' && step.name.trim())
+  if (!Array.isArray(steps)) return { steps: [], rejected: 0 };
+  const named = steps
+    .filter((step) => step && typeof step.name === 'string' && step.name.trim());
+  const valid = named
+    .filter((step) => EXECUTION_LIFECYCLE_STATUSES.includes(step.status))
     .map((step) => ({
       name: step.name,
-      status: ['queued', 'in_progress', 'completed'].includes(step.status) ? step.status : 'queued',
+      status: step.status,
       conclusion: step.status === 'completed' ? (step.conclusion ?? null) : null,
     }));
+  return { steps: valid, rejected: named.length - valid.length };
 }
 
 export function createPrQualityProvider() {
@@ -134,9 +148,7 @@ export function createPrQualityProvider() {
       };
 
       const evidence = [];
-      const runStatus = ['queued', 'in_progress', 'completed'].includes(run.status)
-        ? run.status
-        : 'queued';
+      const runStatus = run.status;
       const runConclusion = runStatus === 'completed' ? (run.conclusion ?? null) : null;
 
       evidence.push(buildEvidence({
@@ -180,8 +192,9 @@ export function createPrQualityProvider() {
         },
       }));
 
+      let invalidStepCount = 0;
       if (jobsArray) {
-        const sortedJobs = [...jobsArray]
+        const jobCandidates = [...jobsArray]
           .filter((job) =>
             job &&
             isPositiveInt(job.id) &&
@@ -189,14 +202,16 @@ export function createPrQualityProvider() {
             job.name.trim() &&
             job.run_id === run.id &&
             (job.run_attempt == null || job.run_attempt === run.run_attempt)
-          )
+          );
+        const sortedJobs = jobCandidates
+          .filter((job) => EXECUTION_LIFECYCLE_STATUSES.includes(job.status))
           .sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
 
         for (const job of sortedJobs) {
-          const jobStatus = ['queued', 'in_progress', 'completed'].includes(job.status)
-            ? job.status
-            : 'queued';
+          const jobStatus = job.status;
           const jobConclusion = jobStatus === 'completed' ? (job.conclusion ?? null) : null;
+          const steps = compactSteps(job.steps);
+          if (steps.rejected > 0) invalidStepCount += steps.rejected;
           evidence.push(buildEvidence({
             kind: 'job.execution',
             subject: {
@@ -235,20 +250,27 @@ export function createPrQualityProvider() {
               job_id: job.id,
               status: jobStatus,
               conclusion: jobConclusion,
-              steps: compactSteps(job.steps),
+              steps: steps.steps,
             },
           }));
         }
       }
 
-      const partial = Boolean(jobsError || !jobsArray || paginationHit);
+      const invalidJobCount = jobsArray
+        ? jobCandidatesInvalid(jobsArray, run)
+        : 0;
+      const invalidIdentityCount = invalidJobCount + invalidStepCount;
+      const partial = Boolean(jobsError || !jobsArray || paginationHit ||
+        invalidIdentityCount > 0);
       const reason = jobsError
         ? 'Quality run collected, but exact-attempt jobs readback failed: ' + jobsError
-        : paginationHit
-          ? 'exact-attempt Quality jobs hit 100-item pagination limit'
-          : !jobsArray
-            ? 'exact-attempt Quality jobs unavailable'
-            : null;
+        : invalidIdentityCount > 0
+          ? invalidIdentityCount + ' exact-attempt job/step identity(ies) with invalid/missing lifecycle status skipped'
+          : paginationHit
+            ? 'exact-attempt Quality jobs hit 100-item pagination limit'
+            : !jobsArray
+              ? 'exact-attempt Quality jobs unavailable'
+              : null;
 
       return {
         status: partial ? 'partial' : 'collected',

@@ -100,7 +100,12 @@ jobs:
             fingerprint="e2e1:$(cut -d: -f1 <<< "$analysis_id")"
             label="e2e-fp-$(cut -c1-16 <<< "${fingerprint#e2e1:}")"
             echo "Candidate analysis ${analysis_id} (run ${run_id}/${run_attempt})"
-            jq '{id, run_attempt, display_title, event, head_branch: .head_branch,
+            # The planner re-validates the exact run identity and conclusion, so the
+            # projected record must keep the REST `run_attempt` under the planner's
+            # `attempt` field and carry the observed `conclusion`. The earlier
+            # projection dropped both, making every real publication fail closed.
+            jq '{id, attempt: .run_attempt, run_attempt, display_title,
+              event, head_branch: .head_branch, conclusion: .conclusion,
               name: "Agent / E2E Failure Analysis",
               path: ".github/workflows/agent-e2e-failure-analysis.yml",
               repository: {full_name: env.GITHUB_REPOSITORY}}' <<< "$run" \

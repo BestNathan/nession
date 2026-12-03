@@ -18,9 +18,12 @@ function defaultGithubJsonSync(apiPath, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) 
 export function createTrustedReadContext({
   requestJson = defaultGithubJsonSync,
   requestText = null,
-  ciEvidence = null,
   sourceManifest = null,
   acceptanceSources = null,
+  issueBody = null,
+  issue = null,
+  workspace = null,
+  metricsRoot = null,
   timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
   maxCacheEntries = DEFAULT_MAX_JSON_CACHE_ENTRIES,
   now = () => new Date(),
@@ -67,7 +70,7 @@ export function createTrustedReadContext({
     return promise;
   }
 
-  async function getText(apiPath) {
+  async function getText(apiPath, maxBytes) {
     if (typeof requestText !== 'function') {
       throw new Error('trusted text reader not configured');
     }
@@ -77,15 +80,18 @@ export function createTrustedReadContext({
     }
     stats.api_calls += 1;
     stats.paths_read.push(key);
-    return requestText(key, timeoutMs);
+    return maxBytes === undefined ? requestText(key) : requestText(key, maxBytes);
   }
 
   return Object.freeze({
     getJson,
     getText,
-    ciEvidence,
     sourceManifest,
     acceptanceSources,
+    issueBody,
+    issue,
+    workspace,
+    metricsRoot,
     now,
     getStats() {
       return {

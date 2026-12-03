@@ -54,6 +54,10 @@ url.workspace = true
 [dev-dependencies]
 tempfile = "3.10"
 httptest = "0.16"
+# The real-CLI PTY integration test (#4872) attaches the binary to a local
+# terminal the same way the Agent attaches tmux: portable-pty owns the pair,
+# the child's session and its controlling terminal.
+portable-pty.workspace = true
 
 [lints]
 workspace = true

@@ -4,7 +4,7 @@
 // and jobs to expose normalized workflow/job facts and both standard and visual
 // pr_ci_triad compatibility attestations without SC prose gating.
 
-import { buildEvidence } from '../contract.mjs';
+import { EXECUTION_LIFECYCLE_STATUSES, buildEvidence } from '../contract.mjs';
 import { attestPrCiTriad } from '../../acceptance-pr-ci-triad.mjs';
 
 const WORKFLOW_SPECS = Object.freeze([
@@ -43,6 +43,7 @@ function matchingRun(spec, repo, sha, payload) {
       run?.name === spec.name &&
       run.path === spec.path &&
       run.event === 'pull_request' &&
+      EXECUTION_LIFECYCLE_STATUSES.includes(run.status) &&
       String(run.head_sha ?? '').toLowerCase() === target &&
       run.repository?.full_name === repo &&
       run.head_repository?.full_name === repo &&
@@ -56,14 +57,17 @@ function matchingRun(spec, repo, sha, payload) {
 }
 
 function compactSteps(steps) {
-  if (!Array.isArray(steps)) return [];
-  return steps
-    .filter((step) => step && typeof step.name === 'string' && step.name.trim())
+  if (!Array.isArray(steps)) return { steps: [], rejected: 0 };
+  const named = steps
+    .filter((step) => step && typeof step.name === 'string' && step.name.trim());
+  const valid = named
+    .filter((step) => EXECUTION_LIFECYCLE_STATUSES.includes(step.status))
     .map((step) => ({
       name: step.name,
-      status: ['queued', 'in_progress', 'completed'].includes(step.status) ? step.status : 'queued',
+      status: step.status,
       conclusion: step.status === 'completed' ? (step.conclusion ?? null) : null,
     }));
+  return { steps: valid, rejected: named.length - valid.length };
 }
 
 export function createPrCiTriadProvider() {
@@ -117,9 +121,7 @@ export function createPrCiTriadProvider() {
           // ci-quality.yml runs/jobs are already emitted by ci.pr-quality;
           // emit normalized workflow/job facts for e2e-tests and case-smoke here.
           if (spec.key !== 'quality') {
-            const runStatus = ['queued', 'in_progress', 'completed'].includes(selected.status)
-              ? selected.status
-              : 'queued';
+            const runStatus = selected.status;
             const runConclusion = runStatus === 'completed' ? (selected.conclusion ?? null) : null;
             evidence.push(buildEvidence({
               kind: 'workflow.execution',
@@ -162,7 +164,7 @@ export function createPrCiTriadProvider() {
             }));
 
             if (Array.isArray(jobsPayload?.jobs)) {
-              const jobs = [...jobsPayload.jobs]
+              const jobCandidates = [...jobsPayload.jobs]
                 .filter((job) =>
                   job &&
                   isPositiveInt(job.id) &&
@@ -170,13 +172,23 @@ export function createPrCiTriadProvider() {
                   job.name.trim() &&
                   job.run_id === selected.id &&
                   (job.run_attempt == null || job.run_attempt === selected.run_attempt)
-                )
+                );
+              const jobs = jobCandidates
+                .filter((job) => EXECUTION_LIFECYCLE_STATUSES.includes(job.status))
                 .sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id);
+              if (jobCandidates.length !== jobs.length) {
+                errors.push(spec.key + ' ' +
+                  (jobCandidates.length - jobs.length) +
+                  ' job(s) with invalid/missing lifecycle status skipped');
+              }
               for (const job of jobs) {
-                const jobStatus = ['queued', 'in_progress', 'completed'].includes(job.status)
-                  ? job.status
-                  : 'queued';
+                const jobStatus = job.status;
                 const jobConclusion = jobStatus === 'completed' ? (job.conclusion ?? null) : null;
+                const steps = compactSteps(job.steps);
+                if (steps.rejected > 0) {
+                  errors.push(spec.key + ' job ' + job.name + ' ' + steps.rejected +
+                    ' step(s) with invalid/missing lifecycle status skipped');
+                }
                 evidence.push(buildEvidence({
                   kind: 'job.execution',
                   subject: {
@@ -215,7 +227,7 @@ export function createPrCiTriadProvider() {
                     job_id: job.id,
                     status: jobStatus,
                     conclusion: jobConclusion,
-                    steps: compactSteps(job.steps),
+                    steps: steps.steps,
                   },
                 }));
               }

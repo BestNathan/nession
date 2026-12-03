@@ -258,10 +258,12 @@ async function github(endpoint, token) {
     endpoint.split('?')[0] + ' HTTP ' + response.status);
   return response.json();
 }
-async function collect(root, dest, token) {
+export async function collectPrRegressionEvidence({root, token, issueNumber = ISSUE,
+  stage = 'pr'} = {}) {
   assert.equal(process.env.GITHUB_REPOSITORY, REPO);
-  assert.equal(Number(process.env.ISSUE_NUMBER), ISSUE, 'wrong Issue selector');
-  assert.equal(process.env.ACCEPTANCE_STAGE, 'pr', 'not PR-stage evidence');
+  assert.equal(Number(issueNumber), ISSUE, 'wrong Issue selector');
+  assert.equal(stage, 'pr', 'not PR-stage evidence');
+  valid(root, 'missing pinned workspace');
   valid(token, 'missing read-only GitHub token');
   const head = git(root, 'rev-parse', 'HEAD');
   assert.equal(head, HEAD);
@@ -307,10 +309,9 @@ async function collect(root, dest, token) {
   assert.equal('sha256:' + createHash('sha256').update(zip).digest('hex'),
     E2E_DIGEST, 'E2E artifact bytes differ from GitHub-signed digest');
   const browser = verifiedBrowser(e2e, artifacts, zip);
-  fs.writeFileSync(dest, JSON.stringify(output({
+  return output({
     identity, evidence: attestations, baseline, browser,
-  }), null, 2) + '\n', {flag: 'wx', mode: 0o600});
-  console.log('Authenticated exact-head #4117 PR failure, repair, Quality and selected-browser proof');
+  });
 }
 function selfTest() {
   const stub = (p, oldText, newText) => ({
@@ -379,10 +380,3 @@ function selfTest() {
     {...trace.artifacts[0],digest:'sha256:'+'0'.repeat(64)}]}));
   console.log('#4151 PR proof: exact source/run/job/baseline identity and 20+ fail-closed negatives passed');
 }
-const [mode,root,dest]=process.argv.slice(2);
-if (mode === 'self-test') selfTest();
-else if (mode === 'collect') {
-  valid(root && dest, 'usage: collect <pinned-workspace> <output>');
-  collect(root,dest,process.env.GITHUB_TOKEN||process.env.GH_TOKEN)
-    .catch(e=>{console.error(e.stack||e);process.exitCode=1;});
-} else throw Error('usage: acceptance-4117-pr-evidence.mjs self-test | collect WORKSPACE OUT');
