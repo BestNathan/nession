@@ -2,6 +2,8 @@
 // Trusted-main PR Acceptance readback for criteria explicitly requiring the
 // Quality + E2E + Case Smoke CI triad. GitHub observations are the only proof;
 // issue prose, an agent assertion and a green unrelated commit are not.
+import {readQualityAttemptJobs} from './evidence/quality-attempt.mjs';
+import {completeAttemptJobs,readAttemptJobs} from './evidence/reader.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {validPagesMigrationReceipt}
@@ -86,8 +88,7 @@ function attestCheck(spec, sha, observation) {
       reason:spec.key + ' run is ' + run.status + '/' + String(run.conclusion ?? 'pending') };
   }
   const payload = observation?.jobs;
-  if (!Array.isArray(payload?.jobs) || payload.total_count > 100 ||
-      payload.jobs.length > 100) {
+  if (!completeAttemptJobs(payload)) {
     return { status:'pending', reason:spec.key + ' exact-attempt jobs unavailable/incomplete' };
   }
   const candidates = payload.jobs.filter(job => job?.name === spec.job);
@@ -160,8 +161,10 @@ export function collectPrCiTriad(sha, request=githubJson, {visual=false}={}) {
       const runs = request('/repos/' + REPO + '/actions/workflows/' +
         spec.workflow + '/runs?' + query.toString());
       const selected = matchingRun(spec, sha, runs);
+      const readJobs = url => spec.key === 'quality' ? readQualityAttemptJobs(request,selected,url) :
+        readAttemptJobs(request,url);
       const jobs = selected && selected.status === 'completed' && selected.conclusion === 'success'
-        ? request('/repos/' + REPO + '/actions/runs/' + selected.id +
+        ? readJobs('/repos/' + REPO + '/actions/runs/' + selected.id +
           '/attempts/' + selected.run_attempt + '/jobs?per_page=100') : null;
       observations[spec.key] = {runs,jobs};
     }

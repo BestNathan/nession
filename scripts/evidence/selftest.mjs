@@ -428,6 +428,21 @@ async function testSc02RegressionAndGenericCollection() {
   assert.equal(pagProv.coverage.pagination_limit_hit, true);
   assert.equal(pagRes.legacyPrViews.pr_required_quality.status, 'pending');
 
+  const fullAttempt = makeQualitySnapshot(SHA_4837);
+  const named = fullAttempt.jobs.jobs;
+  const extra = Array.from({length:95}, (_,i) => ({...named[0], id:5000+i, name:'matrix-' + i}));
+  const allJobs = [...extra, ...named];
+  const manyRoutes = {
+    [qRunsUrl]: fullAttempt.runs,
+    [qJobsUrl]: {total_count:allJobs.length, jobs:allJobs.slice(0,100)},
+    [qJobsUrl+'&page=2']: {total_count:allJobs.length, jobs:allJobs.slice(100)},
+  };
+  const many = await collectCanonicalEvidence(
+    {repository:REPO, target_sha:SHA_4837, stage:'pr'}, {requestJson:makeMockGithubRequest(manyRoutes)});
+  assert.equal(many.collection.providers.find(p => p.provider_id === 'ci.pr-quality').status,'collected');
+  assert.equal(many.legacyPrViews.pr_required_quality.status,'pass');
+  assert.equal(many.legacyPrViews.pr_web_quality.status,'pass');
+
   const wrongAttemptSnap = makeQualitySnapshot(SHA_4837, { attempt: 2, jobAttempt: 1 });
   const wrongAttemptJobsUrl = '/repos/' + REPO + '/actions/runs/46651574636/attempts/2/jobs?per_page=100';
   const waRes = await collectCanonicalEvidence(

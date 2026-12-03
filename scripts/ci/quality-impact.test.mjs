@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import test from 'node:test';
+import {readSuite} from '../../gates/lib/catalog.mjs';
+import {qualityProfiles} from './quality-scope.mjs';
 import {digest} from '../../gates/lib/impact.mjs';
 import {comparePolicies, gateConsumers, inlineObligations, qualifyPlans, qualityShadow,workflow} from './quality-impact.mjs';
 import {verifyGateResults,verifyLegacyQuality} from './quality-impact-receipts.mjs';
@@ -17,18 +19,19 @@ const policy = (gates,suites) => ({gates,suites,consumers:[{job:'tooling-check',
 const old = policy([gate('alpha'),gate('beta')],{tools:['alpha','beta']});
 
 test('the atomic candidate inventory includes every live CI suite and direct invocation',() => {
-  const calls=gateConsumers(yaml);
-  assert.deepEqual(calls.flatMap(c => c.suites).sort(),['quality-rust','quality-tooling']);
+  const ids=new Set(qualityProfiles.flatMap(name=>readSuite(root,name)));
   for (const id of ['instruction-contract','workflow-conventions','web-test-unit',
     'design-token-boundary-selftest','pre-push-diff-base-selftest','acceptance-executor-selftest',
-    'acceptance-agent-selftest','web-build-artifact-selftest']) {
-    assert.ok(calls.some(c => c.ids.includes(id)),id);
+    'acceptance-agent-selftest','web-build-artifact-selftest']) assert.ok(ids.has(id),id);
+  const worker=yaml.split('  gate:\n')[1].split('  atomic-receipts:\n')[0];
+  assert.ok(worker.includes('strategy:') && worker.includes('fail-fast: false'));
+  assert.ok(worker.includes('Execute Gate ${{ matrix.id }}') && worker.includes('./gates/run "$GATE_ID"'));
+  for (const step of ['Install Web dependencies','Set up Rust','Install tmux','Install Cargo coverage tool']) {
+    assert.ok(worker.includes('- name: '+step+'\n        if: contains(matrix.requires,'),step);
   }
-  assert.throws(() => gateConsumers(yaml.replace('./gates/run instruction-contract','./gates/run "$IDS"')),/unrecognized/);
-  assert.throws(() => gateConsumers(yaml.replace('./gates/run instruction-contract','true')),/missing Quality consumer/);
   assert.ok(yaml.includes('working-directory: source'));
   assert.ok(yaml.includes('working-directory: trusted'));
-  assert.ok(yaml.includes('node scripts/ci/quality-impact.mjs shadow ../source'));
+  assert.ok(yaml.includes('node scripts/ci/quality-plan.mjs ../source'));
   assert.ok(yaml.includes('quality-impact-${{ github.run_id }}-${{ github.run_attempt }}'));
 });
 

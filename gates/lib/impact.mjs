@@ -156,9 +156,15 @@ export function selectImpact(candidates, paths, {emptyIntegration = false} = {})
 }
 
 export function planFromTree({policyRoot, sourceRoot, policySha, base, head, suites,
-  repo = 'local', context = 'git-range', emptyIntegration = false, ids: explicitIds = [], explain}) {
-  const paths = changedPaths(sourceRoot, base, head);
-  const verifyIntegration = !paths.length && (emptyIntegration || twoParentCommit(sourceRoot, head));
+  repo = 'local', context = 'git-range', emptyIntegration = false, ids: explicitIds = [], explain, fallbackOnUnknownDiff = false}) {
+  let paths;
+  try {
+    paths = changedPaths(sourceRoot, base, head);
+  } catch (error) {
+    if (!fallbackOnUnknownDiff) throw error;
+    paths = null;
+  }
+  const verifyIntegration = paths?.length === 0 && (emptyIntegration || twoParentCommit(sourceRoot, head));
   return withPolicyTree(policyRoot, policySha, root => {
     const catalog = readCatalog(root);
     const byId = new Map(catalog.gates.map(g => [g.id, g]));
@@ -172,7 +178,8 @@ export function planFromTree({policyRoot, sourceRoot, policySha, base, head, sui
     });
     const decisions = selectImpact(candidates, paths, {emptyIntegration: verifyIntegration});
     const plan = {schemaVersion: 1, repo, context, policySha, catalogDigest: digest({catalog, profiles, explicitIds}),
-      base, head, diff: {status: 'verified', provenance: 'git-diff-no-renames-z',
+      base, head, diff: paths === null ? {status: 'unverified', provenance: 'unavailable', digest: null, pathCount: null} :
+      {status: 'verified', provenance: 'git-diff-no-renames-z',
         digest: digest([...new Set(paths)].sort()), pathCount: paths.length},
       suites, explicitIds, decisions, selectedIds: decisions.filter(d => d.decision === 'required').map(d => d.id)};
     return {...plan, planDigest: digest(plan)};

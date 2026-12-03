@@ -6,9 +6,15 @@ set -euo pipefail
 if compgen -G "*.png" >/dev/null 2>&1; then
   ./scripts/move-screenshots.sh
 fi
-staged_root_pngs="$(git diff --cached --name-only | grep -E '^[^/]+\.png$' || true)"
-if [ -n "$staged_root_pngs" ]; then
-  git reset -q HEAD -- $staged_root_pngs 2>/dev/null || true
+# Git handles the root-only pathspec, including spaces and newlines.
+if git diff --cached --quiet --no-renames -- ':(top,glob)*.png'; then
+  :
+else
+  status=$?
+  if [ "$status" -ne 1 ] || ! git reset -q -- ':(top,glob)*.png'; then
+    echo "→ pre-commit: unable to inspect or unstage root screenshots" >&2
+    exit 2
+  fi
   echo "→ unstaged root PNGs (moved to .playwright-mcp/screenshots/)"
 fi
 

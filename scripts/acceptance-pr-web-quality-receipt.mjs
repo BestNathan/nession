@@ -1,7 +1,12 @@
 #!/usr/bin/env node
 // Trusted-main PR Acceptance proof boundary for explicitly required Web tests.
 // Model prose/test source is never evidence that a GitHub Quality Gate executed.
+import {readQualityAttemptJobs} from './evidence/quality-attempt.mjs';
+import {completeAttemptJobs} from './evidence/reader.mjs';
 import assert from 'node:assert/strict';
+import {observedAtomicGateJobs} from './evidence/quality-attempt.mjs';
+import {readSuite} from '../gates/lib/catalog.mjs';
+import {fileURLToPath} from 'node:url';
 import { execFileSync } from 'node:child_process';
 
 const REPO = 'BestNathan/nession';
@@ -59,26 +64,46 @@ function positiveInteger(value) {
   return Number.isSafeInteger(value) && value > 0;
 }
 
+// Keep the original Web assertion's full named Gate group. A Rust execution
+// receipt covers the canonical Rust Quality profile, including coverage. An
+// atomic run lacking those Gates remains useful aggregate evidence only.
+const suiteRoot=fileURLToPath(new URL('../',import.meta.url));
+const webExecutionIds=['design-system-full','web-eslint','web-typecheck','web-test-unit','web-test-integration'];
+function validAtomicExecution(receipt,ids) {
+  return /^[a-f0-9]{64}$/.test(receipt.plan_digest ?? '') &&
+    positiveInteger(receipt.verifier_job_id) && Array.isArray(receipt.gate_jobs) &&
+    receipt.gate_jobs.length===ids.length &&
+    ids.every(id=>receipt.gate_jobs.filter(g=>g.id===id && positiveInteger(g.jobId)).length===1);
+}
+function atomicObservation(run,payload) {
+  try { return observedAtomicGateJobs(run,payload.jobs); }
+  catch (error) { return {reason:'Atomic execution evidence unavailable: '+error.message}; }
+}
+function atomicFields(observation,ids) {
+  const gate_jobs=observation.gates.filter(g=>ids.includes(g.id));
+  if (!ids.length || gate_jobs.length !== ids.length) return null;
+  return {plan_digest:observation.digest,verifier_job_id:observation.verifierId,gate_jobs};
+}
 export function validWebQualityReceipt(receipt, sha) {
   return Boolean(receipt && SHA.test(String(sha)) &&
-    receipt.kind === 'pr_web_quality_execution_v1' &&
+    ((receipt.kind === 'pr_web_quality_execution_v1' && receipt.web_gate_step === GATE_STEP) ||
+     (receipt.kind === 'pr_web_quality_execution_v2' && validAtomicExecution(receipt,webExecutionIds))) &&
     receipt.repository === REPO && receipt.workflow === WORKFLOW &&
     receipt.head_sha === sha && receipt.result === 'success' &&
     positiveInteger(receipt.run_id) && positiveInteger(receipt.run_attempt) &&
     positiveInteger(receipt.web_tests_job_id) &&
     positiveInteger(receipt.web_check_job_id) &&
-    receipt.web_gate_step === GATE_STEP &&
     receipt.web_check_step === CHECK_STEP);
 }
 
 export function validRustQualityReceipt(receipt, sha) {
   return Boolean(receipt && SHA.test(String(sha)) &&
-    receipt.kind === 'pr_rust_quality_execution_v1' &&
+    ((receipt.kind === 'pr_rust_quality_execution_v1' && receipt.rust_gate_step === RUST_STEP) ||
+     (receipt.kind === 'pr_rust_quality_execution_v2' && validAtomicExecution(receipt,readSuite(suiteRoot,'quality-rust')))) &&
     receipt.repository === REPO && receipt.workflow === WORKFLOW &&
     receipt.head_sha === sha && receipt.result === 'success' &&
     positiveInteger(receipt.run_id) && positiveInteger(receipt.run_attempt) &&
-    positiveInteger(receipt.rust_job_id) &&
-    receipt.rust_gate_step === RUST_STEP);
+    positiveInteger(receipt.rust_job_id));
 }
 
 function successfulJob(jobs, name, step, run, attempt) {
@@ -170,9 +195,19 @@ export function attestPrWebQuality(sha, runsPayload, jobsPayload) {
   // A new run/attempt supersedes an earlier one; never borrow an earlier
   // successful attempt while its rerun is still pending or has failed.
   const run = matching[0];
-  if (!Array.isArray(jobsPayload?.jobs) ||
-      jobsPayload.total_count > 100 || jobsPayload.jobs.length > 100) {
+  if (!completeAttemptJobs(jobsPayload)) {
     return { status: 'pending', reason: 'exact-attempt Quality jobs unavailable/incomplete' };
+  }
+  const atomic=atomicObservation(run,jobsPayload);
+  if (atomic) {
+    if (atomic.reason) return {status:'pending',reason:atomic.reason};
+    const fields=atomicFields(atomic,webExecutionIds);
+    const web=successfulJob(jobsPayload.jobs,'web-tests','Confirm selected Web Gate outcomes',run,run.run_attempt);
+    const check=successfulJob(jobsPayload.jobs,'web-check',CHECK_STEP,run,run.run_attempt);
+    if (!fields || !web.id || !check.id) return {status:'pending',reason:'Required exact-head Web Gate group has not executed'};
+    return {status:'pass',receipt:{kind:'pr_web_quality_execution_v2',repository:REPO,workflow:WORKFLOW,
+      head_sha:sha,result:'success',run_id:run.id,run_attempt:run.run_attempt,web_tests_job_id:web.id,
+      web_check_job_id:check.id,web_check_step:CHECK_STEP,...fields}};
   }
   const web = successfulJob(jobsPayload.jobs, 'web-tests', GATE_STEP, run, run.run_attempt);
   const check = successfulJob(jobsPayload.jobs, 'web-check', CHECK_STEP, run, run.run_attempt);
@@ -219,7 +254,7 @@ export function collectPrWebQuality(sha, request = githubJson) {
     const candidates = matchingQualityRuns(runs.workflow_runs, sha);
     if (!candidates.length) return attestPrWebQuality(sha, runs, null);
     const run = candidates[0];
-    const jobs = request('/repos/' + REPO + '/actions/runs/' + run.id +
+    const jobs = readQualityAttemptJobs(request, run, '/repos/' + REPO + '/actions/runs/' + run.id +
       '/attempts/' + run.run_attempt + '/jobs?per_page=100');
     return attestPrWebQuality(sha, runs, jobs);
   } catch (error) {
@@ -244,9 +279,21 @@ export function attestPrToolingQuality(sha, runsPayload, jobsPayload) {
       reason: 'Quality workflow is ' + String(run.status ?? 'unknown') +
         '/' + String(run.conclusion ?? 'pending') };
   }
-  if (!Array.isArray(jobsPayload?.jobs) || jobsPayload.total_count > 100 ||
-      jobsPayload.jobs.length > 100) {
+  if (!completeAttemptJobs(jobsPayload)) {
     return { status: 'pending', reason: 'exact-attempt Quality job evidence unavailable' };
+  }
+  const atomic=atomicObservation(run,jobsPayload);
+  if (atomic) {
+    if (atomic.reason) return {status:'pending',reason:atomic.reason};
+    const suite=readSuite(suiteRoot,'quality-tooling');
+    const ids=atomic.gates.map(g=>g.id).filter(id=>suite.includes(id));
+    const fields=atomicFields(atomic,ids);
+    const tooling=successfulJob(jobsPayload.jobs,'tooling-check','Confirm selected tooling Gate outcomes',run,run.run_attempt);
+    const check=successfulJob(jobsPayload.jobs,'web-check',CHECK_STEP,run,run.run_attempt);
+    if (!fields || !tooling.id || !check.id) return {status:'pending',reason:'No authenticated tooling Gate execution'};
+    return {status:'pass',receipt:{kind:'pr_tooling_quality_execution_v2',repository:REPO,workflow:WORKFLOW,
+      head_sha:sha,result:'success',run_id:run.id,run_attempt:run.run_attempt,tooling_job_id:tooling.id,
+      aggregate_job_id:check.id,aggregate_step:CHECK_STEP,...fields}};
   }
   const tooling = successfulJob(jobsPayload.jobs, 'tooling-check',
     'Verify repository tooling Gates', run, run.run_attempt);
@@ -287,7 +334,7 @@ export function collectPrToolingQuality(sha, request = githubJson) {
     const q = new URLSearchParams({head_sha: sha, event: 'pull_request', per_page: '25'});
     const runs = request('/repos/' + REPO + '/actions/workflows/ci-quality.yml/runs?' + q);
     const candidate = matchingQualityRuns(runs?.workflow_runs, sha)[0];
-    const jobs = candidate ? request('/repos/' + REPO + '/actions/runs/' + candidate.id +
+    const jobs = candidate ? readQualityAttemptJobs(request, candidate, '/repos/' + REPO + '/actions/runs/' + candidate.id +
       '/attempts/' + candidate.run_attempt + '/jobs?per_page=100') : null;
     return attestPrToolingQuality(sha, runs, jobs);
   } catch (error) {
@@ -314,9 +361,17 @@ export function attestPrRustQuality(sha, runsPayload, jobsPayload) {
       reason: 'Quality workflow is ' + String(run.status ?? 'unknown') +
         '/' + String(run.conclusion ?? 'pending') };
   }
-  if (!Array.isArray(jobsPayload?.jobs) || jobsPayload.total_count > 100 ||
-      jobsPayload.jobs.length > 100) {
+  if (!completeAttemptJobs(jobsPayload)) {
     return { status: 'pending', reason: 'exact-attempt Quality job evidence unavailable' };
+  }
+  const atomic=atomicObservation(run,jobsPayload);
+  if (atomic) {
+    if (atomic.reason) return {status:'pending',reason:atomic.reason};
+    const fields=atomicFields(atomic,readSuite(suiteRoot,'quality-rust'));
+    const rust=successfulJob(jobsPayload.jobs,'rust-check','Confirm selected Rust Gate outcomes',run,run.run_attempt);
+    if (!fields || !rust.id) return {status:'pending',reason:'Required exact-head Rust Quality profile has not executed'};
+    return {status:'pass',receipt:{kind:'pr_rust_quality_execution_v2',repository:REPO,workflow:WORKFLOW,
+      head_sha:sha,result:'success',run_id:run.id,run_attempt:run.run_attempt,rust_job_id:rust.id,...fields}};
   }
   const rust = successfulJob(jobsPayload.jobs, 'rust-check', RUST_STEP,
     run, run.run_attempt);
@@ -345,7 +400,7 @@ export function collectPrRustQuality(sha, request = githubJson) {
     const q = new URLSearchParams({head_sha: sha, event: 'pull_request', per_page: '25'});
     const runs = request('/repos/' + REPO + '/actions/workflows/ci-quality.yml/runs?' + q);
     const candidate = matchingQualityRuns(runs?.workflow_runs, sha)[0];
-    const jobs = candidate ? request('/repos/' + REPO + '/actions/runs/' + candidate.id +
+    const jobs = candidate ? readQualityAttemptJobs(request, candidate, '/repos/' + REPO + '/actions/runs/' + candidate.id +
       '/attempts/' + candidate.run_attempt + '/jobs?per_page=100') : null;
     return attestPrRustQuality(sha, runs, jobs);
   } catch (error) {
@@ -460,8 +515,7 @@ export function attestPrRequiredQuality(sha, runsPayload, jobsPayload) {
         ' is ' + String(run.status ?? 'unknown') + '/' +
         String(run.conclusion ?? 'pending') };
   }
-  if (!Array.isArray(jobsPayload?.jobs) || jobsPayload.jobs.length >= 100 ||
-      jobsPayload.total_count >= 100) {
+  if (!completeAttemptJobs(jobsPayload)) {
     return { status: 'pending', reason: 'exact-attempt Quality job listing incomplete' };
   }
   const jobs = jobsPayload.jobs;
@@ -472,6 +526,10 @@ export function attestPrRequiredQuality(sha, runsPayload, jobsPayload) {
     return { status: 'pending',
       reason: [scope.reason, aggregate.reason].filter(Boolean).join('; ') };
   }
+  const atomic=atomicObservation(run,jobsPayload);
+  if (atomic?.reason) return {status:'pending',reason:atomic.reason};
+  const activeSteps={'instruction-check':'Confirm selected instruction Gate outcomes','workflow-check':'Confirm selected workflow Gate outcomes',
+    'rust-check':'Confirm selected Rust Gate outcomes','tooling-check':'Confirm selected tooling Gate outcomes','web-tests':'Confirm selected Web Gate outcomes'};
   const jobOutcomes = {};
   for (const [name, step] of REQUIRED_QUALITY_JOBS) {
     const matches = jobs.filter(job => job?.name === name);
@@ -493,7 +551,7 @@ export function attestPrRequiredQuality(sha, runsPayload, jobsPayload) {
     if (job.conclusion !== 'success') {
       return { status: 'fail', reason: name + ' concluded ' + String(job.conclusion) };
     }
-    const verified = successfulJob(jobs, name, step, run, run.run_attempt);
+    const verified = successfulJob(jobs, name, atomic ? activeSteps[name] : step, run, run.run_attempt);
     if (!verified.id) return { status: 'pending', reason: verified.reason };
     jobOutcomes[name] = 'success';
   }
@@ -503,6 +561,7 @@ export function attestPrRequiredQuality(sha, runsPayload, jobsPayload) {
     run_attempt: run.run_attempt, scope_job_id: scope.id,
     web_check_job_id: aggregate.id, scope_step: scopeStep,
     web_check_step: CHECK_STEP, job_outcomes: jobOutcomes,
+    ...(atomic ? {plan_digest:atomic.digest,verifier_job_id:atomic.verifierId} : {}),
   }};
 }
 
@@ -512,7 +571,7 @@ export function collectPrRequiredQuality(sha, request = githubJson) {
     const q = new URLSearchParams({head_sha: sha, event: 'pull_request', per_page: '25'});
     const runs = request('/repos/' + REPO + '/actions/workflows/ci-quality.yml/runs?' + q);
     const run = matchingQualityRuns(runs?.workflow_runs, sha)[0];
-    const jobs = run ? request('/repos/' + REPO + '/actions/runs/' + run.id +
+    const jobs = run ? readQualityAttemptJobs(request, run, '/repos/' + REPO + '/actions/runs/' + run.id +
       '/attempts/' + run.run_attempt + '/jobs?per_page=100') : null;
     return attestPrRequiredQuality(sha, runs, jobs);
   } catch (error) {
@@ -531,7 +590,7 @@ export async function collectPrRequiredQualityAsync(sha, request) {
     const q = new URLSearchParams({head_sha: sha, event: 'pull_request', per_page: '25'});
     const runs = await request('/repos/' + REPO + '/actions/workflows/ci-quality.yml/runs?' + q);
     const run = matchingQualityRuns(runs?.workflow_runs, sha)[0];
-    const jobs = run ? await request('/repos/' + REPO + '/actions/runs/' + run.id +
+    const jobs = run ? await readQualityAttemptJobs(request, run, '/repos/' + REPO + '/actions/runs/' + run.id +
       '/attempts/' + run.run_attempt + '/jobs?per_page=100') : null;
     return attestPrRequiredQuality(sha, runs, jobs);
   } catch (error) {
