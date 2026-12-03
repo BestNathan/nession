@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {digest} from '../../gates/lib/impact.mjs';
 import {readAttemptJobs} from '../evidence/reader.mjs';
@@ -140,7 +141,24 @@ function api(repo, resource) {
   }));
 }
 
-function main([command, file, ...rest]) {
+// GitHub can keep an attempt queued briefly after its verifier job starts.
+// Only the running verifier waits. Historical readback and verdicts retain
+// the original lifecycle checks, including the required final conclusion.
+export async function readLiveAttempt(expected,read,pause=delay) {
+  for (let poll=0; ; poll++) {
+    const run=read();
+    assert.equal(String(run.id),expected.runId,'foreign live run');
+    assert.equal(String(run.run_attempt),expected.attempt,'foreign live attempt');
+    assert.equal(run.head_sha,expected.head,'foreign live source');
+    assert.equal(run.repository?.full_name,expected.repo,'foreign live repository');
+    assert.equal(run.event,expected.event,'foreign live event');
+    assert.equal(run.path,workflow,'foreign live workflow');
+    if (run.status!=='queued' || poll===24) return run;
+    await pause(5000);
+  }
+}
+
+async function main([command, file, ...rest]) {
   assert.ok(['verify-matrix','readback'].includes(command) && file && !rest.length,
     'usage: quality-atomic-receipts.mjs verify-matrix|readback REPORT.json');
   const report = JSON.parse(fs.readFileSync(file,'utf8'));
@@ -162,7 +180,8 @@ function main([command, file, ...rest]) {
   assert.match(expected.attempt,gitHubId);
   assert.match(expected.repo,/^[a-zA-Z0-9-]+\/(?!\.{1,2}$)[a-zA-Z0-9_.-]+$/);
   const attempt = 'actions/runs/' + expected.runId + '/attempts/' + expected.attempt;
-  const run = api(expected.repo,attempt);
+  const read = () => api(expected.repo,attempt);
+  const run = command === 'verify-matrix' ? await readLiveAttempt(expected,read) : read();
   const {jobs} = readAttemptJobs(resource => api(expected.repo,resource), attempt+'/jobs?per_page=100');
   if (command === 'readback') {
     // PR workflows use a synthetic merge tree. With identical workflow blobs
@@ -178,6 +197,6 @@ function main([command, file, ...rest]) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try { main(process.argv.slice(2)); }
+  try { await main(process.argv.slice(2)); }
   catch (error) { console.error('Quality Gate receipts: ' + error.message); process.exitCode = 2; }
 }

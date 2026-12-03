@@ -3,7 +3,7 @@ import test from 'node:test';
 import { digest } from '../../gates/lib/impact.mjs';
 import { readAttemptJobs } from '../evidence/reader.mjs';
 import { authenticatePolicy, observedAtomicGateJobs, readQualityAttemptJobs } from '../evidence/quality-attempt.mjs';
-import { verifyCompletedAttempt, verifyMatrix } from './quality-atomic-receipts.mjs';
+import { readLiveAttempt, verifyCompletedAttempt, verifyMatrix } from './quality-atomic-receipts.mjs';
 
 const id = text => text.repeat(40);
 const identity = {
@@ -224,4 +224,19 @@ test('removing all atomic markers cannot select v1 after the protected event bas
   const read = tree => url => url === '/jobs' ? {total_count:1,jobs} : tree;
   assert.throws(()=>readQualityAttemptJobs(read(active),f.run,'/jobs'),/no authenticated atomic receipts/);
   assert.equal(readQualityAttemptJobs(read(historical),f.run,'/jobs').jobs.length,1);
+});
+
+test('running verifier waits for the same queued attempt and never promotes a queued observation',async()=>{
+  const {run}=fixture();
+  let waits=0;
+  const pause=async ms=>{assert.equal(ms,5000); waits++;};
+  const queued={...run,status:'queued'};
+  const live={...run,status:'in_progress'};
+  assert.deepEqual(await readLiveAttempt(identity,()=>waits<2?queued:live,pause),live);
+  assert.equal(waits,2);
+  waits=0;
+  assert.deepEqual(await readLiveAttempt(identity,()=>queued,pause),queued);
+  assert.equal(waits,24);
+  await assert.rejects(readLiveAttempt(identity,()=>({...queued,run_attempt:3}),pause),/foreign live attempt/);
+  assert.equal(waits,24);
 });
