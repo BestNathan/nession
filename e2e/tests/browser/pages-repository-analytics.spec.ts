@@ -18,6 +18,8 @@ test('repository daily analytics uses source-pinned dimensions and distinguishes
   await page.getByLabel('History range').selectOption('7');
   await expect(page.getByRole('table',{name:'Daily physical change history'}).getByRole('row',{name:/2026-10-13/})).toContainText('missing');
   await expect(page.getByRole('heading',{name:'Structure and quality'})).toBeVisible();
+  await expect(page.getByRole('img',{name:'Daily physical text stock trend with missing dates'})).toBeVisible();
+  await expect(page.getByRole('img',{name:'Daily additions and deletions trend'})).toBeVisible();
   await page.setViewportSize({width:390,height:844});
   await expect(page.getByLabel('Snapshot date')).toBeVisible();
   await expect(page.getByRole('table',{name:'Line counts by module'})).toBeVisible();

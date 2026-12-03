@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process';
-import {SHA,SERIES,LANGUAGES,PURPOSES,COUNTS,count,require,validDate,sum,lineCounts,moduleName,validateStoredRecord,projectDailyRecord} from '../../scripts/repository-analytics/record.mjs';
+import {SHA,SERIES,LANGUAGES,PURPOSES,COUNTS,count,require,validDate,sum,lineCounts,moduleName,validateStoredRecord,projectDailyRecord,validatePublicDetails} from '../../scripts/repository-analytics/record.mjs';
 export {projectDailyRecord};
 
 export function validateAnalyticsProjection(value, expectedSha) {
@@ -15,7 +15,8 @@ export function validateAnalyticsProjection(value, expectedSha) {
   require(value.metrics_sha!==null&&SERIES.includes(value.series)&&value.days.length>0,'invalid history source');
   let last='';
   for(const d of value.days){
-    keys(d,['date','status','commit','physical','files','blank','additions','deletions','churn','semantic']);
+    keys(d,['date','status','commit','physical','files','blank','additions','deletions','churn','semantic',...(d.detail===undefined?[]:['detail'])]);
+    validatePublicDetails(d);
     require(validDate(d.date)&&d.date>last&&['partial','unavailable','not_applicable'].includes(d.status),'invalid public day');
     last=d.date;
     const numeric=['physical','files','blank','additions','deletions','churn'];
