@@ -149,10 +149,10 @@ const topology={
  ],
  edges:[{from:'ci-quality',to:'acceptance-orchestrator',kind:'workflow_run'}],
 };
-export function pagesFixtureData(options:{historicalLineage?:boolean}={}):Record<string,unknown>{
+export function pagesFixtureData(options:{historicalLineage?:boolean;repositoryAnalytics?:boolean}={}):Record<string,unknown>{
  // Closed historical Issue/PR are NOT in the active OPEN lists; only
  // independently source-attested public lineage edges may make them reachable.
- const selected=options.historicalLineage?{...fixture,work:{...fixture.work,
+ const base=options.historicalLineage?{...fixture,work:{...fixture.work,
    agent_store_readiness:{status:'present_unverified',sha:'d'.repeat(40),
      url:'https://github.com/BestNathan/nession/tree/agent-store'},
    lineage:{schema_version:1,status:'verified',source_ref_sha:'d'.repeat(40),
@@ -163,6 +163,10 @@ export function pagesFixtureData(options:{historicalLineage?:boolean}={}):Record
        source_ref_sha:'d'.repeat(40),
        source_url:'https://github.com/BestNathan/nession/actions/runs/42488022265'}]}}
  }:fixture;
+ const selected=options.repositoryAnalytics?{...base,repository:{...base.repository,analytics:{schema_version:1,status:'partial',metrics_sha:'b'.repeat(40),series:'semantic-history-preview-v2',days:[
+  {date:'2026-10-12',status:'partial',commit:'a'.repeat(40),physical:6,files:1,blank:1,additions:6,deletions:0,churn:6,semantic:{total:{physical:6,code:3,comment_only:1,blank:1,unknown:1,inline_comment:0},language:[{name:'Rust',physical:6,code:3,comment_only:1,blank:1,unknown:1,inline_comment:0}],purpose:[{name:'test',physical:6,code:3,comment_only:1,blank:1,unknown:1,inline_comment:0}],module:[{name:'crates/nession-agent',physical:6,code:3,comment_only:1,blank:1,unknown:1,inline_comment:0}]}},
+  {date:'2026-10-14',status:'partial',commit:'c'.repeat(40),physical:8,files:2,blank:1,additions:3,deletions:1,churn:4,semantic:{total:{physical:8,code:4,comment_only:1,blank:1,unknown:2,inline_comment:0},language:[{name:'TypeScript',physical:8,code:4,comment_only:1,blank:1,unknown:2,inline_comment:0}],purpose:[{name:'gate',physical:8,code:4,comment_only:1,blank:1,unknown:2,inline_comment:0}],module:[{name:'scripts',physical:8,code:4,comment_only:1,blank:1,unknown:2,inline_comment:0}]}}
+ ]}}}:base;
  const mcp={schema_version:2,status:'available',semantic_sha256:'f'.repeat(64),protocol_versions:['2025-03-26','2026-07-28'],source:{repository:'BestNathan/nession',branch:'main',sha:'a'.repeat(40)},upstream:{stable:{version:'2026-07-28',sha:'c'.repeat(40),changelog_blob_sha:'d'.repeat(40),changelog_sha256:'e'.repeat(64),
     release_url:'https://github.com/modelcontextprotocol/modelcontextprotocol/releases/tag/2026-07-28',
     source_url:'https://github.com/modelcontextprotocol/modelcontextprotocol/blob/'+'c'.repeat(40)+'/docs/specification/2026-07-28/changelog.mdx',
@@ -213,6 +217,6 @@ export async function startPagesServer({filesRoot,data}:{filesRoot:string;data:R
   server.closeAllConnections();
  })};
 }
-export async function startPagesFixture(options:{historicalLineage?:boolean}={}){
+export async function startPagesFixture(options:{historicalLineage?:boolean;repositoryAnalytics?:boolean}={}){
  return startPagesServer({filesRoot:dist,data:pagesFixtureData(options)});
 }

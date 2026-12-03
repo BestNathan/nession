@@ -1,0 +1,1022 @@
+{
+  "daily_digests": [
+    {
+      "date": "2026-11-30",
+      "sha256": "cf52bcb77e5d6e5074f11dadf8b8a5fdaa2d9b9866f7419cbe20ba6c41657877"
+    },
+    {
+      "date": "2026-12-01",
+      "sha256": "e3ff4ee2f8c89aee58928c32965b9b58738afc2506d212af72225756672f5f31"
+    },
+    {
+      "date": "2026-12-02",
+      "sha256": "c23686771e08b3317835052675870fece35644134f3bf06d77fff59d919d89c3"
+    }
+  ],
+  "diagnostics": {
+    "parse_error": 14,
+    "parser_unavailable": 1484,
+    "unclassified_lines": 95230
+  },
+  "digest": "c3a0f4eeece0450839f17eca54d0d7ca0e30a8ae580897520e48448a563a5791",
+  "independent_sample": {
+    "count": 25,
+    "differences": [
+      {
+        "canonical": {
+          "blank": 4,
+          "code": 19,
+          "comment_only": 1,
+          "inline_comment": 0,
+          "physical": 24,
+          "unknown": 0
+        },
+        "difference": {
+          "blank": 0,
+          "code": 1,
+          "comment_only": -1
+        },
+        "external": {
+          "blank": 4,
+          "code": 20,
+          "comment_only": 0
+        },
+        "language": "Shell",
+        "oid": "006105cd7e365bfb21caccff88a5e73f6afe43f9",
+        "path": "gates/checks/rust-test-unit.sh",
+        "reason": "cloc_counts_shell_shebang_as_code",
+        "status": "explained",
+        "tool": "cloc"
+      },
+      {
+        "canonical": {
+          "blank": 4,
+          "code": 16,
+          "comment_only": 1,
+          "inline_comment": 0,
+          "physical": 21,
+          "unknown": 0
+        },
+        "difference": {
+          "blank": 0,
+          "code": 1,
+          "comment_only": -1
+        },
+        "external": {
+          "blank": 4,
+          "code": 17,
+          "comment_only": 0
+        },
+        "language": "Shell",
+        "oid": "04c3e7ecd7f6d6a34675876fb5c16364d84ff0c8",
+        "path": "gates/checks/web-coverage.sh",
+        "reason": "cloc_counts_shell_shebang_as_code",
+        "status": "explained",
+        "tool": "cloc"
+      },
+      {
+        "canonical": {
+          "blank": 4,
+          "code": 16,
+          "comment_only": 1,
+          "inline_comment": 0,
+          "physical": 21,
+          "unknown": 0
+        },
+        "difference": {
+          "blank": 0,
+          "code": 1,
+          "comment_only": -1
+        },
+        "external": {
+          "blank": 4,
+          "code": 17,
+          "comment_only": 0
+        },
+        "language": "Shell",
+        "oid": "04ef2f1b8e324abd30b62659c9cbaa02e37c95b6",
+        "path": "gates/checks/dev-workspace-commit.sh",
+        "reason": "cloc_counts_shell_shebang_as_code",
+        "status": "explained",
+        "tool": "cloc"
+      },
+      {
+        "canonical": {
+          "blank": 6,
+          "code": 24,
+          "comment_only": 27,
+          "inline_comment": 0,
+          "physical": 57,
+          "unknown": 0
+        },
+        "difference": {
+          "blank": 0,
+          "code": 1,
+          "comment_only": -1
+        },
+        "external": {
+          "blank": 6,
+          "code": 25,
+          "comment_only": 26
+        },
+        "language": "Shell",
+        "oid": "05f5c38a1d9d80eaa41c7e770b21156bd150f3f1",
+        "path": "scripts/lib/git-diff-base.sh",
+        "reason": "cloc_counts_shell_shebang_as_code",
+        "status": "explained",
+        "tool": "cloc"
+      },
+      {
+        "canonical": {
+          "blank": 18,
+          "code": 113,
+          "comment_only": 16,
+          "inline_comment": 0,
+          "physical": 147,
+          "unknown": 0
+        },
+        "difference": {
+          "blank": 0,
+          "code": 1,
+          "comment_only": -1
+        },
+        "external": {
+          "blank": 18,
+          "code": 114,
+          "comment_only": 15
+        },
+        "language": "Shell",
+        "oid": "06be391b4ef3e3d45e90e6bc36f5b1966fbc0401",
+        "path": "scripts/seed-worktree-base.sh",
+        "reason": "cloc_counts_shell_shebang_as_code",
+        "status": "explained",
+        "tool": "cloc"
+      }
+    ],
+    "explained": 5,
+    "matched": 20,
+    "rows": [
+      {
+        "canonical": {
+          "blank": 14,
+          "code": 154,
+          "comment_only": 50,
+          "inline_comment": 0,
+          "physical": 218,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 14,
+          "code": 154,
+          "comment_only": 50
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "Rust",
+        "oid": "001518c2c58f2841f9df5134550a8d5f5854ca9d",
+        "path": "crates/nession-server/src/server/handler/server_session_relay_begin_v1.rs",
+        "scc": {
+          "blank": 14,
+          "code": 154,
+          "comment_only": 50
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 17,
+          "code": 275,
+          "comment_only": 53,
+          "inline_comment": 1,
+          "physical": 345,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 17,
+          "code": 275,
+          "comment_only": 53
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "Rust",
+        "oid": "001fac9dcedde901320b9cb59391f5c57e633e31",
+        "path": "crates/nession-mcp/src/skill_assets.rs",
+        "scc": {
+          "blank": 17,
+          "code": 275,
+          "comment_only": 53
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 4,
+          "code": 84,
+          "comment_only": 9,
+          "inline_comment": 0,
+          "physical": 97,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 4,
+          "code": 84,
+          "comment_only": 9
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "Rust",
+        "oid": "006a9c9ea8308ac9186a7b2ac81f7103cf16a334",
+        "path": "crates/nession-server/src/server/handler/server_session_env_unset_v1.rs",
+        "scc": {
+          "blank": 4,
+          "code": 84,
+          "comment_only": 9
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 3,
+          "code": 6,
+          "comment_only": 2,
+          "inline_comment": 0,
+          "physical": 11,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 3,
+          "code": 6,
+          "comment_only": 2
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "Rust",
+        "oid": "00844d2aae4cab1b238f177ab059423a2d5fc848",
+        "path": "crates/nession-github/src/protocol/pull_requests/mod.rs",
+        "scc": {
+          "blank": 3,
+          "code": 6,
+          "comment_only": 2
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 20,
+          "code": 247,
+          "comment_only": 33,
+          "inline_comment": 0,
+          "physical": 300,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 20,
+          "code": 247,
+          "comment_only": 33
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "Rust",
+        "oid": "00a8ddd7057f852954897a2e03fc48159bd8706f",
+        "path": "crates/nession-sandbox/src/linux/erofs.rs",
+        "scc": {
+          "blank": 20,
+          "code": 247,
+          "comment_only": 33
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 33,
+          "code": 228,
+          "comment_only": 9,
+          "inline_comment": 0,
+          "physical": 270,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 33,
+          "code": 228,
+          "comment_only": 9
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "TypeScript",
+        "oid": "005c0ba740fe9c158d805fe3652b00750cd53562",
+        "path": "web/src/app/__tests__/unit/deepLinkAttach.test.ts",
+        "scc": {
+          "blank": 33,
+          "code": 228,
+          "comment_only": 9
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 4,
+          "code": 25,
+          "comment_only": 10,
+          "inline_comment": 0,
+          "physical": 39,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 4,
+          "code": 25,
+          "comment_only": 10
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "TypeScript",
+        "oid": "012317bda9f0d9fa8dc88bed238cc4dca887ab46",
+        "path": "e2e/helpers/runtimeControl.ts",
+        "scc": {
+          "blank": 4,
+          "code": 25,
+          "comment_only": 10
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 14,
+          "code": 138,
+          "comment_only": 47,
+          "inline_comment": 0,
+          "physical": 199,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 14,
+          "code": 138,
+          "comment_only": 47
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "TypeScript",
+        "oid": "015f1cef93d00d8f2e2e04e34229431fab68a365",
+        "path": "web/src/platform/terminal-runtime/controller/SerializedTerminalWriter.ts",
+        "scc": {
+          "blank": 14,
+          "code": 138,
+          "comment_only": 47
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 3,
+          "code": 61,
+          "comment_only": 1,
+          "inline_comment": 0,
+          "physical": 65,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 3,
+          "code": 61,
+          "comment_only": 1
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "TypeScript",
+        "oid": "018bfc658b02ac5c4c4ab50578b11adb0f4a2c46",
+        "path": "web/src/capabilities/images/index.ts",
+        "scc": {
+          "blank": 3,
+          "code": 61,
+          "comment_only": 1
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 7,
+          "code": 37,
+          "comment_only": 79,
+          "inline_comment": 0,
+          "physical": 123,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 7,
+          "code": 37,
+          "comment_only": 79
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "TypeScript",
+        "oid": "01a5977fbb5c85f76ceee7c784fe79670c93d541",
+        "path": "web/src/generated/protocol/core/server-image-build-list/v1.ts",
+        "scc": {
+          "blank": 7,
+          "code": 37,
+          "comment_only": 79
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 3,
+          "code": 36,
+          "comment_only": 49,
+          "inline_comment": 0,
+          "physical": 88,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 3,
+          "code": 36,
+          "comment_only": 49
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "TSX",
+        "oid": "01354a1cdd09b8b743c1378a3601a06104d1d0a6",
+        "path": "web/src/components/ui/workspace-scrollport.tsx",
+        "scc": {
+          "blank": 3,
+          "code": 36,
+          "comment_only": 49
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 22,
+          "code": 98,
+          "comment_only": 18,
+          "inline_comment": 0,
+          "physical": 138,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 22,
+          "code": 98,
+          "comment_only": 18
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "TSX",
+        "oid": "016a84d4455403f3098c25d5a0fe1e497fcfc790",
+        "path": "web/src/shared/ai-conversation/__tests__/integration/ConversationMessage.test.tsx",
+        "scc": {
+          "blank": 22,
+          "code": 98,
+          "comment_only": 18
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 53,
+          "code": 219,
+          "comment_only": 1,
+          "inline_comment": 0,
+          "physical": 273,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 53,
+          "code": 219,
+          "comment_only": 1
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "TSX",
+        "oid": "019d00dff52f20719f559535d9df3e4a23a98d0e",
+        "path": "web/src/capabilities/files/components/__tests__/integration/FileBrowser.test.tsx",
+        "scc": {
+          "blank": 53,
+          "code": 219,
+          "comment_only": 1
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 1,
+          "code": 9,
+          "comment_only": 11,
+          "inline_comment": 0,
+          "physical": 21,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 1,
+          "code": 9,
+          "comment_only": 11
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "TSX",
+        "oid": "01e31c46c37d05c3fa5a7cd70c4b2163710d1804",
+        "path": "web/src/app/experiences/app/SandboxAppLayout.tsx",
+        "scc": {
+          "blank": 1,
+          "code": 9,
+          "comment_only": 11
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 11,
+          "code": 95,
+          "comment_only": 8,
+          "inline_comment": 0,
+          "physical": 114,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 11,
+          "code": 95,
+          "comment_only": 8
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "TSX",
+        "oid": "01f1dd5a936f71c896322e1ce0c464cc3d74f332",
+        "path": "web/src/app/__tests__/integration/useDashboardActiveSignal.test.tsx",
+        "scc": {
+          "blank": 11,
+          "code": 95,
+          "comment_only": 8
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 7,
+          "code": 52,
+          "comment_only": 6,
+          "inline_comment": 0,
+          "physical": 65,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 7,
+          "code": 52,
+          "comment_only": 6
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "JavaScript",
+        "oid": "002ae120ace1ec4604fa08a1648a477f8b3da04c",
+        "path": "e2e/acceptance/cases/2387/SC-04/verify.cjs",
+        "scc": {
+          "blank": 7,
+          "code": 52,
+          "comment_only": 6
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 5,
+          "code": 155,
+          "comment_only": 12,
+          "inline_comment": 1,
+          "physical": 172,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 5,
+          "code": 155,
+          "comment_only": 12
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "JavaScript",
+        "oid": "0031e1696ec850e8838c0b5ed876a92b8558c878",
+        "path": "scripts/acceptance-pages-lineage-readback.mjs",
+        "scc": {
+          "blank": 5,
+          "code": 155,
+          "comment_only": 12
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 6,
+          "code": 68,
+          "comment_only": 13,
+          "inline_comment": 0,
+          "physical": 87,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 6,
+          "code": 68,
+          "comment_only": 13
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "JavaScript",
+        "oid": "0068032b387bf64a93d1401de441cbeab5c1b2a4",
+        "path": "e2e/acceptance/cases/4825/SC-02/verify-hosts.cjs",
+        "scc": {
+          "blank": 6,
+          "code": 68,
+          "comment_only": 13
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 1,
+          "code": 13,
+          "comment_only": 0,
+          "inline_comment": 0,
+          "physical": 14,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 1,
+          "code": 13,
+          "comment_only": 0
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "JavaScript",
+        "oid": "008c8b2021713b8aaccd4e0f550b01c25822a6d4",
+        "path": "e2e/acceptance/cases/1474/SC-15/verify.js",
+        "scc": {
+          "blank": 1,
+          "code": 13,
+          "comment_only": 0
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 2,
+          "code": 23,
+          "comment_only": 3,
+          "inline_comment": 0,
+          "physical": 28,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 2,
+          "code": 23,
+          "comment_only": 3
+        },
+        "cloc_comparison": {
+          "reason": null,
+          "status": "match"
+        },
+        "language": "JavaScript",
+        "oid": "00f4749b5848e729a195a6487ced9f439e088f14",
+        "path": "e2e/acceptance/cases/3801/SC-02/verify.cjs",
+        "scc": {
+          "blank": 2,
+          "code": 23,
+          "comment_only": 3
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 4,
+          "code": 19,
+          "comment_only": 1,
+          "inline_comment": 0,
+          "physical": 24,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 4,
+          "code": 20,
+          "comment_only": 0
+        },
+        "cloc_comparison": {
+          "difference": {
+            "blank": 0,
+            "code": 1,
+            "comment_only": -1
+          },
+          "reason": "cloc_counts_shell_shebang_as_code",
+          "status": "explained"
+        },
+        "language": "Shell",
+        "oid": "006105cd7e365bfb21caccff88a5e73f6afe43f9",
+        "path": "gates/checks/rust-test-unit.sh",
+        "scc": {
+          "blank": 4,
+          "code": 19,
+          "comment_only": 1
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 4,
+          "code": 16,
+          "comment_only": 1,
+          "inline_comment": 0,
+          "physical": 21,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 4,
+          "code": 17,
+          "comment_only": 0
+        },
+        "cloc_comparison": {
+          "difference": {
+            "blank": 0,
+            "code": 1,
+            "comment_only": -1
+          },
+          "reason": "cloc_counts_shell_shebang_as_code",
+          "status": "explained"
+        },
+        "language": "Shell",
+        "oid": "04c3e7ecd7f6d6a34675876fb5c16364d84ff0c8",
+        "path": "gates/checks/web-coverage.sh",
+        "scc": {
+          "blank": 4,
+          "code": 16,
+          "comment_only": 1
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 4,
+          "code": 16,
+          "comment_only": 1,
+          "inline_comment": 0,
+          "physical": 21,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 4,
+          "code": 17,
+          "comment_only": 0
+        },
+        "cloc_comparison": {
+          "difference": {
+            "blank": 0,
+            "code": 1,
+            "comment_only": -1
+          },
+          "reason": "cloc_counts_shell_shebang_as_code",
+          "status": "explained"
+        },
+        "language": "Shell",
+        "oid": "04ef2f1b8e324abd30b62659c9cbaa02e37c95b6",
+        "path": "gates/checks/dev-workspace-commit.sh",
+        "scc": {
+          "blank": 4,
+          "code": 16,
+          "comment_only": 1
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 6,
+          "code": 24,
+          "comment_only": 27,
+          "inline_comment": 0,
+          "physical": 57,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 6,
+          "code": 25,
+          "comment_only": 26
+        },
+        "cloc_comparison": {
+          "difference": {
+            "blank": 0,
+            "code": 1,
+            "comment_only": -1
+          },
+          "reason": "cloc_counts_shell_shebang_as_code",
+          "status": "explained"
+        },
+        "language": "Shell",
+        "oid": "05f5c38a1d9d80eaa41c7e770b21156bd150f3f1",
+        "path": "scripts/lib/git-diff-base.sh",
+        "scc": {
+          "blank": 6,
+          "code": 24,
+          "comment_only": 27
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      },
+      {
+        "canonical": {
+          "blank": 18,
+          "code": 113,
+          "comment_only": 16,
+          "inline_comment": 0,
+          "physical": 147,
+          "unknown": 0
+        },
+        "cloc": {
+          "blank": 18,
+          "code": 114,
+          "comment_only": 15
+        },
+        "cloc_comparison": {
+          "difference": {
+            "blank": 0,
+            "code": 1,
+            "comment_only": -1
+          },
+          "reason": "cloc_counts_shell_shebang_as_code",
+          "status": "explained"
+        },
+        "language": "Shell",
+        "oid": "06be391b4ef3e3d45e90e6bc36f5b1966fbc0401",
+        "path": "scripts/seed-worktree-base.sh",
+        "scc": {
+          "blank": 18,
+          "code": 113,
+          "comment_only": 16
+        },
+        "scc_comparison": {
+          "reason": null,
+          "status": "match"
+        }
+      }
+    ],
+    "unresolved": 0
+  },
+  "inventory": {
+    "blank_lines": 92922,
+    "blob_bytes": 50114601,
+    "by_kind": {
+      "binary": 50,
+      "gitlink": 0,
+      "lfs_pointer": 0,
+      "symlink": 12,
+      "text": 5701,
+      "unknown": 1
+    },
+    "directories": 1958,
+    "physical_lines": 1168358,
+    "regular_files": 5752,
+    "tracked_entries": 5764
+  },
+  "rule_hits": {
+    "automation-path": 119,
+    "configuration-kind": 61,
+    "deployment-path": 29,
+    "documentation": 353,
+    "gate-path": 117,
+    "no-match": 330,
+    "pages-path": 66,
+    "product-source-path": 1669,
+    "repository-metrics-tooling": 2,
+    "skill-path": 42,
+    "test-path": 2828,
+    "workflow-path": 85
+  },
+  "schema_version": 2,
+  "semantic": {
+    "blank": 92922,
+    "code": 738730,
+    "comment_only": 126330,
+    "inline_comment": 755,
+    "physical": 1168358,
+    "unknown": 210376
+  },
+  "source": "0579a3613f8a967cb64fea839d816f32192582e1",
+  "tools": {
+    "cloc": {
+      "sha256": "373b4424acdf4bfb38e735a85c8a0e5731ee789e2fd95df2618d254cbdb7f355",
+      "version": "2.02"
+    },
+    "node": "v24.16.0",
+    "parsers": {
+      "tree-sitter": "0.21.1",
+      "tree-sitter-bash": "0.23.3",
+      "tree-sitter-javascript": "0.21.4",
+      "tree-sitter-rust": "0.21.0",
+      "tree-sitter-typescript": "0.21.2"
+    },
+    "scc": {
+      "sha256": "53585861b69e6731655d6cd1b4be371e212b003b23a769f9eef34b879b3bc14b",
+      "version": "scc version 4.1.0"
+    },
+    "semantic": "semantic-preview-v2"
+  },
+  "tree": "c1ae88c14b741a4bbbf519cee5c7bc12097078fa"
+}
