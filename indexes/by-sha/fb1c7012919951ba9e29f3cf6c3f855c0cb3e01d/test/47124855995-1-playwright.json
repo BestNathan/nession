@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "mode": "test",
+  "suite": "playwright",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 382193593,
+    "run_id": 47124855995,
+    "run_attempt": 1,
+    "head_sha": "fb1c7012919951ba9e29f3cf6c3f855c0cb3e01d",
+    "head_branch": "main",
+    "event": "push"
+  },
+  "record": "runs/2026-12-03/47124855995-1/test/playwright.json",
+  "target_sha": "fb1c7012919951ba9e29f3cf6c3f855c0cb3e01d",
+  "source_tree_sha": "573b9248f86faaa2901bd8ccce17a5cfad46db9e",
+  "execution_id": "efca8ecab689aacb4292af9c77fa3584073e0e280b8940f354fb6495cf8938d2",
+  "record_sha256": "e0daf70895f065b8a2ed887292841c54b806dbb5bc6bbaa094704f2fdff87d40",
+  "artifact_sha256": "8976c9743aadb75b3b7eb4962b761e13fa63dc3cdb2b0e66a92497ed997d2eee",
+  "artifact_expires_at": "2026-12-17T14:21:28Z"
+}
