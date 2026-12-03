@@ -7,6 +7,7 @@ import { bindingsFor } from '../bindings.mjs';
 import { executeBindings } from '../codecs.mjs';
 import { sourceContext } from '../source-context.mjs';
 import { computeReuseComparison } from '../../acceptance-ci-evidence.mjs';
+import { collectFullFailureIntakeFacts } from '../../acceptance-full-failure-intake-proof.mjs';
 import {
   appendBindingEvidence,
   providerResult,
@@ -26,8 +27,9 @@ export function createCiActionsProvider() {
       const context = await sourceContext(query, reader);
       const bindings = bindingsFor('ci.actions', query);
       const bound = await executeBindings('ci.actions', query, context, bindings);
-      const evidence = [];
-      const errors = [...bound.errors];
+      const intake = await collectFullFailureIntakeFacts(query, reader, context.directRuns);
+      const evidence = [...intake.evidence];
+      const errors = [...bound.errors, ...intake.errors];
 
       for (const run of context.directRuns.slice(0, MAX_DIRECT_RUN_FACTS)) {
         const fact = workflowEvidence(query, reader, run, 'ci-actions');

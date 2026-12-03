@@ -31,6 +31,7 @@ import {
   formatCollectionDiagnostics,
 } from './evidence/index.mjs';
 import { githubGet, githubJobLog } from './acceptance-ci-evidence.mjs';
+import { enforceAdmissionIntakeProof, protectIntakeProjection, readFullFailureIntake, eligibleAdmissionIntakeReceipt, selfTestFullFailureIntakeProof } from './acceptance-full-failure-intake-proof.mjs';
 import {enforceConvergenceWriter4059,mayProjectConvergenceWriter4059,
   enforceNativeConvergenceAdmission4477,mayProjectNativeConvergenceAdmission4477,
   invalidatedConvergenceWriter4059Row}
@@ -856,7 +857,10 @@ export function applyAcceptanceResultToBody(body, normalized, options = {}) {
     if (!row) throw new Error('unknown criterion ' + result.criterion);
     if (canonicalAcceptanceStage(row.stage) !== stage) throw new Error(result.criterion + ' belongs to ' + row.stage + ', not requested stage ' + stage);
     if (!expected.includes(result.criterion)) throw new Error('criterion ' + result.criterion + ' was not selected for this partial acceptance result');
-    resultMap.set(result.criterion, result);
+    resultMap.set(result.criterion, stage === 'post-merge'
+      ? protectIntakeProjection(contract.criteria.get(result.criterion), result, normalized.target_ref,
+          normalized.admission_intake_receipt, options.admissionIntakeReadback)
+      : result);
   }
   const missing = expected.filter((id) => !resultMap.has(id));
   if (missing.length) throw new Error('acceptance result is missing criteria: ' + missing.join(', '));
@@ -1186,7 +1190,7 @@ function normalizeCommand(contextFile, rawFile, outFile, source) {
   // Trusted prepare-time source lineage is retained only as a locator;
   // the Issue writer re-authenticates it from independent GitHub REST.
   const frozen = {
-    ...gated,
+    ...enforceAdmissionIntakeProof(context, gated),
     ...(context.pr_quality_recovery
       ? {pr_quality_recovery: context.pr_quality_recovery} : {}),
     ...(context.pr_head_advance
@@ -1201,7 +1205,7 @@ function isSupersededRunError(error) {
   return error instanceof Error && /^SC-\d{2,} has newer acceptance run \d+; refusing stale run \d+$/.test(error.message);
 }
 
-function applyCommand(issueNumber, resultFile) {
+async function applyCommand(issueNumber, resultFile) {
   const issue = fetchIssue(issueNumber);
   // A prepared Acceptance result is not authority to rewrite an Issue that
   // the native lifecycle has already closed while this Run was in flight.
@@ -1298,6 +1302,16 @@ function applyCommand(issueNumber, resultFile) {
   // Concurrent Acceptance runs may finish out of order. Never project older
   // evidence over a newer run, but treat the superseded updater as a no-op.
   // All other contract, provenance and result validation errors still fail.
+  let admissionIntakeReadback = null;
+  const intakeReceipt = normalized.admission_intake_receipt;
+  if (stageOf(normalized.stage) === 'post-merge' && eligibleAdmissionIntakeReceipt(intakeReceipt, normalized.target_ref)) {
+    try {
+      admissionIntakeReadback = await readFullFailureIntake(intakeReceipt.repository, normalized.target_ref,
+        intakeReceipt.consumer_run_id, intakeReceipt.consumer_run_attempt, { getJson: githubGet, getText: githubJobLog });
+    } catch (error) {
+      console.log('admission Intake readback unavailable; criterion remains Pending: ' + error.message);
+    }
+  }
   let updated;
   try {
     const conflicts = [...new Set(priorAcceptedPrRefs(issue.body, normalized))];
@@ -1308,7 +1322,7 @@ function applyCommand(issueNumber, resultFile) {
       : null;
     updated = applyAcceptanceResultToBody(issue.body, normalized,
       { prSourceSupersession: proof,
-        prSourceReplacement: replacementReadback });
+        prSourceReplacement: replacementReadback, admissionIntakeReadback });
   } catch (error) {
     if (isSupersededRunError(error)) {
       console.log('superseded acceptance run ' + normalized.run_id + ' for requirement #' + issueNumber + '; newer Issue evidence preserved');
@@ -1404,7 +1418,8 @@ function selfTestClosedIssueGuard() {
   assert.equal(writes, 1);
 }
 
-function selfTest() {
+async function selfTest() {
+  await selfTestFullFailureIntakeProof();
   selfTestClosedIssueGuard();
   assert.equal(selfTestPrCiTriad(), true);
   // #4231: the aggregate Quality receipt is visible to the model only for an
