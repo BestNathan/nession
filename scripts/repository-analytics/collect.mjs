@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { collectRange, canonicalJson } from './snapshot.mjs';
 import { collectInventory } from './inventory.mjs';
 import { collectSemantic } from './semantic-collector.mjs';
+import { semanticFlow } from './semantic-flow.mjs';
 import { loadParsers, PARSER_VERSIONS } from './tree-parser.mjs';
 
 function parseArgs(args) {
@@ -23,7 +24,8 @@ try {
   const parse = options.has('--parser-dir') ? loadParsers(options.get('--parser-dir')) : null;
   const records = collectRange({ cwd: resolve(options.get('--repo') ?? '.'), head: options.get('--head'), from: options.get('--from'), to: options.get('--to'), inventoryCollector: collectInventory,
     semanticCollector: parse ? (cwd, inventory, cache) => collectSemantic(cwd, inventory, parse, cache) : null,
-    semanticIdentity: parse ? PARSER_VERSIONS : null });
+    semanticIdentity: parse ? PARSER_VERSIONS : null,
+    semanticFlowCollector: parse ? (cwd, resolution, cache) => semanticFlow(cwd, resolution, parse, cache) : null });
   const out = resolve(options.get('--out'));
   mkdirSync(out, { recursive: true });
   // Local preview only. A canonical Store writer must validate the schema,

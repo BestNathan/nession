@@ -117,8 +117,25 @@ export function validateStoredRecord(bytes,path){
     exactKeys(p.delta,STOCK.slice(0,6),'delta');
     require(Object.values(p.delta).every(Number.isSafeInteger)&&p.source.baseline!==null,'invalid delta');
   }else require(p.source.baseline===null,'missing baseline delta');
-  exactKeys(p.flow,FLOW,'flow');
+  exactKeys(p.flow,[...FLOW,...(semantic?['semantic']:[])],'flow');
   require(FLOW.slice(0,7).every(k=>count(p.flow[k]))&&p.flow.net===p.flow.additions-p.flow.deletions,'invalid flow counters');
+  if(semantic){
+    const f=p.flow.semantic;
+    exactKeys(f,['semantics','additions','deletions','groups','nontext_changes','reclassified_lines'],'semantic flow');
+    require(f.semantics==='git-first-parent-semantic-line-map-v1'&&count(f.nontext_changes)&&count(f.reclassified_lines)&&Array.isArray(f.groups)&&f.groups.length<=4096,'invalid semantic flow');
+    const seenFlow=new Set();
+    for(const g of f.groups){
+      exactKeys(g,[...GROUP,'additions','deletions'],'semantic flow group');
+      require(LANGUAGES.has(g.language)&&PURPOSES.has(g.purpose)&&CONTENT.has(g.content_kind)&&ORIGIN.has(g.origin)&&typeof g.module==='string'&&g.module.length<=128&&!/[\x00-\x1f\x7f\\]/.test(g.module)&&!g.module.startsWith('/'),'invalid semantic flow category');
+      const key=JSON.stringify(GROUP.map(k=>g[k]));require(!seenFlow.has(key),'duplicate semantic flow group');seenFlow.add(key);
+      for(const direction of ['additions','deletions']){exactKeys(g[direction],COUNTS,'semantic flow line counts');lineCounts(g[direction]);}
+    }
+    for(const direction of ['additions','deletions']){
+      exactKeys(f[direction],COUNTS,'semantic flow totals');
+      const total=lineCounts(f[direction]);
+      require(COUNTS.every(k=>f.groups.reduce((n,g)=>n+g[direction][k],0)===total[k]),'semantic flow group mismatch');
+    }
+  }
   if(semantic){
     const m=s.semantic;exactKeys(m,['version','total','groups','file_groups','diagnostics'],'semantic');
     exactKeys(m.total,COUNTS,'semantic total');

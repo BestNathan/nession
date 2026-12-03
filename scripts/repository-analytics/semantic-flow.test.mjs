@@ -16,6 +16,7 @@ test('byte-safe raw rename and zero-count hunk coordinates',()=>{
  assert.deepEqual(parseHunks(Buffer.from('@@ -0,0 +1,2 @@\n+a\n+b\n@@ -4 +5,0 @@\n-x\n')),[
   {oldStart:0,oldCount:0,newStart:0,newCount:2},{oldStart:3,oldCount:1,newStart:5,newCount:0}]);
  assert.throws(()=>parseRawChanges(Buffer.from('bad')),/truncated/);
+ assert.equal(parseRawChanges(Buffer.from(':100644 100644 '+oid+' '+oid+' R050\0a\0b\0'))[0].after.path,'b');
 });
 
 test('real Git semantic churn distinguishes line kind and pure rename migration',()=>{

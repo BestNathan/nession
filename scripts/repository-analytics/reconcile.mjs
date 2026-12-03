@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import {datesBetween,collectRange,canonicalJson} from './snapshot.mjs';
 import {collectInventory} from './inventory.mjs';
 import {collectSemantic} from './semantic-collector.mjs';
+import {semanticFlow} from './semantic-flow.mjs';
 import {loadParsers,PARSER_VERSIONS} from './tree-parser.mjs';
 import {DAILY_PATH,SERIES,validateStoredRecord} from './record.mjs';
 
@@ -55,7 +56,8 @@ export function prepareMissing({cwd,head,store,storeSha,out,parserDir=null,now=D
   const parse=parserDir?loadParsers(parserDir):null;
   const records=missing.length?collectRange({cwd,head,from:missing[0],to:missing.at(-1),onlyDates:missing,now,inventoryCollector:collectInventory,
     semanticCollector:parse?(cwd,inventory,cache)=>collectSemantic(cwd,inventory,parse,cache):null,
-    semanticIdentity:parse?PARSER_VERSIONS:null}):[];
+    semanticIdentity:parse?PARSER_VERSIONS:null,
+    semanticFlowCollector:parse?(cwd,resolution,cache)=>semanticFlow(cwd,resolution,parse,cache):null}):[];
   // Validate complete batch before any bytes become publication candidates.
   const validated=records.map(record=>{
     const date=record.payload.date;

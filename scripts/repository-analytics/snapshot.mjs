@@ -51,14 +51,14 @@ export function datesBetween(from, to, now = Date.now()) {
   return Array.from({ length: count }, (_, i) => new Date(first.start + 8 * 3_600_000 + i * DAY).toISOString().slice(0, 10));
 }
 
-export function collectRange({ cwd, head, from, to, onlyDates = null, now = Date.now(), inventoryCollector, semanticCollector = null, semanticIdentity = null }) {
+export function collectRange({ cwd, head, from, to, onlyDates = null, now = Date.now(), inventoryCollector, semanticCollector = null, semanticIdentity = null, semanticFlowCollector = null }) {
   if (typeof inventoryCollector !== 'function') throw Error('inventory collector required');
-  if (Boolean(semanticCollector) !== Boolean(semanticIdentity)) throw Error('semantic collector and identity must be supplied together');
+  if (Boolean(semanticCollector) !== Boolean(semanticIdentity) || Boolean(semanticCollector) !== Boolean(semanticFlowCollector)) throw Error('semantic collector, identity and flow must be supplied together');
   const range = datesBetween(from, to, now);
   if (onlyDates !== null && (!Array.isArray(onlyDates) || !onlyDates.length || new Set(onlyDates).size !== onlyDates.length || onlyDates.some(d => !range.includes(d)))) throw Error('invalid selected dates');
   const dates = onlyDates === null ? range : range.filter(d => onlyDates.includes(d));
   const chain = mainline(cwd, head);
-  const cache = new Map(), semanticCache = new Map();
+  const cache = new Map(), semanticCache = new Map(), flowCache = new Map();
   let previous = null;
   function stockAt(sha) {
     if (sha === null) return null;
@@ -78,6 +78,7 @@ export function collectRange({ cwd, head, from, to, onlyDates = null, now = Date
     // absent rather than presenting a synthetic zero-stock repository.
     const delta = stock && baseline ? Object.fromEntries(['tracked_entries', 'regular_files', 'blob_bytes', 'directories', 'physical_lines', 'blank_lines'].map(k => [k, stock.totals[k] - baseline.totals[k]])) : null;
     const flow = physicalFlow(cwd, resolved);
+    if(flow&&semanticFlowCollector)flow.semantic=semanticFlowCollector(cwd,resolved,flowCache);
     const payload = { schema_version: 1, series: semanticCollector ? 'semantic-history-preview-v1' : 'inventory-history-preview-v1', date, timezone: resolved.timezone,
       cutoff: resolved.cutoff, provenance: resolved.provenance, reconstruction_algorithm: resolved.algorithm,
       source: stock ? { commit: stock.commit, tree: stock.tree, baseline: resolved.baseline } : null,

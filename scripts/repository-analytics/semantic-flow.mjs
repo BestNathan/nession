@@ -22,9 +22,10 @@ function decodePath(bytes){try{return decoder.decode(bytes);}catch{return null;}
 export function parseRawChanges(bytes){
  const rows=fields(bytes),out=[];
  for(let i=0;i<rows.length;){
-  const header=/^:(000000|100644|100755|120000|160000) (000000|100644|100755|120000|160000) ([0-9a-f]{40}) ([0-9a-f]{40}) ([ADMT]|R(?:100|[0-9]{1,2}))$/.exec(rows[i++].toString('ascii'));
+  const header=/^:(000000|100644|100755|120000|160000) (000000|100644|100755|120000|160000) ([0-9a-f]{40}) ([0-9a-f]{40}) ([ADMT]|R[0-9]{1,3})$/.exec(rows[i++].toString('ascii'));
   if(!header||i>=rows.length)throw Error('invalid raw Git change');
   const [,beforeMode,afterMode,beforeOid,afterOid,status]=header;
+  if(status.startsWith('R')&&Number(status.slice(1))>100)throw Error('invalid rename similarity');
   const beforePath=rows[i++],afterPath=status.startsWith('R')?rows[i++]:beforePath;
   if(!beforePath.length||!afterPath?.length)throw Error('missing raw Git path');
   function side(mode,oid,path){
