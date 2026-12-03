@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_scenario_observation",
+  "mode": "scenario",
+  "scenario": "terminal-attach-resume",
+  "target_sha": "7f312f19999c399402edc102af96c7e947add2e8",
+  "scenario_revision": "7f312f19999c399402edc102af96c7e947add2e8",
+  "run_id": 47051523671,
+  "run_attempt": 1,
+  "run_index": 1,
+  "status": "Completed",
+  "evaluation": null,
+  "started_at": "2026-12-03T06:41:38.542Z",
+  "finished_at": "2026-12-03T06:41:52.424Z",
+  "config_sha256": "02570e8ea79bef27b3596233d77e63cada084f43a56f2e11df811513f96f8826",
+  "config": {
+    "generated_lines": 240,
+    "samples_max": 12,
+    "transport": "Relay",
+    "reload": true
+  },
+  "observation_count": 2,
+  "observations": [
+    {
+      "at": "2026-12-03T06:41:47.012Z",
+      "stage": "before-reload",
+      "browser": {
+        "mounted": true,
+        "marker_count": 241,
+        "viewport": {
+          "baseY": 212,
+          "viewportY": 212
+        }
+      },
+      "backend": {
+        "marker_count": 240,
+        "sha256": "9fcd5c7a932568f180f236a02cf60948a5a71fe15c2eba9387e84356a06b40bf",
+        "bytes": 9572
+      }
+    },
+    {
+      "at": "2026-12-03T06:41:47.303Z",
+      "stage": "after-reload",
+      "browser": {
+        "mounted": true,
+        "marker_count": 241,
+        "viewport": {
+          "baseY": 212,
+          "viewportY": 212
+        }
+      },
+      "backend": {
+        "marker_count": 240,
+        "sha256": "9fcd5c7a932568f180f236a02cf60948a5a71fe15c2eba9387e84356a06b40bf",
+        "bytes": 9572
+      }
+    }
+  ],
+  "privacy": "whitelisted counters/timestamps/digests only; no terminal bytes",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 47051523671,
+    "run_attempt": 1,
+    "event": "push",
+    "branch": "main",
+    "target_sha": "7f312f19999c399402edc102af96c7e947add2e8",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/47051523671",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "5b1f66a93447012e8ee10a13470389e27ffa58caebb285e37e1c8a9a4a45bb58"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "scenario",
+    "provider": "github-actions-artifact",
+    "artifact_name": "e2e-terminal-scenario-47051523671-1",
+    "sha256": "5b1f66a93447012e8ee10a13470389e27ffa58caebb285e37e1c8a9a4a45bb58",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 14,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/47051523671",
+    "durability": "time-limited; object archival not configured"
+  },
+  "execution_id": "4564a9ef47597621aad3565a06175e597e2b50a38d56bd8227c311b251e79626"
+}
