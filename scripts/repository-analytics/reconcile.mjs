@@ -5,10 +5,8 @@ import {mkdirSync,writeFileSync} from 'node:fs';
 import {resolve,join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {datesBetween,collectRange,canonicalJson} from './snapshot.mjs';
-import {collectInventory} from './inventory.mjs';
-import {collectSemantic} from './semantic-collector.mjs';
-import {semanticFlow} from './semantic-flow.mjs';
-import {loadParsers,PARSER_VERSIONS} from './tree-parser.mjs';
+import {createAnalyticsPipeline} from './pipeline.mjs';
+import {SEMANTIC_SERIES,INVENTORY_SERIES} from './series.mjs';
 import {DAILY_PATH,SERIES,validateStoredRecord} from './record.mjs';
 
 const DAY=86400000,OFFSET=8*3600000,SHA=/^[0-9a-f]{40}$/;
@@ -48,16 +46,22 @@ export function readPresentDays({store,sha,series,window}){
   }
   return present;
 }
-export function prepareMissing({cwd,head,store,storeSha,out,parserDir=null,now=Date.now(),lookback=90,limit=7}){
-  const series=parserDir?SERIES[0]:SERIES[1];
+export function prepareMissing({cwd,head,store,storeSha,out,parserDir=null,factStore=null,now=Date.now(),lookback=90,limit=7}){
+  const series=parserDir?SEMANTIC_SERIES:INVENTORY_SERIES;
   const window=closedDays(now,lookback);
   const present=readPresentDays({store,sha:storeSha,series,window});
   const missing=planMissingDays({now,present,lookback,limit});
-  const parse=parserDir?loadParsers(parserDir):null;
-  const records=missing.length?collectRange({cwd,head,from:missing[0],to:missing.at(-1),onlyDates:missing,now,inventoryCollector:collectInventory,
-    semanticCollector:parse?(cwd,inventory,cache)=>collectSemantic(cwd,inventory,parse,cache):null,
-    semanticIdentity:parse?PARSER_VERSIONS:null,
-    semanticFlowCollector:parse?(cwd,resolution,cache)=>semanticFlow(cwd,resolution,parse,cache):null}):[];
+  let pipeline=null;
+  let records=[];
+  try{
+    if(missing.length){
+      pipeline=createAnalyticsPipeline({cwd,parserDir,factStore});
+      records=collectRange({cwd,head,from:missing[0],to:missing.at(-1),onlyDates:missing,now,
+        inventoryCollector:pipeline.inventoryCollector,semanticCollector:pipeline.semanticCollector,
+        semanticIdentity:pipeline.semanticIdentity,semanticFlowCollector:pipeline.semanticFlowCollector,
+        stockEngine:pipeline.stockEngine});
+    }
+  }finally{pipeline?.close();}
   // Validate complete batch before any bytes become publication candidates.
   const validated=records.map(record=>{
     const date=record.payload.date;
@@ -73,8 +77,8 @@ export function prepareMissing({cwd,head,store,storeSha,out,parserDir=null,now=D
 
 if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   try{
-    const [cwd,head,store,storeSha,out,parserDir]=process.argv.slice(2);
-    if(!cwd||!head||!store||!storeSha||!out||process.argv.length>8)throw Error('usage: reconcile.mjs SOURCE_DIR SOURCE_SHA STORE_DIR STORE_SHA NEW_OUT_DIR [PARSER_DIR]');
-    console.log(JSON.stringify(prepareMissing({cwd:resolve(cwd),head,store:resolve(store),storeSha,out:resolve(out),parserDir:parserDir?resolve(parserDir):null})));
+    const [cwd,head,store,storeSha,out,parserDir,factStore]=process.argv.slice(2);
+    if(!cwd||!head||!store||!storeSha||!out||process.argv.length>9)throw Error('usage: reconcile.mjs SOURCE_DIR SOURCE_SHA STORE_DIR STORE_SHA NEW_OUT_DIR [PARSER_DIR [FACT_STORE]]');
+    console.log(JSON.stringify(prepareMissing({cwd:resolve(cwd),head,store:resolve(store),storeSha,out:resolve(out),parserDir:parserDir?resolve(parserDir):null,factStore:factStore?resolve(factStore):null})));
   }catch(error){console.error('Repository analytics reconciliation failed: '+error.message);process.exitCode=1;}
 }

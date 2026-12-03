@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process';
-import {SHA,SERIES,LANGUAGES,PURPOSES,COUNTS,count,require,validDate,sum,lineCounts,moduleName,validateStoredRecord,projectDailyRecord,validatePublicDetails} from '../../scripts/repository-analytics/record.mjs';
+import {SHA,SERIES,DAILY_PATH,LANGUAGES,PURPOSES,COUNTS,count,require,validDate,sum,lineCounts,moduleName,validateStoredRecord,projectDailyRecord,validatePublicDetails} from '../../scripts/repository-analytics/record.mjs';
 export {projectDailyRecord};
 
 export function validateAnalyticsProjection(value, expectedSha) {
@@ -56,7 +56,7 @@ export function loadRepositoryAnalytics(root, sha) {
   catch(error){if(error.status===128)return unavailable;throw error;}
   const files=[];
   for(const item of raw.toString('utf8').split('\0').filter(Boolean)){
-    const match=/^100644 blob ([a-f0-9]{40}) +(\d+)\trepository\/daily\/(\d{4})\/(\d{2})\/(\d{2})\/(semantic-history-preview-v1|inventory-history-preview-v1)\.json$/.exec(item);
+    const match=new RegExp('^100644 blob ([a-f0-9]{40}) +(\\d+)\\t'+DAILY_PATH.source).exec(item);
     require(match,'invalid daily Store path or mode');
     const [,oid,size,y,m,d,series]=match,date=[y,m,d].join('-');
     require(validDate(date)&&Number(size)<=1024*1024,'invalid daily file size/date');

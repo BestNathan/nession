@@ -77,7 +77,7 @@ export interface RepositoryAnalytics {
   schema_version: 1;
   status: 'partial' | 'unavailable';
   metrics_sha: string | null;
-  series: 'semantic-history-preview-v1' | 'inventory-history-preview-v1' | null;
+  series: 'semantic-history-preview-v2' | 'inventory-history-preview-v1' | null;
   days: AnalyticsDay[];
 }
 

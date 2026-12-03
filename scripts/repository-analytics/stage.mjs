@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateStoredRecord, SERIES } from './record.mjs';
@@ -18,7 +18,7 @@ function exists(path){
 }
 export function stageDailyRecords({input,store,series}){
   if(!SERIES.includes(series))throw Error('unknown preview series');
-  input=resolve(input);store=resolve(store);
+  input=realpathSync(resolve(input));store=realpathSync(resolve(store));
   safeDirectory(input);safeDirectory(store);
   const git=args=>execFileSync('git',['-C',store,...args],{maxBuffer:4*1024*1024,timeout:20000,env:{...process.env,GIT_NO_REPLACE_OBJECTS:'1'},stdio:['ignore','pipe','pipe']});
   if(git(['rev-parse','--show-toplevel']).toString().trim()!==store)throw Error('Store must be repository root');

@@ -6,7 +6,7 @@ import {join} from 'node:path';
 import {tmpdir} from 'node:os';
 import {stageDailyRecords} from './stage.mjs';
 import {collectRange,canonicalJson} from './snapshot.mjs';
-import {collectInventory} from './inventory.mjs';
+import {collectInventory} from './fact-resolver.mjs';
 import {auditStagedRunStore} from '../run-store-integrity.mjs';
 
 test('collect to Store staging: idempotence, full preflight and immutable conflict',()=>{

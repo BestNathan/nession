@@ -163,7 +163,7 @@ export function pagesFixtureData(options:{historicalLineage?:boolean;repositoryA
        source_ref_sha:'d'.repeat(40),
        source_url:'https://github.com/BestNathan/nession/actions/runs/42488022265'}]}}
  }:fixture;
- const selected=options.repositoryAnalytics?{...base,repository:{...base.repository,analytics:{schema_version:1,status:'partial',metrics_sha:'b'.repeat(40),series:'semantic-history-preview-v1',days:[
+ const selected=options.repositoryAnalytics?{...base,repository:{...base.repository,analytics:{schema_version:1,status:'partial',metrics_sha:'b'.repeat(40),series:'semantic-history-preview-v2',days:[
   {date:'2026-10-12',status:'partial',commit:'a'.repeat(40),physical:6,files:1,blank:1,additions:6,deletions:0,churn:6,semantic:{total:{physical:6,code:3,comment_only:1,blank:1,unknown:1,inline_comment:0},language:[{name:'Rust',physical:6,code:3,comment_only:1,blank:1,unknown:1,inline_comment:0}],purpose:[{name:'test',physical:6,code:3,comment_only:1,blank:1,unknown:1,inline_comment:0}],module:[{name:'crates/nession-agent',physical:6,code:3,comment_only:1,blank:1,unknown:1,inline_comment:0}]}},
   {date:'2026-10-14',status:'partial',commit:'c'.repeat(40),physical:8,files:2,blank:1,additions:3,deletions:1,churn:4,semantic:{total:{physical:8,code:4,comment_only:1,blank:1,unknown:2,inline_comment:0},language:[{name:'TypeScript',physical:8,code:4,comment_only:1,blank:1,unknown:2,inline_comment:0}],purpose:[{name:'gate',physical:8,code:4,comment_only:1,blank:1,unknown:2,inline_comment:0}],module:[{name:'scripts',physical:8,code:4,comment_only:1,blank:1,unknown:2,inline_comment:0}]}}
  ]}}}:base;
