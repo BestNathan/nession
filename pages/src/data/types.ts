@@ -32,7 +32,64 @@ export interface RepositoryEfficiency {
   open_prs?: number | null;
 }
 
+export interface AnalyticsLineCounts {
+  physical: number;
+  code: number;
+  comment_only: number;
+  blank: number;
+  unknown: number;
+  inline_comment: number;
+}
+
+export interface AnalyticsGroup extends AnalyticsLineCounts { name: string; }
+
+export interface AnalyticsCrossGroup extends AnalyticsLineCounts {
+  language:string; purpose:string; module:string; origin:string; content_kind:string;
+}
+export interface AnalyticsDetail {
+  inventory: {regular_files:number; blob_bytes:number; directories:number; text:number; binary:number; unknown:number; symlink:number; gitlink:number; lfs_pointer:number};
+  extensions: {name:string;entries:number;text_files:number;physical:number;blank:number}[];
+  stock_delta:number|null;
+  semantic: {
+    authored_sloc:number; parsed_sloc:number; generated_physical:number; vendor_physical:number;
+    code_additions:number; code_deletions:number; reclassified_lines:number;
+    diagnostics:{parser_unavailable:number;parse_error:number;unclassified_lines:number};
+    cross:AnalyticsCrossGroup[];
+    file_groups: {language:string;purpose:string;module:string;origin:string;content_kind:string;text_files:number}[];
+  }|null;
+}
+
+export interface AnalyticsDay {
+  detail?: AnalyticsDetail;
+  date: string;
+  status: 'partial' | 'unavailable' | 'not_applicable';
+  commit: string | null;
+  physical: number | null;
+  files: number | null;
+  blank: number | null;
+  additions: number | null;
+  deletions: number | null;
+  churn: number | null;
+  semantic: {total: AnalyticsLineCounts; language: AnalyticsGroup[]; purpose: AnalyticsGroup[]; module: AnalyticsGroup[]} | null;
+}
+
+export interface RepositoryAnalytics {
+  schema_version: 1;
+  status: 'partial' | 'unavailable';
+  metrics_sha: string | null;
+  series: 'semantic-history-preview-v2' | 'inventory-history-preview-v1' | null;
+  days: AnalyticsDay[];
+}
+
+export interface RepositoryAnalyticsIndex {
+  schema_version:1;
+  summary:RepositoryAnalytics;
+  months:{month:string;sha256:string;bytes:number;count:number}[];
+}
+
 export interface RepositorySection {
+  analytics?: RepositoryAnalytics;
+  analytics_index?:RepositoryAnalyticsIndex;
   available?: boolean;
   sha?: string | null;
   generated_at?: string | null;
