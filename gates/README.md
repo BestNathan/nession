@@ -74,21 +74,14 @@ tabs and newlines, including both endpoints of a rename.
 ./gates/impact --suite quality-rust --suite quality-tooling --base "$base" --head "$head"
 ./gates/impact --explain rust-format --base "$base" --head "$head"
 ./gates/impact --suite pre-commit --staged
-./gates/route pre-commit --compare
+./gates/impact --suite pre-push --candidate --base "$base" --head "$head"
 ```
 
 Use full Git object IDs. The CLI reads immutable policy objects from its own
 checkout, and `--source-root` locates the source diff. Staged planning reads
-declarations from the pinned index tree. For a pre-push comparison, pass the
-normal Git ref-update records on stdin to `./gates/route pre-push --compare`.
-Both comparison commands report selection differences without executing Gates.
-Explicit Gate and suite execution still uses `gates/run`.
-
-During the shadow rollout, the hook router and Quality family selector continue
-to enforce their existing selections. Audit the shadow plan, producer obligations
-and execution evidence before activating narrower execution. A catalog or diff
-error cannot establish an inapplicable Gate. A planner result records a decision,
-and each execution requires separate evidence.
+declarations from the pinned index tree. Use `--candidate` with an explicit
+range to replay the declarations for a proposed push source. A planner result
+records selection. Direct Gate and suite execution use `gates/run`.
 
 ## Suites
 
@@ -96,7 +89,25 @@ Suite files contain Gate IDs only: no commands, repair prose, changed-file rules
 
 ## Rollout boundary
 
-Hooks delegate to `gates/route`, which filters their stage suite against changed files and invokes `gates/run`. For pre-commit, the hook pins the post-screenshot-maintenance Git index tree and the runner validates content Gates against a private export of that exact tree. Only `dev-workspace-commit` runs against the live linked worktree, because it checks Git metadata rather than source contents. The runner rechecks index identity before and after the Gates, fails closed on an unreadable/changing index, and reuses local ignored `node_modules` tooling without copying unstaged source. Direct Gates and pre-push retain their normal worktree semantics. `pre-commit` is limited to fast static checks; `pre-push` runs Rust/Web unit tests, Clippy/TypeScript and rule-owner regression contracts. Full integration, coverage, and browser checks remain available via their Gates and CI. The canonical Rust CI quality recipe `just check` runs the `quality-rust` suite, including its original Acceptance runtime and Cases checks. Workflow-specific setup/deployment and remaining tooling self-tests are separate migration work; they must not be removed until parity is proven. Use `just gate <id>`, `just gates <suite>`, or `./gates/run <ids...>`.
+The hook invokes `gates/route` for its stage. Pre-commit pins the index after
+screenshot maintenance. The analyzer reads declarations and changed paths for
+that exact tree. Content Gates run in a private export of the tree and can
+reuse installed Web dependencies. The runner checks the index before and
+after execution, and the router verifies both the index and its base commit.
+
+Pre-push reads every ref update from Git. It uses the remote commit as the
+base of an existing ref and the canonical reflog/merge-base resolver for a new
+ref. Plans for the same source commit contribute the union of their Gate IDs.
+Each distinct source runs its content checks in a private detached checkout
+with its own index. A missing base selects the full pre-push suite for that
+source. A deleted ref has no proposed commit, so its full-suite fallback runs
+on the pinned local HEAD. An unreadable proposed commit blocks the push.
+Only the workspace policy Gate for each hook needs the live linked worktree.
+
+The pre-commit and pre-push profiles retain their fast static and unit-test
+scopes. Full integration, coverage and browser checks have separate profiles.
+Use `just gate <id>`, `just gates <suite>` or `./gates/run <ids...>` for
+unconditional execution.
 
 The `quality-rust` suite executes the canonical workspace Rust test route:
 `rust-test-unit` selects every lib/bin target and `rust-test-integration`
@@ -121,7 +132,12 @@ and Rust/Web builds remain workflow-owned prerequisites.
 
 ## Hook routing contract
 
-`gate-router-contract` tests both hooks, the canonical `gates/route` selector, and their live suites with mocked Git diffs and Gate execution. It asserts that fast commit checks exclude unit tests, push selects unit tests, owner changes retain their negative fixtures, and unknown suite Gates fail closed. Routing disables Git rename detection so both old and new paths are checked when a tracked file moves out of a Gate-owned tree. Unit-test runner scripts are explicit pre-push owners. An unprovable pre-commit diff fails; an unprovable pre-push diff broadens selection to its entire suite. Hook/Gate changes select `gate-runtime-contract` and `gate-router-contract` on push; Quality CI also runs them through `quality-tooling`.
+`gate-router-contract` exercises the production hooks with real Git objects,
+partial staging, filename whitespace, rename and delete inputs, separate
+source commits, missing objects and suite mutations. Git reads NUL-delimited
+paths with rename detection disabled. An unreadable index blocks a commit.
+The staged-index fixtures execute the real runner and Rust/Web Gate adapters
+against private snapshots.
 
 ## Release version contract
 
@@ -129,38 +145,31 @@ and Rust/Web builds remain workflow-owned prerequisites.
 
 ## Custom detector fixture coverage
 
-The `detector-selftest-coverage` Gate checks custom rule owners against the deterministic positive/negative fixtures selected by unconditional PR Quality. It mutates the actual Rust/Tooling suites and post-install Web Gate commands, ensuring that removing a self-test is detected. `dev-workspace-selftest` uses isolated real Git repositories and linked worktrees to prove root, linked-worktree, detached-head and strict-session behavior. The coverage map is not a second rules engine: original detector implementations remain authoritative. When adding a new custom detector, register its fixture and Quality routing in this check as well as the standard Gate catalog.
+The `detector-selftest-coverage` and `gate-consumer-parity` Gates verify that
+Quality profiles include the production detectors and their negative fixtures.
+Register a new detector with its fixtures and the profile that owns its proof.
 
-PR CI routing: `scripts/ci/quality-scope.mjs` owns affected-file selection. The `ci-pr-routing-selftest` Gate verifies fixture-only, Rust-only, Web-only, mixed-protocol, family-local fallback, invalid/empty-diff fail-closed and required `web-check` aggregation/Case Smoke ordering. This Gate is included in the full `quality-tooling` suite, which is conditionally applicable by source impact; the Web tests execute in a parallel job. Do not reintroduce unconditional expensive suites for fixture-only PRs or publish main Web dist before the `web-check` aggregate succeeds.
+## Quality execution
 
-### Per-family Quality applicability (#4672)
+The protected `scripts/ci/quality-plan.mjs` planner compares the protected
+catalog and proposed source catalog against the exact Git diff. Both selections
+contribute required IDs. A changed declaration qualifies its own Gate. Removing
+a required capability or suite obligation raises a planning error. A verified
+empty two-parent diff runs the full candidate profile. The immutable plan
+records the selected IDs, reasons, profile membership and required capabilities.
 
-The trusted selector owns job applicability, not Gate contents. Its existing
-boolean outputs remain stable; `Quality decision reasons` logs matched paths
-and named rules separately. A valid unclassified path selects Tooling for
-inspection, not all heavy families. An unprovable or empty integration diff
-retains conservative verification. The known unresolved script and shared-Gate
-regions keep Rust/Web-local fallback until their transitive checker inputs can
-be narrowed.
+Quality includes the Rust and Tooling suites and the three CI profiles for
+Web, Workflow and Instruction. These preserve the original directly invoked
+Web negative fixtures and Acceptance checks. The workflow uses the plan to
+prepare execution environments and the running Gate uses its usual exit
+contract. The artifact records the base, head, policy SHA, run, attempt and
+digest. The receipt verifier checks GitHub job and step outcomes against each
+selected ID before the protected aggregate can succeed.
 
-| Family | Positive inputs / unresolved boundary |
-|---|---|
-| Rust | Workspace crates, Cargo/toolchain/config, protocol generated output, root README (CLI parser/schema fixture), Rust checker owners (coverage, test route, codegen, worktree/cache, handler locality), deployment inputs used by runtime/tmux checks, shared recipes/Quality workflow; unresolved scripts/shared Gates |
-| Native | Agent/CLI/Server and their local Cargo dependencies, Cargo configuration/lock, the native fixture and its Node driver, owning Quality/release workflows |
-| Web | Web/design inputs, protocol crates, Web checker owners, shared recipes/Quality workflow; unresolved scripts/shared Gates |
-| Tooling | Repository scripts/Gates, Web/design, deployment, hooks, E2E/automation/Pages and unclassified paths |
-| Workflow | Workflow definitions and composite Actions |
-| Instruction | Repository instruction/Skill graph and hook inputs |
-
-The Cargo manifest regression verifies local workspace/path dependency coverage,
-including native transitive dependencies. The source-input guard also checks
-literal Rust includes and manifest-relative references; it runs in both Rust
-and Tooling Quality suites. Arbitrary dynamically constructed paths still
-require owner review. When introducing an out-of-tree build
-asset, embedded fixture, new check dependency or native fixture input, register
-its actual path family in the selector and extend its positive and negative
-fixtures in the same PR. Keep unknown diagnostics distinct from an inability to
-obtain the exact Git diff. Do not add per-config-file exclusions or duplicate
-the policy in workflow YAML. The canonical Tooling suite also runs the light
-protocol and tmux isolation invariants that inspect non-Rust paths, so their
-coverage does not depend on activating a Rust compilation lane.
+The WS baseline, native runtime, analytics, workflow assertions and Web dist
+have independent producer inputs in `scripts/ci/quality-producers.mjs`. Coverage,
+Web dist source attestation and downstream release evidence retain their own
+verification rules. The legacy scope API projects the same Gate decisions for
+callers which consume applicability flags. New Gate input declarations belong
+beside the Gate. The [dependency audit](dependency-audit.md) records the
+pre-activation consumer inventory.

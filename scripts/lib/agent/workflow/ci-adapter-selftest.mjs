@@ -92,6 +92,26 @@ const SCOPED = { rust: false, web: false, tooling: false, workflow: false,
   assert.equal(calls, 2);
   assert.equal(changed.families.web, true);
   assert.equal(changed.families.rust, false);
+  const renamed = await readChangedPaths({
+    fetchGitHub: async () => [{filename: 'docs/moved.md', status: 'renamed',
+      previous_filename: 'crates/demo/src/lib.rs'}],
+    pullNumber: 42,
+  });
+  assert.deepEqual(renamed.paths, ['crates/demo/src/lib.rs', 'docs/moved.md']);
+  assert.equal(renamed.families.rust, true, 'a moved file retains its previous Rust dependency');
+  for (const previous_filename of [undefined, '/untrusted', '../escape']) {
+    await assert.rejects(readChangedPaths({
+      fetchGitHub: async () => [{filename: 'docs/moved.md', status: 'renamed', previous_filename}],
+      pullNumber: 42,
+    }), /invalid previous changed path/);
+  }
+  for (const filename of ['gates/checks/new-fixture.sh', 'gates/suites/quality-rust.gates']) {
+    const changedPolicy = await readChangedPaths({
+      fetchGitHub: async () => [{filename}],
+      pullNumber: 42,
+    });
+    assert.equal(changedPolicy.families, null, 'candidate policy contents require exact planner proof');
+  }
   const oversized = await readChangedPaths({
     fetchGitHub: async () => Array.from({ length: 100 }, (_, index) =>
       ({ filename: 'bulk/file-' + index })),
