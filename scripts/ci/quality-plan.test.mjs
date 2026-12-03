@@ -5,7 +5,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import test from 'node:test';
-import {atomicQualityPlan} from './quality-plan.mjs';
+import {atomicQualityPlan,qualityJobOutputs} from './quality-plan.mjs';
 import {qualityProfiles} from './quality-scope.mjs';
 import {producerScope} from './quality-producers.mjs';
 
@@ -50,6 +50,11 @@ test('exact tooling impact drives capability setup and independent artifact obli
   commit();
   const report=plan();
   assert.equal(report.enforcement,'atomic');
+  // Every legacy step can evaluate fromJSON before GitHub applies its condition.
+  const outputs=qualityJobOutputs(report);
+  assert.deepEqual(JSON.parse(outputs.bootstrap),{});
+  assert.deepEqual(JSON.parse(outputs.matrix),report.matrix);
+  assert.equal(outputs.receipt_digest,report.reportDigest);
   assert.ok(report.selectedIds.includes('evidence-architecture'));
   assert.ok(report.selectedIds.includes('tmux-socket-isolation'));
   assert.equal(new Set(report.selectedIds).size,report.selectedIds.length);
