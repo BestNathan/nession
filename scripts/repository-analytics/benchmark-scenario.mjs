@@ -46,6 +46,7 @@ function costs() {
 
 function summarizeRecords(records) {
   let additions = 0, deletions = 0, churn = 0, commits = 0, changed = 0, renames = 0, nontext = 0, semanticNontext = 0, reclassified = 0;
+  let tracked = 0, physical = 0, semanticCode = 0, unclassified = 0, parseErrors = 0, parserUnavailable = 0;
   for (const { payload } of records) {
     additions += payload.flow?.additions ?? 0;
     deletions += payload.flow?.deletions ?? 0;
@@ -56,8 +57,17 @@ function summarizeRecords(records) {
     nontext += payload.flow?.binary_or_nontext_changes ?? 0;
     semanticNontext += payload.flow?.semantic?.nontext_changes ?? 0;
     reclassified += payload.flow?.semantic?.reclassified_lines ?? 0;
+    // The last measured day owns the cumulative stock and semantic totals.
+    if (payload.stock) {
+      tracked = payload.stock.tracked_entries;
+      physical = payload.stock.physical_lines;
+      semanticCode = payload.stock.semantic?.total?.code ?? 0;
+      unclassified = payload.stock.semantic?.diagnostics?.unclassified_lines ?? 0;
+      parseErrors = payload.stock.semantic?.diagnostics?.parse_error ?? 0;
+      parserUnavailable = payload.stock.semantic?.diagnostics?.parser_unavailable ?? 0;
+    }
   }
-  return { additions, deletions, churn, commits, changed_file_records: changed, rename_records: renames, binary_or_nontext_changes: nontext, semantic_nontext_changes: semanticNontext, reclassified_lines: reclassified };
+  return { additions, deletions, churn, commits, changed_file_records: changed, rename_records: renames, binary_or_nontext_changes: nontext, semantic_nontext_changes: semanticNontext, reclassified_lines: reclassified, stock_tracked_entries: tracked, stock_physical_lines: physical, semantic_code_lines: semanticCode, unclassified_lines: unclassified, parse_errors: parseErrors, parser_unavailable: parserUnavailable };
 }
 
 const options = args(process.argv.slice(2));
