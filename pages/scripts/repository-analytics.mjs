@@ -56,9 +56,15 @@ export function loadRepositoryAnalytics(root, sha) {
   catch(error){if(error.status===128)return unavailable;throw error;}
   const files=[];
   for(const item of raw.toString('utf8').split('\0').filter(Boolean)){
-    const match=new RegExp('^100644 blob ([a-f0-9]{40}) +(\\d+)\\t'+DAILY_PATH.source).exec(item);
-    require(match,'invalid daily Store path or mode');
-    const [,oid,size,y,m,d,series]=match,date=[y,m,d].join('-');
+    // Validate the ls-tree fields and the daily path separately: splicing the
+    // anchored DAILY_PATH source into a prefix regex can never match (the
+    // embedded ^ re-anchors mid-item), which would reject every real record.
+    const fields=/^100644 blob ([a-f0-9]{40}) +(\d+)\t(.+)$/.exec(item);
+    require(fields,'invalid daily Store entry');
+    const [,oid,size,path]=fields;
+    const match=DAILY_PATH.exec(path);
+    require(match,'invalid daily Store path');
+    const [,y,m,d,series]=match,date=[y,m,d].join('-');
     require(validDate(date)&&Number(size)<=1024*1024,'invalid daily file size/date');
     files.push({oid,date,series});
   }
