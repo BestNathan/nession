@@ -1,0 +1,38 @@
+// Run only after npm ci --ignore-scripts in the isolated parser-deps directory.
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {fileURLToPath} from 'node:url';
+import {loadParsers} from './tree-parser.mjs';
+import {partitionLines,classifyPath,summarizeLines} from './semantic.mjs';
+
+const parse=loadParsers(fileURLToPath(new URL('./parser-deps/',import.meta.url)));
+const analyze=(path,text)=>{
+  const classification=classifyPath(path,text);
+  const parsed=parse(classification.language,text);
+  assert.ok(parsed&&!parsed.error,'native grammar must parse fixture: '+path);
+  return partitionLines(text,classification,parsed);
+};
+
+test('native Rust raw string, nested comment, doc comment and inline test module',()=>{
+  const text='//! doc\nconst X: &str = r#"😀 // literal"#; // trailing\n/* outer\n /* nested */\n*/\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn works() {}\n}\n';
+  const lines=analyze('crates/nession-agent/src/lib.rs',text);
+  assert.deepEqual(lines.map(l=>l.kind),['comment_only','code','comment_only','comment_only','comment_only','code','code','code','code','code']);
+  assert.deepEqual(lines.map(l=>l.purpose),['product','product','product','product','product','test','test','test','test','test']);
+  assert.equal(summarizeLines(lines).inline_comment,1);
+});
+
+test('native TypeScript template and JavaScript regular expression preserve literal comment characters',()=>{
+  const ts='const x = `😀 // literal`;\n// real\nconst y = 1; /* inline */\n\n';
+  const lines=analyze('web/src/example.ts',ts);
+  assert.deepEqual(lines.map(l=>l.kind),['code','comment_only','code','blank']);
+  assert.equal(summarizeLines(lines).inline_comment,1);
+  const js='const pattern = /\\/\\//;\n// actual\n';
+  assert.deepEqual(analyze('scripts/example.mjs',js).map(l=>l.kind),['code','comment_only']);
+});
+
+test('native TSX comments, unsupported languages and malformed input stay explicit',()=>{
+  const lines=analyze('web/src/example.tsx','const component = <div>{/* comment */}</div>;\n');
+  assert.equal(lines[0].kind,'code');assert.equal(lines[0].inline_comment,true);
+  assert.equal(parse('Python','print(1)\n'),null);
+  assert.equal(parse('Rust','fn broken( {').error,true);
+});
