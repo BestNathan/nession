@@ -110,6 +110,7 @@ test('LAN jobs start the AdGuard-only tunnel and clean up on always()', () => {
   for (const id of ['lan-plan', 'lan-apply']) {
     const section = jobSection(id);
     assert.ok(section.includes('bash scripts/ci/site-dns-tunnel.sh start'), id);
+    assert.ok(section.includes('bash scripts/ci/site-dns-tunnel.sh run "$TARGET_ACTION"'), id);
     assert.ok(/if: always\(\)\s*\n\s*env:\s*\n\s*ADGUARD_API_URL: \$\{\{ vars\.ADGUARD_API_URL \}\}\s*\n\s*run: bash scripts\/ci\/site-dns-tunnel\.sh cleanup/.test(section), id);
   }
 });

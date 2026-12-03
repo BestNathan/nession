@@ -6,7 +6,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   validateAdguardInputs, validateRewriteList, planRewrites,
-  configureAdguard, lanProbes, validateResolverAddress
+  configureAdguard, lanProbes, validateResolverAddress, createTunnelFetch
 } from './configure-adguard-dns.mjs';
 import { loadRegistry, renderLanPlan } from './site-registry/site-registry.mjs';
 
@@ -119,6 +119,27 @@ test('management endpoint, credentials and gateway inputs are strictly validated
   assert.equal(validateResolverAddress('192.168.2.53'), '192.168.2.53');
   assert.throws(() => validateRewriteList([{ domain: 'x' }]), /failed validation/);
   assert.throws(() => validateRewriteList(null), /readback missing/);
+});
+
+test('tunnel maps the selected origin to the fixed unprivileged port without changing Host or scheme', async () => {
+  for (const base of ['http://192.168.2.53', 'https://192.168.2.53', 'http://192.168.2.53:3000']) {
+    const requests = [];
+    const fetchTunnel = createTunnelFetch(base, async (url, request) => {
+      requests.push({ url, request });
+      return new Response('{}');
+    });
+    await fetchTunnel(base + '/control/status', { redirect: 'manual', headers: { Authorization: auth } });
+    assert.equal(requests.length, 1);
+    const target = new URL(requests[0].url);
+    assert.equal(target.hostname, '192.168.2.53');
+    assert.equal(target.protocol, new URL(base).protocol);
+    assert.equal(target.port, '18081');
+    assert.equal(requests[0].request.headers.Host, new URL(base).host);
+    assert.equal(requests[0].request.headers.Authorization, auth);
+    assert.throws(() => fetchTunnel('http://192.168.2.54/control/status', { redirect: 'manual' }), /escaped/);
+    assert.throws(() => fetchTunnel(base + '/control/status', { redirect: 'follow' }), /escaped/);
+    assert.equal(requests.length, 1);
+  }
 });
 
 test('HTTP plan uses the exact endpoint and rejects redirects without following them', async () => {

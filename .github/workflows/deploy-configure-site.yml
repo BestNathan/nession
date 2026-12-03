@@ -237,7 +237,7 @@ jobs:
           set -euo pipefail
           GITOPS_REVISION="$(git -C gitops rev-parse HEAD)"
           export GITOPS_REVISION
-          node scripts/ci/configure-adguard-dns.mjs "$TARGET_ACTION"
+          bash scripts/ci/site-dns-tunnel.sh run "$TARGET_ACTION"
           echo "### LAN plan ($TARGET_ACTION, environment $TARGET_ENVIRONMENT)" >> "$GITHUB_STEP_SUMMARY"
           echo 'Sanitized receipt uploaded; gateway IP and credentials are never logged.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
@@ -433,7 +433,7 @@ jobs:
           export GITOPS_REVISION
           SITE_READY_SITES="$(cat "$RUNNER_TEMP/site-ready.json")"
           export SITE_READY_SITES
-          node scripts/ci/configure-adguard-dns.mjs "$TARGET_ACTION"
+          bash scripts/ci/site-dns-tunnel.sh run "$TARGET_ACTION"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
