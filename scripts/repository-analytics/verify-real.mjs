@@ -33,7 +33,7 @@ export function chooseSample(files,perLanguage=5){
  }
  const out=[];
  for(const language of Object.keys(extensions)){
-  const rows=(byLanguage.get(language)??[]).sort((a,b)=>a.oid<b.oid?-1:a.oid>b.oid?1:a.path_base64<b.path_base64?-1:a.path_base64>b.path_base64?1:0);
+  const rows=(byLanguage.get(language)??[]).sort((a,b)=>a.oid<b.oid?-1:a.oid>b.oid?1:a.path<b.path?-1:a.path>b.path?1:0);
   const seen=new Set();
   for(const file of rows){if(seen.has(file.oid))continue;seen.add(file.oid);out.push({file,language});if(seen.size>=perLanguage)break;}
  }

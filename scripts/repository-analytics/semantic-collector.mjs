@@ -3,7 +3,7 @@ import { classifyPath, partitionLines, summarizeSemantic, SEMANTIC_VERSION } fro
 
 const LINE_KEYS = ['physical', 'code', 'comment_only', 'blank', 'unknown', 'inline_comment'];
 const GROUP_KEYS = ['language', 'content_kind', 'origin', 'module', 'purpose'];
-const CACHE_LIMIT = 4096;
+const CACHE_LIMIT = 16384;
 const order = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const groupKey = value => JSON.stringify(GROUP_KEYS.map(k => value[k]));
 const add = (a, b, keys) => { for (const k of keys) a[k] += b[k]; };

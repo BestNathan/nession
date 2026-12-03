@@ -4,10 +4,10 @@ const DAY = 86_400_000;
 const OFFSET = 8 * 3_600_000;
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 
-function git(cwd, args) {
+function git(cwd, args, attributeSource = null) {
   return execFileSync('git', args, {
     cwd, maxBuffer: 64 * 1024 * 1024, timeout: 120_000,
-    env: { ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0' },
+    env: { ...process.env, GIT_NO_REPLACE_OBJECTS: '1', GIT_OPTIONAL_LOCKS: '0', ...(attributeSource ? {GIT_ATTR_SOURCE: attributeSource} : {}) },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 }
@@ -95,7 +95,10 @@ export function edgeChanges(cwd, edge) {
   const flags = ['--numstat', '-z', '-r', '--no-commit-id', '--no-ext-diff', '--no-textconv', '--diff-algorithm=myers', '--no-indent-heuristic', '-M50%', '-l0'];
   // This is Git physical numstat, not SLOC or canonical file-kind analysis.
   const args = parent ? ['diff-tree', ...flags, parent, sha] : ['diff-tree', '--root', ...flags, sha];
-  return parseNumstat(git(cwd, args));
+  // The after-tree supplies .gitattributes, never the mutable checkout.
+  // The raw-blob inventory intentionally does not apply textconv, EOL
+  // filters, or attribute overrides. Git physical flow has its own semantics.
+  return parseNumstat(git(cwd, args, sha));
 }
 
 export function physicalFlow(cwd, resolution) {
