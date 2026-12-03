@@ -256,6 +256,7 @@ function selfTest() {
     '.github/workflows/acceptance-orchestrator.yml',
     '.github/workflows/e2e-staging-lanes.yml', // scheduler, not executor
     '.github/workflows/e2e-full-failure-ingest.yml', // ingestion
+    '.github/workflows/e2e-full-classifier-replay.yml', // read-only classifier replay
     '.github/workflows/ci-quality.yml',
     'gates/checks/deployment-identity-selftest.sh',
     'scripts/staging-lane-admission-state.mjs',
