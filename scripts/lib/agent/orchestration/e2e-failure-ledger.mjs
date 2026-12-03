@@ -90,8 +90,17 @@ function validateState(s, digest) {
     fail('invalid admission state');
   }
   if (s.dispatch_intent && (s.dispatch_intent.id !== s.analysis_id ||
-      !['pending', 'committed', 'reconcile', 'acknowledged'].includes(s.dispatch_intent.status))) {
+      !['pending', 'dispatching', 'committed', 'reconcile', 'acknowledged'].includes(s.dispatch_intent.status))) {
     fail('invalid durable dispatch intent');
+  }
+  if (s.dispatch_intent?.attempts !== undefined &&
+      (!Number.isSafeInteger(s.dispatch_intent.attempts) || s.dispatch_intent.attempts < 0)) {
+    fail('invalid durable dispatch attempt count');
+  }
+  if (s.last_decision !== undefined) {
+    if (!s.last_decision || typeof s.last_decision !== 'object' || Array.isArray(s.last_decision) ||
+        typeof s.last_decision.action !== 'string' || typeof s.last_decision.reason !== 'string' ||
+        !Number.isFinite(Date.parse(s.last_decision.at ?? ''))) fail('invalid durable dispatch decision');
   }
   return s;
 }
@@ -180,7 +189,20 @@ export function recordE2EFailureObservation(root, observation, {
   const decision = decideAdmission(current.state, fp, new Date(nowMs).toISOString(), linkedIssue);
   const observationPath = appendObservation(root, p, observation, fp.fingerprint, decision, nowMs);
   let state = current.state;
-  if (['CLAIM_NEW', 'RETRY_SAME_TASK', 'CLAIM_RECURRENCE', 'LINK_EXISTING_BUG_NO_AGENT'].includes(decision.action)) {
+  if (decision.action === 'RETRY_SAME_TASK') {
+    // A later observation of the same fingerprint joins the existing durable
+    // retry; it must never rebuild the claim and erase last_failed_run, the
+    // dispatch intent or the backoff that fences the next POST. Only the
+    // observation projection advances.
+    state = {
+      ...current.state,
+      version: current.version + 1,
+      latest_observation: { run_id: observation.source.run_id,
+        run_attempt: observation.source.run_attempt,
+        target_sha: observation.source.target_sha },
+    };
+    writeState(root, p, current.version, state);
+  } else if (['CLAIM_NEW', 'CLAIM_RECURRENCE', 'LINK_EXISTING_BUG_NO_AGENT'].includes(decision.action)) {
     const epoch = decision.epoch;
     const analysisId = digest + ':' + epoch;
     state = {
@@ -238,27 +260,258 @@ export function readFailureObservation(root, fingerprintValue, runId, runAttempt
   return record;
 }
 
-// A dispatch POST succeeded but the downstream run could not be observed yet
-// (GitHub has no dispatch response body). The intent becomes `reconcile`: no
-// further POST may happen until a run search proves the original never landed.
-export function markFailureDispatchAmbiguous(root, fingerprintValue, {
-  now = new Date().toISOString(),
+function checkedReason(reason, label) {
+  const text = typeof reason === 'string' ? reason.trim() : '';
+  if (!text || text.length > 512 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) {
+    fail('invalid ' + label);
+  }
+  return text;
+}
+function checkedWake(wakeRunId, wakeAttempt) {
+  if (!POSITIVE(wakeRunId) || !POSITIVE(wakeAttempt)) fail('invalid wake run identity');
+}
+function optionalWake(wakeRunId, wakeAttempt) {
+  if (wakeRunId === undefined && wakeAttempt === undefined) return { runId: null, attempt: null };
+  checkedWake(wakeRunId, wakeAttempt);
+  return { runId: wakeRunId, attempt: wakeAttempt };
+}
+
+// Write-ahead dispatch intent: the claim exists and this transition is durable
+// BEFORE the external POST. A crash after this write without a later
+// acknowledgment leaves `dispatching`, which may only be reconciled against a
+// complete downstream run inventory.
+export function markFailureDispatchAttempt(root, fingerprintValue, {
+  now = new Date().toISOString(), wakeRunId, wakeAttempt = 1,
+  reason = 'pending durable claim', mode = 'wake', leaseMs = 60 * 60 * 1000,
 } = {}) {
   if (!Number.isFinite(Date.parse(now))) fail('invalid dispatch clock');
+  checkedWake(wakeRunId, wakeAttempt);
+  const text = checkedReason(reason, 'dispatch reason');
+  if (!['wake', 'manual'].includes(mode)) fail('invalid dispatch mode');
+  if (!Number.isSafeInteger(leaseMs) || leaseMs < 60_000 || leaseMs > 24 * 60 * 60 * 1000) {
+    fail('invalid dispatch lease');
+  }
   const digest = keyFor(fingerprintValue);
   const p = paths(digest, 0, 0);
   const current = readCurrent(root, p, digest);
   const state = current.state;
   if (!state) fail('unknown fingerprint admission');
-  if (state.status !== 'claimed' && state.status !== 'in_flight') {
+  if (!['claimed', 'in_flight', 'retryable_failure'].includes(state.status)) {
     fail('admission is not dispatchable: ' + state.status);
   }
-  if (state.dispatch_intent?.status !== 'pending') fail('dispatch intent is not pending');
+  const attempts = Number.isSafeInteger(state.dispatch_intent?.attempts)
+    ? state.dispatch_intent.attempts : 0;
+  if (attempts >= 3 && mode !== 'manual') fail('bounded analysis attempts exhausted');
+  if (!['pending', 'reconcile'].includes(state.dispatch_intent?.status)) {
+    fail('dispatch intent is not dispatchable: ' + String(state.dispatch_intent?.status));
+  }
+  const next = {
+    ...state,
+    version: current.version + 1,
+    dispatch_intent: {
+      ...state.dispatch_intent,
+      status: 'dispatching',
+      attempts: attempts + 1,
+      last_attempt: { at: now, wake_run_id: wakeRunId, wake_attempt: wakeAttempt, mode, reason: text },
+    },
+    // The new attempt has no acknowledged run yet. last_failed_run retains the
+    // previous run for audit and for excluding it from the new attempt's search.
+    dispatch_run: null,
+    lease_expires_at: new Date(Date.parse(now) + leaseMs).toISOString(),
+    last_decision: { action: 'DISPATCH_ATTEMPT', reason: text, at: now,
+      by: mode, wake_run_id: wakeRunId, wake_attempt: wakeAttempt },
+  };
+  writeState(root, p, current.version, next);
+  return { state: next, version: next.version };
+}
+
+// A dispatch POST succeeded but the downstream run could not be observed yet
+// (GitHub has no dispatch response body). The intent becomes `reconcile`: no
+// further POST may happen until a complete run search proves the original never
+// landed. Repeating this transition is idempotent.
+export function markFailureDispatchAmbiguous(root, fingerprintValue, {
+  now = new Date().toISOString(), wakeRunId, wakeAttempt = 1,
+  reason = 'dispatch outcome is uncertain', mode = 'wake', leaseMs = 60 * 60 * 1000,
+} = {}) {
+  if (!Number.isFinite(Date.parse(now))) fail('invalid dispatch clock');
+  checkedWake(wakeRunId, wakeAttempt);
+  const text = checkedReason(reason, 'dispatch reason');
+  if (!['wake', 'manual'].includes(mode)) fail('invalid dispatch mode');
+  if (!Number.isSafeInteger(leaseMs) || leaseMs < 60_000 || leaseMs > 24 * 60 * 60 * 1000) {
+    fail('invalid dispatch lease');
+  }
+  const digest = keyFor(fingerprintValue);
+  const p = paths(digest, 0, 0);
+  const current = readCurrent(root, p, digest);
+  const state = current.state;
+  if (!state) fail('unknown fingerprint admission');
+  if (state.dispatch_intent?.status === 'reconcile') {
+    return { state, version: current.version, replayed: true };
+  }
+  if (!['claimed', 'in_flight', 'retryable_failure'].includes(state.status)) {
+    fail('admission is not dispatchable: ' + state.status);
+  }
+  if (!['pending', 'dispatching'].includes(state.dispatch_intent?.status)) {
+    fail('dispatch intent is not dispatchable: ' + String(state.dispatch_intent?.status));
+  }
   const next = {
     ...state,
     version: current.version + 1,
     dispatch_intent: { ...state.dispatch_intent, status: 'reconcile' },
+    lease_expires_at: new Date(Date.parse(now) + leaseMs).toISOString(),
+    last_decision: { action: 'DISPATCH_UNCERTAIN', reason: text, at: now,
+      by: mode, wake_run_id: wakeRunId, wake_attempt: wakeAttempt },
   };
+  writeState(root, p, current.version, next);
+  return { state: next, version: next.version };
+}
+
+// The dispatch command failed before any remote effect was proven (usage,
+// local workspace, or an explicit pre-POST validation error). The same logical
+// analysis task remains retryable after a bounded backoff, but never inside the
+// same wake.
+export function markFailureDispatchLocalFailure(root, fingerprintValue, {
+  now = new Date().toISOString(), reason, wakeRunId, wakeAttempt = 1,
+  mode = 'wake', backoffMs = 5 * 60 * 1000,
+} = {}) {
+  if (!Number.isFinite(Date.parse(now))) fail('invalid dispatch clock');
+  checkedWake(wakeRunId, wakeAttempt);
+  const text = checkedReason(reason, 'local dispatch failure reason');
+  if (!['wake', 'manual'].includes(mode)) fail('invalid dispatch mode');
+  if (!Number.isSafeInteger(backoffMs) || backoffMs < 60_000 || backoffMs > 24 * 60 * 60 * 1000) {
+    fail('invalid dispatch backoff');
+  }
+  const digest = keyFor(fingerprintValue);
+  const p = paths(digest, 0, 0);
+  const current = readCurrent(root, p, digest);
+  const state = current.state;
+  if (!state) fail('unknown fingerprint admission');
+  if (state.dispatch_intent?.status !== 'dispatching') fail('dispatch intent is not in flight');
+  if (!['claimed', 'in_flight', 'retryable_failure'].includes(state.status)) {
+    fail('admission is not dispatchable: ' + state.status);
+  }
+  const next = {
+    ...state,
+    version: current.version + 1,
+    dispatch_intent: { ...state.dispatch_intent, status: 'pending' },
+    lease_expires_at: new Date(Date.parse(now) + backoffMs).toISOString(),
+    last_decision: { action: 'LOCAL_FAILURE_RETRYABLE', reason: text, at: now,
+      by: mode, wake_run_id: wakeRunId, wake_attempt: wakeAttempt,
+      next_eligible_at: new Date(Date.parse(now) + backoffMs).toISOString() },
+  };
+  writeState(root, p, current.version, next);
+  return { state: next, version: next.version };
+}
+
+// The committed downstream analysis run completed without a successful
+// diagnosis. Retry the same logical task under a bounded backoff; the analysis
+// id and epoch never change.
+export function markFailureAnalysisRetryable(root, fingerprintValue, {
+  now = new Date().toISOString(), reason, runId, runAttempt, wakeRunId, wakeAttempt = 1,
+  mode = 'wake', backoffMs = 15 * 60 * 1000,
+} = {}) {
+  if (!Number.isFinite(Date.parse(now))) fail('invalid retry clock');
+  checkedWake(wakeRunId, wakeAttempt);
+  const text = checkedReason(reason, 'analysis retry reason');
+  if (!['wake', 'manual'].includes(mode)) fail('invalid dispatch mode');
+  if (!POSITIVE(runId) || !POSITIVE(runAttempt)) fail('invalid analysis run identity');
+  if (!Number.isSafeInteger(backoffMs) || backoffMs < 60_000 || backoffMs > 24 * 60 * 60 * 1000) {
+    fail('invalid analysis retry backoff');
+  }
+  const digest = keyFor(fingerprintValue);
+  const p = paths(digest, 0, 0);
+  const current = readCurrent(root, p, digest);
+  const state = current.state;
+  if (!state) fail('unknown fingerprint admission');
+  if (!['claimed', 'in_flight', 'retryable_failure'].includes(state.status)) {
+    fail('analysis is not retryable: ' + state.status);
+  }
+  if (!['dispatching', 'committed', 'reconcile', 'acknowledged'].includes(state.dispatch_intent?.status)) {
+    fail('analysis was never dispatched for this claim');
+  }
+  if (state.dispatch_run &&
+      (state.dispatch_run.run_id !== runId || state.dispatch_run.run_attempt !== runAttempt)) {
+    fail('analysis run is not the committed dispatch for this claim');
+  }
+  const next = {
+    ...state,
+    version: current.version + 1,
+    status: 'retryable_failure',
+    dispatch_intent: { ...state.dispatch_intent, status: 'pending' },
+    dispatch_run: { run_id: runId, run_attempt: runAttempt },
+    last_failed_run: { run_id: runId, run_attempt: runAttempt },
+    lease_expires_at: new Date(Date.parse(now) + backoffMs).toISOString(),
+    last_decision: { action: 'ANALYSIS_RETRYABLE', reason: text, at: now,
+      by: mode, wake_run_id: wakeRunId, wake_attempt: wakeAttempt,
+      run_id: runId, run_attempt: runAttempt,
+      next_eligible_at: new Date(Date.parse(now) + backoffMs).toISOString() },
+  };
+  writeState(root, p, current.version, next);
+  return { state: next, version: next.version };
+}
+
+// A trusted, verified existing Bug (hidden fingerprint marker) suppresses only
+// the model call: the claim is linked and no Agent is invoked.
+export function recordFailureExistingBugLink(root, fingerprintValue, {
+  now = new Date().toISOString(), bugIssue, reason = 'verified existing Bug',
+  wakeRunId, wakeAttempt = 1, mode = 'wake',
+} = {}) {
+  if (!Number.isFinite(Date.parse(now))) fail('invalid link clock');
+  checkedWake(wakeRunId, wakeAttempt);
+  if (!POSITIVE(bugIssue)) fail('invalid Bug Issue number');
+  const text = checkedReason(reason, 'Bug link reason');
+  if (!['wake', 'manual'].includes(mode)) fail('invalid link mode');
+  const digest = keyFor(fingerprintValue);
+  const p = paths(digest, 0, 0);
+  const current = readCurrent(root, p, digest);
+  const state = current.state;
+  if (!state) fail('unknown fingerprint admission');
+  if (!['claimed', 'in_flight', 'retryable_failure'].includes(state.status)) {
+    fail('admission is not linkable: ' + state.status);
+  }
+  if (!['pending', 'dispatching', 'reconcile'].includes(state.dispatch_intent?.status)) {
+    fail('admission already has a committed dispatch');
+  }
+  const next = {
+    ...state,
+    version: current.version + 1,
+    status: 'issue_linked',
+    bug_issue: bugIssue,
+    dispatch_intent: { ...state.dispatch_intent, status: 'acknowledged' },
+    linked_at: now,
+    last_decision: { action: 'EXISTING_BUG_LINKED', reason: text, at: now,
+      by: mode, wake_run_id: wakeRunId, wake_attempt: wakeAttempt, bug_issue: bugIssue },
+  };
+  writeState(root, p, current.version, next);
+  return { state: next, version: next.version };
+}
+
+// Persist an explicit safety block (partial/truncated inventory, duplicate
+// runs, cancelled analysis, exhausted budget) without changing the underlying
+// dispatch intent or fabricating an effect.
+export function recordFailureDispatchBlocked(root, fingerprintValue, {
+  now = new Date().toISOString(), reason, wakeRunId, wakeAttempt = 1, mode = 'wake',
+  nextEligibleAt = null,
+} = {}) {
+  if (!Number.isFinite(Date.parse(now))) fail('invalid decision clock');
+  checkedWake(wakeRunId, wakeAttempt);
+  const text = checkedReason(reason, 'blocked reason');
+  if (!['wake', 'manual'].includes(mode)) fail('invalid decision mode');
+  const digest = keyFor(fingerprintValue);
+  const p = paths(digest, 0, 0);
+  const current = readCurrent(root, p, digest);
+  const state = current.state;
+  if (!state) fail('unknown fingerprint admission');
+  const decision = { action: 'BLOCKED', reason: text, at: now,
+    by: mode, wake_run_id: wakeRunId, wake_attempt: wakeAttempt,
+    next_eligible_at: nextEligibleAt };
+  const prior = state.last_decision;
+  if (prior?.action === 'BLOCKED' && prior.reason === text &&
+      (prior.next_eligible_at ?? null) === nextEligibleAt &&
+      prior.wake_run_id === wakeRunId) {
+    return { state, version: current.version, replayed: true };
+  }
+  const next = { ...state, version: current.version + 1, last_decision: decision };
   writeState(root, p, current.version, next);
   return { state: next, version: next.version };
 }
@@ -304,22 +557,31 @@ export function recordFailureAnalysisLinked(root, fingerprintValue, {
 // the downstream run that already carries the analysis id.
 export function recordFailureDispatchCommitted(root, fingerprintValue, {
   now = new Date().toISOString(), runId, runAttempt, leaseMs = 60 * 60 * 1000,
+  wakeRunId, wakeAttempt = 1, mode = 'wake',
 } = {}) {
   if (!Number.isFinite(Date.parse(now))) fail('invalid dispatch clock');
   if (!POSITIVE(runId) || !POSITIVE(runAttempt)) fail('invalid dispatch run identity');
   if (!Number.isSafeInteger(leaseMs) || leaseMs < 60_000 || leaseMs > 24 * 60 * 60 * 1000) {
     fail('invalid dispatch lease');
   }
+  const wake = optionalWake(wakeRunId, wakeAttempt);
+  if (!['wake', 'manual'].includes(mode)) fail('invalid dispatch mode');
   const digest = keyFor(fingerprintValue);
   const p = paths(digest, runId, runAttempt);
   const current = readCurrent(root, p, digest);
   const state = current.state;
   if (!state) fail('unknown fingerprint admission');
-  if (state.status !== 'claimed' && state.status !== 'in_flight') {
+  if (state.dispatch_intent?.status === 'committed' || state.dispatch_intent?.status === 'acknowledged') {
+    if (state.dispatch_run?.run_id === runId && state.dispatch_run?.run_attempt === runAttempt) {
+      return { state, version: current.version, replayed: true };
+    }
+    fail('dispatch intent is already committed');
+  }
+  if (!['claimed', 'in_flight', 'retryable_failure'].includes(state.status)) {
     fail('admission is not dispatchable: ' + state.status);
   }
-  if (state.dispatch_intent?.status === 'committed' || state.dispatch_intent?.status === 'acknowledged') {
-    fail('dispatch intent is already committed');
+  if (!['pending', 'dispatching', 'reconcile'].includes(state.dispatch_intent?.status)) {
+    fail('dispatch intent is not committable: ' + String(state.dispatch_intent?.status));
   }
   const next = {
     ...state,
@@ -328,6 +590,9 @@ export function recordFailureDispatchCommitted(root, fingerprintValue, {
     dispatch_intent: { ...state.dispatch_intent, status: 'committed', run_id: runId, run_attempt: runAttempt },
     dispatch_run: { run_id: runId, run_attempt: runAttempt },
     lease_expires_at: new Date(Date.parse(now) + leaseMs).toISOString(),
+    last_decision: { action: 'DISPATCH_COMMITTED', reason: 'downstream run identity observed',
+      at: now, by: mode, wake_run_id: wake.runId, wake_attempt: wake.attempt,
+      run_id: runId, run_attempt: runAttempt },
   };
   writeState(root, p, current.version, next);
   return { state: next, version: next.version };
@@ -400,6 +665,181 @@ function selfTest() {
       ...observation.source, run_id: 507, event: 'pull_request' } };
     assert.throws(() => recordE2EFailureObservation(root, untrustedEvent,
       { now: '2026-10-24T12:03:00Z' }), /authenticated/);
+
+    // Durable write-ahead attempt, ambiguous acknowledgment, retry and link
+    // transitions. A crash before the acknowledgment leaves `dispatching`,
+    // which the dispatcher may only reconcile against a complete inventory.
+    const secondObservation = { ...observation,
+      source: { ...observation.source, run_id: 601, completed_at: '2026-10-24T12:59:00Z' },
+      results: [{ ...observation.results[0], test_id: 'session-lifecycle',
+        assertion_code: 'expected session lifecycle transition',
+        stable_frame: 'web/src/session/Lifecycle.spec.ts:18',
+        affected_invariant: 'session-lifecycle' }] };
+    const second = recordE2EFailureObservation(root, secondObservation,
+      { now: '2026-10-24T13:00:00Z' });
+    assert.equal(second.status, 'ANALYSIS_CLAIMED');
+    const attempted = markFailureDispatchAttempt(root, second.fingerprint, {
+      now: '2026-10-24T13:01:00Z', wakeRunId: 900, wakeAttempt: 1, reason: 'intake claim',
+    });
+    assert.equal(attempted.state.version, 2);
+    assert.equal(attempted.state.dispatch_intent.status, 'dispatching');
+    assert.equal(attempted.state.dispatch_intent.attempts, 1);
+    assert.equal(attempted.state.last_decision.action, 'DISPATCH_ATTEMPT');
+    const ambiguous = markFailureDispatchAmbiguous(root, second.fingerprint, {
+      now: '2026-10-24T13:02:00Z', wakeRunId: 900,
+    });
+    assert.equal(ambiguous.state.version, 3);
+    assert.equal(ambiguous.state.dispatch_intent.status, 'reconcile');
+    assert.equal(markFailureDispatchAmbiguous(root, second.fingerprint, {
+      now: '2026-10-24T13:02:30Z', wakeRunId: 900,
+    }).replayed, true);
+    const secondAttempt = markFailureDispatchAttempt(root, second.fingerprint, {
+      now: '2026-10-24T14:03:00Z', wakeRunId: 901, reason: 'complete inventory proved absence',
+    });
+    assert.equal(secondAttempt.state.dispatch_intent.attempts, 2);
+    const committed = recordFailureDispatchCommitted(root, second.fingerprint, {
+      now: '2026-10-24T14:04:00Z', runId: 777, runAttempt: 1, wakeRunId: 901,
+    });
+    assert.equal(committed.state.status, 'in_flight');
+    assert.equal(committed.state.dispatch_intent.status, 'committed');
+    assert.equal(recordFailureDispatchCommitted(root, second.fingerprint, {
+      now: '2026-10-24T14:04:30Z', runId: 777, runAttempt: 1, wakeRunId: 901,
+    }).replayed, true);
+    assert.throws(() => recordFailureDispatchCommitted(root, second.fingerprint, {
+      now: '2026-10-24T14:04:30Z', runId: 778, runAttempt: 1, wakeRunId: 901,
+    }), /already committed/);
+    const retryable = markFailureAnalysisRetryable(root, second.fingerprint, {
+      now: '2026-10-24T14:10:00Z', reason: 'analysis run ended failure',
+      runId: 777, runAttempt: 1, wakeRunId: 901,
+    });
+    assert.equal(retryable.state.status, 'retryable_failure');
+    assert.equal(retryable.state.dispatch_intent.status, 'pending');
+    assert.equal(retryable.state.last_decision.action, 'ANALYSIS_RETRYABLE');
+    const thirdAttempt = markFailureDispatchAttempt(root, second.fingerprint, {
+      now: '2026-10-24T14:40:00Z', wakeRunId: 902, reason: 'retry after bounded backoff',
+    });
+    assert.equal(thirdAttempt.state.dispatch_intent.attempts, 3);
+    assert.equal(thirdAttempt.state.status, 'retryable_failure');
+    assert.equal(thirdAttempt.state.dispatch_run, null,
+      'a new attempt must not keep the previous committed run as its identity');
+    assert.equal(thirdAttempt.state.last_failed_run.run_id, 777);
+    // A failed retry attempt is the new committed run for this attempt, even
+    // though the previous failed run remains in history.
+    const retriedFailure = markFailureAnalysisRetryable(root, second.fingerprint, {
+      now: '2026-10-24T15:00:00Z', reason: 'retry attempt ended failure',
+      runId: 779, runAttempt: 1, wakeRunId: 902, mode: 'manual',
+    });
+    assert.equal(retriedFailure.state.status, 'retryable_failure');
+    assert.equal(retriedFailure.state.dispatch_run.run_id, 779);
+    assert.equal(retriedFailure.state.last_failed_run.run_id, 779);
+    assert.equal(retriedFailure.state.last_decision.by, 'manual');
+    const blocked = recordFailureDispatchBlocked(root, second.fingerprint, {
+      now: '2026-10-24T14:41:00Z', reason: 'bounded analysis attempts exhausted',
+      wakeRunId: 902,
+    });
+    assert.equal(blocked.state.last_decision.action, 'BLOCKED');
+    assert.equal(recordFailureDispatchBlocked(root, second.fingerprint, {
+      now: '2026-10-24T14:41:30Z', reason: 'bounded analysis attempts exhausted',
+      wakeRunId: 902,
+    }).replayed, true);
+    assert.throws(() => markFailureDispatchAttempt(root, second.fingerprint, {
+      now: '2026-10-24T14:42:00Z', wakeRunId: 903,
+    }), /bounded analysis attempts exhausted/);
+
+    const thirdObservation = { ...observation,
+      source: { ...observation.source, run_id: 602, completed_at: '2026-10-24T13:29:00Z' },
+      results: [{ ...observation.results[0], test_id: 'terminal-reconnect',
+        assertion_code: 'expected websocket reconnect after drop',
+        stable_frame: 'web/src/terminal/Reconnect.spec.ts:27',
+        affected_invariant: 'terminal-reconnect' }] };
+    const third = recordE2EFailureObservation(root, thirdObservation,
+      { now: '2026-10-24T13:30:00Z' });
+    markFailureDispatchAttempt(root, third.fingerprint, {
+      now: '2026-10-24T13:31:00Z', wakeRunId: 904,
+    });
+    const linked = recordFailureExistingBugLink(root, third.fingerprint, {
+      now: '2026-10-24T13:32:00Z', bugIssue: 4242, wakeRunId: 904,
+    });
+    assert.equal(linked.state.status, 'issue_linked');
+    assert.equal(linked.state.bug_issue, 4242);
+    assert.equal(linked.state.dispatch_intent.status, 'acknowledged');
+
+    const fourthObservation = { ...observation,
+      source: { ...observation.source, run_id: 603, completed_at: '2026-10-24T13:39:00Z' },
+      results: [{ ...observation.results[0], test_id: 'terminal-input',
+        assertion_code: 'expected terminal input echo',
+        stable_frame: 'web/src/terminal/Input.spec.ts:31',
+        affected_invariant: 'terminal-input' }] };
+    const fourth = recordE2EFailureObservation(root, fourthObservation,
+      { now: '2026-10-24T13:40:00Z' });
+    markFailureDispatchAttempt(root, fourth.fingerprint, {
+      now: '2026-10-24T13:41:00Z', wakeRunId: 905,
+    });
+    const localFailure = markFailureDispatchLocalFailure(root, fourth.fingerprint, {
+      now: '2026-10-24T13:42:00Z', reason: 'local pre-POST invocation failed',
+      wakeRunId: 905,
+    });
+    assert.equal(localFailure.state.dispatch_intent.status, 'pending');
+    assert.equal(localFailure.state.last_decision.action, 'LOCAL_FAILURE_RETRYABLE');
+    assert.ok(Date.parse(localFailure.state.lease_expires_at) > Date.parse('2026-10-24T13:42:00Z'));
+    // An orphan immutable state version is never overwritten silently.
+    const digest = fourth.fingerprint.slice(5);
+    const nextVersionPath = path.join(root, 'e2e-failures', digest, 'states', '00000000.json');
+    assert.equal(fs.existsSync(nextVersionPath), false);
+    const currentHead = JSON.parse(fs.readFileSync(
+      path.join(root, 'e2e-failures', digest, 'head.json'), 'utf8'));
+    const orphan = { ...JSON.parse(fs.readFileSync(path.join(root, currentHead.path), 'utf8')),
+      version: currentHead.version + 1, last_decision: {
+        action: 'BLOCKED', reason: 'orphan', at: '2026-10-24T13:43:00Z' } };
+    fs.writeFileSync(path.join(root, 'e2e-failures', digest, 'states',
+      String(currentHead.version + 1).padStart(8, '0') + '.json'), bytes(orphan));
+    assert.throws(() => markFailureDispatchAttempt(root, fourth.fingerprint, {
+      now: '2026-10-24T13:44:00Z', wakeRunId: 906,
+    }), /immutable ledger collision|stale ledger CAS version/);
+    // A later observation of the same fingerprint during a durable retry must
+    // join the existing attempt state, not rebuild a fresh claim that loses the
+    // failed-run history and the reconcile intent.
+    const retryObservation = { ...observation,
+      source: { ...observation.source, run_id: 604, completed_at: '2026-10-24T16:00:00Z' },
+      results: [{ ...observation.results[0], test_id: 'terminal-retry-observation',
+        assertion_code: 'expected durable retry observation',
+        stable_frame: 'web/src/terminal/Retry.spec.ts:44',
+        affected_invariant: 'terminal-retry-observation' }] };
+    const fifth = recordE2EFailureObservation(root, retryObservation,
+      { now: '2026-10-24T16:01:00Z' });
+    assert.equal(fifth.status, 'ANALYSIS_CLAIMED');
+    markFailureDispatchAttempt(root, fifth.fingerprint, {
+      now: '2026-10-24T16:02:00Z', wakeRunId: 910,
+    });
+    recordFailureDispatchCommitted(root, fifth.fingerprint, {
+      now: '2026-10-24T16:03:00Z', runId: 811, runAttempt: 1, wakeRunId: 910,
+    });
+    markFailureAnalysisRetryable(root, fifth.fingerprint, {
+      now: '2026-10-24T16:04:00Z', reason: 'analysis run ended failure',
+      runId: 811, runAttempt: 1, wakeRunId: 910,
+    });
+    markFailureDispatchAttempt(root, fifth.fingerprint, {
+      now: '2026-10-24T16:20:00Z', wakeRunId: 911, reason: 'retry after backoff',
+    });
+    const ambiguousRetry = markFailureDispatchAmbiguous(root, fifth.fingerprint, {
+      now: '2026-10-24T16:21:00Z', wakeRunId: 911,
+    });
+    assert.equal(ambiguousRetry.state.dispatch_intent.status, 'reconcile');
+    const rejoined = recordE2EFailureObservation(root, retryObservation,
+      { now: '2026-10-24T16:30:00Z' });
+    assert.equal(rejoined.status, 'ANALYSIS_CLAIMED');
+    const rejoinedHead = JSON.parse(fs.readFileSync(path.join(root, 'e2e-failures',
+      fifth.fingerprint.slice(5), 'head.json'), 'utf8'));
+    const rejoinedState = JSON.parse(fs.readFileSync(path.join(root, rejoinedHead.path), 'utf8'));
+    assert.equal(rejoinedState.version, ambiguousRetry.state.version + 1);
+    assert.equal(rejoinedState.status, 'retryable_failure');
+    assert.equal(rejoinedState.dispatch_intent.status, 'reconcile');
+    assert.equal(rejoinedState.dispatch_intent.attempts, 2);
+    assert.equal(rejoinedState.dispatch_run, null);
+    assert.equal(rejoinedState.last_failed_run.run_id, 811);
+    assert.equal(rejoinedState.last_decision.action, 'DISPATCH_UNCERTAIN');
+    assert.equal(rejoinedState.latest_observation.run_id, 604);
+    assert.equal(rejoinedState.first_source.run_id, 604);
     console.log('e2e-failure-ledger self-test: PASS');
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 }

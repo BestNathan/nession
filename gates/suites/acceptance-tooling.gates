@@ -6,3 +6,4 @@ acceptance-executor-selftest
 acceptance-agent-selftest
 acceptance-postrun-waker-selftest
 acceptance-admission-selftest
+evidence-architecture

@@ -15,6 +15,7 @@ GitHub requirements (Approved):
 | [#2487](https://github.com/BestNathan/nession/issues/2487) | Fixed terminal columns, adaptive font and release configuration | [terminal-sizing.md](terminal-sizing.md) |
 | [#2581](https://github.com/BestNathan/nession/issues/2581) | Xterm Engine and Terminal component ownership | [../../architecture/terminal-engine.md](../../architecture/terminal-engine.md) |
 | [#1645](https://github.com/BestNathan/nession/issues/1645) / [#1927](https://github.com/BestNathan/nession/issues/1927) | Terminal buffer continuity, parser ACK, atomic checkpoint & recovery RFC v2 | [ahp-inspired-terminal-consistency.md](ahp-inspired-terminal-consistency.md) |
+| [#4872](https://github.com/BestNathan/nession/issues/4872) | Interactive Ctrl+D consumed as client intent (data paths unchanged) | [interaction-semantics.md](interaction-semantics.md) |
 
 Related: [#1081](https://github.com/BestNathan/nession/issues/1081) (App shell gestures).
 
@@ -48,5 +49,14 @@ back in — is satisfied *by* the bootstrap.
 1. **#1096** — Shared `TerminalInteractionController`; remove Ctrl+D hijack; semantic keys/paste/mouse; deterministic TUI fixture. No protocol change required for v1.
 2. **#1095** — Session-scoped control generation; agent rejects stale input/resize; Web/App Controller/Observer UX. Resize authority builds on #1096’s single-controller path.
 3. **#1094** — New terminal Protocol Units (stream cursor, checkpoint, replay range); agent retention; Web resume/gap + separate replay instance. Uses ordered resize from #1096 and observer model from #1095.
+
+**Later amendment:** #4872 consumes the interactive Ctrl+D chord on the client
+surfaces (Web desktop keyboard, App/mobile capsule, native CLI key event) as a
+client intent before encoding. #4695 SC-01 keeps the rest of its native CLI
+forwarding and single-reader contract, with only this chord carved out; native
+CLI detach is unchanged and its contract remains with #4695; #4860's
+explicit-key action remains programmatic data and still writes `0x04`. #1096's
+byte semantics still hold for every data path, including a literal `0x04`
+supplied through paste or an explicit programmatic input API.
 
 **Ship rule:** Do not close #1094–#1096 until each issue’s Success Criteria checkboxes are satisfied in code/tests; design docs here are upstream constraints, not completion.

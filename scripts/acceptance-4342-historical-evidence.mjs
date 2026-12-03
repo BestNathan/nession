@@ -213,17 +213,15 @@ function reportFromArtifact(run,artifact){
       digest:crypto.createHash('sha256').update(bytes).digest('hex')};
   }finally{fs.rmSync(dir,{recursive:true,force:true});}
 }
-function collect(file,targetSha){
-  if(process.env.GITHUB_REPOSITORY!==REPO||process.env.ACCEPTANCE_STAGE!=='post-merge'||
-     String(process.env.ISSUE_NUMBER)!=='4342'||!SHA.test(targetSha))
+export function collect4342HistoricalMetrics({targetSha, stage, issue,
+  workspace = path.join(process.env.GITHUB_WORKSPACE??'','workspace'),
+  metricsRoot = path.join(process.env.GITHUB_WORKSPACE??'','provider-metrics')} = {}) {
+  if(process.env.GITHUB_REPOSITORY!==REPO||stage!=='post-merge'||
+     String(issue)!=='4342'||!SHA.test(targetSha))
     reject('collector is not trusted post-merge #4342');
-  const workspace=path.join(process.env.GITHUB_WORKSPACE??'','workspace');
   const actual=execFileSync('git',['-C',workspace,'rev-parse','HEAD'],
     {encoding:'utf8',timeout:20000}).trim();
   if(actual!==targetSha)reject('wrong trusted Acceptance target checkout');
-  const evidence=JSON.parse(fs.readFileSync(file,'utf8'));
-  if(evidence?.kind!=='acceptance_ci_evidence'||evidence.target_sha!==targetSha)
-    reject('untrusted CI evidence file');
   const candidates=[];
   for(const event of ['repository_dispatch','schedule']){
     const result=gh('actions/workflows/metrics-agent-telemetry.yml/runs?event='+event+
@@ -270,7 +268,7 @@ function collect(file,targetSha){
   if(!positive(chosen?.run_id))reject('selected historical source Run missing');
   const original=gh('actions/runs/'+chosen.run_id);
   const originalArtifacts=gh('actions/runs/'+original.id+'/artifacts?per_page=100');
-  const store=path.join(process.env.GITHUB_WORKSPACE??'','provider-metrics');
+  const store=metricsRoot;
   if(!path.isAbsolute(store)||!fs.statSync(store).isDirectory())
     reject('read-only Metrics checkout missing');
   const proof=attest4342History({
@@ -279,31 +277,27 @@ function collect(file,targetSha){
     targetSha,ancestry:{writer:ancestor(workspace,writer.head_sha,targetSha),
       original:ancestor(workspace,original.head_sha,targetSha)},
   });
-  fs.writeFileSync(file,JSON.stringify({...evidence,
-    verified_4342_historical_metrics:{...proof,report_sha256:read.digest}},null,2)+'\n');
-  console.log('Verified genuine historical Agent source '+proof.selected_source_run_id+
-    ' via authenticated Metrics history Run '+proof.history_writer_run_id);
+  return {...proof,report_sha256:read.digest};
 }
 // The existing read-only metrics checkout must precede the post-merge
 // collector for #4342. This is a routing invariant, not a second proof owner.
 function assertHistoryCheckout(workflow){
   const start=workflow.indexOf('      - name: Checkout immutable authenticated Provider evidence');
-  const end=workflow.indexOf('      - name: Collect trusted GitHub Actions evidence');
-  const next=workflow.indexOf('\n      - ',start+1);
+  const next=start<0?-1:workflow.indexOf('\n      - ',start+1);
   const step=workflow.slice(start,next);
-  if(start<0||next<0||end<=next||
-     !step.includes("if: inputs.provider_source_run_id != '' || (inputs.stage == 'post-merge' && (inputs.issue_number == 1749 || inputs.issue_number == 2817 || inputs.issue_number == 4342))")||
+  if(start<0||next<0||
+     !step.includes("if: inputs.stage == 'post-merge'")||
      !step.includes('ref: metrics')||!step.includes('path: provider-metrics')||
      !step.includes('persist-credentials: false'))
-    reject('post-merge #4342 must have read-only Metrics checkout before collector');
+    reject('post-merge evidence must have a read-only Metrics checkout');
 }
 function selfTest(){
   const workflow=fs.readFileSync('.github/workflows/agent-sc-acceptance.yml','utf8');
   assertHistoryCheckout(workflow);
-  assert.throws(()=>assertHistoryCheckout(workflow.replace(' || inputs.issue_number == 4342','')),
-    /read-only Metrics checkout before collector/);
+  assert.throws(()=>assertHistoryCheckout(workflow.replace("if: inputs.stage == 'post-merge'",'if: false')),
+    /read-only Metrics checkout/);
   assert.throws(()=>assertHistoryCheckout(workflow.replace('path: provider-metrics','path: wrong-metrics')),
-    /read-only Metrics checkout before collector/);
+    /read-only Metrics checkout/);
   const source=[...sources.values()].find(s=>s.file==='agent-issue-audit.yml');
   assert.ok(source);
   const target='a'.repeat(40);
@@ -394,7 +388,5 @@ function selfTest(){
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   if(process.argv[2]==='self-test')selfTest();
-  else if(process.argv[2]==='collect'&&process.argv[3]&&process.argv[4])
-    collect(process.argv[3],process.argv[4]);
-  else reject('usage: self-test | collect CI_EVIDENCE_JSON TARGET_SHA');
+  else reject('usage: self-test');
 }

@@ -13,7 +13,7 @@ import {
 } from './lib/agent/orchestration/e2e-failure-ledger.mjs';
 import { buildAnalysisRequest } from './lib/agent/orchestration/e2e-failure-dispatch.mjs';
 import {
-  bugDraft, findExistingBug, recurrenceComment, validateDiagnosisForPublication,
+  bugDraft, existingBugState, findExistingBug, recurrenceComment, validateDiagnosisForPublication,
 } from './lib/agent/publisher/e2e-failure-bug.mjs';
 import { e2eFailureAnalysisResult } from './lib/agent/tasks/e2e-failure-analysis.mjs';
 
@@ -43,8 +43,9 @@ export function plan({ store, fingerprint, analysisRun, diagnosis, issues }) {
       state_version: admission.version, draft };
   }
   if (!Number.isSafeInteger(existing.number) || existing.number < 1) fail('invalid existing Bug');
-  if (!['open', 'closed'].includes(existing.state)) fail('existing Bug state is unknown');
-  return { action: existing.state === 'open' ? 'COMMENT' : 'REOPEN',
+  const existingState = existingBugState(existing);
+  if (!['open', 'closed'].includes(existingState)) fail('existing Bug state is unknown');
+  return { action: existingState === 'open' ? 'COMMENT' : 'REOPEN',
     fingerprint, analysis_id: bound.analysis_id, state_version: admission.version,
     issue_number: existing.number, comment: recurrenceComment({ bound }) };
 }
@@ -110,7 +111,8 @@ function selfTest() {
     };
     const claim = recordE2EFailureObservation(root, observation, { now });
     const fingerprint = claim.fingerprint;
-    recordFailureDispatchCommitted(root, fingerprint, { now, runId: 77, runAttempt: 1 });
+    recordFailureDispatchCommitted(root, fingerprint, { now, runId: 77, runAttempt: 1,
+      wakeRunId: 88, wakeAttempt: 1 });
     const request = {
       source: { repository: 'BestNathan/nession', workflow_name: 'E2E / Full Regression',
         run_id: 40170599831, run_attempt: 1, target_sha: '1'.repeat(40),
@@ -140,12 +142,12 @@ function selfTest() {
     assert.ok(created.draft.body.includes('fingerprint: ' + fingerprint));
     const marker = '<!-- nession-e2e-failure-fingerprint: ' + fingerprint + ' -->';
     const commented = plan({ store: root, fingerprint, analysisRun, diagnosis,
-      issues: [{ number: 9, state: 'open', body: marker }] });
+      issues: [{ number: 9, state: 'OPEN', body: marker }] });
     assert.equal(commented.action, 'COMMENT');
     assert.equal(commented.issue_number, 9);
     assert.match(commented.comment, /no additional analysis Agent was invoked/);
     const reopened = plan({ store: root, fingerprint, analysisRun, diagnosis,
-      issues: [{ number: 9, state: 'closed', body: marker }] });
+      issues: [{ number: 9, state: 'CLOSED', body: marker }] });
     assert.equal(reopened.action, 'REOPEN');
     // A diagnosis from a different claimed run is rejected before any draft.
     assert.throws(() => plan({ store: root, fingerprint,

@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 16,
-    "entries": 2033,
-    "references": 1193,
+    "entries": 2035,
+    "references": 1195,
     "unresolved": 0
   },
   "crates": [
@@ -985,7 +985,7 @@
       "file": "crates/nession-cli/src/terminal/raw.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 580
+      "line": 612
     },
     {
       "file": "crates/nession-cli/src/update/cache.rs",
@@ -7521,6 +7521,11 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/acceptance/cases/4872/SC-04/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/acceptance/cases/565/SC-02/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -8077,6 +8082,11 @@
     },
     {
       "file": "scripts/e2e-run-ingest-negative-selftest.mjs",
+      "owner": "scripts tooling",
+      "disposition": "tooling"
+    },
+    {
+      "file": "scripts/evidence/architecture-selftest.mjs",
       "owner": "scripts tooling",
       "disposition": "tooling"
     },
@@ -13151,7 +13161,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 100,
+      "line": 104,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -13160,7 +13170,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 105,
+      "line": 109,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -13169,7 +13179,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 120,
+      "line": 124,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13178,7 +13188,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 245,
+      "line": 249,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13187,7 +13197,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 250,
+      "line": 254,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13196,7 +13206,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 375,
+      "line": 379,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13205,7 +13215,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 381,
+      "line": 385,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13214,7 +13224,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 434,
+      "line": 438,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13223,7 +13233,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 441,
+      "line": 445,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13232,7 +13242,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 508,
+      "line": 512,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13241,11 +13251,20 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 515,
+      "line": 519,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-cli/tests/integration/attach_route.rs",
+      "line": 1038,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "std::thread::spawn(move || {",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
@@ -18335,7 +18354,16 @@
     },
     {
       "file": "e2e/tests/browser/terminal-io.spec.ts",
-      "line": 782,
+      "line": 435,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "runtime-constant",
+      "reference": "return execFileSync(",
+      "replacement": "E2E_* run-scoped constant from e2e/runtime.ts"
+    },
+    {
+      "file": "e2e/tests/browser/terminal-io.spec.ts",
+      "line": 973,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
