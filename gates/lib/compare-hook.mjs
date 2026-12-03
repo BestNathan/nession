@@ -16,7 +16,7 @@ function compare([stage, directory, broad, ...legacy]) {
     if (final.head !== pinned || final.base !== range.base) throw Error('Staged range changed during hook comparison');
   } else if (broad === 'true') {
     // The pre-push safety contract is unconditional full-suite execution.
-    return {stage, status:'unverified-diff', legacy, atomic:legacy, fallback:'full-suite'};
+    return {stage, status:'unverified-diff', legacy, fallback:'full-suite'};
   } else {
     const ranges = fs.readFileSync(path.join(directory, 'ranges'), 'utf8').trim();
     if (!ranges) throw Error('No push source for comparison');

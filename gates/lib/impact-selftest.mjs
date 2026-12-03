@@ -119,7 +119,7 @@ test('immutable Git policy and exact NUL paths survive partial staging, deletes 
   const baseCommit = git('-c','user.name=Fixture','-c','user.email=f@example.invalid','commit-tree',base,'-m','base');
   git('update-ref','HEAD',baseCommit);
   const compare = (stage,input) => JSON.parse(execFileSync('bash',['gates/route',stage,'--compare'],
-    {cwd:dir,env,input,encoding:'utf8'}));
+    {cwd:dir,env,input,encoding:'utf8',stdio:['pipe','pipe','pipe']}));
   const staged = compare('pre-commit','');
   assert.equal(staged.plans[0].policySha,snapshot);
   assert.ok(staged.atomic.includes('rust-format'));
@@ -128,6 +128,12 @@ test('immutable Git policy and exact NUL paths survive partial staging, deletes 
   const push = compare('pre-push', 'refs/heads/local ' + source + ' refs/heads/remote ' + baseCommit + '\n');
   assert.ok(push.atomic.includes('rust-clippy'));
   assert.equal(push.plans[0].policySha,source);
+  const unknownBase = '1'.repeat(40);
+  const fallback = compare('pre-push', 'refs/heads/local ' + source + ' refs/heads/remote ' + unknownBase + '\n');
+  assert.equal(fallback.status,'unverified-diff');
+  assert.equal(fallback.fallback,'full-suite');
+  assert.deepEqual(fallback.legacy,['dev-workspace-push','rust-clippy']);
+  assert.equal(fallback.plans, undefined);
   git('add', gatePath);
   assert.throws(() => run(['--staged','--suite','fixture']));
 });

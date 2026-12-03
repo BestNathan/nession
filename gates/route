@@ -41,7 +41,7 @@ else
       if resolved="$(resolve_diff_base "$local_ref" "$local_sha")"; then
         source="${resolved%% *}"
         remote_sha="${resolved#* }"
-        echo "→ new branch: diff from $source ${remote_sha:0:7}"
+        echo "→ new branch: diff from $source ${remote_sha:0:7}" >&2
       else
         echo "→ new branch: unknown diff base; checking full pre-push Gate suite" >&2
         broad=true

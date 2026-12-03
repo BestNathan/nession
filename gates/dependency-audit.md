@@ -47,9 +47,9 @@ Quality jobs below are expanded from the literal invocations in `.github/workflo
 | [compose-storage-contract-selftest](checks/compose-storage-contract-selftest.sh) | Docker Compose durable storage detector contract | strict · node | quality-tooling | tooling-check | — |
 | [coverage-classification-selftest](checks/coverage-classification-selftest.sh) | coverage gate failure classification | strict · jq | quality-rust | rust-check | just check, release-production, release-staging |
 | [deployment-identity-selftest](checks/deployment-identity-selftest.sh) | Deployment identity attestation policy and observer | loose · bash, linux, node | quality-tooling | tooling-check | deploy-identity-ingest |
-| [design-system-browser](checks/design-system-browser.sh) | Design system (browser) | loose · browser, cargo, e2e-deps, git, node, npm, tmux, web-deps | e2e | — | e2e-tests, just design-gate (profile) |
-| [design-system-fast](checks/design-system-fast.sh) | Design system (fast) | strict · node, npm, web-deps | pre-commit | — | just design-gate (profile) |
-| [design-system-full](checks/design-system-full.sh) | Design system (full) | strict · node, npm, web-deps | quality, quality-web | web-tests | just design-gate (profile) |
+| [design-system-browser](checks/design-system-browser.sh) | Design system (browser) | loose · browser, cargo, e2e-deps, git, node, npm, tmux, web-deps | e2e | — | e2e-tests, just design-check (profile) |
+| [design-system-fast](checks/design-system-fast.sh) | Design system (fast) | strict · node, npm, web-deps | pre-commit | — | just design-check (profile) |
+| [design-system-full](checks/design-system-full.sh) | Design system (full) | strict · node, npm, web-deps | quality, quality-web | web-tests | just design-check (profile) |
 | [design-token-boundary-selftest](checks/design-token-boundary-selftest.sh) | Capsule design token violation fixtures | strict · node, npm, web-deps | — | web-tests | — |
 | [detector-selftest-coverage](checks/detector-selftest-coverage.sh) | Custom detector and deterministic selftest CI coverage | loose · node | quality-tooling | tooling-check | — |
 | [dev-workspace-commit](checks/dev-workspace-commit.sh) | Development workspace commit policy | always · git | pre-commit | — | — |
