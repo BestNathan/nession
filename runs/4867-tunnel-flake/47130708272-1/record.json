@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "trust": "untrusted-task-observation",
+  "provenance": "github-workflow-run-and-independent-exact-source",
+  "task_id": "4867-tunnel-flake",
+  "source_sha": "904e98809b1939e9ccb9d701fb27aaecab11dd2d",
+  "source_digest": "e4c8af10d96f8696979a81d770c066a0083b2d27c23b64867902245d88c302de",
+  "entry": "probe.mjs",
+  "workflow": {
+    "id": 47130708272,
+    "attempt": 1,
+    "url": "https://github.com/BestNathan/nession/actions/runs/47130708272",
+    "event": "push",
+    "branch": "task/4867-tunnel-flake",
+    "conclusion": "success"
+  },
+  "execution": {
+    "status": "Success",
+    "exit_code": 0,
+    "started_at": "2026-12-03T14:47:28.776Z",
+    "finished_at": "2026-12-03T14:54:40.458Z",
+    "result": {
+      "environment": {
+        "platform": "linux",
+        "node": "v24.22.3",
+        "uname": "Linux 7.0.0-1020-azure x86_64 x86_64",
+        "proc_version": "Linux version 7.0.0-1020-azure (buildd@lcy02-amd64-058) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #21~24.04.2-Ubuntu SMP PREEMPT Tue Nov 10 01:36:36 UTC 2026",
+        "tmpdir": "/home/runner/work/_temp",
+        "runner_temp": null
+      },
+      "plain": {
+        "runs": 100,
+        "failures": 0,
+        "exit_codes": {
+          "0": 100
+        },
+        "durations": {
+          "count": 100,
+          "min_ms": 2382,
+          "median_ms": 2386,
+          "max_ms": 2391
+        },
+        "first_failure": null
+      },
+      "instrumented": {
+        "runs": 80,
+        "failures": 0,
+        "exit_codes": {
+          "0": 80
+        },
+        "durations": {
+          "count": 80,
+          "min_ms": 2409,
+          "median_ms": 2413,
+          "max_ms": 2419
+        },
+        "first_failure": null
+      }
+    }
+  },
+  "cleanup_on_success": true,
+  "acceptance_result": null,
+  "source_snapshot_path": "sources/904e98809b1939e9ccb9d701fb27aaecab11dd2d/4867-tunnel-flake.json"
+}
