@@ -49,3 +49,9 @@ test('native TypeScript imported test aliases and ordinary product lines',()=>{
   const ambiguous=analyze('web/src/ambiguous.ts','test("not bound", () => {});\n');
   assert.equal(ambiguous[0].purpose,'unclassified');
 });
+
+test('native parser reads source beyond the default 32K input buffer',()=>{
+  const text='// padding\n'+Array.from({length:5000},(_,i)=>'const x'+i+' = "😀";\n').join('');
+  const lines=analyze('web/src/large.ts',text);
+  assert.equal(lines.length,5001);assert.equal(summarizeLines(lines).code,5000);
+});

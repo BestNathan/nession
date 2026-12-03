@@ -37,6 +37,7 @@ jobs:
       workflow: ${{ steps.changed.outputs.workflow }}
       instruction: ${{ steps.changed.outputs.instruction }}
       native: ${{ steps.changed.outputs.native }}
+      analytics: ${{ steps.changed.outputs.analytics }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -78,6 +79,7 @@ jobs:
           [[ "$base" =~ ^[0-9a-f]{40}$ && "$target" =~ ^[0-9a-f]{40}$ ]] || exit 1
           git diff --no-renames --name-only -z "$base" "$target" > "$RUNNER_TEMP/quality-changed-paths"
           node trusted/scripts/ci/quality-scope.mjs "$RUNNER_TEMP/quality-changed-paths"
+          node -e 'const fs=require("node:fs");const paths=fs.readFileSync(process.argv[1],"utf8").split("\0");const affected=paths.some(p=>p.startsWith("scripts/repository-analytics/")||p===".github/workflows/metrics-repository-analytics.yml"||p===".github/workflows/ci-quality.yml");fs.appendFileSync(process.env.GITHUB_OUTPUT,"analytics="+affected+"\n")' "$RUNNER_TEMP/quality-changed-paths"
           echo "Full Gate applicability was selected from the exact source diff"
 
   instruction-check:
@@ -283,12 +285,12 @@ jobs:
       - name: Verify repository tooling Gates
         run: ./gates/run --suite quality-tooling
       - name: Verify locked native repository analytics grammars
-        if: ${{ hashFiles('scripts/repository-analytics/parser-deps/package-lock.json') != '' }}
+        if: needs.scope.outputs.analytics == 'true' && hashFiles('scripts/repository-analytics/parser-deps/package-lock.json') != ''
         run: |
           npm ci --ignore-scripts --prefix scripts/repository-analytics/parser-deps
           node --test scripts/repository-analytics/native-parser-check.mjs
       - name: Compare real repository revision with independent LOC tools
-        if: ${{ hashFiles('scripts/repository-analytics/verify-real.mjs') != '' }}
+        if: needs.scope.outputs.analytics == 'true' && hashFiles('scripts/repository-analytics/verify-real.mjs') != ''
         run: |
           set -euo pipefail
           tools="$RUNNER_TEMP/repository-analytics-tools"
@@ -305,7 +307,7 @@ jobs:
             "$GITHUB_WORKSPACE/scripts/repository-analytics/parser-deps" "$tools/scc" "$tools/cloc" \
             "$RUNNER_TEMP/repository-analytics-verification.json"
       - name: Preserve independent repository analytics verification
-        if: ${{ hashFiles('scripts/repository-analytics/verify-real.mjs') != '' }}
+        if: needs.scope.outputs.analytics == 'true' && hashFiles('scripts/repository-analytics/verify-real.mjs') != ''
         uses: actions/upload-artifact@v4
         with:
           name: repository-analytics-verification

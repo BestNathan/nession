@@ -154,5 +154,83 @@ export function validateStoredRecord(bytes,path){
     require(sum(m.file_groups,'text_files')===s.by_kind.text,'semantic file count mismatch');
     require(sum(m.groups.filter(g=>g.purpose==='unclassified'),'physical')===m.diagnostics.unclassified_lines,'unclassified line count mismatch');
   }
+  projected.detail=publicDetails(p);
+  validatePublicDetails(projected);
   return projected;
+}
+
+const PUBLIC_EXTENSIONS=new Set(['.rs','.ts','.tsx','.js','.jsx','.mjs','.cjs','.sh','.py','.sql','.css','.scss','.html','.json','.yaml','.yml','.toml','.md','.mdx','.lock','.svg','.png','.jpg','.jpeg','.webp','.txt','.go','.java','.proto','.wasm','.woff2']);
+const EXT_LABELS=new Set([...PUBLIC_EXTENSIONS,'other','no_extension','unknown_path']);
+function publicGroups(rows, fields) {
+  const grouped=new Map();
+  for(const row of rows){
+    const d={language:row.language,content_kind:row.content_kind,origin:row.origin,module:moduleName(row.module),purpose:row.purpose};
+    const key=JSON.stringify(GROUP.map(k=>d[k]));
+    if(!grouped.has(key))grouped.set(key,{...d,...Object.fromEntries(fields.map(k=>[k,0]))});
+    const item=grouped.get(key);
+    for(const k of fields)item[k]+=row[k];
+  }
+  return [...grouped.entries()].sort(([a],[b])=>a<b?-1:a>b?1:0).map(([,v])=>v);
+}
+function publicDetails(p){
+  const s=p.stock,m=s.semantic,flow=p.flow.semantic;
+  const ext=new Map();
+  for(const row of s.by_extension){
+    const name=row.category==='extension'?(PUBLIC_EXTENSIONS.has(row.extension)?row.extension:'other'):row.category;
+    if(!ext.has(name))ext.set(name,{name,entries:0,text_files:0,physical:0,blank:0});
+    const x=ext.get(name);x.entries+=row.entries;x.text_files+=row.text_files;x.physical+=row.physical_lines;x.blank+=row.blank_lines;
+  }
+  return {
+    inventory:{regular_files:s.regular_files,blob_bytes:s.blob_bytes,directories:s.directories,...s.by_kind},
+    extensions:[...ext.values()].sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0),
+    stock_delta:p.delta?.physical_lines??null,
+    semantic:m?{
+      authored_sloc:sum(m.groups.filter(g=>g.content_kind==='source'&&g.origin==='authored'),'code'),
+      parsed_sloc:sum(m.groups.filter(g=>g.content_kind==='source'),'code'),
+      generated_physical:sum(m.groups.filter(g=>g.origin==='generated'),'physical'),
+      vendor_physical:sum(m.groups.filter(g=>g.origin==='vendor'),'physical'),
+      code_additions:flow.groups.filter(g=>g.content_kind==='source').reduce((n,g)=>n+g.additions.code,0),
+      code_deletions:flow.groups.filter(g=>g.content_kind==='source').reduce((n,g)=>n+g.deletions.code,0),
+      reclassified_lines:flow.reclassified_lines,
+      diagnostics:{...m.diagnostics},
+      cross:publicGroups(m.groups,COUNTS),
+      file_groups:publicGroups(m.file_groups,['text_files']),
+    }:null,
+  };
+}
+export function validatePublicDetails(d){
+  if(d.detail===undefined)return; // legacy fixture / older public projection
+  require(d.status==='partial','unavailable day with details');
+  const x=d.detail;
+  exactKeys(x,['inventory','extensions','stock_delta','semantic'],'public details');
+  exactKeys(x.inventory,['regular_files','blob_bytes','directories',...KINDS],'public inventory');
+  require(Object.values(x.inventory).every(count)&&KINDS.reduce((n,k)=>n+x.inventory[k],0)===d.files,'public inventory mismatch');
+  require(x.stock_delta===null||Number.isSafeInteger(x.stock_delta),'invalid stock delta');
+  require(Array.isArray(x.extensions)&&x.extensions.length<=EXT_LABELS.size,'invalid extension projection');
+  const seen=new Set();
+  for(const g of x.extensions){
+    exactKeys(g,['name','entries','text_files','physical','blank'],'public extension');
+    require(EXT_LABELS.has(g.name)&&!seen.has(g.name)&&['entries','text_files','physical','blank'].every(k=>count(g[k]))&&g.text_files<=g.entries&&g.blank<=g.physical,'invalid extension row');seen.add(g.name);
+  }
+  require(sum(x.extensions,'entries')===d.files&&sum(x.extensions,'text_files')===x.inventory.text&&sum(x.extensions,'physical')===d.physical&&sum(x.extensions,'blank')===d.blank,'public extension totals mismatch');
+  require((x.semantic===null)===(d.semantic===null),'detail series mismatch');
+  if(!x.semantic)return;
+  const s=x.semantic;
+  const metrics=['authored_sloc','parsed_sloc','generated_physical','vendor_physical','code_additions','code_deletions','reclassified_lines'];
+  exactKeys(s,[...metrics,'diagnostics','cross','file_groups'],'public semantic details');
+  require(metrics.every(k=>count(s[k]))&&s.authored_sloc<=s.parsed_sloc&&s.parsed_sloc<=d.semantic.total.code,'invalid source SLOC');
+  exactKeys(s.diagnostics,['parser_unavailable','parse_error','unclassified_lines'],'public diagnostics');
+  require(Object.values(s.diagnostics).every(count),'invalid public diagnostics');
+  for(const [rows,fields] of [[s.cross,COUNTS],[s.file_groups,['text_files']]]){
+    require(Array.isArray(rows)&&rows.length<=4096,'public detail group budget');
+    const keys=new Set();
+    for(const row of rows){
+      exactKeys(row,[...GROUP,...fields],'public cross group');
+      require(LANGUAGES.has(row.language)&&PURPOSES.has(row.purpose)&&CONTENT.has(row.content_kind)&&ORIGIN.has(row.origin)&&(row.module==='other'||moduleName(row.module)===row.module)&&fields.every(k=>count(row[k])),'invalid cross group');
+      const key=JSON.stringify(GROUP.map(k=>row[k]));require(!keys.has(key),'duplicate public group');keys.add(key);
+      if(fields===COUNTS)lineCounts(row);
+    }
+  }
+  require(COUNTS.every(k=>sum(s.cross,k)===d.semantic.total[k])&&sum(s.file_groups,'text_files')===x.inventory.text,'public cross totals mismatch');
+  require(s.authored_sloc===sum(s.cross.filter(g=>g.content_kind==='source'&&g.origin==='authored'),'code')&&s.parsed_sloc===sum(s.cross.filter(g=>g.content_kind==='source'),'code')&&s.generated_physical===sum(s.cross.filter(g=>g.origin==='generated'),'physical')&&s.vendor_physical===sum(s.cross.filter(g=>g.origin==='vendor'),'physical'),'public source totals mismatch');
 }

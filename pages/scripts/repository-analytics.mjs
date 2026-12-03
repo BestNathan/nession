@@ -1,5 +1,5 @@
 import {execFileSync} from 'node:child_process';
-import {SHA,SERIES,LANGUAGES,PURPOSES,COUNTS,count,require,validDate,sum,lineCounts,moduleName,validateStoredRecord,projectDailyRecord} from '../../scripts/repository-analytics/record.mjs';
+import {SHA,SERIES,LANGUAGES,PURPOSES,COUNTS,count,require,validDate,sum,lineCounts,moduleName,validateStoredRecord,projectDailyRecord,validatePublicDetails} from '../../scripts/repository-analytics/record.mjs';
 export {projectDailyRecord};
 
 export function validateAnalyticsProjection(value, expectedSha) {
@@ -15,7 +15,8 @@ export function validateAnalyticsProjection(value, expectedSha) {
   require(value.metrics_sha!==null&&SERIES.includes(value.series)&&value.days.length>0,'invalid history source');
   let last='';
   for(const d of value.days){
-    keys(d,['date','status','commit','physical','files','blank','additions','deletions','churn','semantic']);
+    keys(d,['date','status','commit','physical','files','blank','additions','deletions','churn','semantic',...(d.detail===undefined?[]:['detail'])]);
+    validatePublicDetails(d);
     require(validDate(d.date)&&d.date>last&&['partial','unavailable','not_applicable'].includes(d.status),'invalid public day');
     last=d.date;
     const numeric=['physical','files','blank','additions','deletions','churn'];
@@ -63,7 +64,10 @@ export function loadRepositoryAnalytics(root, sha) {
   }
   const series=SERIES.find(s=>files.some(f=>f.series===s));
   if(!series)return unavailable;
-  const selected=files.filter(f=>f.series===series).sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:0).slice(-90);
+  const ordered=files.filter(f=>f.series===series).sort((a,b)=>a.date<b.date?-1:a.date>b.date?1:0);
+  const latest=ordered.at(-1).date;
+  const earliest=new Date(Date.parse(latest+'T00:00:00Z')-89*86400000).toISOString().slice(0,10);
+  const selected=ordered.filter(f=>f.date>=earliest);
   // Publish bounded daily history, keeping dimensions attached to their day.
   const days=selected.map(f=>validateStoredRecord(git(['cat-file','blob',f.oid]),'repository/daily/'+f.date.replaceAll('-','/')+'/'+series+'.json'));
   return validateAnalyticsProjection({schema_version:1,status:'partial',metrics_sha:sha,series,days},sha);
