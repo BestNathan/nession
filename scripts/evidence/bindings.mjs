@@ -29,6 +29,28 @@ function issueBinding(spec) {
 }
 
 export const SOURCE_BINDINGS = Object.freeze([
+  issueBinding({
+    id: 'quality-attempt-4927', family: 'ci.actions', provider: 'ci.actions',
+    owner: 'scripts/evidence/quality-history.mjs', stages: POST, issues: [4921],
+    codec: 'quality-attempt', field: 'verified_tooling_quality_attempt',
+    observation: {
+      prNumber: 4927, runId: '47141943901', attempt: '1',
+      head: '202f4e260043261ef614449238c2102940460864', base: 'fc641b5e3d9fdccd06fda913371e5af58f9f57a8',
+      policySha: 'fc641b5e3d9fdccd06fda913371e5af58f9f57a8',
+      reportDigest: 'c36cb2d262fa7d03e55580f2f42f4a85805acb02ca45ff055d51d7f6a4403041',
+    },
+  }),
+  issueBinding({
+    id: 'quality-attempt-4932', family: 'ci.actions', provider: 'ci.actions',
+    owner: 'scripts/evidence/quality-history.mjs', stages: POST, issues: [4921],
+    codec: 'quality-attempt', field: 'verified_mixed_quality_attempt',
+    observation: {
+      prNumber: 4932, runId: '47141693707', attempt: '1',
+      head: 'ae0791274a01e3c9132f72f5b2e81531bbba4a62', base: 'df9a98830a46a70514b5ae7e78e8a5156430a993',
+      policySha: 'df9a98830a46a70514b5ae7e78e8a5156430a993',
+      reportDigest: 'cd9ff042450f544e8e03c8175c8a4209c992d33292aef4ed549f3f26cd4b6dd2',
+    },
+  }),
   // ---------------------------------------------------------------- PR stage
   issueBinding({
     id: 'pr-quality-cost-2917',

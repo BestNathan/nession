@@ -1,3 +1,4 @@
+import {collectQualityHistory} from './quality-history.mjs';
 // Typed historical source codecs (#4892).
 //
 // A codec re-authenticates one historical receipt from its immutable source
@@ -136,6 +137,7 @@ function requireWorkspace(context) {
 }
 
 const CODECS = new Map([
+  ['quality-attempt', ctx => collectQualityHistory(ctx)],
   ['pr-quality-cost', async (ctx) => collectVerifiedPrQualityCost({
     repo: ctx.repository,
     issueNumber: ctx.issueNumber,

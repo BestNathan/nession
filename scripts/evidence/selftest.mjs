@@ -1034,7 +1034,7 @@ async function testSc04InventoryAndDiagnostics() {
 
   const stats = ledgerDiagnostics();
   assert.equal(stats.baseline_inventory_rows, 19);
-  assert.equal(stats.ledger_rows, 19 - 1 + stats.expanded_historical_issue_rows);
+  assert.equal(stats.ledger_rows, 19 - 1 + stats.expanded_historical_issue_rows + 1); // Quality attempt history
   assert.equal(stats.expanded_historical_issue_rows, 50);
   assert.deepEqual(stats.grouped_issue_rows, []);
   assert.equal(stats.binding_rows, SOURCE_BINDINGS.length);
