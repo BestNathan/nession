@@ -13,7 +13,7 @@ export function canonicalAcceptanceStage(value) {
 }
 const METHODS = new Set(['agent', 'case']);
 const WHENS = new Set(['pr', 'merged', 'deployed']);
-const FIELDS = new Set(['when', 'method', 'branch', 'environment']);
+const FIELDS = new Set(['when', 'method', 'branch', 'environment', 'evidence_predicate', 'evidence_source_run', 'evidence_source_attempt']);
 
 export function acceptancePlanSection(body) {
   const lines = String(body ?? '').replace(/\r\n?/g, '\n').split('\n');
@@ -118,6 +118,18 @@ export function validateAcceptancePlan(body, criteria, reportRows) {
         !/^[a-z][a-z0-9-]{0,62}$/.test(entry.environment)) {
       errors.push(id + ' deployed plan environment is invalid');
     }
+    if (entry.evidence_predicate) {
+      if (!['full-intake-admission-live', 'full-intake-admission-replay'].includes(entry.evidence_predicate))
+        errors.push(id + ' unsupported evidence_predicate ' + entry.evidence_predicate);
+      if (entry.when !== 'merged' || entry.branch !== 'main' || entry.method !== 'agent')
+        errors.push(id + ' evidence_predicate requires merged main Agent Acceptance');
+    }
+    const replay = entry.evidence_predicate === 'full-intake-admission-replay';
+    const positiveId = value => /^[1-9][0-9]*$/.test(value ?? '') && Number.isSafeInteger(Number(value));
+    if (replay && (!positiveId(entry.evidence_source_run) || !positiveId(entry.evidence_source_attempt)))
+      errors.push(id + ' replay requires exact evidence_source_run and evidence_source_attempt');
+    if (!replay && (entry.evidence_source_run || entry.evidence_source_attempt))
+      errors.push(id + ' source locator requires replay predicate');
     const legacy = reportRows.get(id);
     const stage = planStage(entry);
     // New canonical three-column reports contain outcome/evidence only.
@@ -162,6 +174,11 @@ function selfTest() {
   assert.deepEqual(validateAcceptancePlan('## Success Criteria\nNo plan', criteria, stages), {plan:null,errors:[]});
   const valid = validateAcceptancePlan(plan, criteria, stages);
   assert.deepEqual(valid.errors, []);
+  const replayPlan=plan.replace('branch: main\n    method: agent','branch: main\n    method: agent\n    evidence_predicate: full-intake-admission-replay\n    evidence_source_run: 44482825473\n    evidence_source_attempt: 1');
+  assert.deepEqual(validateAcceptancePlan(replayPlan,criteria,stages).errors,[]);
+  assert.match(validateAcceptancePlan(replayPlan.replace('    evidence_source_attempt: 1\n',''),criteria,stages).errors.join(' '),/exact evidence_source_run/);
+  assert.match(validateAcceptancePlan(replayPlan.replace('full-intake-admission-replay','full-intake-admission-live'),criteria,stages).errors.join(' '),/source locator requires replay/);
+
   // A Staging lane is an *environment*, not a Git branch: any authorized lane
   // name is valid via `when: deployed`, while `when: merged` stays limited to
   // the two canonical branches. This is the SC-04 contract distinction.
