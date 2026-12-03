@@ -46,34 +46,48 @@ export function findDirectGitPushes(workflow){
 
 function verifyAnalyticsWorkflow(body) {
   const trigger=body.split(/^permissions:\s*$/m)[0];
-  if(!/^on:\s*\n  schedule:\s*\n    - cron: '31 \*\/4 \* \* \*'\s*$/m.test(trigger) ||
-     [...trigger.matchAll(/^  ([a-z_]+):/gm)].map(x=>x[1]).join(',')!=='schedule')
-    fail('analytics writer must be schedule-only');
+  // Scheduled reconciliation plus the unprivileged owner replay request are
+  // the only admitted wakes. The request run is authenticated below through
+  // GitHub REST; it never supplies refs, commands or artifacts.
+  if(!/^on:\s*\n  schedule:\s*\n    - cron: '31 \*\/4 \* \* \*'\s*\n  workflow_run:\s*\n    workflows: \["Metrics \/ Replay Request"\]\s*\n    types: \[completed\]\s*$/m.test(trigger) ||
+     [...trigger.matchAll(/^  ([a-z_]+):/gm)].map(x=>x[1]).join(',')!=='schedule,workflow_run')
+    fail('analytics writer must be schedule-or-attested-request only');
   if(!/^permissions:\s*\n  contents: read\s*\n\njobs:/m.test(body)||/^concurrency:/m.test(body))
     fail('analytics writer must be read-only by default and job-scoped');
   const jobs=body.split(/^jobs:\s*$/m)[1]??'';
   if([...jobs.matchAll(/^  ([a-z-]+):\s*$/gm)].map(x=>x[1]).join(',')!=='collect,publish')
     fail('analytics writer job inventory drift');
   const collect=jobs.split(/^  publish:\s*$/m)[0],publish=jobs.split(/^  publish:\s*$/m)[1]??'';
-  const guard="github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' && github.event_name == 'schedule'";
+  const guard="github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_run')";
   if(!collect.includes('    if: '+guard+'\n')||
      !publish.includes('    if: '+guard+" && needs.collect.result == 'success' && needs.collect.outputs.prepared == 'true'\n")||
      !publish.includes('    needs: collect\n'))
     fail('analytics writer source or dependency guard drift');
-  if(!/^    permissions:\s*\n      contents: read\s*$/m.test(collect)||
+  if(!/^    permissions:\s*\n      contents: read\s*\n      actions: read\s*$/m.test(collect)||
      !/^    permissions:\s*\n      contents: write\s*$/m.test(publish)||
      [collect,publish].some(job=>(job.match(/^    permissions:/gm)||[]).length!==1)||
-     /secrets\.|contents:\s*write|create-github-app-token|run-store-cas-push/.test(collect))
+     (collect.match(/secrets\./g)||[]).length!==1||
+     !collect.includes('          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n')||
+     /contents:\s*write|create-github-app-token|run-store-cas-push|RUN_STORE_WRITER/.test(collect))
     fail('analytics collector must not hold writer credentials');
+  // The replay authorizer must re-read GitHub's own Run/Attempt identity on
+  // trusted main before any Git review, parsing or candidate preparation.
+  const authorize=collect.indexOf('node scripts/metrics-replay-source.mjs authorize'),
+    install=collect.indexOf('npm ci --ignore-scripts --prefix scripts/repository-analytics/parser-deps'),
+    reconcile=collect.indexOf('node scripts/repository-analytics/reconcile.mjs');
+  if(!(authorize>=0&&authorize<install&&install<reconcile))
+    fail('analytics collector must attest the replay source before collection');
   if(!/^    concurrency:\s*\n      group: metrics-writer\s*\n      cancel-in-progress: false\s*$/m.test(publish)||
      !collect.includes('npm ci --ignore-scripts --prefix scripts/repository-analytics/parser-deps')||
      !collect.includes('node --test scripts/repository-analytics/native-parser-check.mjs')||
      !collect.includes('node scripts/repository-analytics/reconcile.mjs')||
+     !collect.includes("      - name: Isolated performance and determinism benchmark\n        if: github.event_name == 'schedule'\n")||
+     !collect.includes("      - name: Preserve benchmark evidence\n        if: always() && github.event_name == 'schedule'\n")||
      !publish.includes('node scripts/repository-analytics/stage.mjs')||
      !publish.includes('run-store-integrity.mjs" staged metrics')||
      !publish.includes('run-store-receipt-verify.mjs')||
      /npm (?:ci|install)|node .*native-parser-check/.test(publish))
-    fail('analytics publication validation or isolation contract drift');
+    fail('analytics publication validation, benchmark or isolation contract drift');
   const stage=publish.indexOf('node scripts/repository-analytics/stage.mjs'),audit=publish.indexOf('run-store-integrity.mjs" staged metrics'),token=publish.indexOf('actions/create-github-app-token@'),cas=publish.indexOf('run-store-cas-push.mjs'),receipt=publish.indexOf('run-store-receipt-verify.mjs');
   if(!(stage<audit&&audit<token&&token<cas&&cas<receipt))fail('analytics publisher must validate before credentials and verify after CAS');
   for(const job of [collect,publish]){
@@ -825,6 +839,33 @@ function selfTest(){
     sourcesCopy.set(metricsWake,mutated);
     assert.throws(()=>checkInventory(manifest,sourcesCopy),
       /untrusted manual dispatch\/trigger on privileged Store writer/,name);
+  }
+  const analyticsPath='.github/workflows/metrics-repository-analytics.yml';
+  const analyticsSource=sources.get(analyticsPath);
+  for(const [name,modify] of [
+    ['branch-selectable analytics dispatch',x=>x.replace(
+      '  workflow_run:', '  workflow_dispatch:\n  workflow_run:')],
+    ['arbitrary analytics replay source',x=>x.replace(
+      'workflows: ["Metrics / Replay Request"]',
+      'workflows: ["Untrusted / Job"]')],
+    ['missing analytics replay attestation',x=>x.replace(
+      '        run: node scripts/metrics-replay-source.mjs authorize',
+      '        run: echo skipped')],
+    ['unattested analytics wake guard',x=>x.replace(
+      "(github.event_name == 'schedule' || github.event_name == 'workflow_run')",
+      "(github.event_name == 'schedule' || true)")],
+    ['writer permission in analytics collector',x=>x.replace(
+      '    permissions:\n      contents: read\n      actions: read\n    outputs:',
+      '    permissions:\n      contents: write\n      actions: read\n    outputs:')],
+    ['unconditional analytics benchmark',x=>x.replace(
+      "      - name: Isolated performance and determinism benchmark\n        if: github.event_name == 'schedule'\n",
+      '      - name: Isolated performance and determinism benchmark\n')],
+  ]){
+    const mutated=modify(analyticsSource);
+    assert.notEqual(mutated,analyticsSource,name+' fixture must modify workflow');
+    const sourcesCopy=new Map(sources);
+    sourcesCopy.set(analyticsPath,mutated);
+    assert.throws(()=>checkInventory(manifest,sourcesCopy),/analytics/,name);
   }
   const downgraded=clone(manifest);
   downgraded.stores.find(x=>x.ref==='metrics').writers[0].app_token.scope='all repositories';
