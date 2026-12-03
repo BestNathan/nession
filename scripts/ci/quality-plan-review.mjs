@@ -68,7 +68,7 @@ export async function reviewedPreflight(request,get,readArtifact) {
   const report=await readArtifact(artifact,'quality-preflight.json');
   assert.deepEqual(report.blockers,[],'policy compatibility blockers');
   assert.equal(report.schemaVersion,1);
-  for (const [manifest,revision] of [[report.baseline,request.control],[report.candidate,request.policy]]) {
+  for (const [manifest,revision] of [[report.baseline,request.active],[report.candidate,request.policy]]) {
     const {manifestDigest,...payload}=manifest;
     assert.equal(payload.revision,revision,'policy comparison revision');
     assert.equal(digest(payload),manifestDigest,'unsealed policy manifest');

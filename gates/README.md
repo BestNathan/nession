@@ -178,7 +178,8 @@ pre-activation consumer inventory.
 
 Run **CI / Quality Policy Preflight** from protected `main` with the
 40-character candidate commit SHA. The dispatch revision supplies the
-inspection code and baseline. The job reads the candidate's Git objects and
+inspection code. It also supplies the default baseline. To inspect another
+active policy, pass its exact protected ancestor as the baseline. The job reads the candidate's Git objects and
 archives both manifests and any compatibility blockers in
 `quality-preflight-<run>-<attempt>`. Each manifest identifies the policy
 commit, complete tree, component object IDs and scope output mappings.
