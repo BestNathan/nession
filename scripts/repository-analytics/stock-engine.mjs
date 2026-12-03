@@ -119,16 +119,22 @@ export function createStockEngine({ cwd, store, resolver }) {
     Object.assign(semantic.diagnostics, { parser_unavailable: 0, parse_error: 0, unclassified_lines: 0 });
   }
 
-  function full(commit) {
+  function full(commit, metrics = null) {
+    const started = performance.now();
     const inv = resolver.inventory(commit);
+    if (metrics) metrics.inventory_ms = Math.round(performance.now() - started);
+    const resolving = performance.now();
     const rows = resolver.resolveRows(inv);
+    if (metrics) metrics.resolve_ms = Math.round(performance.now() - resolving);
     const byFile = new Map(rows.map(row => [row.file, row]));
     reset();
+    const applying = performance.now();
     for (const file of inv.files) {
       const row = byFile.get(file);
       apply({ ...file, classification: row?.classification ?? null, syntax: row?.syntax ?? null }, 1);
     }
     totals.directories = dirs.size;
+    if (metrics) metrics.apply_ms = Math.round(performance.now() - applying);
     current = commit; currentTree = inv.tree;
     return snapshot();
   }
@@ -146,20 +152,25 @@ export function createStockEngine({ cwd, store, resolver }) {
     };
   }
 
-  function advance(commit) {
-    if (!current) return full(commit);
+  function advance(commit, metrics = null) {
+    if (!current) return full(commit, metrics);
     if (current === commit) return snapshot();
     let ancestor = true;
     try { git(cwd, ['merge-base', '--is-ancestor', current, commit]); } catch { ancestor = false; }
-    if (!ancestor) return full(commit);
+    if (!ancestor) return full(commit, metrics);
+    const diffStarted = performance.now();
     const raw = git(cwd, ['diff-tree', '-r', '--raw', '-z', '--no-commit-id', '--no-abbrev', '--no-renames', '--no-ext-diff', '--no-textconv', current, commit]);
     const rows = parseRawChanges(raw);
+    if (metrics) metrics.diff_ms = Math.round(performance.now() - diffStarted);
+    const factsStarted = performance.now();
     const sides = [];
     for (const row of rows) if (row.after && ['100644', '100755'].includes(row.after.mode)) sides.push(row.after);
     const resolved = sides.length ? resolver.flowFacts(sides) : new Map();
     const sizeOids = [];
     for (const row of rows) if (row.after && !['100644', '100755'].includes(row.after.mode)) sizeOids.push(row.after.oid);
     const sizes = sizeOids.length ? blobSizes(cwd, sizeOids) : new Map();
+    if (metrics) metrics.facts_ms = Math.round(performance.now() - factsStarted);
+    const applyStarted = performance.now();
     for (const row of rows) {
       if (row.before) apply(paths.get(row.before.path_base64) ?? (() => { throw Error('stock delta removes an unknown path'); })(), -1);
       if (!row.after) continue;
@@ -181,6 +192,7 @@ export function createStockEngine({ cwd, store, resolver }) {
       }
     }
     current = commit; currentTree = git(cwd, ['rev-parse', commit + '^{tree}']).toString().trim();
+    if (metrics) metrics.apply_ms = Math.round(performance.now() - applyStarted);
     return snapshot();
   }
 

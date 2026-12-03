@@ -50,7 +50,7 @@ export function explainComparison(comparison,{language,shebang},tool){
  if(comparison.status==='match')return {status:'match',reason:null};
  if(language==='Shell'&&shebang&&tool==='cloc'){
   const d=comparison.difference;
-  if(d&&d.code===1&&d.comment_only===-1&&d.blank===0)return {status:'explained',reason:'cloc_counts_shell_shebang_as_code'};
+  if(d&&d.code===1&&d.comment_only===-1&&d.blank===0)return {status:'explained',reason:'cloc_counts_shell_shebang_as_code',difference:d};
  }
  return {status:'unresolved',reason:comparison.reason,difference:comparison.difference};
 }

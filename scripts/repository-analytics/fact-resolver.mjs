@@ -2,7 +2,7 @@
 // facts; only physical/syntax misses ever read a blob. All results carry an
 // explicit quality or status so unknown is never presented as zero.
 import { posix } from 'node:path';
-import { classifyBlob, readBlobBytes, readBlobTexts, readTreeEntries } from './inventory.mjs';
+import { blobSizes, classifyBlob, readBlobBytes, readBlobTexts, readTreeEntries } from './inventory.mjs';
 import { PARSER_VERSIONS } from './tree-parser.mjs';
 import { SEMANTIC_VERSION, classifyPathSignals, partitionLineMap } from './semantic.mjs';
 import { forEachRun, lineHasInlineComment, lineKindName, linePurpose } from './line-map.mjs';
@@ -13,6 +13,9 @@ export const PARSER_SUPPORTED = new Set(['Rust', 'Shell', 'TypeScript', 'TSX', '
 export const PARSER_DIGEST = parserBundleDigest(PARSER_VERSIONS, SYNTAX_ANALYZER_VERSION);
 const LINE_KEYS = ['physical', 'code', 'comment_only', 'blank', 'unknown', 'inline_comment'];
 const GROUP_KEYS = ['language', 'content_kind', 'origin', 'module', 'purpose'];
+// Null-parser line maps are path-independent, so they are cached under a
+// dedicated pseudo-language and never collide with a real grammar fact.
+const NULL_LANGUAGE = 'none';
 const counts = () => Object.fromEntries(LINE_KEYS.map(key => [key, 0]));
 const order = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const keyOf = row => GROUP_KEYS.map(key => row[key]).join('\u0001');
@@ -75,7 +78,7 @@ export function fileContribution({ file, classification, syntax }) {
 
 export function createFactResolver({ cwd, store, analyzer = null, parserDigest = PARSER_DIGEST }) {
   if (!store) throw Error('a Fact Store (persistent or explicit in-memory) is required');
-  const counters = { blob_bytes_read: 0, unique_blobs_read: 0, syntax_batches: 0 };
+  const counters = { blob_bytes_read: 0, unique_blobs_read: 0, syntax_batches: 0, null_parser_hits: 0, null_parser_misses: 0 };
   const uniqueRead = new Set();
 
   function noteRead(oid, bytes) {
@@ -231,17 +234,26 @@ export function createFactResolver({ cwd, store, analyzer = null, parserDigest =
       if (fact) facts.set(file.oid, fact);
       else if (!misses.has(file.oid)) misses.set(file.oid, file);
     }
-    for (const chunk of chunkItems([...misses.values()], entry => entry.size)) {
-      readBlobBytes(cwd, chunk, (entry, bytes) => {
-        noteRead(entry.oid, bytes.length);
-        const fact = { oid: entry.oid, bytes: bytes.length, quality: 'measured', ...classifyBlob(bytes) };
-        store.putPhysical(physicalKey(entry.oid), fact);
-        facts.set(entry.oid, fact);
+    if (misses.size) {
+      const sizes = blobSizes(cwd, [...misses.keys()]);
+      const sized = [...misses.values()].map(file => {
+        const size = sizes.get(file.oid);
+        if (!Number.isSafeInteger(size)) throw Error('flow blob size is unavailable: ' + file.oid);
+        return { ...file, size };
       });
+      for (const chunk of chunkItems(sized, entry => entry.size)) {
+        readBlobBytes(cwd, chunk, (entry, bytes) => {
+          noteRead(entry.oid, bytes.length);
+          const fact = { oid: entry.oid, bytes: bytes.length, quality: 'measured', ...classifyBlob(bytes) };
+          store.putPhysical(physicalKey(entry.oid), fact);
+          facts.set(entry.oid, fact);
+        });
+      }
     }
     const rows = [];
     const pending = new Map();
     const unsupported = new Map();
+    const unsupportedMaps = new Map();
     for (const { file, key } of sides) {
       const fact = facts.get(file.oid) ?? store.getPhysical(physicalKey(file.oid));
       if (!fact) { result.set(key, null); continue; }
@@ -252,9 +264,12 @@ export function createFactResolver({ cwd, store, analyzer = null, parserDigest =
       if (PARSER_SUPPORTED.has(classification.language)) {
         const sk = syntaxKey(physical, classification.language, parserDigest);
         syntax = store.getSyntax(sk);
-        if (!syntax) pending.set(sk, { key: sk, physicalKey: physical, language: classification.language, file: { ...file, lines: fact.lines } });
+        if (!syntax) pending.set(sk, { key: sk, physicalKey: physical, language: classification.language, file: { ...file, size: fact.bytes, lines: fact.lines } });
       } else {
-        unsupported.set(file.oid, file);
+        const nullKey = syntaxKey(physical, NULL_LANGUAGE, parserDigest);
+        const cached = store.getSyntax(nullKey);
+        if (cached) { unsupportedMaps.set(file.oid, cached.lineMap); counters.null_parser_hits++; }
+        else { unsupported.set(file.oid, { ...file, size: fact.bytes, lines: fact.lines, nullKey }); counters.null_parser_misses++; }
       }
       rows.push({ file, key, classification, syntax });
     }
@@ -264,12 +279,15 @@ export function createFactResolver({ cwd, store, analyzer = null, parserDigest =
       const sk = PARSER_SUPPORTED.has(row.classification.language) ? syntaxKey(physicalKey(row.file.oid), row.classification.language, parserDigest) : null;
       if (sk) row.syntax = resolved.get(sk) ?? store.getSyntax(sk);
     }
-    const unsupportedMaps = new Map();
     if (unsupported.size) {
       for (const chunk of chunkItems([...unsupported.values()], entry => entry.size)) {
         readBlobTexts(cwd, chunk, (file, text) => {
           noteRead(file.oid, Buffer.byteLength(text));
-          unsupportedMaps.set(file.oid, partitionLineMap(text, null));
+          const lineMap = partitionLineMap(text, null);
+          if (lineMap.length !== file.lines?.physical) throw Error('null-parser line map does not reconcile with physical lines');
+          const fact = { physicalKey: physicalKey(file.oid), language: NULL_LANGUAGE, parser: parserDigest, status: 'unsupported', physical: lineMap.length, lineMap, diagnostics: { parser_unavailable: 0, parse_error: 0, unclassified_lines: 0 } };
+          if (file.nullKey) store.putSyntax(file.nullKey, fact);
+          unsupportedMaps.set(file.oid, lineMap);
         });
       }
     }

@@ -148,6 +148,7 @@ export function readBlobBytes(cwd, files, visit) {
   };
   for (const file of files) {
     if (seen.has(file.oid)) continue;
+    if (!Number.isSafeInteger(file.size) || file.size < 0) throw Error('bounded blob read requires a declared size: ' + file.oid);
     if (file.size > limit) throw Error('blob exceeds inventory byte budget: ' + file.oid);
     if (batch.length >= 512 || (batch.length && bytes + file.size > batchLimit)) flush();
     batch.push(file); seen.add(file.oid); bytes += file.size;

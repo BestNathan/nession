@@ -73,12 +73,13 @@ resetGitStats();
 const started = performance.now();
 let pipeline = null;
 let digest = null;
+const metrics = {};
 let work = null;
 let dates = [];
 try {
   pipeline = createAnalyticsPipeline({ cwd, parserDir, factStore: factStore === 'none' ? null : resolve(factStore) });
   if (mode === 'full') {
-    const snapshot = pipeline.stockEngine.full(head);
+    const snapshot = pipeline.stockEngine.full(head, metrics);
     dates = [];
     work = {
       tracked_entries: snapshot.totals.tracked_entries,
@@ -102,7 +103,7 @@ try {
     const records = collectRange({ cwd, head, from, to, onlyDates,
       inventoryCollector: pipeline.inventoryCollector, semanticCollector: pipeline.semanticCollector,
       semanticIdentity: pipeline.semanticIdentity, semanticFlowCollector: pipeline.semanticFlowCollector,
-      stockEngine: pipeline.stockEngine });
+      stockEngine: pipeline.stockEngine, metrics });
     dates = records.map(record => record.payload.date);
     const measured = records.filter(record => record.payload.quality.status === 'partial');
     work = { dates: dates.length, measured: measured.length, ...summarizeRecords(measured) };
@@ -127,6 +128,7 @@ try {
     resolver: stats.resolver,
     analyzer: stats.analyzer,
     work,
+    phases: metrics,
     digest,
   };
   process.stdout.write(JSON.stringify(output) + '\n');

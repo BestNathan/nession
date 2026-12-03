@@ -14,7 +14,8 @@ export const DEFAULT_DISK_QUOTA = 512 * 1024 * 1024;
 export const DEFAULT_PAGE_CACHE = 24 * 1024 * 1024;
 const KINDS = new Set(['text', 'binary', 'unknown', 'lfs_pointer']);
 const ENCODINGS = new Set(['utf-8', 'utf-8-bom']);
-const SYNTAX_STATUS = new Set(['parsed', 'parse_error']);
+// 'unsupported' is the persisted null-parser line map used by flow facts.
+const SYNTAX_STATUS = new Set(['parsed', 'parse_error', 'unsupported']);
 
 const physicalPolicy = Object.freeze({
   version: PHYSICAL_FORMAT_VERSION,

@@ -10,11 +10,10 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { performance } from 'node:perf_hooks';
 import { payloadDigest } from './canonical.mjs';
+import { chunkDates, dateShift, evaluateBudget, HARD_COLD_DAY_ELAPSED_MS, HARD_PROCESS_TREE_RSS_KIB, TARGET_ELAPSED_MS } from './benchmark-plan.mjs';
 
 const SAMPLE_MS = 200;
-const GIB = 1024 * 1024; // KiB per GiB
 const SCENARIO = fileURLToPath(new URL('./benchmark-scenario.mjs', import.meta.url));
-const DAY = 86_400_000;
 
 function parseArgs(argv) {
   const allowed = new Set(['--repo', '--head', '--parser-dir', '--to', '--date', '--runs', '--scenarios', '--out', '--work-dir']);
@@ -28,12 +27,6 @@ function parseArgs(argv) {
   const runs = Number(options.get('--runs') ?? 3);
   if (!Number.isSafeInteger(runs) || runs < 1 || runs > 9) throw Error('benchmark runs must be 1..9');
   return { options, runs };
-}
-
-function dateShift(date, days) {
-  const stamp = Date.parse(date + 'T00:00:00Z');
-  if (!Number.isFinite(stamp)) throw Error('invalid benchmark date');
-  return new Date(stamp + days * DAY).toISOString().slice(0, 10);
 }
 
 function cpuSample() {
@@ -148,18 +141,6 @@ function storeFor(spec, run) {
   return join(dir, 'facts.sqlite');
 }
 
-function chunkDates(from, to) {
-  const chunks = [];
-  let start = from;
-  while (true) {
-    const end = dateShift(start, 6);
-    chunks.push([start, end > to ? to : end]);
-    if (end >= to) break;
-    start = dateShift(end, 1);
-  }
-  return chunks;
-}
-
 async function execute(spec, storePath, run) {
   const label = spec.name + ' run ' + run;
   if (spec.mode === 'batched90') {
@@ -188,6 +169,7 @@ async function execute(spec, storePath, run) {
         return acc;
       }, { batches: 0, worker_restarts: 0, parse_calls: 0, worker_time_ms: 0, input_bytes: 0, output_bytes: 0, max_worker_rss_kib: 0 }),
       work: { dates: sum(child => child.work.dates), measured: sum(child => child.work.measured), additions: sum(child => child.work.additions), deletions: sum(child => child.work.deletions), churn: sum(child => child.work.churn), commits: sum(child => child.work.commits), changed_file_records: sum(child => child.work.changed_file_records), rename_records: sum(child => child.work.rename_records) },
+      phases: children.reduce((acc, child) => { for (const [key, value] of Object.entries(child.phases ?? {})) acc[key] = (acc[key] ?? 0) + value; return acc; }, {}),
       digest: payloadDigest(children.map(child => child.digest)),
       process_tree: { max_tree_rss_kib: maxTree, max_single_rss_kib: maxSingle, samples },
     };
@@ -233,6 +215,10 @@ try {
         max_tree_rss_kib: result.process_tree.max_tree_rss_kib,
         max_single_rss_kib: result.process_tree.max_single_rss_kib,
         digest: result.digest,
+        phases: result.phases ?? {},
+        cpu: result.cpu,
+        memory: result.memory,
+        analyzer: result.analyzer ?? null,
         parse_calls: result.analyzer?.parse_calls ?? 0,
         blobs_read: result.resolver?.unique_blobs_read ?? 0,
         blob_bytes_read: result.resolver?.blob_bytes_read ?? 0,
@@ -247,14 +233,9 @@ try {
       max_single_rss_kib: Math.max(...measured.map(r => r.process_tree.max_single_rss_kib)),
       digest_stable: new Set(measured.map(r => r.digest)).size === 1,
     };
-    const hard = [];
-    if (entry.max_tree_rss_kib > GIB) hard.push('process_tree_rss');
-    if (spec.name === 'cold-day' && entry.median_elapsed_ms > 5 * 60_000) hard.push('cold_day_elapsed');
-    const targets = [];
-    if (spec.name === 'cold-full-stock' && entry.median_elapsed_ms > 15_000) targets.push('cold_full_semantic_15s');
-    if (spec.name === 'warm-full-stock' && entry.median_elapsed_ms > 1_000) targets.push('warm_stock_1s');
-    if (spec.name === 'warm-day' && entry.median_elapsed_ms > 30_000) targets.push('warm_day_30s');
-    entry.budget = { hard_violations: hard, target_misses: targets, verdict: hard.length ? 'fail_hard' : targets.length ? 'miss_target' : 'pass' };
+    const budget = evaluateBudget(spec.name, entry);
+    entry.budget = budget;
+    const { hard_violations: hard, target_misses: targets } = budget;
     report.scenarios.push(entry);
     const rss = Math.round(entry.max_tree_rss_kib / 1024) + 'MiB';
     console.log(`${spec.name}: median ${entry.median_elapsed_ms}ms max ${entry.max_elapsed_ms}ms treeRSS ${rss} → ${entry.budget.verdict}${hard.length ? ' [' + hard.join(',') + ']' : ''}${targets.length ? ' targets:' + targets.join(',') : ''}`);
@@ -269,8 +250,8 @@ try {
   }
   report.digest_consistency = { pairs: pairsMatch, stable: report.scenarios.every(s => s.digest_stable) && Object.values(pairsMatch).every(Boolean) };
   report.budgets = {
-    hard: { process_tree_rss_kib: GIB, cold_day_elapsed_ms: 5 * 60_000 },
-    targets: { cold_full_semantic_ms: 15_000, warm_stock_ms: 1_000, warm_day_ms: 30_000 },
+    hard: { process_tree_rss_kib: HARD_PROCESS_TREE_RSS_KIB, cold_day_elapsed_ms: HARD_COLD_DAY_ELAPSED_MS },
+    targets: TARGET_ELAPSED_MS,
     failed: report.scenarios.filter(s => s.budget.verdict === 'fail_hard').map(s => s.name),
     missed_targets: report.scenarios.filter(s => s.budget.verdict === 'miss_target').map(s => s.name),
   };
