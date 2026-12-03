@@ -138,7 +138,8 @@ const producers = [
 ];
 export function inlineObligations(scope,event,exists) {
   return producers.map(([id,job,family,steps,source]) => {
-    const required = (!family || scope[family]) &&
+    const key = {actionlint:'actionlint','controller-negative-contracts':'controller','ws-runtime-baseline':'ws_baseline'}[id];
+    const required = (!family || (key && key in scope ? scope[key] : scope[family])) &&
       (family !== 'analytics' || (scope.tooling && exists(source))) &&
       (job !== 'web-dist' || event === 'push');
     return {id,job,steps,decision:required ? 'required' : 'not_applicable'};

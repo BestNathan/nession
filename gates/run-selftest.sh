@@ -57,7 +57,7 @@ capture() {
   shift 2
   local status=0
   set +e
-  (cd / && "$@") >"$outfile" 2>&1
+  (cd / && unset NESSION_GATE_RECEIPT_DIGEST && "$@") >"$outfile" 2>&1
   status=$?
   set -e
   [ "$status" -eq "$expected" ] || fail "expected exit ${expected}, got ${status}; output: $(cat "$outfile")"

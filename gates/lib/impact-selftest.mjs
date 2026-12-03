@@ -47,6 +47,7 @@ test('positive source and build dependencies, own Gate changes and mixed monoton
     ['crates/nession-protocol/src/lib.rs', ['protocol-codegen-drift','rust-test-unit']],
     ['gates/checks/rust-format.sh', ['rust-format']],
     ['gates/lib/common.sh', [...rust,...web]],
+    ['scripts/ci/quality-scope.mjs', [...rust,...web]],
   ]) {
     const selected = idsFor([file]);
     for (const id of expected) assert.ok(selected.includes(id), file + ' needs ' + id);
@@ -101,39 +102,6 @@ test('immutable Git policy and exact NUL paths survive partial staging, deletes 
   assert.deepEqual(JSON.parse(run([...options,'--candidate'])), parsed);
   assert.throws(() => run(['--suite','fixture','--candidate','--base','invalid','--head',head]));
   assert.equal(JSON.parse(run(['--staged','--suite','fixture'])).policySha, head);
-  // Replay the actual compatibility router against that same staged policy.
-  for (const relative of ['gates/route','gates/lib/impact.mjs','gates/lib/catalog.mjs',
-    'gates/lib/compare-hook.mjs','scripts/lib/git-diff-base.sh']) {
-    fs.mkdirSync(path.dirname(path.join(dir,relative)),{recursive:true});
-    fs.copyFileSync(path.join(root,relative),path.join(dir,relative));
-  }
-  for (const stage of ['pre-commit','pre-push']) {
-    fs.writeFileSync(path.join(dir,'gates/suites',stage+'.gates'),
-      stage === 'pre-commit' ? 'dev-workspace-commit\nrust-format\n' : 'dev-workspace-push\nrust-clippy\n');
-  }
-  for (const id of ['dev-workspace-commit','dev-workspace-push','rust-clippy']) {
-    fs.copyFileSync(path.join(root,'gates/checks',id+'.sh'),path.join(dir,'gates/checks',id+'.sh'));
-  }
-  git('add','gates/suites','gates/checks/dev-workspace-*','gates/checks/rust-clippy.sh');
-  const snapshot = git('write-tree');
-  const baseCommit = git('-c','user.name=Fixture','-c','user.email=f@example.invalid','commit-tree',base,'-m','base');
-  git('update-ref','HEAD',baseCommit);
-  const compare = (stage,input) => JSON.parse(execFileSync('bash',['gates/route',stage,'--compare'],
-    {cwd:dir,env,input,encoding:'utf8',stdio:['pipe','pipe','pipe']}));
-  const staged = compare('pre-commit','');
-  assert.equal(staged.plans[0].policySha,snapshot);
-  assert.ok(staged.atomic.includes('rust-format'));
-  const source = git('-c','user.name=Fixture','-c','user.email=f@example.invalid',
-    'commit-tree',snapshot,'-p',baseCommit,'-m','push');
-  const push = compare('pre-push', 'refs/heads/local ' + source + ' refs/heads/remote ' + baseCommit + '\n');
-  assert.ok(push.atomic.includes('rust-clippy'));
-  assert.equal(push.plans[0].policySha,source);
-  const unknownBase = '1'.repeat(40);
-  const fallback = compare('pre-push', 'refs/heads/local ' + source + ' refs/heads/remote ' + unknownBase + '\n');
-  assert.equal(fallback.status,'unverified-diff');
-  assert.equal(fallback.fallback,'full-suite');
-  assert.deepEqual(fallback.legacy,['dev-workspace-push','rust-clippy']);
-  assert.equal(fallback.plans, undefined);
   git('add', gatePath);
   assert.throws(() => run(['--staged','--suite','fixture']));
 });

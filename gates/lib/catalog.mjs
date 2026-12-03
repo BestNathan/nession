@@ -6,14 +6,14 @@ import { fileURLToPath } from 'node:url';
 
 const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const capabilities = Object.freeze([
-  'bash', 'browser', 'cargo', 'cargo-llvm-cov', 'clippy', 'e2e-deps', 'git', 'jq',
+  'bash', 'browser', 'cargo', 'cargo-llvm-cov', 'clippy', 'curl', 'e2e-deps', 'git', 'jq',
   'linux', 'native-macos', 'node', 'npm', 'python3', 'rustfmt', 'tmux', 'web-deps',
 ]);
 
 const sharedInputs = [
   'gates/catalog', 'gates/impact', 'gates/lib/catalog.mjs', 'gates/lib/common.sh',
-  'gates/lib/impact.mjs', 'gates/lib/compare-hook.mjs', 'gates/route', 'gates/run', 'gates/run-staged-index',
-  'scripts/ci/quality-impact.mjs',
+  'gates/lib/impact.mjs', 'gates/lib/hook-impact.mjs', 'gates/route', 'gates/run', 'gates/run-staged-index',
+  'scripts/ci/quality-impact.mjs', 'scripts/ci/quality-execution.mjs', 'scripts/ci/quality-lightweight.sh', 'scripts/ci/quality-plan.mjs', 'scripts/ci/quality-scope.mjs', 'scripts/ci/quality-producers.mjs', 'scripts/ci/quality-atomic-receipts.mjs',
 ];
 
 function requireId(id, kind) {

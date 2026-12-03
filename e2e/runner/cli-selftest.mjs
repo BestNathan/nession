@@ -6,6 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readSuite } from '../../gates/lib/catalog.mjs';
+import { qualityProfiles } from '../../scripts/ci/quality-scope.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 // Load the canonical deployed-identity verifier by its e2e-scoped path. The
@@ -142,10 +144,8 @@ assert.equal(fs.existsSync(path.join(repo,'acceptance','verifiers')),false,
   'legacy verifier driver path must be retired');
 assert.ok(fs.existsSync(path.join(repo,'e2e','runner','drivers','index.mjs')));
 assert.ok(fs.existsSync(path.join(repo,'e2e','runner','drivers','playwright.config.cjs')));
-const driverGate=fs.readFileSync(path.join(repo,'.github','workflows','ci-quality.yml'),'utf8');
-assert.match(driverGate, /\.\/gates\/run --suite quality-tooling/);
-const toolingSuite = fs.readFileSync(path.join(repo, 'gates', 'suites', 'quality-tooling.gates'), 'utf8');
-assert.match(toolingSuite, /^e2e-browser-report-selftest$/m);
+assert.ok(qualityProfiles.some(profile => readSuite(repo, profile).includes('e2e-browser-report-selftest')),
+  'the browser report Gate must be an active PR Quality candidate');
 const browserReportGate = fs.readFileSync(path.join(repo, 'gates', 'checks', 'e2e-browser-report-selftest.sh'), 'utf8');
 assert.match(browserReportGate, /GATE_COMMAND='node e2e\/runner\/drivers\/browser-report\.mjs self-test'/);
 assert.equal(fs.existsSync(path.join(repo, 'e2e', 'acceptance', 'evaluator', 'run-case.mjs')), true,
