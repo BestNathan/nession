@@ -2,11 +2,11 @@
   "schema_version": 2,
   "repository_name": "BestNathan/nession",
   "branch": "main",
-  "commit_sha": "39a1d553e84c14548717720a3b1c8d5b9f6df7eb",
-  "generated_at": "2026-12-03T15:22:26.716Z",
+  "commit_sha": "df9a98830a46a70514b5ae7e78e8a5156430a993",
+  "generated_at": "2026-12-03T15:39:35.791Z",
   "repository": {
     "source": {
-      "loc": 931387,
+      "loc": 931437,
       "files": 4133
     },
     "tests": {
@@ -49,9 +49,9 @@
     "coverage": {
       "rust": {
         "lines": {
-          "covered": 111442,
+          "covered": 111439,
           "total": 128876,
-          "rate": 0.8647226791644682
+          "rate": 0.8646994009745802
         },
         "crates": {
           "nession-common": {
@@ -64,17 +64,17 @@
           },
           "nession-agent": {
             "lines": {
-              "covered": 38215,
+              "covered": 38214,
               "total": 44656,
-              "rate": 0.8557640630598352
+              "rate": 0.8557416696524544
             },
             "threshold": 0.79
           },
           "nession-server": {
             "lines": {
-              "covered": 22461,
+              "covered": 22460,
               "total": 26579,
-              "rate": 0.8450656533353399
+              "rate": 0.845028029647466
             },
             "threshold": 0.8
           },
@@ -112,9 +112,9 @@
           },
           "nession-runtime": {
             "lines": {
-              "covered": 4588,
+              "covered": 4587,
               "total": 5074,
-              "rate": 0.9042175798186834
+              "rate": 0.9040204966495862
             },
             "threshold": 0.8
           },
@@ -159,43 +159,43 @@
   },
   "efficiency": {
     "window": "7d",
-    "window_start": "2026-11-26T15:22:26.716Z",
-    "window_30d_start": "2026-11-03T15:22:26.716Z",
+    "window_start": "2026-11-26T15:39:35.791Z",
+    "window_30d_start": "2026-11-03T15:39:35.791Z",
     "source_churn": {
-      "additions": 142470,
+      "additions": 142520,
       "deletions": 9739,
       "baseline": "4076952c83adcb5398c1b02645043843b59ad75e"
     },
     "source_churn_30d": {
-      "additions": 602600,
-      "deletions": 31624,
-      "baseline": "3374a5756bb4eef8c1ab63e09bc2f4eee884c452"
+      "additions": 602644,
+      "deletions": 31625,
+      "baseline": "8b99ff1529dd36bca51844cae41e5f6450ff32c2"
     },
     "commits": {
-      "total": 13677,
-      "last_7d": 713,
-      "last_30d": 5943
+      "total": 13679,
+      "last_7d": 715,
+      "last_30d": 5944
     },
     "issues": {
       "total": 1203,
       "open": 63,
-      "created_7d": 59,
+      "created_7d": 58,
       "closed_7d": 69,
       "created_30d": 587,
       "closed_30d": 556
     },
     "pull_requests": {
-      "total": 3727,
-      "open": 5,
-      "created_7d": 258,
+      "total": 3728,
+      "open": 6,
+      "created_7d": 259,
       "merged_7d": 239,
-      "created_30d": 1634,
+      "created_30d": 1635,
       "merged_30d": 1459
     },
     "workflow_runs": {
-      "total": 200426,
-      "last_7d": 22885,
-      "last_30d": 134524
+      "total": 200472,
+      "last_7d": 22807,
+      "last_30d": 134556
     }
   }
 }
