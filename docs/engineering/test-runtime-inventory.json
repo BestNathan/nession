@@ -5,7 +5,7 @@
   "summary": {
     "crates": 16,
     "entries": 2035,
-    "references": 1194,
+    "references": 1195,
     "unresolved": 0
   },
   "crates": [
@@ -19006,7 +19006,7 @@
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
-      "reference": "execFileSync('git', ['update-index', '--force-remove', 'fixture-marker']);",
+      "reference": "execFileSync('git', ['-C', process.env.FIXTURE_PUSH_REPO, 'update-ref', process.env.FIXTURE_MOVE_REF, process.env.FIXTURE_NEW_OBJECT]);",
       "replacement": "private mktemp/tooling root"
     },
     {
@@ -19015,12 +19015,21 @@
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
+      "reference": "execFileSync('git', ['update-index', '--force-remove', 'fixture-marker']);",
+      "replacement": "private mktemp/tooling root"
+    },
+    {
+      "file": "scripts/gate-router-selftest.mjs",
+      "line": 66,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "tooling-owned-root",
       "reference": "cwd: process.cwd(), head: execFileSync('git', ['rev-parse', 'HEAD'], {encoding:'utf8'}).trim(),",
       "replacement": "private mktemp/tooling root"
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 202,
+      "line": 234,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -19029,7 +19038,7 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 205,
+      "line": 237,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",

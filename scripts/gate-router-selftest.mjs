@@ -33,7 +33,7 @@ function hook(stage, input = '', overrides = {}) {
   return {runs, ids: runs.flatMap(r => r.ids), status: result.status, log: result.stdout + result.stderr};
 }
 
-const pushLine = (base, head, ref = 'refs/heads/main') => ref + ' ' + head + ' ' + ref + ' ' + base + '\n';
+const pushLine = (base, head, source = head, remote = 'refs/heads/main') => [source, head, remote, base].join(' ') + '\n';
 function selected(result, yes, no = []) {
   assert.equal(result.status, 0, result.log);
   for (const id of yes) assert.ok(result.ids.includes(id), 'missing ' + id + ' in ' + result.ids);
@@ -56,6 +56,9 @@ try {
   write('gates/run', `#!/usr/bin/env node
 const { appendFileSync, readFileSync } = require('node:fs');
 const { execFileSync } = require('node:child_process');
+if (process.env.FIXTURE_MOVE_REF && !process.argv.includes('dev-workspace-push')) {
+  execFileSync('git', ['-C', process.env.FIXTURE_PUSH_REPO, 'update-ref', process.env.FIXTURE_MOVE_REF, process.env.FIXTURE_NEW_OBJECT]);
+}
 if (process.env.FIXTURE_CHANGE_INDEX && !process.argv.includes('dev-workspace-push')) {
   execFileSync('git', ['update-index', '--force-remove', 'fixture-marker']);
 }
@@ -110,7 +113,13 @@ appendFileSync(process.env.GATE_ROUTER_CAPTURE, JSON.stringify({ ids: process.ar
   const web = commit('web revision');
   git('reset', '--hard', base);
   write('fixture-marker', 'unstaged');
-  const multi = hook('pre-push', pushLine(base, rust) + pushLine(base, web) + pushLine(base, rust, 'refs/heads/alias'));
+  const rustRef = 'refs/heads/rust', webRef = 'refs/heads/web', alias = 'refs/heads/alias';
+  git('update-ref', rustRef, rust);
+  git('update-ref', webRef, web);
+  git('update-ref', alias, rust);
+  const records = pushLine(base, rust, rustRef, rustRef) + pushLine(base, web, webRef, webRef) +
+    pushLine(base, rust, alias, alias);
+  const multi = hook('pre-push', records);
   selected(multi, ['rust-clippy', 'rust-test-unit', 'web-typecheck', 'web-test-unit']);
   assert.equal(multi.runs.length, 3);
   assert.deepEqual(multi.runs[0].ids, ['dev-workspace-push']);
@@ -119,10 +128,33 @@ appendFileSync(process.env.GATE_ROUTER_CAPTURE, JSON.stringify({ ids: process.ar
   for (const run of multi.runs.slice(1)) assert.notEqual(run.cwd, multi.runs[0].cwd);
   assert.ok(!multi.runs[1].ids.includes('web-test-unit') && !multi.runs[2].ids.includes('rust-test-unit'));
 
+  const move = (ref, oid) => ({FIXTURE_PUSH_REPO:repo, FIXTURE_MOVE_REF:ref, FIXTURE_NEW_OBJECT:oid});
+  const moved = hook('pre-push', records, move(alias, web));
+  assert.equal(moved.status, 2, 'an alias advanced during content verification must block the whole push');
+  assert.match(moved.log, /Push source changed or disappeared/);
+  assert.ok(moved.runs.some(run => run.cwd !== repo), 'fixture must move the ref during a content Gate');
+  const stale = hook('pre-push', records);
+  assert.equal(stale.status, 2, 'an advertised named ref already pointing elsewhere must block before execution');
+  assert.equal(stale.runs.length, 0);
+  git('update-ref', '-d', alias);
+  assert.equal(hook('pre-push', records).status, 2, 'a missing named ref cannot be treated as its dangling SHA');
+  git('tag', '-a', 'checked-tag', rust, '-m', 'original');
+  git('tag', '-a', 'other-tag', rust, '-m', 'different tag at the same commit');
+  const tag = git('rev-parse', 'refs/tags/checked-tag');
+  const tagRecords = pushLine(base, tag, 'refs/tags/checked-tag', 'refs/tags/published');
+  const tagged = hook('pre-push', tagRecords);
+  selected(tagged, ['rust-test-unit']);
+  assert.equal(tagged.runs.at(-1).head, rust);
+  assert.equal(hook('pre-push', tagRecords, move('refs/tags/checked-tag', git('rev-parse', 'other-tag'))).status, 2,
+    'replacing an annotated tag with another tag at the same commit must invalidate the push');
+  selected(hook('pre-push', pushLine(base, '0'.repeat(base.length), '(delete)')), readSuite(root, 'pre-push'));
+
   git('reset', '--hard', rust);
   write('web/src/App.tsx', 'export default 0');
   const combined = commit('both sources');
-  const union = hook('pre-push', pushLine(rust, combined) + pushLine(web, combined, 'refs/heads/alias'));
+  git('update-ref', alias, combined);
+  selected(hook('pre-push', pushLine(base, rust, 'HEAD~1')), ['rust-test-unit']);
+  const union = hook('pre-push', pushLine(rust, combined, 'HEAD') + pushLine(web, combined, alias, alias));
   selected(union, ['rust-clippy', 'web-test-unit']);
   assert.equal(union.runs.length, 2, 'same source must execute its selected Gate union exactly once');
   const ordered = readSuite(root, 'pre-push').filter(id => union.runs[1].ids.includes(id));

@@ -54,12 +54,34 @@ function pushBase(localRef, head) {
   return match[2];
 }
 
+function pushSourceLookup(source) {
+  if (source.startsWith('refs/')) {
+    try {
+      git(root, ['check-ref-format', source]);
+      return ['show-ref', '--verify', '--hash', source];
+    } catch (error) {
+      if (error.status !== 1) throw error;
+      // A full revision expression such as refs/heads/topic~1 is also valid.
+    }
+  }
+  return ['rev-parse', '--verify', '--end-of-options', source];
+}
+
+function verifyPushSources(bindings) {
+  for (const {source, oid, lookup} of bindings) {
+    let current;
+    try { current = git(root, lookup); } catch { /* missing ref or unreadable revision */ }
+    if (current !== oid) throw Error('Push source changed or disappeared: ' + source + '; retry the push');
+  }
+}
+
 function pushPlans(records) {
   const format = git(root, ['rev-parse', '--show-object-format']);
   const width = {sha1: 40, sha256: 64}[format];
   if (!width) throw Error('Unsupported Git object format');
   const zero = '0'.repeat(width);
   const sources = new Map();
+  const bindings = [];
   const current = () => git(root, ['rev-parse', '--verify', 'HEAD^{commit}']);
   const include = (base, head) => {
     const {decisions, selectedIds} = plan(base, head);
@@ -69,12 +91,15 @@ function pushPlans(records) {
   const lines = records.split('\n');
   if (lines.at(-1) === '') lines.pop();
   for (const line of lines) {
-    const parts = line.split(' ');
-    const [localRef, localOid, remoteRef, remoteOid] = parts;
-    if (parts.length !== 4 || !localRef || !remoteRef || localRef.startsWith('-') ||
-        ![localOid, remoteOid].every(id => id?.length === width && /^[0-9a-f]+$/.test(id))) {
+    const fields = /^(.+) ([0-9a-f]+) (\S+) ([0-9a-f]+)$/.exec(line);
+    if (!fields) throw Error('Invalid Git pre-push ref update');
+    const [, localRef, localOid, , remoteOid] = fields;
+    if (localRef.startsWith('-') || localOid.length !== width || remoteOid.length !== width) {
       throw Error('Invalid Git pre-push ref update');
     }
+    // Git supplies the raw object ID for annotated tags. Compare it before
+    // peeling to a commit for content checks, including every alias in a push.
+    if (localOid !== zero) bindings.push({source:localRef, oid:localOid, lookup:pushSourceLookup(localRef)});
     // Deletions have no proposed tree. Preserve the full-suite fallback on a
     // pinned local HEAD as in the historical unprovable-diff policy.
     const head = localOid === zero ? current() : git(root, ['rev-parse', '--verify', localOid + '^{commit}']);
@@ -90,7 +115,7 @@ function pushPlans(records) {
     const head = current();
     include(head, head);
   }
-  return sources;
+  return {sources, bindings};
 }
 
 function pushedContent(head, ids) {
@@ -128,7 +153,8 @@ function pushedContent(head, ids) {
 }
 
 function pushed() {
-  const sources = pushPlans(fs.readFileSync(0, 'utf8'));
+  const {sources, bindings} = pushPlans(fs.readFileSync(0, 'utf8'));
+  verifyPushSources(bindings);
   let status = run(root, [workspaceGate]);
   for (const [head, decisions] of sources) {
     const ids = [...decisions].filter(([id, required]) => required && id !== workspaceGate).map(([id]) => id);
@@ -140,6 +166,7 @@ function pushed() {
       status = 2;
     }
   }
+  verifyPushSources(bindings);
   return status;
 }
 

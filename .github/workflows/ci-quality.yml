@@ -156,30 +156,30 @@ jobs:
             node scripts/ci/quality-scope.mjs "$RUNNER_TEMP/quality-changed-paths"
             node -e 'const fs=require("node:fs");const paths=fs.readFileSync(process.argv[1],"utf8").split("\0");const affected=paths.some(p=>p.startsWith("scripts/repository-analytics/")||p===".github/workflows/metrics-repository-analytics.yml"||p===".github/workflows/ci-quality.yml");fs.appendFileSync(process.env.GITHUB_OUTPUT,"analytics="+affected+"\n")' "$RUNNER_TEMP/quality-changed-paths"
             node --input-type=module - "$RUNNER_TEMP/quality-impact.json" <<'NODE'
-            import {readFileSync,appendFileSync,writeFileSync} from 'node:fs';
-            import {createHash} from 'node:crypto';
-            import {gateConsumers} from './scripts/ci/quality-impact.mjs';
-            import {readSuite} from './gates/lib/catalog.mjs';
-            const calls = gateConsumers(readFileSync('.github/workflows/ci-quality.yml','utf8'));
-            const bootstrap={};
-            for (const {job,ids,suites} of calls) {
-              const group=[...ids,...suites.flatMap(s=>readSuite('.',s))];
-              if (!group.length || group.some(id=>!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(id))) throw Error('invalid protected profile '+job);
-              (bootstrap[job]??=[]).push(group.join(' '));
-            }
-            for (const [job,count] of Object.entries({'rust-check':1,'tooling-check':1,'instruction-check':1,'workflow-check':1,'web-tests':3})) {
-              if (bootstrap[job]?.length!==count) throw Error('unsupported protected Quality steps for '+job);
-            }
-            const legacy = Object.fromEntries(readFileSync(process.env.GITHUB_OUTPUT,'utf8').trim().split('\n').map(l=>l.split('=')));
-            const {base,head,policy}=JSON.parse(process.env.QUALITY_SCOPE);
-            const {GITHUB_REPOSITORY:repo,GITHUB_RUN_ID:runId,GITHUB_RUN_ATTEMPT:attempt,GITHUB_EVENT_NAME:event}=process.env;
-            const report={schemaVersion:1,enforcement:'legacy-bootstrap',repo,event,base,head,policySha:policy,runId,attempt,bootstrap};
-            const receipt_digest=createHash('sha256').update(JSON.stringify(report)).digest('hex');
-            writeFileSync(process.argv[2],JSON.stringify({...report,reportDigest:receipt_digest}));
-            const outputs={atomic:false,has_gates:false,bootstrap:JSON.stringify(bootstrap),receipt_digest,
-              ws_baseline:legacy.rust,actionlint:legacy.workflow,controller:legacy.workflow};
-            for (const [k,v] of Object.entries(outputs)) appendFileSync(process.env.GITHUB_OUTPUT,k+'='+v+'\n');
-            NODE
+          import {readFileSync,appendFileSync,writeFileSync} from 'node:fs';
+          import {createHash} from 'node:crypto';
+          import {gateConsumers} from './scripts/ci/quality-impact.mjs';
+          import {readSuite} from './gates/lib/catalog.mjs';
+          const calls = gateConsumers(readFileSync('.github/workflows/ci-quality.yml','utf8'));
+          const bootstrap={};
+          for (const {job,ids,suites} of calls) {
+            const group=[...ids,...suites.flatMap(s=>readSuite('.',s))];
+            if (!group.length || group.some(id=>!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(id))) throw Error('invalid protected profile '+job);
+            (bootstrap[job]??=[]).push(group.join(' '));
+          }
+          for (const [job,count] of Object.entries({'rust-check':1,'tooling-check':1,'instruction-check':1,'workflow-check':1,'web-tests':3})) {
+            if (bootstrap[job]?.length!==count) throw Error('unsupported protected Quality steps for '+job);
+          }
+          const legacy = Object.fromEntries(readFileSync(process.env.GITHUB_OUTPUT,'utf8').trim().split('\n').map(l=>l.split('=')));
+          const {base,head,policy}=JSON.parse(process.env.QUALITY_SCOPE);
+          const {GITHUB_REPOSITORY:repo,GITHUB_RUN_ID:runId,GITHUB_RUN_ATTEMPT:attempt,GITHUB_EVENT_NAME:event}=process.env;
+          const report={schemaVersion:1,enforcement:'legacy-bootstrap',repo,event,base,head,policySha:policy,runId,attempt,bootstrap};
+          const receipt_digest=createHash('sha256').update(JSON.stringify(report)).digest('hex');
+          writeFileSync(process.argv[2],JSON.stringify({...report,reportDigest:receipt_digest}));
+          const outputs={atomic:false,has_gates:false,bootstrap:JSON.stringify(bootstrap),receipt_digest,
+            ws_baseline:legacy.rust,actionlint:legacy.workflow,controller:legacy.workflow};
+          for (const [k,v] of Object.entries(outputs)) appendFileSync(process.env.GITHUB_OUTPUT,k+'='+v+'\n');
+          NODE
           fi
       - name: ${{ steps.plan.outputs.atomic == 'true' && format('Preserve exact-source Quality plan [{0}]', steps.plan.outputs.receipt_digest) || 'Preserve exact-source Quality plan' }}
         if: ${{ !cancelled() && steps.plan.outcome != 'skipped' }}

@@ -19,6 +19,13 @@ const gate = (id, changes={}) => ({...fixture,id,...changes});
 const policy = (gates,suites) => ({gates,suites,consumers:[{job:'tooling-check',suites:['tools'],ids:[]}]});
 const old = policy([gate('alpha'),gate('beta')],{tools:['alpha','beta']});
 
+test('the hosted Quality planning shell parses with YAML block indentation removed',() => {
+  const step = yaml.split('      - name: Plan exact-source Quality Gates and producers\n')[1].split('      - name:')[0];
+  const shell = step.split('        run: |\n')[1].replace(/^ {10}/gm,'');
+  assert.ok(shell.includes('scripts/ci/quality-plan.mjs'));
+  execFileSync('bash',['-n'],{input:shell,stdio:['pipe','pipe','pipe']});
+});
+
 test('the atomic candidate inventory includes every live CI suite and direct invocation',() => {
   const ids=new Set(qualityProfiles.flatMap(name=>readSuite(root,name)));
   for (const id of ['instruction-contract','workflow-conventions','web-test-unit',
