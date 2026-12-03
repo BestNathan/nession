@@ -161,7 +161,16 @@ async function execute(spec, storePath, run) {
       elapsed_ms: sum('elapsed_ms'), wall_ms: Math.round(performance.now() - wall),
       cpu: { user_ms: sum(child => child.cpu.user_ms), system_ms: sum(child => child.cpu.system_ms) },
       git: { calls: sum(child => child.git.calls), stdout_bytes: sum(child => child.git.stdout_bytes) },
-      store: children.at(-1).store,
+      store: {
+        kind: children.at(-1).store.kind,
+        stats: {
+          ...Object.fromEntries(['physical_hits', 'physical_misses', 'syntax_hits', 'syntax_misses', 'path_hits', 'path_misses', 'corrupt', 'writes', 'evictions'].map(key => [key, sum(child => child.store.stats[key] ?? 0)])),
+          bytes: children.at(-1).store.stats.bytes,
+          pages: children.at(-1).store.stats.pages,
+        },
+        file_bytes: children.at(-1).store.file_bytes,
+        wal_bytes: children.at(-1).store.wal_bytes,
+      },
       resolver: { blob_bytes_read: sum(child => child.resolver.blob_bytes_read), unique_blobs_read: sum(child => child.resolver.unique_blobs_read), syntax_batches: sum(child => child.resolver.syntax_batches) },
       analyzer: children.reduce((acc, child) => {
         for (const key of ['batches', 'worker_restarts', 'parse_calls', 'worker_time_ms', 'input_bytes', 'output_bytes']) acc[key] += child.analyzer?.[key] ?? 0;

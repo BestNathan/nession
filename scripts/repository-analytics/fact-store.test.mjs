@@ -52,6 +52,7 @@ test('persistent physical and syntax facts survive a process-style reopen', () =
     const sem2 = resolver2.semantic(inv2);
     assert.equal(calls2.count, 0, 'warm semantic must not call the analyzer');
     assert.equal(store2.stats.syntax_hits > 0, true);
+    assert.equal(store2.stats.path_hits > 0, true, 'warm path facts are reused');
     assert.equal(payloadDigest({ inventory: inv2.files.map(f => [f.path, f.oid, f.lines]), semantic: sem2 }), digest1);
 
     // A corrupt syntax digest is a miss, not a silently accepted fact: the

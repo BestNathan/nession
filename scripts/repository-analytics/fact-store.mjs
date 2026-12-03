@@ -150,7 +150,11 @@ class MemoryStore {
   getPath(key) {
     const row = this.tables.path.get(key);
     if (!row) { this.stats.path_misses++; return null; }
-    this.stats.path_hits++; return row.value;
+    try {
+      const { digest, ...value } = row.value;
+      if (payloadDigest(value) !== digest) throw Error('path fact digest mismatch');
+      this.stats.path_hits++; return row.value;
+    } catch { this.tables.path.delete(key); this.stats.corrupt++; return null; }
   }
   putPath(key, fact) {
     const stored = { ...fact, digest: payloadDigest(fact) };

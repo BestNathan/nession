@@ -6,11 +6,15 @@ import { blobSizes, classifyBlob, readBlobBytes, readBlobTexts, readTreeEntries 
 import { PARSER_VERSIONS } from './tree-parser.mjs';
 import { SEMANTIC_VERSION, classifyPathSignals, partitionLineMap } from './semantic.mjs';
 import { forEachRun, lineHasInlineComment, lineKindName, linePurpose } from './line-map.mjs';
-import { mapPhysicalStore, parserBundleDigest, physicalKey, syntaxKey } from './fact-store.mjs';
+import { mapPhysicalStore, parserBundleDigest, pathKey, physicalKey, syntaxKey } from './fact-store.mjs';
+import { payloadDigest } from './canonical.mjs';
 
 export const SYNTAX_ANALYZER_VERSION = 'syntax-ranges-v2';
 export const PARSER_SUPPORTED = new Set(['Rust', 'Shell', 'TypeScript', 'TSX', 'JavaScript', 'JSX']);
 export const PARSER_DIGEST = parserBundleDigest(PARSER_VERSIONS, SYNTAX_ANALYZER_VERSION);
+// Path facts bind the semantic rule generation; a semantic bump invalidates
+// them together with the syntax layer instead of silently keeping old policy.
+export const PATH_RULES_DIGEST = parserBundleDigest({ semantic: SEMANTIC_VERSION }, 'path-rules-v1');
 const LINE_KEYS = ['physical', 'code', 'comment_only', 'blank', 'unknown', 'inline_comment'];
 const GROUP_KEYS = ['language', 'content_kind', 'origin', 'module', 'purpose'];
 // Null-parser line maps are path-independent, so they are cached under a
@@ -127,13 +131,23 @@ export function createFactResolver({ cwd, store, analyzer = null, parserDigest =
     return { schema_version: 1, commit, tree, totals, files };
   }
 
+  function resolvePathFact(file, physical, signals) {
+    const pathDigest = payloadDigest({ path: file.path_base64, mode: file.mode });
+    const key = pathKey({ physical, syntax: null, pathDigest, mode: file.mode, rulesDigest: PATH_RULES_DIGEST });
+    const cached = store.getPath(key);
+    if (cached) return cached.classification;
+    const classification = classifyPathSignals(file.path, signals ?? {});
+    store.putPath(key, { physicalKey: physical, syntaxKey: null, pathDigest, mode: file.mode, classification, counts: null, diagnostics: null });
+    return classification;
+  }
+
   function resolveRows(inv) {
     const rows = [];
     const missing = new Map();
     for (const file of inv.files) {
       if (file.kind !== 'text') continue;
-      const classification = classifyPathSignals(file.path, file.signals ?? {});
       const physical = physicalKey(file.oid);
+      const classification = resolvePathFact(file, physical, file.signals);
       const key = PARSER_SUPPORTED.has(classification.language) ? syntaxKey(physical, classification.language, parserDigest) : null;
       const syntax = key ? store.getSyntax(key) : null;
       const row = { file, classification, physicalKey: physical, key, syntax };
@@ -258,8 +272,8 @@ export function createFactResolver({ cwd, store, analyzer = null, parserDigest =
       const fact = facts.get(file.oid) ?? store.getPhysical(physicalKey(file.oid));
       if (!fact) { result.set(key, null); continue; }
       if (fact.kind !== 'text') { result.set(key, { physical: fact, classification: null, lineMap: null, status: 'nontext' }); continue; }
-      const classification = classifyPathSignals(file.path, fact.signals ?? {});
       const physical = physicalKey(file.oid);
+      const classification = resolvePathFact(file, physical, fact.signals);
       let syntax = null;
       if (PARSER_SUPPORTED.has(classification.language)) {
         const sk = syntaxKey(physical, classification.language, parserDigest);
@@ -299,7 +313,7 @@ export function createFactResolver({ cwd, store, analyzer = null, parserDigest =
     return result;
   }
 
-  return { inventory, semantic, resolveRows, flowFacts, stats: counters, parserDigest };
+  return { inventory, semantic, resolveRows, resolvePathFact, flowFacts, stats: counters, parserDigest };
 }
 
 // Compatibility entrypoint for local fixtures and legacy callers. Production
