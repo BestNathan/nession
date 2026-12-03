@@ -43,6 +43,53 @@ nonzero subprocess statuses to an invariant failure.
 
 `./gates/run --validate` verifies executability, filename/ID identity, required metadata, suite syntax and suite references. The runner avoids Bash 4-only features so it works with macOS Bash 3.2.
 
+## Gate-owned impact declarations
+
+The [dependency audit](dependency-audit.md) records the migration baseline, historical consumers and unresolved boundaries.
+
+Each executable Gate declares its own match mode, repository-relative input
+patterns and required tools alongside its descriptive metadata. Place literal
+single-quoted assignments and Bash arrays before `gate_check`. Use reviewed
+capability IDs from `gates/lib/catalog.mjs`. Include the checked inputs and
+their detector, fixtures, imported modules, configuration, embedded assets and
+build inputs. The catalog adds the Gate's own definition and shared runtime
+paths to its effective inputs.
+
+| Mode | Decision within the requested profile |
+| --- | --- |
+| strict | Run on a verified input match. Use only after auditing the dependency boundary. |
+| loose | Run on a match and on every nonempty unmatched diff. The plan records the fallback. |
+| always | Run on every request, including an empty diff. |
+
+Patterns match the entire case-sensitive repository path. A single `*` matches
+zero or more characters within a component. A `?` matches one character.
+A whole `**/` component matches zero or more directory components, so
+`**/Cargo.toml` includes the root manifest. A trailing `/**` matches descendants.
+Literal arrays have no shell expansion or negation. Git paths retain spaces,
+tabs and newlines, including both endpoints of a rename.
+
+```bash
+./gates/catalog --json
+./gates/run --describe rust-format --json
+./gates/impact --suite quality-rust --suite quality-tooling --base "$base" --head "$head"
+./gates/impact --explain rust-format --base "$base" --head "$head"
+./gates/impact --suite pre-commit --staged
+./gates/route pre-commit --compare
+```
+
+Use full Git object IDs. The CLI reads immutable policy objects from its own
+checkout, and `--source-root` locates the source diff. Staged planning reads
+declarations from the pinned index tree. For a pre-push comparison, pass the
+normal Git ref-update records on stdin to `./gates/route pre-push --compare`.
+Both comparison commands report selection differences without executing Gates.
+Explicit Gate and suite execution still uses `gates/run`.
+
+During the shadow rollout, the hook router and Quality family selector continue
+to enforce their existing selections. Audit the shadow plan, producer obligations
+and execution evidence before activating narrower execution. A catalog or diff
+error cannot establish an inapplicable Gate. A planner result records a decision,
+and each execution requires separate evidence.
+
 ## Suites
 
 Suite files contain Gate IDs only: no commands, repair prose, changed-file rules, secrets, or setup. The `pre-commit` and `pre-push` suites are live hook stage allowlists. `gates/route` selects applicable IDs based on staged/pushed paths, then invokes `gates/run`. Other suites remain explicit profiles for their consumers.

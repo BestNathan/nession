@@ -9,6 +9,19 @@ GATE_SUCCESS='canonical e2e-browser-report-selftest contract passes its checks'
 GATE_FAILURE='canonical e2e-browser-report-selftest invariant or fixture failed'
 GATE_REPAIR='fix e2e/runner/drivers/browser-report.mjs and its fixtures; do not bypass the detection'
 GATE_OWNER='e2e/runner/drivers/browser-report.mjs'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=(
+  'e2e/runner/drivers/browser-report.mjs'
+  'scripts/e2e-failure-admission-ingest.mjs'
+  'scripts/e2e-failure-admission.mjs'
+  'scripts/e2e-failure-intake-contract.mjs'
+  'scripts/e2e-full-failure-ingest.mjs'
+  'scripts/e2e-full-failure-manifest.mjs'
+  'scripts/e2e-regression-policy.mjs'
+  'scripts/lib/agent/orchestration/e2e-failure-ledger.mjs'
+  'scripts/main-full-release-gate.mjs'
+)
+GATE_REQUIRES=('node')
 gate_check() {
   gate_require_command node "Install Node.js to evaluate this Gate." || return $?
   gate_require_path './e2e/runner/drivers/browser-report.mjs' "Restore e2e/runner/drivers/browser-report.mjs." || return $?

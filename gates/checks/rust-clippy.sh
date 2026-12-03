@@ -11,6 +11,25 @@ GATE_SUCCESS='all Rust workspace targets pass clippy with zero warnings'
 GATE_FAILURE='clippy reported a warning or lint error in a workspace target'
 GATE_REPAIR='fix the reported lint at its owner; do not add an allow merely to make the gate green'
 GATE_OWNER='Rust workspace + clippy.toml'
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=(
+  'Cargo.toml'
+  'Cargo.lock'
+  'rust-toolchain'
+  'rust-toolchain.toml'
+  '.cargo/**'
+  'crates/*/Cargo.toml'
+  'scripts/rustc-wrapper.sh'
+  'crates/**/*.rs'
+  'crates/**/fixtures/**'
+  'crates/*/assets/**'
+  'crates/*/skills/**'
+  'crates/*/catalog/**'
+  'skills/nession/**'
+  '**/clippy.toml'
+  '**/.clippy.toml'
+)
+GATE_REQUIRES=('cargo' 'clippy')
 
 gate_check() {
   gate_require_command cargo "Install the repository Rust toolchain and rerun the gate." || return $?

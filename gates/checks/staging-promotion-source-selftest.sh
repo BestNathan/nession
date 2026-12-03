@@ -10,6 +10,14 @@ GATE_SUCCESS='legitimate immutable bot promotions pass; stale/forged bases, sour
 GATE_FAILURE='native promotion source planner accepted a forged base or rejected verified live Main ancestry'
 GATE_REPAIR='repair scripts/staging-convergence-pr.mjs source validation and isolated negative fixtures; never bypass ingest provenance'
 GATE_OWNER='scripts/staging-convergence-pr.mjs'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=(
+  'design/scripts/browser-design-catalog.mjs'
+  'scripts/issue-e2e-plan.mjs'
+  'scripts/staging-convergence-batch.mjs'
+  'scripts/staging-convergence-pr.mjs'
+)
+GATE_REQUIRES=('git' 'node')
 
 gate_check() {
   gate_require_command node 'Install Node.js for the native promotion source fixture.' || return $?

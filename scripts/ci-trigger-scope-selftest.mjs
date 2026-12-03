@@ -24,7 +24,7 @@ function classifier() {
   const lines=sources.quality.split('\n');
   const i=lines.indexOf('      - name: Classify the exact PR or main-push change');
   assert.ok(i>=0,'production Quality selector missing');
-  assert.ok(sources.quality.includes('path: trusted') && sources.quality.includes('ref: main'),
+  assert.ok(sources.quality.includes('path: trusted') && sources.quality.includes('ref: ${{ steps.policy.outputs.sha }}'),
     'Quality scope must load trusted Main policy for historical PR heads');
   const j=lines.indexOf('        run: |',i);
   assert.ok(j>i,'production Quality run block missing');
@@ -35,7 +35,7 @@ function classifier() {
     else break;
   }
   const script=body.join('\n');
-  assert.ok(script.includes('git merge-base') && script.includes('git diff --no-renames --name-only -z') && script.includes('git rev-parse "$target^1"') && script.includes('node trusted/scripts/ci/quality-scope.mjs'),
+  assert.ok(script.includes('git merge-base') && script.includes('git diff --no-renames --name-only -z') && script.includes('git rev-parse "$target^1"') && script.includes('node ../trusted/scripts/ci/quality-scope.mjs'),
     'Quality selector must use exact PR diff');
   return script;
 }
@@ -73,16 +73,21 @@ function git(dir,args) {
   return r.stdout.trim();
 }
 function select(files,eventName='pull_request') {
-  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nession-ci-scope-'));
+  const workspace=fs.mkdtempSync(path.join(os.tmpdir(),'nession-ci-scope-'));
+  const dir=path.join(workspace,'source');
+  fs.mkdirSync(dir);
   try {
     git(dir,['init','-q']);
     git(dir,['config','user.name','CI Fixture']);
     git(dir,['config','user.email','ci@example.invalid']);
     fs.writeFileSync(path.join(dir,'base.txt'),'base\n');
     // A historical PR head deliberately has no selector; trusted Main owns it.
-    fs.mkdirSync(path.join(dir,'trusted','scripts','ci'),{recursive:true});
-    fs.copyFileSync(path.join(root,'scripts/ci/quality-scope.mjs'),path.join(dir,'trusted/scripts/ci/quality-scope.mjs'));
+    fs.mkdirSync(path.join(workspace,'trusted','scripts','ci'),{recursive:true});
+    fs.copyFileSync(path.join(root,'scripts/ci/quality-scope.mjs'),path.join(workspace,'trusted/scripts/ci/quality-scope.mjs'));
 
+    const trusted=path.join(workspace,'trusted');
+    git(trusted,['init','-q']);git(trusted,['add','.']);
+    git(trusted,['-c','user.name=Fixture','-c','user.email=ci@example.invalid','commit','-qm','policy']);
     git(dir,['add','.']);git(dir,['commit','-qm','base']);
     const base=git(dir,['rev-parse','HEAD']);
     for(const file of files) {
@@ -93,13 +98,13 @@ function select(files,eventName='pull_request') {
     git(dir,['add','.']);git(dir,['commit','-qm','changes']);
     const head=git(dir,['rev-parse','HEAD']), output=path.join(dir,'out');
     const result=spawnSync('bash',['-c',script],{cwd:dir,encoding:'utf8',env:{
-      ...process.env,EVENT_NAME:eventName,PR_BASE_SHA:base,PR_HEAD_SHA:head,GITHUB_SHA:head,
+      ...process.env,EXPECTED_POLICY:git(trusted,['rev-parse','HEAD']),EVENT_NAME:eventName,PR_BASE_SHA:base,PR_HEAD_SHA:head,GITHUB_SHA:head,
       GITHUB_OUTPUT:output,RUNNER_TEMP:dir,
     }});
     assert.equal(result.status,0,'Quality scope failed: '+result.stderr+' '+result.stdout);
     const values=Object.fromEntries(fs.readFileSync(output,'utf8').trim().split('\n').map(s=>s.split('=')));
     return ['rust','web','tooling','workflow','instruction'].map(key=>values[key]==='true');
-  } finally {fs.rmSync(dir,{recursive:true,force:true});}
+  } finally {fs.rmSync(workspace,{recursive:true,force:true});}
 }
 for(const fixture of cases) {
   for(const key of ['quality','e2e','cases','scenario']) {

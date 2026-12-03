@@ -29,8 +29,12 @@ concurrency:
 
 jobs:
   scope:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     outputs:
+      base: ${{ steps.changed.outputs.base }}
+      receipt_digest: ${{ steps.shadow.outputs.receipt_digest }}
       rust: ${{ steps.changed.outputs.rust }}
       web: ${{ steps.changed.outputs.web }}
       tooling: ${{ steps.changed.outputs.tooling }}
@@ -39,9 +43,46 @@ jobs:
       native: ${{ steps.changed.outputs.native }}
       analytics: ${{ steps.changed.outputs.analytics }}
     steps:
+      - name: Recover this run's immutable Quality policy pin
+        if: github.event_name == 'pull_request' && github.run_attempt != '1'
+        uses: actions/download-artifact@v4
+        with:
+          name: quality-policy-${{ github.run_id }}
+          path: ${{ runner.temp }}/quality-policy
+      - name: Pin protected Main policy for the Quality run
+        id: policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin="$RUNNER_TEMP/quality-policy/sha"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            policy="$GITHUB_SHA"
+          elif [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]; then
+            policy="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+            mkdir -p "$(dirname "$pin")"
+            printf '%s\n' "$policy" > "$pin"
+          else
+            policy="$(cat "$pin")"
+            [[ "$policy" =~ ^[0-9a-f]{40}$ ]] || exit 1
+            ancestor="$(gh api "repos/$GITHUB_REPOSITORY/compare/$policy...main?per_page=1" --jq .merge_base_commit.sha)"
+            [[ "$ancestor" == "$policy" ]] || exit 1
+          fi
+          [[ "$policy" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          printf 'sha=%s\n' "$policy" >> "$GITHUB_OUTPUT"
+      - name: Preserve the protected policy pin for reruns
+        if: github.event_name == 'pull_request' && github.run_attempt == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-policy-${{ github.run_id }}
+          path: ${{ runner.temp }}/quality-policy/sha
+          if-no-files-found: error
+          retention-days: 90
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: source
           fetch-depth: 0
           persist-credentials: false
       # Do not execute the selector from a legacy PR head: the workflow may
@@ -49,7 +90,7 @@ jobs:
       - name: Checkout trusted Quality selector
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ steps.policy.outputs.sha }}
           path: trusted
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -57,8 +98,10 @@ jobs:
           node-version: '24'
       - name: Classify the exact PR or main-push change
         id: changed
+        working-directory: source
         env:
           EVENT_NAME: ${{ github.event_name }}
+          EXPECTED_POLICY: ${{ steps.policy.outputs.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
@@ -78,12 +121,44 @@ jobs:
           fi
           [[ "$base" =~ ^[0-9a-f]{40}$ && "$target" =~ ^[0-9a-f]{40}$ ]] || exit 1
           git diff --no-renames --name-only -z "$base" "$target" > "$RUNNER_TEMP/quality-changed-paths"
-          node trusted/scripts/ci/quality-scope.mjs "$RUNNER_TEMP/quality-changed-paths"
+          node ../trusted/scripts/ci/quality-scope.mjs "$RUNNER_TEMP/quality-changed-paths"
           node -e 'const fs=require("node:fs");const paths=fs.readFileSync(process.argv[1],"utf8").split("\0");const affected=paths.some(p=>p.startsWith("scripts/repository-analytics/")||p===".github/workflows/metrics-repository-analytics.yml"||p===".github/workflows/ci-quality.yml");fs.appendFileSync(process.env.GITHUB_OUTPUT,"analytics="+affected+"\n")' "$RUNNER_TEMP/quality-changed-paths"
+          policy="$(git -C ../trusted rev-parse --verify HEAD)"
+          [[ "$policy" == "$EXPECTED_POLICY" ]] || exit 1
+          printf 'base=%s\nhead=%s\npolicy=%s\n' "$base" "$target" "$policy" >> "$GITHUB_OUTPUT"
           echo "Full Gate applicability was selected from the exact source diff"
+      - name: Compare atomic Gate plan with enforced Quality lanes
+        id: shadow
+        working-directory: trusted
+        env:
+          QUALITY_SCOPE: ${{ toJSON(steps.changed.outputs) }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f scripts/ci/quality-impact.mjs ]]; then
+            node scripts/ci/quality-impact.mjs shadow ../source "$RUNNER_TEMP/quality-impact.json"
+          else
+            # The initial policy PR cannot execute its own proposed planner.
+            node --input-type=module -e '
+              import {writeFileSync} from "node:fs";
+              const {base,head,policy}=JSON.parse(process.env.QUALITY_SCOPE);
+              const {GITHUB_REPOSITORY:repo,GITHUB_RUN_ID:runId,GITHUB_RUN_ATTEMPT:attempt,GITHUB_EVENT_NAME:event}=process.env;
+              writeFileSync(process.argv[1], JSON.stringify({schemaVersion:1,enforcement:"legacy",shadowStatus:"trusted-planner-unavailable",repo,event,base,head,policySha:policy,runId,attempt}));
+            ' "$RUNNER_TEMP/quality-impact.json"
+          fi
+      - name: Preserve exact-source Quality plan
+        if: ${{ !cancelled() && steps.shadow.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-impact-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality-impact.json
+          if-no-files-found: error
+          retention-days: 90
 
   instruction-check:
     needs: scope
+    env:
+      NESSION_GATE_RECEIPT_DIGEST: ${{ needs.scope.outputs.receipt_digest }}
     if: needs.scope.outputs.instruction == 'true'
     runs-on: ubuntu-24.04
     steps:
@@ -99,6 +174,8 @@ jobs:
 
   workflow-check:
     needs: scope
+    env:
+      NESSION_GATE_RECEIPT_DIGEST: ${{ needs.scope.outputs.receipt_digest }}
     if: needs.scope.outputs.workflow == 'true'
     runs-on: ubuntu-24.04
     steps:
@@ -115,7 +192,7 @@ jobs:
       - name: Validate changed Actions YAML and expressions with pinned actionlint
         shell: bash
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ needs.scope.outputs.base }}
           TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
@@ -123,10 +200,9 @@ jobs:
           # The source diff, not an arbitrary user-provided path, selects the
           # affected workflows. Existing unrelated workflow lint debt is not
           # silently turned into a new cross-repository deployment blocker.
-          mapfile -d '' -t changed < <(
-            git diff --no-renames --diff-filter=ACMR --name-only -z \
-              "$BASE_SHA" "$TARGET_SHA" -- '.github/workflows/'
-          )
+          git diff --no-renames --diff-filter=ACMR --name-only -z \
+            "$BASE_SHA" "$TARGET_SHA" -- '.github/workflows/' > "$RUNNER_TEMP/quality-workflows"
+          mapfile -d '' -t changed < "$RUNNER_TEMP/quality-workflows"
           workflows=()
           for file in "${changed[@]}"; do
             case "$file" in
@@ -156,6 +232,8 @@ jobs:
           node scripts/lib/agent/orchestration/controller-bug-dispatch-selftest.mjs
   rust-check:
     needs: scope
+    env:
+      NESSION_GATE_RECEIPT_DIGEST: ${{ needs.scope.outputs.receipt_digest }}
     if: needs.scope.outputs.rust == 'true'
     runs-on: ubuntu-24.04
     steps:
@@ -264,6 +342,8 @@ jobs:
 
   tooling-check:
     needs: scope
+    env:
+      NESSION_GATE_RECEIPT_DIGEST: ${{ needs.scope.outputs.receipt_digest }}
     if: needs.scope.outputs.tooling == 'true'
     runs-on: ubuntu-24.04
     steps:
@@ -322,6 +402,8 @@ jobs:
 
   web-tests:
     needs: scope
+    env:
+      NESSION_GATE_RECEIPT_DIGEST: ${{ needs.scope.outputs.receipt_digest }}
     if: needs.scope.outputs.web == 'true'
     runs-on: ubuntu-24.04
     steps:

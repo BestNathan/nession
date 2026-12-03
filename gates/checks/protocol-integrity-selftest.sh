@@ -11,6 +11,13 @@ GATE_SUCCESS='the protocol checker rejects every known protocol violation fixtur
 GATE_FAILURE='the protocol checker stopped catching a rule it claims to enforce'
 GATE_REPAIR='fix scripts/protocol-gate.mjs/selftest; do not weaken the protocol invariant'
 GATE_OWNER='scripts/protocol-gate.mjs + scripts/protocol-gate-selftest.sh'
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=(
+  'scripts/protocol-gate-selftest.sh'
+  'scripts/protocol-gate.mjs'
+  'crates/nession-client/src/wire.rs'
+)
+GATE_REQUIRES=('node')
 
 gate_check() {
   gate_require_command node "Install Node.js and rerun the gate." || return $?

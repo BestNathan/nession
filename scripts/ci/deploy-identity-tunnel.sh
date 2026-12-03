@@ -145,7 +145,8 @@ start() {
   fail 'approved Kubernetes API tunnel unavailable (relay log suppressed)'
 }
 
-self_test() {
+# Run the cleanup trap while its private directory and child PIDs are in scope.
+self_test() (
   local temp owned unrelated stubborn exe born
   temp="$(mktemp -d)"
   RUNNER_TEMP="$temp"
@@ -220,7 +221,7 @@ self_test() {
   fake_error=0
   kill "$unrelated" 2>/dev/null || true
   echo 'Deploy / Identity tunnel: live child TERM/KILL timeout, forged/replayed PID, fail-closed alias inspection, owned cleanup and idempotency passed'
-}
+)
 
 [[ "${1:-}" == 'self-test' ]] || [[ -n "${RUNNER_TEMP:-}" ]] ||
   { fail 'RUNNER_TEMP is required'; exit 1; }
