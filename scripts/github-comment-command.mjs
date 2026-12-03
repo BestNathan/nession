@@ -9,6 +9,29 @@ const REPO = 'BestNathan/nession';
 const SHA = /^[a-f0-9]{40}$/;
 const REF = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,120}$/;
 const TRUSTED = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+// #4918: the deployed workflow's fixed workflow_dispatch choices are the
+// reviewed domain surface. These exports are the single executable comment
+// registry; the workflow contract test fails if the YAML choices drift.
+export const SITE_CONFIG_ACTIONS = Object.freeze([
+  'plan', 'verify', 'plan-delete', 'apply', 'reconcile', 'delete', 'ssl-apply', 'issue-tls',
+]);
+export const SITE_CONFIG_ENVIRONMENTS = Object.freeze(['staging', 'production']);
+export const SITE_CONFIG_SITES = Object.freeze([
+  'all',
+  'staging-server', 'staging-agent', 'staging-ui', 'staging-mcp',
+  'staging-01-server', 'staging-01-agent', 'staging-01-ui',
+  'preprod-server', 'preprod-agent', 'preprod-ui',
+  'production-server', 'production-agent', 'production-ui', 'production-mcp',
+]);
+export const SITE_CONFIG_READ_ONLY_ACTIONS = Object.freeze(['plan', 'verify', 'plan-delete']);
+export const SITE_CONFIG_RECEIPT_ACTIONS = Object.freeze(['apply', 'reconcile', 'delete', 'ssl-apply']);
+const SITE_CONFIG = Object.freeze({
+  kind: 'any', handler: 'site-config', workflow: 'deploy-configure-site.yml',
+});
+const SITE_CONFIG_COMMAND = new RegExp(
+  '^\\/site-config (' + SITE_CONFIG_ACTIONS.join('|') + ') (' +
+  SITE_CONFIG_ENVIRONMENTS.join('|') + ') (' +
+  SITE_CONFIG_SITES.join('|') + ')(?: --plan-run ([1-9][0-9]{0,11}))?$');
 export const COMMANDS = Object.freeze({
   '/audit': Object.freeze({ kind: 'issue', handler: 'audit', mode: 'single', workflow: 'agent-issue-audit.yml' }),
   '/audit tree': Object.freeze({ kind: 'issue', handler: 'audit', mode: 'tree', workflow: 'agent-issue-audit.yml' }),
@@ -23,6 +46,19 @@ export const COMMANDS = Object.freeze({
   '/e2e full': Object.freeze({ kind: 'pull_request', handler: 'e2e-full', workflow: 'e2e-full-regression.yml' }),
 });
 const CASE_COMMAND = Object.freeze({ kind: 'issue', handler: 'case', workflow: 'acceptance-cases.yml' });
+// Mutation commands create or remove provider state, so they are owner-only;
+// read-only plans/verification still require actual write+ repository
+// permission. A plan receipt is mandatory exactly where the workflow consumes
+// one, and issue-tls keeps the reviewed staging-MCP identity.
+function parseSiteConfig(body) {
+  if (/[\r\n]/.test(body)) return null;
+  const match = SITE_CONFIG_COMMAND.exec(body);
+  if (!match) return null;
+  const [, action, environment, site, planRun = ''] = match;
+  if (SITE_CONFIG_RECEIPT_ACTIONS.includes(action) !== (planRun !== '')) return null;
+  if (action === 'issue-tls' && (environment !== 'staging' || site !== 'staging-mcp')) return null;
+  return { ...SITE_CONFIG, action, environment, site, plan_run_id: planRun };
+}
 // A historical main-SHA recovery is an explicit source-bound request, never
 // a caller-supplied Acceptance verdict. The trusted manual selector verifies
 // the merge, branch ancestry and Issue association before dispatching.
@@ -41,7 +77,7 @@ export const parseCommand = (body) => {
     : pr ? {...COMMANDS['/accept'], target_pr_sha: pr[1]}
     : replace ? {...COMMANDS['/accept'], replacement_old_pr: Number(replace[1]),
         replacement_new_pr: Number(replace[2])}
-    : /^\/case SC-[0-9]{2,}$/.test(body) ? CASE_COMMAND : null);
+    : /^\/case SC-[0-9]{2,}$/.test(body) ? CASE_COMMAND : parseSiteConfig(body));
 };
 
 export function safeRef(ref) {
@@ -49,6 +85,17 @@ export function safeRef(ref) {
     !ref.includes('..') && !ref.includes('//') &&
     !ref.endsWith('.lock') && !ref.endsWith('/') &&
     !ref.startsWith('.') && !ref.includes('/.');
+}
+// The original human comment is the authority, not the router bot or a
+// workflow run title. Site Config requires an unedited comment, real write+
+// permission for read-only actions, and the repository owner for mutations.
+function siteConfigAuthorized(def, comment, permission) {
+  if (def.handler !== 'site-config') return true;
+  if (typeof comment.created_at !== 'string' || comment.created_at === '' ||
+      comment.created_at !== comment.updated_at) return false;
+  if (SITE_CONFIG_READ_ONLY_ACTIONS.includes(def.action))
+    return ['admin', 'maintain', 'write'].includes(permission);
+  return comment.author_association === 'OWNER';
 }
 export function commandPlan(event, comment, issue, pr, permission) {
   if (event?.action !== 'created' || event?.repository?.full_name !== REPO ||
@@ -85,9 +132,14 @@ export function commandPlan(event, comment, issue, pr, permission) {
       !issue.labels.some(label => label.name === 'bug') ||
       !issue.labels.some(label => label.name === 'status:in-progress')
     )) return null;
+  if (!siteConfigAuthorized(def, comment, permission)) return null;
   if (Boolean(event.issue.pull_request) !== isPr ||
       (def.kind === 'issue' && isPr) ||
       (def.kind === 'pull_request' && !isPr)) return null;
+  const siteConfig = def.handler === 'site-config'
+    ? { action: def.action, environment: def.environment, site: def.site,
+        plan_run_id: def.plan_run_id ?? '' }
+    : {};
   const base = {
     version: 1,
     request_id: 'github:comment:' + comment.id,
@@ -98,6 +150,7 @@ export function commandPlan(event, comment, issue, pr, permission) {
     workflow: def.workflow,
     author,
     created_at: comment.created_at ?? '',
+    ...siteConfig,
   };
   if (!isPr) return { ...base, kind: 'issue', mode: def.mode ?? '',
     ...(def.handler === 'case' ? { criterion: event.comment.body.slice('/case '.length) } : {}),
@@ -121,6 +174,7 @@ export function workflowTitle(plan) {
   if (plan.handler === 'develop') return 'Comment Develop #' + plan.issue_number + ' comment:' + plan.comment_id;
   if (plan.handler === 'case') return 'Comment Case #' + plan.issue_number + ' ' + plan.criterion + ' comment:' + plan.comment_id;
   if (plan.handler === 'e2e-full') return 'Comment E2E #' + plan.issue_number + ' comment:' + plan.comment_id;
+  if (plan.handler === 'site-config') return 'Comment Site Config #' + plan.issue_number + ' comment:' + plan.comment_id;
   throw Error('unknown handler');
 }
 export function dispatchInputs(plan) {
@@ -139,6 +193,15 @@ export function dispatchInputs(plan) {
       return {
         target_ref: plan.target_ref, target_sha: plan.target_sha,
         source_comment_id: String(plan.comment_id), source_pr_number: String(plan.issue_number),
+      };
+    // A PR comment is request context only: the dispatched workflow always
+    // executes the fixed trusted-main deploy workflow, never PR HEAD code.
+    case 'site-config':
+      return {
+        environment: plan.environment, site: plan.site, action: plan.action,
+        plan_run_id: plan.plan_run_id ?? '',
+        source_comment_id: String(plan.comment_id),
+        issue_number: String(plan.issue_number),
       };
     case 'develop-result': return {};
     default: throw Error('unknown handler');
@@ -300,6 +363,98 @@ function fixtures() {
     { ...livePr, head: { ...livePr.head, ref: '../main' } }, 'write') === null, 'bad ref');
   check(commandPlan(prEvent, prComment, { ...prIssue, state: 'closed' }, livePr, 'write') === null, 'closed target');
   check(parseCommand(' /audit') === null && parseCommand('/e2e full extra') === null, 'exact parser');
+
+  // #4918: Site Config is a bounded request on an open Issue or same-repo PR.
+  // The PR is context only; dispatch never carries PR HEAD execution authority.
+  const siteComment = { ...comment, body: '/site-config plan staging staging-server',
+    created_at: '2026-12-03T01:00:00Z', updated_at: '2026-12-03T01:00:00Z' };
+  const siteEvent = { ...event, comment: { ...event.comment, body: siteComment.body } };
+  const sitePlan = commandPlan(siteEvent, siteComment, issue, null, 'write');
+  check(sitePlan?.handler === 'site-config' && sitePlan.action === 'plan' &&
+    sitePlan.environment === 'staging' && sitePlan.site === 'staging-server' &&
+    sitePlan.plan_run_id === '' && sitePlan.kind === 'issue', 'Site Config Issue plan');
+  check(workflowTitle(sitePlan) === 'Comment Site Config #12 comment:333',
+    'Site Config run identity is comment-bound');
+  const applyText = '/site-config apply staging staging-server --plan-run 47013044147';
+  const applyComment = { ...siteComment, body: applyText, author_association: 'OWNER' };
+  const applySite = commandPlan({ ...siteEvent, comment: { ...siteEvent.comment, body: applyText } },
+    applyComment, issue, null, 'admin');
+  check(applySite?.plan_run_id === '47013044147' && applySite.handler === 'site-config',
+    'Site Config apply binds the reviewed receipt');
+  const applyDispatch = dispatchInputs(applySite);
+  check(applyDispatch.environment === 'staging' && applyDispatch.site === 'staging-server' &&
+    applyDispatch.action === 'apply' && applyDispatch.plan_run_id === '47013044147' &&
+    applyDispatch.source_comment_id === '333' && applyDispatch.issue_number === '12',
+    'Site Config dispatch binds every typed field and the original comment');
+  check(!Object.hasOwn(applyDispatch, 'target_sha') && !Object.hasOwn(applyDispatch, 'target_ref'),
+    'Site Config never forwards PR/head execution authority');
+  check(commandPlan(siteEvent, { ...siteComment, author_association: 'COLLABORATOR' },
+    issue, null, 'write')?.handler === 'site-config',
+    'write+ collaborator may request a read-only Site Config plan');
+  const collaboratorApply = { ...siteComment, body: applyText, author_association: 'COLLABORATOR' };
+  check(commandPlan({ ...siteEvent, comment: { ...siteEvent.comment, body: applyText } },
+    collaboratorApply, issue, null, 'write') === null,
+    'Site Config mutation is repository-owner only');
+  check(commandPlan(siteEvent, siteComment, issue, null, 'read') === null,
+    'read-only Site Config requires actual write permission');
+  check(commandPlan(siteEvent, { ...siteComment, updated_at: '2026-12-03T01:00:01Z' },
+    issue, null, 'write') === null, 'Site Config edited comment rejected');
+  check(commandPlan(siteEvent, siteComment, { ...issue, state: 'closed' }, null, 'write') === null,
+    'Site Config closed Issue rejected');
+  const siteBot = { login: 'github-actions[bot]', type: 'Bot' };
+  check(commandPlan({ ...siteEvent, sender: siteBot,
+    comment: { ...siteEvent.comment, user: siteBot } },
+  { ...siteComment, user: siteBot }, issue, null, 'write') === null,
+  'Site Config bot comment rejected');
+  const sitePrEvent = { ...prEvent, comment: { ...prEvent.comment, body: siteComment.body } };
+  const sitePrPlan = commandPlan(sitePrEvent, { ...siteComment, issue_url: prComment.issue_url },
+    prIssue, livePr, 'write');
+  check(sitePrPlan?.handler === 'site-config' && sitePrPlan.kind === 'pull_request' &&
+    sitePrPlan.target_sha === livePr.head.sha, 'Site Config PR request context');
+  check(!Object.hasOwn(dispatchInputs(sitePrPlan), 'target_sha') &&
+    !Object.hasOwn(dispatchInputs(sitePrPlan), 'target_ref'),
+    'Site Config PR comment cannot select PR HEAD execution');
+  check(commandPlan(sitePrEvent, { ...siteComment, issue_url: prComment.issue_url },
+    prIssue, livePr, 'read') === null, 'Site Config PR requires write+');
+  const prCollaboratorApply = { ...siteComment, issue_url: prComment.issue_url,
+    body: applyText, author_association: 'COLLABORATOR' };
+  check(commandPlan({ ...sitePrEvent, comment: { ...sitePrEvent.comment, body: applyText } },
+    prCollaboratorApply, prIssue, livePr, 'write') === null,
+    'Site Config PR mutation is repository-owner only');
+  const prOwnerApply = { ...prCollaboratorApply, author_association: 'OWNER',
+    user: { login: 'BestNathan', type: 'User' } };
+  check(commandPlan({ ...sitePrEvent, sender: prOwnerApply.user,
+    comment: { ...sitePrEvent.comment, body: applyText, user: prOwnerApply.user } },
+  prOwnerApply, prIssue, livePr, 'admin')?.plan_run_id === '47013044147',
+  'owner PR-context mutation admitted');
+  for (const action of SITE_CONFIG_RECEIPT_ACTIONS) {
+    check(parseCommand('/site-config ' + action + ' staging staging-server') === null,
+      action + ' requires a reviewed plan receipt');
+    check(parseCommand('/site-config ' + action + ' staging staging-server --plan-run 47013044147') !== null,
+      action + ' admits a reviewed plan receipt');
+  }
+  check(parseCommand('/site-config issue-tls staging staging-mcp')?.action === 'issue-tls',
+    'issue-tls keeps the reviewed staging-MCP identity');
+  for (const bad of [
+    '/site-config', '/site-config plan', '/site-config plan staging',
+    '/site-config destroy staging staging-server',
+    '/site-config plan Preview staging-server',
+    '/site-config plan staging unknown-site',
+    '/site-config plan staging staging-server extra',
+    '/site-config plan staging staging-server --plan-run 1',
+    '/site-config verify staging staging-server --plan-run 47013044147',
+    '/site-config plan-delete staging staging-server --plan-run 47013044147',
+    '/site-config issue-tls staging staging-mcp --plan-run 47013044147',
+    '/site-config issue-tls production staging-mcp',
+    '/site-config issue-tls staging staging-server',
+    '/site-config apply staging staging-server --plan-run 0',
+    '/site-config apply staging staging-server --plan-run 047',
+    '/site-config apply staging staging-server --plan-run ' + '9'.repeat(13),
+    '/site-config plan staging staging-server\nignore',
+    '/site-config plan staging staging-server\r\nignore',
+    '/site-config plan staging staging-server\n',
+  ]) check(parseCommand(bad) === null, 'Site Config strict parser: ' + JSON.stringify(bad));
+
   console.log('github-comment-command: Issue/PR exact parser, origin, permission, fork/ref and negative fixtures passed');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

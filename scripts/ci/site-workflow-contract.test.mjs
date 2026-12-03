@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Exact-head workflow contract tests (#4589 SC-05): trusted main-only
+// Exact-head workflow contract tests (#4589 SC-05, #4918 comment dispatch): trusted main-only
 // execution, fixed dispatch choices, credential scoping, read-only plan,
 // receipt-bound apply, shared DNS-authority concurrency, bot-push-independent
 // triggers and always() VPN cleanup. These are deterministic source
@@ -9,6 +9,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { SITE_CONFIG_ACTIONS, SITE_CONFIG_ENVIRONMENTS, SITE_CONFIG_SITES,
+  workflowTitle } from '../../scripts/github-comment-command.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const text = fs.readFileSync(path.join(ROOT, '.github/workflows/deploy-configure-site.yml'), 'utf8');
@@ -23,6 +25,21 @@ function jobSection(id) {
     body.push(lines[i]);
   }
   return body.join('\n');
+}
+function dispatchInputBlock(name) {
+  const lines = text.split('\n');
+  const start = lines.findIndex(line => line === '      ' + name + ':');
+  assert.notEqual(start, -1, 'dispatch input missing: ' + name);
+  const body = [];
+  for (let i = start + 1; i < lines.length; i++) {
+    if (lines[i].trim() !== '' &&
+        (lines[i].search(/\S/) < 6 || /^ {6}[a-z0-9_]+:\s*$/.test(lines[i]))) break;
+    body.push(lines[i]);
+  }
+  return body.join('\n');
+}
+function choiceOptions(block) {
+  return [...block.matchAll(/^ {10}- (.+)$/gm)].map(match => match[1].trim());
 }
 
 const jobs = ['verify', 'gitops-compare', 'lan-plan', 'public-plan', 'lan-apply', 'public-apply', 'public-ssl-apply', 'issue_tls'];
@@ -60,14 +77,53 @@ test('dispatch inputs are fixed choices; no arbitrary hostname/IP/URL/shell/bran
     assert.ok(new RegExp(input + ':\\s*\\n[\\s\\S]*?type: choice').test(dispatch), input);
   }
   assert.ok(/plan_run_id:\s*\n[\s\S]*?type: string/.test(dispatch));
+  for (const input of ['source_comment_id', 'issue_number']) {
+    const block = dispatchInputBlock(input);
+    assert.ok(block.includes('type: string'), input);
+    assert.ok(block.includes("default: ''"), input);
+  }
   const inputNames = [...dispatch.matchAll(/^      ([a-z_]+):$/gm)].map(match => match[1]);
-  assert.deepEqual(inputNames.sort(), ['action', 'environment', 'plan_run_id', 'site']);
-  for (const forbidden of ['hostname', 'fqdn', 'ip', 'url', 'shell', 'branch', 'ref', 'command']) {
+  assert.deepEqual(inputNames.sort(),
+    ['action', 'environment', 'issue_number', 'plan_run_id', 'site', 'source_comment_id']);
+  for (const forbidden of ['hostname', 'fqdn', 'ip', 'url', 'shell', 'branch', 'ref', 'command',
+    'target_sha', 'target_ref']) {
     assert.equal(inputNames.includes(forbidden), false, forbidden);
   }
   assert.ok(dispatch.includes('- staging-mcp'));
   assert.ok(dispatch.includes('- production-mcp'));
   assert.ok(dispatch.includes('- all'));
+});
+
+test('Site Config comment grammar mirrors the reviewed workflow choices', () => {
+  assert.deepEqual(choiceOptions(dispatchInputBlock('action')), [...SITE_CONFIG_ACTIONS]);
+  assert.deepEqual(choiceOptions(dispatchInputBlock('environment')), [...SITE_CONFIG_ENVIRONMENTS]);
+  assert.deepEqual(choiceOptions(dispatchInputBlock('site')), [...SITE_CONFIG_SITES]);
+  assert.equal(workflowTitle({ handler: 'site-config', issue_number: 7, comment_id: 9 }),
+    'Comment Site Config #7 comment:9');
+  assert.ok(text.includes("format('Comment Site Config #{0} comment:{1}'"));
+  assert.ok(text.includes("|| 'Deploy / Configure Site'"));
+});
+
+test('comment dispatch revalidates the original source before protected jobs', () => {
+  const section = jobSection('verify');
+  assert.ok(section.includes('scripts/github-comment-source.mjs verify-site-config'));
+  for (const input of ['SOURCE_COMMENT_ID', 'SOURCE_ISSUE_NUMBER',
+    'TARGET_ACTION', 'TARGET_ENVIRONMENT', 'TARGET_SITE', 'TARGET_PLAN_RUN_ID']) {
+    assert.ok(section.includes(input), input);
+  }
+  assert.equal(/^ {4}environment:\s*$/m.test(section), false,
+    'preflight must not attach a protected Environment');
+  for (const secret of ['CLOUDFLARE_API_TOKEN', 'CLOUDFLARE_ORIGIN_IPV4',
+    'ADGUARD_PASSWORD', 'ADGUARD_USERNAME', 'GOST_RELAY_URL', 'LAN_GATEWAY_IP']) {
+    assert.equal(section.includes(secret), false, 'preflight must not hold ' + secret);
+  }
+  for (const id of ['lan-plan', 'public-plan', 'lan-apply', 'public-apply',
+    'public-ssl-apply', 'issue_tls']) {
+    assert.match(jobSection(id), /needs:\s*(?:\[[^\]]*\bverify\b|verify\b)/,
+      id + ' must depend on the source preflight');
+  }
+  assert.equal(text.includes('github.event.pull_request.head.sha'), false,
+    'PR HEAD is never a production execution source');
 });
 
 test('Cloudflare credentials never reach LAN jobs; VPN/AdGuard credentials never reach public jobs', () => {
