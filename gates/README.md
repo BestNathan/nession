@@ -189,3 +189,16 @@ and run a new comparison against the current baseline. Record the dispatch
 SHA, candidate SHA, run and attempt with the review. This static comparison
 supplies evidence for review. Activation also requires execution evidence and
 an authorized transaction for the same candidate and baseline.
+
+The repository owner can record a review using **CI / Quality Policy Review**
+on protected `main`. Complete the preflight at that revision and inspect the
+proposal before submitting the review. The input is a JSON object with
+`operation` (`activate`, `recover` or `rollback`), `control` (dispatch SHA),
+`active` (expected current policy), `policy` (candidate commit), `source`
+(exact source to qualify), `manifest` (candidate manifest digest),
+`preflightRun` and `preflightAttempt` (both decimal strings).
+Record the review run and attempt with the proposed transaction. The job
+re-reads the archived comparison, authenticates the dispatch owner and
+publishes the sealed review for consumption. Applying the transaction
+requires a separate execution qualification and comparison of the expected
+active revision with the live registry.

@@ -12,7 +12,8 @@ import {authenticatePolicy, only, workflowSources} from './quality-attempt.mjs';
 import {verifyCompletedAttempt} from '../ci/quality-atomic-receipts.mjs';
 import {verifyJobArtifact} from '../ci/quality-impact-receipts.mjs';
 
-function readPlan(artifact) {
+export function readQualityArtifact(artifact,filename) {
+  assert.ok(['quality-impact.json','quality-preflight.json'].includes(filename),'unsupported Quality artifact');
   const zip = execFileSync('gh',['api','repos/BestNathan/nession/actions/artifacts/'+artifact.id+'/zip'],
     {maxBuffer:1024*1024,timeout:30000,stdio:['ignore','pipe','pipe']});
   assert.equal('sha256:' + createHash('sha256').update(zip).digest('hex'), artifact.digest);
@@ -21,8 +22,8 @@ function readPlan(artifact) {
     const file = path.join(dir,'plan.zip');
     fs.writeFileSync(file,zip,{mode:0o600});
     const limits = {encoding:'utf8',maxBuffer:1024*1024,timeout:15000};
-    assert.equal(execFileSync('unzip',['-Z1',file],limits).trimEnd(),'quality-impact.json');
-    return JSON.parse(execFileSync('unzip',['-p',file,'quality-impact.json'],limits));
+    assert.equal(execFileSync('unzip',['-Z1',file],limits).trimEnd(),filename);
+    return JSON.parse(execFileSync('unzip',['-p',file,filename],limits));
   } finally {
     fs.rmSync(dir,{recursive:true,force:true});
   }
@@ -47,7 +48,7 @@ export function verifyHistoricalSource({prNumber,head,base},repository,pr,run,me
   }
 }
 
-export async function collectQualityHistory({repository,sha,get,binding}, loadPlan = readPlan) {
+export async function collectQualityHistory({repository,sha,get,binding}, loadPlan = artifact=>readQualityArtifact(artifact,'quality-impact.json')) {
   assert.equal(repository,'BestNathan/nession');
   const {head,base,policySha,runId,attempt,reportDigest,prNumber} = binding.observation;
   const api = resource => get('/repos/'+repository+'/'+resource);
