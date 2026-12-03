@@ -100,6 +100,23 @@ expectClean('scripts/evidence/codecs.mjs', `
   export const codecs = { historical: () => collectHistorical({}) };
 `);
 
+expectClean('scripts/evidence/providers/repository-analytics.mjs', `
+  import {
+    collectRepositoryAnalyticsPublication,
+    repositoryAnalyticsPublicationEvidence,
+  } from '../../repository-analytics-acceptance-evidence.mjs';
+  export function createAnalytics() {
+    return {
+      id: 'store.records',
+      supports(query) { return query.stage === 'post-merge'; },
+      async collect(query, reader) {
+        const receipt = await collectRepositoryAnalyticsPublication({ query, reader });
+        return repositoryAnalyticsPublicationEvidence(query, reader, receipt);
+      },
+    };
+  }
+`);
+
 expectClean('scripts/evidence/providers/pages.mjs', `
   import { validPagesMigrationReceipt } from '../acceptance-pr-pages-migration-evidence.mjs';
   export function createPages() {
@@ -179,6 +196,11 @@ expectRule('scripts/evidence/providers/issue-2917.mjs', `
 expectRule('scripts/evidence/providers/new-helper.mjs', `
   import { getNewSpecialEvidence } from '../../acceptance-new-feature.mjs';
   export const collect = getNewSpecialEvidence;
+`, 'provider-dependency');
+
+expectRule('scripts/evidence/providers/raw-records.mjs', `
+  import { validateStoredRecord } from '../../repository-analytics/record.mjs';
+  export const collect = validateStoredRecord;
 `, 'provider-dependency');
 
 expectRule('scripts/evidence/providers/wrapped-codec.mjs', `
