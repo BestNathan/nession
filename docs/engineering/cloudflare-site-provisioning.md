@@ -233,6 +233,49 @@ completion). A stale plan fails closed. Partial provider failure is observable
 per site; successful independent changes are never automatically undone, and
 AdGuard failure is not hidden by Cloudflare success.
 
+### Issue/PR comment dispatch (#4918)
+
+`Automation / Comment Router` is the only ordinary human comment entrypoint.
+An open native Issue or same-repository open PR Conversation comment may use
+exactly:
+
+```text
+/site-config <action> <environment> <site> [--plan-run <numeric-id>]
+```
+
+Examples: `/site-config plan staging staging-server`,
+`/site-config verify staging all`, and
+`/site-config apply staging staging-server --plan-run 47013044147`. Action,
+environment and site IDs are the fixed workflow choices above; no arbitrary
+hostname, IP, URL, ref, branch or shell text is accepted. A plan receipt is
+mandatory exactly for `apply`/`reconcile`/`delete`/`ssl-apply` and rejected for
+read-only actions. `issue-tls` remains limited to `staging` + `staging-mcp`.
+
+Read-only `plan`/`verify`/`plan-delete` require actual repository write+
+permission. `apply`/`reconcile`/`delete`/`ssl-apply`/`issue-tls` are
+conservatively restricted to the repository owner. The comment must be an
+unedited top-level human comment; bots, edited/deleted/foreign comments, fork
+PRs, closed targets and stale dispatches fail closed. A PR is request context
+only: this workflow always executes trusted `main`, never PR HEAD code, and
+never receives PR SHA/ref execution authority.
+
+The Router dispatches this workflow on `main` with only the original
+`source_comment_id`, `issue_number`, and typed action/environment/site/plan-run
+inputs, under a unique `Comment Site Config #<issue> comment:<id>` Run title.
+The `verify` job has no Environment or provider credential and independently
+re-fetches the original comment, re-authenticates its author/permission and
+matches every typed input before any protected plan/apply job runs. A bot actor
+or Run title is never trusted as proof. Manual, push and scheduled triggers are
+unchanged; a bot manual dispatch without an original comment is rejected.
+Existing Environment protection, approvals and plan-receipt authentication are
+never bypassed. No new executor, credential, DNS/TLS provider behavior,
+Evidence provider or Acceptance protocol is introduced.
+
+Activation proof is two authorized real read-only staging comment requests (one
+open Issue, one same-repository PR), each dispatching exactly one trusted-main
+Run whose source validation succeeds and whose receipts are visible. It runs no
+`apply`, DNS write, production mutation or certificate issuance.
+
 ### Read-only SSL/ruleset readback (#4719)
 
 The read-only `public-plan` job also runs
