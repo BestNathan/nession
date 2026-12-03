@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "0c1a1d94cb167e60e7fef518cd1839a582881ce4",
+  "run_id": 47048804922,
+  "run_attempt": 1,
+  "plan_digest": "a994e444160cece80e15582b3425af4753f4dd53bd56a4dc1c193fdd75a10471",
+  "artifact_digest": "sha256:b5d50128edbfe87f9afdd6b74401e2489a3aff9102e752994fb24be195a20d13",
+  "results": [
+    {
+      "id": "pages-overview",
+      "result": "Pass",
+      "discovered": 7,
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 74
+    },
+    {
+      "id": "pages-repository-analytics",
+      "result": "Pass",
+      "discovered": 2,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 22
+    }
+  ]
+}
