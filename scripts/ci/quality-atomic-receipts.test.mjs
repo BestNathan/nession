@@ -181,3 +181,47 @@ test('a grouped receipt proves its exact positive steps; unplanned conditional s
   group.steps[2].conclusion='skipped';
   assert.throws(()=>verifyMatrix(f),/wrong Gate set/);
 });
+
+test('typed Web Acceptance requires every Gate in its executed group on the authenticated attempt', async() => {
+  const {attestPrWebQuality,validWebQualityReceipt}=await import('../acceptance-pr-web-quality-receipt.mjs');
+  const required=['design-system-full','web-eslint','web-typecheck','web-test-unit','web-test-integration'];
+  for (const ids of [required,required.slice(0,-1)]) {
+    const f=fixture(ids);
+    const repo='BestNathan/nession';
+    Object.assign(f.expected,{repo});
+    Object.assign(f.run,{name:'CI / Quality Gate',status:'completed',conclusion:'success',
+      repository:{full_name:repo},head_repository:{full_name:repo},
+      pull_requests:[{head:{sha:f.report.head},base:{sha:f.report.policySha}}]});
+    const step=name=>({...f.jobs[0].steps[0],name});
+    f.jobs[0].steps.unshift(step('Bind protected Quality policy ['+f.report.policySha+']'));
+    f.jobs.find(job=>job.name==='web-check').steps=[step('Enforce applicable Quality results at the stable check name')];
+    f.jobs.push({...f.jobs[0],id:1100,name:'web-tests',steps:[step('Confirm selected Web Gate outcomes')]});
+    const {read}=sourceReads(f);
+    const route='/repos/'+repo+'/actions/runs/100/attempts/2/jobs?per_page=100';
+    const request=url=>url===route ? {total_count:f.jobs.length,jobs:f.jobs} :
+      read(repo,url.slice(('/repos/'+repo+'/').length));
+    const jobs=await readQualityAttemptJobs(request,f.run,route);
+    const result=attestPrWebQuality(f.report.head,{workflow_runs:[f.run]},jobs);
+    if (ids.length===required.length) {
+      assert.equal(result.status,'pass',result.reason);
+      assert.ok(validWebQualityReceipt(result.receipt,f.report.head));
+      assert.equal(result.receipt.kind,'pr_web_quality_execution_v2');
+      assert.ok(!validWebQualityReceipt({...result.receipt,gate_jobs:result.receipt.gate_jobs.slice(1)},f.report.head));
+    } else {
+      assert.equal(result.status,'pending');
+    }
+  }
+});
+
+test('removing all atomic markers cannot select v1 after the protected event base activated', () => {
+  const f = fixture();
+  const jobs = [f.jobs[0]];
+  jobs[0].steps = [{name:'Legacy Quality',status:'completed',conclusion:'success'}];
+  f.run.pull_requests = [{head:{sha:f.run.head_sha},base:{ref:'main',sha:f.report.policySha}}];
+  const historical = {truncated:false,tree:[]};
+  const active = {truncated:false,tree:[['scripts','tree'],['ci','tree'],['quality-plan.mjs','blob']]
+    .map(([path,type])=>({path,type,sha:id('e')}))};
+  const read = tree => url => url === '/jobs' ? {total_count:1,jobs} : tree;
+  assert.throws(()=>readQualityAttemptJobs(read(active),f.run,'/jobs'),/no authenticated atomic receipts/);
+  assert.equal(readQualityAttemptJobs(read(historical),f.run,'/jobs').jobs.length,1);
+});

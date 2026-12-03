@@ -8,7 +8,7 @@ import {qualityProfiles} from './quality-scope.mjs';
 
 const root=fileURLToPath(new URL('../../',import.meta.url));
 const workflow=new URL('../../.github/workflows/ci-quality.yml',import.meta.url);
-const light=new Set(['bash','git','jq','linux','node','npm','python3']);
+const light=new Set(['bash','curl','git','jq','linux','node','npm','python3']);
 const begin='      # BEGIN generated isolated Gate steps\n';
 const end='      # END generated isolated Gate steps';
 const idPattern=/^[a-z0-9]+(?:-[a-z0-9]+)*$/;
@@ -32,8 +32,8 @@ export function approvedGroupSteps(text=fs.readFileSync(workflow,'utf8')) {
   return new Set(ids);
 }
 
-export function scheduleGateJobs(groups,registered) {
-  const approved=approvedGroupSteps(), include=[];
+export function scheduleGateJobs(groups,registered,approved=approvedGroupSteps()) {
+  const include=[];
   let number=0;
   for (const group of groups) {
     const remaining=[];

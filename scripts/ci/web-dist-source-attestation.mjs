@@ -129,6 +129,13 @@ function selfTest() {
     ...jobs.jobs[0], id:40+index, name,
     steps: steps.map(step => ({name:step, status:'completed', conclusion:'success'})),
   }));
+  const gate = 'web-typecheck';
+  activeJobs.push({...jobs.jobs[0], id:60, name:'Gate ' + gate + ' [' + digest + ']',
+    steps:['Verify required execution capabilities', 'Execute Gate ' + gate].map((name,i) => ({
+      name, number:i+1, status:'completed', conclusion:'success',
+      started_at:'2026-12-01T12:00:00Z', completed_at:'2026-12-01T12:01:00Z',
+    })),
+  });
   const active = {total_count:activeJobs.length, jobs:activeJobs};
   const route = '/repos/' + REPO + '/actions/runs/21/attempts/2/jobs?per_page=100';
   // Synthetic Git trees bind one main commit to the canonical producer files.
@@ -165,6 +172,10 @@ function selfTest() {
     assert.throws(() => verify(event,run,proven), 'missing atomic producer step ' + name);
     step.conclusion = 'success';
   }
+  const gateStep = activeJobs.at(-1).steps.at(-1);
+  gateStep.conclusion = 'skipped';
+  assert.throws(() => verify(event,run,proven), /empty planned Gate job/);
+  gateStep.conclusion = 'success';
   const many = [...jobs.jobs, ...Array.from({length:100}, (_,i) => ({...jobs.jobs[0], id:100+i, name:'Other '+i}))];
   assert.equal(verify(event, run, {total_count:many.length, jobs:many}).job_id, 43);
   assert.throws(() => verify(event, run, {total_count:many.length, jobs:many.slice(0,100)}), /incomplete job/);

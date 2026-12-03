@@ -9,7 +9,7 @@ case "${1:-}" in
     packages='git ca-certificates diffutils findutils grep sed gawk tar gzip'
     for cap in ${REQUIRED_CAPABILITIES:?}; do
       case "$cap" in
-        jq|python3) packages+=" $cap" ;;
+        curl|jq|python3) packages+=" $cap" ;;
         bash|git|linux|node|npm) ;;
         *) echo "unsupported lightweight capability: $cap" >&2; exit 2 ;;
       esac

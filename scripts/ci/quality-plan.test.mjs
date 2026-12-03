@@ -23,6 +23,9 @@ function fixture(t) {
   for(const name of ['checks','suites']) {
     fs.cpSync(path.join(root,'gates',name),path.join(trusted,'gates',name),{recursive:true});
   }
+  const workflow='.github/workflows/ci-quality.yml';
+  fs.mkdirSync(path.join(trusted,path.dirname(workflow)),{recursive:true});
+  fs.copyFileSync(path.join(root,workflow),path.join(trusted,workflow));
   git(trusted,'init','-q');
   const commit = dir=>{
     git(dir,'add','.');

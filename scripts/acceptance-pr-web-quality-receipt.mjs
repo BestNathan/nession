@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 // Trusted-main PR Acceptance proof boundary for explicitly required Web tests.
 // Model prose/test source is never evidence that a GitHub Quality Gate executed.
-import {readQualityAttemptJobs} from './evidence/quality-attempt.mjs';
+import {observedAtomicGateJobs,readQualityAttemptJobs} from './evidence/quality-attempt.mjs';
 import {completeAttemptJobs} from './evidence/reader.mjs';
 import assert from 'node:assert/strict';
-import {observedAtomicGateJobs} from './evidence/quality-attempt.mjs';
 import {readSuite} from '../gates/lib/catalog.mjs';
 import {fileURLToPath} from 'node:url';
 import { execFileSync } from 'node:child_process';

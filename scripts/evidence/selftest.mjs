@@ -129,6 +129,11 @@ function makeMockGithubRequest(routes) {
       const value = routes[apiPath];
       return typeof value === 'function' ? await value(apiPath) : value;
     }
+    if (apiPath.startsWith('/repos/'+REPO+'/actions/workflows/ci-quality.yml/runs?branch=main&event=push&')) {
+      return {workflow_runs:[{id:1,repository:{full_name:REPO},event:'push',head_branch:'main',
+        path:'.github/workflows/ci-quality.yml',created_at:'2026-01-01T00:00:00Z',head_sha:SHA_ANCESTOR}]};
+    }
+    if (apiPath === '/repos/'+REPO+'/git/trees/'+SHA_ANCESTOR) return {truncated:false,tree:[]};
     return { workflow_runs: [] };
   };
   fn.calls = calls;

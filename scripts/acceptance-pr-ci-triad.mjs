@@ -2,7 +2,8 @@
 // Trusted-main PR Acceptance readback for criteria explicitly requiring the
 // Quality + E2E + Case Smoke CI triad. GitHub observations are the only proof;
 // issue prose, an agent assertion and a green unrelated commit are not.
-import {readQualityAttemptJobs} from './evidence/quality-attempt.mjs';
+import {observedAtomicGateJobs,readQualityAttemptJobs} from './evidence/quality-attempt.mjs';
+import {attestPrWebQuality,attestPrToolingQuality,validWebQualityReceipt} from './acceptance-pr-web-quality-receipt.mjs';
 import {completeAttemptJobs,readAttemptJobs} from './evidence/reader.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
@@ -91,6 +92,20 @@ function attestCheck(spec, sha, observation) {
   if (!completeAttemptJobs(payload)) {
     return { status:'pending', reason:spec.key + ' exact-attempt jobs unavailable/incomplete' };
   }
+  if (spec.workflow==='ci-quality.yml') {
+    let atomic;
+    try { atomic=observedAtomicGateJobs(run,payload.jobs); }
+    catch (error) { return {status:'pending',reason:error.message}; }
+    if (atomic) {
+      const web=spec.key==='web_design';
+      const typed=(web ? attestPrWebQuality : attestPrToolingQuality)(sha,observation.runs,payload);
+      if (typed.status!=='pass') return typed;
+      const execution=typed.receipt;
+      return {status:'pass',check:{key:spec.key,workflow:spec.path,run_id:run.id,
+        run_attempt:run.run_attempt,job_id:web ? execution.web_tests_job_id : execution.tooling_job_id,
+        required_steps:execution.gate_jobs.map(g=>'Execute Gate '+g.id),execution}};
+    }
+  }
   const candidates = payload.jobs.filter(job => job?.name === spec.job);
   if (candidates.length !== 1) {
     return { status:'pending', reason:spec.key + ' expected job missing or ambiguous' };
@@ -137,6 +152,17 @@ export function validPrCiTriadReceipt(receipt, sha) {
       receipt.checks.length !== checksFor(receipt.variant === 'visual').length) return false;
   return checksFor(receipt.variant === 'visual').every(spec => {
     const items = receipt.checks.filter(x => x.key === spec.key);
+    if (items.length===1 && items[0].execution) {
+      const item=items[0], execution=item.execution;
+      if (spec.workflow!=='ci-quality.yml' || item.workflow!==spec.path || item.run_id!==execution.run_id ||
+          item.run_attempt!==execution.run_attempt || execution.result!=='success' || execution.head_sha!==sha ||
+          execution.repository!==REPO || !positive(execution.verifier_job_id) || !/^[0-9a-f]{64}$/.test(execution.plan_digest) ||
+          !Array.isArray(execution.gate_jobs) || !execution.gate_jobs.length ||
+          !execution.gate_jobs.every(g=>positive(g.jobId) && typeof g.id==='string') ||
+          JSON.stringify(item.required_steps)!==JSON.stringify(execution.gate_jobs.map(g=>'Execute Gate '+g.id))) return false;
+      return spec.key==='web_design' ? item.job_id===execution.web_tests_job_id && validWebQualityReceipt(execution,sha) :
+        spec.key==='quality' && execution.kind==='pr_tooling_quality_execution_v2' && item.job_id===execution.tooling_job_id;
+    }
     return items.length === 1 && items[0].workflow === spec.path &&
       positive(items[0].run_id) && positive(items[0].run_attempt) &&
       positive(items[0].job_id) &&
@@ -161,7 +187,7 @@ export function collectPrCiTriad(sha, request=githubJson, {visual=false}={}) {
       const runs = request('/repos/' + REPO + '/actions/workflows/' +
         spec.workflow + '/runs?' + query.toString());
       const selected = matchingRun(spec, sha, runs);
-      const readJobs = url => spec.key === 'quality' ? readQualityAttemptJobs(request,selected,url) :
+      const readJobs = url => spec.workflow === 'ci-quality.yml' ? readQualityAttemptJobs(request,selected,url) :
         readAttemptJobs(request,url);
       const jobs = selected && selected.status === 'completed' && selected.conclusion === 'success'
         ? readJobs('/repos/' + REPO + '/actions/runs/' + selected.id +

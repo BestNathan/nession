@@ -38,6 +38,15 @@ export function verifyMatrix({report, expected, run, jobs}) {
   assert.ok(['in_progress','completed'].includes(run.status), 'invalid attempt lifecycle');
   if (run.status === 'completed') assert.equal(run.conclusion, 'success', 'Quality attempt did not succeed');
   assert.equal(new Set(jobs.map(j => j.id)).size, jobs.length, 'duplicate GitHub job ID');
+  for (const job of jobs) {
+    assert.equal(job.run_id,run.id,'foreign attempt job');
+    assert.equal(job.run_attempt,run.run_attempt,'foreign attempt job');
+    assert.equal(job.head_sha,run.head_sha,'foreign attempt job');
+    if (!job.name.startsWith('Gate ')) {
+      assert.ok(!job.steps?.some(s=>s.name.startsWith('Execute Gate ') && s.conclusion === 'success'),
+        'Gate executed outside its planned job');
+    }
+  }
 
   const scope = only(jobs.filter(j => j.name === 'scope'), 'scope job');
   successfulJob(scope, run);
@@ -151,6 +160,7 @@ function main([command, file, ...rest]) {
   }
   assert.match(expected.runId,gitHubId);
   assert.match(expected.attempt,gitHubId);
+  assert.match(expected.repo,/^[a-zA-Z0-9-]+\/(?!\.{1,2}$)[a-zA-Z0-9_.-]+$/);
   const attempt = 'actions/runs/' + expected.runId + '/attempts/' + expected.attempt;
   const run = api(expected.repo,attempt);
   const {jobs} = readAttemptJobs(resource => api(expected.repo,resource), attempt+'/jobs?per_page=100');

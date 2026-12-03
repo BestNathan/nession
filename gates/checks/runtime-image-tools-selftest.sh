@@ -18,9 +18,10 @@ GATE_INPUTS=(
   'deploy/setup-nodesource.sh'
   '.github/workflows/release-staging.yml'
 )
-GATE_REQUIRES=('node')
+GATE_REQUIRES=('curl' 'node')
 
 gate_check() {
+  gate_require_command curl "Install curl to exercise the exact EROFS tarball source checks." || return $?
   gate_require_command node "Install Node.js to run the packaging guard self-test." || return $?
   gate_run_invariant node scripts/runtime-image-tools.mjs --self-test
 }

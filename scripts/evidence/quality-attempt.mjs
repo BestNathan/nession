@@ -63,7 +63,7 @@ function all(values, use) {
 // symlinks. Walk only the specific directories needed by the producer files.
 export function authenticatePolicy(expected, workflowShas, read) {
   const {repo, head, policySha} = expected;
-  assert.match(repo, /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/);
+  assert.match(repo, /^[A-Za-z0-9-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/);
   const sources = Array.isArray(workflowShas) ? workflowShas : [workflowShas];
   assert.ok(sources.length);
   for (const revision of [head,policySha,...sources]) assert.match(revision,sha);
@@ -127,10 +127,56 @@ function scopeIdentity(jobs) {
   return {scope,digest:sealedDigest[1],policySha:policy[1]};
 }
 
+// A source can remove every atomic job name. Ask the authenticated protected
+// event base which contract applies before interpreting markerless v1 jobs.
+// Historical runs sometimes lack the PR mapping. In that case use the latest
+// actual protected Main push run recorded before this run, not commit dates.
+function requireLegacyPolicy(request,run) {
+  const repo = run.repository?.full_name;
+  assert.match(repo,/^[A-Za-z0-9-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/);
+  assert.equal(run.path,workflow);
+  const get = resource => request('/repos/'+repo+'/'+resource);
+  const mapping = (run.pull_requests ?? []).filter(pr => pr.head?.sha === run.head_sha && pr.base?.ref === 'main');
+  function inspect(revision,parts) {
+    assert.match(revision,sha);
+    return then(get('git/trees/'+revision), tree => {
+      assert.equal(tree.truncated,false,'incomplete historical policy tree');
+      const [name,...rest] = parts;
+      const entries = tree.tree.filter(item=>item.path === name);
+      if (!entries.length) return;
+      const entry = only(entries,'historical policy '+name);
+      assert.ok(rest.length,'active Quality policy has no authenticated atomic receipts');
+      assert.equal(entry.type,'tree');
+      return inspect(entry.sha,rest);
+    });
+  }
+  let base;
+  if (run.event === 'push') {
+    assert.equal(run.head_branch,'main');
+    base = run.head_sha;
+  } else {
+    assert.equal(run.event,'pull_request');
+    if (mapping.length) {
+      base = only(mapping,'exact main PR base').base.sha;
+    } else {
+      assert.ok(Number.isFinite(Date.parse(run.created_at)),'historical run lacks creation time');
+      const query = new URLSearchParams({branch:'main',event:'push',created:'<='+run.created_at,per_page:'2'});
+      base = then(get('actions/workflows/ci-quality.yml/runs?'+query), history => {
+        const pushes = history.workflow_runs?.filter(item=>item.id < run.id && item.repository?.full_name === repo &&
+          item.event === 'push' && item.head_branch === 'main' && item.path === workflow &&
+          Date.parse(item.created_at) <= Date.parse(run.created_at));
+        assert.ok(pushes?.length,'protected historical Quality push unavailable');
+        return pushes[0].head_sha;
+      });
+    }
+  }
+  return then(base, revision => inspect(revision,['scripts','ci','quality-plan.mjs']));
+}
+
 export function readQualityAttemptJobs(request,run,firstUrl) {
   return then(readAttemptJobs(request,firstUrl), payload => {
     const identity = scopeIdentity(payload.jobs);
-    if (!identity) return payload;
+    if (!identity) return then(requireLegacyPolicy(request,run), () => payload);
     const repo = run.repository?.full_name;
     assert.equal(run.path,workflow);
     successfulJob(identity.scope,run);

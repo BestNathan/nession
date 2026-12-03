@@ -7,6 +7,7 @@ import {fileURLToPath} from 'node:url';
 import test from 'node:test';
 import {readSuite} from '../../gates/lib/catalog.mjs';
 import {qualityProfiles} from './quality-scope.mjs';
+import {approvedGroupSteps,scheduleGateJobs} from './quality-execution.mjs';
 import {digest} from '../../gates/lib/impact.mjs';
 import {comparePolicies, gateConsumers, inlineObligations, qualifyPlans, qualityShadow,workflow} from './quality-impact.mjs';
 import {verifyGateResults,verifyLegacyQuality} from './quality-impact-receipts.mjs';
@@ -33,6 +34,19 @@ test('the atomic candidate inventory includes every live CI suite and direct inv
   assert.ok(yaml.includes('working-directory: trusted'));
   assert.ok(yaml.includes('node scripts/ci/quality-plan.mjs ../source'));
   assert.ok(yaml.includes('quality-impact-${{ github.run_id }}-${{ github.run_attempt }}'));
+});
+
+test('bounded compatible groups reuse setup, qualify new Gates independently and reject altered static commands',() => {
+  const ids=[...approvedGroupSteps()].slice(0,25);
+  const planned=scheduleGateJobs([{os:'linux',requires:['node'],ids:[...ids,'new-gate']},
+    {os:'linux',requires:['cargo'],ids:['rust-coverage']}],new Set(ids));
+  const groups=planned.include.filter(row=>row.kind==='group');
+  assert.deepEqual(groups.map(group=>group.ids.length),[12,12]);
+  const singles=planned.include.filter(row=>row.kind==='gate');
+  assert.deepEqual(singles.map(job=>job.id).sort(),[ids.at(-1),'new-gate','rust-coverage'].sort());
+  assert.deepEqual(planned.include.flatMap(row=>row.ids).sort(),[...ids,'new-gate','rust-coverage'].sort());
+  assert.throws(()=>approvedGroupSteps(yaml.replace('run: trusted/scripts/ci/quality-lightweight.sh execute '+ids[0],
+    'run: echo fake-pass')),/unexpected static Gate command/);
 });
 
 test('a rerun reuses the first protected policy SHA and rejects missing or non-ancestor pins', t => {

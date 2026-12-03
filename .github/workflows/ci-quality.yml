@@ -284,7 +284,7 @@ jobs:
           set -euo pipefail
           for cap in $REQUIRED; do
             case "$cap" in
-              bash|cargo|git|jq|node|npm|python3|rustfmt|tmux|cargo-llvm-cov) command -v "$cap" >/dev/null ;;
+              bash|cargo|curl|git|jq|node|npm|python3|rustfmt|tmux|cargo-llvm-cov) command -v "$cap" >/dev/null ;;
               clippy) cargo clippy --version ;;
               web-deps) test -d web/node_modules ;;
               e2e-deps) test -d e2e/node_modules ;;
