@@ -29,6 +29,8 @@ import {
   scanEvidenceArchitecture,
 } from './architecture-rules.mjs';
 
+import {verifyHistoricalSource} from './quality-history.mjs';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const REPO = 'BestNathan/nession';
 const SHA = 'd2a53cd02ddeb470a389dcb31697873cff8a53a7';
@@ -372,7 +374,22 @@ for (const provider of registry.list()) {
 }
 const stats = ledgerDiagnostics();
 assert.equal(stats.baseline_inventory_rows, 19);
-assert.equal(stats.ledger_rows, 19 - 1 + stats.expanded_historical_issue_rows);
+// Closed PRs can lose the run mapping; every independent snapshot still has to agree.
+{
+  const pin = {prNumber: 7, head: SHA, base: SHA_OTHER};
+  const pr = {number: 7, base: {ref:'main',sha:SHA_OTHER,repo:{full_name:REPO}},
+    head: {ref:'fixture',sha:SHA,repo:{full_name:REPO}}, merge_commit_sha:'c'.repeat(40)};
+  const run = {conclusion:'success',pull_requests:[],head_branch:'fixture',head_repository:{full_name:REPO}};
+  const merge = {sha:pr.merge_commit_sha,parents:[{sha:SHA_OTHER},{sha:SHA}]};
+  verifyHistoricalSource(pin, REPO, pr, run, merge);
+  assert.throws(()=>verifyHistoricalSource(pin, REPO, pr, run, {...merge,parents:[{sha:SHA}]}));
+  assert.throws(()=>verifyHistoricalSource(pin, REPO, pr, {...run,head_branch:'other'}, merge));
+  assert.throws(()=>verifyHistoricalSource(pin, REPO, pr, {...run,pull_requests:undefined}, merge));
+  assert.throws(()=>verifyHistoricalSource({...pin,base:SHA}, REPO, pr, run, merge));
+}
+const qualityHistory = COLLECTOR_MIGRATION_LEDGER.filter(row => row.id === 'quality-attempt-history');
+assert.equal(qualityHistory.length, 1);
+assert.equal(stats.ledger_rows, 19 - 1 + stats.expanded_historical_issue_rows + qualityHistory.length);
 assert.equal(stats.expanded_historical_issue_rows, 50);
 assert.deepEqual(stats.grouped_issue_rows, []);
 const historicalRows = COLLECTOR_MIGRATION_LEDGER
