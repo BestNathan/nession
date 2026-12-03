@@ -1,6 +1,7 @@
-import {useState, type ReactElement} from 'react';
-import type {AnalyticsDay, RepositoryAnalytics} from '../../data/types.ts';
+import {useEffect,useState, type ReactElement} from 'react';
+import type {AnalyticsDay, RepositoryAnalytics, RepositoryAnalyticsIndex} from '../../data/types.ts';
 const fmt = (n: number | null | undefined) => typeof n === 'number' ? n.toLocaleString('en-US',{maximumFractionDigits:0}) : 'N/A';
+import {loadAnalyticsMonth} from './analytics-month.ts';
 import {Grid, Hint, Metric, Section} from '../../components/Primitives.tsx';
 
 type Dimension = 'language' | 'purpose' | 'module';
@@ -100,13 +101,24 @@ function Detail({day,dimension}:{day:AnalyticsDay;dimension:Dimension}):ReactEle
   </>;
 }
 
-export function RepositoryAnalyticsPanel({analytics}: {analytics: RepositoryAnalytics}): ReactElement {
+export function RepositoryAnalyticsPanel({analytics,index}: {analytics: RepositoryAnalytics;index?:RepositoryAnalyticsIndex}): ReactElement {
   const [dimension,setDimension]=useState<Dimension>('language');
   const [selected,setSelected]=useState('');
   const [period,setPeriod]=useState(30);
   const earliest=analytics.days[0]?.date ?? '';
   const latest=analytics.days.at(-1);
-  const day=analytics.days.find(d=>d.date===selected)??latest;
+  const summaryDay=analytics.days.find(d=>d.date===selected)??latest;
+  const month=summaryDay?.date.slice(0,7)??'';
+  const [loaded,setLoaded]=useState<{index:RepositoryAnalyticsIndex;month:string;days:AnalyticsDay[];error:boolean}|null>(null);
+  useEffect(()=>{
+    if(!index||!month)return;
+    const controller=new AbortController();
+    loadAnalyticsMonth(index,month,document.baseURI,controller.signal).then(days=>{if(!controller.signal.aborted)setLoaded({index,month,days,error:false});}).catch(()=>{if(!controller.signal.aborted)setLoaded({index,month,days:[],error:true});});
+    return ()=>controller.abort();
+  },[index,month]);
+  const matching=loaded?.index===index&&loaded?.month===month?loaded:null;
+  const day=index?matching?.days.find(d=>d.date===summaryDay?.date)??summaryDay:summaryDay;
+  const detailsReady=!index||Boolean(matching&&!matching.error&&matching.days.some(d=>d.date===day?.date));
   // Window is in calendar days, not number of observed records.
   const lastDate=latest?Date.parse(latest.date+'T00:00:00Z'):0;
   const byDate=new Map(analytics.days.map(d=>[d.date,d]));
@@ -125,8 +137,7 @@ export function RepositoryAnalyticsPanel({analytics}: {analytics: RepositoryAnal
           <option value="language">Language</option><option value="purpose">Purpose</option><option value="module">Module</option>
         </select></label>
       </div>
-      <DayMetrics day={day} dimension={dimension}/>
-      <Detail key={day.date} day={day} dimension={dimension}/>
+      {detailsReady?<><DayMetrics day={day} dimension={dimension}/><Detail key={day.date} day={day} dimension={dimension}/></>:<Hint>{matching?.error?'Daily detail unavailable: month digest or source verification failed.':'Loading verified monthly details…'}</Hint>}
       <Trend history={history}/>
       <div className="panel" style={{overflowX:'auto'}}>
         <h3>Daily physical change history</h3>

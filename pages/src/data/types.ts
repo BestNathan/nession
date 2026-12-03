@@ -81,8 +81,15 @@ export interface RepositoryAnalytics {
   days: AnalyticsDay[];
 }
 
+export interface RepositoryAnalyticsIndex {
+  schema_version:1;
+  summary:RepositoryAnalytics;
+  months:{month:string;sha256:string;bytes:number;count:number}[];
+}
+
 export interface RepositorySection {
   analytics?: RepositoryAnalytics;
+  analytics_index?:RepositoryAnalyticsIndex;
   available?: boolean;
   sha?: string | null;
   generated_at?: string | null;
