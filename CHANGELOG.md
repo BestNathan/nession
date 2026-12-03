@@ -1387,3 +1387,17 @@
 - Categories: architecture, erofs, images, server, storage, security, agent, workspace, sandbox, registry
 - Reason: Record #4887 shared per-Agent MountManager injection, Session-scoped temporary read-only EROFS mounts and usage observation (manual, Sandbox, capability), direct OCI/EROFS Registry pull into Library, and verified PR/staging Acceptance evidence (SC-01 Pass in run 46945112061; SC-02..SC-06 Pass in run 46966784801 at staging 7bdd8f77214ec9e1166245b73ef6e0dc77219321).
 - Source: https://github.com/BestNathan/nession/issues/4887
+
+## 2026-12-03T06:30:00Z | create | Repository analytics fact pipeline and daily metrics publication
+- Path: topics/engineering/repository-analytics-fact-pipeline-and-daily-metrics-publication.md
+- Topic: engineering
+- Categories: architecture, metrics, git, cache, pages, workflow
+- Reason: Record the #4867 Git-CAS physical/syntax/path fact pipeline, rebuildable SQLite cache, incremental stock plus first-parent flow, versioned daily records and the trusted main-only Metrics publication boundary
+- Source: https://github.com/BestNathan/nession/issues/4867
+
+## 2026-12-03T06:30:00Z | update | Nession public Pages source publication and orphan-branch signals
+- Path: topics/workflows/nession-public-pages-source-publication-and-orphan-branch-signals.md
+- Topic: workflows
+- Categories: delivery, knowledge, pages, security
+- Reason: Link the new repository analytics fact pipeline article so the daily Metrics records consumed by public Pages are discoverable from the publication owner
+- Source: https://github.com/BestNathan/nession/issues/4867

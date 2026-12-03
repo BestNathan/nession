@@ -302,6 +302,21 @@
         "updated_at": "2026-12-02T15:29:39Z"
       },
       {
+        "title": "Repository analytics fact pipeline and daily metrics publication",
+        "description": "Git-CAS physical/syntax/path facts, a rebuildable SQLite cache, incremental stock plus first-parent flow, versioned daily records and the trusted main-only Metrics publication boundary",
+        "path": "topics/engineering/repository-analytics-fact-pipeline-and-daily-metrics-publication.md",
+        "status": "candidate",
+        "categories": [
+          "architecture",
+          "metrics",
+          "git",
+          "cache",
+          "pages",
+          "workflow"
+        ],
+        "updated_at": "2026-12-03T06:30:00Z"
+      },
+      {
         "title": "Session Activity ownership",
         "description": "Capability-reported Session work (working/idle/unknown plus orthogonal input_required), semantic Pane ownership and generation fencing, the Shell and Claude providers, and the Server/Web/App projection delivered by #3800, #3801, #3802 and #3804",
         "path": "topics/engineering/session-activity-ownership.md",
@@ -659,7 +674,7 @@
           "pages",
           "security"
         ],
-        "updated_at": "2026-11-24T08:54:57Z"
+        "updated_at": "2026-12-03T06:30:00Z"
       }
     ]
   },
@@ -716,6 +731,7 @@
       "topics/engineering/nession-site-registry-and-split-dns-exposure-contract.md",
       "topics/engineering/nession-websocket-runtime-architecture-and-message-dispatch.md",
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
+      "topics/engineering/repository-analytics-fact-pipeline-and-daily-metrics-publication.md",
       "topics/engineering/session-activity-ownership.md",
       "topics/engineering/session-environment-binding-and-effective-observation.md",
       "topics/engineering/session-metadata-and-display-identity-ownership.md",
@@ -734,6 +750,9 @@
     ],
     "bugs": [
       "topics/workflows/e2e-failure-intake-and-deduplicated-bug-orchestration.md"
+    ],
+    "cache": [
+      "topics/engineering/repository-analytics-fact-pipeline-and-daily-metrics-publication.md"
     ],
     "capsule": [
       "topics/terminal/terminal-tools-capsule-chord-and-command-ownership.md"
@@ -792,6 +811,7 @@
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md"
     ],
     "git": [
+      "topics/engineering/repository-analytics-fact-pipeline-and-daily-metrics-publication.md",
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md",
       "topics/web/git-changes-read-only-worktree-preview-and-repository-scoped-file-read-authority.md"
     ],
@@ -847,6 +867,9 @@
     "metadata": [
       "topics/engineering/session-metadata-and-display-identity-ownership.md"
     ],
+    "metrics": [
+      "topics/engineering/repository-analytics-fact-pipeline-and-daily-metrics-publication.md"
+    ],
     "mutation": [
       "topics/web/git-capability-local-repository-and-read-only-github-hosting-context-ownership.md"
     ],
@@ -886,6 +909,7 @@
       "topics/web/web-session-first-navigation-reserved-rail-and-explicit-experience-mode.md"
     ],
     "pages": [
+      "topics/engineering/repository-analytics-fact-pipeline-and-daily-metrics-publication.md",
       "topics/workflows/nession-public-pages-source-publication-and-orphan-branch-signals.md"
     ],
     "patterns": [
@@ -1076,6 +1100,9 @@
       "topics/engineering/websocket-execution-budgets-and-backpressure.md",
       "topics/engineering/websocket-runtime-observability-and-reliability.md",
       "topics/engineering/websocket-stream-delivery-and-recovery.md"
+    ],
+    "workflow": [
+      "topics/engineering/repository-analytics-fact-pipeline-and-daily-metrics-publication.md"
     ],
     "workflows": [
       "topics/engineering/nession-site-registry-and-split-dns-exposure-contract.md",
