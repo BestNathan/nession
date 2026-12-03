@@ -219,7 +219,7 @@
         {
           "workflow": ".github/workflows/metrics-repository-analytics.yml",
           "source": "github-actions GITHUB_TOKEN (legacy) or scoped GitHub App installation token (app rollout)",
-          "execution": "main-owned schedule; read-only same-run collector then scoped immutable daily publisher",
+          "execution": "main-owned schedule or authenticated owner replay request; read-only same-run collector then scoped immutable daily publisher",
           "depends_on": [],
           "permissions": [
             "contents: write"
