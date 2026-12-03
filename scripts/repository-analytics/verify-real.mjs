@@ -94,5 +94,5 @@ if(process.argv[1]&&resolve(process.argv[1])===fileURLToPath(import.meta.url)){
   const report=verifyReal({cwd:resolve(cwd),head,parserDir:resolve(parserDir),scc:resolve(scc),cloc:resolve(cloc)});
   writeFileSync(resolve(out),canonicalJson(report)+'\n',{flag:'wx',mode:0o600});
   console.log(JSON.stringify({source:report.source,samples:report.independent_sample.count,unresolved:report.independent_sample.unresolved,benchmark:report.benchmark}));
- }catch(error){console.error('Real repository analytics verification failed: '+error.message);process.exitCode=1;}
+ }catch(error){console.error('Real repository analytics verification failed: '+error.stack);process.exitCode=1;}
 }

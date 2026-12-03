@@ -124,7 +124,15 @@ export function loadParsers(directory) {
   return (language, text) => {
     const parser = parsers.get(language);
     if (!parser) return null;
-    const tree = parser.parse(text);
-    return syntaxRanges(tree.rootNode, text, language);
+    // node-tree-sitter 0.21's default callback buffer is 32K UTF-16
+    // units. Large strings must not rely on native partial-string slicing.
+    // An explicit parser budget keeps unsupported large files observable.
+    if(text.length>2*1024*1024)return {error:true,reason:'parser_input_budget'};
+    try {
+      const tree=parser.parse(text,null,{bufferSize:Math.max(32768,text.length+1)});
+      return syntaxRanges(tree.rootNode,text,language);
+    } catch(error) {
+      throw new Error('native parser '+language+' failed for '+text.length+' UTF-16 units: '+error.message,{cause:error});
+    }
   };
 }
