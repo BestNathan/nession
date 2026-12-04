@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "agent-e2e-failure-analysis",
+    "github_workflow": "Agent / E2E Failure Analysis",
+    "github_run_id": 46938589664,
+    "github_run_attempt": 1,
+    "job": "analyze",
+    "repository": "BestNathan/nession",
+    "event": "workflow_dispatch",
+    "unique_run_name": "46938589664-1-analysis-3c7cd5fafe52"
+  },
+  "task": {
+    "id": "analysis-3c7cd5fafe52",
+    "type": "e2e-failure-analysis",
+    "issue": null,
+    "target_ref": "5758f9340517b1c91e4e77f650dd5e8707a7af06",
+    "fingerprint": "e2e1:3c7cd5fafe528280af41d3e2c555245de05c14cea2f7b2eceefab847d6ca7a73"
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "e2e-failure-analysis-claude-code",
+    "role": "analyst",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus",
+      "backend_mapping": "qwen-configured-gateway"
+    },
+    "run_id": "d7277fde-8167-4f18-8b31-bf9cd6ac7adb",
+    "request_id": null,
+    "status": "finished",
+    "prompt": {
+      "id": "e2e-failure-analysis",
+      "version": "v1",
+      "sha256": "e3ef6fd7dba36fac125f4c4bd0571c3029aa4577f999e1da67b3a3ba2f3fe278"
+    }
+  },
+  "execution": {
+    "turns": 11,
+    "model_requests": null,
+    "tools": {
+      "observed": false,
+      "total": null,
+      "unique": null,
+      "by_name": null
+    }
+  },
+  "tokens": {
+    "input": 42,
+    "output": 2894,
+    "cache_read": 144777,
+    "cache_write": 10187,
+    "reasoning": null,
+    "total": 157900
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-12-02T18:20:05.848Z",
+    "finished_at": "2026-12-02T18:22:23.581Z",
+    "agent_duration_ms": 60041,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "completed"
+  }
+}
