@@ -1,0 +1,331 @@
+//! Session authority and admission for the common Coding Agent service.
+
+use std::{future::Future, sync::Arc};
+
+use nession_coding_agent::{
+    protocol::{
+        cancel::v1::CancelArguments,
+        conversations::v1::ConversationsArguments,
+        enter::v1::{EnterAction, EnterArguments},
+        exit::v1::ExitArguments,
+        messages::v1::MessagesArguments,
+        providers::v1::ProvidersArguments,
+        status::v1::{ProviderStatus, StatusArguments},
+        submit::v1::SubmitArguments,
+    },
+    CancelOutcome, CancelTarget, CodingAgentService, Endpoint, EnterMode, EnterOutcome,
+    EnterTarget, ExitOutcome, GuardedRuntime, HistoryPage, HistoryQuery, HistoryScope, MessagePage,
+    MessageQuery, MessageTarget, MutationAuthority, Provider, ProviderDescriptor, Refusal,
+    RuntimeRef, SessionRef, SubmitOutcome,
+};
+use nession_common::extension::AgentExtension;
+use nession_protocol::{
+    contracts::session::v1::validate_session_name, IdentityError, ProtocolDescriptor,
+};
+use serde_json::{json, Value};
+use tokio::sync::oneshot;
+
+use crate::{
+    execution::{MutationLane, ResourceKey},
+    tmux::manager::SessionManager,
+};
+
+pub struct CodingAgentEndpoint {
+    agent_id: String,
+    tmux: Arc<SessionManager>,
+    lane: MutationLane,
+    service: Arc<CodingAgentService>,
+}
+
+impl CodingAgentEndpoint {
+    pub fn new(
+        agent_id: &str,
+        tmux: Arc<SessionManager>,
+        lane: MutationLane,
+        providers: impl IntoIterator<Item = Arc<dyn Provider>>,
+    ) -> Result<Self, Refusal> {
+        Ok(Self {
+            agent_id: agent_id.into(),
+            tmux,
+            lane,
+            service: Arc::new(CodingAgentService::new(agent_id, providers)?),
+        })
+    }
+
+    fn verify_owner(&self, agent_id: &str) -> Result<(), Refusal> {
+        if agent_id != self.agent_id {
+            return Err(Refusal::Forbidden);
+        }
+        Ok(())
+    }
+
+    fn session_target(&self, agent_id: String, session: String) -> Result<SessionRef, Refusal> {
+        self.verify_owner(&agent_id)?;
+        validate_session_name(&session).map_err(|_| Refusal::InvalidArgument)?;
+        Ok(SessionRef { agent_id, session })
+    }
+
+    pub(crate) async fn dispatch(&self, wire: &str, payload: Value) -> Option<Value> {
+        nession_coding_agent::dispatch_websocket(self, wire, payload)
+            .await
+            .map(|result| match result {
+                Ok(value) => value,
+                Err(refusal) => json!({ "error": refusal.code(), "available": false }),
+            })
+    }
+
+    async fn mutate<T, F, Fut>(&self, target: SessionRef, execute: F) -> Result<T, Refusal>
+    where
+        T: Send + 'static,
+        F: FnOnce(AdmittedMutation) -> Fut + Send + 'static,
+        Fut: Future<Output = Result<T, Refusal>> + Send + 'static,
+    {
+        let (reply, wait) = oneshot::channel();
+        let tmux = Arc::clone(&self.tmux);
+        let service = Arc::clone(&self.service);
+        let key = ResourceKey::Session(target.session.clone());
+        self.lane
+            .try_enqueue(
+                key,
+                Box::pin(async move {
+                    // Dropping the wait before admission never starts a write.
+                    if reply.is_closed() {
+                        return;
+                    }
+                    let result = match observed_instance(&tmux, &target).await {
+                        Ok(Some(instance)) => {
+                            execute(AdmittedMutation {
+                                target,
+                                instance,
+                                service,
+                            })
+                            .await
+                        }
+                        Ok(None) => Err(Refusal::Conflict),
+                        Err(refusal) => Err(refusal),
+                    };
+                    let _ = reply.send(result);
+                }),
+            )
+            .await
+            .map_err(|_| Refusal::Unavailable)?;
+        wait.await.map_err(|_| Refusal::BackendError)?
+    }
+}
+
+async fn observed_instance(
+    tmux: &SessionManager,
+    target: &SessionRef,
+) -> Result<Option<String>, Refusal> {
+    tmux.list_sessions()
+        .await
+        .map_err(|_| Refusal::Unavailable)?
+        .into_iter()
+        .find(|session| session.name == target.session)
+        .map(|session| session.instance_id)
+        .ok_or(Refusal::NotFound)
+}
+
+struct AdmittedMutation {
+    target: SessionRef,
+    instance: String,
+    service: Arc<CodingAgentService>,
+}
+
+impl AdmittedMutation {
+    fn authority(&self) -> MutationAuthority<'_> {
+        // Nession's current endpoints grant one operator authority for the
+        // named Agent. Caller-supplied WebSocket client IDs are not principals.
+        // The same scope covers that operator's relayed and direct retries.
+        MutationAuthority {
+            caller: &self.target.agent_id,
+            session: &self.target,
+            instance: &self.instance,
+        }
+    }
+}
+
+pub struct CodingAgentExtension(pub Arc<CodingAgentEndpoint>);
+
+#[async_trait::async_trait]
+impl AgentExtension for CodingAgentExtension {
+    fn name(&self) -> &'static str {
+        nession_coding_agent::protocol::OWNER
+    }
+
+    fn descriptors(&self) -> Result<Vec<ProtocolDescriptor>, IdentityError> {
+        nession_coding_agent::protocol::descriptors()
+    }
+
+    async fn handle_command(&self, wire: &str, mut payload: Value) -> anyhow::Result<Value> {
+        // The existing Server relay injects its envelope correlation here.
+        // The public operation_request_id remains untouched.
+        if let Some(arguments) = payload.as_object_mut() {
+            arguments.remove("request_id");
+        }
+        self.0
+            .dispatch(wire, payload)
+            .await
+            .ok_or_else(|| anyhow::anyhow!("unknown coding agent unit"))
+    }
+}
+
+#[async_trait::async_trait]
+impl Endpoint for CodingAgentEndpoint {
+    async fn providers(
+        &self,
+        args: ProvidersArguments,
+    ) -> Result<Vec<ProviderDescriptor>, Refusal> {
+        let target = self.session_target(args.agent_id, args.session)?;
+        observed_instance(&self.tmux, &target).await?;
+        self.service.providers(&target)
+    }
+
+    async fn status(&self, args: StatusArguments) -> Result<Vec<ProviderStatus>, Refusal> {
+        let target = self.session_target(args.agent_id, args.session)?;
+        observed_instance(&self.tmux, &target).await?;
+        Ok(self
+            .service
+            .status(&target, args.provider_id.as_deref())
+            .await?
+            .into_iter()
+            .map(|(provider_id, discovery)| ProviderStatus {
+                provider_id,
+                discovery,
+            })
+            .collect())
+    }
+
+    async fn enter(&self, args: EnterArguments) -> Result<EnterOutcome, Refusal> {
+        let session = self.session_target(args.agent_id, args.session)?;
+        let mode = match (args.mode, args.conversation_ref) {
+            (EnterAction::New, None) => EnterMode::New,
+            (EnterAction::Resume, Some(conversation_ref)) => EnterMode::Resume { conversation_ref },
+            _ => return Err(Refusal::InvalidArgument),
+        };
+        let request = EnterTarget {
+            session: session.clone(),
+            expected_session_instance_id: args.expected_session_instance_id,
+            provider_id: args.provider_id,
+            mode,
+        };
+        self.mutate(session, move |admitted| async move {
+            admitted
+                .service
+                .enter(&admitted.authority(), &request, &args.operation_request_id)
+                .await
+        })
+        .await
+    }
+
+    async fn submit(&self, args: SubmitArguments) -> Result<SubmitOutcome, Refusal> {
+        let session = self.session_target(args.agent_id, args.session)?;
+        let target = GuardedRuntime {
+            runtime_ref: RuntimeRef {
+                target: session.clone(),
+                session_instance_id: args.expected_session_instance_id,
+                runtime_instance_id: args.runtime_instance_id,
+                provider_id: args.provider_id,
+            },
+            expected_conversation_ref: args.expected_conversation_ref,
+        };
+        self.mutate(session, move |admitted| async move {
+            admitted
+                .service
+                .submit(
+                    &admitted.authority(),
+                    &target,
+                    &args.operation_request_id,
+                    &args.prompt,
+                )
+                .await
+        })
+        .await
+    }
+
+    async fn cancel(&self, args: CancelArguments) -> Result<CancelOutcome, Refusal> {
+        let session = self.session_target(args.agent_id, args.session)?;
+        let target = CancelTarget {
+            target: GuardedRuntime {
+                runtime_ref: RuntimeRef {
+                    target: session.clone(),
+                    session_instance_id: args.expected_session_instance_id,
+                    runtime_instance_id: args.runtime_instance_id,
+                    provider_id: args.provider_id,
+                },
+                expected_conversation_ref: args.expected_conversation_ref,
+            },
+            expected_native_turn_ref: args.expected_native_turn_ref,
+        };
+        self.mutate(session, move |admitted| async move {
+            admitted
+                .service
+                .cancel(&admitted.authority(), &target, &args.operation_request_id)
+                .await
+        })
+        .await
+    }
+
+    async fn exit(&self, args: ExitArguments) -> Result<ExitOutcome, Refusal> {
+        let session = self.session_target(args.agent_id, args.session)?;
+        let target = GuardedRuntime {
+            runtime_ref: RuntimeRef {
+                target: session.clone(),
+                session_instance_id: args.expected_session_instance_id,
+                runtime_instance_id: args.runtime_instance_id,
+                provider_id: args.provider_id,
+            },
+            expected_conversation_ref: args.expected_conversation_ref,
+        };
+        self.mutate(session, move |admitted| async move {
+            admitted
+                .service
+                .exit(&admitted.authority(), &target, &args.operation_request_id)
+                .await
+        })
+        .await
+    }
+
+    async fn conversations(&self, args: ConversationsArguments) -> Result<HistoryPage, Refusal> {
+        self.verify_owner(&args.agent_id)?;
+        self.service
+            .conversations(&HistoryQuery {
+                scope: HistoryScope {
+                    agent_id: args.agent_id,
+                    provider_id: args.provider_id,
+                    storage_scope_id: args.storage_scope_id,
+                },
+                cwd: args.cwd,
+                cursor: args.cursor,
+                limit: args.limit,
+            })
+            .await
+    }
+
+    async fn messages(&self, args: MessagesArguments) -> Result<MessagePage, Refusal> {
+        self.verify_owner(&args.agent_id)?;
+        match &args.target {
+            MessageTarget::Conversation { conversation_ref } => {
+                self.verify_owner(&conversation_ref.scope.agent_id)?;
+            }
+            MessageTarget::Runtime { runtime_ref } => {
+                let target = self.session_target(
+                    runtime_ref.target.agent_id.clone(),
+                    runtime_ref.target.session.clone(),
+                )?;
+                if observed_instance(&self.tmux, &target).await?.as_ref()
+                    != Some(&runtime_ref.session_instance_id)
+                {
+                    return Err(Refusal::Conflict);
+                }
+            }
+        }
+        self.service
+            .messages(&MessageQuery {
+                target: args.target,
+                cursor: args.cursor,
+                limit: args.limit,
+            })
+            .await
+    }
+}

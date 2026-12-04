@@ -2343,6 +2343,7 @@ dependencies = [
  "mime_guess",
  "nession-agy",
  "nession-claude-code",
+ "nession-coding-agent",
  "nession-common",
  "nession-erofs",
  "nession-git",
@@ -2487,6 +2488,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "nession-coding-agent"
+version = "1.2.0"
+dependencies = [
+ "async-trait",
+ "base64 0.21.7",
+ "chrono",
+ "nession-client",
+ "nession-mcp",
+ "nession-protocol",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "tokio",
+ "ts-rs",
+]
+
+[[package]]
 name = "nession-common"
 version = "1.2.0"
 dependencies = [
@@ -2594,6 +2614,7 @@ dependencies = [
  "hyper-util",
  "nession-agent",
  "nession-client",
+ "nession-coding-agent",
  "nession-common",
  "nession-protocol",
  "nession-server",
@@ -2652,6 +2673,7 @@ dependencies = [
  "nession-agent",
  "nession-agy",
  "nession-claude-code",
+ "nession-coding-agent",
  "nession-git",
  "nession-github",
  "nession-protocol",
@@ -5069,6 +5091,7 @@ version = "12.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "756050066659291d47a554a9f558125db17428b073c5ffce1daf5dcb0f7231d8"
 dependencies = [
+ "chrono",
  "thiserror 2.0.20",
  "ts-rs-macros",
 ]

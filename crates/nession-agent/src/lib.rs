@@ -11,6 +11,7 @@ pub mod claude_binding;
 pub mod claude_control;
 pub mod claude_session_context;
 pub mod claude_workspace_trust;
+pub mod coding_agent;
 pub mod config;
 pub mod connection;
 pub mod env;

@@ -413,6 +413,13 @@ pub async fn run(
         None
     };
 
+    let coding_agent = Arc::new(crate::coding_agent::CodingAgentEndpoint::new(
+        &agent_id,
+        Arc::clone(&tmux_for_client),
+        Arc::clone(&mutation_lane),
+        // Native providers register here. The terminal fixture is test-only.
+        [],
+    )?);
     let mut agent_server = AgentServer::new(
         &config.listen_address,
         &agent_id,
@@ -440,7 +447,8 @@ pub async fn run(
             discovery: discovery_registry.clone(),
         },
     )
-    .context("failed to create agent server")?;
+    .context("failed to create agent server")?
+    .with_coding_agent(Arc::clone(&coding_agent));
     // #4073: one post-create preparation hook, shared by the P2P listener and
     // the central connection so a direct and a relayed create prepare the
     // Session identically. It reads the Session's own live environment; the
@@ -453,19 +461,19 @@ pub async fn run(
     agent_server = agent_server.with_session_created_hook(Arc::clone(&session_created));
     // Mount MCP on the P2P listener when `[mcp] enabled = true` (#565). A
     // fail-closed configuration error stops the start here, before `ready`.
+    let mut tool_providers = compose_mcp_tool_providers(
+        &agent_id,
+        Arc::clone(&tmux_for_client),
+        Arc::new(ClaudeActivityProvider::new(
+            &agent_id,
+            Arc::clone(&tmux_for_client),
+        )),
+    );
+    tool_providers.push(Arc::new(nession_coding_agent::tools::CodingAgentTools(
+        coding_agent.clone(),
+    )));
     agent_server
-        .mount_mcp(
-            &config,
-            agent_token.as_str(),
-            compose_mcp_tool_providers(
-                &agent_id,
-                Arc::clone(&tmux_for_client),
-                Arc::new(ClaudeActivityProvider::new(
-                    &agent_id,
-                    Arc::clone(&tmux_for_client),
-                )),
-            ),
-        )
+        .mount_mcp(&config, agent_token.as_str(), tool_providers)
         .context("failed to mount the MCP endpoint")?;
     // Mount the opt-in read-only OCI Registry on the P2P listener when
     // `[registry] enabled = true` (#4090). It is backed by the same verified
@@ -581,6 +589,7 @@ pub async fn run(
             claude_mcp_host(&config, listen_addr),
             Arc::clone(&claude_activity),
             &config.git,
+            Some(coding_agent),
         )?;
         // Activity providers come from the same composition that serves
         // the protocol routes (#3800), so a capability cannot contribute
@@ -859,12 +868,13 @@ pub async fn run(
 /// Composition is a boundary, so it is allowed to fail, and this is where the
 /// process says so rather than starting with a registry that silently dropped a
 /// provider.
-pub fn compose_providers(
+fn compose_providers(
     agent_id: &str,
     tmux: Arc<SessionManager>,
     claude_mcp_host: McpHostContext,
     claude_activity: Arc<ClaudeActivityProvider>,
     git_config: &crate::config::GitConfig,
+    coding_agent: Option<Arc<crate::coding_agent::CodingAgentEndpoint>>,
 ) -> Result<Arc<ExtensionRegistry>> {
     // #750/#1290/#4457. The resolver is what keeps Git and GitHub inside the
     // Session's own authorized execution: the client names a session, never a
@@ -896,7 +906,7 @@ pub fn compose_providers(
         git_config.execution_limits(),
         Arc::clone(&git_for_github),
     );
-    let extensions: Vec<Box<dyn AgentExtension>> = vec![
+    let mut extensions: Vec<Box<dyn AgentExtension>> = vec![
         // #1005. The context is what lets this provider resolve a Session's cwd
         // and whether Claude is running in it — the agent owns session
         // lifecycle, so it is the only thing that can answer, and the provider
@@ -939,6 +949,11 @@ pub fn compose_providers(
             .with_telemetry(git_for_github, github_telemetry),
         ),
     ];
+    if let Some(endpoint) = coding_agent {
+        extensions.push(Box::new(crate::coding_agent::CodingAgentExtension(
+            endpoint,
+        )));
+    }
     // The third argument is the other half of what this runtime serves: the
     // Protocol Units whose handlers are the agent's own methods rather than an
     // extension. They come from the two invocations that dispatch them
@@ -1213,6 +1228,7 @@ mod tests {
                 Arc::new(SessionManager::new()),
             )),
             &crate::config::GitConfig::default(),
+            None,
         )
         .expect("the runtime's own providers must compose");
         let manifest = registry.manifest();
@@ -1242,6 +1258,7 @@ mod tests {
                 Arc::new(SessionManager::new()),
             )),
             &crate::config::GitConfig::default(),
+            None,
         )
         .expect("the runtime's own providers must compose");
         let providers = compose_activity_providers(

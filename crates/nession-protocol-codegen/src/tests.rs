@@ -62,6 +62,11 @@ fn declared() -> BTreeMap<(String, u32), BTreeSet<String>> {
                 .iter(),
         )
         .chain(
+            nession_coding_agent::protocol::descriptors()
+                .expect("nession-coding-agent can name its contracts")
+                .iter(),
+        )
+        .chain(
             nession_github::protocol::descriptors()
                 .expect("nession-github can name its contracts")
                 .iter(),
