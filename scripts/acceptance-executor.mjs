@@ -31,6 +31,7 @@ import {
   formatCollectionDiagnostics,
 } from './evidence/index.mjs';
 import { githubGet, githubJobLog } from './acceptance-ci-evidence.mjs';
+import {qualifyQualityLifecycleResult,readQualityLifecycle} from './acceptance-quality-lifecycle.mjs';
 import { enforceAdmissionIntakeProof, protectIntakeProjection, eligibleIntakeReceipt, intakePredicate, selfTestFullFailureIntakeProof } from './acceptance-intake-predicates.mjs';
 import { readFullFailureIntake, readClassifierReplay } from './evidence/full-failure-intake.mjs';
 import {enforceConvergenceWriter4059,mayProjectConvergenceWriter4059,
@@ -1173,7 +1174,7 @@ async function prepareCommand(issueNumber, stage, targetRef, outFile, deployment
   }
 }
 
-function normalizeCommand(contextFile, rawFile, outFile, source) {
+async function normalizeCommand(contextFile, rawFile, outFile, source) {
   const context = JSON.parse(fs.readFileSync(contextFile, 'utf8'));
   const raw = JSON.parse(fs.readFileSync(rawFile, 'utf8'));
   const normalized = verified4342HistoryCriterion(context,
@@ -1200,7 +1201,8 @@ function normalizeCommand(contextFile, rawFile, outFile, source) {
     ...(context.pr_source_replacement
       ? {pr_source_replacement: context.pr_source_replacement} : {}),
   };
-  fs.writeFileSync(outFile, JSON.stringify(frozen, null, 2) + '\n');
+  const qualified = await qualifyQualityLifecycleResult(frozen, target=>readQualityLifecycle(target,githubGet));
+  fs.writeFileSync(outFile, JSON.stringify(qualified, null, 2) + '\n');
 }
 
 function isSupersededRunError(error) {
@@ -1216,8 +1218,9 @@ async function applyCommand(issueNumber, resultFile) {
     return;
   }
   if (!isAcceptanceIssue(issue)) throw new Error('issue #' + issueNumber + ' must be labeled bug or requirement');
-  const normalized = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
-  if (Number(normalized.issue) !== Number(issueNumber)) throw new Error('result targets issue #' + normalized.issue + ', not #' + issueNumber);
+  const candidate = JSON.parse(fs.readFileSync(resultFile, 'utf8'));
+  if (Number(candidate.issue) !== Number(issueNumber)) throw new Error('result targets issue #' + candidate.issue + ', not #' + issueNumber);
+  const normalized = await qualifyQualityLifecycleResult(candidate, target=>readQualityLifecycle(target,githubGet));
   if (!mayProjectConvergenceWriter4059(normalized))
     throw new Error('Convergence workflow-writer Pass lacks authenticated operation-level proof (#4137)');
   if (!mayProjectNativeConvergenceAdmission4477(normalized))
