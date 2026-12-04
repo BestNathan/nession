@@ -3,6 +3,7 @@ members = [
     "crates/nession-agy",
     "crates/nession-claude-code",
     "crates/nession-coding-agent",
+    "crates/nession-codex",
     "crates/nession-common",
     "crates/nession-erofs",
     "crates/nession-git",
