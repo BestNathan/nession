@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_projection_receipt",
+  "outcome": "applied",
+  "issue": 4961,
+  "run_id": 47314478217,
+  "run_attempt": 1,
+  "target_sha": "596caf8415ac0d3595c2c7abac9ed9fbdbc87399",
+  "plan_digest": "20d3c7e2251a89cf95b9b6821c9e0cf11ae94b12c36e5534bfe1a285079ff106",
+  "artifact_digest": "sha256:2b26fc42e19b837c6e77043b77db1e1c9e5efaaed655a9dc3f85ae2b84a370a0",
+  "ingest_run_id": 47316339379,
+  "ingest_attempt": 1,
+  "declaration_digest": "52e982dbb446f7862fafd605d0b7610d032120c590350f542d5bb590b9ab10cd",
+  "before_body_sha256": "ec23896fbbbe3acfeec55963205c8112d2389c3fcbcd7984d39c55477cde1f93",
+  "body_sha256": "7950e8f4b06edf59a373d493570c67c4efff63f255b28a43fdc17b00bd0df848",
+  "readback_body": "## Description\n\nThe current Main-to-Staging convergence PR #4914 is blocked by source conflicts. This also blocks the Staging delivery of #4957. Repair the current source-pinned integration.\n\n## Reproduction\n\nRun `git merge-tree --write-tree 887d47f09052742b44b16de6fa8f748988ca7718 ddc2bb57ce6e03fe6b32f0ddfa5b00ab8da89e0f`. Git reports content conflicts in the generated runtime inventory, E2E CLI catalog assertions, and Quality scope.\n\n## Root Cause\n\nParallel branch changes modify the generated inventory and the explicit browser spec catalog. Staging adds the AGY and Coding Agent native build inputs, while Main moves native input selection into the Gate-backed Quality producer catalog.\n\n## Impact\n\nProtected Staging convergence cannot validate or release the combined source. The plugin work in #4957 depends on the Gate architecture currently on Main.\n\n## Fix Direction\n\nCreate a source-pinned merge commit with Staging first and Main second. Preserve browser specs and native producer classification from both branches. Regenerate the combined inventory. Submit the repair to Staging with exact-head checks and follow its normal rollout independently of #4957.\n\n## Location\n\n`docs/engineering/test-runtime-inventory.json`, `e2e/runner/cli-selftest.mjs`, `scripts/ci/quality-scope.mjs`, and the Main-owned producer catalog `scripts/ci/quality-producers.mjs`.\n\n### Success Criteria\n\n- [ ] SC-01 The integration PR preserves both branches' complete browser catalog and native Rust input routing, and the generated runtime inventory matches the merged source. Exact-head CLI discovery, Quality scope fixtures and inventory validation pass.\n\nSC-01 uses SCN-01, with repository-owned deterministic checks on the integration candidate. Staging delivery is observed through the existing release and rollout readback.\n\n## Acceptance Plan\n\n```yaml\nacceptance:\n  SC-01:\n    when: pr\n    method: agent\n```\n\n## Acceptance Report\n\n| Criterion | Result | Evidence |\n|---|---|---|\n| SC-01 | Pending | run 47314479037; ref 596caf8415ac0d3595c2c7abac9ed9fbdbc87399; source agent-qwen; quality-gate: Pending: Quality/E2E/Case Smoke receipt at 596caf8415ac0d3595c2c7abac9ed9fbdbc87399; summary: Authenticated exact-head PR Quality/E2E/Case Smoke CI not verified: quality run is queued/pending |\n\n## E2E Verification\n\n### New\n- pages-repository-analytics\n\n### Regression\n- terminal-io\n\n## E2E Report\n\n| ID | Type | Result | Evidence |\n|---|---|---|---|\n| pages-repository-analytics | New | Pass | run 47314478217/1, SHA 596caf8415ac0d3595c2c7abac9ed9fbdbc87399, contract 52e982dbb446f7862fafd605d0b7610d032120c590350f542d5bb590b9ab10cd, plan 20d3c7e2251a89cf95b9b6821c9e0cf11ae94b12c36e5534bfe1a285079ff106, tests 2/2 (https://github.com/BestNathan/nession/actions/runs/47314478217) |\n| terminal-io | Regression | Pass | run 47314478217/1, SHA 596caf8415ac0d3595c2c7abac9ed9fbdbc87399, contract 52e982dbb446f7862fafd605d0b7610d032120c590350f542d5bb590b9ab10cd, plan 20d3c7e2251a89cf95b9b6821c9e0cf11ae94b12c36e5534bfe1a285079ff106, tests 41/41 (https://github.com/BestNathan/nession/actions/runs/47314478217) |\n",
+  "patch_updated_at": "2026-12-04T10:30:42Z",
+  "readback_updated_at": "2026-12-04T10:30:42Z",
+  "rows": [
+    {
+      "id": "pages-repository-analytics",
+      "result": "Pass",
+      "evidence": "run 47314478217/1, SHA 596caf8415ac0d3595c2c7abac9ed9fbdbc87399, contract 52e982dbb446f7862fafd605d0b7610d032120c590350f542d5bb590b9ab10cd, plan 20d3c7e2251a89cf95b9b6821c9e0cf11ae94b12c36e5534bfe1a285079ff106, tests 2/2 (https://github.com/BestNathan/nession/actions/runs/47314478217)"
+    },
+    {
+      "id": "terminal-io",
+      "result": "Pass",
+      "evidence": "run 47314478217/1, SHA 596caf8415ac0d3595c2c7abac9ed9fbdbc87399, contract 52e982dbb446f7862fafd605d0b7610d032120c590350f542d5bb590b9ab10cd, plan 20d3c7e2251a89cf95b9b6821c9e0cf11ae94b12c36e5534bfe1a285079ff106, tests 41/41 (https://github.com/BestNathan/nession/actions/runs/47314478217)"
+    }
+  ]
+}
