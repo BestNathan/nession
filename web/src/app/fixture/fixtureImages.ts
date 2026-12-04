@@ -2,6 +2,18 @@ import { useEffect } from 'react';
 import type { PluginSurface, SocketMessage } from '@/platform/socket/types';
 import { ProtocolDirectory } from '@/platform/protocol';
 import {
+  WIRE as PULL_RESOLVE_WIRE,
+  type ImagePullResolveResponsePayload,
+} from '@/generated/protocol/core/server-image-pull-resolve/v1';
+import {
+  WIRE as PULL_SUBMIT_WIRE,
+  type ImagePullSubmitResponsePayload,
+} from '@/generated/protocol/core/server-image-pull-submit/v1';
+import {
+  WIRE as PULL_GET_WIRE,
+  type ImagePullGetResponsePayload,
+} from '@/generated/protocol/core/server-image-pull-get/v1';
+import {
   IMAGE_BUILD_UPDATED_WIRE,
   imagesApi,
   type ImageBuildDescriptor,
@@ -880,6 +892,86 @@ function requestBuild(
   return requestBuildInventory(state, type, payload, emit);
 }
 
+function requestPull(
+  type: string,
+  payload: Record<string, unknown>,
+): Promise<unknown> | null {
+  if (type === PULL_RESOLVE_WIRE) {
+    const ref = String(payload.reference ?? '');
+    const platform = String(payload.platform ?? 'linux/amd64');
+    if (ref.includes('tar-invalid')) {
+      return Promise.resolve({
+        success: false,
+        resolution: null,
+        error: 'Unsupported format: ordinary tar-layer Docker/OCI images are rejected',
+        error_kind: 'unsupported_format',
+      } satisfies ImagePullResolveResponsePayload);
+    }
+    return Promise.resolve({
+      success: true,
+      resolution: {
+        resolution_id: 'res-fixture-1',
+        reference: ref,
+        source_registry: 'ghcr.io',
+        source_repository: 'bestnathan/nession-toolchain',
+        source_digest: digestFor(501),
+        source_media_type: 'application/vnd.oci.image.index.v1+json',
+        selected_manifest_digest: digestFor(502),
+        config_digest: digestFor(503),
+        layer_digest: digestFor(504),
+        image_kind: 'oci-index-child-erofs',
+        platform,
+        layer_size: 1048576,
+        already_present: false,
+        suggested_repository: 'bestnathan/nession-toolchain',
+        suggested_tag: 'gh-2.105.0',
+        existing_tag_digest: null,
+      },
+      error: null,
+      error_kind: null,
+    } satisfies ImagePullResolveResponsePayload);
+  }
+  if (type === PULL_SUBMIT_WIRE || type === PULL_GET_WIRE) {
+    const op = {
+      operation_id: String(payload.operation_id ?? 'pull-fixture-1'),
+      request_id: String(payload.request_id ?? 'req-1'),
+      resolution_id: String(payload.resolution_id ?? 'res-fixture-1'),
+      reference: 'ghcr.io/bestnathan/nession-toolchain:gh-2.105.0',
+      local_repository: String(payload.local_repository ?? 'bestnathan/nession-toolchain'),
+      local_tag: String(payload.local_tag ?? 'gh-2.105.0'),
+      phase: 'ready' as const,
+      bytes_downloaded: 1048576,
+      total_bytes: 1048576,
+      source_digest: digestFor(501),
+      manifest_digest: digestFor(502),
+      config_digest: digestFor(503),
+      layer_digest: digestFor(504),
+      platform: 'linux/amd64',
+      already_present: false,
+      updated_at: CREATED_AT,
+      error: null,
+      error_kind: null,
+    };
+    if (type === PULL_SUBMIT_WIRE) {
+      return Promise.resolve({
+        success: true,
+        operation_id: op.operation_id,
+        operation: op,
+        current_tag_digest: null,
+        error: null,
+        error_kind: null,
+      } satisfies ImagePullSubmitResponsePayload);
+    }
+    return Promise.resolve({
+      success: true,
+      operation: op,
+      error: null,
+      error_kind: null,
+    } satisfies ImagePullGetResponsePayload);
+  }
+  return null;
+}
+
 export function fixtureImagesSurface(search: string): PluginSurface {
   const selectedScenario = scenario(search);
   const state = stateFor(selectedScenario);
@@ -917,7 +1009,8 @@ export function fixtureImagesSurface(search: string): PluginSurface {
     onConnectionStateChange: () => () => undefined,
     request: <T,>(type: string, payload: Record<string, unknown>): Promise<T> => {
       const result =
-        requestRegistry(state, type, payload)
+        requestPull(type, payload)
+        ?? requestRegistry(state, type, payload)
         ?? requestBuild(state, type, payload, emit);
       return result
         ? (result as Promise<T>)

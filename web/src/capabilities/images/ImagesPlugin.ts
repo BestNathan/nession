@@ -57,6 +57,20 @@ import {
   WIRE as IMPACT_GET_WIRE,
   type ImageImpactResponsePayload,
 } from '@/generated/protocol/core/server-image-impact-get/v1';
+import {
+  WIRE as PULL_RESOLVE_WIRE,
+  type ImagePullResolvePayload,
+  type ImagePullResolveResponsePayload,
+} from '@/generated/protocol/core/server-image-pull-resolve/v1';
+import {
+  WIRE as PULL_SUBMIT_WIRE,
+  type ImagePullSubmitPayload,
+  type ImagePullSubmitResponsePayload,
+} from '@/generated/protocol/core/server-image-pull-submit/v1';
+import {
+  WIRE as PULL_GET_WIRE,
+  type ImagePullGetResponsePayload,
+} from '@/generated/protocol/core/server-image-pull-get/v1';
 import type { ConnectionState, PluginSurface, TransportPlugin } from '@/platform/socket/types';
 
 export type {
@@ -422,6 +436,33 @@ export class ImagesPlugin implements TransportPlugin {
       );
     }
     return response.impact;
+  }
+
+  /** Resolve and validate remote OCI/EROFS metadata before transfer (#4887). */
+  async pullResolve(
+    payload: ImagePullResolvePayload,
+  ): Promise<ImagePullResolveResponsePayload> {
+    return this.requireConnection().request<ImagePullResolveResponsePayload>(
+      PULL_RESOLVE_WIRE,
+      payload,
+    );
+  }
+
+  /** Submit an idempotent OCI Pull for a pinned resolution_id (#4887). */
+  async pullSubmit(
+    payload: ImagePullSubmitPayload,
+  ): Promise<ImagePullSubmitResponsePayload> {
+    return this.requireConnection().request<ImagePullSubmitResponsePayload>(
+      PULL_SUBMIT_WIRE,
+      payload,
+    );
+  }
+
+  /** Read bounded progress/outcome of an OCI Pull operation (#4887). */
+  async pullGet(operationId: string): Promise<ImagePullGetResponsePayload> {
+    return this.requireConnection().request<ImagePullGetResponsePayload>(PULL_GET_WIRE, {
+      operation_id: operationId,
+    });
   }
 }
 

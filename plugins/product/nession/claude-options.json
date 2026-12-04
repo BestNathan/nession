@@ -1,0 +1,15 @@
+{
+  "endpoint": {
+    "type": "string",
+    "title": "Nession MCP endpoint",
+    "description": "The complete HTTPS MCP URL for your Nession instance.",
+    "required": true
+  },
+  "token": {
+    "type": "string",
+    "title": "Nession MCP token",
+    "description": "The Bearer token issued by your Nession instance.",
+    "required": true,
+    "sensitive": true
+  }
+}

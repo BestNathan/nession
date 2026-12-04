@@ -1824,6 +1824,11 @@ export class SessionRuntime {
    */
   /** Foreground is a hint to advance the existing recovery path (#1213). */
   resumeOnForeground(): void {
+    if (this.routeDeadline !== null && performance.now() >= this.routeDeadline) {
+      this.expireRouteEpisode();
+      return;
+    }
+    this.routeRace?.update();
     const transport = this.agentWs;
     if (!transport) {
       if (this.attachState.phase === 'failed') { this.retryRouteEpisode(); }

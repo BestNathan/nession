@@ -7,12 +7,23 @@ import type {
 
 export type { Project, ProjectLocation, ProjectSessionDefaults, ProjectSource };
 
+/**
+ * One editable location row.
+ *
+ * `client_id` is the row identity every verification/suggestion request is
+ * fenced by. It is never sent to the Server: `normalizedLocations` strips it,
+ * and the Project contract remains `{agent_id, path}` (#4869, #3021).
+ */
+export interface ProjectLocationDraft extends ProjectLocation {
+  client_id: string;
+}
+
 /** Mutable Project declaration the create/update dialogs edit. */
 export interface ProjectDraft {
   name: string;
   description?: string;
   source?: ProjectSource;
-  locations: ProjectLocation[];
+  locations: ProjectLocationDraft[];
   /**
    * Ordered Server ENV references inherited by a new Session (#3649).
    *

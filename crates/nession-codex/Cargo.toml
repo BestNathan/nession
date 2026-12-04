@@ -1,0 +1,20 @@
+[package]
+name = "nession-codex"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+chrono.workspace = true
+futures-util.workspace = true
+nession-coding-agent = { path = "../nession-coding-agent" }
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tempfile = "3"
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

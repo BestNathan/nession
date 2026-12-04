@@ -586,8 +586,11 @@ test('protected registry admission authenticates the fetched tip and preserves t
     const revision = git(repository,'rev-parse',ref);
     return {revision,manifest:inspectBundle(repository,revision).manifestDigest};
   };
-  const baseline = policyAt('HEAD^1');
-  const candidate = policyAt('HEAD');
+  // A staging merge can have a first parent from before the policy bundle
+  // existed. Create the reviewed transition inside the isolated repository.
+  const baseline = policyAt('HEAD');
+  const candidate = policyAt(git(repository,'commit-tree','HEAD^{tree}','-p',baseline.revision,
+    '-m','Fixture candidate policy'));
   const branchAt = commit => ({name:'quality-policy-state',protected:true,commit:{sha:commit}});
   const uncheckedBootstrap = bootstrapRegistry(repository,baseline);
   assert.throws(()=>readProtectedRegistry(repository,uncheckedBootstrap,branchAt(uncheckedBootstrap)),

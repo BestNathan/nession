@@ -1,0 +1,10 @@
+use crate::protocol::enter::v1::EnterArguments;
+use crate::EnterOutcome;
+
+tool!(
+    "nession_coding_agent_enter",
+    "Enter a new or explicitly named Coding Agent conversation in a Session.",
+    enter,
+    EnterArguments,
+    EnterOutcome
+);

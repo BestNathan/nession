@@ -139,6 +139,38 @@ impl SandboxRuntime {
         identity: &str,
         erofs_cache: Option<Arc<crate::erofs_cache::ErofsCache>>,
     ) -> Arc<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            Self::from_config_with_mount_manager(config, identity, erofs_cache, None)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            Self::from_config_inner(config, identity, erofs_cache)
+        }
+    }
+
+    /// Construct a `SandboxRuntime` injecting an Agent-owned shared
+    /// `MountManager` (#4887) so Sandbox executions, Workspace Overlays, and
+    /// manual/capability session image mounts all share one physical mount per
+    /// verified digest.
+    #[cfg(target_os = "linux")]
+    pub fn from_config_with_mount_manager(
+        config: &crate::config::AgentConfig,
+        identity: &str,
+        erofs_cache: Option<Arc<crate::erofs_cache::ErofsCache>>,
+        injected_mount_manager: Option<Arc<nession_erofs::mount_manager::MountManager>>,
+    ) -> Arc<Self> {
+        Self::from_config_inner(config, identity, erofs_cache, injected_mount_manager)
+    }
+
+    fn from_config_inner(
+        config: &crate::config::AgentConfig,
+        identity: &str,
+        erofs_cache: Option<Arc<crate::erofs_cache::ErofsCache>>,
+        #[cfg(target_os = "linux")] injected_mount_manager: Option<
+            Arc<nession_erofs::mount_manager::MountManager>,
+        >,
+    ) -> Arc<Self> {
         let agent_dir = nession_common::paths::agent_dir().ok();
         let state_dir = config
             .sandbox
@@ -193,31 +225,17 @@ impl SandboxRuntime {
             settings.agent_workspaces_root = Some(agent_dir.join("workspaces"));
         }
         // One shared EROFS mount manager per Agent identity/mount namespace
-        // (#3449). Its authorized root is exactly the verified image root; a
-        // missing root leaves the manager absent, so composition fails closed.
+        // (#3449, #4887). Prefer the Agent-owned shared manager when injected;
+        // otherwise open one here for standalone tests.
         #[cfg(target_os = "linux")]
-        let mount_manager = settings.erofs_image_root.as_ref().and_then(|image_root| {
-            let config = nession_erofs::mount_manager::MountManagerConfig {
-                root: settings.state_dir.join("erofs-mounts"),
-                settings: nession_erofs::mount::MountSettings::new(
-                    settings.erofsfuse_path.clone(),
-                    settings.fusermount_path.clone(),
-                ),
-                authorized_roots: vec![image_root.clone()],
-                pinner: erofs_cache.clone().map(|cache| {
-                    Arc::new(crate::erofs_cache::CachePinner::new(cache))
-                        as Arc<dyn nession_erofs::mount_manager::BlobPinner>
-                }),
-            };
-            match nession_erofs::mount_manager::MountManager::open(config) {
-                Ok(manager) => Some(manager),
-                Err(error) => {
-                    tracing::warn!(
-                        "could not open the shared EROFS mount manager; compositions fail closed: {error:#}"
-                    );
-                    None
-                }
-            }
+        let mount_manager = injected_mount_manager.or_else(|| {
+            crate::session_image_mounts::open_shared_mount_manager(
+                &settings.state_dir,
+                settings.erofs_image_root.as_deref(),
+                &settings.erofsfuse_path,
+                &settings.fusermount_path,
+                erofs_cache.clone(),
+            )
         });
         #[cfg(target_os = "linux")]
         {
@@ -516,6 +534,30 @@ impl SandboxRuntime {
                     .map(TrackedExecution::record)
                     .filter(|record| {
                         record.session_name == session_name && record.pane_id.is_some()
+                    })
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Every tracked execution belonging to one exact Session incarnation
+    /// (`session_name` + `instance_id`) across all Panes (including legacy
+    /// records), excluding entries already pending cleanup (#4887).
+    pub fn executions_for_session_incarnation(
+        &self,
+        session_name: &str,
+        instance_id: &str,
+    ) -> Vec<ExecutionRecord> {
+        self.executions
+            .lock()
+            .map(|executions| {
+                executions
+                    .values()
+                    .filter(|entry| !matches!(entry, TrackedExecution::CleanupPending { .. }))
+                    .map(TrackedExecution::record)
+                    .filter(|record| {
+                        record.session_name == session_name && record.instance_id == instance_id
                     })
                     .cloned()
                     .collect()

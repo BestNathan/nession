@@ -3,6 +3,8 @@ import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {readCatalog} from '../../gates/lib/catalog.mjs';
+import {selectImpact} from '../../gates/lib/impact.mjs';
 import {selectQualityFamilies as choose} from './quality-scope.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 
@@ -44,6 +46,9 @@ test('native macOS runtime family selects native-binary crates and their CI owne
     'crates/nession-github/src/lib.rs',
     'crates/nession-mcp/src/lib.rs',
     'crates/nession-claude-code/src/lib.rs',
+    'crates/nession-coding-agent/src/lib.rs',
+    'crates/nession-agy/src/lib.rs',
+    'crates/nession-codex/src/lib.rs',
     'crates/nession-client/src/lib.rs',
     'Cargo.lock', '.cargo/config.toml',
     'scripts/native-macos-runtime-check.sh', 'scripts/lib/native-macos-runtime-driver.mjs',
@@ -190,4 +195,15 @@ test('tracked Rust sources register statically discoverable build and test input
     const contents=fs.readFileSync(path.join(root,'gates/suites/'+suite+'.gates'),'utf8');
     assert.ok(contents.split('\n').includes('ci-pr-routing-selftest'),'missing '+suite+' source-input guard');
   }
+});
+
+test('product plugin inputs select package and native Gates without Web fan-out', () => {
+  const declared = readCatalog(root).gates.filter(gate => gate.id.startsWith('agent-plugin-'));
+  assert.equal(declared.length, 2);
+  for (const file of ['plugins/product/nession/metadata.json', 'skills/nession/SKILL.md',
+    'crates/nession-agy/skills/nession-agy/SKILL.md']) {
+    assert.ok(selectImpact(declared, [file]).every(gate => gate.decision === 'required'));
+    assert.equal(choose([file]).web, false);
+  }
+  assert.ok(selectImpact(declared, ['web/src/App.tsx']).every(gate => gate.decision !== 'required'));
 });

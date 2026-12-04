@@ -27,7 +27,8 @@ EROFS is a **global immutable resource**, not a `ProjectEnvironment`.
 | `image_digest` reference on a Project | Project declaration (`projects.image_digest`) |
 | Build worker and `mkfs.erofs` | Server Image Manager (consumes the crate's builder) |
 | Sandbox policy | `nession-sandbox`; it never clones Git or manages a registry |
-| Runtime provisioning / mounting | Sandbox runtime composition (`nession_sandbox::mount`, #3695); physical read-only EROFS leases remain `nession_erofs::mount_manager` (#3449) |
+| Runtime provisioning / mounting | Agent runtime owns ONE shared `nession_erofs::mount_manager::MountManager` per Agent identity/mount namespace (#4887) and injects the same `Arc` into `SandboxRuntime` (`nession_sandbox::mount`, #3695), `OverlayMountManager` (#3582), and `SessionImageMountManager` (manual & capability leases, #4887) |
+| External OCI Registry Pull | Server `ImagePullManager` (`crates/nession-server/src/image/pull.rs`, #4887) reuses `nession_erofs::registry::{resolve_image_metadata, ingest_resolved, publish_verified_image}` with fail-closed origin/credential policy, pinned resolution digests, CAS `TagExpectation`, and canonical Library convergence |
 
 A Project only references a digest. Deleting a Project never deletes shared
 bytes, and two Projects may reference one physical image.

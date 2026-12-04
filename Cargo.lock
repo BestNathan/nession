@@ -2341,7 +2341,10 @@ dependencies = [
  "if-addrs",
  "libc",
  "mime_guess",
+ "nession-agy",
  "nession-claude-code",
+ "nession-codex",
+ "nession-coding-agent",
  "nession-common",
  "nession-erofs",
  "nession-git",
@@ -2378,6 +2381,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "nession-agy"
+version = "1.2.0"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "base64 0.21.7",
+ "chrono",
+ "nession-common",
+ "nession-mcp",
+ "nession-protocol",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tracing",
+ "ts-rs",
+]
+
+[[package]]
 name = "nession-claude-code"
 version = "1.2.0"
 dependencies = [
@@ -2386,6 +2410,7 @@ dependencies = [
  "chrono",
  "dirs",
  "libc",
+ "nession-agy",
  "nession-common",
  "nession-mcp",
  "nession-protocol",
@@ -2463,6 +2488,42 @@ dependencies = [
  "tokio-tungstenite 0.21.0",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "nession-codex"
+version = "1.2.0"
+dependencies = [
+ "async-trait",
+ "chrono",
+ "futures-util",
+ "nession-coding-agent",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.21.0",
+ "uuid",
+]
+
+[[package]]
+name = "nession-coding-agent"
+version = "1.2.0"
+dependencies = [
+ "async-trait",
+ "base64 0.21.7",
+ "chrono",
+ "nession-client",
+ "nession-mcp",
+ "nession-protocol",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 1.0.69",
+ "tokio",
+ "ts-rs",
 ]
 
 [[package]]
@@ -2573,6 +2634,7 @@ dependencies = [
  "hyper-util",
  "nession-agent",
  "nession-client",
+ "nession-coding-agent",
  "nession-common",
  "nession-protocol",
  "nession-server",
@@ -2629,7 +2691,9 @@ name = "nession-protocol-codegen"
 version = "1.2.0"
 dependencies = [
  "nession-agent",
+ "nession-agy",
  "nession-claude-code",
+ "nession-coding-agent",
  "nession-git",
  "nession-github",
  "nession-protocol",
@@ -5047,6 +5111,7 @@ version = "12.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "756050066659291d47a554a9f558125db17428b073c5ffce1daf5dcb0f7231d8"
 dependencies = [
+ "chrono",
  "thiserror 2.0.20",
  "ts-rs-macros",
 ]

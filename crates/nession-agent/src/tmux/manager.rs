@@ -449,6 +449,8 @@ pub struct SessionManager {
     /// The Agent's managed Workspace registry (#3407). `None` reports the
     /// inventory API unavailable; Native Sessions are unaffected.
     workspaces: Option<Arc<crate::workspace_manager::WorkspaceManager>>,
+    /// Agent-owned temporary EROFS Image mount & Session usage manager (#4887).
+    image_mounts: Option<Arc<crate::session_image_mounts::SessionImageMountManager>>,
     /// The central Server's configured WebSocket URL (#3062). Managed
     /// creation derives its authorized blob HTTP base from this value; the
     /// Server never guesses its own public hostname.
@@ -513,6 +515,7 @@ impl SessionManager {
             memory_threshold_percent: None,
             sandbox: None,
             workspaces: None,
+            image_mounts: None,
             server_url: String::new(),
             server_auth_token: nession_common::SecretString::new(String::new()),
             agent_id: String::new(),
@@ -590,6 +593,22 @@ impl SessionManager {
     /// The managed Workspace registry this manager was composed with, when any.
     pub fn workspaces(&self) -> Option<&Arc<crate::workspace_manager::WorkspaceManager>> {
         self.workspaces.as_ref()
+    }
+
+    /// Attach the Agent's Session Image Mount manager (#4887).
+    pub fn with_image_mounts(
+        mut self,
+        image_mounts: Arc<crate::session_image_mounts::SessionImageMountManager>,
+    ) -> Self {
+        self.image_mounts = Some(image_mounts);
+        self
+    }
+
+    /// The Session Image Mount manager this manager was composed with, when any.
+    pub fn image_mounts(
+        &self,
+    ) -> Option<&Arc<crate::session_image_mounts::SessionImageMountManager>> {
+        self.image_mounts.as_ref()
     }
 
     /// Record the central Server URL used to derive Managed download URLs.
@@ -796,6 +815,11 @@ impl SessionManager {
         self.sdk_ops().list_panes().await
     }
 
+    /// Read a stored incarnation without seeding or updating it.
+    pub(crate) async fn observed_instance_id(&self, target: &str) -> Result<Option<String>> {
+        self.sdk_ops().show_option(target, INSTANCE_ID_OPTION).await
+    }
+
     /// The Nession-owned instance identity for a tmux Session (#2789, #2974).
     ///
     /// Stored as the `@nession_instance_id` tmux user option, so it outlives an
@@ -814,7 +838,7 @@ impl SessionManager {
     /// hook was told to write).
     pub async fn session_instance_id(&self, session_name: &str) -> Result<String> {
         let ops = self.sdk_ops();
-        if let Some(stored) = ops.show_option(session_name, INSTANCE_ID_OPTION).await? {
+        if let Some(stored) = self.observed_instance_id(session_name).await? {
             if let Ok(id) = uuid::Uuid::parse_str(stored.trim()) {
                 return Ok(id.to_string());
             }
@@ -1920,6 +1944,14 @@ impl SessionManager {
     }
 
     pub async fn kill_session(&self, name: &str) -> Result<()> {
+        // Capture the incarnation before killing only when image mounts are
+        // wired, so standalone/injected tmux tests observe one `kill-session`.
+        let instance_id = if self.image_mounts.is_some() {
+            self.session_instance_id(name).await.ok()
+        } else {
+            None
+        };
+
         self.sdk_ops().kill_session(name).await?;
 
         // The Session is gone; a binding record left behind would describe a
@@ -1927,11 +1959,11 @@ impl SessionManager {
         // Session inherit a stale baseline.
         self.env.clear_session_binding(name).await;
 
-        // The Claude binding file is deliberately not removed. It is fenced by
-        // this Session's instance id (#2974), so a later same-name Session
-        // cannot read it; and a `SessionEnd` hook still finishing from this
-        // instance may write it after the kill, so deleting it here would
-        // mostly race that write rather than make anything safer.
+        // Release manual Session Image leases owned by this exact incarnation
+        // without stopping independent Sandbox or Capability owners (#4887).
+        if let (Some(mounts), Some(inst)) = (self.image_mounts.as_ref(), instance_id.as_deref()) {
+            mounts.cleanup_session_incarnation(inst).await;
+        }
 
         // A killed Session's execution domain is gone; release exactly the
         // resources this Agent owns for it.

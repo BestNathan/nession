@@ -1,0 +1,27 @@
+[package]
+name = "nession-coding-agent"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+nession-client = { path = "../nession-client" }
+nession-mcp = { path = "../nession-mcp" }
+nession-protocol = { path = "../nession-protocol" }
+async-trait.workspace = true
+base64.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+ts-rs = { workspace = true, optional = true, features = ["chrono-impl", "no-serde-warnings"] }
+schemars = { workspace = true, features = ["chrono04"] }
+
+[features]
+codegen = ["dep:ts-rs"]
+
+[dev-dependencies]
+tokio.workspace = true
+
+[lints]
+workspace = true

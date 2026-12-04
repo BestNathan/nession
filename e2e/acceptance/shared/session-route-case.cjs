@@ -34,6 +34,7 @@ async function installRouteFixture(context, runtime) {
     heldDetach: null,
     heldRelay: null,
     latestWinner: null,
+    attachInfo: null,
   };
   await context.route('**/nession-4991-probe', (route) => route.fulfill({
     status: 404,
@@ -60,6 +61,7 @@ async function installRouteFixture(context, runtime) {
       const payload = message?.payload;
       if (message?.msg_type === 'server.session.attach' && payload?.mode === 'p2p') {
         // Preserve the real Server's capability, credential and Session.
+        state.attachInfo = payload;
         const addresses = [1, 2, 3].map((slot) => ({
           url: agentUrl + '?race_slot=' + slot,
           probe_url: 'http://127.0.0.1:' + runtime.agent_port + '/nession-4991-probe',

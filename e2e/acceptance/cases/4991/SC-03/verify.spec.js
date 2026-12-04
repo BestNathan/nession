@@ -70,32 +70,69 @@ test('SC-03: a delayed attach receipt cannot overwrite correlated P2P retirement
   }));
 });
 
-test('SC-03: preparations and observer attachment preserve a competing controller', async ({ page, context, browser }) => {
+test('SC-03: same-principal preparations and an observer preserve a competing controller', async ({ page, context }) => {
   const { runtime, sha } = verifiedRuntime('SC-03');
-  await installRouteFixture(context, runtime);
-  const { name } = await createAndAttach(page, expect, runtime, 'route-controller', 'Auto', null);
+  const routes = await installRouteFixture(context, runtime);
+  await createAndAttach(page, expect, runtime, 'route-controller', 'Auto', null);
   await printMarker(page, expect, 'route-controller-before');
-  const observer = await browser.newContext();
-  try {
-    const routes = await installRouteFixture(observer, runtime);
-    const observerPage = await observer.newPage();
-    await observerPage.goto('/?token=e2e-test-token&server_url=' + encodeURIComponent(
-      'ws://127.0.0.1:' + runtime.server_port + '/ws',
-    ));
-    const row = observerPage.locator('[data-testid="session-item-row"]', { hasText: name });
-    await row.getByRole('button').first().click();
-    const dialog = observerPage.getByRole('dialog');
-    await dialog.getByRole('button', { name: /^Auto\b/ }).click();
-    await dialog.getByRole('button', { name: 'Attach' }).click();
-    await expect(observerPage.locator('.xterm')).toBeVisible({ timeout: 20000 });
-    await expect.poll(() => routes.roles).toEqual(['observer']);
-    expect(routes.routeCommits).toEqual(['p2p']);
-    expect(routes.roles).toEqual(['observer']);
-    await printMarker(page, expect, 'route-controller-after');
-    console.log('CASE_EVIDENCE ' + JSON.stringify({
-      target_sha: sha, observer_role: 'observer', incumbent_output_after_prepare_cleanup: true,
-    }));
-  } finally {
-    await observer.close();
-  }
+  const info = routes.attachInfo;
+  expect(info?.p2p_preparation_safe).toBe(true);
+  const observed = await page.evaluate(async ({ url, token, sessionName }) => {
+    async function open() {
+      const socket = new WebSocket(url);
+      await new Promise((resolve, reject) => {
+        socket.addEventListener('open', resolve, { once: true });
+        socket.addEventListener('error', reject, { once: true });
+      });
+      return socket;
+    }
+    function request(socket, msg_type, payload) {
+      const id = crypto.randomUUID();
+      return new Promise((resolve, reject) => {
+        const timer = setTimeout(() => {
+          socket.removeEventListener('message', onMessage);
+          reject(new Error('Agent response timed out'));
+        }, 5000);
+        function onMessage(event) {
+          if (typeof event.data !== 'string') return;
+          const envelope = JSON.parse(event.data);
+          if (envelope.id !== id) return;
+          clearTimeout(timer);
+          socket.removeEventListener('message', onMessage);
+          resolve(envelope.payload);
+        }
+        socket.addEventListener('message', onMessage);
+        socket.send(JSON.stringify({ msg_type, id, timestamp: Date.now(), payload }));
+      });
+    }
+    const peers = await Promise.all([open(), open(), open()]);
+    try {
+      const sameClient = 'case-competing-browser';
+      const auth = await Promise.all(peers.map((socket) => request(socket, 'client.auth', {
+        auth_token: token, client_id: sameClient,
+      })));
+      const attach = await request(peers[2], 'agent.attach', {
+        session_name: sessionName, subscription_id: crypto.randomUUID(),
+        size_known: false, needs_bootstrap: false,
+      });
+      peers[0].close();
+      peers[1].close();
+      const detached = await request(peers[2], 'agent.detach', { session_name: sessionName });
+      return { auth: auth.map((reply) => reply.status), role: attach.control_role, detached: detached.session_name };
+    } finally {
+      for (const socket of peers) socket.close();
+    }
+  }, {
+    url: 'ws://127.0.0.1:' + runtime.agent_port + '/ws',
+    token: info.agent_token,
+    sessionName: info.session_name,
+  });
+  expect(observed.auth).toEqual(['success', 'success', 'success']);
+  expect(observed.role).toBe('observer');
+  expect(observed.detached).toBe(info.session_name);
+  await printMarker(page, expect, 'route-controller-after');
+  console.log('CASE_EVIDENCE ' + JSON.stringify({
+    target_sha: sha, auth_preparations: observed.auth.length, observer_role: observed.role,
+    incumbent_output_after_prepare_cleanup: true,
+  }));
 });
