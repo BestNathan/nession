@@ -191,7 +191,7 @@ test('failed scope exits nonzero and emits complete parseable outputs for skippe
 test('owner review needs a first-attempt protected dispatch and binds the sealed proposal to an independent job',async()=>{
   const {ownerDispatch,reviewRequest,reviewedPreflight,readOwnerReview}=await import('./quality-plan-review.mjs');
   const {digest}=await import('../../gates/lib/impact.mjs');
-  const name='BestNathan/nession',control='1'.repeat(40),policy='2'.repeat(40);
+  const name='BestNathan/nession',control='1'.repeat(40),policy='2'.repeat(40),active='3'.repeat(40);
   const owner={id:42,login:'BestNathan'};
   const repo={full_name:name,id:7,owner};
   const env={GITHUB_REPOSITORY:name,GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:'refs/heads/main',
@@ -204,8 +204,8 @@ test('owner review needs a first-attempt protected dispatch and binds the sealed
     assert.throws(()=>ownerDispatch({...env,...patch},event,repo));
   }
   const manifest=revision=>({revision,manifestDigest:digest({revision})});
-  const report={schemaVersion:1,baseline:manifest(control),candidate:manifest(policy),blockers:[]};
-  const request=reviewRequest({operation:'recover',policy,source:policy,active:control,control,
+  const report={schemaVersion:1,baseline:manifest(active),candidate:manifest(policy),blockers:[]};
+  const request=reviewRequest({operation:'recover',policy,source:policy,active,control,
     manifest:report.candidate.manifestDigest,preflightRun:'123',preflightAttempt:'1'});
   assert.throws(()=>reviewRequest({...request,policy:'main'}));
   assert.throws(()=>reviewRequest({...request,operation:'force'}));
@@ -222,7 +222,7 @@ test('owner review needs a first-attempt protected dispatch and binds the sealed
     if (route.includes('/jobs?')) return {total_count:1,jobs:[job]};
     if (route.includes('/artifacts?')) return {total_count:1,artifacts:[artifact]};
     if (route.endsWith('/git/commits/'+policy)) return {sha:policy};
-    if (route.includes('/compare/')) return {merge_base_commit:{sha:control}};
+    if (route.endsWith('/compare/'+active+'...'+control+'?per_page=1')) return {merge_base_commit:{sha:active}};
     throw Error('unexpected fixture route '+route);
   };
   assert.equal((await reviewedPreflight(request,get,()=>report)).artifact,5);
@@ -256,6 +256,9 @@ test('owner review needs a first-attempt protected dispatch and binds the sealed
   reviewRun.triggering_actor=owner;
   reviewJob.steps.pop();
   await assert.rejects(readOwnerReview('456',request,fetchReview,read),/Record owner review/);
+  await assert.rejects(reviewedPreflight(request,get,()=>({...report,baseline:manifest(control)})),/policy comparison revision/);
+  const unrelated=async route=>route.includes('/compare/')?{merge_base_commit:{sha:policy}}:get(route);
+  await assert.rejects(reviewedPreflight(request,unrelated,()=>report),/unprotected expected active policy/);
   job.steps.pop();
   await assert.rejects(reviewedPreflight(request,get,()=>report),/Preserve exact revision comparison/);
 });
