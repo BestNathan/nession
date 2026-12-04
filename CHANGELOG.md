@@ -1401,3 +1401,17 @@
 - Categories: delivery, knowledge, pages, security
 - Reason: Link the new repository analytics fact pipeline article so the daily Metrics records consumed by public Pages are discoverable from the publication owner
 - Source: https://github.com/BestNathan/nession/issues/4867
+
+## 2026-12-04T02:39:34Z | create | Coding Agent Runtime integration standard
+- Path: topics/engineering/coding-agent-runtime-integration-standard.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, session, ownership, integration
+- Reason: Record the approved integration standard, ownership boundaries, and pending runtime proof
+- Source: https://github.com/BestNathan/nession/issues/4949
+
+## 2026-12-04T02:39:34Z | update | Nession MCP access layer semantic tool ownership and protocol versions
+- Path: topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md
+- Topic: engineering
+- Categories: architecture, protocol, agent, integration, ownership
+- Reason: Link the approved Coding Agent Runtime design to its existing MCP routing and Tool ownership model
+- Source: https://github.com/BestNathan/nession/issues/4949

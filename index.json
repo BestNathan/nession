@@ -79,6 +79,21 @@
         "updated_at": "2026-11-30T14:47:07Z"
       },
       {
+        "title": "Coding Agent Runtime integration standard",
+        "description": "Approved #4949 design for the Session-scoped Coding Agent service, provider-neutral Protocol Units and MCP Tools, and terminal adapter evidence boundaries",
+        "path": "topics/engineering/coding-agent-runtime-integration-standard.md",
+        "status": "verified",
+        "categories": [
+          "architecture",
+          "protocol",
+          "agent",
+          "session",
+          "ownership",
+          "integration"
+        ],
+        "updated_at": "2026-12-04T02:39:34Z"
+      },
+      {
         "title": "Endpoint-owned Server and Agent tokens",
         "description": "One durable Server Token for the control plane and one durable Agent Token per Agent for inbound P2P, Relay and MCP; registration-generation caching, handoff only to the resolved Agent, operator rotation, and the trusted-endpoint boundary that replaces per-attach grants",
         "path": "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
@@ -212,7 +227,7 @@
           "integration",
           "ownership"
         ],
-        "updated_at": "2026-12-02T03:40:00Z"
+        "updated_at": "2026-12-04T02:39:34Z"
       },
       {
         "title": "Nession MCP capability Skill publication and cross-host distribution",
@@ -688,6 +703,7 @@
     "agent": [
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
       "topics/engineering/claude-conversation-identity-resolution.md",
+      "topics/engineering/coding-agent-runtime-integration-standard.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
       "topics/engineering/global-erofs-image-manager.md",
       "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
@@ -718,6 +734,7 @@
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
       "topics/engineering/claude-conversation-identity-resolution.md",
       "topics/engineering/cli-connection-profiles-and-credential-ownership.md",
+      "topics/engineering/coding-agent-runtime-integration-standard.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
       "topics/engineering/global-erofs-image-manager.md",
       "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
@@ -836,6 +853,7 @@
     ],
     "integration": [
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
+      "topics/engineering/coding-agent-runtime-integration-standard.md",
       "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md",
       "topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md"
     ],
@@ -891,6 +909,7 @@
       "topics/app/app-mobile-spatial-navigation-and-terminal-touch-ownership.md",
       "topics/engineering/claude-conversation-identity-resolution.md",
       "topics/engineering/cli-connection-profiles-and-credential-ownership.md",
+      "topics/engineering/coding-agent-runtime-integration-standard.md",
       "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
       "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md",
       "topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md",
@@ -937,6 +956,7 @@
     "protocol": [
       "topics/engineering/claude-code-mcp-configuration-and-nession-onboarding.md",
       "topics/engineering/claude-conversation-identity-resolution.md",
+      "topics/engineering/coding-agent-runtime-integration-standard.md",
       "topics/engineering/endpoint-owned-server-and-agent-tokens.md",
       "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
       "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md",
@@ -1028,6 +1048,7 @@
     ],
     "session": [
       "topics/engineering/claude-conversation-identity-resolution.md",
+      "topics/engineering/coding-agent-runtime-integration-standard.md",
       "topics/engineering/native-antigravity-cli-extension-and-transcript-contract.md",
       "topics/engineering/project-declaration-and-workspace-location-ownership.md",
       "topics/engineering/session-activity-ownership.md",
