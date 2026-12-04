@@ -190,7 +190,8 @@ test('failed scope exits nonzero and emits complete parseable outputs for skippe
 });
 
 test('owner review needs a first-attempt protected dispatch and binds the sealed proposal to an independent job',async()=>{
-  const {ownerDispatch,reviewRequest,reviewedPreflight,readOwnerReview}=await import('./quality-plan-review.mjs');
+  const {ownerDispatch,reviewRequest,reviewedPreflight,readOwnerReview,readRegistryPublicationRequest}=
+    await import('./quality-plan-review.mjs');
   const {digest}=await import('../../gates/lib/impact.mjs');
   const name='BestNathan/nession',control='1'.repeat(40),policy='2'.repeat(40),active='3'.repeat(40);
   const owner={id:42,login:'BestNathan'};
@@ -246,6 +247,10 @@ test('owner review needs a first-attempt protected dispatch and binds the sealed
   assert.deepEqual(reviewRequest({...workload,inlineQuality:mergedPull}).inlineQuality,mergedPull);
   assert.throws(()=>reviewRequest({...workload,inlineQuality:{...locator,attempt:'0'}}),/inline Quality attempt/);
   assert.throws(()=>reviewRequest({...workload,inlineQuality:{...locator,source:policy}}),/invalid inline Quality locator/);
+  assert.throws(()=>reviewRequest({...workload,publishRegistry:true}),/publication needs a registry commit/);
+  const publish = {...workload,registryCommit,publishRegistry:true};
+  assert.throws(()=>reviewRequest(publish),/publication needs inline Quality evidence/);
+  assert.deepEqual(reviewRequest({...publish,inlineQuality:locator}).publishRegistry,true);
   await assert.rejects(reviewedPreflight({...exerciseRequest,workloadExecution:true},get,()=>report),/Fetch immutable/);
   await assert.rejects(reviewedPreflight(exerciseRequest,get,()=>report),/Fetch immutable/);
   job.steps.push(...['Fetch immutable planner exercise source','Prepare isolated planner environment',
@@ -286,6 +291,19 @@ test('owner review needs a first-attempt protected dispatch and binds the sealed
     throw Error('incorrect artifact');
   };
   assert.equal((await readOwnerReview('456',request,fetchReview,read)).reviewDigest,record.reviewDigest);
+  assert.equal(await readRegistryPublicationRequest('456',fetchReview,read),null);
+  const publicationRequest=reviewRequest({...publish,inlineQuality:locator});
+  const publicationPayload={...payload,request:publicationRequest};
+  const publication={...publicationPayload,reviewDigest:digest(publicationPayload)};
+  const publicationJob={...reviewJob,steps:[reviewJob.steps[0],
+    {...reviewJob.steps[1],name:'Record owner review ['+publication.reviewDigest+']'}]};
+  const fetchPublication=route=>route.endsWith('/456/attempts/1/jobs?per_page=100')
+    ? {total_count:1,jobs:[publicationJob]} : fetchReview(route);
+  const readPublication=(artifact,file)=>file==='quality-review.json'?publication:read(artifact,file);
+  assert.deepEqual(await readRegistryPublicationRequest('456',fetchPublication,readPublication),publicationRequest);
+  await assert.rejects(readRegistryPublicationRequest('456',fetchReview,readPublication),/Record owner review/);
+  await assert.rejects(readRegistryPublicationRequest('456',fetchPublication,
+    (artifact,file)=>({...readPublication(artifact,file),ownerId:owner.id+1})),/unsealed owner review/);
   await assert.rejects(readOwnerReview('456',{...request,operation:'rollback'},fetchReview,read),/does not bind/);
   // Both source commits exist. The same successful preflight cannot transfer
   // an owner's review to a different source using the identical policy.

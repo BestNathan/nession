@@ -329,3 +329,16 @@ node scripts/ci/quality-plan-review.mjs prepare-registry-transition \
 The command rechecks the owner review, protected main, required execution
 and registry parent before creating the local commit. A scoped writer must
 publish that commit as a fast-forward.
+
+Hosted publication requires an owner review with `publishRegistry: true`.
+CI / Quality Policy Registry authenticates that review before requesting
+approval in the `quality-policy-registry` environment. Restrict the environment
+to protected main and require an independent reviewer. Store the dedicated
+writer App credential there. Configure the exact `quality-policy-state` ref so
+only that App can create or update it, and enforce deletion, non-fast-forward
+and linear-history rules without a writer bypass. The workflow records the
+published commit and its reviewed predecessor in the publication artifact.
+
+Set `QUALITY_POLICY_REGISTRY_BOOTSTRAP` to the reviewed bootstrap commit and
+enable `QUALITY_POLICY_REGISTRY_PUBLISH_ENABLED` after ordinary CI admission
+and repository-side writer enforcement are verified.
