@@ -51,6 +51,23 @@ export const SOURCE_BINDINGS = Object.freeze([
       reportDigest: 'cd9ff042450f544e8e03c8175c8a4209c992d33292aef4ed549f3f26cd4b6dd2',
     },
   }),
+  issueBinding({
+    id: 'quality-activation-4936', family: 'artifact.provenance', provider: 'artifact.provenance',
+    owner: 'scripts/ci/quality-plan-review.mjs', stages: POST, issues: [4921],
+    codec: 'quality-activation', field: 'verified_quality_activation_health',
+    observation: {
+      reviewRunId: '47260715364', prNumber: '4936', runId: '47260869706', attempt: '1',
+      activation: 'b369100c368ba460cca9959706e4f192968222a5',
+      request: {
+        operation: 'activate', control: '344c61dedee4b0b5a4892e0a0e2ff70408432203',
+        active: '344c61dedee4b0b5a4892e0a0e2ff70408432203',
+        policy: '82bf25181d54ebdbb356e05139689d1ee2d1389e',
+        source: '82bf25181d54ebdbb356e05139689d1ee2d1389e',
+        manifest: '64a8ac2656a63c4f2f9c16f30a69af79824735bdd0639ab2c22d0ecae29f16ed',
+        preflightRun: '47257762102', preflightAttempt: '1',
+      },
+    },
+  }),
   // ---------------------------------------------------------------- PR stage
   issueBinding({
     id: 'pr-quality-cost-2917',

@@ -991,6 +991,14 @@ async function testHistoricalArtifactIsolation() {
   assert.equal(provider('ci.actions').status, 'error');
   assert.match(provider('ci.actions').reason, /target timeline unavailable/);
   assert.equal(provider('artifact.provenance').status, 'unavailable');
+  const activation = SOURCE_BINDINGS.find(entry => entry.codec === 'quality-activation');
+  assert.ok(requests.includes('/repos/' + REPO + '/compare/' +
+    activation.observation.activation + '...' + SHA_OTHER + '?per_page=1'));
+  assert.ok(!result.legacyCiEvidence[activation.field]);
+  const fixtureReceipt = {activePolicy: activation.observation.activation, health: {executed: 114}};
+  assert.deepEqual(buildLegacyCiEvidence(result.collection.query, {
+    [activation.field]: fixtureReceipt,
+  })[activation.field], fixtureReceipt);
   const history = SOURCE_BINDINGS.filter(entry => entry.codec === 'quality-attempt');
   assert.equal(history.length, 2);
   for (const binding of history) {
@@ -1061,7 +1069,7 @@ async function testSc04InventoryAndDiagnostics() {
 
   const stats = ledgerDiagnostics();
   assert.equal(stats.baseline_inventory_rows, 19);
-  assert.equal(stats.ledger_rows, 19 - 1 + stats.expanded_historical_issue_rows + 1); // Quality attempt history
+  assert.equal(stats.ledger_rows, 19 - 1 + stats.expanded_historical_issue_rows + 2); // Quality attempt and activation history
   assert.equal(stats.expanded_historical_issue_rows, 50);
   assert.deepEqual(stats.grouped_issue_rows, []);
   assert.equal(stats.binding_rows, SOURCE_BINDINGS.length);
