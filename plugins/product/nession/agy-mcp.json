@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "nession": {
+      "url": "${NESSION_MCP_URL}",
+      "headers": {"Authorization": "Bearer ${NESSION_MCP_TOKEN}"},
+      "variables": [
+        {"name": "NESSION_MCP_URL", "title": "Nession MCP endpoint", "description": "The complete HTTPS MCP URL for your Nession instance."},
+        {"name": "NESSION_MCP_TOKEN", "title": "Nession MCP token", "description": "The Bearer token issued by your Nession instance."}
+      ]
+    }
+  }
+}

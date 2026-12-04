@@ -1,0 +1,5 @@
+{
+  "name": "nession-plugins",
+  "owner": {"name": "Nession"},
+  "plugins": [{"name": "nession", "source": "./packages/claude/nession"}]
+}

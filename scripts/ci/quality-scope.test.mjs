@@ -3,6 +3,8 @@ import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {readCatalog} from '../../gates/lib/catalog.mjs';
+import {selectImpact} from '../../gates/lib/impact.mjs';
 import {selectQualityFamilies as choose} from './quality-scope.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
 
@@ -193,4 +195,15 @@ test('tracked Rust sources register statically discoverable build and test input
     const contents=fs.readFileSync(path.join(root,'gates/suites/'+suite+'.gates'),'utf8');
     assert.ok(contents.split('\n').includes('ci-pr-routing-selftest'),'missing '+suite+' source-input guard');
   }
+});
+
+test('product plugin inputs select package and native Gates without Web fan-out', () => {
+  const declared = readCatalog(root).gates.filter(gate => gate.id.startsWith('agent-plugin-'));
+  assert.equal(declared.length, 2);
+  for (const file of ['plugins/product/nession/metadata.json', 'skills/nession/SKILL.md',
+    'crates/nession-agy/skills/nession-agy/SKILL.md']) {
+    assert.ok(selectImpact(declared, [file]).every(gate => gate.decision === 'required'));
+    assert.equal(choose([file]).web, false);
+  }
+  assert.ok(selectImpact(declared, ['web/src/App.tsx']).every(gate => gate.decision !== 'required'));
 });
