@@ -11,6 +11,8 @@ import { routeIntentEpochAtom } from '@/platform/attach/state/transport';
 
 export const sessionIdAtom = atom('');
 export const sessionNameAtom = atom('');
+export const routeSelectedAtAtom = atom<number | null>(null);
+const selectedAgentAtom = atom<{ sessionId: string; agentId: string } | null>(null);
 /**
  * The identity the Agent-side terminal protocol addresses (#4601).
  *
@@ -43,7 +45,9 @@ export const attachDialogIntentAtom = atom<AttachDialogIntent>('attach');
 
 export const agentIdAtom = atom<string | null>((get) => {
   const sid = get(sessionIdAtom);
-  return sid ? sid.split(':')[0] : null;
+  if (!sid) { return null; }
+  const selected = get(selectedAgentAtom);
+  return selected?.sessionId === sid ? selected.agentId : sid.split(':')[0];
 });
 
 export const addressesAtom = atom<ProbedAddress[]>((get) =>
@@ -72,6 +76,8 @@ export const attachToSessionAtom = atom(
       set(routeIntentEpochAtom, get(routeIntentEpochAtom) + 1);
     }
     set(sessionIdAtom, session.session_id);
+    set(routeSelectedAtAtom, choice.selectedAt ?? performance.now());
+    set(selectedAgentAtom, { sessionId: session.session_id, agentId: session.agent_id });
     set(sessionNameAtom, session.session_name);
     set(
       sessionWireNameAtom,
@@ -91,6 +97,8 @@ export const disconnectAtom = atom(
   null,
   (_get, set, navigate: (path: string) => void) => {
     set(sessionIdAtom, '');
+    set(routeSelectedAtAtom, null);
+    set(selectedAgentAtom, null);
     set(sessionNameAtom, '');
     set(sessionWireNameAtom, '');
     set(attachInfoAtom, null);

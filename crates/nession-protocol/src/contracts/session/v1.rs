@@ -526,6 +526,9 @@ pub struct ClientSessionAttachResponsePayload {
     /// for introspection (#2487). Not a PTY parameter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_web_font_size: Option<f64>,
+    /// Safe auth-only P2P preparation as advertised by the registered Agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p_preparation_safe: Option<bool>,
 }
 
 // --- Env application to sessions ---
@@ -1019,6 +1022,9 @@ pub struct ClientRelayBeginPayload {
     /// legacy identity rule as [`ClientAttachPayload::subscription_id`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscription_id: Option<String>,
+    /// Keep the Server connection available for a scoped end receipt if this begin never reaches the Agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_retirement: Option<bool>,
 }
 
 fn default_cols() -> u16 {
@@ -1031,17 +1037,18 @@ fn default_rows() -> u16 {
 
 /// `server.session.relay.end` — stop the relay without closing the WebSocket.
 ///
-/// One-way, and **off the dispatcher entirely**: the route table's arm is a stub
-/// returning `Reply(None)`, and the message is actually intercepted inside the
-/// relay forwarding loop (`server/websocket.rs`) by a text match, which is where
-/// it has to be — by then the connection is being pumped by two `async` blocks
-/// and never returns to `handle_message`. So the shape is declared here for the
-/// wire's sake while the routing lives there.
+/// The relay forwarding loop owns this operation while a relay is live. A
+/// scoped request names the original begin and receives the same binding back
+/// only after the Agent confirms retirement. A legacy request is one-way.
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClientRelayEndPayload {
     pub session_id: String,
+    // A scoped request can be acknowledged only after the original Agent
+    // subscription has retired. Legacy requests omit this and remain one-way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay_request_id: Option<String>,
 }
 
 // --- The peer-to-peer projection (#678) ---

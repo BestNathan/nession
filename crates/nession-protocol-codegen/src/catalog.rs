@@ -2373,12 +2373,8 @@ wires: &["agent.session.capture-preview"],
             id: "server.session.relay.end",
             version: 1,
             wires: &["server.session.relay.end"],
-            // One-way, and routed off the dispatcher: the route table's arm is a
-            // bare `Ok(HandlerAction::Reply(None))` stub, because the real
-            // interception happens inside the relay forwarding loop — by then the
-            // connection is pumped by two `async` blocks and never returns to
-            // `handle_message`. Declared here so the wire has a shape; the
-            // routing lives with the loop that must see it.
+            // The forwarding loop owns both the legacy one-way operation
+            // and the scoped receipt once the original Agent peer retires.
             decls: vec![
                 decl_of::<nession_protocol::contracts::session::v1::ClientRelayEndPayload>(cfg),
             ],
@@ -2387,7 +2383,11 @@ wires: &["agent.session.capture-preview"],
                 nession_protocol::contracts::session::v1::ClientRelayEndPayload::inline,
                 schema_of::<nession_protocol::contracts::session::v1::ClientRelayEndPayload>,
             )),
-            response: None,
+            response: Some((
+                "ClientRelayEndReply",
+                nession_protocol::contracts::session::v1::ClientRelayEndPayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::ClientRelayEndPayload>,
+            )),
         },
         Unit {
             owner: "core",

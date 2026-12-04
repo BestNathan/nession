@@ -163,6 +163,11 @@ impl ConnectionHandler {
 
         // Serialise the full probed-address list for multi-address clients.
         let addresses_json = serde_json::to_value(&agent.addresses).unwrap_or(json!([]));
+        let p2p_preparation_safe = agent
+            .protocol_manifest
+            .as_ref()
+            .and_then(|manifest| manifest.p2p_preparation_safe)
+            .unwrap_or(false);
 
         info!(
             "Client requested attach to session {} (mode: {}), agent at {} ({} address(es))",
@@ -227,6 +232,7 @@ impl ConnectionHandler {
                             // Server TCP probe results — the browser shows these
                             // so the user can pick a specific relay endpoint.
                             "addresses": addresses_json,
+                            "p2p_preparation_safe": p2p_preparation_safe,
                             // The release-selected width this Server states
                             // for a new Session (#2487). The browser renders
                             // this rather than its own build value when they
@@ -272,6 +278,7 @@ impl ConnectionHandler {
                         "agent_address": agent_address,
                         "addresses": addresses_json,
                         "agent_token": agent_token,
+                        "p2p_preparation_safe": p2p_preparation_safe,
                         // The Agent-side attach identity: opaque for a scoped
                         // Session, the bare name for a legacy one.
                         "session_name": agent_route,

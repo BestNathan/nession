@@ -17,7 +17,7 @@ import {
   type TerminalBootstrap,
 } from '@/platform/terminal-runtime/bootstrap';
 import { WIRE as RELAY_BEGIN_WIRE } from '@/generated/protocol/core/server-session-relay-begin/v1';
-import { WIRE as RELAY_END_WIRE } from '@/generated/protocol/core/server-session-relay-end/v1';
+import { WIRE as RELAY_END_WIRE, type ClientRelayEndPayload } from '@/generated/protocol/core/server-session-relay-end/v1';
 import { WIRE as TERMINAL_INPUT_WIRE } from '@/generated/protocol/core/agent-terminal-input/v1';
 import { WIRE as TERMINAL_RESIZE_WIRE } from '@/generated/protocol/core/agent-terminal-resize/v1';
 import { WIRE as TERMINAL_STREAM_RESUME_WIRE } from '@/generated/protocol/core/agent-terminal-stream-resume/v1';
@@ -183,6 +183,7 @@ export interface TerminalServerApi {
   /** Real owning plugin surface; socket generation numbers can collide. */
   isBoundTo?(connection: PluginSurface): boolean;
   endRelay(sessionId: string): void;
+  retireRelay(sessionId: string, beginId: string): Promise<ClientRelayEndPayload>;
   /**
    * Relay terminal input — base64-wrapped, mirroring the server wire.
    *
@@ -417,11 +418,21 @@ export class TerminalServerPlugin implements TransportPlugin, TerminalServerApi 
     if (opts?.needsBootstrap !== undefined) {
       payload.needs_bootstrap = opts.needsBootstrap;
     }
+    if (opts?.confirmRetirement) {
+      payload.confirm_retirement = true;
+    }
     return payload;
   }
 
   endRelay(sessionId: string): void {
     this.requireConnection().send(RELAY_END_WIRE, { session_id: sessionId });
+  }
+
+  retireRelay(sessionId: string, beginId: string): Promise<ClientRelayEndPayload> {
+    return this.requireConnection().request<ClientRelayEndPayload>(RELAY_END_WIRE, {
+      session_id: sessionId,
+      relay_request_id: beginId,
+    }, { timeoutMs: 2500 });
   }
 
   sendRelayInput(sessionName: string, data: string, opts?: RelayInputOptions): void {

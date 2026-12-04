@@ -14,6 +14,7 @@
 import { measureLatency } from '@/shared/lib/addressSelection';
 import { measureHttpProbe } from './httpProbe';
 import {
+  DEFAULT_PROBE_INTERVAL_MS,
   PROBE_DEBOUNCE_MS,
   PROBE_HTTP_DEADLINE_MS,
   PROBE_MAX_GLOBAL_IN_FLIGHT,
@@ -60,10 +61,14 @@ export interface ProbeSchedulerOptions {
   onDiagnostic?: (diagnostic: ProbeDiagnostic) => void;
 }
 
+const MAX_RETAINED_AGENT_TARGETS = 16;
+const MAX_RETAINED_ADDRESSES_PER_TARGET = 32;
+
 const EMPTY_SNAPSHOT: ProbeSnapshot = { version: 0, states: new Map() };
 
 export class ProbeScheduler {
   private readonly targets = new Map<string, TargetEntry>();
+  private readonly retained = new Map<string, AddressProbeState[]>();
   private readonly refCounts = new Map<string, number>();
   private snapshot: ProbeSnapshot = EMPTY_SNAPSHOT;
   private readonly listeners = new Set<() => void>();
@@ -93,6 +98,10 @@ export class ProbeScheduler {
 
   getSnapshot = (): ProbeSnapshot => this.snapshot;
 
+  get observationEpoch(): number {
+    return this.networkEpoch;
+  }
+
   /** Current states for one target, in inventory order. */
   targetStates(targetId: string): AddressProbeState[] {
     const entry = this.targets.get(targetId);
@@ -102,6 +111,20 @@ export class ProbeScheduler {
     return entry.addresses
       .map((a) => this.snapshot.states.get(probeStateKey(targetId, a.addressId)))
       .filter((s): s is AddressProbeState => s !== undefined);
+  }
+
+  /** Settled browser measurements eligible to inform a route selected now. */
+  freshTargetStates(targetId: string): AddressProbeState[] {
+    const freshnessMs = this.intervalMs > 0
+      ? Math.min(this.intervalMs * 2, DEFAULT_PROBE_INTERVAL_MS * 2)
+      : DEFAULT_PROBE_INTERVAL_MS;
+    const cutoff = Date.now() - freshnessMs;
+    const states = this.retained.get(targetId) ?? this.targetStates(targetId);
+    return states.filter((state) =>
+      state.networkEpoch === this.networkEpoch
+      && state.measuredAt !== null
+      && state.measuredAt >= cutoff
+      && (!state.probing || state.reachability === 'reachable'));
   }
 
   // ── Target membership ────────────────────────────────────────────────────
@@ -132,14 +155,17 @@ export class ProbeScheduler {
         queue: [],
         flights: new Map(),
       };
+      const retained = this.freshTargetStates(target.targetId);
+      this.retained.delete(target.targetId);
       this.targets.set(target.targetId, entry);
-      this.seedStates(target.targetId, entry);
+      this.seedStates(target.targetId, entry, retained);
       this.refresh(target.targetId, 'mount');
     }
     this.ensurePeriodic();
   }
 
   unregisterTarget(targetId: string): void {
+    this.retained.delete(targetId);
     const entry = this.targets.get(targetId);
     if (!entry) {
       return;
@@ -172,7 +198,25 @@ export class ProbeScheduler {
       return;
     }
     this.refCounts.delete(targetId);
+    const target = this.targets.get(targetId);
+    const observations = target?.kind === 'agent' ? this.freshTargetStates(targetId) : [];
     this.unregisterTarget(targetId);
+    if (observations.length > 0) {
+      this.retained.set(targetId, observations.slice(0, MAX_RETAINED_ADDRESSES_PER_TARGET));
+    }
+    if (this.retained.size > MAX_RETAINED_AGENT_TARGETS) {
+      const oldest = this.retained.keys().next();
+      if (!oldest.done) {
+        this.retained.delete(oldest.value);
+      }
+    }
+  }
+
+  /** End the current observation scope when the authenticated app connection changes. */
+  invalidateObservations(): void {
+    this.networkEpoch += 1;
+    this.retained.clear();
+    this.publish();
   }
 
   // ── Triggers ─────────────────────────────────────────────────────────────
@@ -236,7 +280,7 @@ export class ProbeScheduler {
     this.offline = false;
     if (wasOffline) {
       // Meaningful invalidation: the network observation changed.
-      this.networkEpoch += 1;
+      this.invalidateObservations();
     }
     this.refresh(null, 'online');
     this.ensurePeriodic();
@@ -254,7 +298,7 @@ export class ProbeScheduler {
     if (this.disposed || this.offline) {
       return;
     }
-    this.networkEpoch += 1;
+    this.invalidateObservations();
     this.refresh(null, 'network-change');
   }
 
@@ -315,6 +359,7 @@ export class ProbeScheduler {
       }
     }
     this.targets.clear();
+    this.retained.clear();
     this.refCounts.clear();
     this.snapshot = EMPTY_SNAPSHOT;
     this.listeners.clear();
@@ -402,7 +447,6 @@ export class ProbeScheduler {
       probing: true,
       probeGeneration: task.probeGeneration,
       inventoryGeneration: task.inventoryGeneration,
-      networkEpoch: task.networkEpoch,
     }));
 
     const method = candidate.probeUrl ? 'http' : 'legacy-ws';
@@ -434,15 +478,14 @@ export class ProbeScheduler {
     const { method, result } = outcome;
     this.globalInFlight = Math.max(0, this.globalInFlight - 1);
     const entry = this.targets.get(targetId);
-    if (entry) {
-      const live = entry.flights.get(task.addressId);
-      if (live === flight) {
-        entry.flights.delete(task.addressId);
-      }
+    const live = entry?.flights.get(task.addressId);
+    if (live === flight) {
+      entry?.flights.delete(task.addressId);
     }
 
     const stale = this.disposed
       || !entry
+      || live !== flight
       || entry.probeGeneration !== task.probeGeneration
       || entry.inventoryGeneration !== task.inventoryGeneration
       || this.networkEpoch !== task.networkEpoch
@@ -541,12 +584,22 @@ export class ProbeScheduler {
     };
   }
 
-  private seedStates(targetId: string, entry: TargetEntry): void {
+  private seedStates(targetId: string, entry: TargetEntry, retained: AddressProbeState[]): void {
+    const byAddress = new Map(retained.map((state) => [state.addressId, state]));
     const next = new Map(this.snapshot.states);
     for (const candidate of entry.addresses) {
       const key = probeStateKey(targetId, candidate.addressId);
-      if (!next.has(key)) {
-        next.set(key, this.unknownState(targetId, entry, candidate));
+      const previous = byAddress.get(candidate.addressId);
+      const initial = this.unknownState(targetId, entry, candidate);
+      if (previous && previous.wsUrl === candidate.wsUrl && previous.probeUrl === initial.probeUrl) {
+        next.set(key, {
+          ...previous,
+          probing: false,
+          inventoryGeneration: entry.inventoryGeneration,
+          probeGeneration: entry.probeGeneration,
+        });
+      } else {
+        next.set(key, initial);
       }
     }
     this.snapshot = { version: this.snapshot.version + 1, states: next };
@@ -580,8 +633,8 @@ export class ProbeScheduler {
     for (const candidate of entry.addresses) {
       const key = probeStateKey(targetId, candidate.addressId);
       const prev = next.get(key);
-      if (prev) {
-        next.set(key, { ...prev, inventoryGeneration: entry.inventoryGeneration, probeUrl: candidate.probeUrl ?? null });
+      if (prev && (prev.probeUrl ?? null) === (candidate.probeUrl ?? null)) {
+        next.set(key, { ...prev, inventoryGeneration: entry.inventoryGeneration });
       } else {
         next.set(key, this.unknownState(targetId, entry, candidate));
       }

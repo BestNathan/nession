@@ -94,7 +94,11 @@ terminal_cols?: number | null,
  * The Web maximum CSS font size this Server was released with, mirrored
  * for introspection (#2487). Not a PTY parameter.
  */
-terminal_web_font_size?: number | null, };
+terminal_web_font_size?: number | null, 
+/**
+ * Safe auth-only P2P preparation as advertised by the registered Agent.
+ */
+p2p_preparation_safe?: boolean | null, };
 export type SessionRefusal = { 
 /**
  * Always `"error"` today. A string rather than an enum because nothing

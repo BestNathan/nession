@@ -64,7 +64,7 @@ describe('resolveDeepLinkAttachChoice', () => {
 
     const choice = await resolveDeepLinkAttachChoice(session, probeResults);
 
-    expect(sessionsApiMock.requestAttach).toHaveBeenCalledWith(session.session_id, 'p2p');
+    expect(sessionsApiMock.requestAttach).toHaveBeenCalledWith(session.session_id, 'p2p', undefined, 2000);
     expect(choice.attachInfo).toEqual(attachInfo);
     expect(choice.orderedUrls).toEqual(['ws://fast/ws']);
     expect(choice.mode).toBe('auto');
@@ -144,7 +144,7 @@ describe('resolveTargetChoice', () => {
     const choice = await resolveTargetChoice(p2pSession, p2pChoice, new Map(), undefined);
     // No relay override for a p2p target: requestAttach is called without a
     // third argument (Vitest matches exact call arity, no trailing undefined).
-    expect(sessionsApiMock.requestAttach).toHaveBeenCalledWith('agent-1:dev', 'p2p');
+    expect(sessionsApiMock.requestAttach).toHaveBeenCalledWith('agent-1:dev', 'p2p', undefined, 2000);
     expect(choice).toMatchObject({
       mode: 'p2p', selectedUrl: null, renderer: 'webgl',
     });
@@ -165,7 +165,7 @@ describe('resolveTargetChoice', () => {
       new Map(),
       undefined,
     );
-    expect(sessionsApiMock.requestAttach).toHaveBeenCalledWith('agent-1:dev', 'relay', 'ws://relay/ws');
+    expect(sessionsApiMock.requestAttach).toHaveBeenCalledWith('agent-1:dev', 'relay', 'ws://relay/ws', 2000);
     expect(choice.relayUrl).toBe('ws://relay/ws');
   });
 

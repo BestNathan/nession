@@ -59,13 +59,7 @@ async function command(page, text) {
 // shell is not that one (the local full-stack runner uses the host's zsh).
 const DEFAULT_READY_PATTERN = /runner:\S*\$/m;
 
-async function createAndAttach(
-  page, expect, runtime, prefix, mode = 'Relay', readyPattern = DEFAULT_READY_PATTERN,
-) {
-  const wsUrl = 'ws://127.0.0.1:' + runtime.server_port + '/ws';
-  await page.goto('/?token=e2e-test-token&server_url=' + encodeURIComponent(wsUrl));
-  await expect(page.getByTestId('shell')).toBeVisible({ timeout: 25000 });
-  const name = prefix + '-' + Date.now();
+async function attachCreatedWebSession(page, expect, name, mode) {
   const create = page.getByTestId('create-session');
   await expect(create).toBeEnabled({ timeout: 25000 });
   await create.click();
@@ -81,7 +75,7 @@ async function createAndAttach(
   await row.getByRole('button').first().click();
   dialog = page.getByRole('dialog');
   await expect(dialog).toBeVisible();
-  await dialog.getByRole('button', { name: new RegExp('^' + mode + '\\b') }).click();
+  await dialog.getByTestId('attach-mode-' + mode.toLowerCase()).click();
   const attach = dialog.getByRole('button', { name: 'Attach' });
   // A configure dialog that already carries a saved choice may start the
   // attach on the mode selection and close itself; only click when it stays.
@@ -90,6 +84,48 @@ async function createAndAttach(
     await attach.click();
   }
   await expect(dialog).not.toBeVisible({ timeout: 15000 });
+}
+
+async function attachCreatedAppSession(page, expect, name, mode) {
+  const create = page.getByTestId('create-session');
+  await expect(create).toBeEnabled({ timeout: 25000 });
+  await create.click();
+  const form = page.getByTestId('app-create-session-page');
+  await expect(form).toBeVisible();
+  await form.locator('#name').fill(name);
+  const submit = form.getByTestId('create-session-submit');
+  await expect(submit).toBeEnabled({ timeout: 20000 });
+  await submit.click();
+  const sheet = page.getByTestId('app-attach-sheet');
+  await expect(sheet).toBeVisible({ timeout: 20000 });
+  await sheet.getByTestId('app-attach-settings-entry').click();
+  const settings = page.getByTestId('app-attach-settings-page');
+  await settings.getByTestId('attach-mode-' + mode.toLowerCase()).click();
+  const useMode = settings.getByTestId('app-attach-settings-submit');
+  await expect(useMode).toBeEnabled({ timeout: 20000 });
+  await useMode.click();
+  const confirm = sheet.getByTestId('app-attach-confirm');
+  await expect(confirm).toBeEnabled({ timeout: 20000 });
+  await confirm.click();
+  await expect(sheet).toBeHidden({ timeout: 15000 });
+}
+
+async function createAndAttach(
+  page, expect, runtime, prefix, mode = 'Relay', readyPattern = DEFAULT_READY_PATTERN,
+  experience,
+) {
+  const wsUrl = 'ws://127.0.0.1:' + runtime.server_port + '/ws';
+  const experienceQuery = experience ? '&experience=' + experience : '';
+  await page.goto('/?token=e2e-test-token&server_url=' + encodeURIComponent(wsUrl) + experienceQuery);
+  await expect(page.getByTestId('shell')).toBeVisible({ timeout: 25000 });
+  const name = prefix + '-' + Date.now();
+  if (experience === 'app') {
+    await page.getByTestId('app-home-browse-sessions').click();
+    await expect(page.getByTestId('app-sessions-surface')).toBeVisible();
+    await attachCreatedAppSession(page, expect, name, mode);
+  } else {
+    await attachCreatedWebSession(page, expect, name, mode);
+  }
   await expect(page.locator('.xterm')).toBeVisible({ timeout: 30000 });
   await expect(page.getByTestId('terminal-connecting')).toBeHidden({ timeout: 30000 });
   await expect(page.getByTestId('terminal-loading')).toBeHidden({ timeout: 30000 });

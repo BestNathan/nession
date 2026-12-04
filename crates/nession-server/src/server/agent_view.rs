@@ -118,6 +118,7 @@ mod tests {
         let manifest = ProtocolManifest {
             provider: "agent-a".to_string(),
             protocols,
+            p2p_preparation_safe: None,
             software_version: None,
         };
 

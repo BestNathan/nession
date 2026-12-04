@@ -63,11 +63,11 @@ class AuthenticationRejectedError extends Error {
 }
 
 function retryCurrentTransport(service: WebSocketService | null): void {
-  sessionRuntimeRegistry.resumeForeground();
   // A manual Retry refreshes the current probe/inventory as well as waking the
   // transport (#4618): recovery re-reads reachability rather than replaying a
   // stale candidate order.
   probeScheduler.refresh(null, 'manual');
+  sessionRuntimeRegistry.resumeForeground();
   void service?.reconnectNow().catch((error) => console.error('[connection] Retry failed:', error));
 }
 
@@ -112,6 +112,11 @@ function serverTransportOptions(
         }
       }),
   };
+}
+
+function invalidateSessionRoutes(disconnect: boolean): void {
+  if (disconnect) { sessionRuntimeRegistry.disconnectAll(); }
+  probeScheduler.invalidateObservations();
 }
 
 export function useAppConnection() {
@@ -160,6 +165,7 @@ export function useAppConnection() {
   }, [wsService]);
 
   const connectInternal = useCallback(async (remember: boolean, auto: boolean) => {
+    invalidateSessionRoutes(serviceRef.current !== null);
     setToken(authToken, remember);
     localStorage.setItem('nession_server_url', serverUrl);
 
@@ -174,6 +180,7 @@ export function useAppConnection() {
         // preserve its auth meaning and exit to Login. A superseded service's
         // late refusal must not dispose its successor.
         if (!service || serviceRef.current !== service) { return; }
+        invalidateSessionRoutes(true);
         serviceRef.current = null;
         service.dispose();
         setWsService(null);
@@ -285,6 +292,7 @@ export function useAppConnection() {
 
   const handleDisconnect = useCallback(() => {
     if (serviceRef.current) {
+      invalidateSessionRoutes(true);
       serviceRef.current.dispose();
       serviceRef.current = null;
       setWsService(null);
