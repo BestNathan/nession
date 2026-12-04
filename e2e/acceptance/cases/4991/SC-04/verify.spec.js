@@ -24,7 +24,9 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
         window.dispatchEvent(new Event('offline'));
         window.dispatchEvent(new Event('online'));
       });
-      await routes.latestWinner.server.close({ code: 1011, reason: 'fixture-network-loss' });
+      // Playwright closes this routed leg through Chromium's client WebSocket API.
+      // Use an application close code so Chromium dispatches the close event.
+      await routes.latestWinner.server.close({ code: 4011, reason: 'fixture-network-loss' });
       await expect.poll(() => routes.routeCommits.length, { timeout: 15000 }).toBe(2);
       await expect(page.getByTestId('terminal-connecting')).toBeHidden({ timeout: 15000 });
       await expect(terminal).toHaveAttribute('data-1213-case-instance', 'original');
