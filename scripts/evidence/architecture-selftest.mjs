@@ -29,6 +29,8 @@ import {
   scanEvidenceArchitecture,
 } from './architecture-rules.mjs';
 
+import {verifyHistoricalSource} from './quality-history.mjs';
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const REPO = 'BestNathan/nession';
 const SHA = 'd2a53cd02ddeb470a389dcb31697873cff8a53a7';
@@ -98,6 +100,23 @@ expectClean('scripts/evidence/providers/generic.mjs', `
 expectClean('scripts/evidence/codecs.mjs', `
   import { collectHistorical } from '../acceptance-historical-4837-evidence.mjs';
   export const codecs = { historical: () => collectHistorical({}) };
+`);
+
+expectClean('scripts/evidence/providers/repository-analytics.mjs', `
+  import {
+    collectRepositoryAnalyticsPublication,
+    repositoryAnalyticsPublicationEvidence,
+  } from '../../repository-analytics-acceptance-evidence.mjs';
+  export function createAnalytics() {
+    return {
+      id: 'store.records',
+      supports(query) { return query.stage === 'post-merge'; },
+      async collect(query, reader) {
+        const receipt = await collectRepositoryAnalyticsPublication({ query, reader });
+        return repositoryAnalyticsPublicationEvidence(query, reader, receipt);
+      },
+    };
+  }
 `);
 
 expectClean('scripts/evidence/providers/pages.mjs', `
@@ -179,6 +198,11 @@ expectRule('scripts/evidence/providers/issue-2917.mjs', `
 expectRule('scripts/evidence/providers/new-helper.mjs', `
   import { getNewSpecialEvidence } from '../../acceptance-new-feature.mjs';
   export const collect = getNewSpecialEvidence;
+`, 'provider-dependency');
+
+expectRule('scripts/evidence/providers/raw-records.mjs', `
+  import { validateStoredRecord } from '../../repository-analytics/record.mjs';
+  export const collect = validateStoredRecord;
 `, 'provider-dependency');
 
 expectRule('scripts/evidence/providers/wrapped-codec.mjs', `
@@ -350,7 +374,23 @@ for (const provider of registry.list()) {
 }
 const stats = ledgerDiagnostics();
 assert.equal(stats.baseline_inventory_rows, 19);
-assert.equal(stats.ledger_rows, 19 - 1 + stats.expanded_historical_issue_rows);
+// Closed PRs can lose the run mapping; every independent snapshot still has to agree.
+{
+  const pin = {prNumber: 7, head: SHA, base: SHA_OTHER};
+  const pr = {number: 7, base: {ref:'main',sha:SHA_OTHER,repo:{full_name:REPO}},
+    head: {ref:'fixture',sha:SHA,repo:{full_name:REPO}}, merge_commit_sha:'c'.repeat(40)};
+  const run = {conclusion:'success',pull_requests:[],head_branch:'fixture',head_repository:{full_name:REPO}};
+  const merge = {sha:pr.merge_commit_sha,parents:[{sha:SHA_OTHER},{sha:SHA}]};
+  verifyHistoricalSource(pin, REPO, pr, run, merge);
+  assert.throws(()=>verifyHistoricalSource(pin, REPO, pr, run, {...merge,parents:[{sha:SHA}]}));
+  assert.throws(()=>verifyHistoricalSource(pin, REPO, pr, {...run,head_branch:'other'}, merge));
+  assert.throws(()=>verifyHistoricalSource(pin, REPO, pr, {...run,pull_requests:undefined}, merge));
+  assert.throws(()=>verifyHistoricalSource({...pin,base:SHA}, REPO, pr, run, merge));
+}
+const qualityHistory = COLLECTOR_MIGRATION_LEDGER.filter(row =>
+  ['quality-attempt-history', 'quality-activation-health'].includes(row.id));
+assert.equal(qualityHistory.length, 2);
+assert.equal(stats.ledger_rows, 19 - 1 + stats.expanded_historical_issue_rows + qualityHistory.length);
 assert.equal(stats.expanded_historical_issue_rows, 50);
 assert.deepEqual(stats.grouped_issue_rows, []);
 const historicalRows = COLLECTOR_MIGRATION_LEDGER

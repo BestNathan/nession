@@ -1,0 +1,261 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-12-03T05:02:51.845Z",
+  "source_sha": "0579a3613f8a967cb64fea839d816f32192582e1",
+  "dates": {
+    "to": "2026-12-02",
+    "day": "2026-12-02",
+    "first": "2026-09-04"
+  },
+  "runs": 3,
+  "sample_ms": 200,
+  "runner": {
+    "platform": "darwin",
+    "arch": "arm64",
+    "release": "27.2.0",
+    "node": "v24.16.0",
+    "cpus": 10,
+    "total_memory_bytes": 25769803776
+  },
+  "fact_store_root": "<ephemeral work dir>",
+  "scenarios": [
+    {
+      "name": "90day-batched",
+      "mode": "batched90",
+      "dates": [
+        "2026-09-04",
+        "2026-12-02"
+      ],
+      "runs": [
+        {
+          "run": 1,
+          "elapsed_ms": 363104,
+          "wall_ms": 364114,
+          "max_tree_rss_kib": 704256,
+          "max_single_rss_kib": 526864,
+          "digest": "f7ad820ea0e63a37fb9b66800e8df72f8d8ddd8723d5dc3d1e80921276a7000e",
+          "phases": {
+            "inventory_ms": 1330,
+            "resolve_ms": 2979,
+            "apply_ms": 121,
+            "stock_ms": 120018,
+            "diff_ms": 156,
+            "facts_ms": 19585,
+            "physical_flow_ms": 29690,
+            "semantic_flow_ms": 212799
+          },
+          "cpu": {
+            "user_ms": 14768,
+            "system_ms": 18448
+          },
+          "analyzer": {
+            "batches": 767,
+            "worker_restarts": 767,
+            "parse_calls": 12777,
+            "worker_time_ms": 187692,
+            "input_bytes": 220047263,
+            "output_bytes": 8625806,
+            "max_worker_rss_kib": 527744
+          },
+          "parse_calls": 12777,
+          "blobs_read": 16945,
+          "blob_bytes_read": 292042251,
+          "store": {
+            "kind": "sqlite",
+            "stats": {
+              "physical_hits": 56209,
+              "physical_misses": 16922,
+              "syntax_hits": 47435,
+              "syntax_misses": 16364,
+              "path_hits": 54967,
+              "path_misses": 16725,
+              "corrupt": 0,
+              "writes": 49996,
+              "evictions": 0,
+              "bytes": 30691328,
+              "pages": 7493
+            },
+            "file_bytes": 30691328,
+            "wal_bytes": 0
+          },
+          "git": {
+            "calls": 20381,
+            "stdout_bytes": 615386636
+          },
+          "work": {
+            "dates": 90,
+            "measured": 90,
+            "additions": 1144627,
+            "deletions": 168756,
+            "churn": 1313383,
+            "commits": 1581,
+            "changed_file_records": 16910,
+            "rename_records": 702
+          },
+          "batches": 13
+        },
+        {
+          "run": 2,
+          "elapsed_ms": 362052,
+          "wall_ms": 363044,
+          "max_tree_rss_kib": 682336,
+          "max_single_rss_kib": 494288,
+          "digest": "f7ad820ea0e63a37fb9b66800e8df72f8d8ddd8723d5dc3d1e80921276a7000e",
+          "phases": {
+            "inventory_ms": 1308,
+            "resolve_ms": 3009,
+            "apply_ms": 135,
+            "stock_ms": 120368,
+            "diff_ms": 123,
+            "facts_ms": 19676,
+            "physical_flow_ms": 29286,
+            "semantic_flow_ms": 211782
+          },
+          "cpu": {
+            "user_ms": 14630,
+            "system_ms": 18458
+          },
+          "analyzer": {
+            "batches": 767,
+            "worker_restarts": 767,
+            "parse_calls": 12777,
+            "worker_time_ms": 189309,
+            "input_bytes": 220047263,
+            "output_bytes": 8625793,
+            "max_worker_rss_kib": 497216
+          },
+          "parse_calls": 12777,
+          "blobs_read": 16945,
+          "blob_bytes_read": 292042251,
+          "store": {
+            "kind": "sqlite",
+            "stats": {
+              "physical_hits": 56209,
+              "physical_misses": 16922,
+              "syntax_hits": 47435,
+              "syntax_misses": 16364,
+              "path_hits": 54967,
+              "path_misses": 16725,
+              "corrupt": 0,
+              "writes": 49996,
+              "evictions": 0,
+              "bytes": 30691328,
+              "pages": 7493
+            },
+            "file_bytes": 30691328,
+            "wal_bytes": 0
+          },
+          "git": {
+            "calls": 20381,
+            "stdout_bytes": 615386636
+          },
+          "work": {
+            "dates": 90,
+            "measured": 90,
+            "additions": 1144627,
+            "deletions": 168756,
+            "churn": 1313383,
+            "commits": 1581,
+            "changed_file_records": 16910,
+            "rename_records": 702
+          },
+          "batches": 13
+        },
+        {
+          "run": 3,
+          "elapsed_ms": 363431,
+          "wall_ms": 364447,
+          "max_tree_rss_kib": 711408,
+          "max_single_rss_kib": 504192,
+          "digest": "f7ad820ea0e63a37fb9b66800e8df72f8d8ddd8723d5dc3d1e80921276a7000e",
+          "phases": {
+            "inventory_ms": 1370,
+            "resolve_ms": 2975,
+            "apply_ms": 125,
+            "stock_ms": 118218,
+            "diff_ms": 126,
+            "facts_ms": 19092,
+            "physical_flow_ms": 28461,
+            "semantic_flow_ms": 216112
+          },
+          "cpu": {
+            "user_ms": 14969,
+            "system_ms": 18984
+          },
+          "analyzer": {
+            "batches": 767,
+            "worker_restarts": 767,
+            "parse_calls": 12777,
+            "worker_time_ms": 187572,
+            "input_bytes": 220047263,
+            "output_bytes": 8625806,
+            "max_worker_rss_kib": 514912
+          },
+          "parse_calls": 12777,
+          "blobs_read": 16945,
+          "blob_bytes_read": 292042251,
+          "store": {
+            "kind": "sqlite",
+            "stats": {
+              "physical_hits": 56209,
+              "physical_misses": 16922,
+              "syntax_hits": 47435,
+              "syntax_misses": 16364,
+              "path_hits": 54967,
+              "path_misses": 16725,
+              "corrupt": 0,
+              "writes": 49996,
+              "evictions": 0,
+              "bytes": 30691328,
+              "pages": 7493
+            },
+            "file_bytes": 30691328,
+            "wal_bytes": 0
+          },
+          "git": {
+            "calls": 20381,
+            "stdout_bytes": 615386636
+          },
+          "work": {
+            "dates": 90,
+            "measured": 90,
+            "additions": 1144627,
+            "deletions": 168756,
+            "churn": 1313383,
+            "commits": 1581,
+            "changed_file_records": 16910,
+            "rename_records": 702
+          },
+          "batches": 13
+        }
+      ],
+      "median_elapsed_ms": 363104,
+      "max_elapsed_ms": 363431,
+      "max_tree_rss_kib": 711408,
+      "max_single_rss_kib": 526864,
+      "digest_stable": true,
+      "budget": {
+        "hard_violations": [],
+        "target_misses": [],
+        "verdict": "pass"
+      }
+    }
+  ],
+  "digest_consistency": {
+    "pairs": {},
+    "stable": true
+  },
+  "budgets": {
+    "hard": {
+      "process_tree_rss_kib": 1048576,
+      "cold_day_elapsed_ms": 300000
+    },
+    "targets": {
+      "cold-full-stock": 15000,
+      "warm-full-stock": 1000,
+      "warm-day": 30000
+    },
+    "failed": [],
+    "missed_targets": []
+  }
+}

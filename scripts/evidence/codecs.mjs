@@ -1,3 +1,5 @@
+import {readActivationHealth} from '../ci/quality-plan-review.mjs';
+import {collectQualityHistory} from './quality-history.mjs';
 // Typed historical source codecs (#4892).
 //
 // A codec re-authenticates one historical receipt from its immutable source
@@ -136,6 +138,16 @@ function requireWorkspace(context) {
 }
 
 const CODECS = new Map([
+  ['quality-attempt', ctx => collectQualityHistory(ctx)],
+  ['quality-activation', async ctx => {
+    const {activation, ...locator} = ctx.binding.observation;
+    const prefix = '/repos/' + ctx.repository;
+    const ancestry = await ctx.get(prefix + '/compare/' + activation + '...' + ctx.sha + '?per_page=1');
+    if (ancestry.merge_base_commit?.sha !== activation) return null;
+    const receipt = await readActivationHealth(locator, ctx.get);
+    if (receipt.activePolicy !== activation) throw Error('activation differs from registered evidence');
+    return {head_sha:activation, ...receipt};
+  }],
   ['pr-quality-cost', async (ctx) => collectVerifiedPrQualityCost({
     repo: ctx.repository,
     issueNumber: ctx.issueNumber,

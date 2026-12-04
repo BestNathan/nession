@@ -5,10 +5,11 @@
 import {copyFile, lstat, mkdir, readdir, readFile, rm} from 'node:fs/promises';
 import {dirname, join, posix, relative, resolve, sep} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
+import {validateAnalyticsIndex,validateShardBytes,shardPath} from './analytics-shards.mjs';
 
 const DATA_FILES = ['data/site.json', 'data/workflows.json', 'data/knowledge.json', 'data/documents.json', 'data/mcp.json'];
 const MAX_UI_FILES = 64;
-const MAX_DATA_FILES = 5;
+const MAX_DATA_FILES = 9;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 
@@ -74,7 +75,10 @@ async function validateUi(uiDir) {
 async function validateData(dataDir) {
   const files = (await listFiles(dataDir)).sort();
   if (files.length > MAX_DATA_FILES) throw new Error('Pages data artifact exceeds file budget');
-  const expected = [...DATA_FILES].sort();
+  const site=JSON.parse(await readFile(join(dataDir,'data/site.json'),'utf8'));
+  const index=site.repository?.analytics_index;
+  if(index!==undefined)validateAnalyticsIndex(index,site.source?.metrics_sha);
+  const expected = [...DATA_FILES,...(index?.months??[]).map(m=>shardPath(m.month))].sort();
   if (JSON.stringify(files) !== JSON.stringify(expected)) {
     throw new Error('Pages data artifact must contain exactly ' + expected.join(', '));
   }
@@ -82,7 +86,10 @@ async function validateData(dataDir) {
     const stat = await lstat(join(dataDir, file));
     if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('Invalid Pages data file: ' + file);
     if (stat.size > MAX_TOTAL_BYTES) throw new Error('Pages data file exceeds size budget: ' + file);
-    JSON.parse(await readFile(join(dataDir, file), 'utf8'));
+    const bytes=await readFile(join(dataDir,file));
+    const month=index?.months.find(m=>shardPath(m.month)===file)?.month;
+    if(month)validateShardBytes(bytes,index,month);
+    else JSON.parse(bytes.toString('utf8'));
   }
   return files;
 }

@@ -9,6 +9,27 @@ GATE_SUCCESS='known forbidden capsule metrics fail the canonical ESLint rule whi
 GATE_FAILURE='a forbidden capsule metric was accepted or a failing fixture was not correctly attributed'
 GATE_REPAIR='repair the canonical no-capsule-magic-metrics rule and current capsule path; preserve negative fixtures'
 GATE_OWNER='scripts/check-design-tokens-selftest.sh + web/eslint-plugin-nession/'
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=(
+  'scripts/check-design-tokens*.sh'
+  'web/src/product/terminal/capsule/**'
+  'web/**/*.js'
+  'web/**/*.mjs'
+  'web/**/*.cjs'
+  'web/**/*.jsx'
+  'web/**/*.ts'
+  'web/**/*.tsx'
+  'web/package.json'
+  'web/package-lock.json'
+  'web/.npmrc'
+  '.npmrc'
+  'design/generated/**'
+  'design/scripts/visual-token-drift.mjs'
+  'design/scripts/local-css-variables.mjs'
+  'design/scripts/recipe-style-owners.mjs'
+  'design/contracts/visual-token-debt.json'
+)
+GATE_REQUIRES=('node' 'npm' 'web-deps')
 gate_check() {
   gate_require_command node "Install Node.js before running capsule design negative fixtures." || return $?
   gate_require_path "./web/node_modules" "Install Web dependencies before running this Gate." || return $?

@@ -1,0 +1,37 @@
+name: CI / Quality Policy Review
+
+on:
+  workflow_dispatch:
+    inputs:
+      request:
+        description: Reviewed operation, control/active/policy/source SHAs, manifest digest and preflight run/attempt as JSON
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  review:
+    if: github.ref == 'refs/heads/main' && github.ref_protected && github.actor == github.repository_owner && github.run_attempt == '1'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Authenticate owner, revisions and independent preflight
+        id: review
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/ci/quality-plan-review.mjs "$RUNNER_TEMP/quality-review.json"
+      - name: Record owner review [${{ steps.review.outputs.digest }}]
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-review-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality-review.json
+          if-no-files-found: error

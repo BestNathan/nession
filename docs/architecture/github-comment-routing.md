@@ -16,6 +16,7 @@ admission, Gate results, provenance, and independent Acceptance projection.
 | `/develop dev-qwen-01` | open, unclaimed native Bug Issue | current Bug → trusted Controller → agent-store → Qwen Developer | **BestNathan OWNER only**, exact unedited comment, no in-progress status or linked open PR |
 | `/case SC-NN` | open native Requirement/Bug Issue | trusted associated merged SHA → Acceptance / Cases | OWNER/MEMBER/COLLABORATOR; Case-method SC only |
 | `/e2e full` | open same-repository PR | exact current PR HEAD SHA + branch → E2E / Full Regression | repo owner or collaborator with write+ |
+| `/site-config <action> <environment> <site> [--plan-run <numeric-id>]` | open native Issue or open same-repository PR | current comment context → Deploy / Configure Site on trusted `main` | read-only `plan`/`verify`/`plan-delete`: repository write+; `apply`/`reconcile`/`delete`/`ssl-apply`/`issue-tls`: repository owner |
 
 Other slash strings are not commands. In particular, `/e2e` is **not** an
 alias to dispatch main-branch E2E, and `/review` cannot bypass its existing
@@ -113,6 +114,47 @@ GitHub workflow run may not be visible immediately after a 204 dispatch; in
 that case the bot acknowledgment points to the workflow page rather than
 inventing a Run ID. Any dispatch/receipt uncertainty must be reconciled
 against the authoritative GitHub source records.
+
+## Site Config from an Issue or PR comment (#4918)
+
+The exact, single-line command is
+`/site-config <action> <environment> <site> [--plan-run <numeric-id>]`, for
+example `/site-config plan staging staging-server`,
+`/site-config verify staging all`, or
+`/site-config apply staging staging-server --plan-run 47013044147`. Actions,
+environments and site IDs are exactly the reviewed `Deploy / Configure Site`
+fixed choices; arbitrary hostnames, IPs, URLs, refs, branches, shell text or
+extra configuration setters are rejected. `--plan-run` is mandatory for
+`apply`, `reconcile`, `delete` and `ssl-apply`, rejected for the read-only
+actions, and never weakens the existing receipt/GitOps/registry checks.
+`issue-tls` keeps its reviewed `staging` + `staging-mcp` identity.
+
+A top-level Issue or PR Conversation comment is a request context, never code
+or credential authority. The Router authenticates the original unedited human
+comment through GitHub REST (stable comment ID, same-repository open Issue/PR,
+actual repository permission) and rejects bots, edits, forks, closed targets
+and stale payloads. Read-only actions require repository write+; mutations are
+restricted to the repository owner. The PR HEAD is never dispatched or checked
+out: `Deploy / Configure Site` always runs the exact trusted `main` workflow.
+
+Dispatch binds `source_comment_id`, `issue_number` and the verified surface
+`source_kind` in optional inputs and a unique self-describing
+`Comment Site Config <issue|pr> #<number> <action> <environment> <site>
+comment:<id>` Run title; the title records the request identity so Run facts
+alone name the verified surface and typed parameters. Dedup and acknowledgment
+reuse the existing router identity, so one accepted comment cannot cause a
+second dispatch. Before any protected Environment/credential job,
+`Deploy / Configure Site` independently re-fetches the original comment and
+matches every typed parameter, including the re-derived surface, in a
+non-secret preflight. A bot actor or a Run title is never proof; manual, push
+and scheduled triggers remain unchanged, and a bot manual dispatch without an
+original comment (or with a surface kind but no comment) is rejected.
+
+Activation requires two authorized real read-only staging comment requests
+(one open Issue, one same-repository PR), each producing one trusted-main Run
+whose source validation succeeds and whose linked run receipts are visible.
+No production apply, DNS write, certificate issuance, Evidence-provider or
+Acceptance protocol change is part of this command boundary.
 
 ## Bug Developer from an Owner comment (#3488)
 

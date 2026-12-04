@@ -11,6 +11,22 @@ GATE_SUCCESS='Web tests satisfy the configured Vitest coverage thresholds'
 GATE_FAILURE='Web coverage is below one or more configured thresholds or the coverage run failed'
 GATE_REPAIR='add tests for uncovered Web behavior and rerun the coverage gate'
 GATE_OWNER='scripts/filtered-web-test.sh + web/vite.config.ts'
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=(
+  'web/src/**'
+  'web/public/**'
+  'web/package.json'
+  'web/package-lock.json'
+  'web/.npmrc'
+  '.npmrc'
+  'web/tsconfig*.json'
+  'web/vite.config.*'
+  'web/.env*'
+  'design/generated/**'
+  'crates/nession-protocol/src/contracts/**'
+  'scripts/filtered-web-test.sh'
+)
+GATE_REQUIRES=('node' 'npm' 'web-deps')
 
 gate_check() {
   gate_require_command npx "Install Node/npm tooling and rerun the gate." || return $?

@@ -11,6 +11,19 @@ GATE_SUCCESS='the deterministic E2E contract and negative fixtures pass'
 GATE_FAILURE='the selected E2E contract has invalid or falsely accepted inputs'
 GATE_REPAIR='repair the canonical source script; do not bypass negative fixtures'
 GATE_OWNER='e2e/runner/selected-report.mjs'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=(
+  'e2e/runner/e2e-full-per-id-receipt.mjs'
+  'e2e/runner/selected-report.mjs'
+  'e2e/runner/test-catalog.cjs'
+  'scripts/ci/reuse-full-selected-evidence.mjs'
+  'scripts/e2e-failure-admission.mjs'
+  'scripts/e2e-full-applicability.mjs'
+  'scripts/e2e-regression-policy.mjs'
+  'scripts/issue-e2e-collect.mjs'
+  'scripts/verification-full-regression-evidence.mjs'
+)
+GATE_REQUIRES=('node')
 
 gate_check() {
   gate_require_command node "Install Node.js and rerun the E2E contract Gate." || return $?

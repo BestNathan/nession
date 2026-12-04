@@ -6,6 +6,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readSuite } from '../../gates/lib/catalog.mjs';
+import { qualityProfiles } from '../../scripts/ci/quality-scope.mjs';
 
 const repo = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 // Load the canonical deployed-identity verifier by its e2e-scoped path. The
@@ -38,7 +40,7 @@ const expectError = (...args) => {
 const testList = call('test', '--list');
 assert.equal(testList.code, 0, testList.stderr);
 const declaredTests = JSON.parse(testList.stdout).tests;
-assert.equal(declaredTests.length, 51);
+assert.equal(declaredTests.length, 52);
 assert.equal(new Set(declaredTests.map(item => item.id)).size, declaredTests.length);
 assert.ok(declaredTests.some(item => item.id === 'terminal-io'));
 const catalogFixtures = spawnSync(process.execPath, [path.join(repo, 'e2e/runner/test-catalog-selftest.cjs')], { cwd: repo, encoding: 'utf8', timeout: 10000 });
@@ -64,7 +66,7 @@ const split = [
   'conversation-live-scroll.spec.ts',
   'conversation-disclosure-app.spec.ts',
 ];
-const expectedSpecs = migration.specs.filter(name => name !== 'conversation-acceptance.spec.ts').concat(split, ['terminal-attach-bootstrap.spec.ts', 'terminal-consistency-faults.spec.ts', 'ui-contract-web.spec.ts', 'fixture-visual-web-compact.spec.ts', 'fixture-visual-app.spec.ts', 'fixture-visual-app-compact.spec.ts', 'fixture-visual-app-landscape.spec.ts', 'session-metadata.spec.ts', 'pages-overview.spec.ts', 'pages-evidence.spec.ts', 'pages-workflows.spec.ts', 'pages-documents.spec.ts', 'pages-mcp.spec.ts', 'agent-process-discovery.spec.ts', 'files-context-create.spec.ts', 'project-management.spec.ts', 'project-location-directory-picker.spec.ts', 'project-sidebar-detail.spec.ts', 'project-session-create.spec.ts', 'project-session-binding.spec.ts', 'app-attach-presentation.spec.ts', 'app-session-operations.spec.ts', 'sidebar-navigation-rail.spec.ts', 'sandbox-workspace-capability.spec.ts', 'images-workspace-capability.spec.ts', 'git-github-context.spec.ts']).sort();
+const expectedSpecs = migration.specs.filter(name => name !== 'conversation-acceptance.spec.ts').concat(split, ['terminal-attach-bootstrap.spec.ts', 'terminal-consistency-faults.spec.ts', 'ui-contract-web.spec.ts', 'fixture-visual-web-compact.spec.ts', 'fixture-visual-app.spec.ts', 'fixture-visual-app-compact.spec.ts', 'fixture-visual-app-landscape.spec.ts', 'session-metadata.spec.ts', 'pages-overview.spec.ts', 'pages-repository-analytics.spec.ts', 'pages-evidence.spec.ts', 'pages-workflows.spec.ts', 'pages-documents.spec.ts', 'pages-mcp.spec.ts', 'agent-process-discovery.spec.ts', 'files-context-create.spec.ts', 'project-management.spec.ts', 'project-location-directory-picker.spec.ts', 'project-sidebar-detail.spec.ts', 'project-session-create.spec.ts', 'project-session-binding.spec.ts', 'app-attach-presentation.spec.ts', 'app-session-operations.spec.ts', 'sidebar-navigation-rail.spec.ts', 'sandbox-workspace-capability.spec.ts', 'images-workspace-capability.spec.ts', 'git-github-context.spec.ts']).sort();
 assert.deepEqual(foundSpecs, expectedSpecs, 'regression spec dropped or drifted during semantic split');
 assert.equal(catalog.browserTests, expectedSpecs.length, 'catalog may not silently omit specs');
 const snapshotRoot = path.join(browserRoot, '__snapshots__');
@@ -142,10 +144,8 @@ assert.equal(fs.existsSync(path.join(repo,'acceptance','verifiers')),false,
   'legacy verifier driver path must be retired');
 assert.ok(fs.existsSync(path.join(repo,'e2e','runner','drivers','index.mjs')));
 assert.ok(fs.existsSync(path.join(repo,'e2e','runner','drivers','playwright.config.cjs')));
-const driverGate=fs.readFileSync(path.join(repo,'.github','workflows','ci-quality.yml'),'utf8');
-assert.match(driverGate, /\.\/gates\/run --suite quality-tooling/);
-const toolingSuite = fs.readFileSync(path.join(repo, 'gates', 'suites', 'quality-tooling.gates'), 'utf8');
-assert.match(toolingSuite, /^e2e-browser-report-selftest$/m);
+assert.ok(qualityProfiles.some(profile => readSuite(repo, profile).includes('e2e-browser-report-selftest')),
+  'the browser report Gate must be an active PR Quality candidate');
 const browserReportGate = fs.readFileSync(path.join(repo, 'gates', 'checks', 'e2e-browser-report-selftest.sh'), 'utf8');
 assert.match(browserReportGate, /GATE_COMMAND='node e2e\/runner\/drivers\/browser-report\.mjs self-test'/);
 assert.equal(fs.existsSync(path.join(repo, 'e2e', 'acceptance', 'evaluator', 'run-case.mjs')), true,

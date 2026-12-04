@@ -9,6 +9,10 @@
 //! The Agent and tmux are only touched when `NESSION_TMUX_SOCKET` names a
 //! harness socket, the same rule the Agent's own tmux tests follow: the default
 //! socket belongs to a developer's live agent, not to a test run.
+//!
+//! The same full-stack pieces also host the real-CLI PTY check for #4872
+//! (`interactive_ctrl_d_pty`): one Server, one Agent, one isolated tmux
+//! Session, and the actual `nession` binary under a PTY.
 
 // Helpers here are test infrastructure. `clippy.toml` already allows
 // `expect`/`unwrap`/indexing in tests (owner decision of 2026-08-21); Clippy's
@@ -968,4 +972,415 @@ async fn sc03_auto_attach_reports_a_bounded_error_when_candidates_and_relay_fail
 
     server.handle.abort();
     tripwire.handle.abort();
+}
+
+/// #4872 SC-02: the real `nession sessions attach` binary under a real PTY
+/// must consume interactive Ctrl+D before it reaches the remote PTY.
+///
+/// The harness is the same one the route tests use — a real Server, a real
+/// Agent listener, and one isolated tmux Session on the harness socket — plus a
+/// local PTY for the CLI's own stdin/stdout. The proof is deliberately
+/// user-observable: after repeated Ctrl+D the CLI and the Session are still
+/// alive, an ordinary command still executes on that same Session incarnation,
+/// the documented detach key still ends the attach, and the Session survives
+/// the detach. No production socket or Session is touched.
+#[cfg(unix)]
+mod interactive_ctrl_d_pty {
+    use super::*;
+    use std::io::{Read, Write};
+
+    use portable_pty::{native_pty_system, Child, CommandBuilder, PtySize};
+
+    /// The alternate-screen sequence crossterm emits after raw mode is on, so
+    /// seeing it means the CLI is attached and about to read interactive keys.
+    const RAW_MODE_READY: &str = "\x1b[?1049h";
+
+    /// Kills and reaps the child even when an assertion unwinds, so a failed
+    /// run leaves no attached CLI behind.
+    struct CliProcess {
+        child: Box<dyn Child + Send + Sync>,
+    }
+
+    impl CliProcess {
+        fn try_wait(&mut self) -> Option<portable_pty::ExitStatus> {
+            self.child.try_wait().expect("poll the CLI process")
+        }
+
+        fn kill(&mut self) {
+            let _ = self.child.kill();
+        }
+
+        fn wait(&mut self) -> portable_pty::ExitStatus {
+            self.child.wait().expect("reap the CLI process")
+        }
+    }
+
+    impl Drop for CliProcess {
+        fn drop(&mut self) {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+
+    fn write_pty(writer: &mut Box<dyn Write + Send>, bytes: &[u8]) {
+        writer
+            .write_all(bytes)
+            .expect("write interactive input to the CLI PTY");
+        writer
+            .flush()
+            .expect("flush interactive input to the CLI PTY");
+    }
+
+    fn spawn_pty_reader(
+        mut reader: Box<dyn Read + Send>,
+        output: Arc<Mutex<Vec<u8>>>,
+    ) -> std::thread::JoinHandle<()> {
+        std::thread::spawn(move || {
+            let mut buffer = [0_u8; 4096];
+            loop {
+                match reader.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(read) => output
+                        .lock()
+                        .expect("PTY output lock")
+                        .extend_from_slice(&buffer[..read]),
+                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                    Err(_) => break,
+                }
+            }
+        })
+    }
+
+    fn pty_text(output: &Arc<Mutex<Vec<u8>>>) -> String {
+        String::from_utf8_lossy(&output.lock().expect("PTY output lock")).into_owned()
+    }
+
+    async fn wait_for_pty_output(output: &Arc<Mutex<Vec<u8>>>, needle: &str, description: &str) {
+        let deadline = Instant::now() + Duration::from_secs(25);
+        loop {
+            if pty_text(output).contains(needle) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the CLI never produced {description}; captured output: {:?}",
+                pty_text(output)
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn wait_for_pane(tmux: &SessionManager, session_name: &str, needle: &str) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let captured = tmux
+                .tmux_dep()
+                .ops()
+                .capture_pane(session_name, 200)
+                .await
+                .expect("capture the isolated pane")
+                .unwrap_or_default();
+            let text = String::from_utf8_lossy(&captured).into_owned();
+            if text.contains(needle) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the isolated pane never showed {needle:?}; pane: {text}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Waits until the pane's foreground command is exactly `expected`.
+    ///
+    /// The CLI's input path can drop a keystroke when remote output wins the
+    /// select (#4695 Phase 1 owns that reader lifetime). Confirming the pane
+    /// actually runs `sleep` before sending Ctrl+C keeps the interrupt
+    /// assertion from passing on a prompt where no foreground process started.
+    async fn wait_for_foreground_command(
+        tmux: &SessionManager,
+        session_name: &str,
+        expected: &str,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let current = tmux
+                .tmux_dep()
+                .ops()
+                .display_message(&format!("={session_name}:"), "#{pane_current_command}")
+                .await
+                .expect("read the pane foreground command");
+            if current == expected {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the isolated pane never ran {expected:?}; its foreground command is {current:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
+    /// Waits until the CLI has stopped writing to its terminal.
+    ///
+    /// The attach replays the Session screen and the shell redraws it; until
+    /// that settles the `forward_loop` select is busy with output, which is
+    /// exactly when a queued key can be read by a discarded input branch
+    /// (#4695 Phase 1). Interactive input sent after the flood is read by the
+    /// live branch, so the Ctrl+D assertions below observe the client policy
+    /// rather than that separate reader-lifetime defect.
+    async fn wait_for_cli_quiet(output: &Arc<Mutex<Vec<u8>>>, quiet: Duration) {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut last_len = pty_text(output).len();
+        let mut stable_since = Instant::now();
+        loop {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let len = pty_text(output).len();
+            if len != last_len {
+                last_len = len;
+                stable_since = Instant::now();
+            } else if stable_since.elapsed() >= quiet {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the CLI never stopped producing attach output; captured output: {:?}",
+                pty_text(output)
+            );
+        }
+    }
+
+    /// Waits for the CLI to write at least one more byte than `previous_len`.
+    ///
+    /// A forwarded key makes the remote shell echo/redraw, which reaches the
+    /// CLI as output. No growth means the key was not delivered, so the caller
+    /// fails with the captured stream instead of sending the next key.
+    async fn wait_for_cli_echo(output: &Arc<Mutex<Vec<u8>>>, previous_len: usize) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if pty_text(output).len() > previous_len {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the CLI produced no echo for the typed key; captured output: {:?}",
+                pty_text(output)
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    /// Types `line` one key event at a time and waits for the CLI to have
+    /// processed each key's echo before sending the next.
+    ///
+    /// #4872 owns the interactive Ctrl+D policy, not the CLI's input-reader
+    /// lifetime: the current `forward_loop` recreates `spawn_blocking` inside
+    /// the select and can discard a key when remote output wins (#4695 Phase 1
+    /// owns that fix). Waiting for the echo, then past the reader's 100ms poll
+    /// window, keeps this test about Ctrl+D; a lost key fails the echo wait
+    /// instead of becoming a false pass.
+    async fn type_line(
+        output: &Arc<Mutex<Vec<u8>>>,
+        writer: &mut Box<dyn Write + Send>,
+        line: &str,
+    ) {
+        // The previous command's output must be drained before the first key.
+        wait_for_cli_quiet(output, Duration::from_millis(500)).await;
+        for ch in line.chars() {
+            let before = pty_text(output).len();
+            write_pty(writer, ch.to_string().as_bytes());
+            wait_for_cli_echo(output, before).await;
+            // Let any discarded read's 100ms poll window expire before the
+            // next key exists on the input side.
+            wait_for_cli_quiet(output, Duration::from_millis(150)).await;
+        }
+        // And the last echo must be drained before the caller's Enter.
+        wait_for_cli_quiet(output, Duration::from_millis(500)).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sc02_cli_consumes_interactive_ctrl_d_and_keeps_the_session_alive() {
+        let Some(_socket) = harness_socket() else {
+            eprintln!("skipped: {HARNESS_SOCKET_ENV} not set (test-harness run only)");
+            return;
+        };
+        if !tmux_available() {
+            eprintln!("skipped: tmux not on PATH");
+            return;
+        }
+
+        let agent_id = "sc02-agent";
+        let session_name = unique_session_name("sc02-ctrld");
+        let tmux = SessionManager::new();
+        tmux.create_session(&session_name, 80, 24, "/tmp", &[])
+            .await
+            .expect("create the isolated tmux session");
+
+        let server = TestServer::start().await;
+        let agent = TestAgent::start(agent_id).await;
+        let addresses = vec![agent_address(&format!("ws://{}/ws", agent.addr), 1)];
+        let handle = register_agent(&server, &agent, agent_id, addresses).await;
+        let sync = start_sync(&handle);
+
+        let session_id = format!("{agent_id}:{session_name}");
+        let mut client = connect_client(&server).await;
+        wait_for_session(&mut client, &session_id).await;
+        let instance_before = tmux
+            .session_instance_id(&session_name)
+            .await
+            .expect("read the Session incarnation before the CLI attach");
+
+        let pty_system = native_pty_system();
+        let pair = pty_system
+            .openpty(PtySize {
+                rows: 24,
+                cols: 80,
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .expect("open the local CLI PTY");
+        // not-tmux: this spawns the nession CLI binary under a local PTY; the
+        // tmux Session is reached by the Agent through the harness socket.
+        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_nession"));
+        command.args([
+            "--server-url",
+            &server.url(),
+            "--auth-token",
+            SERVER_TOKEN,
+            "sessions",
+            "attach",
+            "-s",
+            &session_id,
+            "-m",
+            "relay",
+        ]);
+        command.env("NESION_NO_UPDATE_CHECK", "1");
+        let mut child = CliProcess {
+            child: pair
+                .slave
+                .spawn_command(command)
+                .expect("spawn the real CLI under a PTY"),
+        };
+        // The child owns its copies now; closing ours is what lets a master
+        // read observe the child's exit rather than a terminal that still has
+        // an open peer.
+        drop(pair.slave);
+        let master = pair.master;
+        let mut writer = master.take_writer().expect("take the CLI PTY writer");
+        let output = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let reader = spawn_pty_reader(
+            master.try_clone_reader().expect("clone the CLI PTY reader"),
+            Arc::clone(&output),
+        );
+
+        wait_for_pty_output(&output, RAW_MODE_READY, "the raw-mode alternate screen").await;
+        assert!(
+            child.try_wait().is_none(),
+            "the CLI exited before interactive input; output: {:?}",
+            pty_text(&output)
+        );
+        // Let the replayed screen and prompt redraw finish before sending
+        // interactive keys, so they are read by the live input branch.
+        wait_for_cli_quiet(&output, Duration::from_millis(1500)).await;
+
+        // Three separate presses: the repeat case the client policy must also
+        // consume. A forwarded `0x04` would end the shell at its empty prompt.
+        write_pty(&mut writer, &[0x04, 0x04, 0x04]);
+        tokio::time::sleep(Duration::from_millis(700)).await;
+
+        assert!(
+            child.try_wait().is_none(),
+            "the CLI exited after interactive Ctrl+D; output: {:?}",
+            pty_text(&output)
+        );
+        assert!(
+            !pty_text(&output).contains("Detached from session."),
+            "interactive Ctrl+D detached the CLI; output: {:?}",
+            pty_text(&output)
+        );
+        assert_eq!(
+            tmux.session_instance_id(&session_name)
+                .await
+                .expect("read the Session incarnation after Ctrl+D"),
+            instance_before,
+            "interactive Ctrl+D ended or replaced the tmux Session"
+        );
+
+        // Subsequent ordinary input still executes on the same incarnation.
+        // The arithmetic expands to a marker the typed line never contains, so
+        // observing it proves the shell ran the command rather than merely
+        // echoing the keystrokes.
+        type_line(&output, &mut writer, "echo Zq$((4867+5))").await;
+        write_pty(&mut writer, b"\r");
+        wait_for_pane(&tmux, &session_name, "Zq4872").await;
+
+        // Ctrl+C keeps its documented cancel semantics: it is not part of the
+        // Ctrl+D policy. The pane must actually run the foreground `sleep`
+        // before the byte is sent; otherwise a dropped Enter would leave the
+        // shell at its prompt and the later command would prove nothing about
+        // the interrupt. If the byte were consumed locally instead of
+        // forwarded, `sleep` would keep running and the next command could not
+        // execute before this wait expires.
+        type_line(&output, &mut writer, "sleep 30").await;
+        write_pty(&mut writer, b"\r");
+        wait_for_foreground_command(&tmux, &session_name, "sleep").await;
+        // Let the Enter's prompt redraw drain and the reader's 100ms poll
+        // window expire before the interrupt exists on the input side
+        // (#4695 Phase 1).
+        wait_for_cli_quiet(&output, Duration::from_millis(500)).await;
+        write_pty(&mut writer, &[0x03]); // Ctrl+C
+        wait_for_pty_output(&output, "^C", "the terminal's interrupt echo").await;
+        wait_for_cli_quiet(&output, Duration::from_millis(500)).await;
+        type_line(&output, &mut writer, "echo Ct$((4867+5))").await;
+        write_pty(&mut writer, b"\r");
+        wait_for_pane(&tmux, &session_name, "Ct4872").await;
+
+        // The documented detach key still ends the attach, and detaching does
+        // not end the Session. Drain the last command's output first so the
+        // key is read by the live input branch (#4695 Phase 1).
+        wait_for_cli_quiet(&output, Duration::from_millis(500)).await;
+        write_pty(&mut writer, &[0x02]); // Ctrl+B
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let status = loop {
+            if let Some(status) = child.try_wait() {
+                break status;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "the CLI did not exit after the documented detach key; output: {:?}",
+                pty_text(&output)
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert!(
+            status.success(),
+            "the CLI did not detach cleanly: {status:?}; output: {:?}",
+            pty_text(&output)
+        );
+        wait_for_pty_output(
+            &output,
+            "Detached from session.",
+            "the detach acknowledgement",
+        )
+        .await;
+        assert_eq!(
+            tmux.session_instance_id(&session_name)
+                .await
+                .expect("read the Session incarnation after detach"),
+            instance_before,
+            "the documented CLI detach ended the Session"
+        );
+
+        child.kill();
+        let _ = child.wait();
+        let _ = reader.join();
+
+        tmux.kill_session(&session_name).await.ok();
+        sync.heartbeat.shutdown().await.ok();
+        sync.watcher.shutdown().await.ok();
+        handle.shutdown().await.ok();
+        agent.handle.shutdown().await.ok();
+        server.handle.abort();
+    }
 }

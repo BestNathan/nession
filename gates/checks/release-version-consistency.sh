@@ -11,6 +11,9 @@ GATE_SUCCESS='Cargo.toml and web/package.json expose the same release version'
 GATE_FAILURE='Rust and Web release versions differ'
 GATE_REPAIR='bump Cargo.toml, Cargo.lock, web/package.json, and web/package-lock.json together before release'
 GATE_OWNER='.github/workflows/release.yml version-check + repository version files'
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=('Cargo.toml' 'web/package.json')
+GATE_REQUIRES=('node')
 
 gate_check() {
   gate_require_command node "Install Node.js and rerun the gate." || return $?

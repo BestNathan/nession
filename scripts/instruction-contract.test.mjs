@@ -15,7 +15,10 @@ function fixture() {
   fs.mkdirSync(path.join(root, '.agents'), { recursive: true });
   fs.mkdirSync(path.join(root, '.githooks'), { recursive: true });
   fs.writeFileSync(path.join(root, 'AGENTS.md'), '# Root\n\n[demo](.claude/skills/demo/SKILL.md)\n');
-  fs.writeFileSync(path.join(root, '.githooks', 'pre-commit'), '#!/usr/bin/env bash\nset -euo pipefail\nSTAGED_ALL=$(git diff --cached --name-only)\nSTAGED_INSTRUCTIONS="$STAGED_ALL"\n./gates/run instruction-contract\nexit 0\n');
+  fs.mkdirSync(path.join(root, 'gates/suites'), {recursive: true});
+  fs.writeFileSync(path.join(root, '.githooks/pre-commit'), '#!/usr/bin/env bash\nexec ./gates/route pre-commit\n');
+  fs.writeFileSync(path.join(root, 'gates/route'), '#!/usr/bin/env bash\nexec node ./gates/lib/hook-impact.mjs "$1"\n');
+  fs.writeFileSync(path.join(root, 'gates/suites/pre-commit.gates'), 'dev-workspace-commit\ninstruction-contract\n');
   fs.symlinkSync('AGENTS.md', path.join(root, 'CLAUDE.md'));
   fs.symlinkSync('../.claude/skills', path.join(root, '.agents', 'skills'));
   fs.writeFileSync(path.join(root, '.claude', 'skills', 'demo', 'SKILL.md'), '---\nname: demo\ndescription: Demo workflow.\n---\n\n# Demo\n');
@@ -113,7 +116,7 @@ test('rejects invalid YAML-like frontmatter', () => {
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
-test('rejects instruction router that ignores deletions and type changes', () => {
+test('rejects a hook that replaces the shared router with its own staged filter', () => {
   const root = fixture();
   try {
     fs.writeFileSync(
@@ -121,7 +124,7 @@ test('rejects instruction router that ignores deletions and type changes', () =>
       '#!/usr/bin/env bash\nSTAGED_ALL=$(git diff --cached --name-only --diff-filter=ACM)\nSTAGED_INSTRUCTIONS="$STAGED_ALL"\n./gates/run instruction-contract\n',
     );
     const errors = validateInstructionTree(root).errors;
-    assert.ok(errors.some((x) => x.includes('must include staged deletions, renames, and type changes')));
+    assert.ok(errors.some((x) => x.includes('must delegate staged instruction changes')));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -150,25 +153,6 @@ test('rejects Skill names longer than Codex limit', () => {
     );
     const errors = validateInstructionTree(root).errors;
     assert.ok(errors.some((x) => x.includes('Skill name exceeds Codex 64-character limit')));
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
-});
-
-test('accepts the Gate-ID array router with full staged change detection', () => {
-  const root = fixture();
-  try {
-    fs.writeFileSync(path.join(root, '.githooks', 'pre-commit'), [
-      '#!/usr/bin/env bash',
-      'set -euo pipefail',
-      'STAGED_ALL="$(git diff --cached --name-only)"',
-      'GATE_IDS=(dev-workspace-commit)',
-      'matches_staged() { grep -Eq "$1" <<< "$STAGED_ALL"; }',
-      "if matches_staged '(^|/)(AGENTS|CLAUDE)\\.md$|^\\.agents/|^\\.claude/skills/'; then",
-      '  GATE_IDS+=(instruction-contract)',
-      'fi',
-      'exec ./gates/run "${GATE_IDS[@]}"',
-      '',
-    ].join('\n'));
-    assert.deepEqual(validateInstructionTree(root).errors, []);
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });
 
@@ -219,74 +203,10 @@ test('ignores the git environment a hook exports', () => {
   }
 });
 
-test('rejects Gate-ID router that drops the instruction Gate', () => {
-  const root = fixture();
-  try {
-    fs.writeFileSync(path.join(root, '.githooks', 'pre-commit'), [
-      '#!/usr/bin/env bash',
-      'STAGED_ALL="$(git diff --cached --name-only)"',
-      'GATE_IDS=(dev-workspace-commit)',
-      'matches_staged() { grep -Eq "$1" <<< "$STAGED_ALL"; }',
-      "if matches_staged '(^|/)(AGENTS|CLAUDE)\\.md$|^\\.agents/|^\\.claude/skills/'; then",
-      '  :',
-      'fi',
-      'exec ./gates/run "${GATE_IDS[@]}"',
-      '',
-    ].join('\n'));
-    assert.ok(validateInstructionTree(root).errors.some((x) => x.includes('instruction changes must invoke instruction-contract')));
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
-});
-
-function delegatedRouterFixture(root) {
-  const route = path.join(root, 'gates/route');
-  fs.mkdirSync(path.join(root, 'gates/suites'), { recursive: true });
-  fs.writeFileSync(path.join(root, '.githooks/pre-commit'),
-    '#!/usr/bin/env bash\nset -euo pipefail\nexec ./gates/route pre-commit\n');
-  fs.writeFileSync(route, [
-    '#!/usr/bin/env bash',
-    'changed="$(git diff --cached --name-only)"',
-    "matches '((^|/)(AGENTS|CLAUDE)\\.md$|^\\.agents/|^\\.claude/skills/)'",
-    'exec ./gates/run "' + '$' + '{ids[@]}"',
-    '',
-  ].join('\n'));
-  fs.writeFileSync(path.join(root, 'gates/suites/pre-commit.gates'),
-    'dev-workspace-commit\ninstruction-contract\n');
-  return route;
-}
-
-test('accepts delegated Git Hook with central Gate route and live suite', () => {
-  const root = fixture();
-  try {
-    delegatedRouterFixture(root);
-    assert.deepEqual(validateInstructionTree(root).errors, []);
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
-});
-
-test('rejects delegated router that excludes staged deletions', () => {
-  const root = fixture();
-  try {
-    const route = delegatedRouterFixture(root);
-    const original = fs.readFileSync(route, 'utf8');
-    fs.writeFileSync(route, original.replace('--cached --name-only', '--cached --name-only --diff-filter=ACM'));
-    assert.ok(validateInstructionTree(root).errors.some(x => x.includes('staged diff must include')));
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
-});
-
 test('rejects delegated router missing instruction Gate suite membership', () => {
   const root = fixture();
   try {
-    delegatedRouterFixture(root);
     fs.writeFileSync(path.join(root, 'gates/suites/pre-commit.gates'), 'dev-workspace-commit\n');
     assert.ok(validateInstructionTree(root).errors.some(x => x.includes('instruction changes must invoke instruction-contract')));
-  } finally { fs.rmSync(root, { recursive: true, force: true }); }
-});
-
-test('rejects delegated router that drops instruction path ownership', () => {
-  const root = fixture();
-  try {
-    const route = delegatedRouterFixture(root);
-    const original = fs.readFileSync(route, 'utf8');
-    fs.writeFileSync(route, original.replace('^\\.agents/', '^\\.missing/'));
-    assert.ok(validateInstructionTree(root).errors.some(x => x.includes('missing instruction-surface routing')));
   } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

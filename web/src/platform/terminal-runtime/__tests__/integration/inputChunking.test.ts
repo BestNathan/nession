@@ -81,6 +81,8 @@ function setup(): {
     paste: (text: string) => terminal.paste(text),
     readModes: () => ({ applicationCursorKeysMode: terminal.modes.applicationCursorKeysMode }),
     onData: (listener: (data: string) => void) => terminal.onData(listener),
+    attachKeyEventHandler: (handler: (event: KeyboardEvent) => boolean) =>
+      terminal.attachCustomKeyEventHandler(handler),
   };
   const controller = new TerminalInteractionController(port, (data) => cm.send(data));
   controller.bindXtermOnData();

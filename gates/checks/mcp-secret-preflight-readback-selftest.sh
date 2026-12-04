@@ -10,6 +10,9 @@ GATE_SUCCESS='only the exact Pod owner and Secret references with successful ter
 GATE_FAILURE='Pod identity, Secret references, or readback failure classification is unsafe'
 GATE_REPAIR='repair scripts/ci/mcp-secret-preflight-readback.mjs and its fixture selftest'
 GATE_OWNER='scripts/ci/mcp-secret-preflight-readback.mjs'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=('scripts/ci/mcp-secret-preflight-readback.mjs')
+GATE_REQUIRES=('node')
 
 gate_check() {
   gate_require_command node "Install Node.js for MCP Secret readback verification." || return $?

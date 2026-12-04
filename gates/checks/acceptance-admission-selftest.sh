@@ -9,6 +9,16 @@ GATE_SUCCESS='the initial PR event defers without a verdict, applicability is so
 GATE_FAILURE='an initial PR event can report a false failure or a passing gate, or a deferred run can be replayed without verified ready evidence'
 GATE_REPAIR='repair the checked-in admission wiring and its fixtures without restoring one-time source snapshots or inferred Pass'
 GATE_OWNER='scripts/acceptance-admission-selftest.mjs + .github/workflows/acceptance-orchestrator.yml'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=(
+  '.github/workflows/acceptance-orchestrator.yml'
+  'scripts/acceptance-admission-selftest.mjs'
+  'scripts/acceptance-deferred-replay-receipt.mjs'
+  'scripts/acceptance-dependency-state.mjs'
+  'scripts/acceptance-source-applicability.mjs'
+  'scripts/lib/workflow-pr-paths.mjs'
+)
+GATE_REQUIRES=('node')
 gate_check() {
   gate_require_command node "Install Node.js to verify pre-merge admission." || return $?
   gate_require_path './scripts/acceptance-admission-selftest.mjs' "Restore the admission selftest." || return $?

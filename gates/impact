@@ -1,0 +1,46 @@
+#!/usr/bin/env node
+import { realpathSync } from 'node:fs';
+import path from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+async function main() {
+  const policyRoot = path.dirname(path.dirname(realpathSync(process.argv[1])));
+  const {planFromTree, stagedRange, repositoryGit} = await import(pathToFileURL(path.join(policyRoot, 'gates/lib/impact.mjs')));
+  const args = process.argv.slice(2);
+  const options = {suites: [], ids: [], policyRoot, sourceRoot: process.cwd()};
+  const keys = {'--source-root':'sourceRoot','--policy-sha':'policySha','--head':'head',
+    '--base':'base','--context':'context','--repo':'repo','--explain':'explain'};
+  let staged = false, candidate = false;
+  while (args.length) {
+    const flag = args.shift();
+    if (flag === '--staged') staged = true;
+    else if (flag === '--candidate') candidate = true;
+    else if (flag === '--empty-integration') options.emptyIntegration = true;
+    else if (flag === '--suite' || flag === '--gate' || Object.hasOwn(keys,flag)) {
+      const value = args.shift();
+      if (!value || value.startsWith('--')) throw Error('Missing value for ' + flag);
+      if (flag === '--suite') options.suites.push(value);
+      else if (flag === '--gate') options.ids.push(value);
+      else options[keys[flag]] = value;
+    } else throw Error('Unknown impact option ' + flag);
+  }
+  if (staged) {
+    if (options.base || options.head || options.policySha || candidate) throw Error('--staged requires the pinned index policy');
+    Object.assign(options, stagedRange(options.sourceRoot));
+    options.policySha = options.head;
+    options.policyRoot = options.sourceRoot;
+    options.context = 'staged-index';
+  } else if (candidate) {
+    if (options.policySha && options.policySha !== options.head) throw Error('--candidate policy must match --head');
+    options.policyRoot = options.sourceRoot;
+    options.policySha = options.head;
+  }
+  options.policySha ??= repositoryGit(policyRoot, ['rev-parse', '--verify', 'HEAD^{commit}']).toString().trim();
+  const plan = planFromTree(options);
+  if (staged) {
+    const confirmed = stagedRange(options.sourceRoot);
+    if (confirmed.head !== plan.head || confirmed.base !== plan.base) throw Error('Staged source changed during planning');
+  }
+  console.log(JSON.stringify(options.explain ? plan.decisions.find(d => d.id === options.explain) : plan));
+}
+main().catch(error => { console.error('Gate impact: ' + error.message); process.exitCode = 2; });

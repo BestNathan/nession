@@ -23,7 +23,7 @@ usage() {
 usage:
   ./gates/run <gate-id> [gate-id ...]
   ./gates/run --suite <suite-name>
-  ./gates/run --describe <gate-id>
+  ./gates/run --describe <gate-id> [--json]
   ./gates/run --list
   ./gates/run --list-suites
   ./gates/run --validate
@@ -94,30 +94,19 @@ contains_id() {
 }
 
 validate_catalog() {
-  local id suite line tmp
-  local gate_count=0 suite_count=0
+  # Check candidate declarations and files as data. bash -n is a syntax
+  # check only; discovery never invokes check scripts or gate_main.
+  local id output summary
+  summary="$("$GATES_DIR/catalog" --validate)" || return 2
   while IFS= read -r id; do
-    [ -z "$id" ] && continue
-    validate_gate "$id" || return 2
-    gate_count=$((gate_count + 1))
+    if ! output="$(bash -n "$(gate_path "$id")" 2>&1)"; then
+      printf '[ERROR] gate shell syntax invalid: %s\n%s\n' "$id" "$output" >&2
+      return 2
+    fi
   done <<EOF_GATES
 $(list_gates)
 EOF_GATES
-  [ "$gate_count" -gt 0 ] || { printf '[ERROR] gate catalog is empty\n' >&2; return 2; }
-  while IFS= read -r suite; do
-    [ -z "$suite" ] && continue
-    suite_count=$((suite_count + 1))
-    tmp="$(mktemp "${TMPDIR:-/tmp}/nession-suite-${suite}.XXXXXX")"
-    if ! load_suite "$suite" >"$tmp"; then rm -f "$tmp"; return 2; fi
-    while IFS= read -r line || [ -n "$line" ]; do
-      [ -z "$line" ] && continue
-      [ -x "$(gate_path "$line")" ] || { printf '[ERROR] suite %s references unknown gate: %s\n' "$suite" "$line" >&2; rm -f "$tmp"; return 2; }
-    done < "$tmp"
-    rm -f "$tmp"
-  done <<EOF_SUITES
-$(list_suites)
-EOF_SUITES
-  printf '✓ gate catalog: %d gates, %d suites\n' "$gate_count" "$suite_count"
+  printf '%s\n' "$summary"
 }
 
 if [ "$#" -eq 0 ]; then usage >&2; exit 2; fi
@@ -136,6 +125,9 @@ case "$1" in
     validate_catalog; exit $?
     ;;
   --describe)
+    if [ "$#" -eq 3 ] && [ "$3" = --json ]; then
+      exec "$GATES_DIR/catalog" --describe "$2"
+    fi
     [ "$#" -eq 2 ] || { usage >&2; exit 2; }
     id="$2"
     valid_id "$id" || { printf '[ERROR] invalid gate id: %s\n' "$id" >&2; exit 2; }
@@ -170,6 +162,13 @@ done
 
 result_dir="$(mktemp -d "${TMPDIR:-/tmp}/nession-gates-run.XXXXXX")"
 trap 'rm -rf "$result_dir"' EXIT
+# The trusted scope digest binds this result stream to one exact source plan.
+# Ordinary invocations keep their original output and exit-code contract.
+receipt_digest="${NESSION_GATE_RECEIPT_DIGEST:-}"
+if [ -n "$receipt_digest" ] && ! [[ "$receipt_digest" =~ ^[a-f0-9]{64}$ ]]; then
+  printf '[ERROR] invalid Quality receipt digest\n' >&2
+  exit 2
+fi
 passed=0; failed=0; errors=0
 for id in "${gate_ids[@]}"; do
   output="${result_dir}/${id}.out"
@@ -182,6 +181,9 @@ for id in "${gate_ids[@]}"; do
     1) printf '✗ %s\n' "$id"; failed=$((failed + 1)) ;;
     *) printf '! %s\n' "$id"; errors=$((errors + 1)) ;;
   esac
+  if [ -n "$receipt_digest" ]; then
+    printf 'GATE_RESULT_V1 {"reportDigest":"%s","id":"%s","exitCode":%d}\n' "$receipt_digest" "$id" "$status"
+  fi
   printf '%s\n' "$status" >"${result_dir}/${id}.status"
 done
 
