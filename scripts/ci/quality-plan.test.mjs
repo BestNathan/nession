@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {execFileSync} from 'node:child_process';
+import {execFile,execFileSync} from 'node:child_process';
+import {promisify} from 'node:util';
 import test from 'node:test';
 import {atomicQualityPlan,qualityJobOutputs} from './quality-plan.mjs';
 import {compareBundles,inspectBundle} from './quality-plan-bundle.mjs';
@@ -226,6 +227,11 @@ test('owner review needs a first-attempt protected dispatch and binds the sealed
     throw Error('unexpected fixture route '+route);
   };
   assert.equal((await reviewedPreflight(request,get,()=>report)).artifact,5);
+  const registryCommit = '5'.repeat(40);
+  const registryRequest = reviewRequest({...request,registryCommit});
+  assert.equal((await reviewedPreflight(registryRequest,get,()=>({...report,registryCommit}))).artifact,5);
+  await assert.rejects(reviewedPreflight(request,get,()=>({...report,registryCommit})),/bind the preflight registry/);
+  await assert.rejects(reviewedPreflight(registryRequest,get,()=>({...report,registryCommit:active})),/bind the preflight registry/);
   await assert.rejects(reviewedPreflight({...request,manifest:'f'.repeat(64)},get,()=>report));
   await assert.rejects(reviewedPreflight(request,get,()=>({...report,blockers:[{reason:'removed-gate'}]})));
   const proof=await reviewedPreflight(request,get,()=>report);
@@ -290,4 +296,58 @@ test('activation health requires the same reviewed tree, parents and protected p
   assert.throws(()=>verifyActivationSource({...input,run:{...run,event:'pull_request'}}),/main push/);
   assert.throws(()=>verifyActivationSource({...input,run:{...run,created_at:'2026-12-01T12:00:01Z'}}),/after activation/);
   assert.throws(()=>verifyActivationSource({...input,request:{...request,operation:'rollback'}}),/merge activation/);
+});
+
+test('policy registry retains the last healthy policy and rejects stale, raced and replayed transactions', async t => {
+  const {bootstrapRegistry, loadRegistry, appendPolicyTransition, appendPolicyHealth} = await import('./quality-policy-registry.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quality-registry-'));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  git(root, 'init', '--bare', '-q');
+  git(root, 'config', 'user.name', 'Registry Fixture');
+  git(root, 'config', 'user.email', 'fixture@example.invalid');
+  const policy = (revision, manifest) => ({revision:revision.repeat(40),manifest:manifest.repeat(64)});
+  const initial = policy('1','a'), candidate = policy('2','b'), different = policy('3','c');
+  const bootstrap = bootstrapRegistry(root, initial);
+  const source = '4'.repeat(40);
+  const proposal = {operation:'activate',expectedActive:initial,policy:candidate,source};
+  const evidence = (request, signature) => ({
+    review:{request,digest:signature.repeat(64)}, qualification:{request,digest:'e'.repeat(64)},
+  });
+  const input = evidence(proposal,'d');
+  const activated = appendPolicyTransition(root, bootstrap, bootstrap, input);
+  assert.deepEqual(loadRegistry(root,bootstrap).active,candidate);
+  assert.deepEqual(activated.lastKnownGood,initial);
+  assert.throws(()=>appendPolicyTransition(root,bootstrap,bootstrap,input),/stale registry/);
+  const competing=evidence({...proposal,policy:different},'1');
+  assert.throws(()=>appendPolicyTransition(root,bootstrap,bootstrap,competing),/stale registry/);
+  assert.throws(()=>appendPolicyTransition(root,bootstrap,activated.commit,competing),/stale active/);
+  const wrongRollback={operation:'rollback',expectedActive:candidate,policy:different,source};
+  assert.throws(()=>appendPolicyTransition(root,bootstrap,activated.commit,evidence(wrongRollback,'f')),/last known good/);
+  const rollback={...wrongRollback,policy:initial};
+  assert.throws(()=>appendPolicyTransition(root,bootstrap,activated.commit,{
+    ...evidence(rollback,'f'),qualification:input.qualification,
+  }),/qualification request/);
+  const restored=appendPolicyTransition(root,bootstrap,activated.commit,evidence(rollback,'f'));
+  assert.deepEqual(restored.active,initial);
+  assert.throws(()=>appendPolicyTransition(root,bootstrap,restored.commit,input),/replayed review/);
+  assert.throws(()=>loadRegistry(root,activated.commit),/bootstrap anchor/);
+  assert.deepEqual(loadRegistry(root,bootstrap,activated.commit).active,candidate);
+  assert.throws(()=>appendPolicyHealth(root,bootstrap,restored.commit,{
+    policy:candidate, source, digest:'9'.repeat(64),
+  }),/health does not match/);
+  const healthy = appendPolicyHealth(root,bootstrap,restored.commit,{
+    policy:initial, source, digest:'9'.repeat(64),
+  });
+  assert.equal(healthy.healthy,true);
+
+  const registry = new URL('./quality-policy-registry.mjs',import.meta.url).href;
+  const runner = "import {appendPolicyTransition} from " + JSON.stringify(registry) +
+    "; const [root, bootstrap, tip, raw]=process.argv.slice(1);" +
+    "appendPolicyTransition(root,bootstrap,tip,JSON.parse(raw));";
+  const result = await Promise.allSettled([candidate,different].map((policy,index) =>
+    promisify(execFile)(process.execPath,['--input-type=module','--eval',runner,root,bootstrap,healthy.commit,
+      JSON.stringify(evidence({...proposal,policy},String(index+6)))])));
+  assert.equal(result.filter(item=>item.status==='fulfilled').length,1);
+  assert.match(result.find(item=>item.status==='rejected').reason.stderr,/stale registry|compare and swap/);
+  assert.ok([candidate.revision,different.revision].includes(loadRegistry(root,bootstrap).active.revision));
 });

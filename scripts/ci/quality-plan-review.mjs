@@ -18,6 +18,10 @@ const id=/^[1-9]\d*$/;
 
 export function reviewRequest(raw) {
   const fields=['operation','control','active','policy','source','manifest','preflightRun','preflightAttempt'];
+  if (Object.hasOwn(raw,'registryCommit')) {
+    assert.match(raw.registryCommit,sha,'registryCommit');
+    fields.push('registryCommit');
+  }
   assert.deepEqual(Object.keys(raw).sort(),[...fields].sort(),'incomplete review request');
   assert.ok(['activate','recover','rollback'].includes(raw.operation),'unknown transaction');
   for (const key of ['control','active','policy','source']) assert.match(raw[key],sha,key);
@@ -69,6 +73,7 @@ export async function reviewedPreflight(request,get,readArtifact) {
   const report=await readArtifact(artifact,'quality-preflight.json');
   assert.deepEqual(report.blockers,[],'policy compatibility blockers');
   assert.equal(report.schemaVersion,1);
+  assert.equal(report.registryCommit,request.registryCommit,'review must bind the preflight registry commit');
   for (const [manifest,revision] of [[report.baseline,request.active],[report.candidate,request.policy]]) {
     const {manifestDigest,...payload}=manifest;
     assert.equal(payload.revision,revision,'policy comparison revision');

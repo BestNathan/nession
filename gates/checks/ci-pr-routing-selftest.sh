@@ -15,6 +15,7 @@ GATE_INPUTS=(
   'scripts/ci/quality-scope.test.mjs'
   'scripts/ci/quality-impact*.mjs'
   'scripts/ci/quality-plan*.mjs'
+  'scripts/ci/quality-policy-registry.mjs'
   'scripts/ci/quality-producers.mjs'
   'scripts/ci/quality-atomic-receipts*.mjs'
   'scripts/evidence/reader.mjs'

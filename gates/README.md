@@ -232,3 +232,20 @@ replays the exact Quality plan and execution receipts and prints their commit,
 run, attempt, job and artifact digests. Preserve this output with the
 activation audit. This command diagnoses the health of the merge-based
 activation. Rollback and recovery use their own reviewed transactions.
+
+### Qualifying against a policy registry
+
+The preflight accepts an exact `registry_bootstrap` commit for the protected
+`quality-policy-state` branch. In that mode it reads the active revision
+and manifest from a single registry commit and rejects an explicit baseline
+override or a ref change during the fetch. Include the recorded
+`registryCommit` in the owner review request for that preflight. Reviews of
+older preflights continue to use their original fields.
+
+The registry keeps an explicit bootstrap anchor, adds an immutable record
+for each update, and compares the expected Git commit before changing the
+local ref. Activation preserves the last known good policy until a new
+health result is recorded. Rollback must select the recorded last known
+good policy. The repository currently uses merge-based admission. The
+registry branch needs a scoped protected writer before it can serve
+ordinary CI admission.
