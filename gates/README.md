@@ -402,8 +402,9 @@ and repository-side writer enforcement are verified.
 
 Record the verified hosted locators in
 `gates/quality-policy-lifecycle-evidence.json` on protected main. Use
-`schemaVersion: 1`, `issue: 4921` and an `observations` array in recovery and
-rollback order. Each entry has a `publication` object with
+`schemaVersion: 1` and `issue: 4921`. Set `bootstrap` to the publication
+locator with `runId`, `commit`, `record`, `revision`, `qualityRun` and
+`qualityAttempt`. Use an `observations` array in recovery and rollback order. Each entry has a `publication` object with
 `runId`, `attempt`, `reviewRun`, `commit` and the exact owner request as
 `expected`. Include `head` and `runId` alongside `publication` for the
 ordinary main Quality observation. Use full commit SHAs and decimal strings

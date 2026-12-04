@@ -645,10 +645,12 @@ test('SC-08 requires each transition and health source in the accepted histories
   const {readQualityLifecycle}=await import('../acceptance-quality-lifecycle.mjs');
   const target='a'.repeat(40);
   const operations=['recover','rollback'];
+  const bootstrapCommit='9'.repeat(40);
+  const bootstrap={runId:'12',commit:bootstrapCommit};
   const observations=operations.map(operation=>({publication:{expected:{operation}}}));
   const file={type:'file',encoding:'base64'};
   const encode=manifest=>{
-    const bytes=Buffer.from(JSON.stringify({issue:4921,schemaVersion:1,observations,...manifest}));
+    const bytes=Buffer.from(JSON.stringify({issue:4921,schemaVersion:1,bootstrap,observations,...manifest}));
     return {...file,size:bytes.length,content:bytes.toString('base64')};
   };
   const read=async path=>{
@@ -670,14 +672,23 @@ test('SC-08 requires each transition and health source in the accepted histories
   };
   const activate=({activation})=>({activePolicy:activation,review:{run:17,attempt:1},
     health:{run:18,attempt:1}});
-  const result=await readQualityLifecycle(target,read,observe,activate);
-  assert.deepEqual(result.map(({operation})=>operation),['activate',...operations]);
+  const verifyBootstrap=locator=>{
+    assert.deepEqual(locator,bootstrap);
+    return {bootstrap:bootstrapCommit,run:'12',attempt:'1',policy:{revision:'b'.repeat(40)},
+      health:{run:21,attempt:1,selected:21,executed:21}};
+  };
+  const result=await readQualityLifecycle(target,read,observe,activate,verifyBootstrap);
+  assert.deepEqual(result.map(({operation})=>operation),['activate','bootstrap',...operations]);
   const incomplete=path=>path.includes('/contents/') ? encode({observations:observations.slice(0,1)}) : read(path);
-  await assert.rejects(readQualityLifecycle(target,incomplete,()=>assert.fail('invalid manifest'),activate),/rollback/);
+  await assert.rejects(readQualityLifecycle(target,incomplete,()=>assert.fail('invalid manifest'),activate,verifyBootstrap),/rollback/);
   const foreign=path=>path.includes('/compare/'+ '1'.repeat(40)+'...') ? {merge_base_commit:{sha:target}} : read(path);
-  await assert.rejects(readQualityLifecycle(target,foreign,observe,activate),/different registry histories/);
+  await assert.rejects(readQualityLifecycle(target,foreign,observe,activate,verifyBootstrap),/different registry histories/);
   const unprotected=path=>path.endsWith('/branches/main') ? {protected:false} : read(path);
-  await assert.rejects(readQualityLifecycle(target,unprotected,observe,activate),/unprotected/);
+  await assert.rejects(readQualityLifecycle(target,unprotected,observe,activate,verifyBootstrap),/unprotected/);
+  const foreignBootstrap=path=>path.includes('/compare/'+bootstrapCommit+'...')
+    ? {merge_base_commit:{sha:target}} : read(path);
+  await assert.rejects(readQualityLifecycle(target,foreignBootstrap,observe,activate,verifyBootstrap),
+    /outside the authenticated bootstrap history/);
 });
 
 test('independent planner exercise recomputes the plan and rejects missing outputs or dropped obligations', async t => {

@@ -1,7 +1,7 @@
 // The SC-08 verdict requires actual hosted registry transitions and ordinary
 // Quality readback. The protected-main manifest supplies only GitHub locators.
 import assert from 'node:assert/strict';
-import {readActivationHealth,readRegistryPolicyHealth} from './ci/quality-plan-review.mjs';
+import {readActivationHealth,readRegistryBootstrapPublication,readRegistryPolicyHealth} from './ci/quality-plan-review.mjs';
 import {SOURCE_BINDINGS} from './evidence/bindings.mjs';
 import {extractSection,parseAcceptanceReport} from './requirement-acceptance.mjs';
 
@@ -10,7 +10,8 @@ const sha=/^[a-f0-9]{40}$/;
 const operations=['recover','rollback'];
 const reviewedActivation=SOURCE_BINDINGS.find(binding=>binding.id==='quality-activation-4936').observation;
 
-export async function readQualityLifecycle(target,get,readHealth=readRegistryPolicyHealth,readActivation=readActivationHealth) {
+export async function readQualityLifecycle(target,get,readHealth=readRegistryPolicyHealth,
+  readActivation=readActivationHealth,readBootstrap=readRegistryBootstrapPublication) {
   assert.match(target,sha,'missing protected main Acceptance source');
   const api=resource=>get('/repos/'+repo+'/'+resource);
   const lineage=await api('compare/'+target+'...main?per_page=1');
@@ -23,8 +24,10 @@ export async function readQualityLifecycle(target,get,readHealth=readRegistryPol
   assert.equal(manifest.issue,4921);
   assert.equal(manifest.schemaVersion,1);
   assert.deepEqual(manifest.observations.map(({publication})=>publication.expected.operation),operations);
-  const [activation,verified,main]=await Promise.all([
+  assert.ok(manifest.bootstrap,'missing authenticated registry bootstrap locator');
+  const [activation,bootstrap,verified,main]=await Promise.all([
     readActivation(reviewedActivation,get),
+    readBootstrap(manifest.bootstrap,get),
     Promise.all(manifest.observations.map(locator=>readHealth(locator,get))),
     api('branches/main'),
   ]);
@@ -34,14 +37,24 @@ export async function readQualityLifecycle(target,get,readHealth=readRegistryPol
     assert.ok(main.protection?.required_status_checks?.checks?.some(check=>check.context===context&&check.app_id===15368),
       'missing required GitHub Actions context '+context);
   }
-  const activated=await api('compare/'+activation.activePolicy+'...'+target+'?per_page=1');
+  const [activated,bootstrapSource]=await Promise.all([
+    api('compare/'+activation.activePolicy+'...'+target+'?per_page=1'),
+    api('compare/'+bootstrap.policy.revision+'...'+target+'?per_page=1'),
+  ]);
+  assert.equal(bootstrapSource.merge_base_commit?.sha,bootstrap.policy.revision,
+    'registry bootstrap Quality source is outside accepted main history');
   assert.equal(activated.merge_base_commit?.sha,activation.activePolicy,'reviewed activation is outside accepted main history');
   for (const [index,{publication,head,health}] of verified.entries()) {
     assert.equal(publication.operation,operations[index]);
     const source=await api('compare/'+head+'...'+target+'?per_page=1');
     assert.equal(source.merge_base_commit?.sha,head,'health observation is outside the accepted main history');
     assert.equal(health.selected,health.executed,'incomplete ordinary Quality evidence');
-    if (index===0) continue;
+    if (index===0) {
+      const initial=await api('compare/'+bootstrap.bootstrap+'...'+publication.commit+'?per_page=1');
+      assert.equal(initial.merge_base_commit?.sha,bootstrap.bootstrap,
+        'registry recovery is outside the authenticated bootstrap history');
+      continue;
+    }
     const earlier=verified[index-1].publication;
     assert.ok(Date.parse(earlier.publishedAt)<Date.parse(publication.publishedAt),
       'registry transitions are out of chronological order');
@@ -50,6 +63,7 @@ export async function readQualityLifecycle(target,get,readHealth=readRegistryPol
   }
   return [
     {operation:'activate',health:activation.health,review:activation.review,commit:activation.activePolicy},
+    {operation:'bootstrap',health:bootstrap.health,publication:{...bootstrap,commit:bootstrap.bootstrap}},
     ...verified.map(({publication,health})=>({operation:publication.operation,publication,health})),
   ];
 }
