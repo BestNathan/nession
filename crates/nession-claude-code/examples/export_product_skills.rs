@@ -2,7 +2,7 @@
 use std::io;
 
 use anyhow::{ensure, Result};
-use nession_mcp::skills::compose;
+use nession_mcp::{skills::compose, McpSkillPackage};
 
 fn main() -> Result<()> {
     let contributions = [
@@ -17,7 +17,7 @@ fn main() -> Result<()> {
     let packages: Vec<_> = catalog
         .packages()
         .iter()
-        .map(|package| package.to_payload())
+        .map(McpSkillPackage::to_payload)
         .collect();
     serde_json::to_writer(io::stdout().lock(), &packages)?;
     Ok(())
