@@ -293,11 +293,35 @@ export function bugDraft({ bound }) {
 
 // Only the hidden, publisher-written marker identifies a Bug. A matching title
 // or Issue prose is not proof (one root cause may surface in several tests).
-export function findExistingBug({ issues, fingerprint }) {
+// During dual-read migration the same Issue may arrive from both label
+// collections. Deduplicate only identical readbacks; concurrent changes or
+// contradictory copies require reconciliation, not a new CREATE.
+export function mergeBugInventories(collections) {
+  if (!Array.isArray(collections) || !collections.length) fail('missing Bug inventory');
+  const byNumber = new Map();
+  for (const issues of collections) {
+    if (!Array.isArray(issues)) fail('invalid Bug inventory');
+    for (const issue of issues) {
+      if (issue?.pull_request) continue;
+      if (!Number.isSafeInteger(issue?.number) || issue.number < 1 ||
+          !['open', 'closed'].includes(existingBugState(issue)) ||
+          (issue.body != null && typeof issue.body !== 'string')) fail('invalid Issue readback');
+      const row = { number: issue.number, state: existingBugState(issue), body: issue.body ?? '' };
+      const prior = byNumber.get(row.number);
+      if (prior && (prior.body !== row.body || prior.state !== row.state)) fail('Issue changed during lookup');
+      byNumber.set(row.number, row);
+    }
+  }
+  return [...byNumber.values()];
+}
+
+export function findExistingBug({ issues, fingerprint, boundIssue = null }) {
   if (!Array.isArray(issues)) fail('issues must be an array');
   const marker = fingerprintMarker(fingerprint);
   const matches = issues.filter((issue) => typeof issue?.body === 'string' && issue.body.includes(marker));
   if (matches.length > 1) fail('multiple existing Bugs share a fingerprint; reconciliation required');
+  if (boundIssue != null && (!Number.isSafeInteger(boundIssue) || boundIssue < 1 ||
+      matches[0]?.number !== boundIssue)) fail('durable Bug binding missing or mismatched; reconciliation required');
   return matches[0] ?? null;
 }
 
@@ -314,7 +338,7 @@ export function existingBugState(issue) {
 // commented/reopened by the publisher. Only a Bug carrying the *current*
 // analysis marker proves this epoch was already diagnosed; a closed current
 // Bug while the Store claim is still live is inconsistent and needs triage.
-export function existingBugDecision({ issues, fingerprint, analysisId }) {
+export function existingBugDecision({ issues, fingerprint, analysisId, boundIssue = null }) {
   if (!Array.isArray(issues)) fail('issues must be an array');
   const marker = fingerprintMarker(fingerprint);
   const currentMarker = analysisMarker(analysisId);
@@ -326,6 +350,10 @@ export function existingBugDecision({ issues, fingerprint, analysisId }) {
     const state = existingBugState(issue);
     if (!['open', 'closed'].includes(state)) fail('existing Bug state is unknown');
     states.set(issue.number, state);
+  }
+  if (boundIssue != null && (!Number.isSafeInteger(boundIssue) || boundIssue < 1 ||
+      !matches.some(issue => issue.number === boundIssue))) {
+    return { action: 'BLOCKED', reason: 'durable Bug binding missing or mismatched; reconciliation required' };
   }
   if (matches.length === 0) return { action: 'PROCEED' };
   if (matches.length > 1) return { action: 'BLOCKED', reason: 'multiple existing Bugs share a fingerprint',
@@ -425,6 +453,15 @@ function selfTest() {
   const marker = fingerprintMarker(diagnosis.fingerprint);
   const existing = { number: 9, state: 'open', body: 'unrelated\n' + marker };
   assert.equal(findExistingBug({ issues: [existing], fingerprint: diagnosis.fingerprint }).number, 9);
+  assert.deepEqual(mergeBugInventories([[existing], [{ ...existing, state: 'OPEN' }]]), [existing]);
+  assert.throws(() => mergeBugInventories([[existing], [{ ...existing, state: 'closed' }]]), /changed during lookup/);
+  assert.throws(() => findExistingBug({ issues: [], fingerprint: diagnosis.fingerprint, boundIssue: 9 }), /durable Bug binding/);
+  assert.equal(existingBugDecision({ issues: [], fingerprint: diagnosis.fingerprint,
+    analysisId: bound.analysis_id, boundIssue: 9 }).action, 'BLOCKED');
+  const colliding = 'e2e1:' + 'a'.repeat(16) + 'b'.repeat(48);
+  assert.equal(fingerprintLabel(colliding), fingerprintLabel(diagnosis.fingerprint));
+  assert.equal(findExistingBug({ issues: [{ ...existing, body: fingerprintMarker(colliding) }],
+    fingerprint: diagnosis.fingerprint }), null);
   assert.throws(() => findExistingBug({ issues: [existing, { ...existing, number: 10 }],
     fingerprint: diagnosis.fingerprint }), /multiple existing Bugs/);
   assert.equal(findExistingBug({ issues: [{ number: 10, body: 'same title only' }],
