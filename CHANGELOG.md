@@ -1429,3 +1429,10 @@
 - Categories: architecture, security, delivery, registry, workflows
 - Reason: Record the owner-approved protected read-only acceptance scope for the native Cloudflare CLI migration
 - Source: https://github.com/BestNathan/nession/issues/4868
+
+## 2026-12-04T14:24:16Z | update | WebSocket stream delivery and recovery
+- Path: topics/engineering/websocket-stream-delivery-and-recovery.md
+- Topic: engineering
+- Categories: architecture, websocket, streaming, terminal, runtime, recovery
+- Reason: Record the reviewed browser route preparation and commit boundary together with the distinct parser and renderer evidence
+- Source: https://github.com/BestNathan/nession/issues/4991

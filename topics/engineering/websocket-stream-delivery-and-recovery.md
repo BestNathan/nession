@@ -5,8 +5,8 @@ topic: engineering
 categories: ["architecture", "websocket", "streaming", "terminal", "runtime", "recovery"]
 status: candidate
 created_at: 2026-11-24T12:47:00Z
-updated_at: 2026-11-24T12:47:00Z
-sources: ["https://github.com/BestNathan/nession/issues/4435", "https://github.com/BestNathan/nession/blob/ead4ef4cda05317b068661f439407763b4eafb25/docs/architecture/websocket-runtime.md", "https://github.com/BestNathan/nession/blob/6ee47ebac993847172ea1918f9daf125330dc4bf/crates/nession-agent/src/session/registry.rs", "https://github.com/BestNathan/nession/blob/6ee47ebac993847172ea1918f9daf125330dc4bf/crates/nession-agent/src/session/terminal/state.rs"]
+updated_at: 2026-12-04T14:24:16Z
+sources: ["https://github.com/BestNathan/nession/issues/4435", "https://github.com/BestNathan/nession/blob/ead4ef4cda05317b068661f439407763b4eafb25/docs/architecture/websocket-runtime.md", "https://github.com/BestNathan/nession/blob/6ee47ebac993847172ea1918f9daf125330dc4bf/crates/nession-agent/src/session/registry.rs", "https://github.com/BestNathan/nession/blob/6ee47ebac993847172ea1918f9daf125330dc4bf/crates/nession-agent/src/session/terminal/state.rs", "https://github.com/BestNathan/nession/blob/5deabd416c5db22c2b024c4d05f8c6cb67cc09cb/docs/architecture/websocket-runtime.md", "https://github.com/BestNathan/nession/blob/5deabd416c5db22c2b024c4d05f8c6cb67cc09cb/docs/design/design-system/patterns/connection-status.md"]
 ---
 
 # WebSocket stream delivery and recovery
@@ -39,6 +39,30 @@ The Relay is a forwarding adapter: it does not synthesize the Agent's
 subscriber generation, stream epoch, control generation or frontier. Input
 batching and order are preserved; output and progress are forwarded unchanged;
 a forged Server receipt from the Agent is dropped.
+
+### Browser Session route recovery
+
+The browser owns candidate selection and the foreground deadline. Current Agent
+inventory gives candidates their identity, and current-network observations can
+rank untried routes. A healthy P2P or Relay retains its subscription across
+ranking changes. Explicit P2P selects a pinned address and explicit Relay uses
+the Server route.
+
+An Agent must advertise safe auth-only preparation before Auto can race
+addresses. The prepared sockets carry no terminal or file operations. One
+winner commits the Session. For Relay the browser waits for Agent-origin proof
+on the physical Server connection that sent the begin. An ambiguous commit
+keeps later commits fenced until the original peer confirms retirement. The
+Session's existing bootstrap, replay and parser proof establish usable output
+and the current control lease governs input.
+
+The [Session route implementation and acceptance record][session-route-issue]
+track exact-source proof. The controlled timing fixture measures confirmed
+attach and verified parser output separately. Browser rendering and input use
+source-aligned Staging Cases. Production latency has no measurement in this
+record.
+
+[session-route-issue]: https://github.com/BestNathan/nession/issues/4991
 
 ## Evidence
 
