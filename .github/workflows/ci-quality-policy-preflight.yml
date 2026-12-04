@@ -71,12 +71,9 @@ jobs:
         run: |
           set -euo pipefail
           test -z "$EXPLICIT_BASELINE"
-          branch="$(gh api "repos/$GITHUB_REPOSITORY/branches/quality-policy-state")"
-          registry="$(jq -er 'select(.protected == true) | .commit.sha' <<< "$branch")"
-          [[ "$registry" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/branches/quality-policy-state" > "$RUNNER_TEMP/quality-registry-branch.json"
           git -C objects fetch --no-tags origin refs/heads/quality-policy-state:refs/heads/quality-policy-state
-          test "$(git -C objects rev-parse refs/heads/quality-policy-state)" = "$registry"
-          node control/scripts/ci/quality-policy-registry.mjs objects "$REGISTRY_BOOTSTRAP" "$registry" > "$RUNNER_TEMP/quality-registry.json"
+          node control/scripts/ci/quality-policy-registry.mjs read-protected objects "$REGISTRY_BOOTSTRAP" "$RUNNER_TEMP/quality-registry-branch.json" > "$RUNNER_TEMP/quality-registry.json"
       - name: Inspect policy components and obligations
         env:
           BASELINE: ${{ inputs.baseline || github.sha }}
