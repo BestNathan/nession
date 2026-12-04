@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "agent-staging-convergence-review",
+    "github_workflow": "Agent / Staging Convergence Review",
+    "github_run_id": 46712741310,
+    "github_run_attempt": 1,
+    "job": "review",
+    "repository": "BestNathan/nession",
+    "event": "workflow_dispatch",
+    "unique_run_name": "46712741310-1-conflict-4854"
+  },
+  "task": {
+    "id": "conflict-4854",
+    "type": "staging-convergence-conflict-review",
+    "issue": 2953,
+    "pr": 4854,
+    "target_ref": "74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f",
+    "fingerprint": "09a61a19f24018b0810f4ac4c36cd382059a55d4:74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f"
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "staging-convergence-reviewer",
+    "role": "analyst",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus",
+      "backend_mapping": "qwen-configured-gateway"
+    },
+    "run_id": "8e5245aa-92c9-4ff0-afab-583229c40220",
+    "request_id": null,
+    "status": "finished",
+    "prompt": {
+      "id": "staging-convergence-conflict",
+      "version": "v1",
+      "sha256": "dda2e57ab2c5dad1ed3b11d69514a043008454036db09447b725cdb9c7b56f15"
+    }
+  },
+  "execution": {
+    "turns": 7,
+    "model_requests": null,
+    "tools": {
+      "observed": false,
+      "total": null,
+      "unique": null,
+      "by_name": null
+    }
+  },
+  "tokens": {
+    "input": 42,
+    "output": 1907,
+    "cache_read": 85804,
+    "cache_write": 15743,
+    "reasoning": null,
+    "total": 103496
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-12-01T18:17:20.178Z",
+    "finished_at": "2026-12-01T18:17:20.178Z",
+    "agent_duration_ms": 44866,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "completed"
+  }
+}
