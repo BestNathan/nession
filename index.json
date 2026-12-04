@@ -241,7 +241,20 @@
           "ownership",
           "integration"
         ],
-        "updated_at": "2026-12-01T17:48:55Z"
+        "updated_at": "2026-12-04T16:32:01Z"
+      },
+      {
+        "title": "Nession product Agent Plugin distribution and runtime ownership",
+        "description": "How Nession packages public Agent Plugins and assigns embedded runtime plugin ownership",
+        "path": "topics/engineering/nession-product-agent-plugin-distribution-and-runtime-ownership.md",
+        "status": "verified",
+        "categories": [
+          "architecture",
+          "release",
+          "runtime",
+          "skills"
+        ],
+        "updated_at": "2026-12-04T16:32:01Z"
       },
       {
         "title": "Nession runtime directories and daemon process state ownership",
@@ -743,6 +756,7 @@
       "topics/engineering/nession-cli-release-versioning-and-single-active-daemons.md",
       "topics/engineering/nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md",
       "topics/engineering/nession-mcp-capability-skill-publication-and-cross-host-distribution.md",
+      "topics/engineering/nession-product-agent-plugin-distribution-and-runtime-ownership.md",
       "topics/engineering/nession-runtime-directories-and-daemon-process-state-ownership.md",
       "topics/engineering/nession-sandbox-policy-and-execution-isolation-architecture.md",
       "topics/engineering/nession-site-registry-and-split-dns-exposure-contract.md",
@@ -991,6 +1005,7 @@
     ],
     "release": [
       "topics/engineering/nession-cli-release-versioning-and-single-active-daemons.md",
+      "topics/engineering/nession-product-agent-plugin-distribution-and-runtime-ownership.md",
       "topics/workflows/nession-ci-e2e-and-acceptance-qualification-timing.md",
       "topics/workflows/nession-native-toolchain-oci-release-to-ghcr.md"
     ],
@@ -1008,6 +1023,7 @@
       "topics/web/web-session-first-navigation-reserved-rail-and-explicit-experience-mode.md"
     ],
     "runtime": [
+      "topics/engineering/nession-product-agent-plugin-distribution-and-runtime-ownership.md",
       "topics/engineering/nession-websocket-runtime-architecture-and-message-dispatch.md",
       "topics/engineering/websocket-execution-budgets-and-backpressure.md",
       "topics/engineering/websocket-runtime-observability-and-reliability.md",
@@ -1062,7 +1078,8 @@
     ],
     "skills": [
       "topics/engineering/karpathy-llm-wiki-principles-for-nession-project-knowledge.md",
-      "topics/engineering/nession-instruction-architecture-and-knowledge-ownership.md"
+      "topics/engineering/nession-instruction-architecture-and-knowledge-ownership.md",
+      "topics/engineering/nession-product-agent-plugin-distribution-and-runtime-ownership.md"
     ],
     "storage": [
       "topics/engineering/cli-connection-profiles-and-credential-ownership.md",

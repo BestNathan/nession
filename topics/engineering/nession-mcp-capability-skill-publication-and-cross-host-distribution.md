@@ -5,7 +5,7 @@ topic: engineering
 categories: ["architecture", "protocol", "agent", "ownership", "integration"]
 status: verified
 created_at: 2026-11-29T13:05:05Z
-updated_at: 2026-12-01T17:48:55Z
+updated_at: 2026-12-04T16:32:01Z
 sources: ["https://github.com/BestNathan/nession/issues/4768", "https://github.com/BestNathan/nession/pull/4770", "https://github.com/BestNathan/nession/blob/a5d353e8739fc99f2e9d6213f0569ee791d6c8b1/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/a5d353e8739fc99f2e9d6213f0569ee791d6c8b1/crates/nession-server/src/server/skill_distribution.rs", "https://github.com/BestNathan/nession/blob/a5d353e8739fc99f2e9d6213f0569ee791d6c8b1/crates/nession-mcp/src/standalone.rs", "https://github.com/BestNathan/nession/blob/a5d353e8739fc99f2e9d6213f0569ee791d6c8b1/crates/nession-protocol/src/contracts/mcp/v1.rs", "https://github.com/BestNathan/nession/issues/4825", "https://github.com/BestNathan/nession/pull/4849", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/docs/architecture/mcp.md", "https://github.com/BestNathan/nession/blob/74b608ea3ee7bf669ee04e2b7a144d6beb0dd73f/crates/nession-server/src/server/extension_tools.rs"]
 ---
 
@@ -101,6 +101,8 @@ whether a target may serve a Tool.
 Related: [Nession MCP access layer semantic tool ownership and protocol versions](nession-mcp-access-layer-semantic-tool-ownership-and-protocol-versions.md),
 [Claude Code MCP configuration and Nession onboarding](claude-code-mcp-configuration-and-nession-onboarding.md),
 [Endpoint-owned Server and Agent tokens](endpoint-owned-server-and-agent-tokens.md).
+
+The build-only exporter consumes validated Skill packages for public delivery. See [Nession product Agent Plugin distribution and runtime ownership](nession-product-agent-plugin-distribution-and-runtime-ownership.md).
 
 ## Limits and when to revisit
 
