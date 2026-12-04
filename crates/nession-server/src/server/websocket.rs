@@ -5155,9 +5155,7 @@ mod tests {
             let message =
                 serde_json::to_string(&ProtocolMessage::new(wire, id, 1, payload)).unwrap();
             client
-                .send(tokio_tungstenite::tungstenite::Message::Text(
-                    message.into(),
-                ))
+                .send(tokio_tungstenite::tungstenite::Message::Text(message))
                 .await
                 .unwrap();
             if let Some(status) = reply_status {
