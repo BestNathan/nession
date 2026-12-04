@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 47324562125,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "feat/4957-staging-agent-plugins",
+    "target_sha": "f4fa49c3939df96ca62175c0a0e156848fc0ad5d",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/47324562125",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "956e6f31009ba87b25d61abf158a5c2718a855588203977a9b6f5e76a1fe86ea"
+  },
+  "record": "runs/2026-12-04/47324562125-1/scenario/terminal-attach-resume-1.json",
+  "execution_id": "27e333c54169976b171fcbdf16505385db71f1b40c4bebca3d0a766351c81a9e"
+}
