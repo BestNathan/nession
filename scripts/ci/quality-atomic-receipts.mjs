@@ -174,6 +174,26 @@ export async function readLiveAttempt(expected,read,pause=delay) {
   }
 }
 
+// A successful job can briefly expose empty or nonterminal steps in the
+// attempt inventory. Retry only these observations of the same attempt.
+export async function verifyLiveMatrix(input, readJobs, pause = delay) {
+  for (let poll = 0; ; poll++) {
+    const jobs = await readJobs();
+    try {
+      return verifyMatrix({...input, jobs});
+    } catch (error) {
+      const stepError = /^(?:missing or duplicate (?:Plan exact-source Quality Gates and producers|Preserve exact-source Quality plan)|missing steps for |unfinished (?:step |Gate ))/.test(error.message);
+      const provisional = jobs.some(job =>
+        (job.name === 'scope' || job.name.startsWith('Gate ')) &&
+        job.status === 'completed' && job.conclusion === 'success' &&
+        (job.steps?.length === 0 || job.steps?.some(step =>
+          ['pending', 'queued', 'in_progress'].includes(step.status))));
+      if (poll === 12 || !stepError || !provisional) throw error;
+      await pause(5000);
+    }
+  }
+}
+
 async function main([command, file, ...rest]) {
   assert.ok(['verify-matrix','readback'].includes(command) && file && !rest.length,
     'usage: quality-atomic-receipts.mjs verify-matrix|readback REPORT.json');
@@ -198,16 +218,18 @@ async function main([command, file, ...rest]) {
   const attempt = 'actions/runs/' + expected.runId + '/attempts/' + expected.attempt;
   const read = () => api(expected.repo,attempt);
   const run = command === 'verify-matrix' ? await readLiveAttempt(expected,read) : read();
-  const {jobs} = await readQualityJobInventory(resource => api(expected.repo,resource), attempt+'/jobs?per_page=100');
+  const readJobs = async () => (await readQualityJobInventory(
+    resource => api(expected.repo,resource), attempt+'/jobs?per_page=100')).jobs;
   if (command === 'readback') {
     // PR workflows use a synthetic merge tree. With identical workflow blobs
     // on both authenticated sides, GitHub's merge cannot introduce other YAML.
     authenticatePolicy(expected,workflowSources(run),api);
     const artifacts = api(expected.repo,'actions/runs/'+expected.runId+'/artifacts?per_page=100');
+    const jobs = await readJobs();
     console.log(JSON.stringify(verifyCompletedAttempt({report,expected,run,jobs,artifacts})));
   } else {
     authenticatePolicy(expected,workflowSha,api);
-    const receipt = verifyMatrix({report,expected,run,jobs});
+    const receipt = await verifyLiveMatrix({report,expected,run}, readJobs);
     console.log(`Authenticated ${receipt.executedCount} of ${receipt.selectedCount} planned Gate jobs for ${report.head} (${receipt.decision})`);
   }
 }

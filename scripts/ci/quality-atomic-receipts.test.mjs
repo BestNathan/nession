@@ -3,7 +3,7 @@ import test from 'node:test';
 import { digest } from '../../gates/lib/impact.mjs';
 import { readAttemptJobs } from '../evidence/reader.mjs';
 import { authenticatePolicy, observedAtomicGateJobs, readQualityAttemptJobs } from '../evidence/quality-attempt.mjs';
-import { readLiveAttempt, readQualityJobInventory, verifyCompletedAttempt, verifyMatrix } from './quality-atomic-receipts.mjs';
+import { readLiveAttempt, readQualityJobInventory, verifyCompletedAttempt, verifyLiveMatrix, verifyMatrix } from './quality-atomic-receipts.mjs';
 
 const id = text => text.repeat(40);
 const identity = {
@@ -268,4 +268,28 @@ test('read the identical attempt page after a gateway error and retain inventory
   }
   await assert.rejects(readQualityJobInventory(() => ({total_count: 2, jobs: [{id: 1}]}), first, assert.fail),
     /incomplete GitHub job inventory/);
+});
+
+test('live verification waits for provisional GitHub steps and requires complete proof', async () => {
+  const ready = fixture();
+  const stale = structuredClone(ready.jobs);
+  stale[0].steps[1] = {name: '${{ steps.plan.outputs.receipt_digest }}', status: 'pending', conclusion: null};
+  stale[1].steps[1] = {...stale[1].steps[1], status: 'pending', conclusion: null};
+  let reads = 0;
+  const waits = [];
+  const receipt = await verifyLiveMatrix(ready, () => ++reads < 3 ? stale : ready.jobs,
+    async ms => { waits.push(ms); });
+  assert.deepEqual(receipt.executedIds, ['alpha', 'beta']);
+  assert.deepEqual(waits, [5000, 5000]);
+
+  reads = 0;
+  await assert.rejects(verifyLiveMatrix(ready, () => { reads++; return stale; }, async () => {}),
+    /missing or duplicate Preserve exact-source/);
+  assert.equal(reads, 13);
+
+  const invalid = structuredClone(ready.jobs);
+  invalid[1].steps[1].conclusion = 'failure';
+  await assert.rejects(verifyLiveMatrix(ready, () => invalid, assert.fail), /unsuccessful Gate/);
+  invalid[1].run_attempt = 1;
+  await assert.rejects(verifyLiveMatrix(ready, () => invalid, assert.fail), /foreign attempt job/);
 });
