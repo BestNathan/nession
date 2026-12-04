@@ -5,21 +5,27 @@ use std::{
 
 use axum::{body::Bytes, extract::State, http::header, routing::post, Router};
 use nession_coding_agent::{
-    Binding, Discovery, Endpoint, EnterMode, EnterOutcome, ExitOutcome, GuardedRuntime,
-    MessageBlock, RuntimeActivity, SessionRef, SubmitOutcome,
+    Binding, CancelOutcome, Discovery, Endpoint, EnterMode, EnterOutcome, ExitOutcome,
+    GuardedRuntime, MessageBlock, MessageTarget, RuntimeActivity, SessionRef, SubmitOutcome,
 };
 use serde_json::{json, Value};
 use tokio::{net::TcpListener, sync::Notify};
 
 use super::*;
 use crate::{coding_agent::CodingAgentEndpoint, execution::mutation_scheduler, tmux::cmd::TmuxCmd};
-use nession_coding_agent::protocol::submit::v1::SubmitArguments;
+use nession_coding_agent::protocol::{
+    cancel::v1::CancelArguments, conversations::v1::ConversationsArguments,
+    messages::v1::MessagesArguments, providers::v1::ProvidersArguments,
+    status::v1::StatusArguments, submit::v1::SubmitArguments,
+};
 
 #[derive(Default)]
 struct Model {
     hold_tui: AtomicBool,
     received_tui: Notify,
     release_tui: Notify,
+    received_cancel: Notify,
+    release_cancel: Notify,
 }
 
 async fn responses(
@@ -43,6 +49,10 @@ async fn responses(
             model.release_tui.notified().await;
         }
         "TUI-4950-REPLY"
+    } else if user.contains("CANCEL-4950") {
+        model.received_cancel.notify_one();
+        model.release_cancel.notified().await;
+        "CANCEL-4950-REPLY"
     } else {
         "RPC-4950-REPLY"
     };
@@ -104,6 +114,19 @@ async fn observation(
         Discovery::Present { observation } => *observation,
         other => panic!("expected the verified runtime, got {other:?}"),
     }
+}
+
+async fn wait_for_idle(provider: &dyn Provider, target: &SessionRef) -> bool {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if observation(provider, target).await.activity == RuntimeActivity::Idle {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .is_ok()
 }
 
 #[tokio::test]
@@ -173,6 +196,30 @@ wire_api = "responses"
         [provider.clone() as Arc<dyn Provider>],
     )
     .unwrap();
+    let providers = endpoint
+        .providers(ProvidersArguments {
+            agent_id: target.agent_id.clone(),
+            session: target.session.clone(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(providers.len(), 1);
+    assert_eq!(providers[0].provider_id, "codex");
+    assert_eq!(
+        providers[0].detected_version.as_deref(),
+        Some(nession_codex::VERSION)
+    );
+    let status_args = |provider_id: &str| StatusArguments {
+        agent_id: target.agent_id.clone(),
+        session: target.session.clone(),
+        provider_id: Some(provider_id.into()),
+    };
+    let discovered = endpoint.status(status_args("codex")).await.unwrap();
+    assert!(matches!(discovered.as_slice(), [status] if status.discovery == Discovery::Absent));
+    assert!(matches!(
+        endpoint.status(status_args("unknown-provider")).await,
+        Err(Refusal::Unsupported)
+    ));
     let mut enter = EnterTarget {
         session: target.clone(),
         expected_session_instance_id: instance.clone(),
@@ -239,16 +286,7 @@ wire_api = "responses"
     );
     model.release_tui.notify_one();
 
-    let idle = tokio::time::timeout(Duration::from_secs(15), async {
-        loop {
-            if observation(provider.as_ref(), &target).await.activity == RuntimeActivity::Idle {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-    })
-    .await;
-    if idle.is_err() {
+    if !wait_for_idle(provider.as_ref(), &target).await {
         let snapshot = observation(provider.as_ref(), &target).await;
         let screen = ops
             .capture_pane(&target.session, 40)
@@ -261,6 +299,19 @@ wire_api = "responses"
             String::from_utf8_lossy(&screen)
         );
     }
+    let mut foreign = submit_args("foreign-agent", "MUST-REFUSE");
+    foreign.agent_id = "foreign-agent".into();
+    assert_eq!(endpoint.submit(foreign).await, Err(Refusal::Forbidden));
+    let mut stale = submit_args("stale-session", "MUST-REFUSE");
+    stale.expected_session_instance_id = "previous-incarnation".into();
+    assert_eq!(endpoint.submit(stale).await, Err(Refusal::Conflict));
+    let mut wrong_thread = submit_args("wrong-thread", "MUST-REFUSE");
+    wrong_thread
+        .expected_conversation_ref
+        .as_mut()
+        .unwrap()
+        .provider_conversation_id = "different-thread".into();
+    assert_eq!(endpoint.submit(wrong_thread).await, Err(Refusal::Conflict));
     assert!(matches!(
         endpoint.submit(submit_args("idle-test", "RPC-4950")).await,
         Ok(SubmitOutcome::Accepted {
@@ -300,6 +351,44 @@ wire_api = "responses"
     assert!(text.contains(&"TUI-4950-REPLY"), "{text:?}");
     assert!(text.contains(&"RPC-4950-REPLY"), "{text:?}");
     assert!(!text.contains(&"MUST-REFUSE"), "{text:?}");
+
+    assert!(wait_for_idle(provider.as_ref(), &target).await);
+    let cancel_id = match endpoint
+        .submit(submit_args("cancel-start", "CANCEL-4950"))
+        .await
+        .unwrap()
+    {
+        SubmitOutcome::Accepted {
+            native_turn_ref: Some(id),
+            ..
+        } => id,
+        outcome => panic!("expected the cancellable native turn, got {outcome:?}"),
+    };
+    tokio::time::timeout(Duration::from_secs(8), model.received_cancel.notified())
+        .await
+        .expect("cancellable prompt reached the loopback model");
+    let cancel_args = |request_id: &str, turn_id: String| CancelArguments {
+        agent_id: target.agent_id.clone(),
+        session: target.session.clone(),
+        expected_session_instance_id: instance.clone(),
+        provider_id: "codex".into(),
+        runtime_instance_id: guard.runtime_ref.runtime_instance_id.clone(),
+        expected_conversation_ref: Some(conversation.clone()),
+        operation_request_id: request_id.into(),
+        expected_native_turn_ref: Some(turn_id),
+    };
+    assert_eq!(
+        endpoint
+            .cancel(cancel_args("wrong-turn", "different-turn".into()))
+            .await,
+        Err(Refusal::Conflict)
+    );
+    assert_eq!(
+        endpoint.cancel(cancel_args("cancel-turn", cancel_id)).await,
+        Ok(CancelOutcome::Requested)
+    );
+    model.release_cancel.notify_one();
+    assert!(wait_for_idle(provider.as_ref(), &target).await);
     assert_eq!(provider.exit(&guard).await.unwrap(), ExitOutcome::Exited);
     assert_eq!(
         tmux.session_instance_id(&target.session).await.unwrap(),
@@ -310,10 +399,35 @@ wire_api = "responses"
         && pane.window_active
         && pane.pane_active
         && !pane.window_name.starts_with("nession-codex")));
-    assert!(
-        provider.messages(&conversation).await.is_ok(),
-        "history survives TUI exit"
-    );
+    let inactive = endpoint
+        .conversations(ConversationsArguments {
+            agent_id: target.agent_id.clone(),
+            provider_id: "codex".into(),
+            storage_scope_id: conversation.scope.storage_scope_id.clone(),
+            cwd: None,
+            cursor: None,
+            limit: Some(1),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(inactive.items.as_slice(), [item] if item.conversation_ref == conversation));
+    let message_args = |cursor| MessagesArguments {
+        agent_id: target.agent_id.clone(),
+        target: MessageTarget::Conversation {
+            conversation_ref: conversation.clone(),
+        },
+        cursor,
+        limit: Some(1),
+    };
+    let first = endpoint.messages(message_args(None)).await.unwrap();
+    assert_eq!(first.conversation.conversation_ref, conversation);
+    let cursor = first
+        .next_cursor
+        .expect("inactive history has a continuation");
+    let second = endpoint.messages(message_args(Some(cursor))).await.unwrap();
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(second.items.len(), 1);
+    assert_ne!(first.items[0].message_id, second.items[0].message_id);
     enter.mode = EnterMode::Resume {
         conversation_ref: conversation.clone(),
     };
