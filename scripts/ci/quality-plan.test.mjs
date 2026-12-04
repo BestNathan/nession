@@ -238,6 +238,14 @@ test('owner review needs a first-attempt protected dispatch and binds the sealed
   const exercise = {...exercisePayload,qualificationDigest:digest(exercisePayload)};
   const exerciseRequest = reviewRequest({...request,plannerExerciseDigest:exercise.qualificationDigest});
   assert.throws(()=>reviewRequest({...request,workloadExecution:true}),/needs a planner exercise/);
+  const locator = {run:'44',attempt:'2'};
+  assert.throws(()=>reviewRequest({...exerciseRequest,inlineQuality:locator}),/needs hosted Gate execution/);
+  const workload = {...exerciseRequest,workloadExecution:true};
+  assert.deepEqual(reviewRequest({...workload,inlineQuality:locator}).inlineQuality,locator);
+  const mergedPull = {...locator,pr:'4956'};
+  assert.deepEqual(reviewRequest({...workload,inlineQuality:mergedPull}).inlineQuality,mergedPull);
+  assert.throws(()=>reviewRequest({...workload,inlineQuality:{...locator,attempt:'0'}}),/inline Quality attempt/);
+  assert.throws(()=>reviewRequest({...workload,inlineQuality:{...locator,source:policy}}),/invalid inline Quality locator/);
   await assert.rejects(reviewedPreflight({...exerciseRequest,workloadExecution:true},get,()=>report),/Fetch immutable/);
   await assert.rejects(reviewedPreflight(exerciseRequest,get,()=>report),/Fetch immutable/);
   job.steps.push(...['Fetch immutable planner exercise source','Prepare isolated planner environment',
@@ -418,10 +426,21 @@ test('protected registry admission authenticates the fetched tip and preserves t
   const bootstrap = bootstrapRegistry(repository,baseline,health);
   assert.equal(readProtectedRegistry(repository,bootstrap,branchAt(bootstrap)).registryCommit,bootstrap);
   assert.deepEqual(readProtectedRegistry(repository,bootstrap,branchAt(bootstrap)).bootstrapHealth,health);
-  const request = {operation:'activate',expectedActive:baseline,policy:candidate,source:candidate.revision};
-  const activated = appendPolicyTransition(repository,bootstrap,bootstrap,{
-    review:{request,digest:'a'.repeat(64)},qualification:{request,digest:'b'.repeat(64)},
-  });
+  const {registryTransitionRecord}=await import('./quality-plan-review.mjs');
+  const request = {operation:'activate',active:baseline.revision,policy:candidate.revision,manifest:candidate.manifest,
+    source:candidate.revision,registryCommit:bootstrap,plannerExerciseDigest:'a'.repeat(64),
+    workloadExecution:true,inlineQuality:{run:'19',attempt:'1'}};
+  const proof = {workload:{source:request.source,qualificationDigest:request.plannerExerciseDigest,inlineRequired:['web-aggregate']},
+    inline:{source:request.source,run:19,attempt:1,obligations:[{id:'web-aggregate'}]}};
+  const evidence=registryTransitionRecord(readProtectedRegistry(repository,bootstrap,branchAt(bootstrap)),request,
+    {run:20,attempt:1,reviewDigest:'b'.repeat(64)},proof);
+  const wrongParent={...evidence.review.request,registryCommit:candidate.revision};
+  assert.throws(()=>appendPolicyTransition(repository,bootstrap,bootstrap,
+    {review:{...evidence.review,request:wrongParent},qualification:{...evidence.qualification,request:wrongParent}}),
+    /transition review does not bind registry parent/);
+  const activated = appendPolicyTransition(repository,bootstrap,bootstrap,evidence);
+  const stored=JSON.parse(git(repository,'show',activated.commit+':quality-policy.json'));
+  assert.deepEqual(stored.qualification.receipt,proof);
   const branch = branchAt(activated.commit);
   assert.deepEqual(readProtectedRegistry(repository,bootstrap,branch).active,candidate);
   assert.deepEqual(readProtectedRegistry(repository,bootstrap,branch).bootstrapHealth,health);
@@ -432,11 +451,35 @@ test('protected registry admission authenticates the fetched tip and preserves t
   assert.throws(()=>readProtectedRegistry(repository,bootstrap,branch,candidate.revision),/outside the live registry history/);
 
   const wrongPolicy = {...baseline,manifest:'c'.repeat(64)};
-  const rollback = {...request,operation:'recover',expectedActive:candidate,policy:wrongPolicy};
+  const rollback = {operation:'recover',expectedActive:candidate,policy:wrongPolicy,source:request.source};
   const invalid = appendPolicyTransition(repository,bootstrap,activated.commit,{
     review:{request:rollback,digest:'d'.repeat(64)},qualification:{request:rollback,digest:'e'.repeat(64)},
   });
   assert.throws(()=>readProtectedRegistry(repository,bootstrap,branchAt(invalid.commit)),/active policy manifest mismatch/);
+});
+
+test('registry transactions bind complete hosted evidence to the currently active policy', async () => {
+  const {registryTransitionRecord}=await import('./quality-plan-review.mjs');
+  const active='1'.repeat(40), policy='2'.repeat(40), source='3'.repeat(40), registryCommit='4'.repeat(40);
+  const manifest='a'.repeat(64), plannerExerciseDigest='b'.repeat(64);
+  const registry={registryCommit,active:{revision:active,manifest:'c'.repeat(64)}};
+  const request={operation:'recover',active,policy,source,manifest,registryCommit,plannerExerciseDigest,
+    workloadExecution:true,inlineQuality:{run:'18',attempt:'1'}};
+  const approval={run:21,attempt:1,reviewDigest:'d'.repeat(64)};
+  const qualification={workload:{source,qualificationDigest:plannerExerciseDigest,inlineRequired:['native-runtime']},
+    inline:{source,run:18,attempt:1,obligations:[{id:'native-runtime'}]}};
+  const result=registryTransitionRecord(registry,request,approval,qualification);
+  assert.deepEqual(result.review.request,result.qualification.request);
+  assert.deepEqual(result.review.request.expectedActive,registry.active);
+  assert.equal(result.qualification.digest,digest(qualification));
+  assert.throws(()=>registryTransitionRecord({...registry,registryCommit:source},request,approval,qualification),
+    /stale registry revision/);
+  assert.throws(()=>registryTransitionRecord(registry,{...request,active:source},approval,qualification),/stale active policy/);
+  assert.throws(()=>registryTransitionRecord(registry,request,approval,{workload:qualification.workload}),/missing inline Quality evidence/);
+  const incomplete={...qualification,inline:{...qualification.inline,obligations:[]}};
+  assert.throws(()=>registryTransitionRecord(registry,request,approval,incomplete),/incomplete inline obligations/);
+  const foreign={...qualification,inline:{...qualification.inline,source:active}};
+  assert.throws(()=>registryTransitionRecord(registry,request,approval,foreign),/different source/);
 });
 
 test('independent planner exercise recomputes the plan and rejects missing outputs or dropped obligations', async t => {
