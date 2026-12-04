@@ -159,8 +159,14 @@ function existingBug(repo, fingerprint, analysisId) {
   const label = 'e2e-fp-' + fingerprint.slice(5, 21);
   let issues;
   try {
-    issues = ghJson(['issue', 'list', '--repo', repo, '--state', 'all', '--limit', '20',
-      '--label', label, '--json', 'number,state,body']);
+    // A truncated lookup cannot prove absence. Paginate the REST collection
+    // instead of relying on the first 20 GraphQL results (#4995).
+    const pages = ghJson(['api', `repos/${repo}/issues?state=all&labels=${label}&per_page=100`,
+      '--paginate', '--slurp']);
+    if (!Array.isArray(pages) || pages.length === 0 || !pages.every(Array.isArray)) {
+      fail('incomplete existing Bug inventory');
+    }
+    issues = pages.flat().filter((item) => !item.pull_request);
   } catch (error) {
     return { action: 'BLOCKED', reason: 'existing Bug lookup failed: ' +
       redact(error.stderr || error.message) };
@@ -522,14 +528,17 @@ function selfTest() {
       "const fs=require('fs'),path=require('path'),cp=require('child_process');",
       "const dir=process.env.MOCK_GH_DIR,args=process.argv.slice(2);",
       "fs.appendFileSync(path.join(dir,'calls.log'),JSON.stringify(args)+'\\n');",
+      "if(args[0]==='api'&&args[1].includes('/issues?')){",
+      " const hook=path.join(dir,'concurrent.json');",
+      " if(fs.existsSync(hook)){cp.execFileSync(process.execPath,[path.join(dir,'concurrent.mjs')],{stdio:'ignore'});}",
+      " if(!args.includes('--paginate')||!args.includes('--slurp'))process.exit(2);",
+      " const issues=JSON.parse(fs.readFileSync(path.join(dir,'issues.json'),'utf8'));",
+      " process.stdout.write(JSON.stringify([[],issues]));process.exit(0);}",
       "if(args[0]==='api'){const m=(args[1]||'').match(/[?&]page=(\\d+)/);const p=m?Number(m[1]):1;",
       " const pages=JSON.parse(fs.readFileSync(path.join(dir,'pages.json'),'utf8'));",
       " const data=pages[p-1]||{total_count:pages.reduce((n,x)=>n+(x.workflow_runs||[]).length,0),workflow_runs:[]};",
       " process.stdout.write(JSON.stringify(data));process.exit(0);}",
-      "if(args[0]==='issue'&&args[1]==='list'){",
-      " const hook=path.join(dir,'concurrent.json');",
-      " if(fs.existsSync(hook)){cp.execFileSync(process.execPath,[path.join(dir,'concurrent.mjs')],{stdio:'ignore'});}",
-      " process.stdout.write(fs.readFileSync(path.join(dir,'issues.json'),'utf8'));process.exit(0);}",
+
       "if(args[0]==='workflow'&&args[1]==='run'){",
       " const failures=fs.existsSync(path.join(dir,'workflow-failures.json'))?JSON.parse(fs.readFileSync(path.join(dir,'workflow-failures.json'),'utf8')):[];",
       " const next=failures.shift();fs.writeFileSync(path.join(dir,'workflow-failures.json'),JSON.stringify(failures));",
