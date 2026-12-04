@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "97f0a336cd06e74f089e4693c64b69602289ea1b",
+  "run_id": 47379677796,
+  "run_attempt": 1,
+  "plan_digest": "663db26677506ecac95cde907823576bdbedc6d934ccd85882a0a1d1a2020479",
+  "artifact_digest": "sha256:3199c1b605e5ec3ab84dbf35e66fa59f3952cf0cb8f3ac8a22fa7b3707c186bb",
+  "results": [
+    {
+      "id": "terminal-io",
+      "result": "Pass",
+      "discovered": 41,
+      "passed": 41,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 1423
+    }
+  ]
+}
