@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 19,
-    "entries": 2074,
-    "references": 1201,
+    "entries": 2076,
+    "references": 1199,
     "unresolved": 0
   },
   "crates": [
@@ -7689,12 +7689,22 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/acceptance/cases/4949/SC-05/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/acceptance/cases/4949/SC-07/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
     {
       "file": "e2e/acceptance/cases/4949/SC-08/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4949/SC-09/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -18568,24 +18578,6 @@
       "effect": "delete",
       "disposition": "case-owned-root",
       "reference": "fs.rmSync(work, { recursive: true, force: true });",
-      "replacement": "Case-owned root from makeRoot/createRunRoot"
-    },
-    {
-      "file": "e2e/acceptance/cases/4950/SC-05/verify.cjs",
-      "line": 23,
-      "kind": "temp-dir",
-      "effect": "resolve/read",
-      "disposition": "case-owned-root",
-      "reference": "const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-codex-asset-'));",
-      "replacement": "Case-owned root from makeRoot/createRunRoot"
-    },
-    {
-      "file": "e2e/acceptance/cases/4950/SC-05/verify.cjs",
-      "line": 49,
-      "kind": "delete",
-      "effect": "delete",
-      "disposition": "case-owned-root",
-      "reference": "fs.rmSync(directory, { recursive: true, force: true });",
       "replacement": "Case-owned root from makeRoot/createRunRoot"
     },
     {
