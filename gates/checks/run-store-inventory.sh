@@ -9,6 +9,20 @@ GATE_SUCCESS='all Store refs, privileged writers, sources, token origins and dep
 GATE_FAILURE='unclassified orphan writer/ref/source or unsupported live enforcement assertion'
 GATE_REPAIR='update the canonical scripts/run-store-inventory.json and verified producer workflow contract'
 GATE_OWNER='scripts/run-store-inventory.mjs'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=(
+  'scripts/audit-live-run-stores.mjs'
+  'scripts/lib/metrics-repository-contract.mjs'
+  'scripts/metrics-replay-denial-receipt.mjs'
+  'scripts/metrics-replay-source.mjs'
+  'scripts/run-store-governance-live.mjs'
+  'scripts/run-store-integrity.mjs'
+  'scripts/run-store-inventory.json'
+  'scripts/run-store-inventory.mjs'
+  'scripts/run-store-policy-observability-receipt.mjs'
+  'scripts/run-store-policy.mjs'
+)
+GATE_REQUIRES=('node')
 gate_check() {
   gate_require_command node "Install Node.js and rerun orphan Store Inventory Gate." || return $?
   gate_run_invariant node scripts/metrics-replay-source.mjs self-test &&

@@ -11,6 +11,21 @@ GATE_SUCCESS='worktree warm seeding stays private, resolves a deterministic sour
 GATE_FAILURE='the worktree target seeding contract (classification, CoW, quiescence, cleanup, source resolution, base maintenance, status reporting or hook reporting) was violated'
 GATE_REPAIR='fix scripts/seed-worktree-target.sh, scripts/seed-worktree-base.sh, scripts/build-cache-status.sh or .claude/hooks/create-worktree.sh so seeding stays private and honest'
 GATE_OWNER='scripts/seed-worktree-target.sh + scripts/seed-worktree-base.sh + scripts/build-cache-status.sh + their selftests + .claude/hooks/create-worktree.sh'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=(
+  '.claude/hooks/create-worktree.sh'
+  'scripts/build-cache-status-selftest.sh'
+  'scripts/build-cache-status.sh'
+  'scripts/seed-worktree-base-selftest.sh'
+  'scripts/seed-worktree-base.sh'
+  'scripts/seed-worktree-target-selftest.sh'
+  'scripts/seed-worktree-target.sh'
+  'scripts/seed-worktree-*.sh'
+  'scripts/build-cache-*'
+  '.cargo/**'
+  'justfile'
+)
+GATE_REQUIRES=('git')
 
 gate_check() {
   gate_require_path './scripts/seed-worktree-target-selftest.sh' 'Restore ./scripts/seed-worktree-target-selftest.sh.' || return $?

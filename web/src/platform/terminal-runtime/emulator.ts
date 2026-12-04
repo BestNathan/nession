@@ -154,6 +154,12 @@ export interface TerminalEmulator {
 
   input(data: string, wasUserInput?: boolean): void;
   paste(text: string): void;
+  /**
+   * Install the single custom key-event guard. Returning `false` suppresses
+   * xterm's encoding of that event, before it can allocate input or reach
+   * `onData`. The interactive Ctrl+D policy is owned above this port (#4872).
+   */
+  attachKeyEventHandler(handler: (event: KeyboardEvent) => boolean): void;
   clear(): void;
   focus(): void;
   setInputEnabled(enabled: boolean): void;

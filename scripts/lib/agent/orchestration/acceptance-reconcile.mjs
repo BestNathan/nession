@@ -2,10 +2,10 @@
 import {createHash} from 'node:crypto';
 import {buildAcceptanceContext,normalizeAcceptanceResult} from '../../../acceptance-executor.mjs';
 import {parseAcceptanceReport,extractSection} from '../../../requirement-acceptance.mjs';
-import {validPrRequiredQualityReceipt,collectPrRequiredQualityAsync} from '../../../acceptance-pr-web-quality-receipt.mjs';
+import {validPrRequiredQualityReceipt} from '../../../acceptance-pr-web-quality-receipt.mjs';
 import {decodeResultZip} from './result-artifact.mjs';
 import {acceptTaskResult,recordDispatch,validateDevelopmentState} from './outbox.mjs';
-import {approvedBinding,prMatches,associated,stateDigest} from './quality-reconcile.mjs';
+import {approvedBinding,prMatches,associated,stateDigest,collectAssociatedQuality} from './quality-reconcile.mjs';
 const REPO='BestNathan/nession',PATH='.github/workflows/acceptance-pr-quality-waker.yml',NAME='Acceptance / PR Quality Waker';
 const SHA=/^[a-f0-9]{40}$/,positive=n=>Number.isSafeInteger(n)&&n>0;
 const digest=b=>createHash('sha256').update(b).digest('hex');
@@ -61,14 +61,7 @@ export async function planAcceptanceReconciliation({state,expectedVersion,review
     const m=/^run ([1-9][0-9]*); ref ([a-f0-9]{40});/.exec(r.evidence);
     return m&&m[2]===sha&&positive(Number(m[1]))?[Number(m[1])]:[];
   }))].sort((a,b)=>b-a).slice(0,8);
-  const qp=await collectPrRequiredQualityAsync(sha,async endpoint=>{
-    const value=await request(endpoint);
-    if(endpoint.includes('/actions/workflows/ci-quality.yml/runs?')){
-      if(!Array.isArray(value?.workflow_runs)||value.total_count>value.workflow_runs.length)return {workflow_runs:[]};
-      return {...value,workflow_runs:value.workflow_runs.filter(run=>associated(run,pr))};
-    }
-    return value;
-  });
+  const qp=await collectAssociatedQuality(sha,request,pr);
   if(qp.status!=='pass'||qp.receipt.run_id!==latest.run_id||qp.receipt.run_attempt!==latest.attempt)
     return pending('Quality proof superseded or unavailable');
   for(const id of ids){

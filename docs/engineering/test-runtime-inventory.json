@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 18,
-    "entries": 2071,
-    "references": 1199,
+    "entries": 2073,
+    "references": 1201,
     "unresolved": 0
   },
   "crates": [
@@ -1071,7 +1071,7 @@
       "file": "crates/nession-cli/src/terminal/raw.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 580
+      "line": 612
     },
     {
       "file": "crates/nession-cli/src/update/cache.rs",
@@ -7631,6 +7631,11 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/acceptance/cases/4872/SC-04/verify.cjs",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/acceptance/cases/4873/SC-02/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -8022,6 +8027,11 @@
     },
     {
       "file": "e2e/tests/browser/pages-overview.spec.ts",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/tests/browser/pages-repository-analytics.spec.ts",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
     },
@@ -13361,7 +13371,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 100,
+      "line": 104,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -13370,7 +13380,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 105,
+      "line": 109,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "test-runtime-root",
@@ -13379,7 +13389,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 120,
+      "line": 124,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13388,7 +13398,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 245,
+      "line": 249,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13397,7 +13407,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 250,
+      "line": 254,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13406,7 +13416,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 375,
+      "line": 379,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13415,7 +13425,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 381,
+      "line": 385,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13424,7 +13434,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 434,
+      "line": 438,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13433,7 +13443,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 441,
+      "line": 445,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13442,7 +13452,7 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 508,
+      "line": 512,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -13451,11 +13461,20 @@
     },
     {
       "file": "crates/nession-cli/tests/integration/attach_route.rs",
-      "line": 515,
+      "line": 519,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-cli/tests/integration/attach_route.rs",
+      "line": 1038,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "std::thread::spawn(move || {",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
@@ -18599,7 +18618,16 @@
     },
     {
       "file": "e2e/tests/browser/terminal-io.spec.ts",
-      "line": 782,
+      "line": 435,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "runtime-constant",
+      "reference": "return execFileSync(",
+      "replacement": "E2E_* run-scoped constant from e2e/runtime.ts"
+    },
+    {
+      "file": "e2e/tests/browser/terminal-io.spec.ts",
+      "line": 973,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "runtime-constant",
@@ -18662,7 +18690,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 351,
+      "line": 387,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -18671,7 +18699,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 391,
+      "line": 427,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -19152,16 +19180,16 @@
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
-      "reference": "const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nession-ci-scope-'));",
+      "reference": "const workspace=fs.mkdtempSync(path.join(os.tmpdir(),'nession-ci-scope-'));",
       "replacement": "private mktemp/tooling root"
     },
     {
       "file": "scripts/ci-trigger-scope-selftest.mjs",
-      "line": 102,
+      "line": 112,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
-      "reference": "} finally {fs.rmSync(dir,{recursive:true,force:true});}",
+      "reference": "} finally {fs.rmSync(workspace,{recursive:true,force:true});}",
       "replacement": "private mktemp/tooling root"
     },
     {
@@ -19211,74 +19239,74 @@
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 32,
+      "line": 11,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
-      "reference": "const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-gate-router-'));",
+      "reference": "const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'gate-router-'));",
       "replacement": "private mktemp/tooling root"
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 51,
-      "kind": "delete",
-      "effect": "delete",
+      "line": 19,
+      "kind": "process-spawn",
+      "effect": "execute",
       "disposition": "tooling-owned-root",
-      "reference": "fs.rmSync(capture, { force: true });",
+      "reference": "const git = (...args) => execFileSync('git', args, {cwd: repo, env, encoding: 'utf8'}).trim();",
       "replacement": "private mktemp/tooling root"
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 138,
+      "line": 27,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
-      "reference": "fs.rmSync(dir, { recursive: true, force: true });",
+      "reference": "fs.rmSync(capture, {force: true});",
       "replacement": "private mktemp/tooling root"
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 147,
-      "kind": "delete",
-      "effect": "delete",
+      "line": 60,
+      "kind": "process-spawn",
+      "effect": "execute",
       "disposition": "tooling-owned-root",
-      "reference": "} finally { fs.rmSync(dir, { recursive: true, force: true }); }",
+      "reference": "execFileSync('git', ['-C', process.env.FIXTURE_PUSH_REPO, 'update-ref', process.env.FIXTURE_MOVE_REF, process.env.FIXTURE_NEW_OBJECT]);",
       "replacement": "private mktemp/tooling root"
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 156,
-      "kind": "delete",
-      "effect": "delete",
+      "line": 63,
+      "kind": "process-spawn",
+      "effect": "execute",
       "disposition": "tooling-owned-root",
-      "reference": "} finally { fs.rmSync(dir, { recursive: true, force: true }); }",
+      "reference": "execFileSync('git', ['update-index', '--force-remove', 'fixture-marker']);",
       "replacement": "private mktemp/tooling root"
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 175,
-      "kind": "delete",
-      "effect": "delete",
+      "line": 66,
+      "kind": "process-spawn",
+      "effect": "execute",
       "disposition": "tooling-owned-root",
-      "reference": "} finally { fs.rmSync(dir, { recursive: true, force: true }); }",
+      "reference": "cwd: process.cwd(), head: execFileSync('git', ['rev-parse', 'HEAD'], {encoding:'utf8'}).trim(),",
       "replacement": "private mktemp/tooling root"
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 192,
+      "line": 234,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
-      "reference": "fs.rmSync(capture, { force: true });",
+      "reference": "fs.rmSync(temp, {recursive:true, force:true});",
       "replacement": "private mktemp/tooling root"
     },
     {
       "file": "scripts/gate-router-selftest.mjs",
-      "line": 268,
-      "kind": "delete",
-      "effect": "delete",
+      "line": 237,
+      "kind": "process-spawn",
+      "effect": "execute",
       "disposition": "tooling-owned-root",
-      "reference": "fs.rmSync(dir, { recursive: true, force: true });",
+      "reference": "execFileSync(process.execPath, [path.join(root, 'scripts/gate-staged-snapshot-selftest.mjs')], {",
       "replacement": "private mktemp/tooling root"
     },
     {
@@ -19292,7 +19320,7 @@
     },
     {
       "file": "scripts/gate-staged-snapshot-selftest.mjs",
-      "line": 89,
+      "line": 92,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -19301,7 +19329,7 @@
     },
     {
       "file": "scripts/gate-staged-snapshot-selftest.mjs",
-      "line": 119,
+      "line": 122,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -19310,7 +19338,7 @@
     },
     {
       "file": "scripts/gate-staged-snapshot-selftest.mjs",
-      "line": 181,
+      "line": 184,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -19751,7 +19779,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/quality-reconcile-selftest.mjs",
-      "line": 106,
+      "line": 120,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -19760,7 +19788,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/quality-reconcile-selftest.mjs",
-      "line": 116,
+      "line": 130,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -19769,7 +19797,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/quality-reconcile-selftest.mjs",
-      "line": 208,
+      "line": 222,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -19778,7 +19806,7 @@
     },
     {
       "file": "scripts/lib/agent/orchestration/quality-reconcile-selftest.mjs",
-      "line": 220,
+      "line": 234,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -20354,7 +20382,7 @@
     },
     {
       "file": "scripts/lib/agent/providers/claude-resume-selftest.mjs",
-      "line": 154,
+      "line": 167,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -21290,7 +21318,7 @@
     },
     {
       "file": "scripts/run-store-integrity-selftest.mjs",
-      "line": 208,
+      "line": 213,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",

@@ -11,6 +11,29 @@ GATE_SUCCESS='all configured Rust crates meet their line coverage thresholds'
 GATE_FAILURE='one or more Rust crates are below the repository coverage threshold'
 GATE_REPAIR='add tests for uncovered behavior; use `cargo llvm-cov -p <crate> --html` to inspect gaps'
 GATE_OWNER='scripts/check-coverage.sh'
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=(
+  'Cargo.toml'
+  'Cargo.lock'
+  'rust-toolchain'
+  'rust-toolchain.toml'
+  '.cargo/**'
+  'crates/*/Cargo.toml'
+  'scripts/rustc-wrapper.sh'
+  'crates/**/*.rs'
+  'crates/**/fixtures/**'
+  'crates/*/assets/**'
+  'crates/*/skills/**'
+  'crates/*/catalog/**'
+  'skills/nession/**'
+  'scripts/test-runtime.sh'
+  'scripts/tmux-run-socket.sh'
+  'scripts/check-coverage.sh'
+  'README.md'
+  'scripts/install.sh'
+  'deploy/entrypoint-agent.sh'
+)
+GATE_REQUIRES=('cargo' 'cargo-llvm-cov' 'git' 'jq' 'tmux')
 
 gate_check() {
   gate_require_command cargo "Install the repository Rust toolchain and rerun the gate." || return $?

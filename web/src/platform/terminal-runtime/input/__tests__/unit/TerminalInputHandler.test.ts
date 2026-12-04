@@ -12,11 +12,16 @@ function fakeTerminal(): TerminalInteractionPort {
     input: vi.fn(),
     paste: vi.fn(),
     readModes: vi.fn(() => ({ applicationCursorKeysMode: false })),
+    attachKeyEventHandler: vi.fn(),
   };
 }
 
 describe('TerminalInputHandler', () => {
-  it('forwards Ctrl+D to the PTY via the interaction layer (#1096)', () => {
+  it('forwards raw programmatic Ctrl+D bytes (#1096; interactive chord consumed by #4872)', () => {
+    // The physical key and the capsule chord are consumed by the interaction
+    // layer before they reach `onData`. This handler is the routed
+    // programmatic/component path, where a literal 0x04 keeps its byte
+    // semantics.
     const sendToPty = vi.fn();
     const interaction = new TerminalInteractionController(fakeTerminal(), sendToPty);
     const bindSpy = vi.spyOn(interaction, 'bindXtermOnData').mockReturnValue(() => {});

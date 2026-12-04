@@ -1,0 +1,60 @@
+name: E2E / Full Classifier Replay
+run-name: Full classifier replay ${{ inputs.source_run_id }}/${{ inputs.source_attempt }}
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Historical Main Full run ID
+        required: true
+        type: string
+      source_attempt:
+        description: Exact source attempt
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: read
+jobs:
+  replay:
+    if: >-
+      github.repository == 'BestNathan/nession' &&
+      github.ref == 'refs/heads/main' &&
+      github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Checkout exact protected Main repair
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Replay classifier with exact historical attempt
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+          SOURCE_ATTEMPT: ${{ inputs.source_attempt }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE_RUN_ID" =~ ^[1-9][0-9]*$ && "$SOURCE_ATTEMPT" =~ ^[1-9][0-9]*$ ]]
+          base="repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/attempts/$SOURCE_ATTEMPT"
+          gh api "$base" > "$RUNNER_TEMP/replay-run.json"
+          gh api "$base/jobs?per_page=100" > "$RUNNER_TEMP/replay-jobs.json"
+          node --input-type=module - "$RUNNER_TEMP/replay-run.json" "$RUNNER_TEMP/replay-jobs.json" <<'JS'
+          import fs from 'node:fs';
+          import assert from 'node:assert/strict';
+          import { replayClassifierPayload } from './scripts/evidence/full-failure-intake.mjs';
+          const source = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+          const jobs = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+          assert.equal(source.id, Number(process.env.SOURCE_RUN_ID));
+          assert.equal(source.run_attempt, Number(process.env.SOURCE_ATTEMPT));
+          const payload = replayClassifierPayload(source, jobs);
+          console.log('FULL_CLASSIFIER_REPLAY ' + JSON.stringify({
+            repair_sha: process.env.GITHUB_SHA, executor_run_id: Number(process.env.GITHUB_RUN_ID),
+            executor_attempt: Number(process.env.GITHUB_RUN_ATTEMPT), payload
+          }));
+          JS

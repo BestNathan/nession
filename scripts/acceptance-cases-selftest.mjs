@@ -290,22 +290,58 @@ ok(() => {
 // checkouts: a new isolated CI job may add a correctly pinned checkout.
 ok(() => {
   const expected='ref: ${{ github.event.pull_request.head.sha || github.sha }}';
+  const scopeHead='ref: ${{ needs.scope.outputs.head }}';
+  const scopePolicy='ref: ${{ needs.scope.outputs.policy }}';
+  const pinnedPolicy='ref: ${{ steps.policy.outputs.sha }}';
   function assertExactSourceCheckouts(source, workflow, minimum) {
-    const checkouts=[...source.matchAll(/^([ \t]*)- uses: actions\/checkout@v\d+\s*$/gm)];
-    assert.ok(checkouts.length>=minimum,workflow+' must retain source checkouts');
-    for(const [index,checkout] of checkouts.entries()){
-      const following=source.slice(checkout.index+checkout[0].length);
-      const nextStep=following.search(new RegExp('^'+checkout[1]+'- (?:uses|name|run):','m'));
-      const step=nextStep===-1?following:following.slice(0,nextStep);
-      assert.ok(step.split(/\r?\n/).some(line=>line.trim()===expected),
-        workflow+' checkout '+(index+1)+' must checkout exact PR head');
-      assert.match(step,/^\s+persist-credentials: false\s*$/m,
-        workflow+' checkout '+(index+1)+' cannot retain write credentials');
+    const jobs=source.split(/^jobs:\s*$/m)[1].split(/^  ([a-z][a-z0-9-]*):\s*$/m);
+    let sourceCheckouts=0;
+    for(let i=1;i<jobs.length;i+=2) {
+      const job=jobs[i], body=jobs[i+1], quality=workflow==='ci-quality.yml';
+      const [config,...steps]=body.split(/^      - /m);
+      if(quality && job==='scope') {
+        assert.match(config,/^      head: \$\{\{ steps\.changed\.outputs\.head \}\}$/m,'wrong exact source output');
+        assert.match(config,/^      policy: \$\{\{ steps\.policy\.outputs\.sha \}\}$/m,'wrong protected policy output');
+      }
+      for(const step of steps) {
+        if(!/^(?:        )?uses: actions\/checkout@/m.test(step)) continue;
+        const withBlock=step.match(/^        with:\s*\n((?:^          [^\n]*\n?)+)/m)?.[1] ?? '';
+        const fields=withBlock.trimEnd().split('\n').map(l=>l.trim());
+        const refs=fields.filter(l=>l.startsWith('ref:'));
+        const dest=fields.filter(l=>l.startsWith('path:'));
+        const policyDir=dest.length===1 && dest[0]==='path: trusted';
+        const check=workflow+' '+job+' checkout';
+        assert.ok(dest.length<=1 && !fields.some(l=>l.startsWith('repository:')),check+' must use the event repository');
+        let accepted;
+        if(quality && ((job==='scope' || job==='gate') && policyDir || job==='atomic-receipts')) {
+          accepted=job==='scope' ? pinnedPolicy : scopePolicy;
+        } else if(workflow==='e2e-tests.yml' && job==='e2e' && policyDir && step.startsWith('name: Checkout trusted E2E planning code\n')) {
+          accepted='ref: main';
+        } else {
+          sourceCheckouts++;
+          const scoped=quality && job!=='scope' && refs[0]===scopeHead;
+          accepted=scoped ? scopeHead : expected;
+          assert.ok(!policyDir,check+' cannot replace the trusted planning directory with source');
+        }
+        assert.deepEqual(refs,[accepted],check+' must checkout exact PR head or its designated protected policy');
+        assert.deepEqual(fields.filter(l=>l.startsWith('persist-credentials:')),['persist-credentials: false'],
+          check+' cannot retain write credentials');
+      }
     }
+    assert.ok(sourceCheckouts>=minimum,workflow+' must retain source checkouts');
   }
   for(const [workflow,minimum] of [['ci-quality.yml',4],['e2e-tests.yml',1],['e2e-scenario-smoke.yml',1]]){
     const source=fs.readFileSync(path.join(repoRoot,'.github','workflows',workflow),'utf8');
     assertExactSourceCheckouts(source,workflow,minimum);
+    if(workflow==='ci-quality.yml') {
+      for(const [from,to,reason] of [
+        [scopeHead,scopePolicy,/must checkout exact PR head/],
+        [pinnedPolicy,'ref: main',/designated protected policy/],
+        [scopePolicy,scopeHead,/designated protected policy/],
+        ['head: ${{ steps.changed.outputs.head }}','head: ${{ github.sha }}',/wrong exact source output/],
+        ['policy: ${{ steps.policy.outputs.sha }}','policy: ${{ steps.changed.outputs.head }}',/wrong protected policy output/],
+      ]) assert.throws(()=>assertExactSourceCheckouts(source.replace(from,to),workflow,minimum),reason);
+    }
     // Negative fixtures prove the rule still rejects a vulnerable checkout,
     // regardless of the number of correctly pinned jobs.
     assert.throws(()=>assertExactSourceCheckouts(source.replace(expected,'ref: refs/heads/main'),workflow,minimum),

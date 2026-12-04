@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { parseCommand, commandPlan } from './github-comment-command.mjs';
+import { parseCommand, commandPlan, siteConfigSourceKind } from './github-comment-command.mjs';
 import { resolveAcceptComment } from './issue-lifecycle-reconcile.mjs';
 
 const REPO = 'BestNathan/nession';
@@ -70,6 +70,106 @@ export function verifiedPrSource(issueNumber, commentId, ref, sha, issue, commen
     throw Error('unverified or stale PR comment source');
   return plan;
 }
+// #4918: a workflow_dispatch bot actor is never the requester. The deploy
+// workflow re-reads the original human comment on trusted main and matches
+// every typed dispatch input before any protected environment/credential job.
+export function siteConfigSourceRequest({
+  repository, ref, eventName, actor, sourceCommentId, sourceIssueNumber,
+  sourceKind, action, environment, site, planRunId,
+}) {
+  if (repository !== REPO || ref !== 'refs/heads/main')
+    throw Error('site-config source check must run on trusted main');
+  if (!['push', 'schedule', 'workflow_dispatch'].includes(eventName))
+    throw Error('unsupported site-config trigger');
+  const commentValue = String(sourceCommentId ?? '');
+  const issueValue = String(sourceIssueNumber ?? '');
+  const kindValue = String(sourceKind ?? '');
+  if (commentValue === '' && issueValue === '') {
+    // A surface kind without an original comment would only shape the Run
+    // identity, never a verified request; reject the inconsistent dispatch.
+    if (kindValue !== '') throw Error('source kind requires an original comment');
+    if (eventName === 'workflow_dispatch' && actor === 'github-actions[bot]')
+      throw Error('unauthorized bot dispatch without an original comment');
+    return { kind: 'manual' };
+  }
+  if (commentValue === '' || issueValue === '')
+    throw Error('partial comment source identity');
+  if (eventName !== 'workflow_dispatch' || actor !== 'github-actions[bot]')
+    throw Error('comment dispatch must be a trusted-main Actions bot request');
+  if (!/^[1-9][0-9]{0,15}$/.test(commentValue) || !/^[1-9][0-9]{0,15}$/.test(issueValue))
+    throw Error('invalid comment source identity');
+  if (kindValue !== 'issue' && kindValue !== 'pr')
+    throw Error('invalid comment source kind');
+  return {
+    kind: 'comment', commentId: Number(commentValue), issueNumber: Number(issueValue),
+    expected: {
+      action: String(action ?? ''), environment: String(environment ?? ''),
+      site: String(site ?? ''), plan_run_id: String(planRunId ?? ''),
+      source_kind: kindValue,
+    },
+  };
+}
+export function verifiedSiteConfigPlan(issueNumber, commentId, expected, issue, comment, pr, permission) {
+  const event = {
+    action: 'created',
+    repository: { full_name: REPO },
+    issue: { number: issueNumber,
+      ...(issue?.pull_request ? { pull_request: { url: 'PR' } } : {}) },
+    sender: { login: comment?.user?.login },
+    comment: { id: commentId, body: comment?.body, user: comment?.user },
+  };
+  const plan = commandPlan(event, comment, issue, pr, permission);
+  if (!plan || plan.handler !== 'site-config' || plan.command !== comment?.body ||
+      plan.issue_number !== issueNumber || plan.comment_id !== commentId ||
+      plan.action !== expected?.action ||
+      plan.environment !== expected?.environment ||
+      plan.site !== expected?.site ||
+      (plan.plan_run_id ?? '') !== (expected?.plan_run_id ?? '') ||
+      siteConfigSourceKind(plan) !== (expected?.source_kind ?? ''))
+    throw Error('unverified or stale site-config comment source');
+  return plan;
+}
+async function verifySiteConfig() {
+  const request = siteConfigSourceRequest({
+    repository: process.env.GITHUB_REPOSITORY,
+    ref: process.env.GITHUB_REF,
+    eventName: process.env.GITHUB_EVENT_NAME,
+    actor: process.env.GITHUB_ACTOR,
+    sourceCommentId: process.env.SOURCE_COMMENT_ID,
+    sourceIssueNumber: process.env.SOURCE_ISSUE_NUMBER,
+    sourceKind: process.env.SOURCE_KIND,
+    action: process.env.TARGET_ACTION,
+    environment: process.env.TARGET_ENVIRONMENT,
+    site: process.env.TARGET_SITE,
+    planRunId: process.env.TARGET_PLAN_RUN_ID,
+  });
+  if (request.kind === 'manual') {
+    console.log('No comment source bound; manual/push/schedule dispatch preserved');
+    return;
+  }
+  const [issue, comment] = await Promise.all([
+    api('/repos/' + REPO + '/issues/' + request.issueNumber),
+    api('/repos/' + REPO + '/issues/comments/' + request.commentId),
+  ]);
+  let pr = null, permission;
+  if (issue?.pull_request) {
+    pr = await api('/repos/' + REPO + '/pulls/' + request.issueNumber);
+    permission = comment.user?.login === 'BestNathan' &&
+      comment.author_association === 'OWNER' ? 'admin' :
+      (await api('/repos/' + REPO + '/collaborators/' +
+        encodeURIComponent(comment.user?.login ?? '') + '/permission')).permission;
+  } else {
+    permission = (await api('/repos/' + REPO + '/collaborators/' +
+      encodeURIComponent(comment.user?.login ?? '') + '/permission')).permission;
+  }
+  const plan = verifiedSiteConfigPlan(request.issueNumber, request.commentId,
+    request.expected, issue, comment, pr, permission);
+  console.log('Verified original /site-config ' + plan.action + ' ' + plan.environment +
+    ' ' + plan.site + (plan.plan_run_id ? ' plan-run:' + plan.plan_run_id : '') +
+    ' ' + siteConfigSourceKind(plan) + ' #' + request.issueNumber +
+    ' comment:' + request.commentId);
+}
+
 async function verifyPr() {
   const [issueValue, commentValue, ref, sha] = process.argv.slice(3);
   const issueNumber = Number(issueValue), commentId = Number(commentValue);
@@ -143,6 +243,83 @@ function selfTest() {
   assert.throws(() => verifiedPrSource(9,99,'feat/source',prSha,prIssue,prComment,pr,'read'),
     /stale PR comment source/);
 
+  // #4918: dispatch identity, source identity and typed parameters all fail
+  // closed before any protected Site Config job or credential is available.
+  const sourceEnv = { repository: REPO, ref: 'refs/heads/main',
+    eventName: 'workflow_dispatch', actor: 'github-actions[bot]', sourceKind: 'issue',
+    action: 'plan', environment: 'staging', site: 'staging-server', planRunId: '' };
+  assert.throws(() => siteConfigSourceRequest({ ...sourceEnv, sourceKind: '',
+    sourceCommentId: '', sourceIssueNumber: '' }), /unauthorized bot dispatch/);
+  assert.equal(siteConfigSourceRequest({ ...sourceEnv, eventName: 'push', sourceKind: '',
+    actor: 'BestNathan', sourceCommentId: '', sourceIssueNumber: '' }).kind, 'manual');
+  assert.equal(siteConfigSourceRequest({ ...sourceEnv, eventName: 'push', sourceKind: '',
+    actor: 'github-actions[bot]', sourceCommentId: '', sourceIssueNumber: '' }).kind,
+  'manual', 'bot pushes keep the existing main path trigger');
+  assert.equal(siteConfigSourceRequest({ ...sourceEnv, eventName: 'schedule', sourceKind: '',
+    actor: 'github-actions[bot]', sourceCommentId: '', sourceIssueNumber: '' }).kind, 'manual');
+  assert.equal(siteConfigSourceRequest({ ...sourceEnv, eventName: 'workflow_dispatch',
+    sourceKind: '', actor: 'BestNathan', sourceCommentId: '',
+    sourceIssueNumber: '' }).kind, 'manual');
+  for (const [change, pattern] of [
+    [{ sourceCommentId: '', sourceIssueNumber: '', sourceKind: '' },
+      /unauthorized bot dispatch/],
+    [{ sourceCommentId: '99', sourceIssueNumber: '' }, /partial comment source/],
+    [{ sourceCommentId: '', sourceIssueNumber: '9' }, /partial comment source/],
+    [{ sourceIssueNumber: '9', sourceCommentId: '99', actor: 'BestNathan' }, /trusted-main Actions bot/],
+    [{ sourceIssueNumber: '9', sourceCommentId: '99', eventName: 'push' }, /trusted-main Actions bot/],
+    [{ sourceIssueNumber: '9', sourceCommentId: '99', ref: 'refs/heads/feat/x' }, /trusted main/],
+    [{ sourceIssueNumber: '9', sourceCommentId: '99', repository: 'other/repo' }, /trusted main/],
+    [{ eventName: 'pull_request_target', actor: 'BestNathan', sourceKind: '',
+      sourceCommentId: '', sourceIssueNumber: '' }, /unsupported site-config trigger/],
+    [{ sourceIssueNumber: '0', sourceCommentId: '99' }, /invalid comment source/],
+    [{ sourceIssueNumber: '-1', sourceCommentId: '99' }, /invalid comment source/],
+    [{ sourceIssueNumber: '9', sourceCommentId: '01' }, /invalid comment source/],
+    [{ sourceIssueNumber: '9', sourceCommentId: 'abc' }, /invalid comment source/],
+    [{ sourceIssueNumber: '9', sourceCommentId: '99', sourceKind: '' },
+      /invalid comment source kind/],
+    [{ sourceIssueNumber: '9', sourceCommentId: '99', sourceKind: 'pull_request' },
+      /invalid comment source kind/],
+    [{ sourceCommentId: '', sourceIssueNumber: '', sourceKind: 'issue' },
+      /source kind requires an original comment/],
+    [{ sourceCommentId: '', sourceIssueNumber: '', sourceKind: 'pr' },
+      /source kind requires an original comment/],
+  ]) assert.throws(() => siteConfigSourceRequest({ ...sourceEnv, ...change }), pattern);
+  assert.deepEqual(siteConfigSourceRequest({ ...sourceEnv,
+    sourceCommentId: '99', sourceIssueNumber: '9' }), {
+    kind: 'comment', commentId: 99, issueNumber: 9,
+    expected: { action: 'plan', environment: 'staging',
+      site: 'staging-server', plan_run_id: '', source_kind: 'issue' },
+  });
+  const siteComment = { ...comment, body: '/site-config plan staging staging-server',
+    created_at: '2026-12-03T01:00:00Z', updated_at: '2026-12-03T01:00:00Z' };
+  const expected = { action: 'plan', environment: 'staging',
+    site: 'staging-server', plan_run_id: '', source_kind: 'issue' };
+  assert.equal(verifiedSiteConfigPlan(9, 99, expected, issue, siteComment, null, 'write')
+    .handler, 'site-config');
+  assert.throws(() => verifiedSiteConfigPlan(9, 99,
+    { ...expected, site: 'staging-agent' }, issue, siteComment, null, 'write'),
+  /unverified or stale/);
+  assert.throws(() => verifiedSiteConfigPlan(9, 99, expected, issue,
+    { ...siteComment, updated_at: '2026-12-03T01:00:01Z' }, null, 'write'),
+  /unverified or stale/);
+  assert.throws(() => verifiedSiteConfigPlan(9, 99, expected, issue,
+    { ...siteComment, author_association: 'CONTRIBUTOR' }, null, 'write'),
+  /unverified or stale/);
+  assert.throws(() => verifiedSiteConfigPlan(9, 99, expected,
+    { ...issue, state: 'closed' }, siteComment, null, 'write'), /unverified or stale/);
+  const applyExpected = { action: 'apply', environment: 'staging',
+    site: 'staging-server', plan_run_id: '47013044147', source_kind: 'issue' };
+  const applyComment = { ...siteComment,
+    body: '/site-config apply staging staging-server --plan-run 47013044147' };
+  assert.throws(() => verifiedSiteConfigPlan(9, 99, applyExpected, issue,
+    applyComment, null, 'write'), /unverified or stale/);
+  assert.equal(verifiedSiteConfigPlan(9, 99, applyExpected, issue,
+    { ...applyComment, author_association: 'OWNER' }, null, 'admin').action, 'apply');
+  assert.throws(() => verifiedSiteConfigPlan(9, 99, expected, prIssue, siteComment, pr, 'write'),
+    /unverified or stale/, 'a PR comment cannot satisfy an Issue-bound surface kind');
+  assert.equal(verifiedSiteConfigPlan(9, 99, { ...expected, source_kind: 'pr' },
+    prIssue, siteComment, pr, 'write').kind, 'pull_request');
+
   console.log('github-comment-source: source-bound Audit/Acceptance/PR positive and hostile fixtures passed');
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -150,5 +327,6 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (mode === 'self-test') selfTest();
   else if (mode === 'materialize') await materialize();
   else if (mode === 'verify-pr') await verifyPr();
-  else throw Error('Usage: github-comment-source.mjs <self-test|materialize kind issue_number comment_id output|verify-pr issue_number comment_id ref sha>');
+  else if (mode === 'verify-site-config') await verifySiteConfig();
+  else throw Error('Usage: github-comment-source.mjs <self-test|materialize kind issue_number comment_id output|verify-pr issue_number comment_id ref sha|verify-site-config>');
 }

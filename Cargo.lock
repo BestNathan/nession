@@ -2445,6 +2445,7 @@ dependencies = [
  "nession-protocol",
  "nession-server",
  "nix 0.27.1",
+ "portable-pty",
  "rand 0.8.7",
  "reqwest 0.12.28",
  "rpassword",

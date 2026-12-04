@@ -145,15 +145,29 @@ start() {
   fail 'approved Kubernetes API tunnel unavailable (relay log suppressed)'
 }
 
-self_test() {
+# Run the cleanup trap while its private directory and child PIDs are in scope.
+self_test() (
   local temp owned unrelated stubborn exe born
   temp="$(mktemp -d)"
   RUNNER_TEMP="$temp"
   trap 'kill "${owned:-}" "${unrelated:-}" "${stubborn:-}" 2>/dev/null || true; rm -rf -- "$temp"' EXIT
   exe="$(readlink -f "$(command -v sleep)")"
+  # A forked child can still identify as bash until it execs sleep.
+  fixture_birth() {
+    local pid="$1" birth attempt
+    for attempt in {1..100}; do
+      birth="$(ticks "$pid")" || break
+      if owned_process "$pid" "$birth" "$exe" 'sleep 20'; then
+        printf '%s\n' "$birth"
+        return 0
+      fi
+      sleep 0.02
+    done
+    fail 'fixture child did not reach its expected process identity'
+  }
   sleep 20 & owned=$!
   sleep 20 & unrelated=$!
-  born="$(ticks "$owned")"
+  born="$(fixture_birth "$owned")"
   printf '%s %s\n' "$owned" "$born" > "$temp/gost-ci.pid"
   owned_process "$owned" "$born" "$exe" 'sleep 20'
   # A copied marker with the wrong process birth time must not kill anything.
@@ -166,8 +180,8 @@ self_test() {
   kill -0 "$unrelated" # never touch unowned processes
   # Simulate a timed-out child ignoring TERM; enforce bounded KILL fallback.
   bash -c 'trap "" TERM; exec sleep 20' & stubborn=$!
-  sleep 0.1
-  printf '%s %s\n' "$stubborn" "$(ticks "$stubborn")" > "$temp/stubborn.pid"
+  born="$(fixture_birth "$stubborn")"
+  printf '%s %s\n' "$stubborn" "$born" > "$temp/stubborn.pid"
   stop_owned_pid "$temp/stubborn.pid" "$exe" 'sleep 20'
   ! owned_process "$stubborn" "$(ticks "$stubborn" || echo 0)" "$exe" 'sleep 20'
   kill -0 "$unrelated"
@@ -220,7 +234,7 @@ self_test() {
   fake_error=0
   kill "$unrelated" 2>/dev/null || true
   echo 'Deploy / Identity tunnel: live child TERM/KILL timeout, forged/replayed PID, fail-closed alias inspection, owned cleanup and idempotency passed'
-}
+)
 
 [[ "${1:-}" == 'self-test' ]] || [[ -n "${RUNNER_TEMP:-}" ]] ||
   { fail 'RUNNER_TEMP is required'; exit 1; }

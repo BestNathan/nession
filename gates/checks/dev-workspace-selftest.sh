@@ -9,6 +9,9 @@ GATE_SUCCESS='root, linked worktree, detached head and invalid inputs obey the w
 GATE_FAILURE='worktree/root policy accepted a forbidden operation or rejected a valid operation'
 GATE_REPAIR='repair scripts/check-dev-workspace.sh and the isolated Git-worktree fixture, never bypass the Hook policy'
 GATE_OWNER='scripts/check-dev-workspace.sh + scripts/check-dev-workspace-selftest.sh'
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=('scripts/check-dev-workspace.sh' 'scripts/check-dev-workspace-selftest.sh')
+GATE_REQUIRES=('git')
 gate_check() {
   gate_require_command git "Install Git to evaluate isolated worktree policy fixtures." || return $?
   gate_run_invariant bash scripts/check-dev-workspace-selftest.sh

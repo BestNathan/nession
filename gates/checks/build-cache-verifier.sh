@@ -11,6 +11,16 @@ GATE_SUCCESS='the cache verifier still detects shared or aliased worktree target
 GATE_FAILURE='the cache verifier no longer detects a known invalid cache topology'
 GATE_REPAIR='fix scripts/build-cache-verify.sh/selftest rather than weakening the expected violation'
 GATE_OWNER='scripts/build-cache-verify.sh + scripts/build-cache-verify-selftest.sh'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=(
+  'scripts/build-cache-verify-selftest.sh'
+  'scripts/build-cache-verify.sh'
+  'scripts/build-cache-*'
+  '.claude/hooks/create-worktree.sh'
+  '.cargo/**'
+  'justfile'
+)
+GATE_REQUIRES=('git')
 
 gate_check() {
   gate_require_path './scripts/build-cache-verify-selftest.sh' 'Restore ./scripts/build-cache-verify-selftest.sh.' || return $?

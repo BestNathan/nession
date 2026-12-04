@@ -57,6 +57,16 @@ function workspaceFrom(reader) {
   return root;
 }
 
+// Artifact bindings authenticate their own subjects. Give them the same
+// read-only transport and workspace without collecting unrelated run receipts.
+export function sourceAccess(reader) {
+  return {
+    get: (apiPath) => reader.getJson(apiPath),
+    getText: reader.getText ? (apiPath, max) => reader.getText(apiPath, max) : undefined,
+    workspace: workspaceFrom(reader),
+  };
+}
+
 function metricsRootFrom(reader) {
   const explicit = reader?.metricsRoot;
   if (typeof explicit === 'string' && explicit.trim()) return explicit.trim();
@@ -102,7 +112,7 @@ async function buildSourceContext(query, reader) {
   const issueNumber = Number.isSafeInteger(query.issue_number) && query.issue_number > 0
     ? query.issue_number
     : null;
-  const get = (apiPath) => reader.getJson(apiPath);
+  const { get, getText, workspace } = sourceAccess(reader);
   // Prefer the complete Issue object (labels drive Full Regression policy).
   // A body-only reader (older callers) still works, but must not silently
   // erase labels from the issue the executor already fetched.
@@ -149,7 +159,6 @@ async function buildSourceContext(query, reader) {
   const fullGateProvisionReceipts = await collectFullGateProvisionReceipts(repo, sha, directRuns, get);
   const acceptanceBatchReceipts = await collectAcceptanceBatchReceipts(repo, sha, directRuns, get);
 
-  const workspace = workspaceFrom(reader);
   const metricsRoot = metricsRootFrom(reader);
   const ancestry = workspace && issue
     ? await collectSourceAncestry(repo, workspace, sha, { issueNumber, issue, get })
@@ -306,7 +315,7 @@ async function buildSourceContext(query, reader) {
     relatedAcceptance,
     laneEvidence,
     get,
-    getText: reader.getText ? (p, max) => reader.getText(p, max) : undefined,
+    getText,
     checkAncestor: (target, source) => checkAncestor(workspace, target, source),
   };
 }

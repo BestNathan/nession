@@ -9,6 +9,10 @@ import { workflowRunsForSha, collectVerifiedAgentTelemetryRecords,
   collectStorePolicyObservability, collectDeferredAcceptanceReplays }
   from '../../acceptance-ci-evidence.mjs';
 import { FULL_SHA_PATTERN, buildEvidence } from '../contract.mjs';
+import {
+  collectRepositoryAnalyticsPublication,
+  repositoryAnalyticsPublicationEvidence,
+} from '../../repository-analytics-acceptance-evidence.mjs';
 import { appendBindingEvidence, providerResult } from './provider-helpers.mjs';
 
 const MAX_TELEMETRY_FACTS = 10;
@@ -98,6 +102,32 @@ export function createStoreRecordsProvider() {
         appendBindingEvidence(evidence, errors, query, reader, binding, result);
       }
 
+      // Generic Repository Analytics publication evidence: an exact-target
+      // trusted-main Metrics Run/Attempt, its Run Store receipt, and the
+      // exact Git record bytes. No Issue number selects this collection.
+      let authenticatedRepositoryAnalyticsPublication = null;
+      if (typeof context.getText === 'function') {
+        try {
+          const analytics = await collectRepositoryAnalyticsPublication({
+            repository: query.repository,
+            targetSha: context.sha,
+            runs: context.directRuns,
+            get: context.get,
+            getText: context.getText,
+            now: reader.now,
+          });
+          errors.push(...analytics.errors);
+          if (analytics.receipt) {
+            authenticatedRepositoryAnalyticsPublication = analytics.receipt;
+            evidence.push(repositoryAnalyticsPublicationEvidence(
+              query, reader, analytics.receipt));
+          }
+        } catch (error) {
+          errors.push('repository analytics publication: ' +
+            String(error?.message ?? error));
+        }
+      }
+
       return {
         ...providerResult({
           evidence,
@@ -111,6 +141,7 @@ export function createStoreRecordsProvider() {
             verifiedAgentTelemetryRecords,
             storePolicyObservability,
             deferredAcceptanceReplays,
+            authenticatedRepositoryAnalyticsPublication,
             ...bound.fields,
           },
         },

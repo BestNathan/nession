@@ -238,7 +238,9 @@ function compactRuns(runs, expectedSha) {
 }
 
 export function normalizeCiEvidence({ targetSha, directRuns = [], pulls = [], pullRunsBySha = new Map(), sourceAncestry = [], historicalE2EByPr = new Map(), linkedIssueE2E = [], implementationPulls = [], targetMergeProof = null, declaredMergeCommits = [], providerWakeEvidence = null, historicalAncestry = [], historicalOrchestratorRuns = [], historicalProviderChains = [], historicalRecovery = null, historicalRegressions = null, exactHeadE2eSteps = [], historicalReporterE2eRerun = null, verifiedHistoricalCaseReplays = [], verifiedCaseReceipts = [], relatedAcceptance = [], relatedBugCompletion = null,
-  verifiedReplacement4253 = null, targetPushE2eRuns = [], postE2eWakeReceipts = [], acceptanceRoutingProof = null, replayDenials = [], authenticatedMetricsReplayLineage = null, authenticatedMetricsReplayAdmission = null, storePolicyObservability = [], ancestryRuns = [], acceptanceBatchReceipts = [], selectedRunReceiptsBySha = new Map(), selectedRunReceipts = [], notRequiredRunReceiptsBySha = new Map(), notRequiredRunReceipts = [], fullGateProvisionReceipts = [], fullRegressionReceipts = [], verifiedMainPeriodicFullReceipts = [], verifiedLiveFullFailurePublication = null, fullNotRequiredReceipts = [], verifiedCiCostStudy = null, historicalBrowserDesignProof = null, exactHeadStepsBySha = new Map(), batchReceiptsBySha = new Map(), ancestryReceipts = [], reuseComparison = null, publicPagesObservations = [], publicPagesE2EObservations = [], publicWorkflowPublications = [], publicPagesMigrationPublications = [], publicPagesLineageObservations = [], developmentReadback = [], stagingAcrReadback = null, verifiedAgentTelemetryRecords = [], authenticatedIssueAuditReadback = null, authenticatedIssueAuditRepairReadback = null, authenticatedIssueAudit3843Readback = null, verifiedRunStoreFixtureEvidence = [], authenticatedAgentStoreFixture = null, authenticatedRunStoreCasMatrix = null, authenticatedRunStoreIntegrityAudit = null, verifiedRunStoreExternalCheckpoint = null, authenticatedRunStoreFiveModeReadback = null, verifiedKnowledgePublisherPublication = [], verifiedToolchain4160 = null, verifiedToolchain4241 = null, verifiedKnowledgeProposalCleanup = null, verifiedKnowledgeWriter2358 = [], verifiedSandbox3145 = [], deferredAcceptanceReplays = [], deploymentAttestationReceipts = [], stagingLaneAdmissionReceipts = [], historicalStagingBatchProof = null, authenticatedQwenChainFixture = null, authenticatedQwen3433Recovery = null, authenticatedQwen4174Recovery = null, authenticatedQwen4192PremodelRecovery = null, authenticatedCompositeReviewer4012 = null, verifiedConflictProbe4124 = null, authenticatedConvergenceWriter4059 = null, verifiedQualityProbe4672 = null }) {
+  verifiedToolingQualityAttempt = null, verifiedMixedQualityAttempt = null,
+  verifiedQualityActivationHealth = null,
+  verifiedReplacement4253 = null, targetPushE2eRuns = [], postE2eWakeReceipts = [], acceptanceRoutingProof = null, replayDenials = [], authenticatedMetricsReplayLineage = null, authenticatedMetricsReplayAdmission = null, storePolicyObservability = [], ancestryRuns = [], acceptanceBatchReceipts = [], selectedRunReceiptsBySha = new Map(), selectedRunReceipts = [], notRequiredRunReceiptsBySha = new Map(), notRequiredRunReceipts = [], fullGateProvisionReceipts = [], fullRegressionReceipts = [], verifiedMainPeriodicFullReceipts = [], verifiedLiveFullFailurePublication = null, fullNotRequiredReceipts = [], verifiedCiCostStudy = null, historicalBrowserDesignProof = null, exactHeadStepsBySha = new Map(), batchReceiptsBySha = new Map(), ancestryReceipts = [], reuseComparison = null, publicPagesObservations = [], publicPagesE2EObservations = [], publicWorkflowPublications = [], publicPagesMigrationPublications = [], publicPagesLineageObservations = [], developmentReadback = [], stagingAcrReadback = null, verifiedAgentTelemetryRecords = [], authenticatedIssueAuditReadback = null, authenticatedIssueAuditRepairReadback = null, authenticatedIssueAudit3843Readback = null, verifiedRunStoreFixtureEvidence = [], authenticatedAgentStoreFixture = null, authenticatedRunStoreCasMatrix = null, authenticatedRunStoreIntegrityAudit = null, verifiedRunStoreExternalCheckpoint = null, authenticatedRunStoreFiveModeReadback = null, verifiedKnowledgePublisherPublication = [], verifiedToolchain4160 = null, verifiedToolchain4241 = null, verifiedKnowledgeProposalCleanup = null, verifiedKnowledgeWriter2358 = [], verifiedSandbox3145 = [], deferredAcceptanceReplays = [], deploymentAttestationReceipts = [], stagingLaneAdmissionReceipts = [], historicalStagingBatchProof = null, authenticatedQwenChainFixture = null, authenticatedQwen3433Recovery = null, authenticatedQwen4174Recovery = null, authenticatedQwen4192PremodelRecovery = null, authenticatedCompositeReviewer4012 = null, verifiedConflictProbe4124 = null, authenticatedConvergenceWriter4059 = null, verifiedQualityProbe4672 = null, authenticatedRepositoryAnalyticsPublication = null, verifiedPublicPagesRepositoryAnalytics = [] }) {
   const sha = requireText(targetSha, 'targetSha');
   const associated = (Array.isArray(pulls) ? pulls : [])
     .filter((pull) => pull?.head?.sha)
@@ -292,6 +294,9 @@ export function normalizeCiEvidence({ targetSha, directRuns = [], pulls = [], pu
       ? {verified_qwen_4012_composite_reviewer: authenticatedCompositeReviewer4012} : {}),
     ...(verifiedConflictProbe4124
       ? {verified_conflict_probe_4124: verifiedConflictProbe4124} : {}),
+    ...(verifiedToolingQualityAttempt && {verified_tooling_quality_attempt: verifiedToolingQualityAttempt}),
+    ...(verifiedMixedQualityAttempt && {verified_mixed_quality_attempt: verifiedMixedQualityAttempt}),
+    ...(verifiedQualityActivationHealth && {verified_quality_activation_health: verifiedQualityActivationHealth}),
     ...(verifiedQualityProbe4672
       ? {verified_quality_probe_4672: verifiedQualityProbe4672} : {}),
     authenticated_run_store_cas_matrix: authenticatedRunStoreCasMatrix,
@@ -314,6 +319,13 @@ export function normalizeCiEvidence({ targetSha, directRuns = [], pulls = [], pu
     verified_public_pages_workflow_publications: publicWorkflowPublications,
     verified_public_pages_migration_publications: publicPagesMigrationPublications,
     verified_public_pages_lineage_observations: publicPagesLineageObservations,
+    ...(authenticatedRepositoryAnalyticsPublication
+      ? {authenticated_repository_analytics_publication:
+          authenticatedRepositoryAnalyticsPublication} : {}),
+    ...(Array.isArray(verifiedPublicPagesRepositoryAnalytics) &&
+        verifiedPublicPagesRepositoryAnalytics.length
+      ? {verified_public_pages_repository_analytics:
+          verifiedPublicPagesRepositoryAnalytics} : {}),
     verified_metrics_replay_denials: replayDenials,
     authenticated_metrics_replay_lineage: authenticatedMetricsReplayLineage,
     ...(authenticatedMetricsReplayAdmission
@@ -1123,7 +1135,7 @@ export async function collectTargetPushE2eRuns(repo,sha,request=githubGet) {
 }
 
 // #4253: GitHub read transport failures are evidence-unavailable, never
-// acceptance failures or implicit Passes. Retry only network/timeout errors
+// acceptance failures or implicit Passes. Retry transport and temporary gateway errors
 // with a hard bound; expose a safe API path and cause code, never credentials.
 // The same owner handles Job-log redirects and ordinary JSON API reads.
 export async function authenticatedGithubRead(apiPath,{
@@ -1148,6 +1160,11 @@ export async function authenticatedGithubRead(apiPath,{
         signal:AbortSignal.timeout(20000),
       });
       if(!response.ok){
+        if(attempt<3 && [502,503,504].includes(response.status)){
+          await response.body?.cancel();
+          await sleep(250*attempt);
+          continue;
+        }
         throw Error('GitHub API '+response.status+' for '+apiPath);
       }
       if(format==='json')return await response.json();
@@ -1202,6 +1219,25 @@ export async function selfTestAuthenticatedGithubRead(){
   await assert.rejects(authenticatedGithubRead(apiPath,{
     ...options,fetcher:async()=>{calls++;
       return {ok:false,status:403};}}),/GitHub API 403/);
+  assert.equal(calls,1);
+  const requested=[];
+  const pauses=[];
+  const recovered=await authenticatedGithubRead(apiPath,{
+    ...options,sleep:async ms=>{pauses.push(ms);},
+    fetcher:async url=>{
+      requested.push(url);
+      return requested.length===3 ? response : {ok:false,status:requested.length===1?502:503};
+    }});
+  assert.deepEqual(recovered,{verified:true});
+  assert.deepEqual(requested,Array(3).fill('https://api.github.com'+apiPath));
+  assert.deepEqual(pauses,[250,500]);
+  calls=0;
+  await assert.rejects(authenticatedGithubRead(apiPath,{
+    ...options,fetcher:async()=>{calls++;return {ok:false,status:504};}}),/GitHub API 504/);
+  assert.equal(calls,3);
+  calls=0;
+  await assert.rejects(authenticatedGithubRead(apiPath,{
+    ...options,fetcher:async()=>{calls++;return {ok:true,json:async()=>JSON.parse('invalid')};}}),SyntaxError);
   assert.equal(calls,1);
   await assert.rejects(authenticatedGithubRead('/repos/attacker/fork/issues/1',
     options),/outside canonical repository/);

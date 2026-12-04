@@ -27,6 +27,7 @@ export const GENERIC_SOURCE_MODULES = Object.freeze(new Set([
   'acceptance-pr-web-quality-receipt.mjs',
   'acceptance-telemetry-recovery-proof.mjs',
   'acceptance-telemetry-regression-proof.mjs',
+  'repository-analytics-acceptance-evidence.mjs',
   'verification-full-regression-evidence.mjs',
   'issue-e2e-contract.mjs',
 ]));
