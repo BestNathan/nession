@@ -47,6 +47,7 @@ test('native macOS runtime family selects native-binary crates and their CI owne
     'crates/nession-github/src/lib.rs',
     'crates/nession-mcp/src/lib.rs',
     'crates/nession-claude-code/src/lib.rs',
+    'crates/nession-coding-agent/src/lib.rs',
     'crates/nession-client/src/lib.rs',
     'Cargo.lock', '.cargo/config.toml',
     'scripts/native-macos-runtime-check.sh', 'scripts/lib/native-macos-runtime-driver.mjs',
