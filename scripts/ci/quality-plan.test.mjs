@@ -374,6 +374,71 @@ test('policy registry retains the last healthy policy and rejects stale, raced a
   assert.ok([candidate.revision,different.revision].includes(loadRegistry(root,bootstrap).active.revision));
 });
 
+test('registry bootstrap health must come from a protected main Quality push at the exact source', async () => {
+  const {readMainPolicyHealth} = await import('./quality-plan-review.mjs');
+  const head = '7'.repeat(40), base = '8'.repeat(40);
+  const expected = {head,runId:'123',attempt:'1'};
+  const run = {event:'push',head_branch:'main',head_sha:head,head_repository:{full_name:'BestNathan/nession'}};
+  const main = {merge_base_commit:{sha:head}};
+  const get = (observed, ancestry = main) => async route => {
+    if (route.includes('/compare/')) return ancestry;
+    if (route.endsWith('/git/commits/'+head)) return {sha:head,parents:[{sha:base}]};
+    if (route.endsWith('/attempts/1')) return observed;
+    throw Error('reached execution receipt readback');
+  };
+  await assert.rejects(readMainPolicyHealth(expected,get({...run,event:'pull_request'})),/expected protected main push/);
+  await assert.rejects(readMainPolicyHealth(expected,get({...run,head_sha:base})),/health run belongs to another source/);
+  await assert.rejects(readMainPolicyHealth(expected,get(run,{merge_base_commit:{sha:base}})),/outside protected main/);
+  await assert.rejects(readMainPolicyHealth(expected,get(run)),/reached execution receipt readback/);
+});
+
+test('protected registry admission authenticates the fetched tip and preserves the selected policy on replay', async t => {
+  const {bootstrapRegistry, appendPolicyTransition, readProtectedRegistry} =
+    await import('./quality-policy-registry.mjs');
+  const repository = fs.mkdtempSync(path.join(os.tmpdir(), 'quality-registry-admission-'));
+  t.after(() => fs.rmSync(repository,{recursive:true,force:true}));
+  git(repository,'clone','--bare','--shared',root,'.');
+  git(repository,'config','user.name','Registry Fixture');
+  git(repository,'config','user.email','fixture@example.invalid');
+  const policyAt = ref => {
+    const revision = git(repository,'rev-parse',ref);
+    return {revision,manifest:inspectBundle(repository,revision).manifestDigest};
+  };
+  const baseline = policyAt('HEAD^1');
+  const candidate = policyAt('HEAD');
+  const branchAt = commit => ({name:'quality-policy-state',protected:true,commit:{sha:commit}});
+  const uncheckedBootstrap = bootstrapRegistry(repository,baseline);
+  assert.throws(()=>readProtectedRegistry(repository,uncheckedBootstrap,branchAt(uncheckedBootstrap)),
+    /missing bootstrap health receipt/);
+  git(repository,'update-ref','-d','refs/heads/quality-policy-state',uncheckedBootstrap);
+  const health = {source:baseline.revision,run:123,attempt:1,job:4,artifact:5,
+    artifactDigest:'sha256:'+'c'.repeat(64),planDigest:'d'.repeat(64),selected:2,executed:2};
+  assert.throws(()=>bootstrapRegistry(repository,baseline,{...health,source:candidate.revision}),/bootstrap health source/);
+  assert.throws(()=>bootstrapRegistry(repository,baseline,{...health,executed:1}),/incomplete bootstrap Gate execution/);
+  const bootstrap = bootstrapRegistry(repository,baseline,health);
+  assert.equal(readProtectedRegistry(repository,bootstrap,branchAt(bootstrap)).registryCommit,bootstrap);
+  assert.deepEqual(readProtectedRegistry(repository,bootstrap,branchAt(bootstrap)).bootstrapHealth,health);
+  const request = {operation:'activate',expectedActive:baseline,policy:candidate,source:candidate.revision};
+  const activated = appendPolicyTransition(repository,bootstrap,bootstrap,{
+    review:{request,digest:'a'.repeat(64)},qualification:{request,digest:'b'.repeat(64)},
+  });
+  const branch = branchAt(activated.commit);
+  assert.deepEqual(readProtectedRegistry(repository,bootstrap,branch).active,candidate);
+  assert.deepEqual(readProtectedRegistry(repository,bootstrap,branch).bootstrapHealth,health);
+  assert.deepEqual(readProtectedRegistry(repository,bootstrap,branch,bootstrap).active,baseline);
+  assert.throws(()=>readProtectedRegistry(repository,bootstrap,branchAt(bootstrap)),/registry ref changed/);
+  assert.throws(()=>readProtectedRegistry(repository,bootstrap,{...branch,protected:false}),/not protected/);
+  assert.throws(()=>readProtectedRegistry(repository,bootstrap,{...branch,name:'main'}),/unexpected registry branch/);
+  assert.throws(()=>readProtectedRegistry(repository,bootstrap,branch,candidate.revision),/outside the live registry history/);
+
+  const wrongPolicy = {...baseline,manifest:'c'.repeat(64)};
+  const rollback = {...request,operation:'recover',expectedActive:candidate,policy:wrongPolicy};
+  const invalid = appendPolicyTransition(repository,bootstrap,activated.commit,{
+    review:{request:rollback,digest:'d'.repeat(64)},qualification:{request:rollback,digest:'e'.repeat(64)},
+  });
+  assert.throws(()=>readProtectedRegistry(repository,bootstrap,branchAt(invalid.commit)),/active policy manifest mismatch/);
+});
+
 test('independent planner exercise recomputes the plan and rejects missing outputs or dropped obligations', async t => {
   const {verifyPlannerExercise} = await import('./quality-plan-qualification.mjs');
   const {plan,commit,write,source} = fixture(t);

@@ -235,6 +235,19 @@ activation. Rollback and recovery use their own reviewed transactions.
 
 ### Qualifying against a policy registry
 
+Prepare the bootstrap in a separate bare repository containing the protected
+main objects. Use the current main SHA and its completed main-push Quality
+attempt.
+
+```sh
+node scripts/ci/quality-plan-review.mjs prepare-registry-bootstrap \
+  "$BARE_REPO" "$MAIN_SHA" "$QUALITY_RUN_ID" "$QUALITY_ATTEMPT"
+```
+
+The local commit records the policy manifest and the verified main Quality
+receipt. The command rereads main before preparing the commit. Reprepare it
+against the new main SHA if main has moved.
+
 The preflight accepts an exact `registry_bootstrap` commit for the protected
 `quality-policy-state` branch. In that mode it reads the active revision
 and manifest from a single registry commit and rejects an explicit baseline

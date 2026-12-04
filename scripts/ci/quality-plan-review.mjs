@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {digest} from '../../gates/lib/impact.mjs';
+import {digest,repositoryGit} from '../../gates/lib/impact.mjs';
+import {inspectBundle} from './quality-plan-bundle.mjs';
+import {bootstrapRegistry} from './quality-policy-registry.mjs';
 import {createTrustedReadContext,readAttemptJobs} from '../evidence/reader.mjs';
 import {authenticatePolicy,completedStep,only,successfulJob} from '../evidence/quality-attempt.mjs';
 import {readQualityArtifact} from '../evidence/quality-history.mjs';
@@ -183,6 +185,58 @@ export function verifyActivationSource({request, pr, review, merge, candidate, r
   return merge.sha;
 }
 
+async function verifyMainQualityExecution(expected, run, api, readArtifact) {
+  const {head,runId,attempt} = expected;
+  const route = 'actions/runs/' + runId + '/attempts/' + attempt;
+  const [{jobs}, artifacts] = await Promise.all([
+    readAttemptJobs(api, route + '/jobs?per_page=100'), api('actions/runs/' + runId + '/artifacts?per_page=100'),
+  ]);
+  const scope = only(jobs.filter(job => job.name === 'scope'), 'main Quality scope job');
+  completedStep(scope, 'Bind protected Quality policy [' + head + ']');
+  const artifact = verifyJobArtifact(artifacts, 'quality-impact-' + runId + '-' + attempt, scope, run, expected);
+  const report = await readArtifact(artifact, 'quality-impact.json');
+  const bound = {...expected,reportDigest:report.reportDigest};
+  await authenticatePolicy(bound, head, (_, resource) => api(resource));
+  const receipt = verifyCompletedAttempt({report,expected:bound,run,jobs,artifacts});
+  return {run:run.id,attempt:run.run_attempt,job:receipt.verifierId,artifact:artifact.id,
+    artifactDigest:artifact.digest,planDigest:receipt.reportDigest,
+    selected:receipt.selectedCount,executed:receipt.executedCount};
+}
+
+// Bootstrap evidence comes from real execution of the previously active main
+// policy. This readback grants no authority to move the registry.
+export async function readMainPolicyHealth({head,runId,attempt}, get, readArtifact = readQualityArtifact) {
+  assert.match(head,sha);
+  for (const identifier of [runId,attempt]) assert.match(identifier,id);
+  const api = resource => get('/repos/' + repo + '/' + resource);
+  const [commit, ancestry, run] = await Promise.all([
+    api('git/commits/' + head), api('compare/' + head + '...main?per_page=1'),
+    api('actions/runs/' + runId + '/attempts/' + attempt),
+  ]);
+  assert.equal(ancestry.merge_base_commit?.sha,head,'health source is outside protected main');
+  assert.ok(run.event === 'push' && run.head_branch === 'main','expected protected main push');
+  assert.equal(run.head_repository?.full_name,repo);
+  assert.equal(run.head_sha,head,'health run belongs to another source');
+  assert.equal(commit.sha,head);
+  const base = commit.parents?.[0]?.sha;
+  assert.match(base,sha,'health source has no main parent');
+  const expected = {repo,event:'push',head,base,policySha:head,runId,attempt};
+  return {head,base,policy:head,health:await verifyMainQualityExecution(expected,run,api,readArtifact)};
+}
+
+export async function prepareRegistryBootstrap(root, locator, get) {
+  const bare = repositoryGit(root,['rev-parse','--is-bare-repository']).toString('utf8').trim();
+  assert.equal(bare,'true','prepare the registry bootstrap in a separate bare repository');
+  const proof = await readMainPolicyHealth(locator,get);
+  const main = await get('/repos/' + repo + '/git/ref/heads/main');
+  assert.equal(main.object?.sha,proof.policy,'protected main moved since the bootstrap health source');
+  const revision = proof.policy;
+  const policy = {revision,manifest:inspectBundle(root,revision).manifestDigest};
+  const health = {source:proof.head,...proof.health};
+  const bootstrap = bootstrapRegistry(root,policy,health);
+  return {bootstrap,policy,health};
+}
+
 export async function readActivationHealth({reviewRunId, request, prNumber, runId, attempt}, get,
   readArtifact = readQualityArtifact) {
   for (const identifier of [prNumber, runId, attempt]) assert.match(identifier, id);
@@ -198,22 +252,11 @@ export async function readActivationHealth({reviewRunId, request, prNumber, runI
   const merge = await api('git/commits/' + pr.merge_commit_sha);
   const head = verifyActivationSource({request, pr, review, merge, candidate, run});
   const expected = {repo, event:'push', head, base:request.active, policySha:head, runId, attempt};
-  const [{jobs}, artifacts] = await Promise.all([
-    readAttemptJobs(api, route + '/jobs?per_page=100'), api('actions/runs/' + runId + '/artifacts?per_page=100'),
-  ]);
-  const scope = only(jobs.filter(job => job.name === 'scope'), 'activation scope job');
-  completedStep(scope, 'Bind protected Quality policy [' + head + ']');
-  const artifact = verifyJobArtifact(artifacts, 'quality-impact-' + runId + '-' + attempt, scope, run, expected);
-  const report = await readArtifact(artifact, 'quality-impact.json');
-  expected.reportDigest = report.reportDigest;
-  await authenticatePolicy(expected, head, (_, resource) => api(resource));
-  const receipt = verifyCompletedAttempt({report, expected, run, jobs, artifacts});
+  const health = await verifyMainQualityExecution(expected,run,api,readArtifact);
   return {
     schemaVersion:1, operation:request.operation, pr:pr.number, previousPolicy:request.active,
     approvedPolicy:request.policy, activePolicy:head, manifest:request.manifest, review,
-    health:{run:run.id, attempt:run.run_attempt, job:receipt.verifierId, artifact:artifact.id,
-      artifactDigest:artifact.digest, planDigest:receipt.reportDigest,
-      selected:receipt.selectedCount, executed:receipt.executedCount},
+    health,
   };
 }
 
@@ -228,6 +271,14 @@ if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta
     const request = reviewRequest(JSON.parse(fs.readFileSync(process.argv[3],'utf8')));
     assert.equal(request.workloadExecution,true,'expected an executed workload request');
     console.log(JSON.stringify(await reviewedPreflight(request,get,readQualityArtifact)));
+  } else if (process.argv[2]==='read-main-health') {
+    assert.equal(process.argv.length,6,'usage: read-main-health MAIN_SHA QUALITY_RUN_ID ATTEMPT');
+    const [, , , head, runId, attempt] = process.argv;
+    console.log(JSON.stringify(await readMainPolicyHealth({head,runId,attempt},get)));
+  } else if (process.argv[2]==='prepare-registry-bootstrap') {
+    assert.equal(process.argv.length,7,'usage: prepare-registry-bootstrap BARE_ROOT MAIN_SHA QUALITY_RUN_ID ATTEMPT');
+    const [, , , root, head, runId, attempt] = process.argv;
+    console.log(JSON.stringify(await prepareRegistryBootstrap(root,{head,runId,attempt},get)));
   } else if (process.argv[2]==='read-activation') {
     assert.equal(process.argv.length,8,'usage: read-activation REVIEW_RUN_ID EXPECTED_REQUEST.json PR_NUMBER QUALITY_RUN_ID ATTEMPT');
     const [, , , reviewRunId, file, prNumber, runId, attempt] = process.argv;
