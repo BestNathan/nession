@@ -83,6 +83,7 @@ export const CATALOG = [
   ['metrics-repository-analytics', 'metrics-repository-analytics.yml', 'Metrics / Repository Analytics', 'metrics-repository-analytics.yml', 'Metrics / Repository Analytics', 'metrics'],
   ['release-staging', 'staging.yml', 'Staging', 'release-staging.yml', 'Release / Staging Artifacts', 'delivery'],
   ['release-staging-convergence', 'release-staging-convergence.yml', 'Release / Staging Convergence', 'release-staging-convergence.yml', 'Release / Staging Convergence', 'delivery'],
+  ['release-agent-plugins', 'release-agent-plugins.yml', 'Release / Agent Plugins', 'release-agent-plugins.yml', 'Release / Agent Plugins', 'delivery'],
   ['release-production', 'release.yml', 'Release', 'release-production.yml', 'Release / Production', 'delivery'],
   ['release-toolchains', 'release-toolchains.yml', 'Release / Toolchains', 'release-toolchains.yml', 'Release / Toolchains', 'delivery'],
   ['release-toolchain-single', 'release-toolchain-one.yml', 'Release / Toolchain Single', 'release-toolchain-one.yml', 'Release / Toolchain Single', 'delivery'],
