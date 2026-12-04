@@ -296,3 +296,11 @@ This receipt proves execution of the planned Gate matrix. Record separate
 exact-source evidence for required inline checks such as native macOS and
 the Web artifact lane. The workload's GitHub jobs do not publish ordinary
 PR check contexts.
+
+Set `inlineQuality` in the review request to bind the supplemental ordinary
+Quality attempt. Its `run` and `attempt` fields are strings. For an already
+merged PR, add its number as a string in `pr` if the Actions run no longer lists
+the PR. The reader checks the exact source and diff base, the protected
+producer files, and each required successful job step and artifact.
+An unrelated ordinary Gate failure leaves the successful inline receipts
+available for independent qualification.

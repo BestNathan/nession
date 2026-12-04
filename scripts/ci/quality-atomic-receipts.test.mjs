@@ -3,7 +3,7 @@ import test from 'node:test';
 import { digest } from '../../gates/lib/impact.mjs';
 import { readAttemptJobs } from '../evidence/reader.mjs';
 import { authenticatePolicy, observedAtomicGateJobs, readQualityAttemptJobs } from '../evidence/quality-attempt.mjs';
-import { readLiveAttempt, readQualityJobInventory, verifyCompletedAttempt, verifyLiveMatrix, verifyMatrix } from './quality-atomic-receipts.mjs';
+import { readLiveAttempt, readQualityJobInventory, verifyCompletedAttempt, verifyInlineEvidence, verifyLiveMatrix, verifyMatrix } from './quality-atomic-receipts.mjs';
 
 const id = text => text.repeat(40);
 const identity = {
@@ -115,6 +115,29 @@ test('completed evidence includes stable aggregate, attempt-bound artifacts and 
   assert.throws(() => verifyCompletedAttempt({...f,artifacts:{total_count:0,artifacts:[]}}));
   f.jobs.at(-1).steps[0].conclusion='skipped';
   assert.throws(() => verifyCompletedAttempt({...f,artifacts}));
+});
+
+test('inline qualification requires exact-source positive steps even if an unrelated ordinary Gate failed', () => {
+  const f = fixture();
+  Object.assign(f.run,{status:'completed',conclusion:'failure'});
+  f.jobs[1].conclusion='failure';
+  f.jobs[0].steps.unshift({...f.jobs[0].steps[0],name:'Bind protected Quality policy ['+f.expected.policySha+']'});
+  const artifact = {id:45,name:'quality-impact-100-2',expired:false,size_in_bytes:12,
+    created_at:'2026-12-01T12:01:00Z',digest:'sha256:'+'b'.repeat(64),
+    workflow_run:{id:100,head_sha:f.run.head_sha}};
+  const input = {...f,artifacts:{total_count:1,artifacts:[artifact]}};
+  const required = f.report.inline;
+  assert.throws(()=>verifyCompletedAttempt(input),/did not succeed/);
+  assert.deepEqual(verifyInlineEvidence(input,required).obligations,
+    [{id:'web-aggregate',job:1000,steps:['Enforce results']}]);
+  assert.throws(()=>verifyInlineEvidence(input,[{...required[0],steps:['Other check']}]),/does not match/);
+  assert.throws(()=>verifyInlineEvidence({...input,expected:{...f.expected,head:id('c')}},required),/trusted head/);
+  assert.throws(()=>verifyInlineEvidence({...input,run:{...f.run,conclusion:'cancelled'}},required),/completed execution/);
+  f.jobs.at(-1).steps[0].conclusion='skipped';
+  assert.throws(()=>verifyInlineEvidence(input,required),/unsuccessful step/);
+  f.jobs.at(-1).steps[0].conclusion='success';
+  f.jobs.at(-1).run_attempt=1;
+  assert.throws(()=>verifyInlineEvidence(input,required),/foreign attempt/);
 });
 
 function sourceReads(f) {

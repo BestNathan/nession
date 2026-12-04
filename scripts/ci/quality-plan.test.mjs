@@ -238,6 +238,14 @@ test('owner review needs a first-attempt protected dispatch and binds the sealed
   const exercise = {...exercisePayload,qualificationDigest:digest(exercisePayload)};
   const exerciseRequest = reviewRequest({...request,plannerExerciseDigest:exercise.qualificationDigest});
   assert.throws(()=>reviewRequest({...request,workloadExecution:true}),/needs a planner exercise/);
+  const locator = {run:'44',attempt:'2'};
+  assert.throws(()=>reviewRequest({...exerciseRequest,inlineQuality:locator}),/needs hosted Gate execution/);
+  const workload = {...exerciseRequest,workloadExecution:true};
+  assert.deepEqual(reviewRequest({...workload,inlineQuality:locator}).inlineQuality,locator);
+  const mergedPull = {...locator,pr:'4956'};
+  assert.deepEqual(reviewRequest({...workload,inlineQuality:mergedPull}).inlineQuality,mergedPull);
+  assert.throws(()=>reviewRequest({...workload,inlineQuality:{...locator,attempt:'0'}}),/inline Quality attempt/);
+  assert.throws(()=>reviewRequest({...workload,inlineQuality:{...locator,source:policy}}),/invalid inline Quality locator/);
   await assert.rejects(reviewedPreflight({...exerciseRequest,workloadExecution:true},get,()=>report),/Fetch immutable/);
   await assert.rejects(reviewedPreflight(exerciseRequest,get,()=>report),/Fetch immutable/);
   job.steps.push(...['Fetch immutable planner exercise source','Prepare isolated planner environment',
