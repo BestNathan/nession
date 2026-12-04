@@ -59,7 +59,7 @@ jobs:
       - name: Checkout trusted Main intake code only
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.sha }}
           path: trusted
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -76,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/full-failure-intake"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" > "$RUNNER_TEMP/full-failure-intake/run.json"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/attempts/$SOURCE_ATTEMPT" > "$RUNNER_TEMP/full-failure-intake/run.json"
           workflow_id="$(jq -er '.workflow_id' "$RUNNER_TEMP/full-failure-intake/run.json")"
           gh api "repos/$GITHUB_REPOSITORY/actions/workflows/$workflow_id" > "$RUNNER_TEMP/full-failure-intake/workflow.json"
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID/attempts/$SOURCE_ATTEMPT/jobs?per_page=100" > "$RUNNER_TEMP/full-failure-intake/jobs.json"
@@ -97,6 +97,9 @@ jobs:
           SOURCE_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
         run: |
           set -euo pipefail
+          expected="full-regression-$SOURCE_RUN_ID-$SOURCE_ATTEMPT"
+          jq -e --arg name "$expected" '(.total_count == (.artifacts | length)) and (all(.artifacts[]; .name != $name))' "$RUNNER_TEMP/full-failure-intake/artifacts.json" >/dev/null
+          echo "FULL_INTAKE_ARTIFACT_ABSENT $SOURCE_RUN_ID/$SOURCE_ATTEMPT"
           {
             echo '### E2E Full failure classified as admission-only'
             echo ''

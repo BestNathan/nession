@@ -1,0 +1,247 @@
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import test from 'node:test';
+import {readSuite} from '../../gates/lib/catalog.mjs';
+import {qualityProfiles} from './quality-scope.mjs';
+import {approvedGroupSteps,scheduleGateJobs} from './quality-execution.mjs';
+import {digest} from '../../gates/lib/impact.mjs';
+import {comparePolicies, gateConsumers, inlineObligations, qualifyPlans, qualityShadow,workflow} from './quality-impact.mjs';
+import {verifyGateResults,verifyLegacyQuality} from './quality-impact-receipts.mjs';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
+const yaml = fs.readFileSync(path.join(root,workflow),'utf8');
+const fixture = {mode:'loose',inputs:['src/**'],requires:['bash','node']};
+const gate = (id, changes={}) => ({...fixture,id,...changes});
+const policy = (gates,suites) => ({gates,suites,consumers:[{job:'tooling-check',suites:['tools'],ids:[]}]});
+const old = policy([gate('alpha'),gate('beta')],{tools:['alpha','beta']});
+
+test('the hosted Quality planning shell parses with YAML block indentation removed',() => {
+  const step = yaml.split('      - name: Plan exact-source Quality Gates and producers\n')[1].split('      - name:')[0];
+  const shell = step.split('        run: |\n')[1].replace(/^ {10}/gm,'');
+  assert.ok(shell.includes('scripts/ci/quality-plan.mjs'));
+  execFileSync('bash',['-n'],{input:shell,stdio:['pipe','pipe','pipe']});
+});
+
+test('a skipped matrix ancestor does not suppress required Quality lanes or Web dist',() => {
+  for (const [job,flag] of Object.entries({'instruction-check':'instruction','workflow-check':'workflow','tooling-check':'tooling','web-tests':'web'})) {
+    const header=yaml.split('  '+job+':\n')[1].split('    runs-on:')[0];
+    assert.ok(header.includes('!cancelled()') && header.includes("needs.scope.result == 'success'") &&
+      header.includes("needs.atomic-receipts.result == 'success'") && header.includes("needs.scope.outputs."+flag+" == 'true'"),job);
+  }
+  const dist=yaml.split('  web-dist:\n')[1].split('    runs-on:')[0];
+  assert.ok(dist.includes('!cancelled()') && dist.includes("needs.web-check.result == 'success'"));
+});
+
+test('the atomic candidate inventory includes every live CI suite and direct invocation',() => {
+  const ids=new Set(qualityProfiles.flatMap(name=>readSuite(root,name)));
+  for (const id of ['instruction-contract','workflow-conventions','web-test-unit',
+    'design-token-boundary-selftest','pre-push-diff-base-selftest','acceptance-executor-selftest',
+    'acceptance-agent-selftest','web-build-artifact-selftest']) assert.ok(ids.has(id),id);
+  const worker=yaml.split('  gate:\n')[1].split('  atomic-receipts:\n')[0];
+  assert.ok(worker.includes('strategy:') && worker.includes('fail-fast: false'));
+  assert.ok(worker.includes('Execute Gate ${{ matrix.id }}') && worker.includes('./gates/run "$GATE_ID"'));
+  for (const step of ['Install Web dependencies','Set up Rust','Install tmux','Install Cargo coverage tool']) {
+    assert.ok(worker.includes('- name: '+step+'\n        if: contains(matrix.requires,'),step);
+  }
+  assert.ok(yaml.includes('working-directory: source'));
+  assert.ok(yaml.includes('working-directory: trusted'));
+  assert.ok(yaml.includes('node scripts/ci/quality-plan.mjs ../source'));
+  assert.ok(yaml.includes('quality-impact-${{ github.run_id }}-${{ github.run_attempt }}'));
+});
+
+test('bounded compatible groups reuse setup, qualify new Gates independently and reject altered static commands',() => {
+  const ids=[...approvedGroupSteps()].slice(0,25);
+  const planned=scheduleGateJobs([{os:'linux',requires:['node'],ids:[...ids,'new-gate']},
+    {os:'linux',requires:['cargo'],ids:['rust-coverage']}],new Set(ids));
+  const groups=planned.include.filter(row=>row.kind==='group');
+  assert.deepEqual(groups.map(group=>group.ids.length),[12,12]);
+  const singles=planned.include.filter(row=>row.kind==='gate');
+  assert.deepEqual(singles.map(job=>job.id).sort(),[ids.at(-1),'new-gate','rust-coverage'].sort());
+  assert.deepEqual(planned.include.flatMap(row=>row.ids).sort(),[...ids,'new-gate','rust-coverage'].sort());
+  assert.throws(()=>approvedGroupSteps(yaml.replace('run: trusted/scripts/ci/quality-lightweight.sh execute '+ids[0],
+    'run: echo fake-pass')),/unexpected static Gate command/);
+});
+
+test('a rerun reuses the first protected policy SHA and rejects missing or non-ancestor pins', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'quality-policy-pin-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const pin = yaml.match(/- name: Pin protected Main policy for the Quality run[\s\S]*?run: \|\n([\s\S]*?)(?=      - name:)/)[1];
+  const output = path.join(dir,'out');
+  fs.writeFileSync(path.join(dir,'gh'),'#!/bin/sh\nprintf "%s\\n" "$TEST_MAIN_SHA"\n',{mode:0o755});
+  const activate = (attempt,main,event='pull_request') => {
+    fs.writeFileSync(output,'');
+    execFileSync('bash',['-c',pin],{stdio:'pipe',env:{...process.env,PATH:dir+':'+process.env.PATH,
+      RUNNER_TEMP:dir,GITHUB_OUTPUT:output,GITHUB_EVENT_NAME:event,GITHUB_RUN_ATTEMPT:attempt,
+      GITHUB_SHA:'3'.repeat(40),GITHUB_REPOSITORY:'example/nession',TEST_MAIN_SHA:main}});
+    return fs.readFileSync(output,'utf8').trim();
+  };
+  const first='1'.repeat(40),other='2'.repeat(40);
+  assert.throws(()=>activate('2',first));
+  assert.equal(activate('1',first),'sha='+first);
+  assert.equal(activate('2',first),'sha='+first);
+  assert.throws(()=>activate('2',other));
+  assert.equal(activate('2',other,'push'),'sha='+'3'.repeat(40));
+});
+
+test('narrowing, removal, capability changes and new gates never subtract trusted work',() => {
+  const target = policy([
+    gate('alpha',{mode:'strict',inputs:['narrow/**'],requires:['bash']}),
+    gate('new-gate'),gate('unregistered'),
+  ],{tools:['new-gate']});
+  const compare=comparePolicies(old,target);
+  for (const reason of ['removed-capability','removed-gate','removed-suite-obligation',
+    'unregistered-new-gate','removed-quality-consumer']) assert.ok(compare.blockers.some(b => b.reason === reason));
+  const baseline = {selectedIds:['alpha','beta'],decisions:old.gates};
+  const candidate = {selectedIds:[],decisions:[]};
+  const qualified = qualifyPlans(baseline,candidate,compare,target);
+  assert.deepEqual(qualified.selectedIds,['alpha','beta','new-gate','unregistered']);
+  assert.deepEqual(qualified.groups,[{os:'linux',requires:['bash','node'],ids:qualified.selectedIds}]);
+  const addedMembership = comparePolicies(old,policy(old.gates,{tools:['alpha','beta'],extra:['beta']}));
+  assert.deepEqual(addedMembership.changes,[{id:'beta',suite:'extra',reason:'added-suite-obligation'}]);
+  target.gates[0].requires=['unknown'];
+  assert.throws(() => qualifyPlans(baseline,candidate,compare,target),/unknown Gate setup/);
+});
+
+test('inline receipts retain actual producer/step identities and job applicability',() => {
+  const on = {workflow:true,rust:true,native:true,tooling:true,analytics:true,web:true};
+  const required = inlineObligations(on,'push',() => true);
+  for (const {job,steps,decision} of required) {
+    assert.equal(decision,'required');
+    const start = yaml.indexOf('  '+job+':\n');
+    assert.ok(start >= 0,job);
+    const body=yaml.slice(start).split(/\n  [a-z0-9-]+:\n/)[0];
+    for (const name of steps) assert.ok(body.includes('- name: '+name+'\n'),job+' / '+name);
+  }
+  const onPr = inlineObligations(on,'pull_request',() => false);
+  assert.deepEqual(onPr.filter(o => o.decision === 'not_applicable').map(o => o.id),
+    ['analytics-grammars','analytics-verification','main-web-dist']);
+  assert.deepEqual(inlineObligations({},'push',() => true).filter(o=>o.decision==='required').map(o=>o.id),['web-aggregate']);
+});
+
+test('shadow reads exact Git blobs and ignores candidate code and dirty files', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'quality-impact-test-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const repository = name => path.join(dir,name);
+  const git = (cwd,...args) => execFileSync('git',['-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+    '-C',cwd,...args],{encoding:'utf8'}).trim();
+  const trusted=repository('trusted'), source=repository('source'), sentinel=repository('executed');
+  fs.mkdirSync(trusted);
+  git(trusted,'init','-q');
+  for (const subdir of ['gates/checks','gates/suites','.github/workflows']) fs.mkdirSync(path.join(trusted,subdir),{recursive:true});
+  const gateText = (id,mode,inputs) => `#!/usr/bin/env bash
+set -euo pipefail
+GATE_DIR="$(cd "$(dirname "${'\${BASH_SOURCE[0]}'}")" && pwd -P)"
+source "${'\${GATE_DIR}'}/../lib/common.sh"
+GATE_ID='${id}'
+GATE_NAME='fixture'
+GATE_COMMAND='fixture'
+GATE_SUCCESS='pass'
+GATE_FAILURE='fail'
+GATE_REPAIR='repair'
+GATE_OWNER='fixture'
+GATE_MATCH_MODE='${mode}'
+GATE_INPUTS=('${inputs}')
+GATE_REQUIRES=('node')
+gate_check() {
+  touch "${sentinel}"
+}
+gate_main "$@"
+`;
+  fs.writeFileSync(path.join(trusted,'gates/checks/proof.sh'),gateText('proof','loose','input/**'),{mode:0o755});
+  fs.writeFileSync(path.join(trusted,'gates/suites/fixture.gates'),'proof\n');
+  const consumer = Object.keys({'rust-check':1,'web-tests':1,'tooling-check':1,'workflow-check':1,'instruction-check':1})
+    .map(job => '  '+job+':\n      run: ./gates/run --suite fixture').join('\n');
+  fs.writeFileSync(path.join(trusted,workflow),consumer);
+  git(trusted,'add','.');git(trusted,'commit','-qm','trusted');
+  const base=git(trusted,'rev-parse','HEAD');
+  git(dir,'clone','--quiet',trusted,source);
+  const write = (file,content) => fs.writeFileSync(path.join(source,file),content);
+  write('gates/checks/proof.sh',gateText('proof','strict','new/**'));
+  write('gates/checks/new.sh',gateText('new','strict','new/**'));fs.chmodSync(path.join(source,'gates/checks/new.sh'),0o755);
+  write('gates/suites/fixture.gates','new\n');
+  git(source,'add','.');git(source,'commit','-qm','candidate');
+  const head=git(source,'rev-parse','HEAD');
+  write('gates/suites/fixture.gates','dirty-untracked-policy\n');
+  const scope = {policy:base,base,head,rust:'false',web:'false',tooling:'true',workflow:'false',
+    instruction:'false',native:'false',analytics:'false'};
+  const input = {policyRoot:trusted,sourceRoot:source,repo:'nession/fixture',event:'pull_request',runId:'4',attempt:'1',scope};
+  const report=qualityShadow(input);
+  assert.equal(report.shadowStatus,'migration-blocked',report.error);
+  assert.equal(report.baseline.policySha,base);
+  assert.equal(report.candidate.policySha,head);
+  assert.deepEqual(report.qualified.selectedIds,['new','proof']);
+  assert.deepEqual(report.legacyIds,['new']);
+  assert.deepEqual(report.shadowOnly,['proof']);
+  assert.deepEqual(report,qualityShadow(input));
+  assert.equal(fs.existsSync(sentinel),false);
+  write('gates/suites/fixture.gates','new\n');
+  write(workflow,consumer+'\n      # proposed change to an inline producer\n');
+  git(source,'add','.');git(source,'commit','-qm','workflow change');
+  const alteredProducer=qualityShadow({...input,scope:{...scope,head:git(source,'rev-parse','HEAD')}});
+  assert.ok(alteredProducer.comparison.blockers.some(b => b.file===workflow && b.reason==='changed-quality-producer'));
+
+  write('gates/checks/proof.sh','candidate syntax cannot be evaluated\n');
+  git(source,'add','.');git(source,'commit','-qm','unavailable');
+  const unavailable=qualityShadow({...input,scope:{...scope,head:git(source,'rev-parse','HEAD')}});
+  assert.equal(unavailable.shadowStatus,'candidate-unavailable');
+  assert.deepEqual(unavailable.baseline.selectedIds,['proof']);
+  assert.equal(unavailable.legacyIds,undefined);
+  assert.throws(()=>qualityShadow(input),/source checkout moved/);
+});
+
+test('per-Gate readback rejects missing, duplicated, failed or misbound results',() => {
+  const hash='a'.repeat(64);
+  const log=JSON.stringify({reportDigest:hash,id:'alpha',exitCode:0});
+  const line='2026-12-03T00:00:00Z GATE_RESULT_V1 '+log;
+  assert.deepEqual(verifyGateResults(['alpha'],line,hash),['alpha']);
+  for (const bad of ['',line+'\n'+line,line.replace('alpha','beta'),line.replace(hash,'b'.repeat(64)),
+    line.replace('"exitCode":0','"exitCode":1'),line.replace('"exitCode":0','"exitCode":2')]) {
+    assert.throws(()=>verifyGateResults(['alpha'],bad,hash));
+  }
+  assert.throws(()=>verifyGateResults([],line,hash));
+});
+
+test('readback authenticates run, job, scope digest, per-Gate result and artifact attempt',async() => {
+  const head='1'.repeat(40), policySha='2'.repeat(40);
+  const repo='nession/fixture';
+  const report={schemaVersion:1,enforcement:'legacy',producerChanges:[],shadowStatus:'compared',
+    repo,event:'pull_request',runId:'100',attempt:'2',head,base:policySha,policySha,
+    legacyJobs:[{job:'tooling-check',required:true,ids:['alpha']}],
+    inline:[{id:'ws-runtime-baseline',job:'rust-check',decision:'required',steps:['Publish baseline']}]};
+  const reportDigest=digest(report),expectedReport={...report,reportDigest};
+  const run={id:100,run_attempt:2,repository:{full_name:repo},event:'pull_request',path:workflow,
+    head_sha:head,status:'completed',conclusion:'success'};
+  const job=(name,id,steps)=>({id,name,run_id:100,run_attempt:2,head_sha:head,status:'completed',conclusion:'success',
+    started_at:'2026-12-03T01:00:00Z',completed_at:'2026-12-03T01:10:00Z',
+    steps:steps.map(name=>({name,conclusion:'success'}))});
+  const jobs={total_count:3,jobs:[
+    job('scope',1,['Classify the exact PR or main-push change','Compare atomic Gate plan with enforced Quality lanes',
+      'Preserve exact-source Quality plan']),
+    job('tooling-check',2,[]), job('rust-check',3,['Publish baseline'])]};
+  const artifacts={total_count:2,artifacts:['quality-impact-100-2','ws-runtime-baseline-'+head].map((name,i)=>({
+    id:i+40,name,expired:false,size_in_bytes:24,digest:'sha256:'+'a'.repeat(64),
+    workflow_run:{id:100,head_sha:head},created_at:'2026-12-03T01:07:00Z'}))};
+  const verify=(options={})=>verifyLegacyQuality({expectedReport,run,jobs,artifacts,protectedBase:policySha,readBlobId:()=>head,
+    readJobLog:id=>id===1 ? 'Quality impact shadow: '+JSON.stringify({digest:reportDigest,head,policy:policySha,status:'compared'}) :
+      'GATE_RESULT_V1 '+JSON.stringify({reportDigest,id:'alpha',exitCode:0}),...options});
+  assert.equal((await verify()).jobs[0].ids[0],'alpha');
+  for (const mutate of [j=>j.conclusion='skipped',j=>j.conclusion='cancelled',j=>j.run_attempt=1,
+    j=>j.head_sha=policySha,j=>j.run_id=99]) {
+    const altered=structuredClone(jobs);mutate(altered.jobs[1]);
+    await assert.rejects(verify({jobs:altered}));
+  }
+  for(const mutate of [a=>a.artifacts.shift(),a=>a.artifacts[1].created_at='2026-12-03T00:59:00Z',
+    a=>a.artifacts[1].workflow_run.id=99]) {
+    const changed=structuredClone(artifacts);mutate(changed);
+    await assert.rejects(verify({artifacts:changed}));
+  }
+  await assert.rejects(verify({run:{...run,head_sha:policySha}}));
+  await assert.rejects(verify({readBlobId:sha=>sha}));
+  await assert.rejects(verify({protectedBase:head}));
+  await assert.rejects(verify({readJobLog:()=>''}));
+  await assert.rejects(verify({expectedReport:{...expectedReport,base:head}}));
+});

@@ -29,6 +29,45 @@ function issueBinding(spec) {
 }
 
 export const SOURCE_BINDINGS = Object.freeze([
+  issueBinding({
+    id: 'quality-attempt-4927', family: 'artifact.provenance', provider: 'artifact.provenance',
+    owner: 'scripts/evidence/quality-history.mjs', stages: POST, issues: [4921],
+    codec: 'quality-attempt', field: 'verified_tooling_quality_attempt',
+    observation: {
+      prNumber: 4927, runId: '47141943901', attempt: '1',
+      head: '202f4e260043261ef614449238c2102940460864', base: 'fc641b5e3d9fdccd06fda913371e5af58f9f57a8',
+      policySha: 'fc641b5e3d9fdccd06fda913371e5af58f9f57a8',
+      reportDigest: 'c36cb2d262fa7d03e55580f2f42f4a85805acb02ca45ff055d51d7f6a4403041',
+    },
+  }),
+  issueBinding({
+    id: 'quality-attempt-4932', family: 'artifact.provenance', provider: 'artifact.provenance',
+    owner: 'scripts/evidence/quality-history.mjs', stages: POST, issues: [4921],
+    codec: 'quality-attempt', field: 'verified_mixed_quality_attempt',
+    observation: {
+      prNumber: 4932, runId: '47141693707', attempt: '1',
+      head: 'ae0791274a01e3c9132f72f5b2e81531bbba4a62', base: 'df9a98830a46a70514b5ae7e78e8a5156430a993',
+      policySha: 'df9a98830a46a70514b5ae7e78e8a5156430a993',
+      reportDigest: 'cd9ff042450f544e8e03c8175c8a4209c992d33292aef4ed549f3f26cd4b6dd2',
+    },
+  }),
+  issueBinding({
+    id: 'quality-activation-4936', family: 'artifact.provenance', provider: 'artifact.provenance',
+    owner: 'scripts/ci/quality-plan-review.mjs', stages: POST, issues: [4921],
+    codec: 'quality-activation', field: 'verified_quality_activation_health',
+    observation: {
+      reviewRunId: '47260715364', prNumber: '4936', runId: '47260869706', attempt: '1',
+      activation: 'b369100c368ba460cca9959706e4f192968222a5',
+      request: {
+        operation: 'activate', control: '344c61dedee4b0b5a4892e0a0e2ff70408432203',
+        active: '344c61dedee4b0b5a4892e0a0e2ff70408432203',
+        policy: '82bf25181d54ebdbb356e05139689d1ee2d1389e',
+        source: '82bf25181d54ebdbb356e05139689d1ee2d1389e',
+        manifest: '64a8ac2656a63c4f2f9c16f30a69af79824735bdd0639ab2c22d0ecae29f16ed',
+        preflightRun: '47257762102', preflightAttempt: '1',
+      },
+    },
+  }),
   // ---------------------------------------------------------------- PR stage
   issueBinding({
     id: 'pr-quality-cost-2917',

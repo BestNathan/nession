@@ -9,8 +9,38 @@ GATE_SUCCESS='Run Store CAS concurrency/replay/collision, immutable history, rec
 GATE_FAILURE='a fast-forward rewrite, record deletion, unclassified change or anchor violation was accepted'
 GATE_REPAIR='repair scripts/run-store-integrity.mjs without relaxing immutable Run Records'
 GATE_OWNER='scripts/run-store-integrity.mjs'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=(
+  'scripts/acceptance-postrun-waker-selftest.mjs'
+  'scripts/audit-live-run-stores-selftest.mjs'
+  'scripts/audit-live-run-stores.mjs'
+  'scripts/e2e-push-evidence-concurrency-selftest.mjs'
+  'scripts/lib/metrics-repository-contract.mjs'
+  'scripts/repository-analytics/record.mjs'
+  'scripts/run-store-agent-disposable-selftest.mjs'
+  'scripts/run-store-audit-runbook-selftest.mjs'
+  'scripts/run-store-cas-matrix.mjs'
+  'scripts/run-store-cas-push-selftest.mjs'
+  'scripts/run-store-cas-push.mjs'
+  'scripts/run-store-five-mode-evidence.mjs'
+  'scripts/run-store-fixture-evidence-selftest.mjs'
+  'scripts/run-store-governance-live.mjs'
+  'scripts/run-store-integrity-drill.mjs'
+  'scripts/run-store-integrity-selftest.mjs'
+  'scripts/run-store-integrity.mjs'
+  'scripts/run-store-policy-observability-receipt.mjs'
+  'scripts/run-store-policy.mjs'
+  'scripts/run-store-receipt-live-selftest.mjs'
+  'scripts/run-store-receipt-live.mjs'
+  'scripts/run-store-receipt-verify-selftest.mjs'
+  'scripts/run-store-receipt-verify.mjs'
+  'scripts/run-store-sigstore-audit.mjs'
+  'scripts/run-store-sigstore-checkpoint.mjs'
+)
+GATE_REQUIRES=('git' 'jq' 'node')
 gate_check() {
   gate_require_command git "Install Git to validate Run Store ancestry." || return $?
+  gate_require_command jq "Install jq for the Run Store post-run evidence fixtures." || return $?
   gate_require_command node "Install Node.js to run Git integrity fixtures." || return $?
   gate_run_invariant node scripts/run-store-governance-live.mjs self-test && node scripts/run-store-integrity-selftest.mjs && node scripts/audit-live-run-stores-selftest.mjs && node scripts/run-store-audit-runbook-selftest.mjs && node scripts/run-store-cas-push-selftest.mjs && node scripts/run-store-receipt-verify-selftest.mjs && node scripts/run-store-receipt-live-selftest.mjs && node scripts/run-store-agent-disposable-selftest.mjs && node scripts/run-store-fixture-evidence-selftest.mjs && node scripts/run-store-cas-matrix.mjs self-test && node scripts/run-store-integrity-drill.mjs self-test && node scripts/run-store-five-mode-evidence.mjs self-test && node scripts/run-store-sigstore-checkpoint.mjs self-test && node scripts/run-store-sigstore-audit.mjs self-test && node scripts/e2e-push-evidence-concurrency-selftest.mjs
 }

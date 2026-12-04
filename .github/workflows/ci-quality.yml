@@ -4,6 +4,9 @@ name: CI / Quality Gate
 # bypasses it and keeps using setup-rust-toolchain / rust-cache. This preserves
 # the measured #126 decision: sccache on GHA had a 0–3% hit rate and competed
 # for the Actions cache quota.
+permissions:
+  contents: read
+
 env:
   RUSTC_WRAPPER: ""
 
@@ -29,18 +32,69 @@ concurrency:
 
 jobs:
   scope:
+    permissions:
+      contents: read
     runs-on: ubuntu-24.04
     outputs:
-      rust: ${{ steps.changed.outputs.rust }}
-      web: ${{ steps.changed.outputs.web }}
-      tooling: ${{ steps.changed.outputs.tooling }}
-      workflow: ${{ steps.changed.outputs.workflow }}
-      instruction: ${{ steps.changed.outputs.instruction }}
-      native: ${{ steps.changed.outputs.native }}
+      base: ${{ steps.changed.outputs.base }}
+      head: ${{ steps.changed.outputs.head }}
+      policy: ${{ steps.policy.outputs.sha }}
+      atomic: ${{ steps.plan.outputs.atomic }}
+      matrix: ${{ steps.plan.outputs.matrix }}
+      has_gates: ${{ steps.plan.outputs.has_gates }}
+      bootstrap: ${{ steps.plan.outputs.bootstrap }}
+      receipt_digest: ${{ steps.plan.outputs.receipt_digest }}
+      rust: ${{ steps.plan.outputs.rust }}
+      web: ${{ steps.plan.outputs.web }}
+      tooling: ${{ steps.plan.outputs.tooling }}
+      workflow: ${{ steps.plan.outputs.workflow }}
+      instruction: ${{ steps.plan.outputs.instruction }}
+      native: ${{ steps.plan.outputs.native }}
+      analytics: ${{ steps.plan.outputs.analytics }}
+      ws_baseline: ${{ steps.plan.outputs.ws_baseline }}
+      actionlint: ${{ steps.plan.outputs.actionlint }}
+      controller: ${{ steps.plan.outputs.controller }}
     steps:
+      - name: Recover this run's immutable Quality policy pin
+        if: github.event_name == 'pull_request' && github.run_attempt != '1'
+        uses: actions/download-artifact@v4
+        with:
+          name: quality-policy-${{ github.run_id }}
+          path: ${{ runner.temp }}/quality-policy
+      - name: Pin protected Main policy for the Quality run
+        id: policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin="$RUNNER_TEMP/quality-policy/sha"
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            policy="$GITHUB_SHA"
+          elif [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]; then
+            policy="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+            mkdir -p "$(dirname "$pin")"
+            printf '%s\n' "$policy" > "$pin"
+          else
+            policy="$(cat "$pin")"
+            [[ "$policy" =~ ^[0-9a-f]{40}$ ]] || exit 1
+            ancestor="$(gh api "repos/$GITHUB_REPOSITORY/compare/$policy...main?per_page=1" --jq .merge_base_commit.sha)"
+            [[ "$ancestor" == "$policy" ]] || exit 1
+          fi
+          [[ "$policy" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          printf 'sha=%s\n' "$policy" >> "$GITHUB_OUTPUT"
+      - name: Preserve the protected policy pin for reruns
+        if: github.event_name == 'pull_request' && github.run_attempt == '1'
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-policy-${{ github.run_id }}
+          path: ${{ runner.temp }}/quality-policy/sha
+          if-no-files-found: error
+          retention-days: 90
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          path: source
           fetch-depth: 0
           persist-credentials: false
       # Do not execute the selector from a legacy PR head: the workflow may
@@ -48,16 +102,22 @@ jobs:
       - name: Checkout trusted Quality selector
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ steps.policy.outputs.sha }}
           path: trusted
           persist-credentials: false
+      - name: Bind protected Quality policy [${{ steps.policy.outputs.sha }}]
+        env:
+          EXPECTED_POLICY: ${{ steps.policy.outputs.sha }}
+        run: test "$(git -C trusted rev-parse HEAD)" = "$EXPECTED_POLICY"
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - name: Classify the exact PR or main-push change
         id: changed
+        working-directory: source
         env:
           EVENT_NAME: ${{ github.event_name }}
+          EXPECTED_POLICY: ${{ steps.policy.outputs.sha }}
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
           PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         shell: bash
@@ -77,27 +137,552 @@ jobs:
           fi
           [[ "$base" =~ ^[0-9a-f]{40}$ && "$target" =~ ^[0-9a-f]{40}$ ]] || exit 1
           git diff --no-renames --name-only -z "$base" "$target" > "$RUNNER_TEMP/quality-changed-paths"
-          node trusted/scripts/ci/quality-scope.mjs "$RUNNER_TEMP/quality-changed-paths"
+          policy="$(git -C ../trusted rev-parse --verify HEAD)"
+          [[ "$policy" == "$EXPECTED_POLICY" ]] || exit 1
+          printf 'base=%s\nhead=%s\npolicy=%s\n' "$base" "$target" "$policy" >> "$GITHUB_OUTPUT"
           echo "Full Gate applicability was selected from the exact source diff"
+      - name: Plan exact-source Quality Gates and producers
+        id: plan
+        working-directory: trusted
+        env:
+          QUALITY_SCOPE: ${{ toJSON(steps.changed.outputs) }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -f scripts/ci/quality-plan.mjs ]]; then
+            node scripts/ci/quality-plan.mjs ../source "$RUNNER_TEMP/quality-impact.json"
+          else
+            # The activation PR still uses the protected pre-activation policy.
+            node scripts/ci/quality-scope.mjs "$RUNNER_TEMP/quality-changed-paths"
+            node -e 'const fs=require("node:fs");const paths=fs.readFileSync(process.argv[1],"utf8").split("\0");const affected=paths.some(p=>p.startsWith("scripts/repository-analytics/")||p===".github/workflows/metrics-repository-analytics.yml"||p===".github/workflows/ci-quality.yml");fs.appendFileSync(process.env.GITHUB_OUTPUT,"analytics="+affected+"\n")' "$RUNNER_TEMP/quality-changed-paths"
+            node --input-type=module - "$RUNNER_TEMP/quality-impact.json" <<'NODE'
+          import {readFileSync,appendFileSync,writeFileSync} from 'node:fs';
+          import {createHash} from 'node:crypto';
+          import {gateConsumers} from './scripts/ci/quality-impact.mjs';
+          import {readSuite} from './gates/lib/catalog.mjs';
+          const calls = gateConsumers(readFileSync('.github/workflows/ci-quality.yml','utf8'));
+          const bootstrap={};
+          for (const {job,ids,suites} of calls) {
+            const group=[...ids,...suites.flatMap(s=>readSuite('.',s))];
+            if (!group.length || group.some(id=>!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(id))) throw Error('invalid protected profile '+job);
+            (bootstrap[job]??=[]).push(group.join(' '));
+          }
+          for (const [job,count] of Object.entries({'rust-check':1,'tooling-check':1,'instruction-check':1,'workflow-check':1,'web-tests':3})) {
+            if (bootstrap[job]?.length!==count) throw Error('unsupported protected Quality steps for '+job);
+          }
+          const legacy = Object.fromEntries(readFileSync(process.env.GITHUB_OUTPUT,'utf8').trim().split('\n').map(l=>l.split('=')));
+          const {base,head,policy}=JSON.parse(process.env.QUALITY_SCOPE);
+          const {GITHUB_REPOSITORY:repo,GITHUB_RUN_ID:runId,GITHUB_RUN_ATTEMPT:attempt,GITHUB_EVENT_NAME:event}=process.env;
+          const report={schemaVersion:1,enforcement:'legacy-bootstrap',repo,event,base,head,policySha:policy,runId,attempt,bootstrap};
+          const receipt_digest=createHash('sha256').update(JSON.stringify(report)).digest('hex');
+          writeFileSync(process.argv[2],JSON.stringify({...report,reportDigest:receipt_digest}));
+          const outputs={atomic:false,has_gates:false,bootstrap:JSON.stringify(bootstrap),receipt_digest,
+            ws_baseline:legacy.rust,actionlint:legacy.workflow,controller:legacy.workflow};
+          for (const [k,v] of Object.entries(outputs)) appendFileSync(process.env.GITHUB_OUTPUT,k+'='+v+'\n');
+          NODE
+          fi
+      - name: ${{ steps.plan.outputs.atomic == 'true' && format('Preserve exact-source Quality plan [{0}]', steps.plan.outputs.receipt_digest) || 'Preserve exact-source Quality plan' }}
+        if: ${{ !cancelled() && steps.plan.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-impact-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality-impact.json
+          if-no-files-found: error
+          retention-days: 90
+
+  gate:
+    needs: scope
+    if: needs.scope.outputs.has_gates == 'true'
+    name: ${{ matrix.kind == 'group' && format('Gate group {0} [{1}]', matrix.id, needs.scope.outputs.receipt_digest) || matrix.id && format('Gate {0} [{1}]', matrix.id, needs.scope.outputs.receipt_digest) || 'No Gates planned' }}
+    runs-on: ${{ matrix.runsOn }}
+    env:
+      REQUIRED_CAPABILITIES: ${{ join(matrix.requires, ' ') }}
+      EXACT_HEAD: ${{ needs.scope.outputs.head }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.scope.outputs.matrix || '{"include":[]}') }}
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        if: matrix.kind == 'group'
+        with:
+          path: source
+          ref: ${{ needs.scope.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: matrix.kind == 'group'
+        with:
+          path: trusted
+          ref: ${{ needs.scope.outputs.policy }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        if: matrix.kind == 'gate'
+        with:
+          ref: ${{ needs.scope.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Node
+        if: contains(matrix.requires, 'node') || contains(matrix.requires, 'npm') || contains(matrix.requires, 'web-deps') || contains(matrix.requires, 'e2e-deps') || contains(matrix.requires, 'browser')
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: ${{ (contains(matrix.requires, 'web-deps') || contains(matrix.requires, 'e2e-deps') || contains(matrix.requires, 'browser')) && 'npm' || '' }}
+          cache-dependency-path: |
+            web/package-lock.json
+            e2e/package-lock.json
+      - name: Set up Rust
+        if: contains(matrix.requires, 'cargo') || contains(matrix.requires, 'clippy') || contains(matrix.requires, 'rustfmt') || contains(matrix.requires, 'cargo-llvm-cov')
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with: {cache-workspaces: ".", cache-all-crates: "true"}
+      - name: Install required Rust components
+        if: contains(matrix.requires, 'clippy') || contains(matrix.requires, 'rustfmt') || contains(matrix.requires, 'cargo-llvm-cov')
+        env:
+          CLIPPY: ${{ contains(matrix.requires, 'clippy') }}
+          RUSTFMT: ${{ contains(matrix.requires, 'rustfmt') }}
+          COVERAGE: ${{ contains(matrix.requires, 'cargo-llvm-cov') }}
+        run: |
+          components=()
+          if [[ "$CLIPPY" == true ]]; then components+=(clippy); fi
+          if [[ "$RUSTFMT" == true ]]; then components+=(rustfmt); fi
+          if [[ "$COVERAGE" == true ]]; then components+=(llvm-tools-preview); fi
+          rustup component add "${components[@]}"
+      - name: Install Cargo coverage tool
+        if: contains(matrix.requires, 'cargo-llvm-cov')
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+          fallback: none
+      - name: Install tmux
+        if: contains(matrix.requires, 'tmux')
+        run: |
+          if ! command -v tmux >/dev/null; then
+            if [[ "$RUNNER_OS" == macOS ]]; then brew install tmux; else sudo apt-get update && sudo apt-get install -y tmux; fi
+          fi
+      - name: Install Web dependencies
+        if: contains(matrix.requires, 'web-deps')
+        working-directory: web
+        run: npm ci
+      - name: Install E2E dependencies
+        if: contains(matrix.requires, 'e2e-deps') || contains(matrix.requires, 'browser')
+        working-directory: e2e
+        run: npm ci
+      - name: Install Chromium
+        if: contains(matrix.requires, 'browser')
+        working-directory: e2e
+        run: npx --no-install playwright install chromium
+      - name: Prepare isolated Linux Gate environment
+        id: isolated
+        if: matrix.kind == 'group'
+        run: trusted/scripts/ci/quality-lightweight.sh prepare
+      - name: Verify required execution capabilities
+        if: matrix.kind == 'gate'
+        env:
+          REQUIRED: ${{ join(matrix.requires, ' ') }}
+        run: |
+          set -euo pipefail
+          for cap in $REQUIRED; do
+            case "$cap" in
+              bash|cargo|curl|git|jq|node|npm|python3|rustfmt|tmux|cargo-llvm-cov) command -v "$cap" >/dev/null ;;
+              clippy) cargo clippy --version ;;
+              web-deps) test -d web/node_modules ;;
+              e2e-deps) test -d e2e/node_modules ;;
+              browser) (cd e2e && node -e "require('node:fs').accessSync(require('playwright').chromium.executablePath(),1)") ;;
+              linux) test "$(uname -s)" = Linux ;;
+              native-macos) test "$(uname -sm)" = 'Darwin arm64' ;;
+              *) echo "::error::Unsupported Gate capability"; exit 2 ;;
+            esac
+          done
+      - name: Execute Gate ${{ matrix.id }}
+        if: matrix.kind == 'gate'
+        env:
+          GATE_ID: ${{ matrix.id }}
+          EXACT_HEAD: ${{ needs.scope.outputs.head }}
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$EXACT_HEAD" && "$GATE_ID" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
+          ./gates/run "$GATE_ID"
+
+      # BEGIN generated isolated Gate steps
+      - name: Execute Gate acceptance-admission-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'acceptance-admission-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute acceptance-admission-selftest
+      - name: Execute Gate acceptance-agent-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'acceptance-agent-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute acceptance-agent-selftest
+      - name: Execute Gate acceptance-case-ingest-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'acceptance-case-ingest-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute acceptance-case-ingest-selftest
+      - name: Execute Gate acceptance-cases-contract
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'acceptance-cases-contract') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute acceptance-cases-contract
+      - name: Execute Gate acceptance-ci-evidence-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'acceptance-ci-evidence-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute acceptance-ci-evidence-selftest
+      - name: Execute Gate acceptance-event-consumer-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'acceptance-event-consumer-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute acceptance-event-consumer-selftest
+      - name: Execute Gate acceptance-event-deployment-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'acceptance-event-deployment-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute acceptance-event-deployment-selftest
+      - name: Execute Gate acceptance-event-publisher-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'acceptance-event-publisher-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute acceptance-event-publisher-selftest
+      - name: Execute Gate acceptance-event-relay-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'acceptance-event-relay-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute acceptance-event-relay-selftest
+      - name: Execute Gate acceptance-executor-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'acceptance-executor-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute acceptance-executor-selftest
+      - name: Execute Gate acceptance-layout-contract
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'acceptance-layout-contract') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute acceptance-layout-contract
+      - name: Execute Gate acceptance-lifecycle-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'acceptance-lifecycle-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute acceptance-lifecycle-selftest
+      - name: Execute Gate acceptance-postrun-waker-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'acceptance-postrun-waker-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute acceptance-postrun-waker-selftest
+      - name: Execute Gate acceptance-quota-recovery-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'acceptance-quota-recovery-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute acceptance-quota-recovery-selftest
+      - name: Execute Gate acceptance-runtime-contract
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'acceptance-runtime-contract') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute acceptance-runtime-contract
+      - name: Execute Gate acceptance-webhook-recovery-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'acceptance-webhook-recovery-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute acceptance-webhook-recovery-selftest
+      - name: Execute Gate acr-mirror-deadline-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'acr-mirror-deadline-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute acr-mirror-deadline-selftest
+      - name: Execute Gate agent-checkpoint-store
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'agent-checkpoint-store') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute agent-checkpoint-store
+      - name: Execute Gate agent-provider-contract
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'agent-provider-contract') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute agent-provider-contract
+      - name: Execute Gate agent-workflow-telemetry
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'agent-workflow-telemetry') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute agent-workflow-telemetry
+      - name: Execute Gate build-cache-verifier
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'build-cache-verifier') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute build-cache-verifier
+      - name: Execute Gate ci-pr-routing-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'ci-pr-routing-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute ci-pr-routing-selftest
+      - name: Execute Gate cloudflare-site-dns-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'cloudflare-site-dns-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute cloudflare-site-dns-selftest
+      - name: Execute Gate compose-storage-contract
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'compose-storage-contract') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute compose-storage-contract
+      - name: Execute Gate compose-storage-contract-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'compose-storage-contract-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute compose-storage-contract-selftest
+      - name: Execute Gate coverage-classification-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'coverage-classification-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute coverage-classification-selftest
+      - name: Execute Gate deployment-identity-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'deployment-identity-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute deployment-identity-selftest
+      - name: Execute Gate detector-selftest-coverage
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'detector-selftest-coverage') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute detector-selftest-coverage
+      - name: Execute Gate dev-workspace-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'dev-workspace-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute dev-workspace-selftest
+      - name: Execute Gate e2e-browser-report-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'e2e-browser-report-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute e2e-browser-report-selftest
+      - name: Execute Gate e2e-cli-discovery
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'e2e-cli-discovery') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute e2e-cli-discovery
+      - name: Execute Gate e2e-cli-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'e2e-cli-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute e2e-cli-selftest
+      - name: Execute Gate e2e-failure-analysis-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'e2e-failure-analysis-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute e2e-failure-analysis-selftest
+      - name: Execute Gate e2e-full-stack-runtime-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'e2e-full-stack-runtime-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute e2e-full-stack-runtime-selftest
+      - name: Execute Gate e2e-observation-collector-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'e2e-observation-collector-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute e2e-observation-collector-selftest
+      - name: Execute Gate e2e-run-ingest-negative-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'e2e-run-ingest-negative-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute e2e-run-ingest-negative-selftest
+      - name: Execute Gate e2e-run-ingest-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'e2e-run-ingest-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute e2e-run-ingest-selftest
+      - name: Execute Gate e2e-selected-report-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'e2e-selected-report-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute e2e-selected-report-selftest
+      - name: Execute Gate e2e-test-run-ingest-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'e2e-test-run-ingest-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute e2e-test-run-ingest-selftest
+      - name: Execute Gate e2e-tests-catalog
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'e2e-tests-catalog') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute e2e-tests-catalog
+      - name: Execute Gate evidence-architecture
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'evidence-architecture') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute evidence-architecture
+      - name: Execute Gate gate-consumer-parity
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'gate-consumer-parity') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute gate-consumer-parity
+      - name: Execute Gate gate-router-contract
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'gate-router-contract') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute gate-router-contract
+      - name: Execute Gate gate-runtime-contract
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'gate-runtime-contract') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute gate-runtime-contract
+      - name: Execute Gate ghcr-gitops-separation
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'ghcr-gitops-separation') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute ghcr-gitops-separation
+      - name: Execute Gate gitops-host-contract
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'gitops-host-contract') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute gitops-host-contract
+      - name: Execute Gate gitops-host-contract-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'gitops-host-contract-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute gitops-host-contract-selftest
+      - name: Execute Gate gitops-seal-required-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'gitops-seal-required-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute gitops-seal-required-selftest
+      - name: Execute Gate gitops-storage-contract
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'gitops-storage-contract') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute gitops-storage-contract
+      - name: Execute Gate gitops-storage-contract-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'gitops-storage-contract-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute gitops-storage-contract-selftest
+      - name: Execute Gate gitops-tls-contract
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'gitops-tls-contract') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute gitops-tls-contract
+      - name: Execute Gate gitops-tls-contract-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'gitops-tls-contract-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute gitops-tls-contract-selftest
+      - name: Execute Gate instruction-contract
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'instruction-contract') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute instruction-contract
+      - name: Execute Gate issue-audit-agent-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'issue-audit-agent-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute issue-audit-agent-selftest
+      - name: Execute Gate issue-audit-cursor-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'issue-audit-cursor-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute issue-audit-cursor-selftest
+      - name: Execute Gate issue-contract-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'issue-contract-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute issue-contract-selftest
+      - name: Execute Gate issue-e2e-assertion-evidence-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'issue-e2e-assertion-evidence-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute issue-e2e-assertion-evidence-selftest
+      - name: Execute Gate issue-e2e-contract-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'issue-e2e-contract-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute issue-e2e-contract-selftest
+      - name: Execute Gate issue-e2e-import-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'issue-e2e-import-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute issue-e2e-import-selftest
+      - name: Execute Gate issue-e2e-obligations-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'issue-e2e-obligations-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute issue-e2e-obligations-selftest
+      - name: Execute Gate issue-e2e-plan-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'issue-e2e-plan-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute issue-e2e-plan-selftest
+      - name: Execute Gate issue-e2e-projector-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'issue-e2e-projector-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute issue-e2e-projector-selftest
+      - name: Execute Gate issue-e2e-verification-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'issue-e2e-verification-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute issue-e2e-verification-selftest
+      - name: Execute Gate knowledge-ledger-contract
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'knowledge-ledger-contract') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute knowledge-ledger-contract
+      - name: Execute Gate mcp-image-default
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'mcp-image-default') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute mcp-image-default
+      - name: Execute Gate mcp-secret-preflight-readback-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'mcp-secret-preflight-readback-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute mcp-secret-preflight-readback-selftest
+      - name: Execute Gate mcp-standalone-image
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'mcp-standalone-image') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute mcp-standalone-image
+      - name: Execute Gate mcp-standalone-image-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'mcp-standalone-image-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute mcp-standalone-image-selftest
+      - name: Execute Gate merge-conflict-resolution-probe
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'merge-conflict-resolution-probe') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute merge-conflict-resolution-probe
+      - name: Execute Gate parallel-gateway-contract
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'parallel-gateway-contract') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute parallel-gateway-contract
+      - name: Execute Gate pre-push-diff-base-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'pre-push-diff-base-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute pre-push-diff-base-selftest
+      - name: Execute Gate probe-proxy-contract
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'probe-proxy-contract') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute probe-proxy-contract
+      - name: Execute Gate protocol-integrity
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'protocol-integrity') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute protocol-integrity
+      - name: Execute Gate protocol-integrity-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'protocol-integrity-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute protocol-integrity-selftest
+      - name: Execute Gate protocol-json-contract
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'protocol-json-contract') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute protocol-json-contract
+      - name: Execute Gate release-version-consistency-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'release-version-consistency-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute release-version-consistency-selftest
+      - name: Execute Gate repo-health-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'repo-health-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute repo-health-selftest
+      - name: Execute Gate repo-metrics-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'repo-metrics-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute repo-metrics-selftest
+      - name: Execute Gate requirement-acceptance-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'requirement-acceptance-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute requirement-acceptance-selftest
+      - name: Execute Gate run-record-artifact-evidence-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'run-record-artifact-evidence-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute run-record-artifact-evidence-selftest
+      - name: Execute Gate run-record-index-contract-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'run-record-index-contract-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute run-record-index-contract-selftest
+      - name: Execute Gate run-store-integrity
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'run-store-integrity') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute run-store-integrity
+      - name: Execute Gate run-store-inventory
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'run-store-inventory') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute run-store-inventory
+      - name: Execute Gate runtime-image-tools
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'runtime-image-tools') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute runtime-image-tools
+      - name: Execute Gate runtime-image-tools-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'runtime-image-tools-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute runtime-image-tools-selftest
+      - name: Execute Gate rustc-wrapper
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'rustc-wrapper') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute rustc-wrapper
+      - name: Execute Gate server-handler-concurrency-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'server-handler-concurrency-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute server-handler-concurrency-selftest
+      - name: Execute Gate server-handler-locality
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'server-handler-locality') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute server-handler-locality
+      - name: Execute Gate server-handler-locality-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'server-handler-locality-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute server-handler-locality-selftest
+      - name: Execute Gate staging-promotion-source-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'staging-promotion-source-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute staging-promotion-source-selftest
+      - name: Execute Gate task-result-ingest-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'task-result-ingest-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute task-result-ingest-selftest
+      - name: Execute Gate task-runner-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'task-runner-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute task-runner-selftest
+      - name: Execute Gate terminal-attach-resume-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'terminal-attach-resume-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute terminal-attach-resume-selftest
+      - name: Execute Gate test-isolation-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'test-isolation-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute test-isolation-selftest
+      - name: Execute Gate tmux-socket-isolation
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'tmux-socket-isolation') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute tmux-socket-isolation
+      - name: Execute Gate tmux-socket-isolation-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'tmux-socket-isolation-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute tmux-socket-isolation-selftest
+      - name: Execute Gate trusted-case-discovery-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'trusted-case-discovery-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute trusted-case-discovery-selftest
+      - name: Execute Gate web-build-artifact-selftest
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'web-build-artifact-selftest') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute web-build-artifact-selftest
+      - name: Execute Gate websocket-route-inventory
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'websocket-route-inventory') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute websocket-route-inventory
+      - name: Execute Gate workflow-conventions
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'workflow-conventions') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute workflow-conventions
+      - name: Execute Gate worktree-target-seed
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'worktree-target-seed') }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute worktree-target-seed
+      # END generated isolated Gate steps
+
+  atomic-receipts:
+    needs: [scope, gate]
+    if: ${{ !cancelled() && needs.scope.result == 'success' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Enforce complete matrix execution
+        env:
+          ATOMIC: ${{ needs.scope.outputs.atomic }}
+          HAS_GATES: ${{ needs.scope.outputs.has_gates }}
+          MATRIX_RESULT: ${{ needs.gate.result }}
+        run: |
+          case "$ATOMIC/$HAS_GATES/$MATRIX_RESULT" in
+            true/true/success|true/false/skipped|false/false/skipped) ;;
+            *) echo "::error::Missing or failed required Gate matrix"; exit 1 ;;
+          esac
+      - uses: actions/checkout@v4
+        if: needs.scope.outputs.atomic == 'true'
+        with:
+          ref: ${{ needs.scope.outputs.policy }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: needs.scope.outputs.atomic == 'true'
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        if: needs.scope.outputs.atomic == 'true'
+        with:
+          name: quality-impact-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality-plan
+      - name: Authenticate planned Gate jobs
+        if: needs.scope.outputs.atomic == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUALITY_PLAN_DIGEST: ${{ needs.scope.outputs.receipt_digest }}
+          QUALITY_HEAD: ${{ needs.scope.outputs.head }}
+          QUALITY_BASE: ${{ needs.scope.outputs.base }}
+          QUALITY_POLICY_SHA: ${{ needs.scope.outputs.policy }}
+        run: node scripts/ci/quality-atomic-receipts.mjs verify-matrix "$RUNNER_TEMP/quality-plan/quality-impact.json"
 
   instruction-check:
-    needs: scope
-    if: needs.scope.outputs.instruction == 'true'
+    needs: [scope, atomic-receipts]
+    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.instruction == 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        if: needs.scope.outputs.atomic == 'false'
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ needs.scope.outputs.head }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
+        if: needs.scope.outputs.atomic == 'false'
         with:
           node-version: '24'
       - name: Verify canonical repository instruction graph
-        run: ./gates/run instruction-contract
+        if: needs.scope.outputs.atomic == 'false'
+        env:
+          BOOTSTRAP_IDS: ${{ fromJSON(needs.scope.outputs.bootstrap)['instruction-check'][0] }}
+        run: |
+          read -ra ids <<< "$BOOTSTRAP_IDS"
+          ./gates/run "${ids[@]}"
+      - name: Confirm selected instruction Gate outcomes
+        if: needs.scope.outputs.atomic == 'true'
+        run: test "$RECEIPTS" = success
+        env:
+          RECEIPTS: ${{ needs.atomic-receipts.result }}
 
   workflow-check:
-    needs: scope
-    if: needs.scope.outputs.workflow == 'true'
+    needs: [scope, atomic-receipts]
+    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.workflow == 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -106,14 +691,26 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
+        if: needs.scope.outputs.atomic == 'false' || needs.scope.outputs.controller == 'true'
         with:
           node-version: '24'
+      - name: Confirm selected workflow Gate outcomes
+        if: needs.scope.outputs.atomic == 'true'
+        env:
+          RECEIPTS: ${{ needs.atomic-receipts.result }}
+        run: test "$RECEIPTS" = success
       - name: Validate workflow taxonomy and references
-        run: ./gates/run workflow-conventions
+        if: needs.scope.outputs.atomic == 'false'
+        env:
+          BOOTSTRAP_IDS: ${{ fromJSON(needs.scope.outputs.bootstrap)['workflow-check'][0] }}
+        run: |
+          read -ra ids <<< "$BOOTSTRAP_IDS"
+          ./gates/run "${ids[@]}"
       - name: Validate changed Actions YAML and expressions with pinned actionlint
+        if: needs.scope.outputs.actionlint == 'true'
         shell: bash
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ needs.scope.outputs.base }}
           TARGET_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
           set -euo pipefail
@@ -121,10 +718,9 @@ jobs:
           # The source diff, not an arbitrary user-provided path, selects the
           # affected workflows. Existing unrelated workflow lint debt is not
           # silently turned into a new cross-repository deployment blocker.
-          mapfile -d '' -t changed < <(
-            git diff --no-renames --diff-filter=ACMR --name-only -z \
-              "$BASE_SHA" "$TARGET_SHA" -- '.github/workflows/'
-          )
+          git diff --no-renames --diff-filter=ACMR --name-only -z \
+            "$BASE_SHA" "$TARGET_SHA" -- '.github/workflows/' > "$RUNNER_TEMP/quality-workflows"
+          mapfile -d '' -t changed < "$RUNNER_TEMP/quality-workflows"
           workflows=()
           for file in "${changed[@]}"; do
             case "$file" in
@@ -144,6 +740,7 @@ jobs:
           tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP" actionlint
           "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes= "${workflows[@]}"
       - name: Validate trusted Controller and Store negative contracts
+        if: needs.scope.outputs.controller == 'true'
         run: |
           node scripts/lib/agent/orchestration/controller-dispatch-selftest.mjs
           node scripts/lib/agent/orchestration/dispatch-intent-selftest.mjs
@@ -153,37 +750,52 @@ jobs:
           node scripts/lib/agent/orchestration/controller-request-selftest.mjs
           node scripts/lib/agent/orchestration/controller-bug-dispatch-selftest.mjs
   rust-check:
-    needs: scope
-    if: needs.scope.outputs.rust == 'true'
+    needs: [scope, atomic-receipts]
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.atomic-receipts.result != 'success' || needs.scope.outputs.rust == 'true') }}
     runs-on: ubuntu-24.04
     steps:
+      - name: Confirm selected Rust Gate outcomes
+        run: test "$SCOPE/$RECEIPTS" = success/success
+        env:
+          SCOPE: ${{ needs.scope.result }}
+          RECEIPTS: ${{ needs.atomic-receipts.result }}
       - uses: actions/checkout@v4
+        if: needs.scope.outputs.atomic == 'false' || needs.scope.outputs.ws_baseline == 'true'
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@v1
+        if: needs.scope.outputs.atomic == 'false' || needs.scope.outputs.ws_baseline == 'true'
         with: { cache-workspaces: ".", cache-all-crates: "true" }
       - uses: taiki-e/install-action@v2
+        if: needs.scope.outputs.atomic == 'false'
         with:
           tool: just@1.58.0
           fallback: none
-      - run: jq --version
-      - uses: actions/cache@v4
+      - uses: taiki-e/install-action@v2
+        if: needs.scope.outputs.atomic == 'false'
         with:
-          path: ~/.cargo/bin/cargo-llvm-cov
-          key: cargo-llvm-cov-v1
-      - run: which cargo-llvm-cov || cargo install cargo-llvm-cov
+          tool: cargo-llvm-cov
+          fallback: none
       - run: rustup component add llvm-tools-preview
+        if: needs.scope.outputs.atomic == 'false'
       - name: Verify Rust and Acceptance Gates
-        run: ./gates/run --suite quality-rust
+        if: needs.scope.outputs.atomic == 'false'
+        env:
+          BOOTSTRAP_IDS: ${{ fromJSON(needs.scope.outputs.bootstrap)['rust-check'][0] }}
+        run: |
+          read -ra ids <<< "$BOOTSTRAP_IDS"
+          ./gates/run "${ids[@]}"
       # #4437 SC-03: the baseline report must be durably bound to this exact
       # head. The gate output is intentionally compact and the JSON would stay
       # in the gitignored target directory, so run the baseline explicitly and
       # publish both an artifact and the run summary the Acceptance reader can
       # cite.
       - name: Capture the WS runtime baseline for this exact head
+        if: needs.scope.outputs.ws_baseline == 'true'
         run: cargo test -p nession-runtime --test ws_runtime_baseline --locked -- --nocapture
       - name: Publish the WS runtime baseline artifact
+        if: needs.scope.outputs.ws_baseline == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: ws-runtime-baseline-${{ github.event.pull_request.head.sha || github.sha }}
@@ -191,6 +803,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: Record the WS runtime baseline in the run summary
+        if: needs.scope.outputs.ws_baseline == 'true'
         run: |
           {
             echo '### WebSocket runtime baseline'
@@ -261,11 +874,17 @@ jobs:
           retention-days: 14
 
   tooling-check:
-    needs: scope
-    if: needs.scope.outputs.tooling == 'true'
+    needs: [scope, atomic-receipts]
+    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.tooling == 'true' }}
     runs-on: ubuntu-24.04
     steps:
+      - name: Confirm selected tooling Gate outcomes
+        if: needs.scope.outputs.atomic == 'true'
+        run: test "$RECEIPTS" = success
+        env:
+          RECEIPTS: ${{ needs.atomic-receipts.result }}
       - uses: actions/checkout@v4
+        if: needs.scope.outputs.atomic == 'false' || needs.scope.outputs.analytics == 'true'
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           # The Test Runtime inventory merge-head contract proves a two-parent
@@ -274,74 +893,133 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
+        if: needs.scope.outputs.atomic == 'false' || needs.scope.outputs.analytics == 'true'
         with:
           node-version: '24'
       - uses: taiki-e/install-action@v2
+        if: needs.scope.outputs.atomic == 'false'
         with:
           tool: just@1.58.0
           fallback: none
       - name: Verify repository tooling Gates
-        run: ./gates/run --suite quality-tooling
+        if: needs.scope.outputs.atomic == 'false'
+        env:
+          BOOTSTRAP_IDS: ${{ fromJSON(needs.scope.outputs.bootstrap)['tooling-check'][0] }}
+        run: |
+          read -ra ids <<< "$BOOTSTRAP_IDS"
+          ./gates/run "${ids[@]}"
+      - name: Verify locked native repository analytics grammars
+        if: needs.scope.outputs.analytics == 'true' && hashFiles('scripts/repository-analytics/parser-deps/package-lock.json') != ''
+        run: |
+          npm ci --ignore-scripts --prefix scripts/repository-analytics/parser-deps
+          node --test scripts/repository-analytics/native-parser-check.mjs
+      - name: Compare real repository revision with independent LOC tools
+        if: needs.scope.outputs.analytics == 'true' && hashFiles('scripts/repository-analytics/verify-real.mjs') != ''
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/repository-analytics-tools"
+          mkdir -p "$tools"
+          curl --fail --silent --show-error --location --retry 3 \
+            https://raw.githubusercontent.com/AlDanial/cloc/465ed6d12883781f59c6e6e34b3c458f7b83a2b1/cloc \
+            -o "$tools/cloc"
+          [[ "$(git hash-object "$tools/cloc")" == 3c730cffaaf7f279efc4e94a6b13c7b93e8eb5b7 ]]
+          chmod 755 "$tools/cloc"
+          GOBIN="$tools" GOSUMDB=sum.golang.org GOTOOLCHAIN=auto go install github.com/boyter/scc/v3@v3.5.0
+          git fetch --no-tags origin refs/heads/main
+          main_sha="$(git rev-parse FETCH_HEAD)"
+          # Closed days are derived from the analyzed SHA, never the workflow
+          # clock: the committer day in the records timezone minus one/two.
+          day="$(TZ=Asia/Shanghai git show -s --format=%cd --date=format:%Y-%m-%d "$main_sha")"
+          to="$(date -u -d "$day -1 day" +%F)"
+          from="$(date -u -d "$day -2 days" +%F)"
+          node scripts/repository-analytics/verify-real.mjs "$GITHUB_WORKSPACE" "$main_sha" \
+            "$GITHUB_WORKSPACE/scripts/repository-analytics/parser-deps" "$tools/scc" "$tools/cloc" \
+            "$from" "$to" "$RUNNER_TEMP/repository-analytics-verification.json"
+      - name: Preserve independent repository analytics verification
+        if: needs.scope.outputs.analytics == 'true' && hashFiles('scripts/repository-analytics/verify-real.mjs') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: repository-analytics-verification
+          path: ${{ runner.temp }}/repository-analytics-verification.json
+          if-no-files-found: error
+          retention-days: 14
 
   web-tests:
-    needs: scope
-    if: needs.scope.outputs.web == 'true'
+    needs: [scope, atomic-receipts]
+    if: ${{ !cancelled() && needs.scope.result == 'success' && needs.atomic-receipts.result == 'success' && needs.scope.outputs.web == 'true' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+        if: needs.scope.outputs.atomic == 'false'
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          ref: ${{ needs.scope.outputs.head }}
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
+        if: needs.scope.outputs.atomic == 'false'
         with:
           node-version: '24'
-          cache: 'npm'
-          cache-dependency-path: web/package-lock.json
       - uses: taiki-e/install-action@v2
+        if: needs.scope.outputs.atomic == 'false'
         with:
           tool: just@1.58.0
           fallback: none
       - run: cd web && npm ci
+        if: needs.scope.outputs.atomic == 'false'
       - name: Verify Web and design Gates
-        run: ./gates/run design-system-full web-eslint web-typecheck web-test-unit web-test-integration
+        if: needs.scope.outputs.atomic == 'false'
+        env:
+          BOOTSTRAP_IDS: ${{ fromJSON(needs.scope.outputs.bootstrap)['web-tests'][0] }}
+        run: |
+          read -ra ids <<< "$BOOTSTRAP_IDS"
+          ./gates/run "${ids[@]}"
       - name: Verify negative fixtures and Acceptance harness contracts
-        run: ./gates/run design-token-boundary-selftest pre-push-diff-base-selftest acceptance-executor-selftest acceptance-agent-selftest
+        if: needs.scope.outputs.atomic == 'false'
+        env:
+          BOOTSTRAP_IDS: ${{ fromJSON(needs.scope.outputs.bootstrap)['web-tests'][1] }}
+        run: |
+          read -ra ids <<< "$BOOTSTRAP_IDS"
+          ./gates/run "${ids[@]}"
       - name: Verify Web artifact integrity and negative fixtures
-        run: ./gates/run web-build-artifact-selftest
+        if: needs.scope.outputs.atomic == 'false'
+        env:
+          BOOTSTRAP_IDS: ${{ fromJSON(needs.scope.outputs.bootstrap)['web-tests'][2] }}
+        run: |
+          read -ra ids <<< "$BOOTSTRAP_IDS"
+          ./gates/run "${ids[@]}"
+      - name: Confirm selected Web Gate outcomes
+        if: needs.scope.outputs.atomic == 'true'
+        run: test "$RECEIPTS" = success
+        env:
+          RECEIPTS: ${{ needs.atomic-receipts.result }}
 
-  # Keep the original required status context, without serializing Tooling and
-  # Web execution. A missing/skipped/failed required upstream job is a failure.
   web-check:
-    needs: [scope, tooling-check, web-tests]
+    needs: [scope, atomic-receipts, tooling-check, web-tests, rust-check, workflow-check, instruction-check, native-macos-check]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
       - name: Enforce applicable Quality results at the stable check name
         env:
-          SCOPE_RESULT: ${{ needs.scope.result }}
-          TOOLING_REQUIRED: ${{ needs.scope.outputs.tooling }}
-          WEB_REQUIRED: ${{ needs.scope.outputs.web }}
-          TOOLING_RESULT: ${{ needs.tooling-check.result }}
-          WEB_RESULT: ${{ needs.web-tests.result }}
-        shell: bash
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          set -euo pipefail
-          if [[ "$SCOPE_RESULT" != 'success' ]]; then exit 1; fi
-          if [[ "$TOOLING_REQUIRED" == 'true' && "$TOOLING_RESULT" != 'success' ]]; then exit 1; fi
-          if [[ "$WEB_REQUIRED" == 'true' && "$WEB_RESULT" != 'success' ]]; then exit 1; fi
-          if [[ "$TOOLING_REQUIRED" != 'true' && "$TOOLING_REQUIRED" != 'false' ]]; then exit 1; fi
-          if [[ "$WEB_REQUIRED" != 'true' && "$WEB_REQUIRED" != 'false' ]]; then exit 1; fi
-          if [[ "$TOOLING_REQUIRED" == 'false' && "$WEB_REQUIRED" == 'false' ]]; then
-            echo 'Not Applicable: no Web or Tooling source changed (scope proven)'
-          else
-            echo 'Required independent Quality Gate suites passed'
-          fi
+          node --input-type=module -e '
+            import assert from "node:assert/strict";
+            const needs=JSON.parse(process.env.NEEDS);
+            assert.equal(needs.scope.result,"success","missing source scope");
+            assert.equal(needs["atomic-receipts"].result,"success","Gate receipts failed");
+            const jobs={tooling:"tooling-check",web:"web-tests",rust:"rust-check",workflow:"workflow-check",instruction:"instruction-check",native:"native-macos-check"};
+            for (const [flag,job] of Object.entries(jobs)){
+              const required=needs.scope.outputs[flag];
+              assert.ok(["true","false"].includes(required),"missing applicability for "+job);
+              assert.equal(needs[job].result,required==="true"?"success":"skipped","wrong result for "+job);
+            }
+          '
 
   # Dist is only transport. The exact-SHA main artifact must not be published
   # until BOTH applicable Web and Tooling Gate families have succeeded.
   web-dist:
     needs: [scope, web-check]
-    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.scope.outputs.web == 'true' && needs.web-check.result == 'success' }}
+    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.scope.outputs.web == 'true' && needs.web-check.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4

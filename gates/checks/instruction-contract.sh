@@ -11,6 +11,20 @@ GATE_SUCCESS='repository instructions preserve canonical ownership, compatibilit
 GATE_FAILURE='the repository instruction graph violates its ownership, compatibility, metadata, or context-budget contract'
 GATE_REPAIR='restore the canonical AGENTS/CLAUDE/Skill layout or move oversized guidance to scoped owners/docs/references'
 GATE_OWNER='scripts/instruction-contract.mjs + docs/engineering/instruction-architecture.md'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=(
+  'docs/engineering/instruction-architecture.md'
+  'scripts/instruction-contract.mjs'
+  'scripts/instruction-contract.test.mjs'
+  '**/AGENTS.md'
+  '**/CLAUDE.md'
+  '.agents/**'
+  '.claude/skills/**'
+  '.githooks/**'
+  'docs/engineering/instruction-*.md'
+  'gates/suites/**'
+)
+GATE_REQUIRES=('git' 'node')
 
 gate_check() {
   gate_require_command node "Install Node.js and rerun the gate." || return $?

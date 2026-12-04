@@ -37,6 +37,7 @@ function setup(): {
   terminal: Terminal;
   controller: TerminalInteractionController;
   sent: string[];
+  pressKey: (event: KeyboardEvent) => boolean;
   unbind: () => void;
 } {
   const el = document.createElement('div');
@@ -46,6 +47,7 @@ function setup(): {
   open.push(terminal);
 
   const sent: string[] = [];
+  let keyHandler: ((event: KeyboardEvent) => boolean) | null = null;
   // The interaction owner consumes the emulator port, not xterm (#2581). A
   // real Terminal is wired behind it here so the onData/input/paste/mode
   // behaviour under test is still xterm's.
@@ -54,12 +56,21 @@ function setup(): {
     paste: (text: string) => terminal.paste(text),
     readModes: () => ({ applicationCursorKeysMode: terminal.modes.applicationCursorKeysMode }),
     onData: (listener: (data: string) => void) => terminal.onData(listener),
+    attachKeyEventHandler: (handler: (event: KeyboardEvent) => boolean) => {
+      keyHandler = handler;
+    },
   };
   const controller = new TerminalInteractionController(port, (data) => {
     sent.push(data);
   });
   const unbind = controller.bindXtermOnData();
-  return { terminal, controller, sent, unbind };
+  const pressKey = (event: KeyboardEvent) => {
+    if (!keyHandler) {
+      throw new Error('the interaction layer installed no key guard');
+    }
+    return keyHandler(event);
+  };
+  return { terminal, controller, sent, pressKey, unbind };
 }
 
 /** Resolve once xterm has parsed the write, so mode changes are in effect. */
@@ -283,6 +294,119 @@ describe('TerminalInteractionController — terminal mode transitions', () => {
 
     expect(sent).toEqual(['\x03', '\x04']);
     unbind();
+  });
+});
+
+describe('TerminalInteractionController — interactive Ctrl+D policy (#4872)', () => {
+  type KeyEventInit = KeyboardEventInit & { keyCode?: number };
+
+  function keyEvent(init: KeyEventInit): KeyboardEvent {
+    const { keyCode = 0, ...rest } = init;
+    const event = new KeyboardEvent('keydown', {
+      bubbles: true,
+      cancelable: true,
+      ...rest,
+    });
+    // KeyboardEventInit has no keyCode, and xterm's encoder is keyCode-driven.
+    Object.defineProperty(event, 'keyCode', { value: keyCode });
+    return event;
+  }
+
+  function ctrlD(init: KeyEventInit = {}): KeyboardEvent {
+    return keyEvent({ key: 'd', keyCode: 68, ctrlKey: true, ...init });
+  }
+
+  it('consumes a physical Ctrl+D before encoding, including repeats', () => {
+    const { pressKey, sent, unbind } = setup();
+
+    const first = ctrlD();
+    expect(pressKey(first)).toBe(false);
+    expect(first.defaultPrevented).toBe(true);
+
+    const repeat = ctrlD({ repeat: true });
+    expect(pressKey(repeat)).toBe(false);
+    expect(repeat.defaultPrevented).toBe(true);
+
+    expect(pressKey(ctrlD())).toBe(false);
+
+    // Shift+Ctrl+D is the same physical shortcut. xterm would not encode it as
+    // 0x04, but the guard still consumes it so it cannot fall through to the
+    // browser's own handler.
+    const shifted = ctrlD({ shiftKey: true });
+    expect(pressKey(shifted)).toBe(false);
+    expect(shifted.defaultPrevented).toBe(true);
+
+    expect(sent).toEqual([]);
+    unbind();
+  });
+
+  it('matches the keyCode xterm encodes, not the layout character', () => {
+    // xterm encodes Ctrl+letter from keyCode 65..90, so keyCode 68 yields 0x04
+    // on every keyboard layout. On a non-Latin layout the D key reports a
+    // different `key`; the guard must still consume it or the accidental-EOF
+    // path stays open for those users.
+    const { pressKey, sent, unbind } = setup();
+
+    const cyrillic = keyEvent({ key: 'в', keyCode: 68, ctrlKey: true });
+    expect(pressKey(cyrillic)).toBe(false);
+    expect(cyrillic.defaultPrevented).toBe(true);
+
+    // Conversely, a layout that produces 'd' from a key whose keyCode is not
+    // 68 does not encode 0x04 (keyCode 72 encodes 0x08); consuming it would
+    // change another control's bytes, so the guard must leave it alone.
+    const otherKeyCode = keyEvent({ key: 'd', keyCode: 72, ctrlKey: true });
+    expect(pressKey(otherKeyCode)).toBe(true);
+    expect(otherKeyCode.defaultPrevented).toBe(false);
+
+    expect(sent).toEqual([]);
+    unbind();
+  });
+
+  it('consumes the capsule Ctrl+D chord, including repeated taps', () => {
+    const { controller, sent, unbind } = setup();
+
+    controller.sendChord('ctrl', 'D');
+    controller.sendChord('ctrl', 'D');
+    controller.sendChord('ctrl', 'D');
+    expect(sent).toEqual([]);
+
+    // The same encoder still sends every other chord.
+    controller.sendChord('ctrl', 'C');
+    controller.sendChord('ctrl', 'L');
+    expect(sent).toEqual(['\x03', '\x0c']);
+    unbind();
+  });
+
+  it('leaves Ctrl+C, Ctrl+L, Alt+D, Meta+D and plain D untouched', () => {
+    const { pressKey, unbind } = setup();
+
+    for (const event of [
+      keyEvent({ key: 'c', ctrlKey: true }),
+      keyEvent({ key: 'l', ctrlKey: true }),
+      keyEvent({ key: 'd', altKey: true }),
+      keyEvent({ key: 'd', metaKey: true }),
+      keyEvent({ key: 'd' }),
+      keyEvent({ key: 'D', shiftKey: true }),
+    ]) {
+      expect(pressKey(event)).toBe(true);
+      expect(event.defaultPrevented).toBe(false);
+    }
+    unbind();
+  });
+
+  it('keeps literal 0x04 on paste, committed text and raw byte paths', () => {
+    const { controller, sent, unbind } = setup();
+
+    controller.paste('\x04');
+    controller.sendText('\x04');
+    controller.sendPtyBytes('\x04');
+
+    expect(sent).toEqual(['\x04', '\x04', '\x04']);
+    unbind();
+  });
+
+  it('keeps the Ctrl+D byte encoder for callers that own raw semantics', () => {
+    expect(encodeTerminalChord('ctrl', 'D')).toBe('\x04');
   });
 });
 

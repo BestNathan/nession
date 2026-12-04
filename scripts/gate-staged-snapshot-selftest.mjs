@@ -38,7 +38,8 @@ function fixture() {
   fs.mkdirSync(repo);
   const copies = [
     '.githooks/pre-commit', 'gates/route', 'gates/run',
-    'gates/run-staged-index', 'gates/lib/common.sh',
+    'gates/run-staged-index', 'gates/lib/common.sh', 'gates/lib/hook-impact.mjs',
+    'gates/lib/impact.mjs', 'gates/lib/catalog.mjs',
     'gates/checks/dev-workspace-commit.sh',
     'gates/checks/rust-format.sh', 'gates/checks/web-eslint.sh',
     'scripts/check-dev-workspace.sh',
@@ -54,6 +55,8 @@ function fixture() {
   write(repo, 'web/src/Owner.tsx', 'export const clean = true;\n');
   write(repo, 'web/package.json', '{"name":"staged-snapshot-fixture","private":true}\n');
   write(repo, 'README.md', 'Gate snapshot fixture\n');
+  // Archive exports may omit this real source. A commit still contains it.
+  write(repo, '.gitattributes', 'crates/demo/src/lib.rs export-ignore\n');
 
   git(repo, 'init', '-q', '-b', 'main');
   git(repo, 'config', 'user.email', 'fixture@example.invalid');

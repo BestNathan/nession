@@ -11,6 +11,9 @@ GATE_SUCCESS='commit is running from an allowed linked development worktree'
 GATE_FAILURE='the current checkout violates the repository commit workspace policy'
 GATE_REPAIR='refresh the root main checkout and commit from a linked feat/fix/chore/docs worktree'
 GATE_OWNER='scripts/check-dev-workspace.sh'
+GATE_MATCH_MODE='always'
+GATE_INPUTS=('scripts/check-dev-workspace.sh')
+GATE_REQUIRES=('git')
 
 gate_check() {
   gate_require_command git "Install git and rerun the gate." || return $?

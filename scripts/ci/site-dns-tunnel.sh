@@ -11,6 +11,8 @@ GOST_BIN="${RUNNER_TEMP:-/tmp}/gost"
 API_ALIAS=""
 API_SCHEME=""
 API_PORT=""
+# Fixed unprivileged job-local port; the remote port stays operator-selected.
+readonly LOCAL_PORT=18081
 LISTENER=""
 
 fail() { echo "::error::site-dns tunnel: $*" >&2; return 1; }
@@ -40,7 +42,7 @@ resolve_endpoint() {
   API_SCHEME="$scheme"
   API_ALIAS="$host"
   API_PORT="$port"
-  LISTENER="tcp://${API_ALIAS}:${API_PORT}/${API_ALIAS}:${API_PORT}"
+  LISTENER="tcp://${API_ALIAS}:${LOCAL_PORT}/${API_ALIAS}:${API_PORT}"
 }
 
 # HTTP is plaintext only on the reviewed LAN hop, never on an unencrypted
@@ -127,6 +129,42 @@ cleanup() {
   ((state == 0)) || return 1
   echo 'SITE_DNS_CLEANUP_V1 status=success owned_pid=stopped alias=removed scope=job'
 }
+# Only bounded categories are emitted; the raw GOST log can contain secrets.
+diagnose_tunnel() {
+  local pid="$1" born="$2" curl_status="$3" process=not_owned listener=absent hint=unknown
+  if owned_process "$pid" "$born" "$GOST_BIN" "$LISTENER"; then process=owned; fi
+  if ss -H -ltn 2>/dev/null | awk -v endpoint="${API_ALIAS}:${LOCAL_PORT}" '$4 == endpoint {found=1} END {exit !found}'; then
+    listener=present
+  fi
+  local log="$RUNNER_TEMP/gost-site.log"
+  if [[ -f "$log" ]]; then
+    if grep -Eqi 'bind: permission denied|address already in use|listen tcp.*bind' "$log"; then hint=local_bind
+    elif grep -Eqi 'websocket: bad handshake|tls:|x509:' "$log"; then hint=relay_handshake
+    elif grep -Eqi 'authentication failed|unauthorized|forbidden' "$log"; then hint=relay_auth
+    elif grep -Eqi 'no route to host|network is unreachable' "$log"; then hint=network_route
+    elif grep -Eqi 'connection refused' "$log"; then hint=connection_refused
+    elif grep -Eqi 'i/o timeout|context deadline exceeded' "$log"; then hint=timeout
+    fi
+  fi
+  [[ "$curl_status" =~ ^[0-9]{1,3}$ ]] || curl_status=unknown
+  echo "SITE_DNS_TUNNEL_DIAGNOSTIC_V1 process=$process listener=$listener curl_exit=$curl_status hint=$hint" >&2
+}
+
+# The credential-bearing client must use the exact job-owned tunnel, not a
+# separate direct route or ambient proxy. No arbitrary command is accepted.
+run_client() {
+  local mode="$1" pid born extra
+  case "$mode" in plan|verify|plan-delete|apply|reconcile|delete) ;; *) fail 'invalid LAN action'; return 1 ;; esac
+  resolve_endpoint || return 1
+  [[ -f "$RUNNER_TEMP/gost-site-alias-owned" && -f "$RUNNER_TEMP/gost-site.pid" ]] ||
+    { fail 'owned AdGuard tunnel markers unavailable'; return 1; }
+  read -r pid born extra < "$RUNNER_TEMP/gost-site.pid" || return 1
+  [[ -z "${extra:-}" ]] && owned_process "$pid" "$born" "$GOST_BIN" "$LISTENER" && alias_present ||
+    { fail 'owned AdGuard tunnel identity unavailable'; return 1; }
+  exec env -u HTTP_PROXY -u HTTPS_PROXY -u ALL_PROXY -u http_proxy -u https_proxy -u all_proxy -u NODE_USE_ENV_PROXY \
+    node "$(dirname "${BASH_SOURCE[0]}")/configure-adguard-dns.mjs" "$mode" --tunnel
+}
+
 start() {
   [[ -n "${GOST_RELAY_URL:-}" && -x "$GOST_BIN" ]] ||
     { fail 'trusted relay or GOST executable unavailable'; return 1; }
@@ -149,7 +187,7 @@ start() {
   : > "$RUNNER_TEMP/gost-site-alias-owned"
   nohup "$GOST_BIN" -L "$LISTENER" -F "$GOST_RELAY_URL" \
     > "$RUNNER_TEMP/gost-site.log" 2>&1 &
-  local pid="$!" born="" i
+  local pid="$!" born="" i curl_status=0
   for i in {1..10}; do
     born="$(ticks "$pid" || true)"
     [[ "$born" =~ ^[1-9][0-9]*$ ]] && break
@@ -163,20 +201,27 @@ start() {
     # credentials) proves the approved endpoint is reachable through the
     # owned tunnel. Actual API calls perform full TLS validation separately.
     if curl -ksS --noproxy '*' --max-time 2 --output /dev/null \
-      "${API_SCHEME}://${API_ALIAS}:${API_PORT}/control/status" 2>/dev/null; then
+      "${API_SCHEME}://${API_ALIAS}:${LOCAL_PORT}/control/status" 2>/dev/null; then
       owned_process "$pid" "$born" "$GOST_BIN" "$LISTENER" ||
         { fail 'tunnel readiness does not belong to the tracked GOST process'; return 1; }
       # This probes only loopback, never an unauthorized private LAN target.
-      if timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/${API_PORT}" \
+      if timeout 2 bash -c "exec 3<>/dev/tcp/127.0.0.1/${LOCAL_PORT}" \
           >/dev/null 2>&1; then
         fail 'listener accepts an unallowlisted local destination'
         return 1
       fi
       echo 'SITE_DNS_TUNNEL_V1 status=ready endpoint=adguard-only off_alias=denied'
       return 0
+    else
+      curl_status=$?
+    fi
+    if ! kill -0 "$pid" 2>/dev/null; then
+      diagnose_tunnel "$pid" "$born" "$curl_status"
+      fail 'owned GOST process exited before readiness'; return 1
     fi
     sleep 2
   done
+  diagnose_tunnel "$pid" "$born" "$curl_status"
   fail 'approved AdGuard endpoint tunnel unavailable (relay log suppressed)'
 }
 
@@ -190,10 +235,10 @@ self_test() {
   [[ "$API_ALIAS" == '192.168.2.53' && "$API_PORT" == '8443' && "$API_SCHEME" == https ]]
   ADGUARD_API_URL='https://192.168.2.53'
   resolve_endpoint
-  [[ "$API_PORT" == 443 && "$API_SCHEME" == https ]]
+  [[ "$API_PORT" == 443 && "$API_SCHEME" == https && "$LISTENER" == "tcp://192.168.2.53:18081/192.168.2.53:443" ]]
   ADGUARD_API_URL='http://192.168.2.53'
   resolve_endpoint
-  [[ "$API_PORT" == 80 && "$API_SCHEME" == http ]]
+  [[ "$API_PORT" == 80 && "$API_SCHEME" == http && "$LISTENER" == "tcp://192.168.2.53:18081/192.168.2.53:80" ]]
   GOST_RELAY_URL='relay+wss://fixture.invalid'
   validate_relay
   GOST_RELAY_URL='relay+ws://fixture.invalid'
@@ -316,6 +361,7 @@ case "${1:-}" in
     start
     trap - EXIT INT TERM HUP
     ;;
+  run) run_client "${2:-}" ;;
   cleanup)
     # A separate Actions step has a fresh shell: restore the endpoint before
     # using its PID/alias markers. Missing config before startup is harmless.
@@ -325,5 +371,5 @@ case "${1:-}" in
     cleanup
     ;;
   self-test) self_test ;;
-  *) fail 'usage: site-dns-tunnel.sh <start|cleanup|self-test>'; exit 1 ;;
+  *) fail 'usage: site-dns-tunnel.sh <start|run ACTION|cleanup|self-test>'; exit 1 ;;
 esac

@@ -47,7 +47,7 @@ export function normalizeClaudeUsage(envelope) {
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 export function buildClaudeCliArgs({
-  prompt, model, maxTurns, allowedTools, disallowedTools,
+  prompt, promptViaStdin = false, model, maxTurns, allowedTools, disallowedTools,
   sessionId = null, resumeSessionId = null, restricted = false, tools = null,
   jsonSchema = null, mcpConfig = null,
 }) {
@@ -56,7 +56,7 @@ export function buildClaudeCliArgs({
   const selected = sessionId ?? resumeSessionId;
   if (selected != null && !UUID.test(selected)) throw new Error('invalid Claude native session UUID');
   if (selected && !prompt) throw new Error('Claude native session requires a new prompt');
-  const args = ['-p', prompt, '--output-format', 'json', '--max-turns', String(maxTurns),
+  const args = ['-p', ...(promptViaStdin ? [] : [prompt]), '--output-format', 'json', '--max-turns', String(maxTurns),
     '--model', model, '--allowedTools', allowedTools, '--disallowedTools', disallowedTools];
   if (restricted) args.push('--restricted');
   if (jsonSchema !== null) {
@@ -92,14 +92,14 @@ export function buildClaudeCliArgs({
 }
 
 export function runClaudeCli({
-  prompt, model, maxTurns, allowedTools, disallowedTools, cwd, env,
+  prompt, promptViaStdin = false, model, maxTurns, allowedTools, disallowedTools, cwd, env,
   sessionId = null, resumeSessionId = null, configDir = null, restricted = false,
   tools = null, jsonSchema = null, mcpConfig = null, spawn = spawnSync,
 }) {
   if ((sessionId || resumeSessionId) && !configDir) {
     throw new Error('Durable Claude requires an isolated CLAUDE_CONFIG_DIR');
   }
-  const args = buildClaudeCliArgs({prompt,model,maxTurns,allowedTools,disallowedTools,
+  const args = buildClaudeCliArgs({prompt,promptViaStdin,model,maxTurns,allowedTools,disallowedTools,
     sessionId,resumeSessionId,restricted,tools,jsonSchema,mcpConfig});
   const cliEnv = {...process.env,...env,DISABLE_AUTOUPDATER:'1',
     ANTHROPIC_MODEL:model,ANTHROPIC_DEFAULT_SONNET_MODEL:model};
@@ -110,7 +110,7 @@ export function runClaudeCli({
       throw new Error('Claude native session persistence is disabled');
   }
   const proc = spawn('claude', args, {
-    cwd, encoding:'utf8', maxBuffer:20*1024*1024, env:cliEnv,
+    cwd, input:promptViaStdin ? prompt : undefined, encoding:'utf8', maxBuffer:20*1024*1024, env:cliEnv,
   });
   if (proc.error) throw proc.error;
   let parsed=null;

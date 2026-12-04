@@ -10,6 +10,14 @@ GATE_SUCCESS='selected E2E results cannot fake nonzero expect count from default
 GATE_FAILURE='missing or mismatched assertion evidence may be marked Pass'
 GATE_REPAIR='repair trusted reporter, classifier and collection negative fixtures'
 GATE_OWNER='scripts/issue-e2e-assertion-reporter.cjs + e2e/runner/selected-report.mjs'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=(
+  'e2e/runner/selected-report.mjs'
+  'scripts/issue-e2e-assertion-reporter-selftest.cjs'
+  'scripts/issue-e2e-assertion-reporter.cjs'
+  'scripts/issue-e2e-collect.mjs'
+)
+GATE_REQUIRES=('node')
 
 gate_check() {
   gate_require_command node "Install Node.js before running Issue E2E assertion evidence selftests." || return $?

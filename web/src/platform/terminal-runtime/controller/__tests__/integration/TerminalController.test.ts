@@ -2,6 +2,7 @@
 // web/src/terminal/controller/__tests__/TerminalController.test.ts
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { TerminalController } from '@/platform/terminal-runtime/controller/TerminalController';
+import { PendingInputQueue } from '@/platform/terminal-runtime/inputQueue';
 import type { TerminalSession } from '@/product/terminal/state/session';
 import type { TerminalTransport } from '@/platform/terminal-runtime/transport/TerminalTransport';
 import { CapsuleOcclusionScroll } from '@/platform/terminal-runtime/capsule/occlusionScroll';
@@ -44,6 +45,21 @@ function makeTransport(): MockTransport {
     onError: null,
     dispose: vi.fn<() => void>(),
   };
+}
+
+/**
+ * A transport whose outbound bytes are taken by the real sequenced-input queue
+ * (#1307). This is what "allocate an Input Sequence" means concretely: the
+ * first call gives the chunk position `seqStart = seqEnd = appliedThrough + 1`.
+ */
+function sequencedTransport(): { transport: MockTransport; queue: PendingInputQueue } {
+  const transport = makeTransport();
+  const queue = new PendingInputQueue({ maxChunks: 64, maxBytes: 4096, maxAgeMs: 60_000 });
+  queue.reconcile({ sessionName: 'sess', inputEpoch: 1 }, 0);
+  transport.send.mockImplementation((data: string) => {
+    queue.accept(data);
+  });
+  return { transport, queue };
 }
 
 function makeSession(overrides: Partial<TerminalSession> = {}): TerminalSession {
@@ -181,7 +197,9 @@ describe('TerminalController', () => {
     expect(transport.send).toHaveBeenCalledWith('ls -la');
   });
 
-  it('forwards Ctrl+D from xterm to the PTY (#1096)', () => {
+  it('forwards programmatic Ctrl+D bytes to the PTY (#4872 keeps raw semantics)', () => {
+    // The interactive chord is consumed before encoding (#4872); an explicit
+    // programmatic input still carries a literal byte to the PTY.
     const transport = makeTransport();
     const controller = new TerminalController(makeSession(), () => transport);
     controller.attach(host());
@@ -189,6 +207,67 @@ describe('TerminalController', () => {
     controller.terminal!.input('\x04');
 
     expect(transport.send).toHaveBeenCalledWith('\x04');
+  });
+
+  it('consumes a physical Ctrl+D before transport input and sequence allocation (#4872)', () => {
+    const { transport, queue } = sequencedTransport();
+    const controller = new TerminalController(makeSession(), () => transport);
+    controller.attach(host());
+    transport.send.mockClear();
+
+    const textarea = controller.terminal!.element?.querySelector('.xterm-helper-textarea');
+    expect(textarea).not.toBeNull();
+    // jsdom reports keyCode 0 unless it is supplied; xterm's keyboard evaluator
+    // is keyCode-driven, so without 68 a pre-fix build would encode nothing and
+    // these no-send/queue assertions could pass vacuously.
+    const ctrlDInit = {
+      key: 'd',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+      keyCode: 68,
+      which: 68,
+    } as KeyboardEventInit & { keyCode: number; which: number };
+    const event = new KeyboardEvent('keydown', ctrlDInit);
+    textarea!.dispatchEvent(event);
+    textarea!.dispatchEvent(new KeyboardEvent('keydown', {
+      ...ctrlDInit,
+      repeat: true,
+    }));
+
+    expect(event.defaultPrevented).toBe(true);
+    expect(transport.send).not.toHaveBeenCalled();
+    // No Input Sequence was allocated and no ACK/replay state moved: the
+    // queue is the owner of `seqStart`/`seqEnd` (#1307).
+    expect(queue.size).toBe(0);
+    expect(queue.appliedThrough).toBe(0);
+    expect(queue.lastDrop).toBeNull();
+    expect(queue.outboundFrame()).toBeNull();
+
+    // Positive control: the same queue does number the next real input.
+    controller.terminal!.input('x');
+    expect(queue.outboundFrame()).toEqual({ data: 'x', seqStart: 1, seqEnd: 1 });
+    controller.dispose();
+  });
+
+  it('does not allocate transport input for the capsule Ctrl+D chord (#4872)', () => {
+    const { transport, queue } = sequencedTransport();
+    const controller = new TerminalController(makeSession(), () => transport);
+    controller.attach(host());
+
+    controller.sendChord('ctrl', 'D');
+    controller.sendChord('ctrl', 'D');
+    controller.sendChord('ctrl', 'D');
+    expect(transport.send).not.toHaveBeenCalled();
+    expect(queue.size).toBe(0);
+    expect(queue.appliedThrough).toBe(0);
+    expect(queue.outboundFrame()).toBeNull();
+
+    // Every other chord still takes the single atomic, sequenced input path.
+    controller.sendChord('ctrl', 'C');
+    expect(transport.send).toHaveBeenCalledWith('\x03');
+    expect(queue.outboundFrame()).toEqual({ data: '\x03', seqStart: 1, seqEnd: 1 });
+    controller.dispose();
   });
 
   it('sends one keystroke exactly once after a detach and re-attach (#1096)', () => {
@@ -246,7 +325,7 @@ describe('TerminalController', () => {
     controller.dispose();
   });
 
-  it('forwards toolbar Ctrl+D (send("\\x04")) to the PTY (#1096)', () => {
+  it('forwards raw programmatic Ctrl+D (send("\\x04")) to the PTY (#4872 keeps raw semantics)', () => {
     const transport = makeTransport();
     const controller = new TerminalController(makeSession(), () => transport);
     controller.attach(host());

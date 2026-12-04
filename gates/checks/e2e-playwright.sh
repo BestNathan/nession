@@ -11,6 +11,17 @@ GATE_SUCCESS='the full Nession Playwright E2E suite passes'
 GATE_FAILURE='one or more browser E2E scenarios failed'
 GATE_REPAIR='inspect e2e/playwright-report and test-results, fix the failing runtime/UI behavior, and rerun the gate'
 GATE_OWNER='e2e/ Playwright suite + runtime surfaces'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=(
+  '.github/workflows/e2e-tests.yml'
+  'gates/run'
+  'e2e/**'
+  'crates/**'
+  'web/**'
+  'design/**'
+  'skills/**'
+)
+GATE_REQUIRES=('browser' 'cargo' 'e2e-deps' 'node' 'npm' 'tmux')
 
 gate_check() {
   gate_require_command cargo "Install the repository Rust toolchain and rerun the gate." || return $?

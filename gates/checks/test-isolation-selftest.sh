@@ -11,6 +11,16 @@ GATE_SUCCESS='the test-isolation checker detects all known violation fixtures'
 GATE_FAILURE='the test-isolation checker stopped catching a violation it claims to prevent'
 GATE_REPAIR='fix the checker or fixture without weakening the isolation rule'
 GATE_OWNER='scripts/check-test-isolation.sh + scripts/check-test-isolation-selftest.sh'
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=(
+  'crates/**'
+  'scripts/**'
+  'e2e/**'
+  '.github/**'
+  'web/src/**'
+  'docs/engineering/test-runtime-inventory.json'
+)
+GATE_REQUIRES=('git' 'node')
 
 gate_check() {
   gate_require_path './scripts/check-test-isolation-selftest.sh' 'Restore ./scripts/check-test-isolation-selftest.sh.' || return $?

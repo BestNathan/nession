@@ -309,10 +309,11 @@ test.describe('Terminal I/O', () => {
     await expectPtySize(page, after.cols, after.rows);
   });
 
-  test('Ctrl+D reaches the PTY instead of disconnecting (#1096 criterion 1)', async ({ page }, testInfo) => {
-    // The byte the product used to steal: Nession read `0x04` as its own
-    // disconnect. Criterion 1 says the byte must reach the application and
-    // disconnect must be an explicit action.
+  test('literal 0x04 on the programmatic input path still reaches the PTY (#1096 criterion 1, #4872 SC-03)', async ({ page }, testInfo) => {
+    // The byte #1096 said the product must never steal. `sendRawToTerminal`
+    // calls xterm's explicit input API — the programmatic/raw path — which the
+    // interactive Ctrl+D policy deliberately does not filter (#4872). The
+    // physical and capsule chords are covered by the #4872 tests below.
     //
     // The observation is EOF. `cat -v` reading a tty exits when it sees `^D`
     // with nothing pending — so if the byte arrives, the probe ends and the
@@ -336,6 +337,196 @@ test.describe('Terminal I/O', () => {
       .poll(async () => lastNonEmptyLine(page), { timeout: 15_000 })
       .toMatch(/runner:\S*\$/);
   });
+
+  /**
+   * #4872 SC-01. The interactive chord is produced the way each client surface
+   * produces it: a real keydown for Web desktop, the Terminal Keys capsule
+   * chord for the App/mobile surface. Both must allocate no terminal input
+   * frame and leave the same live Session incarnation attached.
+   */
+  type InteractiveCtrlDSurface = 'physical' | 'capsule';
+
+  /** Record every string frame this page sends, across every WebSocket. */
+  async function recordSentFrames(page: import('@playwright/test').Page): Promise<void> {
+    await page.evaluate(() => {
+      const holder = window as typeof window & { __e2e4872Sent?: string[] };
+      holder.__e2e4872Sent = [];
+      const originalSend = WebSocket.prototype.send;
+      WebSocket.prototype.send = function (
+        this: WebSocket,
+        data: string | ArrayBufferLike | Blob | ArrayBufferView,
+      ): void {
+        if (typeof data === 'string') {
+          holder.__e2e4872Sent!.push(data);
+        }
+        originalSend.call(this, data);
+      };
+    });
+  }
+
+  async function sentFrames(page: import('@playwright/test').Page): Promise<string[]> {
+    return page.evaluate(() => (
+      window as typeof window & { __e2e4872Sent?: string[] }
+    ).__e2e4872Sent ?? []);
+  }
+
+  type RecordedKeydown = {
+    key: string;
+    ctrlKey: boolean;
+    shiftKey: boolean;
+    altKey: boolean;
+    metaKey: boolean;
+    defaultPrevented: boolean;
+  };
+
+  /**
+   * Record keydown events after the page's own handlers have run. A forwarded
+   * Ctrl+D is encoded by xterm, which calls `preventDefault`+`stopPropagation`
+   * (xterm's `cancel`), so it never reaches this bubble listener at all. A
+   * consumed Ctrl+D reaches it with `defaultPrevented === true`. This makes
+   * delivery observable instead of inferring it from "no frame was sent".
+   */
+  async function recordKeydowns(page: import('@playwright/test').Page): Promise<void> {
+    await page.evaluate(() => {
+      const holder = window as typeof window & { __e2e4872Keydowns?: RecordedKeydown[] };
+      holder.__e2e4872Keydowns = [];
+      window.addEventListener('keydown', (event) => {
+        holder.__e2e4872Keydowns!.push({
+          key: event.key,
+          ctrlKey: event.ctrlKey,
+          shiftKey: event.shiftKey,
+          altKey: event.altKey,
+          metaKey: event.metaKey,
+          defaultPrevented: event.defaultPrevented,
+        });
+      });
+    });
+  }
+
+  async function recordedKeydowns(page: import('@playwright/test').Page): Promise<RecordedKeydown[]> {
+    return page.evaluate(() => (
+      window as typeof window & { __e2e4872Keydowns?: RecordedKeydown[] }
+    ).__e2e4872Keydowns ?? []);
+  }
+
+  /** Decode every `agent.terminal.input` frame the page sent. */
+  function terminalInputBytes(frames: readonly string[]): Buffer[] {
+    const inputs: Buffer[] = [];
+    for (const raw of frames) {
+      let message: { msg_type?: unknown; payload?: { data?: unknown } };
+      try {
+        message = JSON.parse(raw);
+      } catch {
+        continue;
+      }
+      if (message.msg_type !== 'agent.terminal.input') {
+        continue;
+      }
+      const data = message.payload?.data;
+      if (typeof data === 'string') {
+        inputs.push(Buffer.from(data, 'base64'));
+      }
+    }
+    return inputs;
+  }
+
+  /** The tmux Session/pane the browser is attached to. */
+  function sessionIdentity(sessionName: string): string {
+    return execFileSync(
+      'tmux',
+      [
+        '-S', E2E_TMUX_SOCKET,
+        'display-message', '-p',
+        '-t', `=${sessionName}:`,
+        '#{session_id}:#{pane_pid}',
+      ],
+      { encoding: 'utf8' },
+    ).trim();
+  }
+
+  async function expectInteractiveCtrlDConsumed(
+    page: import('@playwright/test').Page,
+    sessionName: string,
+    surface: InteractiveCtrlDSurface,
+  ): Promise<void> {
+    await waitForInteractiveShell(page);
+    await recordSentFrames(page);
+    await recordKeydowns(page);
+    const identityBefore = sessionIdentity(sessionName);
+
+    if (surface === 'physical') {
+      const textarea = page.locator('.xterm-helper-textarea');
+      await textarea.focus();
+      await expect(textarea).toBeFocused();
+      for (let press = 0; press < 3; press += 1) {
+        await page.keyboard.press('Control+d');
+      }
+      // The three physical Ctrl+D keydowns must reach this page and be
+      // consumed. A pre-fix build lets xterm encode and cancel them, so the
+      // bubble recorder would see none.
+      const chordKeydowns = (await recordedKeydowns(page)).filter(
+        (event) => event.key.toLowerCase() === 'd' && event.ctrlKey &&
+          !event.altKey && !event.metaKey,
+      );
+      expect(chordKeydowns).toHaveLength(3);
+      for (const keydown of chordKeydowns) {
+        expect(keydown.defaultPrevented).toBe(true);
+      }
+    } else {
+      await openCapsuleCapability(page, 'terminal-keys');
+      // Positive control: a non-consumed chord from the same projection sends
+      // its byte. Without this, a no-op click that never reached sendChord
+      // would also produce "no Ctrl+D frame".
+      await page.getByTestId('terminal-modifier-ctrl').click();
+      await page.getByTestId('chord-letter-C').click();
+      await expect
+        .poll(async () => terminalInputBytes(await sentFrames(page))
+          .some((bytes) => bytes.includes(0x03)), { timeout: 5_000 })
+        .toBe(true);
+      for (let press = 0; press < 3; press += 1) {
+        await page.getByTestId('terminal-modifier-ctrl').click();
+        await page.getByTestId('chord-letter-D').click();
+      }
+    }
+
+    // A wrongly forwarded 0x04 ends the shell at its empty prompt, so give the
+    // byte time to produce that observable outcome before asserting continuity.
+    await page.waitForTimeout(1_000);
+    expect(sessionIdentity(sessionName)).toBe(identityBefore);
+
+    // The same incarnation is still attached and runs ordinary input. The
+    // executed output is the exact marker; the echoed command is not.
+    await submitTerminalCommand(page, "printf 'CTRLD-4872-%s\\n' OK");
+    await expect
+      .poll(async () => readTerminalBuffer(page), { timeout: 15_000 })
+      .toContain('CTRLD-4872-OK');
+
+    const inputs = terminalInputBytes(await sentFrames(page));
+    // Positive control: the recorder observes this client's terminal input at
+    // all, so an empty list cannot pass for "no Ctrl+D frame".
+    expect(inputs.length).toBeGreaterThan(0);
+    for (const frame of inputs) {
+      expect(frame.includes(0x04)).toBe(false);
+    }
+  }
+
+  for (const mode of ['Relay', 'P2P'] as const) {
+    test(`desktop physical Ctrl+D is consumed on ${mode} (#4872 SC-01)`, async ({ page }, testInfo) => {
+      test.skip(!process.env.CI, 'real Server/Agent/tmux stack runs in CI only');
+      const sessionName = `e2e-ctrld-desktop-${mode.toLowerCase()}-${testInfo.retry}`;
+      await createSession(page, sessionName);
+      await attachToSession(page, sessionName, mode);
+      await expectInteractiveCtrlDConsumed(page, sessionName, 'physical');
+    });
+
+    test(`capsule Ctrl+D repeats are consumed on ${mode} (#4872 SC-01)`, async ({ page }, testInfo) => {
+      test.skip(!process.env.CI, 'real Server/Agent/tmux stack runs in CI only');
+      const sessionName = `e2e-ctrld-capsule-${mode.toLowerCase()}-${testInfo.retry}`;
+      await createSession(page, sessionName);
+      await attachToSession(page, sessionName, mode);
+      await expectInteractiveCtrlDConsumed(page, sessionName, 'capsule');
+    });
+  }
 
   test('committed non-ASCII text reaches the PTY (#1096 criterion 11)', async ({ page }, testInfo) => {
     // Criterion 11's second half. The first half — that composition sends only

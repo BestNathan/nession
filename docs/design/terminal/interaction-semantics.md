@@ -5,7 +5,11 @@
 
 One **TerminalInteractionController** owns PTY-bound bytes: keyboard (via xterm `onData`), semantic special keys (via xterm helper keyboard events), paste (`terminal.paste`), and committed IME text (`terminal.input`). UI adapters must not embed VT escape tables.
 
-**Control bytes are data.** Every byte a terminal interaction produces reaches the PTY unchanged — `Ctrl+D` (`0x04`) included, which Nession used to read as its own disconnect. Disconnect is an explicit product action and never inferred from a byte.
+**Control bytes are data on every data path.** Every byte a data-producing interaction supplies — xterm `onData`, paste, committed IME text, terminal replies, and the explicit programmatic input API — reaches the PTY unchanged, `0x04` included. Nession never infers disconnect from a byte it receives.
+
+**The interactive Ctrl+D chord is client intent, not data (#4872).** Plain Control+D pressed on an interactive client surface — the Web desktop keyboard, the App/mobile Terminal Keys capsule chord, and the native CLI key event — is consumed by that client before an encoder, Input Sequence allocation, or transport frame exists. It never reaches the PTY, so the accidental-EOF path that could end a one-pane Session is closed; key repeats are the same intent and are consumed the same way. This is the one deliberate exception to "every keyboard byte is forwarded," and it is owned by the client intent layer: the Agent, protocol, and tmux still treat any `0x04` they do receive as ordinary pane data, and no Agent/SDK filtering is introduced. Alt/Cmd variants are different chords and are untouched: Alt keeps its ESC-prefixed bytes, and Cmd/Meta produces no terminal byte; Ctrl+Shift+D is consumed as the same physical shortcut even though xterm does not encode it as `0x04`. Interactive Ctrl+C keeps its cancel semantics, and native CLI detach remains its explicit detach key, unchanged by this policy. The encoder itself still maps Ctrl+D to `0x04` for raw and programmatic callers.
+
+**Reconciled scope with #4695 SC-01 and #4860.** [#4695](https://github.com/BestNathan/nession/issues/4695) SC-01 keeps ownership of native CLI interactive forwarding for every other control (Ctrl+C, cursor/modified keys, paste, mouse and terminal replies), of the Ctrl+B detach-versus-forwarding contract that issue already records, and of the Phase 1 single-reader/lifetime work; its owner amendment carves out only the plain Control+D key event consumed here and changes none of that phase's remaining contract. [#4860](https://github.com/BestNathan/nession/issues/4860) keeps ownership of the programmatic explicit-key API: an explicit `Ctrl+D` action is still data and still writes `0x04` through the Session writer, subject to the existing terminal exit policy. The historical #1096 and #2581 byte-faithful decisions remain the evidence for every data path; #4872 supersedes them only for the interactive chord and does not erase or reinterpret their recorded acceptance.
 
 **Bracketed paste is xterm's mode, not an adapter's.** Paste enters through `terminal.paste`, so the wrapping follows whatever `?2004` state the terminal is in. An adapter that wraps a paste itself would be a second, disagreeing encoder. Desktop clipboard reaches it through xterm's own textarea; mobile through `MobileImeInput`; there is no capsule paste path by design (`terminal-capsule.md` §Anti-patterns).
 
@@ -63,7 +67,9 @@ and clears the modifier. Cancel clears it without a write. The mapping mirrors
 xterm's own keyboard evaluator for the exposed set: Ctrl+letter is the C0
 control byte, Alt+letter the ESC-prefixed meta form, Shift+Tab `CSI Z`, and a
 modified cursor/Delete key the mode-independent `CSI 1;<modifier>` form. The UI
-holds no escape table.
+holds no escape table. The one chord the interaction runtime consumes instead of
+encoding is Ctrl+D (#4872): it clears the one-shot modifier, allocates no input
+sequence, and sends no bytes.
 
 There is no key chain. The old long-press chain accumulated keys and sent them
 one after another, which is not a chord; it is retired, and ordinary taps keep
