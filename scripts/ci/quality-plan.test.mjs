@@ -346,6 +346,24 @@ test('activation health requires the same reviewed tree, parents and protected p
   assert.throws(()=>verifyActivationSource({...input,request:{...request,operation:'rollback'}}),/merge activation/);
 });
 
+test('registry bootstrap publication requires the independently approved root record', async t => {
+  const {bootstrapRegistry,verifyBootstrapForPublication}=await import('./quality-policy-registry.mjs');
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'quality-approved-bootstrap-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  git(root,'init','--bare','-q');
+  git(root,'config','user.name','Registry Fixture');
+  git(root,'config','user.email','fixture@example.invalid');
+  const revision='1'.repeat(40);
+  const policy={revision,manifest:'a'.repeat(64)};
+  const health={source:revision,run:12,attempt:1,job:13,artifact:14,selected:80,executed:80,
+    artifactDigest:'sha256:'+'b'.repeat(64),planDigest:'c'.repeat(64)};
+  const bootstrap=bootstrapRegistry(root,policy,health);
+  const record=git(root,'rev-parse',bootstrap+':quality-policy.json');
+  assert.equal(verifyBootstrapForPublication(root,bootstrap,record),record);
+  assert.throws(()=>verifyBootstrapForPublication(root,bootstrap,'2'.repeat(40)),/approved bootstrap record/);
+  assert.throws(()=>verifyBootstrapForPublication(root,'2'.repeat(40),record),/local registry ref/);
+});
+
 test('policy registry retains the last healthy policy and rejects stale, raced and replayed transactions', async t => {
   const {bootstrapRegistry, loadRegistry, appendPolicyTransition, appendPolicyHealth} = await import('./quality-policy-registry.mjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quality-registry-'));

@@ -421,9 +421,12 @@ if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta
     const [, , , head, runId, attempt] = process.argv;
     console.log(JSON.stringify(await readMainPolicyHealth({head,runId,attempt},get)));
   } else if (process.argv[2]==='prepare-registry-bootstrap') {
-    assert.equal(process.argv.length,7,'usage: prepare-registry-bootstrap BARE_ROOT MAIN_SHA QUALITY_RUN_ID ATTEMPT');
-    const [, , , root, head, runId, attempt] = process.argv;
-    console.log(JSON.stringify(await prepareRegistryBootstrap(root,{head,runId,attempt},get)));
+    assert.ok([7,8].includes(process.argv.length),
+      'usage: prepare-registry-bootstrap BARE_ROOT MAIN_SHA QUALITY_RUN_ID ATTEMPT [APPROVED_RECORD_BLOB]');
+    const [, , , root, head, runId, attempt, record] = process.argv;
+    const prepared=await prepareRegistryBootstrap(root,{head,runId,attempt},get);
+    if (record!==undefined) verifyBootstrapForPublication(root,prepared.bootstrap,record);
+    console.log(JSON.stringify(prepared));
   } else if (process.argv[2]==='prepare-registry-transition') {
     assert.equal(process.argv.length,7,
       'usage: prepare-registry-transition BARE_ROOT BOOTSTRAP_SHA OWNER_REVIEW_RUN EXPECTED_REQUEST.json');
