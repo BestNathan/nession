@@ -280,3 +280,32 @@ source as the review's `source` and set `plannerExerciseDigest` to the
 qualification digest. The review verifies the hosted exercise steps and
 artifact. This proves planning behavior. Activation also requires a separate
 execution receipt for the required checks.
+
+### Executing the independently qualified Gate plan
+
+Set `execute_gates=true` on a preflight that has both exercise SHAs. The
+protected verifier supplies the execution matrix from its independently
+computed reference. Each workload job checks the source and control SHAs,
+prepares only its declared capabilities and runs from a fresh container.
+The source must contain the executable Gate runner and shared runtime
+from the protected control revision. The job checks both files again before
+running each Gate.
+Dependency installation has temporary network access when required. The
+runner disables npm lifecycle scripts and disconnects networking before
+running Gates. Chromium comes from the protected lockfile and is mounted
+read-only. The container receives no checkout credentials, CI command files
+or shared writable caches.
+
+Set `workloadExecution` to `true` in the review request that includes
+`plannerExerciseDigest`. This requires the precise matrix of authenticated
+successful GitHub jobs, including their protected source verification and
+execution steps, on the same preflight attempt.
+
+```sh
+node scripts/ci/quality-plan-review.mjs read-workload expected-request.json
+```
+
+This receipt proves execution of the planned Gate matrix. Record separate
+exact-source evidence for required inline checks such as native macOS and
+the Web artifact lane. The workload's GitHub jobs do not publish ordinary
+PR check contexts.
