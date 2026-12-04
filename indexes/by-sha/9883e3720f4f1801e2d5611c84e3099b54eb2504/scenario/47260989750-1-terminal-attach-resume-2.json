@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 47260989750,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "feat/4949-coding-agent-staging",
+    "target_sha": "9883e3720f4f1801e2d5611c84e3099b54eb2504",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/47260989750",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "378243c6ca9bbac262131d8f03889e167d2d49dae6d1105e8b123a6e416c2216"
+  },
+  "record": "runs/2026-12-04/47260989750-1/scenario/terminal-attach-resume-2.json",
+  "execution_id": "40bd8754aa07fda8a4c895a446e3c1ab23cf0406820dc4b84f576f67921f8f0a"
+}
