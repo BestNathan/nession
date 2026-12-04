@@ -413,12 +413,16 @@ pub async fn run(
         None
     };
 
+    #[cfg(unix)]
+    let coding_agent_providers =
+        vec![crate::codex_session_host::provider(Arc::clone(&tmux_for_client)).await];
+    #[cfg(not(unix))]
+    let coding_agent_providers = Vec::new();
     let coding_agent = Arc::new(crate::coding_agent::CodingAgentEndpoint::new(
         &agent_id,
         Arc::clone(&tmux_for_client),
         Arc::clone(&mutation_lane),
-        // Native providers register here. The terminal fixture is test-only.
-        [],
+        coding_agent_providers,
     )?);
     let mut agent_server = AgentServer::new(
         &config.listen_address,
