@@ -59,17 +59,10 @@ function all(values, use) {
   return values.some(value => typeof value?.then === 'function') ? Promise.all(values).then(use) : use(values);
 }
 
-// Compare the regular blob AND Git mode. The Contents API dereferences some
-// symlinks. Walk only the specific directories needed by the producer files.
-export function authenticatePolicy(expected, workflowShas, read) {
-  const {repo, head, policySha} = expected;
-  assert.match(repo, /^[A-Za-z0-9-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/);
-  const sources = Array.isArray(workflowShas) ? workflowShas : [workflowShas];
-  assert.ok(sources.length);
-  for (const revision of [head,policySha,...sources]) assert.match(revision,sha);
+export function qualityProducerObjectLookup(read) {
   const trees = new Map();
   function lookup(revision, parts) {
-    if (!trees.has(revision)) trees.set(revision,read(repo,'git/trees/'+revision));
+    if (!trees.has(revision)) trees.set(revision,read('git/trees/'+revision));
     return then(trees.get(revision), tree => {
       assert.equal(tree.truncated,false,'incomplete producer tree');
       const [name,...remaining] = parts;
@@ -84,13 +77,52 @@ export function authenticatePolicy(expected, workflowShas, read) {
       return entry.mode + ' ' + entry.sha;
     });
   }
+  return lookup;
+}
+
+export function hasExactMergeBase(read, base, head) {
+  for (const revision of [base,head]) assert.match(revision,sha);
+  // GitHub includes file patches only on the first compare page.
+  return then(read('compare/'+base+'...'+head+'?per_page=1&page=2'), comparison =>
+    comparison.merge_base_commit?.sha===base);
+}
+
+// Compare the regular blob AND Git mode. The Contents API dereferences some
+// symlinks. Walk only the specific directories needed by the producer files.
+export function authenticatePolicy(expected, workflowShas, read, approveWorkflow) {
+  const {repo, head, policySha} = expected;
+  assert.match(repo, /^[A-Za-z0-9-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/);
+  const sources = Array.isArray(workflowShas) ? workflowShas : [workflowShas];
+  assert.ok(sources.length);
+  for (const revision of [head,policySha,...sources]) assert.match(revision,sha);
+  const lookup = qualityProducerObjectLookup(resource=>read(repo,resource));
   return then(read(repo,'compare/'+policySha+'...main?per_page=1'), comparison => {
     assert.equal(comparison.merge_base_commit?.sha,policySha,'unprotected policy revision');
     const checks = producerFiles.flatMap(file => {
       const parts = file.split('/');
       return (file === workflow ? sources : [head]).map(source =>
         all([lookup(policySha,parts),lookup(source,parts)], ([approved,actual]) => {
-          assert.equal(actual,approved,'unreviewed Quality producer '+file);
+          if (actual===approved) return;
+          const requireReview = () => {
+            if (file===workflow && approveWorkflow) {
+              return then(approveWorkflow({head,policySha,approved,actual}), allowed => {
+                assert.equal(allowed,true,'unreviewed Quality producer '+file);
+              });
+            }
+            assert.equal(actual,approved,'unreviewed Quality producer '+file);
+          };
+          // GitHub's PR mapping supplies [head, base]. An ancestor base has
+          // no independent changes to the merge tree, so its historical YAML
+          // cannot be the producer when head has the protected object.
+          if (file!==workflow || sources.length!==2 || sources[0]!==head || source!==sources[1] || source===head) {
+            return requireReview();
+          }
+          return then(lookup(head,parts), candidate => {
+            if (candidate!==approved) return requireReview();
+            return then(hasExactMergeBase(resource=>read(repo,resource),source,head), exact => {
+              if (!exact) return requireReview();
+            });
+          });
         }));
     });
     return all(checks, () => policySha);

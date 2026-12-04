@@ -234,6 +234,35 @@ export async function verifyLiveMatrix(input, readJobs, pause = delay) {
   }
 }
 
+function reviewedWorkflowForRun(expected,run,mode,read) {
+  let approval;
+  return async ({head,policySha,approved,actual}) => {
+    if (expected.event!=='pull_request') return false;
+    if (!approval) {
+      approval=(async()=>{
+        const matching=only(run.pull_requests.filter(pr=>pr.head?.sha===head),'workflow producer PR identity');
+        const pr=mode==='verify-matrix'
+          ? JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8')).pull_request
+          : read('pulls/'+matching.number);
+        assert.equal(pr.number,matching.number,'workflow producer PR number differs');
+        assert.equal(pr.head.sha,head,'workflow producer PR head differs');
+        assert.equal(pr.base.sha,matching.base.sha,'workflow producer PR base differs');
+        assert.equal(pr.base.sha,expected.base,'workflow producer approval requires the exact current base');
+        assert.equal(pr.base.sha,policySha,'workflow producer approval requires the protected policy base');
+        const {reviewQualityWorkflowPr}=await import('./quality-workflow-admission.mjs');
+        const prefix='/repos/'+expected.repo+'/';
+        return reviewQualityWorkflowPr(pr,path=>{
+          assert.ok(path.startsWith(prefix),'foreign workflow producer review repository');
+          return read(path.slice(prefix.length));
+        });
+      })();
+    }
+    const receipt=await approval;
+    return receipt?.admission?.base===policySha && receipt.admission.source===head &&
+      approved==='100644 '+receipt.admission.previousWorkflow && actual==='100644 '+receipt.admission.workflow;
+  };
+}
+
 async function main([command, file, ...rest]) {
   assert.ok(['verify-matrix','readback'].includes(command) && file && !rest.length,
     'usage: quality-atomic-receipts.mjs verify-matrix|readback REPORT.json');
@@ -260,15 +289,17 @@ async function main([command, file, ...rest]) {
   const run = command === 'verify-matrix' ? await readLiveAttempt(expected,read) : read();
   const readJobs = async () => (await readQualityJobInventory(
     resource => api(expected.repo,resource), attempt+'/jobs?per_page=100')).jobs;
+  const approval=reviewedWorkflowForRun(expected,run,command,resource=>api(expected.repo,resource));
   if (command === 'readback') {
     // PR workflows use a synthetic merge tree. With identical workflow blobs
-    // on both authenticated sides, GitHub's merge cannot introduce other YAML.
-    authenticatePolicy(expected,workflowSources(run),api);
+    // on both authenticated sides GitHub cannot introduce other YAML. A
+    // producer migration needs the independently reviewed before and after.
+    await authenticatePolicy(expected,workflowSources(run),api,approval);
     const artifacts = api(expected.repo,'actions/runs/'+expected.runId+'/artifacts?per_page=100');
     const jobs = await readJobs();
     console.log(JSON.stringify(verifyCompletedAttempt({report,expected,run,jobs,artifacts})));
   } else {
-    authenticatePolicy(expected,workflowSha,api);
+    await authenticatePolicy(expected,workflowSha,api,approval);
     const receipt = await verifyLiveMatrix({report,expected,run}, readJobs);
     console.log(`Authenticated ${receipt.executedCount} of ${receipt.selectedCount} planned Gate jobs for ${report.head} (${receipt.decision})`);
   }
