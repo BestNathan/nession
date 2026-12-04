@@ -97,6 +97,13 @@ function validateState(s, digest) {
       (!Number.isSafeInteger(s.dispatch_intent.attempts) || s.dispatch_intent.attempts < 0)) {
     fail('invalid durable dispatch attempt count');
   }
+  if (s.publication_triage !== undefined) {
+    const t = s.publication_triage;
+    if (!t || t.status !== 'replay_pending' || t.analysis_id !== s.analysis_id ||
+        !HEX40.test(t.source_sha ?? '') || !HEX40.test(t.current_sha ?? '') ||
+        t.source_sha === t.current_sha || !Number.isFinite(Date.parse(t.at ?? '')) ||
+        typeof t.reason !== 'string') fail('invalid publication triage projection');
+  }
   if (s.last_decision !== undefined) {
     if (!s.last_decision || typeof s.last_decision !== 'object' || Array.isArray(s.last_decision) ||
         typeof s.last_decision.action !== 'string' || typeof s.last_decision.reason !== 'string' ||
@@ -521,6 +528,34 @@ export function recordFailureDispatchBlocked(root, fingerprintValue, {
 // The trusted publisher records the one canonical Bug bound to this
 // fingerprint epoch. The analysis id must match the dispatch that produced the
 // diagnosis, and the intent must already be committed.
+// Publication relevance is a separate projection, not an E2E verdict or
+// dispatch state. Retain the pending analysis and all immutable observations.
+export function recordFailurePublicationDeferred(root, fingerprintValue, {
+  now = new Date().toISOString(), analysisId, sourceSha, currentSha,
+} = {}) {
+  if (!Number.isFinite(Date.parse(now)) || !HEX40.test(sourceSha ?? '') ||
+      !HEX40.test(currentSha ?? '') || sourceSha === currentSha) fail('invalid historical publication deferral');
+  const digest = keyFor(fingerprintValue);
+  const p = paths(digest, 0, 0);
+  const current = readCurrent(root, p, digest);
+  const state = current.state;
+  if (!state || state.analysis_id !== analysisId || !['in_flight', 'analyzed'].includes(state.status) ||
+      state.dispatch_intent?.status !== 'committed' || state.latest_observation?.target_sha !== sourceSha) {
+    fail('deferral does not bind the active analysis and source');
+  }
+  const prior = state.publication_triage;
+  if (prior?.status === 'replay_pending' && prior.analysis_id === analysisId &&
+      prior.source_sha === sourceSha && prior.current_sha === currentSha) {
+    return { state, version: current.version, replayed: true };
+  }
+  const next = { ...state, version: current.version + 1,
+    publication_triage: { status: 'replay_pending', analysis_id: analysisId,
+      source_sha: sourceSha, current_sha: currentSha, at: now,
+      reason: 'historical observation needs comparable current E2E evidence' } };
+  writeState(root, p, current.version, next);
+  return { state: next, version: next.version, replayed: false };
+}
+
 export function recordFailureAnalysisLinked(root, fingerprintValue, {
   now = new Date().toISOString(), analysisId, bugIssue,
 } = {}) {
@@ -551,6 +586,7 @@ export function recordFailureAnalysisLinked(root, fingerprintValue, {
     dispatch_intent: { ...state.dispatch_intent, status: 'acknowledged' },
     linked_at: now,
   };
+  delete next.publication_triage;
   writeState(root, p, current.version, next);
   return { state: next, version: next.version };
 }
