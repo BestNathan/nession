@@ -49,6 +49,69 @@ import {
 import { ancestryEvidence } from './providers/git-lineage.mjs';
 import { sourceContext } from './source-context.mjs';
 
+import { executeBindings } from './codecs.mjs';
+
+const workflowBinding = {
+  id: 'fixture-job',
+  codec: 'workflow-job',
+  field: 'verified_job',
+  observation: {
+    repository: 'Example/other',
+    runId: 11,
+    attempt: 2,
+    jobId: 22,
+    workflowPath: '.github/workflows/site.yml',
+    event: 'workflow_dispatch',
+    headSha: 'a'.repeat(40),
+    jobName: 'inventory',
+    requiredSteps: ['Install pinned CLI', 'Verify inventory'],
+  },
+};
+const workflowQuery = {
+  repository: 'Example/main', stage: 'post-merge', target_sha: 'b'.repeat(40),
+};
+const workflowRun = {
+  id: 11, run_attempt: 2, head_sha: 'a'.repeat(40), head_branch: 'main',
+  event: 'workflow_dispatch', status: 'completed', conclusion: 'failure',
+  path: '.github/workflows/site.yml', repository: { full_name: 'Example/other' },
+  head_repository: { full_name: 'Example/other' },
+};
+const workflowJob = {
+  id: 22, run_id: 11, run_attempt: 2, head_sha: 'a'.repeat(40),
+  name: 'inventory', status: 'completed', conclusion: 'success',
+  steps: workflowBinding.observation.requiredSteps.map(name => ({
+    name, status: 'completed', conclusion: 'success',
+  })),
+};
+async function collectJob(run, job) {
+  const responses = new Map([
+    ['/repos/Example/other/actions/runs/11/attempts/2', run],
+    ['/repos/Example/other/actions/jobs/22', job],
+  ]);
+  const reader = createTrustedReadContext({
+    requestJson: async () => { throw Error('repository-scoped token cannot read another repository'); },
+    requestPublicActionsJson: async path => {
+      assert.ok(responses.has(path), path);
+      return responses.get(path);
+    },
+  });
+  assert.throws(() => reader.getPublicActionsJson('/repos/Example/other/actions/jobs/22/logs'),
+    /Invalid public GitHub Actions metadata path/);
+  return executeBindings('ci.actions', workflowQuery, {
+    get: reader.getJson,
+    getPublic: reader.getPublicActionsJson,
+  }, [workflowBinding]);
+}
+const workflowProof = await collectJob(workflowRun, workflowJob);
+assert.equal(workflowProof.fields.verified_job?.workflow_head_sha, 'a'.repeat(40));
+assert.equal(workflowProof.fields.verified_job?.run_conclusion, 'failure');
+assert.deepEqual(workflowProof.fields.verified_job?.successful_required_steps,
+  workflowBinding.observation.requiredSteps);
+assert.deepEqual((await collectJob({...workflowRun, run_attempt: 3}, workflowJob)).fields, {});
+assert.deepEqual((await collectJob({...workflowRun, head_repository: { full_name: 'Example/fork' }}, workflowJob)).fields, {});
+assert.deepEqual((await collectJob(workflowRun, {...workflowJob, run_attempt: 1})).fields, {});
+assert.deepEqual((await collectJob(workflowRun, {...workflowJob, steps: workflowJob.steps.slice(0, 1)})).fields, {});
+
 const REPO = 'BestNathan/nession';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SHA_4837 = 'd2a53cd02ddeb470a389dcb31697873cff8a53a7';
@@ -1069,7 +1132,7 @@ async function testSc04InventoryAndDiagnostics() {
 
   const stats = ledgerDiagnostics();
   assert.equal(stats.baseline_inventory_rows, 19);
-  assert.equal(stats.ledger_rows, 19 - 1 + stats.expanded_historical_issue_rows + 2); // Quality attempt and activation history
+  assert.equal(stats.ledger_rows, 19 - 1 + stats.expanded_historical_issue_rows + 3); // Quality history and exact workflow jobs
   assert.equal(stats.expanded_historical_issue_rows, 50);
   assert.deepEqual(stats.grouped_issue_rows, []);
   assert.equal(stats.binding_rows, SOURCE_BINDINGS.length);

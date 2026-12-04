@@ -13,7 +13,9 @@ import {verifyCompletedAttempt} from '../ci/quality-atomic-receipts.mjs';
 import {verifyJobArtifact} from '../ci/quality-impact-receipts.mjs';
 
 export function readQualityArtifact(artifact,filename) {
-  assert.ok(['quality-impact.json','quality-preflight.json','quality-review.json','quality-planner-qualification.json'].includes(filename),'unsupported Quality artifact');
+  assert.ok(['quality-impact.json','quality-preflight.json','quality-review.json','quality-planner-qualification.json',
+    'quality-publication.json','quality-bootstrap-publication.json','registry.json'].includes(filename),
+    'unsupported Quality artifact');
   const zip = execFileSync('gh',['api','repos/BestNathan/nession/actions/artifacts/'+artifact.id+'/zip'],
     {maxBuffer:1024*1024,timeout:30000,stdio:['ignore','pipe','pipe']});
   assert.equal('sha256:' + createHash('sha256').update(zip).digest('hex'), artifact.digest);
@@ -22,14 +24,15 @@ export function readQualityArtifact(artifact,filename) {
     const file = path.join(dir,'plan.zip');
     fs.writeFileSync(file,zip,{mode:0o600});
     const limits = {encoding:'utf8',maxBuffer:1024*1024,timeout:15000};
-    assert.equal(execFileSync('unzip',['-Z1',file],limits).trimEnd(),filename);
+    const files = execFileSync('unzip',['-Z1',file],limits).trimEnd().split('\n');
+    assert.deepEqual(files.sort(),filename==='registry.json' ? ['registry.json','sha'] : [filename]);
     return JSON.parse(execFileSync('unzip',['-p',file,filename],limits));
   } finally {
     fs.rmSync(dir,{recursive:true,force:true});
   }
 }
 
-export function verifyHistoricalSource({prNumber,head,base},repository,pr,run,merge) {
+export function verifyHistoricalSource({prNumber,head,base},repository,pr,run,merge,{allowFailedAttempt=false}={}) {
   assert.equal(pr.number,prNumber);
   assert.equal(pr.base.repo.full_name,repository);
   assert.equal(pr.head.repo.full_name,repository);
@@ -38,7 +41,8 @@ export function verifyHistoricalSource({prNumber,head,base},repository,pr,run,me
   assert.equal(pr.head.sha,head);
   assert.equal(run.head_repository?.full_name,repository);
   assert.equal(run.head_branch,pr.head.ref);
-  assert.equal(run.conclusion,'success');
+  assert.ok(run.conclusion==='success' || (allowFailedAttempt && run.conclusion==='failure'),
+    'historical Quality attempt did not succeed');
   assert.equal(merge.sha,pr.merge_commit_sha);
   assert.deepEqual(merge.parents.map(parent=>parent.sha),[base,head]);
   assert.ok(Array.isArray(run.pull_requests),'missing GitHub association field');

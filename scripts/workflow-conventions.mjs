@@ -68,6 +68,7 @@ export const CATALOG = [
   ['ci-quality', 'quality.yml', 'Quality Gate', 'ci-quality.yml', 'CI / Quality Gate', 'ci'],
   ['ci-quality-policy-preflight', 'ci-quality-policy-preflight.yml', 'CI / Quality Policy Preflight', 'ci-quality-policy-preflight.yml', 'CI / Quality Policy Preflight', 'ci'],
   ['ci-quality-policy-review', 'ci-quality-policy-review.yml', 'CI / Quality Policy Review', 'ci-quality-policy-review.yml', 'CI / Quality Policy Review', 'ci'],
+  ['ci-quality-policy-registry', 'ci-quality-policy-registry.yml', 'CI / Quality Policy Registry', 'ci-quality-policy-registry.yml', 'CI / Quality Policy Registry', 'ci'],
   ['ci-toolchain-candidate', 'ci-toolchain-candidate.yml', 'CI / Toolchain Candidate', 'ci-toolchain-candidate.yml', 'CI / Toolchain Candidate', 'ci'],
   ['ci-web-dist-reuse-proof', 'ci-web-dist-reuse-proof.yml', 'CI / Web Dist Reuse Proof', 'ci-web-dist-reuse-proof.yml', 'CI / Web Dist Reuse Proof', 'ci'],
   ['ci-run-store-integrity-audit', 'ci-run-store-integrity-audit.yml', 'CI / Run Store Integrity Audit', 'ci-run-store-integrity-audit.yml', 'CI / Run Store Integrity Audit', 'ci'],

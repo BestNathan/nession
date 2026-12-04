@@ -215,6 +215,23 @@ The reader checks the repository owner, protected control revision, original
 review attempt, preflight receipts, artifacts and sealed review step against
 the supplied request. Its output identifies the GitHub review evidence.
 
+For a proposed ordinary Quality workflow change, use
+`workflowProducerAdmission: true` on the owner review. The protected
+control must be the active base, the candidate must be the exact exercised
+PR source and the independent preflight must execute its complete Gate
+workload. Review the workflow change and both Git blob IDs before submitting
+the request. The review binds the workflow change without publishing a
+registry transition or using the proposed ordinary workflow to attest itself.
+Open the protected-main PR with a single `Quality producer review: RUN_ID`
+line in its description. The trusted qualification workflow and ordinary
+Quality verifier reread that review for the exact base and head. The normal
+Quality plan, jobs and required checks still execute.
+
+```sh
+node scripts/ci/quality-plan-review.mjs read-reviewed-workflow-admission \
+  "$REVIEW_RUN_ID" "$BASE_SHA" "$SOURCE_SHA" "$PREVIOUS_WORKFLOW_BLOB" "$WORKFLOW_BLOB"
+```
+
 ### Verifying health after a reviewed main merge
 
 After the main Quality push completes, confirm that it ran the reviewed
@@ -247,6 +264,27 @@ node scripts/ci/quality-plan-review.mjs prepare-registry-bootstrap \
 The local commit records the policy manifest and the verified main Quality
 receipt. The command rereads main before preparing the commit. Reprepare it
 against the new main SHA if main has moved.
+
+After the registry rules and independently reviewed environment are in place,
+the repository owner can create the registry with `operation=bootstrap` in
+**CI / Quality Policy Registry** from protected main. Enable
+`QUALITY_POLICY_REGISTRY_BOOTSTRAP_ENABLED` for this bootstrap. Pass the same
+Quality run and attempt and use the Git blob SHA of `quality-policy.json`
+from the approved local commit for `approved_record_blob`. The protected job
+rebuilds the exact record before requesting a writer token and creates only
+the absent registry ref. After verifying the publication artifact, set
+`QUALITY_POLICY_REGISTRY_BOOTSTRAP` to the published commit and disable
+the bootstrap switch.
+
+Verify the archived bootstrap publication before using it as the registry
+anchor. Supply the publication run, published commit, approved record blob
+and original main Quality locators.
+
+```sh
+node scripts/ci/quality-plan-review.mjs read-registry-bootstrap \
+  "$PUBLICATION_RUN" "$PUBLISHED_SHA" "$APPROVED_RECORD_BLOB" \
+  "$MAIN_SHA" "$QUALITY_RUN" "$QUALITY_ATTEMPT"
+```
 
 The preflight accepts an exact `registry_bootstrap` commit for the protected
 `quality-policy-state` branch. In that mode it reads the active revision
@@ -309,3 +347,94 @@ This receipt proves execution of the planned Gate matrix. Record separate
 exact-source evidence for required inline checks such as native macOS and
 the Web artifact lane. The workload's GitHub jobs do not publish ordinary
 PR check contexts.
+
+Set `inlineQuality` in the review request to bind the supplemental ordinary
+Quality attempt. Its `run` and `attempt` fields are strings. For an already
+merged PR, add its number as a string in `pr` if the Actions run no longer lists
+the PR. The reader checks the exact source and diff base, the protected
+producer files, and each required successful job step and artifact.
+An unrelated ordinary Gate failure leaves the successful inline receipts
+available for independent qualification.
+
+After the owner review, prepare a transition in the bare checkout containing
+the protected registry history and reviewed policy objects.
+
+```sh
+node scripts/ci/quality-plan-review.mjs prepare-registry-transition \
+  "$BARE_REPO" "$REGISTRY_BOOTSTRAP" "$OWNER_REVIEW_RUN" "$EXACT_REQUEST"
+```
+
+The command rechecks the owner review, protected main, required execution
+and registry parent before creating the local commit. A scoped writer must
+publish that commit as a fast-forward.
+
+Hosted publication requires an owner review with `publishRegistry: true`.
+CI / Quality Policy Registry authenticates that review before requesting
+approval in the `quality-policy-registry` environment. Restrict the environment
+to protected main and require an independent reviewer. Store the dedicated
+writer App credential there. Configure the exact `quality-policy-state` ref so
+only that App can create or update it, and enforce deletion, non-fast-forward
+and linear-history rules without a writer bypass. The workflow records the
+published commit and its reviewed predecessor in the publication artifact.
+
+Read back that publication from GitHub with the exact expected owner request.
+
+```sh
+node scripts/ci/quality-plan-review.mjs read-registry-publication-receipt \
+  "$PUBLICATION_RUN" "$ATTEMPT" "$OWNER_REVIEW_RUN" "$PUBLISHED_SHA" "$EXACT_REQUEST"
+```
+
+The reader verifies the protected writer attempt and artifact against the
+immutable Git registry entry and its owner review. A separate Quality health
+observation is still required after publication. Wait for the first attempt
+of an ordinary protected main Quality run created after the publication.
+Read the exact transition and its observed health together.
+
+```sh
+node scripts/ci/quality-plan-review.mjs read-registry-health \
+  "$PUBLICATION_RUN" "$ATTEMPT" "$OWNER_REVIEW_RUN" "$PUBLISHED_SHA" "$EXACT_REQUEST" \
+  "$MAIN_SHA" "$QUALITY_RUN"
+```
+
+The health reader ties the ordinary execution plan to the archived registry
+pin for that run. The pin must match the published commit and policy
+manifest. Preserve both receipts with the acceptance evidence.
+
+Use the same locators to prepare the append-only health record after the
+observation succeeds. The registry must still point to the observed
+publication. This operation updates only the separate local bare repository.
+
+```sh
+node scripts/ci/quality-plan-review.mjs prepare-registry-health \
+  "$BARE_REPO" "$REGISTRY_BOOTSTRAP" \
+  "$PUBLICATION_RUN" "$ATTEMPT" "$OWNER_REVIEW_RUN" "$PUBLISHED_SHA" "$EXACT_REQUEST" \
+  "$MAIN_SHA" "$QUALITY_RUN"
+```
+
+The repository owner can publish the verified observation with
+`operation=record-health` in **CI / Quality Policy Registry**. Set
+`health_request` to the same `publication`, `head` and `runId` locator used
+for the lifecycle acceptance observations below. The workflow rereads
+the hosted evidence before minting the writer token, checks the current
+registry parent before publishing and preserves the resulting health
+publication artifact.
+
+Set `QUALITY_POLICY_REGISTRY_BOOTSTRAP` to the reviewed bootstrap commit and
+enable `QUALITY_POLICY_REGISTRY_PUBLISH_ENABLED` after ordinary CI admission
+and repository-side writer enforcement are verified.
+
+### Completing Quality lifecycle acceptance
+
+Record the verified hosted locators in
+`gates/quality-policy-lifecycle-evidence.json` on protected main. Use
+`schemaVersion: 1` and `issue: 4921`. Set `bootstrap` to the publication
+locator with `runId`, `commit`, `record`, `revision`, `qualityRun` and
+`qualityAttempt`. Use an `observations` array in recovery and rollback order. Each entry has a `publication` object with
+`runId`, `attempt`, `reviewRun`, `commit` and the exact owner request as
+`expected`. Include `head` and `runId` alongside `publication` for the
+ordinary main Quality observation. Use full commit SHAs and decimal strings
+for GitHub IDs.
+
+Acceptance rereads the reviewed merge activation, the registry publications,
+the exact ordinary Quality attempts and the required main contexts. The Issue
+close guard uses the same readback.

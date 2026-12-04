@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { repositoryGit } from '../../gates/lib/impact.mjs';
+import { digest as sealPayload, repositoryGit } from '../../gates/lib/impact.mjs';
 import { inspectBundle } from './quality-plan-bundle.mjs';
 
 const registryBranch = 'quality-policy-state';
@@ -34,7 +34,7 @@ function validateBootstrapHealth(health, policy) {
   assert.equal(health.executed,health.selected,'incomplete bootstrap Gate execution');
 }
 
-function nextState(state, record) {
+function nextState(state, record, parent) {
   assert.equal(record.schemaVersion, 1, 'unsupported registry schema');
   if (!state) {
     assert.equal(record.operation, 'bootstrap', 'registry requires explicit bootstrap');
@@ -48,6 +48,12 @@ function nextState(state, record) {
     assert.equal(state.healthy,false,'active policy already has a health observation');
     assert.match(record.source,sha,'invalid health source');
     assert.match(record.digest,digest,'invalid health digest');
+    if (record.receipt) {
+      assert.equal(record.receipt.publicationCommit,parent,'health receipt does not bind registry parent');
+      assert.equal(record.receipt.source,record.source,'health receipt does not bind source');
+      assert.deepEqual(record.receipt.policy,record.policy,'health receipt does not bind policy');
+      assert.equal(sealPayload(record.receipt),record.digest,'health receipt digest mismatch');
+    }
     return {...state,healthy:true};
   }
 
@@ -58,6 +64,9 @@ function nextState(state, record) {
   assert.match(review.digest,digest,'invalid review digest');
   assert.match(qualification.digest,digest,'invalid qualification digest');
   assert.deepEqual(qualification.request, request, 'qualification request does not match review');
+  if (Object.hasOwn(request,'registryCommit')) {
+    assert.equal(request.registryCommit,parent,'transition review does not bind registry parent');
+  }
   assert.ok(!state.reviews.has(review.digest),'replayed review');
   validatePolicy(request.expectedActive);
   validatePolicy(request.policy);
@@ -95,6 +104,18 @@ export function bootstrapRegistry(root, policy, health) {
 
 // Reconstruct state from a pinned registry commit. A caller that is admitting
 // new work may use the current ref and persist the returned commit with its run.
+export function verifyBootstrapForPublication(root, commit, expectedBlob) {
+  assert.match(commit,sha,'invalid bootstrap commit');
+  assert.match(expectedBlob,sha,'invalid approved bootstrap record');
+  assert.equal(readGit(root,['rev-parse','--verify',registryRef]),commit,'local registry ref differs from bootstrap');
+  assert.equal(readGit(root,['show','-s','--format=%P',commit]),'','bootstrap must have no Git parent');
+  assert.equal(readGit(root,['ls-tree',commit]),'100644 blob '+expectedBlob+'\t'+recordFile,
+    'bootstrap does not match the approved bootstrap record');
+  const {bootstrapHealth}=loadRegistry(root,commit);
+  assert.ok(bootstrapHealth,'missing authenticated bootstrap health receipt');
+  return expectedBlob;
+}
+
 export function loadRegistry(root, bootstrap, pinned, expectedTip) {
   const tip = readGit(root,['rev-parse','--verify',registryRef]);
   if (expectedTip) assert.equal(tip,expectedTip,'registry ref changed during fetch');
@@ -116,7 +137,7 @@ export function loadRegistry(root, bootstrap, pinned, expectedTip) {
     assert.deepEqual(parents,previous?[previous]:[],'registry history is not append-only');
     const entry = readGit(root,['ls-tree',revision]);
     assert.match(entry,/^100644 blob [a-f0-9]{40}\tquality-policy\.json$/,'invalid registry tree');
-    state = nextState(state, JSON.parse(readGit(root,['show',revision+':'+recordFile])));
+    state = nextState(state, JSON.parse(readGit(root,['show',revision+':'+recordFile])),previous);
     previous = revision;
   }
   return {...state,commit};
@@ -138,7 +159,7 @@ export function readProtectedRegistry(root, bootstrap, branch, pinned) {
 function appendRecord(root, bootstrap, expectedCommit, record) {
   const state = loadRegistry(root,bootstrap);
   assert.equal(state.commit,expectedCommit,'stale registry revision');
-  const next = nextState(state,record);
+  const next = nextState(state,record,state.commit);
   return {...next,commit:moveRef(root,state.commit,state.commit,record)};
 }
 
@@ -150,8 +171,9 @@ export function appendPolicyTransition(root, bootstrap, expectedCommit, evidence
 }
 
 export function appendPolicyHealth(root, bootstrap, expectedCommit, health) {
-  const {policy, source, digest} = health;
-  return appendRecord(root,bootstrap,expectedCommit,{schemaVersion:1,operation:'health',policy,source,digest});
+  const {policy,source,digest,receipt} = health;
+  return appendRecord(root,bootstrap,expectedCommit,
+    {schemaVersion:1,operation:'health',policy,source,digest,...(receipt && {receipt})});
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

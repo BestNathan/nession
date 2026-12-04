@@ -37,7 +37,7 @@ function fixture(t) {
   };
   const policySha=commit(trusted);
   git(tmp,'clone','-q',trusted,source);
-  const plan = () => atomicQualityPlan({policyRoot:trusted,sourceRoot:source,policySha,base:policySha,
+  const plan = (base=policySha) => atomicQualityPlan({policyRoot:trusted,sourceRoot:source,policySha,base,
     head:git(source,'rev-parse','HEAD'),repo:'fixture/nession',event:'pull_request',runId:'3',attempt:'1'});
   const write = (file,data)=>{
     fs.mkdirSync(path.dirname(path.join(source,file)),{recursive:true});
@@ -87,6 +87,33 @@ test('exact tooling impact drives capability setup and independent artifact obli
   for(const id of ['rust-test-unit','web-test-unit']) assert.ok(mixed.selectedIds.includes(id));
   for(const flag of ['rust','web','native','ws_baseline']) assert.equal(mixed.flags[flag],true);
   assert.equal(mixed.inline.find(o=>o.id==='ws-runtime-baseline').decision,'required');
+});
+
+test('an integration of already protected Gate and dispatch objects keeps their original CI scope',t=>{
+  const {trusted,plan,commit,write}=fixture(t);
+  const hook='gates/checks/dev-workspace-push.sh';
+  const dispatch='.github/workflows/ci-quality.yml';
+  const protectedHook=fs.readFileSync(path.join(trusted,hook),'utf8');
+  const protectedDispatch=fs.readFileSync(path.join(trusted,dispatch),'utf8');
+  write(hook,protectedHook+'\n# Historical staging Gate\n');
+  write(dispatch,protectedDispatch+'\n# Historical staging dispatch\n');
+  const stagingBase=commit();
+
+  write(hook,protectedHook);
+  write(dispatch,protectedDispatch);
+  write('scripts/check-dev-workspace.sh','# integration input');
+  commit();
+  const adopted=plan(stagingBase);
+  assert.ok(adopted.selectedIds.includes('dev-workspace-selftest'));
+  assert.ok(!adopted.selectedIds.includes('dev-workspace-push'));
+  assert.ok(!adopted.comparison.changes.some(change=>change.reason==='quality-dispatch-change'));
+
+  write(hook,protectedHook+'\n# Genuine candidate Gate change\n');
+  write(dispatch,protectedDispatch+'\n# Genuine candidate dispatch change\n');
+  commit();
+  const modified=plan(stagingBase);
+  assert.ok(modified.selectedIds.includes('dev-workspace-push'));
+  assert.ok(modified.comparison.changes.some(change=>change.reason==='quality-dispatch-change'));
 });
 
 test('suite removal and required capability removal block planning; narrowing retains baseline',t=>{
@@ -190,7 +217,8 @@ test('failed scope exits nonzero and emits complete parseable outputs for skippe
 });
 
 test('owner review needs a first-attempt protected dispatch and binds the sealed proposal to an independent job',async()=>{
-  const {ownerDispatch,reviewRequest,reviewedPreflight,readOwnerReview}=await import('./quality-plan-review.mjs');
+  const {ownerDispatch,reviewRequest,reviewedPreflight,readOwnerReview,readRegistryPublicationRequest,readReviewedWorkflowAdmission}=
+    await import('./quality-plan-review.mjs');
   const {digest}=await import('../../gates/lib/impact.mjs');
   const name='BestNathan/nession',control='1'.repeat(40),policy='2'.repeat(40),active='3'.repeat(40);
   const owner={id:42,login:'BestNathan'};
@@ -238,6 +266,18 @@ test('owner review needs a first-attempt protected dispatch and binds the sealed
   const exercise = {...exercisePayload,qualificationDigest:digest(exercisePayload)};
   const exerciseRequest = reviewRequest({...request,plannerExerciseDigest:exercise.qualificationDigest});
   assert.throws(()=>reviewRequest({...request,workloadExecution:true}),/needs a planner exercise/);
+  const locator = {run:'44',attempt:'2'};
+  assert.throws(()=>reviewRequest({...exerciseRequest,inlineQuality:locator}),/needs hosted Gate execution/);
+  const workload = {...exerciseRequest,workloadExecution:true};
+  assert.deepEqual(reviewRequest({...workload,inlineQuality:locator}).inlineQuality,locator);
+  const mergedPull = {...locator,pr:'4956'};
+  assert.deepEqual(reviewRequest({...workload,inlineQuality:mergedPull}).inlineQuality,mergedPull);
+  assert.throws(()=>reviewRequest({...workload,inlineQuality:{...locator,attempt:'0'}}),/inline Quality attempt/);
+  assert.throws(()=>reviewRequest({...workload,inlineQuality:{...locator,source:policy}}),/invalid inline Quality locator/);
+  assert.throws(()=>reviewRequest({...workload,publishRegistry:true}),/publication needs a registry commit/);
+  const publish = {...workload,registryCommit,publishRegistry:true};
+  assert.throws(()=>reviewRequest(publish),/publication needs inline Quality evidence/);
+  assert.deepEqual(reviewRequest({...publish,inlineQuality:locator}).publishRegistry,true);
   await assert.rejects(reviewedPreflight({...exerciseRequest,workloadExecution:true},get,()=>report),/Fetch immutable/);
   await assert.rejects(reviewedPreflight(exerciseRequest,get,()=>report),/Fetch immutable/);
   job.steps.push(...['Fetch immutable planner exercise source','Prepare isolated planner environment',
@@ -278,6 +318,21 @@ test('owner review needs a first-attempt protected dispatch and binds the sealed
     throw Error('incorrect artifact');
   };
   assert.equal((await readOwnerReview('456',request,fetchReview,read)).reviewDigest,record.reviewDigest);
+  assert.equal(await readRegistryPublicationRequest('456',fetchReview,read),null);
+  await assert.rejects(readReviewedWorkflowAdmission('456',{base:active,source:policy},fetchReview,read),
+    /does not authorize workflow producer admission/);
+  const publicationRequest=reviewRequest({...publish,inlineQuality:locator});
+  const publicationPayload={...payload,request:publicationRequest};
+  const publication={...publicationPayload,reviewDigest:digest(publicationPayload)};
+  const publicationJob={...reviewJob,steps:[reviewJob.steps[0],
+    {...reviewJob.steps[1],name:'Record owner review ['+publication.reviewDigest+']'}]};
+  const fetchPublication=route=>route.endsWith('/456/attempts/1/jobs?per_page=100')
+    ? {total_count:1,jobs:[publicationJob]} : fetchReview(route);
+  const readPublication=(artifact,file)=>file==='quality-review.json'?publication:read(artifact,file);
+  assert.deepEqual(await readRegistryPublicationRequest('456',fetchPublication,readPublication),publicationRequest);
+  await assert.rejects(readRegistryPublicationRequest('456',fetchReview,readPublication),/Record owner review/);
+  await assert.rejects(readRegistryPublicationRequest('456',fetchPublication,
+    (artifact,file)=>({...readPublication(artifact,file),ownerId:owner.id+1})),/unsealed owner review/);
   await assert.rejects(readOwnerReview('456',{...request,operation:'rollback'},fetchReview,read),/does not bind/);
   // Both source commits exist. The same successful preflight cannot transfer
   // an owner's review to a different source using the identical policy.
@@ -320,6 +375,111 @@ test('activation health requires the same reviewed tree, parents and protected p
   assert.throws(()=>verifyActivationSource({...input,request:{...request,operation:'rollback'}}),/merge activation/);
 });
 
+test('registry bootstrap publication requires the independently approved root record', async t => {
+  const {bootstrapRegistry,verifyBootstrapForPublication}=await import('./quality-policy-registry.mjs');
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'quality-approved-bootstrap-'));
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
+  git(root,'init','--bare','-q');
+  git(root,'config','user.name','Registry Fixture');
+  git(root,'config','user.email','fixture@example.invalid');
+  const revision='1'.repeat(40);
+  const policy={revision,manifest:'a'.repeat(64)};
+  const health={source:revision,run:12,attempt:1,job:13,artifact:14,selected:80,executed:80,
+    artifactDigest:'sha256:'+'b'.repeat(64),planDigest:'c'.repeat(64)};
+  const bootstrap=bootstrapRegistry(root,policy,health);
+  const record=git(root,'rev-parse',bootstrap+':quality-policy.json');
+  assert.equal(verifyBootstrapForPublication(root,bootstrap,record),record);
+  assert.throws(()=>verifyBootstrapForPublication(root,bootstrap,'2'.repeat(40)),/approved bootstrap record/);
+  assert.throws(()=>verifyBootstrapForPublication(root,'2'.repeat(40),record),/local registry ref/);
+});
+
+test('published bootstrap record binds the witnessed main Quality and exact Git root', async () => {
+  const {verifyPublishedRegistryBootstrap}=await import('./quality-plan-review.mjs');
+  const commit='1'.repeat(40), revision='2'.repeat(40), record='3'.repeat(40);
+  const policy={revision,manifest:'a'.repeat(64)};
+  const health={run:42,attempt:1,selected:80,executed:80};
+  const input={expected:{commit,revision,record,runId:'61'},
+    gitCommit:{sha:commit,parents:[]},entry:{type:'blob',mode:'100644',path:'quality-policy.json',sha:record},
+    observation:{policy:revision,health,head:revision},
+    publication:{bootstrap:commit,record,policy,health:{...health,source:revision},run:'61',attempt:'1'},
+    state:{schemaVersion:1,operation:'bootstrap',policy,health:{...health,source:revision}}};
+  assert.equal(verifyPublishedRegistryBootstrap(input).bootstrap,commit);
+  assert.throws(()=>verifyPublishedRegistryBootstrap({...input,gitCommit:{sha:commit,parents:[{sha:revision}]}}),
+    /no Git parent/);
+  assert.throws(()=>verifyPublishedRegistryBootstrap({...input,entry:{...input.entry,sha:revision}}),
+    /approved bootstrap record/);
+  assert.throws(()=>verifyPublishedRegistryBootstrap({...input,observation:{...input.observation,health:{...health,run:43}}}),
+    /witnessed Quality/);
+  assert.throws(()=>verifyPublishedRegistryBootstrap({...input,state:{...input.state,operation:'recover'}}),
+    /immutable registry record/);
+});
+
+test('reviewed producer admission binds the changed workflow and the exact independent exercise', async () => {
+  const {reviewRequest,verifyReviewedWorkflowChange}=await import('./quality-plan-review.mjs');
+  const base='1'.repeat(40), head='2'.repeat(40), oldBlob='3'.repeat(40), newBlob='4'.repeat(40);
+  const request={operation:'activate',control:base,active:base,policy:head,source:head,manifest:'a'.repeat(64),
+    preflightRun:'61',preflightAttempt:'1',plannerExerciseDigest:'b'.repeat(64),workloadExecution:true,
+    workflowProducerAdmission:true};
+  assert.deepEqual(reviewRequest(request),request);
+  assert.throws(()=>reviewRequest({...request,source:'5'.repeat(40)}),/exact policy source/);
+  assert.throws(()=>reviewRequest({...request,control:'5'.repeat(40)}),/protected active base/);
+  assert.throws(()=>reviewRequest({...request,workloadExecution:undefined}),/hosted Gate execution|workloadExecution/);
+  assert.throws(()=>reviewRequest({...request,registryCommit:'5'.repeat(40)}),/cannot activate the registry/);
+  const workflow='.github/workflows/ci-quality.yml';
+  const runner=[{file:'gates/run',mode:'100755',oid:oldBlob}];
+  const baseline={revision:base,objects:{dispatch:[{file:workflow,mode:'100644',oid:oldBlob}],runner}};
+  const candidate={revision:head,objects:{dispatch:[{file:workflow,mode:'100644',oid:newBlob}],runner}};
+  const exercise={base,source:head};
+  const observed=verifyReviewedWorkflowChange({request,baseline,candidate,exercise});
+  assert.deepEqual(observed,{base,source:head,previousWorkflow:oldBlob,workflow:newBlob});
+  assert.throws(()=>verifyReviewedWorkflowChange({request,baseline,candidate,exercise:{...exercise,base:head}}),
+    /different exercise base/);
+  assert.throws(()=>verifyReviewedWorkflowChange({request,baseline,candidate:{...candidate,objects:{...candidate.objects,runner:[]}},exercise}),
+    /changed shared runner/);
+});
+
+test('trusted PR admission checks workflow Git objects before honoring an owner review locator', async () => {
+  const {reviewQualityWorkflowPr}=await import('./quality-workflow-admission.mjs');
+  const repo={full_name:'BestNathan/nession'};
+  const base='1'.repeat(40), head='2'.repeat(40), previousWorkflow='3'.repeat(40), workflow='4'.repeat(40);
+  const oldRoot='5'.repeat(40), newRoot='6'.repeat(40), oldDir='7'.repeat(40), newDir='8'.repeat(40);
+  const pr={state:'open',base:{ref:'main',sha:base,repo},head:{sha:head,repo},body:'Quality producer review: 61'};
+  const entry=(path,sha,type='tree',mode='040000')=>({path,sha,type,mode});
+  const trees=new Map([
+    [base,[entry('.github',oldRoot)]],[head,[entry('.github',newRoot)]],
+    [oldRoot,[entry('workflows',oldDir)]],[newRoot,[entry('workflows',newDir)]],
+    [oldDir,[entry('ci-quality.yml',previousWorkflow,'blob','100644')]],
+    [newDir,[entry('ci-quality.yml',workflow,'blob','100644')]],
+  ]);
+  const get=async route=>({truncated:false,tree:trees.get(route.split('/').at(-1))});
+  const read=async (run,expected)=>{
+    assert.equal(run,'61');
+    assert.deepEqual(expected,{base,source:head,previousWorkflow,workflow});
+    return {admission:expected};
+  };
+  assert.equal(await reviewQualityWorkflowPr({...pr,head:{sha:base,repo}},get,
+    ()=>assert.fail('identical workflows must use normal admission')),null);
+  assert.deepEqual((await reviewQualityWorkflowPr(pr,get,read)).admission.workflow,workflow);
+  await assert.rejects(reviewQualityWorkflowPr({...pr,body:'ordinary description'},get,read),/exact owner review/);
+  const staging = {...pr,base:{...pr.base,ref:'staging'},body:'Adopt protected Main'};
+  const protectedMain='9'.repeat(40);
+  trees.set(protectedMain,[entry('.github',newRoot)]);
+  const compare='/repos/BestNathan/nession/compare/'+base+'...'+head+'?per_page=1&page=2';
+  const stagingGet=(main=protectedMain,ancestor=base,protectedBranch=true)=>async route=>{
+    if (route.endsWith('/branches/main')) return {protected:protectedBranch,commit:{sha:main}};
+    if (route===compare) return {merge_base_commit:{sha:ancestor}};
+    return get(route);
+  };
+  assert.equal(await reviewQualityWorkflowPr(staging,stagingGet(),
+    ()=>assert.fail('protected workflow adoption must use normal admission')),null);
+  await assert.rejects(reviewQualityWorkflowPr(staging,stagingGet(base),read),/must target main/);
+  await assert.rejects(reviewQualityWorkflowPr(staging,stagingGet(protectedMain,head),read),/must target main/);
+  await assert.rejects(reviewQualityWorkflowPr(staging,stagingGet(protectedMain,base,false),read),/unprotected Main/);
+  await assert.rejects(reviewQualityWorkflowPr({...pr,body:pr.body+'\n'+pr.body},get,read),/exact owner review/);
+  trees.set(newDir,[entry('ci-quality.yml',workflow,'blob','120000')]);
+  await assert.rejects(reviewQualityWorkflowPr(pr,get,read),/special producer file/);
+});
+
 test('policy registry retains the last healthy policy and rejects stale, raced and replayed transactions', async t => {
   const {bootstrapRegistry, loadRegistry, appendPolicyTransition, appendPolicyHealth} = await import('./quality-policy-registry.mjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quality-registry-'));
@@ -357,10 +517,18 @@ test('policy registry retains the last healthy policy and rejects stale, raced a
   assert.throws(()=>appendPolicyHealth(root,bootstrap,restored.commit,{
     policy:candidate, source, digest:'9'.repeat(64),
   }),/health does not match/);
-  const healthy = appendPolicyHealth(root,bootstrap,restored.commit,{
-    policy:initial, source, digest:'9'.repeat(64),
-  });
+  const receipt={publicationCommit:restored.commit,policy:initial,source,health:{run:42}};
+  const observation={policy:initial,source,digest:digest(receipt),receipt};
+  assert.throws(()=>appendPolicyHealth(root,bootstrap,restored.commit,{
+    ...observation,receipt:{...receipt,publicationCommit:activated.commit},
+  }),/health receipt does not bind registry parent/);
+  assert.throws(()=>appendPolicyHealth(root,bootstrap,restored.commit,{
+    ...observation,receipt:{...receipt,health:{run:43}},
+  }),/health receipt digest mismatch/);
+  const healthy = appendPolicyHealth(root,bootstrap,restored.commit,observation);
   assert.equal(healthy.healthy,true);
+  assert.equal(loadRegistry(root,bootstrap).healthy,true);
+  assert.deepEqual(JSON.parse(git(root,'show',healthy.commit+':quality-policy.json')).receipt,receipt);
 
   const registry = new URL('./quality-policy-registry.mjs',import.meta.url).href;
   const runner = "import {appendPolicyTransition} from " + JSON.stringify(registry) +
@@ -421,10 +589,21 @@ test('protected registry admission authenticates the fetched tip and preserves t
   const bootstrap = bootstrapRegistry(repository,baseline,health);
   assert.equal(readProtectedRegistry(repository,bootstrap,branchAt(bootstrap)).registryCommit,bootstrap);
   assert.deepEqual(readProtectedRegistry(repository,bootstrap,branchAt(bootstrap)).bootstrapHealth,health);
-  const request = {operation:'activate',expectedActive:baseline,policy:candidate,source:candidate.revision};
-  const activated = appendPolicyTransition(repository,bootstrap,bootstrap,{
-    review:{request,digest:'a'.repeat(64)},qualification:{request,digest:'b'.repeat(64)},
-  });
+  const {registryTransitionRecord}=await import('./quality-plan-review.mjs');
+  const request = {operation:'activate',active:baseline.revision,policy:candidate.revision,manifest:candidate.manifest,
+    source:candidate.revision,registryCommit:bootstrap,plannerExerciseDigest:'a'.repeat(64),
+    workloadExecution:true,inlineQuality:{run:'19',attempt:'1'}};
+  const proof = {workload:{source:request.source,qualificationDigest:request.plannerExerciseDigest,inlineRequired:['web-aggregate']},
+    inline:{source:request.source,run:19,attempt:1,obligations:[{id:'web-aggregate'}]}};
+  const evidence=registryTransitionRecord(readProtectedRegistry(repository,bootstrap,branchAt(bootstrap)),request,
+    {run:20,attempt:1,reviewDigest:'b'.repeat(64)},proof);
+  const wrongParent={...evidence.review.request,registryCommit:candidate.revision};
+  assert.throws(()=>appendPolicyTransition(repository,bootstrap,bootstrap,
+    {review:{...evidence.review,request:wrongParent},qualification:{...evidence.qualification,request:wrongParent}}),
+    /transition review does not bind registry parent/);
+  const activated = appendPolicyTransition(repository,bootstrap,bootstrap,evidence);
+  const stored=JSON.parse(git(repository,'show',activated.commit+':quality-policy.json'));
+  assert.deepEqual(stored.qualification.receipt,proof);
   const branch = branchAt(activated.commit);
   assert.deepEqual(readProtectedRegistry(repository,bootstrap,branch).active,candidate);
   assert.deepEqual(readProtectedRegistry(repository,bootstrap,branch).bootstrapHealth,health);
@@ -435,11 +614,195 @@ test('protected registry admission authenticates the fetched tip and preserves t
   assert.throws(()=>readProtectedRegistry(repository,bootstrap,branch,candidate.revision),/outside the live registry history/);
 
   const wrongPolicy = {...baseline,manifest:'c'.repeat(64)};
-  const rollback = {...request,operation:'recover',expectedActive:candidate,policy:wrongPolicy};
+  const rollback = {operation:'recover',expectedActive:candidate,policy:wrongPolicy,source:request.source};
   const invalid = appendPolicyTransition(repository,bootstrap,activated.commit,{
     review:{request:rollback,digest:'d'.repeat(64)},qualification:{request:rollback,digest:'e'.repeat(64)},
   });
   assert.throws(()=>readProtectedRegistry(repository,bootstrap,branchAt(invalid.commit)),/active policy manifest mismatch/);
+});
+
+test('registry transactions bind complete hosted evidence to the currently active policy', async () => {
+  const {registryTransitionRecord}=await import('./quality-plan-review.mjs');
+  const active='1'.repeat(40), policy='2'.repeat(40), source='3'.repeat(40), registryCommit='4'.repeat(40);
+  const manifest='a'.repeat(64), plannerExerciseDigest='b'.repeat(64);
+  const registry={registryCommit,active:{revision:active,manifest:'c'.repeat(64)}};
+  const request={operation:'recover',active,policy,source,manifest,registryCommit,plannerExerciseDigest,
+    workloadExecution:true,inlineQuality:{run:'18',attempt:'1'}};
+  const approval={run:21,attempt:1,reviewDigest:'d'.repeat(64)};
+  const qualification={workload:{source,qualificationDigest:plannerExerciseDigest,inlineRequired:['native-runtime']},
+    inline:{source,run:18,attempt:1,obligations:[{id:'native-runtime'}]}};
+  const result=registryTransitionRecord(registry,request,approval,qualification);
+  assert.deepEqual(result.review.request,result.qualification.request);
+  assert.deepEqual(result.review.request.expectedActive,registry.active);
+  assert.equal(result.qualification.digest,digest(qualification));
+  assert.throws(()=>registryTransitionRecord({...registry,registryCommit:source},request,approval,qualification),
+    /stale registry revision/);
+  assert.throws(()=>registryTransitionRecord(registry,{...request,active:source},approval,qualification),/stale active policy/);
+  assert.throws(()=>registryTransitionRecord(registry,request,approval,{workload:qualification.workload}),/missing inline Quality evidence/);
+  const incomplete={...qualification,inline:{...qualification.inline,obligations:[]}};
+  assert.throws(()=>registryTransitionRecord(registry,request,approval,incomplete),/incomplete inline obligations/);
+  const foreign={...qualification,inline:{...qualification.inline,source:active}};
+  assert.throws(()=>registryTransitionRecord(registry,request,approval,foreign),/different source/);
+});
+
+test('a published transition receipt must match the registry parent and authenticated owner evidence',async () => {
+  const {verifyRegistryPublicationRecord}=await import('./quality-plan-review.mjs');
+  const active='1'.repeat(40), policy='2'.repeat(40), source='3'.repeat(40), parent='4'.repeat(40), commit='5'.repeat(40);
+  const request={operation:'recover',active,policy,source,manifest:'a'.repeat(64),registryCommit:parent,control:active,
+    workloadExecution:true,inlineQuality:{run:'16',attempt:'1'},plannerExerciseDigest:'d'.repeat(64)};
+  const approval={run:17,attempt:1,reviewDigest:'b'.repeat(64)};
+  const proof={workload:{source,qualificationDigest:request.plannerExerciseDigest,inlineRequired:['native-runtime']},
+    inline:{source,run:16,attempt:1,obligations:[{id:'native-runtime'}]}};
+  const scopes={operation:request.operation,expectedActive:{revision:active,manifest:'c'.repeat(64)},
+    policy:{revision:policy,manifest:request.manifest},source,control:active,registryCommit:parent};
+  const record={schemaVersion:1,operation:request.operation,
+    review:{request:scopes,digest:approval.reviewDigest,receipt:approval},
+    qualification:{request:scopes,digest:digest(proof),receipt:proof}};
+  const publication={commit,previous:parent,active:scopes.policy,healthy:false,
+    ref:'refs/heads/quality-policy-state',operation:request.operation,
+    reviewDigest:approval.reviewDigest,qualificationDigest:digest(proof)};
+  const gitCommit={sha:commit,parents:[{sha:parent}]};
+  const input={gitCommit,record,publication,request,approval,proof};
+  assert.equal(verifyRegistryPublicationRecord(input).commit,commit);
+  assert.throws(()=>verifyRegistryPublicationRecord({...input,gitCommit:{...gitCommit,parents:[{sha:source}]}}),
+    /registry parent/);
+  assert.throws(()=>verifyRegistryPublicationRecord({...input,record:{...record,review:{...record.review,receipt:{...approval,run:18}}}}),
+    /owner review receipt/);
+  assert.throws(()=>verifyRegistryPublicationRecord({...input,publication:{...publication,healthy:true}}),
+    /post-transition health/);
+});
+
+test('post-publication health binds the ordinary main Quality pin to the published policy', async () => {
+  const {verifyRegistryHealthPin}=await import('./quality-plan-review.mjs');
+  const source='1'.repeat(40), commit='2'.repeat(40), bootstrap='3'.repeat(40), revision='4'.repeat(40);
+  const policy={revision,manifest:'a'.repeat(64)};
+  const publication={commit,active:policy,publishedAt:'2026-12-04T00:00:00Z'};
+  const run={id:62,event:'push',head_sha:source,created_at:'2026-12-04T00:01:00Z'};
+  const payload={schemaVersion:1,kind:'quality-registry-pin',
+    identity:{repository:'BestNathan/nession',event:'push',source,runId:'62'},
+    bootstrap,registryCommit:commit,policy};
+  const pin={...payload,pinDigest:digest(payload)};
+  const scope={steps:[{name:'Bind protected registry pin ['+pin.pinDigest+']',
+    status:'completed',conclusion:'success'}]};
+  const input={pin,scope,run,publication};
+  assert.equal(verifyRegistryHealthPin(input),pin.pinDigest);
+  const other={...payload,registryCommit:bootstrap};
+  assert.throws(()=>verifyRegistryHealthPin({...input,pin:{...other,pinDigest:digest(other)}}),/registry commit/);
+  assert.throws(()=>verifyRegistryHealthPin({...input,pin:{...pin,pinDigest:'b'.repeat(64)}}),/pin digest/);
+  const foreignPolicy={...payload,policy:{...policy,manifest:'b'.repeat(64)}};
+  assert.throws(()=>verifyRegistryHealthPin({...input,pin:{...foreignPolicy,pinDigest:digest(foreignPolicy)}}),
+    /different policy/);
+  assert.throws(()=>verifyRegistryHealthPin({...input,run:{...run,created_at:'2026-12-03T23:59:00Z'}}),
+    /before registry publication/);
+  assert.throws(()=>verifyRegistryHealthPin({...input,scope:{steps:[]}}),/protected registry pin/);
+});
+
+test('a registry health record advances only the observed active transition', async () => {
+  const {registryHealthRecord}=await import('./quality-plan-review.mjs');
+  const head='1'.repeat(40), commit='2'.repeat(40), revision='3'.repeat(40), newer='4'.repeat(40);
+  const policy={revision,manifest:'a'.repeat(64)};
+  const registry={registryCommit:commit,active:policy,healthy:false};
+  const health={run:42,attempt:1,job:43,artifact:44,selected:27,executed:27,
+    artifactDigest:'sha256:'+'b'.repeat(64),planDigest:'c'.repeat(64),
+    registry:{commit,artifact:45,artifactDigest:'sha256:'+'d'.repeat(64),pinDigest:'e'.repeat(64)}};
+  const proof={head,policy,publication:{commit,registryTip:commit},health};
+  const recorded=registryHealthRecord(registry,proof);
+  assert.equal(recorded.source,head);
+  assert.deepEqual(recorded.policy,policy);
+  assert.match(recorded.digest,/^[a-f0-9]{64}$/);
+  assert.equal(recorded.digest,registryHealthRecord(registry,{
+    ...proof,publication:{...proof.publication,registryTip:newer}}).digest);
+  assert.throws(()=>registryHealthRecord({...registry,registryCommit:newer},proof),/registry moved/);
+  assert.throws(()=>registryHealthRecord({...registry,healthy:true},proof),/already recorded/);
+  assert.throws(()=>registryHealthRecord(registry,{...proof,health:{...health,executed:26}}),/incomplete/);
+});
+
+test('hosted health publication consumes only the exact reviewed publication and ordinary Quality locators', async () => {
+  const {registryHealthLocator}=await import('./quality-plan-review.mjs');
+  const active='1'.repeat(40), policy='2'.repeat(40), registry='3'.repeat(40), head='4'.repeat(40);
+  const expected={operation:'recover',control:active,active,policy,source:policy,manifest:'a'.repeat(64),
+    preflightRun:'10',preflightAttempt:'1',registryCommit:registry,plannerExerciseDigest:'b'.repeat(64),
+    workloadExecution:true,inlineQuality:{run:'15',attempt:'1'},publishRegistry:true};
+  const publication={runId:'16',attempt:'1',reviewRun:'17',commit:registry,expected};
+  const input={publication,head,runId:'18'};
+  assert.deepEqual(registryHealthLocator(input),input);
+  assert.throws(()=>registryHealthLocator({...input,runId:'0'}),/health Quality run/);
+  assert.throws(()=>registryHealthLocator({...input,publication:{...publication,commit:'origin/main'}}),/publication commit/);
+  assert.throws(()=>registryHealthLocator({...input,publication:{...publication,expected:{...expected,publishRegistry:false}}}),
+    /publishRegistry must be true/);
+  assert.throws(()=>registryHealthLocator({...input,push_target:'main'}),/health request fields/);
+});
+
+test('SC-08 stays Pending when the hosted lifecycle has no authenticated readback', async () => {
+  const {qualifyQualityLifecycleResult}=await import('../acceptance-quality-lifecycle.mjs');
+  const raw={issue:4921,stage:'post-merge',target_ref:'1'.repeat(40),criteria:[
+    {criterion:'SC-05',result:'Pass'}, {criterion:'SC-08',result:'Pass',evidence:[{type:'file',value:'README'}]},
+  ]};
+  const missing=await qualifyQualityLifecycleResult(raw,async()=>{throw Error('no hosted recovery');});
+  assert.equal(missing.criteria[0],raw.criteria[0]);
+  assert.equal(missing.criteria[1].result,'Pending');
+  assert.match(missing.criteria[1].summary,/no hosted recovery/);
+  const proof=['activate','recover','rollback'].map((operation,index)=>({
+    operation,publication:{run:String(index+1),attempt:'1',commit:String(index+1).repeat(40)},
+    health:{run:index+10,attempt:1},
+  }));
+  const pass=await qualifyQualityLifecycleResult(raw,async()=>proof);
+  assert.equal(pass.criteria[1].result,'Pass');
+  assert.match(pass.criteria[1].evidence[2].value,/rollback.*run 3/);
+  const pending={...raw,criteria:[{criterion:'SC-08',result:'Pending'}]};
+  assert.equal((await qualifyQualityLifecycleResult(pending,async()=>proof)).criteria[0].result,'Pass');
+  const fail={...raw,criteria:[{criterion:'SC-08',result:'Fail'}]};
+  assert.equal(await qualifyQualityLifecycleResult(fail,()=>assert.fail('must not override failure')),fail);
+});
+
+test('SC-08 requires each transition and health source in the accepted histories', async () => {
+  const {readQualityLifecycle}=await import('../acceptance-quality-lifecycle.mjs');
+  const target='a'.repeat(40);
+  const operations=['recover','rollback'];
+  const bootstrapCommit='9'.repeat(40);
+  const bootstrap={runId:'12',commit:bootstrapCommit};
+  const observations=operations.map(operation=>({publication:{expected:{operation}}}));
+  const file={type:'file',encoding:'base64'};
+  const encode=manifest=>{
+    const bytes=Buffer.from(JSON.stringify({issue:4921,schemaVersion:1,bootstrap,observations,...manifest}));
+    return {...file,size:bytes.length,content:bytes.toString('base64')};
+  };
+  const read=async path=>{
+    if (path.endsWith('/branches/main')) return {protected:true,protection:{required_status_checks:{checks:
+      ['rust-check','web-check','nession/convergence-qualification'].map(context=>({context,app_id:15368}))}}};
+    if (path.includes('/contents/')) {
+      assert.ok(path.endsWith('?ref='+target));
+      return encode({});
+    }
+    const from=path.split('/compare/')[1].split('...')[0];
+    return {merge_base_commit:{sha:from}};
+  };
+  const observe=async ({publication})=>{
+    const operation=publication.expected.operation;
+    const index=operations.indexOf(operation);
+    return {head:String(index+4).repeat(40),
+      publication:{operation,commit:String(index+1).repeat(40),publishedAt:'2026-12-04T00:0'+index+':00Z'},
+      health:{selected:21,executed:21}};
+  };
+  const activate=({activation})=>({activePolicy:activation,review:{run:17,attempt:1},
+    health:{run:18,attempt:1}});
+  const verifyBootstrap=locator=>{
+    assert.deepEqual(locator,bootstrap);
+    return {bootstrap:bootstrapCommit,run:'12',attempt:'1',policy:{revision:'b'.repeat(40)},
+      health:{run:21,attempt:1,selected:21,executed:21}};
+  };
+  const result=await readQualityLifecycle(target,read,observe,activate,verifyBootstrap);
+  assert.deepEqual(result.map(({operation})=>operation),['activate','bootstrap',...operations]);
+  const incomplete=path=>path.includes('/contents/') ? encode({observations:observations.slice(0,1)}) : read(path);
+  await assert.rejects(readQualityLifecycle(target,incomplete,()=>assert.fail('invalid manifest'),activate,verifyBootstrap),/rollback/);
+  const foreign=path=>path.includes('/compare/'+ '1'.repeat(40)+'...') ? {merge_base_commit:{sha:target}} : read(path);
+  await assert.rejects(readQualityLifecycle(target,foreign,observe,activate,verifyBootstrap),/different registry histories/);
+  const unprotected=path=>path.endsWith('/branches/main') ? {protected:false} : read(path);
+  await assert.rejects(readQualityLifecycle(target,unprotected,observe,activate,verifyBootstrap),/unprotected/);
+  const foreignBootstrap=path=>path.includes('/compare/'+bootstrapCommit+'...')
+    ? {merge_base_commit:{sha:target}} : read(path);
+  await assert.rejects(readQualityLifecycle(target,foreignBootstrap,observe,activate,verifyBootstrap),
+    /outside the authenticated bootstrap history/);
 });
 
 test('independent planner exercise recomputes the plan and rejects missing outputs or dropped obligations', async t => {

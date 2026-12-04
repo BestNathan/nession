@@ -130,6 +130,10 @@ export const COLLECTOR_MIGRATION_LEDGER = Object.freeze([
   row('quality-activation-health', 'scripts/ci/quality-plan-review.mjs',
     'retained-read-only-provider', ['artifact.provenance'], ['quality-activation-4936'], [4921],
     { applicability: ['post-merge'] }),
+  row('exact-workflow-jobs', 'scripts/evidence/workflow-job.mjs',
+    'retained-read-only-provider', ['ci.actions'],
+    ['cloudflare-staging-plan-4868', 'cloudflare-production-plan-4868',
+      'cloudflare-bootstrap-inventory-4868'], [4868], { applicability: ['post-merge'] }),
   ...HISTORICAL_ADAPTER_ISSUES.map(historicalRow),
 ]);
 
