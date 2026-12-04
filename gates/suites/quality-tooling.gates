@@ -91,3 +91,5 @@ dev-workspace-selftest
 detector-selftest-coverage
 staging-promotion-source-selftest
 merge-conflict-resolution-probe
+agent-plugin-package
+agent-plugin-install-smoke

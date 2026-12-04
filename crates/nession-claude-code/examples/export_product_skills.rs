@@ -1,0 +1,24 @@
+//! Build-only export of the approved Skill owners for the public product plugin.
+use std::io;
+
+use anyhow::{ensure, Result};
+use nession_mcp::skills::compose;
+
+fn main() -> Result<()> {
+    let contributions = [
+        nession_mcp::skill_assets::core_contribution(),
+        nession_claude_code::skill_assets::claude_contribution(),
+    ];
+    let catalog = compose(&contributions)?;
+    ensure!(
+        catalog.exclusions().is_empty() && catalog.len() == contributions.len(),
+        "conflicting product Skill contributions"
+    );
+    let packages: Vec<_> = catalog
+        .packages()
+        .iter()
+        .map(|package| package.to_payload())
+        .collect();
+    serde_json::to_writer(io::stdout().lock(), &packages)?;
+    Ok(())
+}
