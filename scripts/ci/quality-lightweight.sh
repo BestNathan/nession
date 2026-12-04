@@ -147,6 +147,10 @@ DOCKERFILE
     job="$(mktemp -d "$RUNNER_TEMP/quality-workload.XXXXXX")"
     container=''
     trap 'if [[ -n "$container" ]]; then docker rm -fv "$container" >/dev/null; fi; rm -rf "$job"' EXIT
+    # Preserve the fetched upstream Git state for offline readers such as the
+    # GitOps Gates. Import only ref names and object IDs, never Git config.
+    git -C objects for-each-ref --format='update %(refname) %(objectname)' refs/remotes/origin/ > "$job/source-refs"
+    chmod 0444 "$job/source-refs"
 
     mounts=()
     network=none
@@ -182,6 +186,7 @@ DOCKERFILE
       --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 --pids-limit 2048 \
       --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=2g \
       --mount "type=bind,source=$GITHUB_WORKSPACE/objects/.git/objects,target=/objects,readonly" \
+      --mount "type=bind,source=$job/source-refs,target=/source-refs,readonly" \
       --mount type=volume,target=/work "${mounts[@]}" \
       "$image" -c 'exec sleep infinity')"
     docker start "$container" >/dev/null
@@ -202,6 +207,7 @@ DOCKERFILE
       cd /work/source
       git -c core.hooksPath=/dev/null checkout -q --detach "$1"
       test "$(git rev-parse HEAD)" = "$1"
+      git update-ref --stdin < /source-refs
       git update-ref refs/remotes/origin/main "$2"
       required=" $3 "
       if [[ "$required" == *" cargo "* || "$required" == *" clippy "* ||
