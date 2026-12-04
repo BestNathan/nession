@@ -11,6 +11,9 @@ GATE_SUCCESS='E2E runtime/Case discovery and CLI contracts validate'
 GATE_FAILURE='the Acceptance full-stack runtime contract is inconsistent'
 GATE_REPAIR='repair e2e/runner or the canonical CLI rather than skipping its validation'
 GATE_OWNER='e2e/run + e2e/runner'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=('e2e/run' 'e2e/acceptance/**' 'e2e/runner/**')
+GATE_REQUIRES=('node')
 
 gate_check() {
   gate_require_command node "Install Node.js and rerun the gate." || return $?

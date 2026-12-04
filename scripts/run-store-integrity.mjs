@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import path from 'node:path';
+import {DAILY_PATH,validateStoredRecord} from './repository-analytics/record.mjs';
 
 const HEX40 = /^[0-9a-f]{40}$/;
 const UUID = '[a-z][a-z0-9-]*';
@@ -23,6 +24,7 @@ const rules = Object.freeze({
   metrics: [
     {path: /^raw\/workflows\/.+$/, kind: 'immutable'},
     {path: /^raw\/events\/.+$/, kind: 'immutable'},
+    {path: DAILY_PATH, kind: 'immutable'},
     {path: /^(?:metrics|agent-metrics|repo-metrics)\.json$/, kind: 'projection'},
     {path: /^(?:repo-metrics|agent-metrics)-(?:light|dark)\.svg$/, kind: 'projection'},
     {path: /^README\.md$/, kind: 'immutable'},
@@ -111,7 +113,10 @@ function checkEntries(store,entries,root,commit=null){
     if(seen.has(item.path))reject('duplicate Git path change');
     seen.add(item.path);
     validateRunStoreChange(store,item.status,item.path);
-    if(item.status==='A'||item.status==='M')assertRegularBlob(root,item.path,commit);
+    if(item.status==='A'||item.status==='M'){
+      assertRegularBlob(root,item.path,commit);
+      if(store==='metrics'&&DAILY_PATH.test(item.path))validateStoredRecord(git(root,['show',(commit??'')+':'+item.path]),item.path);
+    }
   }
   return entries.length;
 }

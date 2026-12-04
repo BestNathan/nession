@@ -5,6 +5,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { readFileSync, appendFileSync } from 'node:fs';
+import { producerFiles } from './quality-impact.mjs';
+import { completeAttemptJobs } from '../evidence/reader.mjs';
+import { observedAtomicGateJobs, readQualityAttemptJobs } from '../evidence/quality-attempt.mjs';
 
 const REPO = 'BestNathan/nession';
 const WORKFLOW = '.github/workflows/ci-quality.yml';
@@ -41,11 +44,14 @@ export function verify(event, run, jobs) {
   assert.equal(source?.conclusion, 'success', 'producer was not successful');
   assert.equal(run?.conclusion, 'success', 'producer was not successful');
   assert.equal(run?.status, 'completed', 'producer not completed');
-  assert.ok(Array.isArray(jobs?.jobs) && jobs?.total_count <= 100, 'incomplete job enumeration');
+  assert.ok(Number.isSafeInteger(jobs?.total_count) && completeAttemptJobs(jobs), 'incomplete job enumeration');
+  assert.equal(new Set(jobs.jobs.map(j => j.id)).size, jobs.jobs.length, 'duplicate producer job ID');
+  const atomic = observedAtomicGateJobs(run, jobs.jobs);
   function verifyJob(name, required, optional = false) {
     const matched = jobs.jobs.filter(job => job?.name === name);
     assert.equal(matched.length, 1, 'missing or duplicate producer job: ' + name);
     const job = matched[0];
+    assert.ok(positive(job?.id), name + ' invalid job identity');
     assert.equal(job?.run_id, run.id, name + ' run provenance mismatch');
     assert.equal(job?.run_attempt, run.run_attempt, name + ' attempt mismatch');
     assert.equal(job?.head_sha, run.head_sha, name + ' SHA mismatch');
@@ -61,8 +67,10 @@ export function verify(event, run, jobs) {
   }
   verifyJob('scope', requiredSteps.scope);
   verifyJob('web-check', requiredSteps['web-check']);
-  verifyJob('tooling-check', requiredSteps['tooling-check'], true);
-  const web = verifyJob('web-tests', requiredSteps['web-tests'], true);
+  const toolingSteps = atomic ? ['Confirm selected tooling Gate outcomes'] : requiredSteps['tooling-check'];
+  const webSteps = atomic ? ['Confirm selected Web Gate outcomes'] : requiredSteps['web-tests'];
+  verifyJob('tooling-check', toolingSteps, true);
+  const web = verifyJob('web-tests', webSteps, true);
   const dist = verifyJob('web-dist', requiredSteps['web-dist'], true);
   if (web.conclusion === 'skipped' || dist.conclusion === 'skipped') {
     // No Web input: Quality correctly omitted both Web tests and dist.
@@ -82,7 +90,7 @@ export function verify(event, run, jobs) {
 }
 
 function api(route) {
-  return JSON.parse(execFileSync('gh', ['api', 'repos/' + REPO + route], {
+  return JSON.parse(execFileSync('gh', ['api', route], {
     encoding: 'utf8', timeout: 30000, maxBuffer: 3 * 1024 * 1024,
   }));
 }
@@ -105,6 +113,72 @@ function selfTest() {
   })) };
   assert.equal(verify(event, run, jobs).job_id, 43);
   assert.equal(verify(event, run, jobs).applicable, true);
+
+  // Read a complete atomic attempt through the same protected GitHub API
+  // adapter as production. An unbound list cannot confer artifact authority.
+  const digest = '5'.repeat(64);
+  const activeSteps = {
+    ...requiredSteps,
+    scope: [...requiredSteps.scope, 'Bind protected Quality policy [' + sha + ']',
+      'Plan exact-source Quality Gates and producers', 'Preserve exact-source Quality plan [' + digest + ']'],
+    'web-tests': ['Confirm selected Web Gate outcomes'],
+    'tooling-check': ['Confirm selected tooling Gate outcomes'],
+    'atomic-receipts': ['Authenticate planned Gate jobs'],
+  };
+  const activeJobs = Object.entries(activeSteps).map(([name, steps], index) => ({
+    ...jobs.jobs[0], id:40+index, name,
+    steps: steps.map(step => ({name:step, status:'completed', conclusion:'success'})),
+  }));
+  const gate = 'web-typecheck';
+  activeJobs.push({...jobs.jobs[0], id:60, name:'Gate ' + gate + ' [' + digest + ']',
+    steps:['Verify required execution capabilities', 'Execute Gate ' + gate].map((name,i) => ({
+      name, number:i+1, status:'completed', conclusion:'success',
+      started_at:'2026-12-01T12:00:00Z', completed_at:'2026-12-01T12:01:00Z',
+    })),
+  });
+  const active = {total_count:activeJobs.length, jobs:activeJobs};
+  const route = '/repos/' + REPO + '/actions/runs/21/attempts/2/jobs?per_page=100';
+  // Synthetic Git trees bind one main commit to the canonical producer files.
+  const trees = new Map([[sha, []]]);
+  let sequence = 0;
+  for (const file of producerFiles) {
+    let entries = trees.get(sha);
+    const parts = file.split('/');
+    for (const [i, part] of parts.entries()) {
+      let entry = entries.find(e => e.path === part);
+      if (!entry) {
+        const directory = i + 1 < parts.length;
+        entry = {path:part, sha:(++sequence).toString(16).padStart(40, '0'),
+          mode:directory ? '040000' : '100644', type:directory ? 'tree' : 'blob'};
+        entries.push(entry);
+        if (directory) trees.set(entry.sha, []);
+      }
+      entries = trees.get(entry.sha);
+    }
+  }
+  const read = url => {
+    if (url === route) return active;
+    if (url.endsWith('/compare/' + sha + '...main?per_page=1')) return {merge_base_commit:{sha}};
+    const tree = trees.get(url.slice(url.lastIndexOf('/') + 1));
+    assert.ok(tree, 'unexpected fixture API request ' + url);
+    return {truncated:false, tree};
+  };
+  assert.throws(() => verify(event,run,active), /independently authenticated/);
+  const proven = readQualityAttemptJobs(read,run,route);
+  assert.equal(verify(event,run,proven).job_id, 43);
+  for (const name of ['web-tests', 'tooling-check', 'atomic-receipts']) {
+    const step = activeJobs.find(job => job.name === name).steps[0];
+    step.conclusion = 'skipped';
+    assert.throws(() => verify(event,run,proven), 'missing atomic producer step ' + name);
+    step.conclusion = 'success';
+  }
+  const gateStep = activeJobs.at(-1).steps.at(-1);
+  gateStep.conclusion = 'skipped';
+  assert.throws(() => verify(event,run,proven), /empty planned Gate job/);
+  gateStep.conclusion = 'success';
+  const many = [...jobs.jobs, ...Array.from({length:100}, (_,i) => ({...jobs.jobs[0], id:100+i, name:'Other '+i}))];
+  assert.equal(verify(event, run, {total_count:many.length, jobs:many}).job_id, 43);
+  assert.throws(() => verify(event, run, {total_count:many.length, jobs:many.slice(0,100)}), /incomplete job/);
   const withoutWeb = { ...jobs, jobs: jobs.jobs.map(j =>
     j.name === 'web-tests' || j.name === 'web-dist'
       ? {...j, conclusion: 'skipped', steps: []} : j) };
@@ -157,10 +231,11 @@ else if (mode === 'attest') {
   if (!eventPath || !outputPath) throw Error('attest EVENT_JSON GITHUB_OUTPUT');
   const event = JSON.parse(readFileSync(eventPath, 'utf8'));
   const id = event?.workflow_run?.id;
-  if (!positive(id)) throw Error('invalid workflow_run source');
-  const receipt = verify(event,
-    api('/actions/runs/' + id),
-    api('/actions/runs/' + id + '/jobs?per_page=100'));
+  const attempt = event?.workflow_run?.run_attempt;
+  if (!positive(id) || !positive(attempt)) throw Error('invalid workflow_run source');
+  const attemptUrl = '/repos/' + REPO + '/actions/runs/' + id + '/attempts/' + attempt;
+  const run = api(attemptUrl);
+  const receipt = verify(event, run, readQualityAttemptJobs(api, run, attemptUrl + '/jobs?per_page=100'));
   appendFileSync(outputPath, 'sha=' + receipt.sha + '\nrun_id=' + receipt.run_id +
     '\nattempt=' + receipt.run_attempt + '\napplicable=' + receipt.applicable + '\n');
   console.log((receipt.applicable ? 'WEB_DIST_SOURCE_V1 ' : 'WEB_DIST_NOT_REQUIRED_V1 ') +

@@ -8,6 +8,10 @@ import { sourceContext } from '../source-context.mjs';
 import { FULL_SHA_PATTERN, buildEvidence } from '../contract.mjs';
 import { validPagesMigrationReceipt }
   from '../../acceptance-pr-pages-migration-evidence.mjs';
+import {
+  collectRepositoryAnalyticsPagesPublication,
+  repositoryAnalyticsPagesEvidence,
+} from '../../repository-analytics-acceptance-evidence.mjs';
 import { appendBindingEvidence, providerResult } from './provider-helpers.mjs';
 
 export function deploymentEvidence(query, reader, receipts, isAncestor = () => false) {
@@ -221,6 +225,33 @@ export function createDeploymentLaneProvider() {
           else errors.push(binding.id + ': invalid Pages migration receipt');
         }
       }
+
+      // Generic Repository Analytics Pages projection evidence: the exact
+      // trusted-main Deploy Run/Attempt, its publisher markers, and an
+      // independent anonymous HTTPS site/shard/artifact-closure readback.
+      let verifiedPublicPagesRepositoryAnalytics = [];
+      if (typeof context.getText === 'function') {
+        try {
+          const pages = await collectRepositoryAnalyticsPagesPublication({
+            repository: query.repository,
+            targetSha: context.sha,
+            runs: context.directRuns,
+            get: context.get,
+            getText: context.getText,
+            now: reader.now,
+          });
+          errors.push(...pages.errors);
+          if (pages.receipt) {
+            verifiedPublicPagesRepositoryAnalytics = [pages.receipt];
+            evidence.push(repositoryAnalyticsPagesEvidence(
+              query, reader, pages.receipt));
+          }
+        } catch (error) {
+          errors.push('repository analytics Pages publication: ' +
+            String(error?.message ?? error));
+        }
+      }
+
       return {
         ...providerResult({
           evidence,
@@ -235,6 +266,7 @@ export function createDeploymentLaneProvider() {
               context.laneEvidence.deployment_attestation_receipts,
             stagingLaneAdmissionReceipts:
               context.laneEvidence.staging_lane_admission_receipts,
+            verifiedPublicPagesRepositoryAnalytics,
             ...bound.fields,
           },
         },

@@ -1,4 +1,15 @@
 name: Deploy / Configure Site
+# Comment-dispatched runs carry a unique comment-bound, self-describing title
+# (surface, number, action, environment, site, comment) so the Router can
+# deduplicate one accepted comment identity and auditors can read the verified
+# request from Run facts. Manual/push/schedule keep the stable workflow identity.
+run-name: >-
+  ${{ (github.event_name == 'workflow_dispatch' && github.event.inputs.source_comment_id)
+      && format('Comment Site Config {0} #{1} {2} {3} {4} comment:{5}',
+           github.event.inputs.source_kind, github.event.inputs.issue_number,
+           github.event.inputs.action, github.event.inputs.environment,
+           github.event.inputs.site, github.event.inputs.source_comment_id)
+      || 'Deploy / Configure Site' }}
 # Main-owned, human-approved split-DNS reconciliation for the reviewed site
 # registry (#4589, extends #3963/#3992). Canonical identity/visibility owner:
 # scripts/ci/site-registry. No arbitrary FQDN, Zone, IP, URL, shell command or
@@ -53,7 +64,26 @@ on:
         default: plan
         required: true
       plan_run_id:
-        description: Numeric Run ID of the reviewed plan receipt (apply/reconcile/delete)
+        description: Numeric Run ID of the reviewed plan receipt (apply/reconcile/delete/ssl-apply)
+        type: string
+        required: false
+        default: ''
+      # Set only by Automation / Comment Router. They bind the original human
+      # comment; they never select code, ref, host, provider or credentials.
+      # A non-empty value requires a trusted-main Actions bot dispatch and an
+      # independent API re-read of that exact comment before protected jobs.
+      source_comment_id:
+        description: Original Issue/PR comment ID bound to this request
+        type: string
+        required: false
+        default: ''
+      issue_number:
+        description: Original Issue or same-repository PR number for the comment
+        type: string
+        required: false
+        default: ''
+      source_kind:
+        description: Verified surface of the bound comment (issue or pr)
         type: string
         required: false
         default: ''
@@ -96,6 +126,11 @@ jobs:
     if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    # No Environment (and therefore no deployment secret) is attached here.
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -104,6 +139,17 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Independently revalidate the original comment source before protected jobs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOURCE_COMMENT_ID: ${{ inputs.source_comment_id || '' }}
+          SOURCE_ISSUE_NUMBER: ${{ inputs.issue_number || '' }}
+          SOURCE_KIND: ${{ inputs.source_kind || '' }}
+          TARGET_ACTION: ${{ inputs.action || '' }}
+          TARGET_ENVIRONMENT: ${{ inputs.environment || '' }}
+          TARGET_SITE: ${{ inputs.site || '' }}
+          TARGET_PLAN_RUN_ID: ${{ inputs.plan_run_id || '' }}
+        run: node scripts/github-comment-source.mjs verify-site-config
       - name: Validate bounded site registry, providers, edge policy and tests
         run: |
           set -euo pipefail
@@ -237,7 +283,7 @@ jobs:
           set -euo pipefail
           GITOPS_REVISION="$(git -C gitops rev-parse HEAD)"
           export GITOPS_REVISION
-          node scripts/ci/configure-adguard-dns.mjs "$TARGET_ACTION"
+          bash scripts/ci/site-dns-tunnel.sh run "$TARGET_ACTION"
           echo "### LAN plan ($TARGET_ACTION, environment $TARGET_ENVIRONMENT)" >> "$GITHUB_STEP_SUMMARY"
           echo 'Sanitized receipt uploaded; gateway IP and credentials are never logged.' >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
@@ -433,7 +479,7 @@ jobs:
           export GITOPS_REVISION
           SITE_READY_SITES="$(cat "$RUNNER_TEMP/site-ready.json")"
           export SITE_READY_SITES
-          node scripts/ci/configure-adguard-dns.mjs "$TARGET_ACTION"
+          bash scripts/ci/site-dns-tunnel.sh run "$TARGET_ACTION"
       - uses: actions/upload-artifact@v4
         if: always()
         with:

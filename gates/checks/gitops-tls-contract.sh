@@ -10,6 +10,9 @@ GATE_SUCCESS='Nession declares no competing issuer/Certificate/cert-manager or d
 GATE_FAILURE='Nession grew a competing certificate writer, or legacy TLS was retired/switched without a recorded cutover readback receipt'
 GATE_REPAIR='remove the competing issuer/Certificate/Secret writer (nitops owns issuance), and record a valid sanitized cutover readback receipt before retiring or switching legacy TLS; rollback to legacy needs no receipt'
 GATE_OWNER='gitops branch TLS desired state + docs/engineering/receipts, checked by scripts/gitops-tls-contract.mjs (#4588)'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=('scripts/gitops-storage-contract.mjs' 'scripts/gitops-tls-contract.mjs')
+GATE_REQUIRES=('bash' 'git' 'node')
 
 gate_check() {
   gate_require_command node "Install Node.js to run the GitOps TLS contract." || return $?

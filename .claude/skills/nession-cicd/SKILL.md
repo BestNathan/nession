@@ -126,6 +126,16 @@ For workflow-runtime failure, inspect the exact run/job/step and separate:
 
 Do not blind-retry deterministic failures.
 
+### Atomic Quality execution
+
+Inspect the `quality-impact-<run>-<attempt>` artifact for the protected policy,
+exact diff, selected Gates, capabilities, independent producers and plan digest.
+Compare it with GitHub jobs and steps from the same attempt. The aggregate
+requires every selected Gate to execute successfully. An empty selection has
+its own applicability result. The historical shadow readback applies only to
+legacy runs. The [Gate guide](../../../gates/README.md#quality-execution)
+owns the execution contract.
+
 ## 5. Requirement acceptance
 
 Acceptance execution belongs to `nession-acceptance`; issue structure belongs to `nession-writing-requirements`.

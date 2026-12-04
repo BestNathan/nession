@@ -9,6 +9,14 @@ GATE_SUCCESS='canonical terminal-attach-resume-selftest contract passes its chec
 GATE_FAILURE='canonical terminal-attach-resume-selftest invariant or fixture failed'
 GATE_REPAIR='fix e2e/scenarios/terminal-attach-resume/reproduce.cjs and its fixtures; do not bypass the detection'
 GATE_OWNER='e2e/scenarios/terminal-attach-resume/reproduce.cjs'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=(
+  'e2e/runner/collectors/terminal-observation.cjs'
+  'e2e/runner/runtime/full-stack.js'
+  'e2e/runner/runtime/test-runtime.js'
+  'e2e/scenarios/terminal-attach-resume/reproduce.cjs'
+)
+GATE_REQUIRES=('node')
 gate_check() {
   gate_require_command node "Install Node.js to evaluate this Gate." || return $?
   gate_require_path './e2e/scenarios/terminal-attach-resume/reproduce.cjs' "Restore e2e/scenarios/terminal-attach-resume/reproduce.cjs." || return $?

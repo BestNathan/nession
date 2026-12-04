@@ -11,6 +11,31 @@ GATE_SUCCESS='all Rust integration test targets in every workspace crate pass'
 GATE_FAILURE='a Rust integration test failed'
 GATE_REPAIR='fix the failing integration behavior/test and rerun this gate'
 GATE_OWNER='scripts/rust-test-route.mjs + scripts/filtered-test.sh + Rust tests'
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=(
+  'Cargo.toml'
+  'Cargo.lock'
+  'rust-toolchain'
+  'rust-toolchain.toml'
+  '.cargo/**'
+  'crates/*/Cargo.toml'
+  'scripts/rustc-wrapper.sh'
+  'crates/**/*.rs'
+  'crates/**/fixtures/**'
+  'crates/*/assets/**'
+  'crates/*/skills/**'
+  'crates/*/catalog/**'
+  'skills/nession/**'
+  'scripts/check-coverage.sh'
+  'scripts/filtered-test.sh'
+  'scripts/rust-test-route.mjs'
+  'scripts/test-runtime.sh'
+  'scripts/tmux-run-socket.sh'
+  'README.md'
+  'scripts/install.sh'
+  'deploy/entrypoint-agent.sh'
+)
+GATE_REQUIRES=('cargo' 'git' 'node' 'tmux')
 
 gate_check() {
   gate_require_command cargo "Install the repository Rust toolchain and rerun the gate." || return $?

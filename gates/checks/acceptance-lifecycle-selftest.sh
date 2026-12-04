@@ -9,6 +9,9 @@ GATE_SUCCESS='Staging Development Complete, Main Promoted, Regression Qualified 
 GATE_FAILURE='the lifecycle policy skipped a state or accepted stale, unapproved or wrong-SHA evidence'
 GATE_REPAIR='repair scripts/acceptance-lifecycle.mjs; keep every negative fixture fail-closed'
 GATE_OWNER='scripts/acceptance-lifecycle.mjs'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=('scripts/acceptance-lifecycle.mjs')
+GATE_REQUIRES=('node')
 gate_check() {
   gate_require_command node "Install Node.js to evaluate the Issue lifecycle policy." || return $?
   gate_require_path './scripts/acceptance-lifecycle.mjs' "Restore scripts/acceptance-lifecycle.mjs." || return $?

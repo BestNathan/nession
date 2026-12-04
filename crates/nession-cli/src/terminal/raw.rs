@@ -123,11 +123,35 @@ impl Drop for RawTerminal {
 // Keyboard → bytes
 // ---------------------------------------------------------------------------
 
+/// Whether this key event is the interactive Ctrl+D shortcut the CLI consumes
+/// (#4872).
+///
+/// The policy is client-owned and checked before [`key_event_to_bytes`], so the
+/// remote PTY receives no EOF and an accidental repeat cannot end the Session.
+/// It covers the plain Control+D chord only: Alt/Cmd variants are excluded,
+/// and Ctrl+C keeps its documented cancel/detach behavior. Ctrl+Alt+D is also
+/// excluded here; it already encodes to `0x04` through the encoder's Ctrl
+/// branch and that existing byte behavior is preserved.
+///
+/// The encoder below deliberately still maps Ctrl+D to `0x04`: raw and
+/// programmatic callers (and the eventual converged runtime in #4695) own byte
+/// semantics, and no Agent/SDK filtering is introduced.
+pub fn is_interactive_ctrl_d(ev: &KeyEvent) -> bool {
+    let ctrl = ev.modifiers.contains(KeyModifiers::CONTROL);
+    let alt = ev.modifiers.contains(KeyModifiers::ALT);
+    let sup = ev.modifiers.contains(KeyModifiers::SUPER);
+    ctrl && !alt && !sup && matches!(ev.code, KeyCode::Char('d') | KeyCode::Char('D'))
+}
+
 /// Convert a `KeyEvent` into the byte sequence that would be sent to a real
 /// terminal. This is a deliberately small subset — tmux / the remote PTY will
 /// do the normal ANSI interpretation.
 ///
 /// Returns `None` for events we want to swallow (e.g. bare modifier presses).
+///
+/// This is the byte encoder, not the interactive policy: `Ctrl+D` still
+/// encodes to `0x04`, and [`is_interactive_ctrl_d`] is what the interactive
+/// loop checks first (#4872).
 pub fn key_event_to_bytes(ev: &KeyEvent) -> Option<Vec<u8>> {
     let ctrl = ev.modifiers.contains(KeyModifiers::CONTROL);
     let alt = ev.modifiers.contains(KeyModifiers::ALT);
@@ -357,9 +381,9 @@ impl<T: TerminalTransport> TerminalSession<T> {
     /// Run the forwarding loop. Enters raw mode for the duration of the call
     /// and restores the terminal before returning — including on error.
     ///
-    /// `detach_key` is a key sequence (default `Ctrl-b d`) that triggers a
-    /// graceful detach. When the user presses it, we send no bytes to the
-    /// remote and instead return `Ok(())`.
+    /// `detach_key` is the key event (the CLI passes a single `Ctrl-b`) that
+    /// triggers a graceful detach. When the user presses it, we send no bytes
+    /// to the remote and instead return `Ok(())`.
     pub async fn run(mut self, detach_key: Option<KeyEvent>) -> Result<()> {
         let mut raw = RawTerminal::enter()?;
         let (cols, rows) = RawTerminal::size().unwrap_or((80, 24));
@@ -427,6 +451,14 @@ impl<T: TerminalTransport> TerminalSession<T> {
                 }) => {
                     match input {
                         Ok(Ok(Some(Event::Key(kev)))) => {
+                            // #4872: consume the interactive Ctrl+D intent
+                            // before encoding or touching the detach buffer.
+                            // Repeated presses are separate key events and
+                            // take the same branch.
+                            if is_interactive_ctrl_d(&kev) {
+                                trace!("interactive Ctrl+D consumed by client policy");
+                                continue;
+                            }
                             let bytes = match key_event_to_bytes(&kev) {
                                 Some(b) => b,
                                 None => continue,
@@ -642,6 +674,62 @@ mod tests {
     fn key_event_to_bytes_unicode() {
         let ev = KeyEvent::new(KeyCode::Char('日'), KeyModifiers::NONE);
         assert_eq!(key_event_to_bytes(&ev), Some("日".as_bytes().to_vec()));
+    }
+
+    #[test]
+    fn key_event_to_bytes_ctrl_d_remains_a_raw_0x04_encoder() {
+        // #4872's policy lives in `is_interactive_ctrl_d`, not in the encoder:
+        // raw/programmatic callers and the future converged runtime keep the
+        // original byte semantics, and the Agent/SDK never filter 0x04.
+        let ev = KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL);
+        assert_eq!(key_event_to_bytes(&ev), Some(vec![0x04]));
+    }
+
+    #[test]
+    fn interactive_ctrl_d_is_consumed_including_shift_and_repeat_forms() {
+        // crossterm reports a repeat as another KeyEvent, so the same policy
+        // covers repeat presses; Shift cannot be distinguished from Ctrl+D by
+        // the remote terminal's `0x04` either.
+        for code in [KeyCode::Char('d'), KeyCode::Char('D')] {
+            assert!(is_interactive_ctrl_d(&KeyEvent::new(
+                code,
+                KeyModifiers::CONTROL
+            )));
+            assert!(is_interactive_ctrl_d(&KeyEvent::new(
+                code,
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT
+            )));
+        }
+    }
+
+    #[test]
+    fn interactive_ctrl_d_does_not_consume_other_controls() {
+        // Ctrl+C keeps its documented cancel/detach semantics; Ctrl+L is the
+        // normal clear-screen key; Alt/Cmd variants encode different bytes.
+        assert!(!is_interactive_ctrl_d(&KeyEvent::new(
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL
+        )));
+        assert!(!is_interactive_ctrl_d(&KeyEvent::new(
+            KeyCode::Char('l'),
+            KeyModifiers::CONTROL
+        )));
+        assert!(!is_interactive_ctrl_d(&KeyEvent::new(
+            KeyCode::Char('d'),
+            KeyModifiers::ALT
+        )));
+        assert!(!is_interactive_ctrl_d(&KeyEvent::new(
+            KeyCode::Char('d'),
+            KeyModifiers::SUPER
+        )));
+        assert!(!is_interactive_ctrl_d(&KeyEvent::new(
+            KeyCode::Char('d'),
+            KeyModifiers::NONE
+        )));
+        assert!(!is_interactive_ctrl_d(&KeyEvent::new(
+            KeyCode::Enter,
+            KeyModifiers::CONTROL
+        )));
     }
 
     #[test]

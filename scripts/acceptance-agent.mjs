@@ -72,7 +72,7 @@ async function runClaudeGateway(context, workspace, backend) {
   const model = requestedClaudeGatewayModel(backend);
   const startedAt = new Date();
   const { proc, parsed: envelope } = runClaudeCli({
-    prompt: promptFor(context), model,
+    prompt: promptFor(context), promptViaStdin: true, model,
     maxTurns: process.env.ACCEPTANCE_MAX_TURNS || '20',
     allowedTools: 'Read,Glob,Grep',
     disallowedTools: 'Edit,Write,NotebookEdit,Bash,WebFetch,WebSearch,mcp__playwright__*',
@@ -131,7 +131,7 @@ async function runClaudeGateway(context, workspace, backend) {
           priorOutput,
         ].join('\n');
         const repaired = runClaudeCli({
-          prompt: repairPrompt,
+          prompt: repairPrompt, promptViaStdin: true,
           model,
           maxTurns: '1',
           allowedTools: '',

@@ -43,13 +43,71 @@ nonzero subprocess statuses to an invariant failure.
 
 `./gates/run --validate` verifies executability, filename/ID identity, required metadata, suite syntax and suite references. The runner avoids Bash 4-only features so it works with macOS Bash 3.2.
 
+## Gate-owned impact declarations
+
+The [dependency audit](dependency-audit.md) records the migration baseline, historical consumers and unresolved boundaries.
+
+Each executable Gate declares its own match mode, repository-relative input
+patterns and required tools alongside its descriptive metadata. Place literal
+single-quoted assignments and Bash arrays before `gate_check`. Use reviewed
+capability IDs from `gates/lib/catalog.mjs`. Include the checked inputs and
+their detector, fixtures, imported modules, configuration, embedded assets and
+build inputs. The catalog adds the Gate's own definition and shared runtime
+paths to its effective inputs.
+
+| Mode | Decision within the requested profile |
+| --- | --- |
+| strict | Run on a verified input match. Use only after auditing the dependency boundary. |
+| loose | Run on a match and on every nonempty unmatched diff. The plan records the fallback. |
+| always | Run on every request, including an empty diff. |
+
+Patterns match the entire case-sensitive repository path. A single `*` matches
+zero or more characters within a component. A `?` matches one character.
+A whole `**/` component matches zero or more directory components, so
+`**/Cargo.toml` includes the root manifest. A trailing `/**` matches descendants.
+Literal arrays have no shell expansion or negation. Git paths retain spaces,
+tabs and newlines, including both endpoints of a rename.
+
+```bash
+./gates/catalog --json
+./gates/run --describe rust-format --json
+./gates/impact --suite quality-rust --suite quality-tooling --base "$base" --head "$head"
+./gates/impact --explain rust-format --base "$base" --head "$head"
+./gates/impact --suite pre-commit --staged
+./gates/impact --suite pre-push --candidate --base "$base" --head "$head"
+```
+
+Use full Git object IDs. The CLI reads immutable policy objects from its own
+checkout, and `--source-root` locates the source diff. Staged planning reads
+declarations from the pinned index tree. Use `--candidate` with an explicit
+range to replay the declarations for a proposed push source. A planner result
+records selection. Direct Gate and suite execution use `gates/run`.
+
 ## Suites
 
 Suite files contain Gate IDs only: no commands, repair prose, changed-file rules, secrets, or setup. The `pre-commit` and `pre-push` suites are live hook stage allowlists. `gates/route` selects applicable IDs based on staged/pushed paths, then invokes `gates/run`. Other suites remain explicit profiles for their consumers.
 
 ## Rollout boundary
 
-Hooks delegate to `gates/route`, which filters their stage suite against changed files and invokes `gates/run`. For pre-commit, the hook pins the post-screenshot-maintenance Git index tree and the runner validates content Gates against a private export of that exact tree. Only `dev-workspace-commit` runs against the live linked worktree, because it checks Git metadata rather than source contents. The runner rechecks index identity before and after the Gates, fails closed on an unreadable/changing index, and reuses local ignored `node_modules` tooling without copying unstaged source. Direct Gates and pre-push retain their normal worktree semantics. `pre-commit` is limited to fast static checks; `pre-push` runs Rust/Web unit tests, Clippy/TypeScript and rule-owner regression contracts. Full integration, coverage, and browser checks remain available via their Gates and CI. The canonical Rust CI quality recipe `just check` runs the `quality-rust` suite, including its original Acceptance runtime and Cases checks. Workflow-specific setup/deployment and remaining tooling self-tests are separate migration work; they must not be removed until parity is proven. Use `just gate <id>`, `just gates <suite>`, or `./gates/run <ids...>`.
+The hook invokes `gates/route` for its stage. Pre-commit pins the index after
+screenshot maintenance. The analyzer reads declarations and changed paths for
+that exact tree. Content Gates run in a private export of the tree and can
+reuse installed Web dependencies. The runner checks the index before and
+after execution, and the router verifies both the index and its base commit.
+
+Pre-push reads every ref update from Git. It uses the remote commit as the
+base of an existing ref and the canonical reflog/merge-base resolver for a new
+ref. Plans for the same source commit contribute the union of their Gate IDs.
+Each distinct source runs its content checks in a private detached checkout
+with its own index. A missing base selects the full pre-push suite for that
+source. A deleted ref has no proposed commit, so its full-suite fallback runs
+on the pinned local HEAD. An unreadable proposed commit blocks the push.
+Only the workspace policy Gate for each hook needs the live linked worktree.
+
+The pre-commit and pre-push profiles retain their fast static and unit-test
+scopes. Full integration, coverage and browser checks have separate profiles.
+Use `just gate <id>`, `just gates <suite>` or `./gates/run <ids...>` for
+unconditional execution.
 
 The `quality-rust` suite executes the canonical workspace Rust test route:
 `rust-test-unit` selects every lib/bin target and `rust-test-integration`
@@ -74,7 +132,12 @@ and Rust/Web builds remain workflow-owned prerequisites.
 
 ## Hook routing contract
 
-`gate-router-contract` tests both hooks, the canonical `gates/route` selector, and their live suites with mocked Git diffs and Gate execution. It asserts that fast commit checks exclude unit tests, push selects unit tests, owner changes retain their negative fixtures, and unknown suite Gates fail closed. Routing disables Git rename detection so both old and new paths are checked when a tracked file moves out of a Gate-owned tree. Unit-test runner scripts are explicit pre-push owners. An unprovable pre-commit diff fails; an unprovable pre-push diff broadens selection to its entire suite. Hook/Gate changes select `gate-runtime-contract` and `gate-router-contract` on push; Quality CI also runs them through `quality-tooling`.
+`gate-router-contract` exercises the production hooks with real Git objects,
+partial staging, filename whitespace, rename and delete inputs, separate
+source commits, missing objects and suite mutations. Git reads NUL-delimited
+paths with rename detection disabled. An unreadable index blocks a commit.
+The staged-index fixtures execute the real runner and Rust/Web Gate adapters
+against private snapshots.
 
 ## Release version contract
 
@@ -82,38 +145,167 @@ and Rust/Web builds remain workflow-owned prerequisites.
 
 ## Custom detector fixture coverage
 
-The `detector-selftest-coverage` Gate checks custom rule owners against the deterministic positive/negative fixtures selected by unconditional PR Quality. It mutates the actual Rust/Tooling suites and post-install Web Gate commands, ensuring that removing a self-test is detected. `dev-workspace-selftest` uses isolated real Git repositories and linked worktrees to prove root, linked-worktree, detached-head and strict-session behavior. The coverage map is not a second rules engine: original detector implementations remain authoritative. When adding a new custom detector, register its fixture and Quality routing in this check as well as the standard Gate catalog.
+The `detector-selftest-coverage` and `gate-consumer-parity` Gates verify that
+Quality profiles include the production detectors and their negative fixtures.
+Register a new detector with its fixtures and the profile that owns its proof.
 
-PR CI routing: `scripts/ci/quality-scope.mjs` owns affected-file selection. The `ci-pr-routing-selftest` Gate verifies fixture-only, Rust-only, Web-only, mixed-protocol, family-local fallback, invalid/empty-diff fail-closed and required `web-check` aggregation/Case Smoke ordering. This Gate is included in the full `quality-tooling` suite, which is conditionally applicable by source impact; the Web tests execute in a parallel job. Do not reintroduce unconditional expensive suites for fixture-only PRs or publish main Web dist before the `web-check` aggregate succeeds.
+## Quality execution
 
-### Per-family Quality applicability (#4672)
+The protected `scripts/ci/quality-plan.mjs` planner compares the protected
+catalog and proposed source catalog against the exact Git diff. Both selections
+contribute required IDs. A changed declaration qualifies its own Gate. Removing
+a required capability or suite obligation raises a planning error. A verified
+empty two-parent diff runs the full candidate profile. The immutable plan
+records the selected IDs, reasons, profile membership and required capabilities.
 
-The trusted selector owns job applicability, not Gate contents. Its existing
-boolean outputs remain stable; `Quality decision reasons` logs matched paths
-and named rules separately. A valid unclassified path selects Tooling for
-inspection, not all heavy families. An unprovable or empty integration diff
-retains conservative verification. The known unresolved script and shared-Gate
-regions keep Rust/Web-local fallback until their transitive checker inputs can
-be narrowed.
+Quality includes the Rust and Tooling suites and the three CI profiles for
+Web, Workflow and Instruction. These preserve the original directly invoked
+Web negative fixtures and Acceptance checks. The workflow uses the plan to
+prepare execution environments and the running Gate uses its usual exit
+contract. The artifact records the base, head, policy SHA, run, attempt and
+digest. The receipt verifier checks GitHub job and step outcomes against each
+selected ID before the protected aggregate can succeed.
 
-| Family | Positive inputs / unresolved boundary |
-|---|---|
-| Rust | Workspace crates, Cargo/toolchain/config, protocol generated output, root README (CLI parser/schema fixture), Rust checker owners (coverage, test route, codegen, worktree/cache, handler locality), deployment inputs used by runtime/tmux checks, shared recipes/Quality workflow; unresolved scripts/shared Gates |
-| Native | Agent/CLI/Server and their local Cargo dependencies, Cargo configuration/lock, the native fixture and its Node driver, owning Quality/release workflows |
-| Web | Web/design inputs, protocol crates, Web checker owners, shared recipes/Quality workflow; unresolved scripts/shared Gates |
-| Tooling | Repository scripts/Gates, Web/design, deployment, hooks, E2E/automation/Pages and unclassified paths |
-| Workflow | Workflow definitions and composite Actions |
-| Instruction | Repository instruction/Skill graph and hook inputs |
+The WS baseline, native runtime, analytics, workflow assertions and Web dist
+have independent producer inputs in `scripts/ci/quality-producers.mjs`. Coverage,
+Web dist source attestation and downstream release evidence retain their own
+verification rules. The legacy scope API projects the same Gate decisions for
+callers which consume applicability flags. New Gate input declarations belong
+beside the Gate. The [dependency audit](dependency-audit.md) records the
+pre-activation consumer inventory.
 
-The Cargo manifest regression verifies local workspace/path dependency coverage,
-including native transitive dependencies. The source-input guard also checks
-literal Rust includes and manifest-relative references; it runs in both Rust
-and Tooling Quality suites. Arbitrary dynamically constructed paths still
-require owner review. When introducing an out-of-tree build
-asset, embedded fixture, new check dependency or native fixture input, register
-its actual path family in the selector and extend its positive and negative
-fixtures in the same PR. Keep unknown diagnostics distinct from an inability to
-obtain the exact Git diff. Do not add per-config-file exclusions or duplicate
-the policy in workflow YAML. The canonical Tooling suite also runs the light
-protocol and tmux isolation invariants that inspect non-Rust paths, so their
-coverage does not depend on activating a Rust compilation lane.
+### Inspecting a proposed Quality policy
+
+Run **CI / Quality Policy Preflight** from protected `main` with the
+40-character candidate commit SHA. The dispatch revision supplies the
+inspection code. It also supplies the default baseline. To inspect another
+active policy, pass its exact protected ancestor as the baseline. The job reads the candidate's Git objects and
+archives both manifests and any compatibility blockers in
+`quality-preflight-<run>-<attempt>`. Each manifest identifies the policy
+commit, complete tree, component object IDs and scope output mappings.
+
+For a missing component or output, fix the named producer at the candidate
+revision. For a lost Gate input or suite obligation, restore the declaration
+and run a new comparison against the current baseline. Record the dispatch
+SHA, candidate SHA, run and attempt with the review. This static comparison
+supplies evidence for review. Activation also requires execution evidence and
+an authorized transaction for the same candidate and baseline.
+
+The repository owner can record a review using **CI / Quality Policy Review**
+on protected `main`. Complete the preflight at that revision and inspect the
+proposal before submitting the review. The input is a JSON object with
+`operation` (`activate`, `recover` or `rollback`), `control` (dispatch SHA),
+`active` (expected current policy), `policy` (candidate commit), `source`
+(exact source to qualify), `manifest` (candidate manifest digest),
+`preflightRun` and `preflightAttempt` (both decimal strings).
+Record the review run and attempt with the proposed transaction. The job
+re-reads the archived comparison, authenticates the dispatch owner and
+publishes the sealed review for consumption. Applying the transaction
+requires a separate execution qualification and comparison of the expected
+active revision with the live registry.
+
+To verify an owner review, prepare the expected request from the proposed
+transaction and run the reader from the trusted control checkout:
+
+```sh
+node scripts/ci/quality-plan-review.mjs read-review "$REVIEW_RUN_ID" expected-request.json
+```
+
+The reader checks the repository owner, protected control revision, original
+review attempt, preflight receipts, artifacts and sealed review step against
+the supplied request. Its output identifies the GitHub review evidence.
+
+### Verifying health after a reviewed main merge
+
+After the main Quality push completes, confirm that it ran the reviewed
+policy tree. Use the review request that the owner submitted and the
+successful protected main Quality push for the merge commit.
+
+```sh
+node scripts/ci/quality-plan-review.mjs read-activation \
+  "$REVIEW_RUN_ID" expected-request.json "$PR_NUMBER" "$QUALITY_RUN_ID" "$QUALITY_ATTEMPT"
+```
+
+The reader verifies the owner's review, the two merge parents, the unchanged
+reviewed tree and the successful action run on the resulting main commit. It
+replays the exact Quality plan and execution receipts and prints their commit,
+run, attempt, job and artifact digests. Preserve this output with the
+activation audit. This command diagnoses the health of the merge-based
+activation. Rollback and recovery use their own reviewed transactions.
+
+### Qualifying against a policy registry
+
+Prepare the bootstrap in a separate bare repository containing the protected
+main objects. Use the current main SHA and its completed main-push Quality
+attempt.
+
+```sh
+node scripts/ci/quality-plan-review.mjs prepare-registry-bootstrap \
+  "$BARE_REPO" "$MAIN_SHA" "$QUALITY_RUN_ID" "$QUALITY_ATTEMPT"
+```
+
+The local commit records the policy manifest and the verified main Quality
+receipt. The command rereads main before preparing the commit. Reprepare it
+against the new main SHA if main has moved.
+
+The preflight accepts an exact `registry_bootstrap` commit for the protected
+`quality-policy-state` branch. In that mode it reads the active revision
+and manifest from a single registry commit and rejects an explicit baseline
+override or a ref change during the fetch. Include the recorded
+`registryCommit` in the owner review request for that preflight. Reviews of
+older preflights continue to use their original fields.
+
+The registry keeps an explicit bootstrap anchor, adds an immutable record
+for each update, and compares the expected Git commit before changing the
+local ref. Activation preserves the last known good policy until a new
+health result is recorded. Rollback must select the recorded last known
+good policy. The repository currently uses merge-based admission. The
+registry branch needs a scoped protected writer before it can serve
+ordinary CI admission.
+
+### Exercising the candidate planner independently
+
+Pass both `exercise_base` and `exercise_source` as exact commit SHAs to
+**CI / Quality Policy Preflight**. The two revisions describe a PR diff that
+the candidate must plan. The candidate executes in the lightweight CI
+container with networking disabled and only the Git object database and
+Node mounted read-only. The protected control recomputes the decisions from
+Git objects and checks the candidate's output contract, including the baseline
+Gate IDs, capabilities and inline obligations. This path can inspect a
+baseline's catalog without executing its planner.
+
+The `quality-planner-qualification-<run>-<attempt>` artifact records the
+exercise and its digest. To bind it to an owner review, use the same exercise
+source as the review's `source` and set `plannerExerciseDigest` to the
+qualification digest. The review verifies the hosted exercise steps and
+artifact. This proves planning behavior. Activation also requires a separate
+execution receipt for the required checks.
+
+### Executing the independently qualified Gate plan
+
+Set `execute_gates=true` on a preflight that has both exercise SHAs. The
+protected verifier supplies the execution matrix from its independently
+computed reference. Each workload job checks the source and control SHAs,
+prepares only its declared capabilities and runs from a fresh container.
+The source must contain the executable Gate runner and shared runtime
+from the protected control revision. The job checks both files again before
+running each Gate.
+Dependency installation has temporary network access when required. The
+runner disables npm lifecycle scripts and disconnects networking before
+running Gates. Chromium comes from the protected lockfile and is mounted
+read-only. The container receives no checkout credentials, CI command files
+or shared writable caches.
+
+Set `workloadExecution` to `true` in the review request that includes
+`plannerExerciseDigest`. This requires the precise matrix of authenticated
+successful GitHub jobs, including their protected source verification and
+execution steps, on the same preflight attempt.
+
+```sh
+node scripts/ci/quality-plan-review.mjs read-workload expected-request.json
+```
+
+This receipt proves execution of the planned Gate matrix. Record separate
+exact-source evidence for required inline checks such as native macOS and
+the Web artifact lane. The workload's GitHub jobs do not publish ordinary
+PR check contexts.

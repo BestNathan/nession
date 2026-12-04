@@ -9,6 +9,37 @@ GATE_SUCCESS='provider invocation, identity, Harness, transition, checkpoint and
 GATE_FAILURE='a provider or agent development invariant or fixture failed'
 GATE_REPAIR='fix canonical agent/provider contract implementation; do not suppress a fixture'
 GATE_OWNER='scripts/lib/agent/provider-smoke.mjs'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=(
+  'e2e/acceptance/shared/qwen-live-source.cjs'
+  'scripts/acceptance-executor.mjs'
+  'scripts/agent-workflow-telemetry.mjs'
+  'scripts/ci/qwen-lineage-artifact-prestage-selftest.mjs'
+  'scripts/ci/qwen-lineage-artifact-prestage.mjs'
+  'scripts/lib/agent/*'
+  'scripts/lib/agent/harness/contract.mjs'
+  'scripts/lib/agent/harness/native-selftest.mjs'
+  'scripts/lib/agent/harness/native.mjs'
+  'scripts/lib/agent/orchestration/*'
+  'scripts/lib/agent/providers/*'
+  'scripts/lib/agent/publisher/*'
+  'scripts/lib/agent/reviewer/*'
+  'scripts/lib/agent/store/checkpoint.mjs'
+  'scripts/lib/agent/store/ingest.mjs'
+  'scripts/lib/agent/store/remote.mjs'
+  'scripts/lib/agent/tasks/acceptance.mjs'
+  'scripts/lib/agent/tasks/model-json.mjs'
+  'scripts/lib/agent/tasks/review-selftest.mjs'
+  'scripts/lib/agent/tasks/review.mjs'
+  'scripts/lib/agent/telemetry/execution-event.mjs'
+  'scripts/lib/agent/telemetry/execution-trace.mjs'
+  'scripts/lib/agent/telemetry/prompt.mjs'
+  'scripts/lib/agent/telemetry/run-name.mjs'
+  'scripts/lib/agent/workflow/*'
+  'scripts/run-store-cas-push.mjs'
+  'scripts/run-store-integrity.mjs'
+)
+GATE_REQUIRES=('git' 'jq' 'node' 'python3')
 gate_check() {
   gate_require_command node "Install Node.js to run provider contract fixtures." || return $?
   gate_require_command python3 "Install Python 3 to run ZIP safety contract fixtures." || return $?

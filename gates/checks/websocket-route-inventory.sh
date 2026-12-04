@@ -11,6 +11,14 @@ GATE_SUCCESS='every wire served by the Server, Agent central and Agent P2P route
 GATE_FAILURE='a served wire is undocumented, an inventoried wire is not served, or a documented policy differs from its route declaration'
 GATE_REPAIR='update docs/architecture/websocket-runtime.md (the canonical inventory) or the route declaration; do not duplicate a second route registry'
 GATE_OWNER='docs/architecture/websocket-runtime.md + scripts/websocket-route-inventory.mjs + route declarations'
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=(
+  'crates/**/*.rs'
+  'docs/architecture/websocket-runtime.md'
+  'scripts/websocket-route-inventory.mjs'
+  'gates/suites/**'
+)
+GATE_REQUIRES=('node')
 
 gate_check() {
   gate_require_command node "Install Node.js and rerun the gate." || return $?

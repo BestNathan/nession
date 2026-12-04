@@ -9,6 +9,9 @@ GATE_SUCCESS='canonical run-record-artifact-evidence-selftest contract passes it
 GATE_FAILURE='canonical run-record-artifact-evidence-selftest invariant or fixture failed'
 GATE_REPAIR='fix scripts/run-record-artifact-evidence.mjs and its fixtures; do not bypass the detection'
 GATE_OWNER='scripts/run-record-artifact-evidence.mjs'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=('scripts/run-record-artifact-evidence.mjs')
+GATE_REQUIRES=('node')
 gate_check() {
   gate_require_command node "Install Node.js to evaluate this Gate." || return $?
   gate_require_path './scripts/run-record-artifact-evidence.mjs' "Restore scripts/run-record-artifact-evidence.mjs." || return $?

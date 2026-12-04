@@ -11,6 +11,9 @@ GATE_SUCCESS='push is running from an allowed linked development worktree'
 GATE_FAILURE='the current checkout violates the repository push workspace policy'
 GATE_REPAIR='push from a linked feature worktree; never push development from the root main checkout'
 GATE_OWNER='scripts/check-dev-workspace.sh'
+GATE_MATCH_MODE='always'
+GATE_INPUTS=('scripts/check-dev-workspace.sh')
+GATE_REQUIRES=('git')
 
 gate_check() {
   gate_require_command git "Install git and rerun the gate." || return $?

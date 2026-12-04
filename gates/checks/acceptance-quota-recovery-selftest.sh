@@ -9,6 +9,9 @@ GATE_SUCCESS='trusted recovery rejects stale SHA, wrong attempt, 403/429 and dup
 GATE_FAILURE='unsafe/uncapped Acceptance recovery or broken negative fixtures'
 GATE_REPAIR='repair scripts/acceptance-quota-recovery.mjs without bypassing exact-head CI and E2E'
 GATE_OWNER='scripts/acceptance-quota-recovery.mjs'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=('scripts/acceptance-quota-recovery.mjs')
+GATE_REQUIRES=('node')
 gate_check() {
   gate_require_command node "Install Node.js 24 or newer." || return $?
   gate_require_path './scripts/acceptance-quota-recovery.mjs' "Restore canonical quota recovery." || return $?

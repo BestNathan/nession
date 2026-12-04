@@ -2,8 +2,15 @@ import type { TerminalInteractionController } from '../interaction/TerminalInter
 import type { InputHandler } from './InputHandler';
 
 /**
- * Terminal mode: xterm keyboard → shared interaction layer → PTY.
- * Standard control bytes (including Ctrl+D / EOT) are never hijacked (#1096).
+ * Terminal mode: routed programmatic/component input → shared interaction
+ * layer → PTY.
+ *
+ * The interactive Ctrl+D chord and capsule chords do not pass through this
+ * handler's bytes: the interaction controller consumes them at its own
+ * key/chord boundary (#4872). Every other physical key still reaches the PTY
+ * through the `onData` subscription this handler binds. Raw and programmatic
+ * bytes that do arrive here — including a literal `0x04` from paste or an
+ * explicit input API — keep their byte semantics (#1096).
  */
 export class TerminalInputHandler implements InputHandler {
   readonly mode = 'terminal' as const;
