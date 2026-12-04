@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 47389717994,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "feat/4991-fast-session-attach",
+    "target_sha": "0aa76fadc673080e3f0824766c80bdbcef7c2b6a",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/47389717994",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "0403ffe704b10375ff484dabd54a17d07e240b4e37b4883691e0f22ad61881f2"
+  },
+  "record": "runs/2026-12-04/47389717994-1/scenario/terminal-attach-resume-1.json",
+  "execution_id": "14866864368a4c823330cb0beff1dfa3de5babaadb2df1eb5dadaf87cdc69eab"
+}
