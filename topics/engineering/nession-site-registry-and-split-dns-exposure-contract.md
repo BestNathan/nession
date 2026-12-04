@@ -5,7 +5,7 @@ topic: engineering
 categories: ["architecture", "security", "delivery", "registry", "workflows"]
 status: verified
 created_at: 2026-11-27T09:24:21Z
-updated_at: 2026-12-04T08:41:24Z
+updated_at: 2026-12-04T09:37:10Z
 sources: ["https://github.com/BestNathan/nession/blob/7f4d5fd5d55720627c98ff3b2934ea646b0280f5/docs/engineering/cloudflare-site-provisioning.md", "https://github.com/BestNathan/nession/blob/7f4d5fd5d55720627c98ff3b2934ea646b0280f5/scripts/ci/site-registry/registry.json", "https://github.com/BestNathan/nession/blob/7f4d5fd5d55720627c98ff3b2934ea646b0280f5/.github/workflows/deploy-configure-site.yml", "https://github.com/BestNathan/nession/issues/4589", "https://github.com/BestNathan/nession/pull/4678", "https://github.com/BestNathan/nession/issues/4588", "https://github.com/BestNathan/nession/issues/4719", "https://github.com/BestNathan/nession/blob/51b6d18a8d850384bda88e703aa466178cbc2537/docs/engineering/parallel-gateway-contract.md", "https://github.com/BestNathan/nession/blob/51b6d18a8d850384bda88e703aa466178cbc2537/scripts/ci/site-registry/gateway-policy.mjs", "https://github.com/BestNathan/nession/blob/51b6d18a8d850384bda88e703aa466178cbc2537/scripts/ci/site-registry/gateway-rollout.mjs", "https://github.com/BestNathan/nession/blob/fd82cc9e57fd5a31175d89afa3e9b49ef651a277/docs/engineering/cloudflare-site-provisioning.md", "https://github.com/BestNathan/nession/blob/9288b83bbdcd8892e559153c3a9c2ab449bbfdfd/scripts/ci/site-registry/registry.json", "https://github.com/BestNathan/nession/issues/4868"]
 ---
 
@@ -114,8 +114,9 @@ a second desired state.
   ran at Nession merge `fd82cc9e57fd5a31175d89afa3e9b49ef651a277`.
   The protected [nitops inventory](https://github.com/BestNathan/nitops/actions/runs/46890698666/job/143493704186)
   succeeded at nitops merge `512dadedad9745b5e439ab54bd6f79e0eac0806d`.
-  The #4868 acceptance contract also requires independently authorized real
-  mutation evidence on a disposable Cloudflare resource.
+  #4868 operational acceptance uses protected staging parity and production
+  readback. On 2026-12-04 the owner removed the one-time disposable-resource
+  mutation criterion because an approved test resource was unavailable.
 - **Proof boundary.** The `cloudflare-site-dns-selftest` Gate owns the
   deterministic registry/provider/edge/retirement/workflow suite (plus the
   Linux tunnel self-test); the `parallel-gateway-contract` Gate owns the

@@ -1422,3 +1422,10 @@
 - Categories: architecture, security, delivery, registry, workflows
 - Reason: Record the official cf migration, protected readback evidence, and reviewed production MCP activation
 - Source: https://github.com/BestNathan/nession/issues/4868
+
+## 2026-12-04T09:37:10Z | update | Nession site registry and split-DNS exposure contract
+- Path: topics/engineering/nession-site-registry-and-split-dns-exposure-contract.md
+- Topic: engineering
+- Categories: architecture, security, delivery, registry, workflows
+- Reason: Record the owner-approved protected read-only acceptance scope for the native Cloudflare CLI migration
+- Source: https://github.com/BestNathan/nession/issues/4868
