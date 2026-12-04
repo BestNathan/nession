@@ -54,8 +54,9 @@ export function plan({ store, fingerprint, analysisRun, diagnosis, issues }) {
 // Read-only migration inventory. A full marker plus the exact Store binding
 // establishes identity; neither an old hash prefix nor a shared Run proves a
 // common cause. The caller supplies the complete repository Issue inventory.
-export function migrationDryRun({ issues, readBinding }) {
+export function migrationDryRun({ issues, readBinding, candidateCohorts = [] }) {
   if (!Array.isArray(issues) || typeof readBinding !== 'function') fail('invalid migration inventory');
+  if (!Array.isArray(candidateCohorts) || candidateCohorts.some(cohort => !Number.isSafeInteger(cohort?.issue) || cohort.issue < 1 || !Number.isSafeInteger(cohort.source_run_id) || cohort.source_run_id < 1)) fail('invalid candidate cohort input');
   const rows = [];
   const owners = new Map();
   const seenIssues = new Set();
@@ -91,15 +92,16 @@ export function migrationDryRun({ issues, readBinding }) {
         observed_kind: labels.find(label => label.startsWith('e2e-failure:')) ?? null,
         cause_certainty: 'unknown', current_relevance: 'unverified',
         disposition: ready ? 'identity_verified_replay_or_evidence_pending' : 'blocked',
-        candidate_cohort: source?.run_id === 46599119412 && seenIssues.has(4840) ? 4840 : null,
+        candidate_cohorts: [],
         action: ready ? 'retain evidence and Issue; obtain comparable current replay' :
           'retain labels; reconcile binding, marker or source label' });
     }
   }
-  // The known manual investigation is a candidate only. It can never own
-  // fingerprints solely because the original source run matches.
-  if (seenIssues.has(4840)) for (const row of rows) {
-    if (row.original_source?.run_id === 46599119412) row.candidate_cohort = 4840;
+  // Candidate cohort data is supplied by the caller, never hard-coded in the
+  // generic collector. A shared source run does not authorize association.
+  for (const row of rows) {
+    row.candidate_cohorts = candidateCohorts.filter(cohort => seenIssues.has(cohort.issue) &&
+      cohort.source_run_id === row.original_source?.run_id).map(cohort => cohort.issue);
   }
   return { schema_version: 1, kind: 'e2e_fingerprint_migration_dry_run',
     rows: rows.sort((a,b) => a.issue-b.issue || String(a.fingerprint).localeCompare(String(b.fingerprint))),
@@ -260,11 +262,11 @@ function selfTest() {
         labels: ['source:e2e', fingerprintLabel(fp)] };
     });
     const report = migrationDryRun({ issues: [...fixtures, { number: 4840, state: 'open', body: 'manual cohort' }],
-      readBinding: fp => bindings.get(fp) });
+      readBinding: fp => bindings.get(fp), candidateCohorts: [{ issue: 4840, source_run_id: 46599119412 }] });
     assert.equal(report.rows.length, 15);
     assert.ok(report.identity_ready);
     assert.equal(report.label_retirement_authorized, false);
-    assert.equal(report.rows.filter(row => row.candidate_cohort === 4840).length, 8);
+    assert.equal(report.rows.filter(row => row.candidate_cohorts.includes(4840)).length, 8);
     assert.ok(report.rows.every(row => row.current_relevance === 'unverified' && row.cause_certainty === 'unknown'));
     const badReport = migrationDryRun({ issues: fixtures, readBinding: () => null });
     assert.equal(badReport.identity_ready, false);
@@ -295,9 +297,10 @@ function main() {
     return;
   }
   if (command === 'migration-dry-run') {
-    const [store, issuesFile, out] = args;
+    const [store, issuesFile, out, cohortsFile] = args;
     if (!store || !issuesFile || !out) fail('usage: migration-dry-run STORE ISSUES_JSON OUT');
     const result = migrationDryRun({ issues: JSON.parse(fs.readFileSync(issuesFile, 'utf8')),
+      candidateCohorts: cohortsFile ? JSON.parse(fs.readFileSync(cohortsFile, 'utf8')) : [],
       readBinding: fp => readFailureAdmission(store, fp).state });
     fs.writeFileSync(out, JSON.stringify(result, null, 2) + '\n');
     return;
