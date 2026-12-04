@@ -174,7 +174,26 @@ jobs:
                 if (unique | length) == 1 then .[0] else error("Issue changed during lookup") end
               )' "$RUNNER_TEMP/issues-source%3Ae2e.json" "$RUNNER_TEMP/issues-$label.json" \
               "$RUNNER_TEMP/issues-bound.json" > "$RUNNER_TEMP/issues.json"
-            jq -e --arg marker "<!-- nession-e2e-failure-fingerprint: $fingerprint -->" \
+            marker="<!-- nession-e2e-failure-fingerprint: $fingerprint -->"
+            # A missing label must not hide an existing marker. Enumerate all
+            # Issue pages before concluding absence; never rely on search lag.
+            if [[ -z "$bound_issue" ]] && jq -e --arg marker "$marker" \
+              '[.[] | select((.body // "") | contains($marker))] | length == 0' \
+              "$RUNNER_TEMP/issues.json" >/dev/null; then
+              gh api "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" \
+                --paginate --slurp > "$RUNNER_TEMP/full-issue-pages.json"
+              jq -e --arg marker "$marker" \
+                'if type == "array" and length > 0 and length <= 200 and all(.[]; type == "array")
+                 then flatten(1) | map(select((has("pull_request") | not) and ((.body // "") | contains($marker))) | {number,state,body})
+                 else error("incomplete full Bug inventory") end' \
+                "$RUNNER_TEMP/full-issue-pages.json" > "$RUNNER_TEMP/issues-matching.json"
+              jq -es 'add | group_by(.number) | map(
+                if (unique | length) == 1 then .[0] else error("Issue changed during lookup") end
+              )' "$RUNNER_TEMP/issues.json" "$RUNNER_TEMP/issues-matching.json" > "$RUNNER_TEMP/issues-next.json"
+              mv "$RUNNER_TEMP/issues-next.json" "$RUNNER_TEMP/issues.json"
+              rm "$RUNNER_TEMP/full-issue-pages.json"
+            fi
+            jq -e --arg marker "$marker" \
               '[.[] | select((.body // "") | contains($marker))] | length <= 1' \
               "$RUNNER_TEMP/issues.json" >/dev/null
             current_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)"
@@ -254,6 +273,11 @@ jobs:
                 continue
                 ;;
             esac
+            [[ "$bug_number" =~ ^[1-9][0-9]*$ ]]
+            gh api "repos/$GITHUB_REPOSITORY/issues/$bug_number" > "$RUNNER_TEMP/issue-readback.json"
+            jq -e --argjson n "$bug_number" --arg marker "$marker" \
+              '.number == $n and (has("pull_request") | not) and .state == "open" and ((.body // "") | contains($marker))' \
+              "$RUNNER_TEMP/issue-readback.json" >/dev/null
             node scripts/e2e-failure-analysis-publish.mjs record \
               "$store" "$fingerprint" "$analysis_id" "$bug_number"
             echo "Published Bug #${bug_number} for ${analysis_id}" >> "$GITHUB_STEP_SUMMARY"
