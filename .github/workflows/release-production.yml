@@ -960,6 +960,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version-check.outputs.rust_version }}
+          RELEASE_IMAGE_NOTES: |
+            ### Container images
+
+            - `ghcr.io/${{ github.repository_owner }}/nession:server-${{ needs.version-check.outputs.rust_version }}`
+            - `ghcr.io/${{ github.repository_owner }}/nession:agent-${{ needs.version-check.outputs.rust_version }}`
+            - `ghcr.io/${{ github.repository_owner }}/nession:mcp-${{ needs.version-check.outputs.rust_version }}`
+            - `ghcr.io/${{ github.repository_owner }}/nession:ui-${{ needs.version-check.outputs.web_version }}`
         run: |
           cp scripts/install.sh release-assets/install.sh
           python3 -B scripts/agent-plugins/release.py create "$GITHUB_SHA" "$VERSION" \
