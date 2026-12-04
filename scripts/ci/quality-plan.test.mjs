@@ -237,6 +237,8 @@ test('owner review needs a first-attempt protected dispatch and binds the sealed
     source:policy,registryCommit:null};
   const exercise = {...exercisePayload,qualificationDigest:digest(exercisePayload)};
   const exerciseRequest = reviewRequest({...request,plannerExerciseDigest:exercise.qualificationDigest});
+  assert.throws(()=>reviewRequest({...request,workloadExecution:true}),/needs a planner exercise/);
+  await assert.rejects(reviewedPreflight({...exerciseRequest,workloadExecution:true},get,()=>report),/Fetch immutable/);
   await assert.rejects(reviewedPreflight(exerciseRequest,get,()=>report),/Fetch immutable/);
   job.steps.push(...['Fetch immutable planner exercise source','Prepare isolated planner environment',
     'Exercise candidate planner without credentials','Authenticate observed planner outputs',
@@ -392,4 +394,40 @@ test('independent planner exercise recomputes the plan and rejects missing outpu
   assert.throws(()=>verifyPlannerExercise(reference,reference,wire(reference),{
     ...reference, selectedIds:[...reference.selectedIds,'required-legacy-gate'],
   }),/required-legacy-gate/);
+});
+
+test('hosted qualification requires every isolated Gate job on the same protected attempt', async () => {
+  const {verifyQualificationJobs}=await import('./quality-plan-qualification.mjs');
+  const repo='BestNathan/nession';
+  const control='a'.repeat(40), source='b'.repeat(40);
+  const matrix={include:[
+    {kind:'group',id:'light-1',ids:['alpha','beta'],requires:['node'],runsOn:'ubuntu-24.04'},
+    {kind:'gate',id:'heavy',ids:['heavy'],requires:['cargo'],runsOn:'ubuntu-24.04'},
+  ]};
+  const payload={schemaVersion:1,kind:'quality-planner-qualification',repository:repo,runId:'11',attempt:'1',
+    control,source,matrix,workloadRequested:true,selected:3,selectedIds:['alpha','beta','heavy'],
+    inline:[{id:'native-macos',decision:'required'}]};
+  const record={...payload,qualificationDigest:digest(payload)};
+  const run={id:11,run_attempt:1,head_sha:control,event:'workflow_dispatch',head_branch:'main',
+    path:'.github/workflows/ci-quality-policy-preflight.yml',repository:{full_name:repo},
+    head_repository:{full_name:repo},status:'completed',conclusion:'success'};
+  const job=(id,name,steps)=>({id,name,run_id:11,run_attempt:1,head_sha:control,
+    status:'completed',conclusion:'success',labels:['ubuntu-24.04'],
+    steps:steps.map(name=>({name,status:'completed',conclusion:'success'}))});
+  const jobs=[
+    job(10,'inspect',['Authenticate observed planner outputs','Preserve authenticated planner exercise']),
+    job(20,'Qualify Gate group light-1 ['+record.qualificationDigest+']',['Verify source and protected runner','Execute planned Gates']),
+    job(21,'Qualify Gate heavy ['+record.qualificationDigest+']',['Verify source and protected runner','Execute planned Gates']),
+  ];
+  const proof=verifyQualificationJobs(record,run,jobs);
+  assert.deepEqual(proof.executedIds,payload.selectedIds);
+  assert.deepEqual(proof.inlineRequired,['native-macos']);
+  assert.throws(()=>verifyQualificationJobs(record,run,jobs.slice(0,2)),/Gate jobs/);
+  assert.throws(()=>verifyQualificationJobs(record,run,[...jobs,{...jobs[2],id:31}]),/Gate jobs/);
+  assert.throws(()=>verifyQualificationJobs(record,run,[...jobs.slice(0,2),{...jobs[2],run_attempt:2}]),/foreign attempt/);
+  const failed=structuredClone(jobs);
+  failed[2].steps[1].conclusion='failure';
+  assert.throws(()=>verifyQualificationJobs(record,run,failed),/unsuccessful step/);
+  assert.throws(()=>verifyQualificationJobs(record,{...run,head_sha:source},jobs),/control revision/);
+  assert.throws(()=>verifyQualificationJobs({...record,selected:2},run,jobs),/unsealed/);
 });

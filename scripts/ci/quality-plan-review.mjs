@@ -10,6 +10,7 @@ import {authenticatePolicy,completedStep,only,successfulJob} from '../evidence/q
 import {readQualityArtifact} from '../evidence/quality-history.mjs';
 import {verifyJobArtifact} from './quality-impact-receipts.mjs';
 import {verifyCompletedAttempt} from './quality-atomic-receipts.mjs';
+import {verifyQualificationJobs} from './quality-plan-qualification.mjs';
 
 const repo='BestNathan/nession';
 const sha=/^[a-f0-9]{40}$/;
@@ -25,6 +26,11 @@ export function reviewRequest(raw) {
   if (Object.hasOwn(raw,'plannerExerciseDigest')) {
     assert.match(raw.plannerExerciseDigest,seal,'plannerExerciseDigest');
     fields.push('plannerExerciseDigest');
+  }
+  if (Object.hasOwn(raw,'workloadExecution')) {
+    assert.equal(raw.workloadExecution,true,'workloadExecution must be true');
+    assert.match(raw.plannerExerciseDigest,seal,'workload execution needs a planner exercise');
+    fields.push('workloadExecution');
   }
   assert.deepEqual(Object.keys(raw).sort(),[...fields].sort(),'incomplete review request');
   assert.ok(['activate','recover','rollback'].includes(raw.operation),'unknown transaction');
@@ -107,6 +113,7 @@ export async function reviewedPreflight(request,get,readArtifact) {
     assert.equal(payload.source,request.source,'planner exercise source mismatch');
     assert.equal(payload.registryCommit,request.registryCommit ?? null);
     proof.plannerExercise = {artifact:exercise.id,artifactDigest:exercise.digest,qualificationDigest};
+    if (request.workloadExecution) proof.workload = verifyQualificationJobs(observed,run,jobs);
   }
   return proof;
 }
@@ -216,6 +223,11 @@ if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta
     assert.equal(process.argv.length,5,'usage: read-review RUN_ID EXPECTED_REQUEST.json');
     const expected=JSON.parse(fs.readFileSync(process.argv[4],'utf8'));
     console.log(JSON.stringify(await readOwnerReview(process.argv[3],expected,get)));
+  } else if (process.argv[2]==='read-workload') {
+    assert.equal(process.argv.length,4,'usage: read-workload EXPECTED_REQUEST.json');
+    const request = reviewRequest(JSON.parse(fs.readFileSync(process.argv[3],'utf8')));
+    assert.equal(request.workloadExecution,true,'expected an executed workload request');
+    console.log(JSON.stringify(await reviewedPreflight(request,get,readQualityArtifact)));
   } else if (process.argv[2]==='read-activation') {
     assert.equal(process.argv.length,8,'usage: read-activation REVIEW_RUN_ID EXPECTED_REQUEST.json PR_NUMBER QUALITY_RUN_ID ATTEMPT');
     const [, , , reviewRunId, file, prNumber, runId, attempt] = process.argv;
