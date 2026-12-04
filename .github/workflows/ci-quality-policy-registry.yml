@@ -3,17 +3,26 @@ name: CI / Quality Policy Registry
 on:
   workflow_dispatch:
     inputs:
-      quality_run:
-        description: Completed ordinary Quality run for the current main revision
+      operation:
+        description: Registry operation
         required: true
+        type: choice
+        options: [bootstrap, record-health]
+      quality_run:
+        description: Completed ordinary Quality run for the bootstrap
+        required: false
         type: string
       quality_attempt:
-        description: Exact ordinary Quality attempt
-        required: true
+        description: Exact ordinary Quality attempt for the bootstrap
+        required: false
         type: string
       approved_record_blob:
         description: Git blob SHA of the independently reviewed bootstrap record
-        required: true
+        required: false
+        type: string
+      health_request:
+        description: Exact publication and ordinary main Quality locators as JSON for record-health
+        required: false
         type: string
   workflow_run:
     workflows: ["CI / Quality Policy Review"]
@@ -116,20 +125,9 @@ jobs:
           GIT_TERMINAL_PROMPT: '0'
         run: |
           set -euo pipefail
-          test -n "$GH_TOKEN"
-          objects="$RUNNER_TEMP/quality-registry.git"
           transition="$RUNNER_TEMP/quality-transition.json"
           ref=refs/heads/quality-policy-state
-          previous="$(jq -er .previous "$transition")"
-          commit="$(jq -er .commit "$transition")"
-          [[ "$previous" =~ ^[a-f0-9]{40}$ && "$commit" =~ ^[a-f0-9]{40}$ ]]
-          test "$(git -C "$objects" rev-parse "$ref")" = "$commit"
-          test "$(git -C "$objects" show -s --format=%P "$commit")" = "$previous"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/quality-policy-state" --jq .object.sha)" = "$previous"
-          git -C "$objects" -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
-            push origin "$commit:$ref"
-          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/quality-policy-state" --jq .object.sha)" = "$commit"
+          bash scripts/ci/publish-quality-registry-update.sh "$RUNNER_TEMP/quality-registry.git" "$transition"
           jq --arg ref "$ref" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
             --arg reviewRun "$REVIEW_RUN" '. + {ref:$ref,run:$run,attempt:$attempt,reviewRun:$reviewRun}' \
             "$transition" > "$RUNNER_TEMP/quality-publication.json"
@@ -142,8 +140,8 @@ jobs:
 
   bootstrap:
     if: >-
-      github.event_name == 'workflow_dispatch' && github.repository == 'BestNathan/nession' &&
-      github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1 &&
+      github.event_name == 'workflow_dispatch' && inputs.operation == 'bootstrap' &&
+      github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1 &&
       github.actor == github.repository_owner &&
       vars.QUALITY_POLICY_REGISTRY_BOOTSTRAP_ENABLED == 'true' &&
       vars.QUALITY_POLICY_REGISTRY_BOOTSTRAP == ''
@@ -219,4 +217,67 @@ jobs:
         with:
           name: quality-registry-bootstrap-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/quality-bootstrap-publication.json
+          if-no-files-found: error
+
+
+  record-health:
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.operation == 'record-health' &&
+      github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == 1 && github.actor == github.repository_owner &&
+      vars.QUALITY_POLICY_REGISTRY_PUBLISH_ENABLED == 'true' &&
+      vars.QUALITY_POLICY_REGISTRY_BOOTSTRAP != ''
+    environment: quality-policy-registry
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Prepare the registry health record from authenticated Quality
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY_BOOTSTRAP: ${{ vars.QUALITY_POLICY_REGISTRY_BOOTSTRAP }}
+          HEALTH_REQUEST: ${{ inputs.health_request }}
+        run: |
+          set -euo pipefail
+          bash scripts/ci/quality-registry-branch-rules.sh
+          objects="$RUNNER_TEMP/quality-registry.git"
+          request="$RUNNER_TEMP/quality-health-request.json"
+          printf '%s\n' "$HEALTH_REQUEST" > "$request"
+          git init --bare "$objects"
+          git -C "$objects" config user.name 'Nession Quality Registry'
+          git -C "$objects" config user.email 'github-actions[bot]@users.noreply.github.com'
+          git -C "$objects" remote add origin https://github.com/BestNathan/nession.git
+          git -C "$objects" fetch --no-tags origin refs/heads/main refs/heads/quality-policy-state:refs/heads/quality-policy-state
+          node scripts/ci/quality-plan-review.mjs prepare-hosted-registry-health \
+            "$objects" "$REGISTRY_BOOTSTRAP" "$request" > "$RUNNER_TEMP/quality-health.json"
+      - name: Mint the scoped registry writer token
+        id: health_app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.QUALITY_POLICY_WRITER_APP_ID }}
+          private-key: ${{ secrets.QUALITY_POLICY_WRITER_APP_PRIVATE_KEY }}
+          repositories: nession
+          permission-contents: write
+      - name: Publish and read back the exact registry health record
+        env:
+          GH_TOKEN: ${{ steps.health_app.outputs.token }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          health="$RUNNER_TEMP/quality-health.json"
+          jq -e '.healthy == true' "$health" > /dev/null
+          bash scripts/ci/publish-quality-registry-update.sh "$RUNNER_TEMP/quality-registry.git" "$health"
+          jq --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            '. + {run:$run,attempt:$attempt}' "$health" > "$RUNNER_TEMP/quality-health-publication.json"
+      - name: Preserve the registry health publication
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-registry-health-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality-health-publication.json
           if-no-files-found: error

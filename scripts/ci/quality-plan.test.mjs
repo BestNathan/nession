@@ -619,6 +619,22 @@ test('a registry health record advances only the observed active transition', as
   assert.throws(()=>registryHealthRecord(registry,{...proof,health:{...health,executed:26}}),/incomplete/);
 });
 
+test('hosted health publication consumes only the exact reviewed publication and ordinary Quality locators', async () => {
+  const {registryHealthLocator}=await import('./quality-plan-review.mjs');
+  const active='1'.repeat(40), policy='2'.repeat(40), registry='3'.repeat(40), head='4'.repeat(40);
+  const expected={operation:'recover',control:active,active,policy,source:policy,manifest:'a'.repeat(64),
+    preflightRun:'10',preflightAttempt:'1',registryCommit:registry,plannerExerciseDigest:'b'.repeat(64),
+    workloadExecution:true,inlineQuality:{run:'15',attempt:'1'},publishRegistry:true};
+  const publication={runId:'16',attempt:'1',reviewRun:'17',commit:registry,expected};
+  const input={publication,head,runId:'18'};
+  assert.deepEqual(registryHealthLocator(input),input);
+  assert.throws(()=>registryHealthLocator({...input,runId:'0'}),/health Quality run/);
+  assert.throws(()=>registryHealthLocator({...input,publication:{...publication,commit:'origin/main'}}),/publication commit/);
+  assert.throws(()=>registryHealthLocator({...input,publication:{...publication,expected:{...expected,publishRegistry:false}}}),
+    /publishRegistry must be true/);
+  assert.throws(()=>registryHealthLocator({...input,push_target:'main'}),/health request fields/);
+});
+
 test('SC-08 stays Pending when the hosted lifecycle has no authenticated readback', async () => {
   const {qualifyQualityLifecycleResult}=await import('../acceptance-quality-lifecycle.mjs');
   const raw={issue:4921,stage:'post-merge',target_ref:'1'.repeat(40),criteria:[
