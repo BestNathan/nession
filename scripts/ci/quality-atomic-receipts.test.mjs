@@ -167,6 +167,26 @@ test('an unreviewed producer or symlink cannot authenticate planned execution', 
   assert.throws(()=>authenticatePolicy(f.expected,f.expected.head,read),/special producer/);
 });
 
+test('exact producer approval is consulted only for the changed workflow', async () => {
+  const f=fixture();
+  const {roots,read}=sourceReads(f);
+  const newFile={path:'ci-quality.yml',type:'blob',mode:'100644',sha:id('2')};
+  const oldFile=roots.get(id('b')).tree[0];
+  oldFile.mode='100644';
+  roots.get(f.expected.head).tree[0].sha=id('0');
+  roots.set(id('0'),{truncated:false,tree:[{path:'workflows',type:'tree',mode:'040000',sha:id('1')}]});
+  roots.set(id('1'),{truncated:false,tree:[newFile]});
+  const authorize=async ({head,policySha,approved,actual})=>{
+    assert.equal(head,f.expected.head);
+    assert.equal(policySha,f.expected.policySha);
+    return approved==='100644 '+oldFile.sha && actual==='100644 '+newFile.sha;
+  };
+  assert.equal(await authenticatePolicy(f.expected,f.expected.head,read,authorize),f.expected.policySha);
+  await assert.rejects(authenticatePolicy(f.expected,f.expected.head,read,async()=>false),/unreviewed Quality producer/);
+  roots.get(id('e')).tree[0].sha=id('f');
+  assert.throws(()=>authenticatePolicy(f.expected,f.expected.head,read,authorize),/unreviewed Quality producer gates/);
+});
+
 test('Acceptance observes Gate execution only after independent producer verification', async () => {
   const f = fixture();
   f.jobs[0].steps.unshift({...f.jobs[0].steps[0],name:'Bind protected Quality policy ['+f.expected.policySha+']'});

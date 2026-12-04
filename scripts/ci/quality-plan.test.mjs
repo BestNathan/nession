@@ -190,7 +190,7 @@ test('failed scope exits nonzero and emits complete parseable outputs for skippe
 });
 
 test('owner review needs a first-attempt protected dispatch and binds the sealed proposal to an independent job',async()=>{
-  const {ownerDispatch,reviewRequest,reviewedPreflight,readOwnerReview,readRegistryPublicationRequest}=
+  const {ownerDispatch,reviewRequest,reviewedPreflight,readOwnerReview,readRegistryPublicationRequest,readReviewedWorkflowAdmission}=
     await import('./quality-plan-review.mjs');
   const {digest}=await import('../../gates/lib/impact.mjs');
   const name='BestNathan/nession',control='1'.repeat(40),policy='2'.repeat(40),active='3'.repeat(40);
@@ -292,6 +292,8 @@ test('owner review needs a first-attempt protected dispatch and binds the sealed
   };
   assert.equal((await readOwnerReview('456',request,fetchReview,read)).reviewDigest,record.reviewDigest);
   assert.equal(await readRegistryPublicationRequest('456',fetchReview,read),null);
+  await assert.rejects(readReviewedWorkflowAdmission('456',{base:active,source:policy},fetchReview,read),
+    /does not authorize workflow producer admission/);
   const publicationRequest=reviewRequest({...publish,inlineQuality:locator});
   const publicationPayload={...payload,request:publicationRequest};
   const publication={...publicationPayload,reviewDigest:digest(publicationPayload)};
@@ -383,6 +385,59 @@ test('published bootstrap record binds the witnessed main Quality and exact Git 
     /witnessed Quality/);
   assert.throws(()=>verifyPublishedRegistryBootstrap({...input,state:{...input.state,operation:'recover'}}),
     /immutable registry record/);
+});
+
+test('reviewed producer admission binds the changed workflow and the exact independent exercise', async () => {
+  const {reviewRequest,verifyReviewedWorkflowChange}=await import('./quality-plan-review.mjs');
+  const base='1'.repeat(40), head='2'.repeat(40), oldBlob='3'.repeat(40), newBlob='4'.repeat(40);
+  const request={operation:'activate',control:base,active:base,policy:head,source:head,manifest:'a'.repeat(64),
+    preflightRun:'61',preflightAttempt:'1',plannerExerciseDigest:'b'.repeat(64),workloadExecution:true,
+    workflowProducerAdmission:true};
+  assert.deepEqual(reviewRequest(request),request);
+  assert.throws(()=>reviewRequest({...request,source:'5'.repeat(40)}),/exact policy source/);
+  assert.throws(()=>reviewRequest({...request,control:'5'.repeat(40)}),/protected active base/);
+  assert.throws(()=>reviewRequest({...request,workloadExecution:undefined}),/hosted Gate execution|workloadExecution/);
+  assert.throws(()=>reviewRequest({...request,registryCommit:'5'.repeat(40)}),/cannot activate the registry/);
+  const workflow='.github/workflows/ci-quality.yml';
+  const runner=[{file:'gates/run',mode:'100755',oid:oldBlob}];
+  const baseline={revision:base,objects:{dispatch:[{file:workflow,mode:'100644',oid:oldBlob}],runner}};
+  const candidate={revision:head,objects:{dispatch:[{file:workflow,mode:'100644',oid:newBlob}],runner}};
+  const exercise={base,source:head};
+  const observed=verifyReviewedWorkflowChange({request,baseline,candidate,exercise});
+  assert.deepEqual(observed,{base,source:head,previousWorkflow:oldBlob,workflow:newBlob});
+  assert.throws(()=>verifyReviewedWorkflowChange({request,baseline,candidate,exercise:{...exercise,base:head}}),
+    /different exercise base/);
+  assert.throws(()=>verifyReviewedWorkflowChange({request,baseline,candidate:{...candidate,objects:{...candidate.objects,runner:[]}},exercise}),
+    /changed shared runner/);
+});
+
+test('trusted PR admission checks workflow Git objects before honoring an owner review locator', async () => {
+  const {reviewQualityWorkflowPr}=await import('./quality-workflow-admission.mjs');
+  const repo={full_name:'BestNathan/nession'};
+  const base='1'.repeat(40), head='2'.repeat(40), previousWorkflow='3'.repeat(40), workflow='4'.repeat(40);
+  const oldRoot='5'.repeat(40), newRoot='6'.repeat(40), oldDir='7'.repeat(40), newDir='8'.repeat(40);
+  const pr={state:'open',base:{ref:'main',sha:base,repo},head:{sha:head,repo},body:'Quality producer review: 61'};
+  const entry=(path,sha,type='tree',mode='040000')=>({path,sha,type,mode});
+  const trees=new Map([
+    [base,[entry('.github',oldRoot)]],[head,[entry('.github',newRoot)]],
+    [oldRoot,[entry('workflows',oldDir)]],[newRoot,[entry('workflows',newDir)]],
+    [oldDir,[entry('ci-quality.yml',previousWorkflow,'blob','100644')]],
+    [newDir,[entry('ci-quality.yml',workflow,'blob','100644')]],
+  ]);
+  const get=async route=>({truncated:false,tree:trees.get(route.split('/').at(-1))});
+  const read=async (run,expected)=>{
+    assert.equal(run,'61');
+    assert.deepEqual(expected,{base,source:head,previousWorkflow,workflow});
+    return {admission:expected};
+  };
+  assert.equal(await reviewQualityWorkflowPr({...pr,head:{sha:base,repo}},get,
+    ()=>assert.fail('identical workflows must use normal admission')),null);
+  assert.deepEqual((await reviewQualityWorkflowPr(pr,get,read)).admission.workflow,workflow);
+  await assert.rejects(reviewQualityWorkflowPr({...pr,body:'ordinary description'},get,read),/exact owner review/);
+  await assert.rejects(reviewQualityWorkflowPr({...pr,base:{...pr.base,ref:'staging'}},get,read),/must target main/);
+  await assert.rejects(reviewQualityWorkflowPr({...pr,body:pr.body+'\n'+pr.body},get,read),/exact owner review/);
+  trees.set(newDir,[entry('ci-quality.yml',workflow,'blob','120000')]);
+  await assert.rejects(reviewQualityWorkflowPr(pr,get,read),/special producer file/);
 });
 
 test('policy registry retains the last healthy policy and rejects stale, raced and replayed transactions', async t => {

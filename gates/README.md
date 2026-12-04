@@ -215,6 +215,23 @@ The reader checks the repository owner, protected control revision, original
 review attempt, preflight receipts, artifacts and sealed review step against
 the supplied request. Its output identifies the GitHub review evidence.
 
+For a proposed ordinary Quality workflow change, use
+`workflowProducerAdmission: true` on the owner review. The protected
+control must be the active base, the candidate must be the exact exercised
+PR source and the independent preflight must execute its complete Gate
+workload. Review the workflow change and both Git blob IDs before submitting
+the request. The review binds the workflow change without publishing a
+registry transition or using the proposed ordinary workflow to attest itself.
+Open the protected-main PR with a single `Quality producer review: RUN_ID`
+line in its description. The trusted qualification workflow and ordinary
+Quality verifier reread that review for the exact base and head. The normal
+Quality plan, jobs and required checks still execute.
+
+```sh
+node scripts/ci/quality-plan-review.mjs read-reviewed-workflow-admission \
+  "$REVIEW_RUN_ID" "$BASE_SHA" "$SOURCE_SHA" "$PREVIOUS_WORKFLOW_BLOB" "$WORKFLOW_BLOB"
+```
+
 ### Verifying health after a reviewed main merge
 
 After the main Quality push completes, confirm that it ran the reviewed
