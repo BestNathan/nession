@@ -815,6 +815,11 @@ impl SessionManager {
         self.sdk_ops().list_panes().await
     }
 
+    /// Read a stored incarnation without seeding or updating it.
+    pub(crate) async fn observed_instance_id(&self, target: &str) -> Result<Option<String>> {
+        self.sdk_ops().show_option(target, INSTANCE_ID_OPTION).await
+    }
+
     /// The Nession-owned instance identity for a tmux Session (#2789, #2974).
     ///
     /// Stored as the `@nession_instance_id` tmux user option, so it outlives an
@@ -833,7 +838,7 @@ impl SessionManager {
     /// hook was told to write).
     pub async fn session_instance_id(&self, session_name: &str) -> Result<String> {
         let ops = self.sdk_ops();
-        if let Some(stored) = ops.show_option(session_name, INSTANCE_ID_OPTION).await? {
+        if let Some(stored) = self.observed_instance_id(session_name).await? {
             if let Ok(id) = uuid::Uuid::parse_str(stored.trim()) {
                 return Ok(id.to_string());
             }

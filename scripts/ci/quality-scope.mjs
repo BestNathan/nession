@@ -33,7 +33,7 @@ const deploymentInput=p=>p.startsWith('deploy/') || /^Dockerfile(?:\..+)?$/.test
 // Rust *and* native build input even though it lives outside a crate directory.
 const productSkillAsset=p=>p.startsWith('skills/');
 const hookInput=p=>p.startsWith('.githooks/') || p.startsWith('.claude/hooks/');
-const nativeCrate=p=>/^crates\/nession-(?:agent|agy|cli|server|common|runtime|tmux|sandbox|protocol|erofs|claude-code|coding-agent|git|github|mcp|client)\//.test(p);
+const nativeCrate=p=>/^crates\/nession-(?:agent|agy|cli|server|common|runtime|tmux|sandbox|protocol|erofs|claude-code|coding-agent|codex|git|github|mcp|client)\//.test(p);
 
 // Each family owns its positive inputs and its unresolved regions. In
 // particular unknown repository paths are NOT a Rust/Web/native dependency.
