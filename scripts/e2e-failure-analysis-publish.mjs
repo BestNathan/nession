@@ -13,7 +13,7 @@ import {
 } from './lib/agent/orchestration/e2e-failure-ledger.mjs';
 import { buildAnalysisRequest } from './lib/agent/orchestration/e2e-failure-dispatch.mjs';
 import {
-  bugDraft, existingBugState, findExistingBug, recurrenceComment, validateDiagnosisForPublication,
+  bugDraft, existingBugState, findExistingBug, fingerprintLabel, fingerprintMarker, recurrenceComment, validateDiagnosisForPublication,
 } from './lib/agent/publisher/e2e-failure-bug.mjs';
 import { e2eFailureAnalysisResult } from './lib/agent/tasks/e2e-failure-analysis.mjs';
 
@@ -49,6 +49,63 @@ export function plan({ store, fingerprint, analysisRun, diagnosis, issues }) {
   return { action: existingState === 'open' ? 'COMMENT' : 'REOPEN',
     fingerprint, analysis_id: bound.analysis_id, state_version: admission.version,
     issue_number: existing.number, comment: recurrenceComment({ bound }) };
+}
+
+// Read-only migration inventory. A full marker plus the exact Store binding
+// establishes identity; neither an old hash prefix nor a shared Run proves a
+// common cause. The caller supplies the complete repository Issue inventory.
+export function migrationDryRun({ issues, readBinding }) {
+  if (!Array.isArray(issues) || typeof readBinding !== 'function') fail('invalid migration inventory');
+  const rows = [];
+  const owners = new Map();
+  const seenIssues = new Set();
+  for (const issue of issues) {
+    if (!Number.isSafeInteger(issue?.number) || issue.number < 1 ||
+        seenIssues.has(issue.number)) fail('invalid or duplicate migration Issue');
+    seenIssues.add(issue.number);
+    const body = String(issue.body ?? '');
+    const labels = (issue.labels ?? []).map(label => typeof label === 'string' ? label : label.name);
+    const legacy = labels.filter(label => /^e2e-fp-[a-f0-9]{16}$/.test(label));
+    const markers = [...body.matchAll(/^<!-- nession-e2e-failure-fingerprint: (e2e1:[a-f0-9]{64}) -->\r?$/gm)].map(match => match[1]);
+    if (!legacy.length && !markers.length) continue;
+    if (!['open', 'closed'].includes(existingBugState(issue))) fail('invalid migration Issue state');
+    if (!markers.length || new Set(markers).size !== markers.length) {
+      rows.push({ issue: issue.number, title: issue.title ?? null, legacy_labels: legacy,
+        disposition: 'blocked', reason: 'missing or duplicate full fingerprint marker', action: 'retain labels; reconcile identity' });
+      continue;
+    }
+    for (const fp of markers) {
+      const prior = owners.get(fp);
+      if (prior != null) fail('fingerprint appears on multiple migration Issues: ' + prior + ', ' + issue.number);
+      owners.set(fp, issue.number);
+      const state = readBinding(fp);
+      const matches = state?.fingerprint === fp && state?.bug_issue === issue.number &&
+        Number.isSafeInteger(state.epoch) && state.epoch > 0;
+      const source = matches ? state.first_source ?? null : null;
+      const legacyMatches = legacy.every(label => markers.some(marker => fingerprintLabel(marker) === label));
+      const ready = matches && legacyMatches && labels.includes('source:e2e');
+      rows.push({ issue: issue.number, title: issue.title ?? null, state: existingBugState(issue),
+        fingerprint: fp, epoch: matches ? state.epoch : null, legacy_labels: legacy,
+        fixed_source_label: labels.includes('source:e2e'), store_binding: state?.bug_issue ?? null,
+        original_source: source, latest_observation: matches ? state.latest_observation ?? null : null,
+        observed_kind: labels.find(label => label.startsWith('e2e-failure:')) ?? null,
+        cause_certainty: 'unknown', current_relevance: 'unverified',
+        disposition: ready ? 'identity_verified_replay_or_evidence_pending' : 'blocked',
+        candidate_cohort: source?.run_id === 46599119412 && seenIssues.has(4840) ? 4840 : null,
+        action: ready ? 'retain evidence and Issue; obtain comparable current replay' :
+          'retain labels; reconcile binding, marker or source label' });
+    }
+  }
+  // The known manual investigation is a candidate only. It can never own
+  // fingerprints solely because the original source run matches.
+  if (seenIssues.has(4840)) for (const row of rows) {
+    if (row.original_source?.run_id === 46599119412) row.candidate_cohort = 4840;
+  }
+  return { schema_version: 1, kind: 'e2e_fingerprint_migration_dry_run',
+    rows: rows.sort((a,b) => a.issue-b.issue || String(a.fingerprint).localeCompare(String(b.fingerprint))),
+    identity_ready: rows.length > 0 && rows.every(row => row.disposition === 'identity_verified_replay_or_evidence_pending'),
+    label_retirement_authorized: false,
+    note: 'Read-only identity audit; not a live replay, incident association, closure, or cutover authorization.' };
 }
 
 export function record({ store, fingerprint, analysisId, bugIssue }) {
@@ -192,6 +249,27 @@ function selfTest() {
     for (const action of ['CREATE', 'COMMENT', 'REOPEN']) {
       assert.ok(PUBLISH_ACTIONS.includes(action));
     }
+    // Synthetic fixtures of the named backlog, not live replay evidence.
+    const backlog = [4913,4937,4938,4939,4940,4941,4942,4943,4944,4945,4946,4947,4977,4978,4979];
+    const bindings = new Map();
+    const fixtures = backlog.map((number, index) => {
+      const fp = 'e2e1:' + (index+1).toString(16).padStart(64, '0');
+      const runId = number >= 4938 && number <= 4946 && number !== 4939 ? 46599119412 : 40801551641;
+      bindings.set(fp, { fingerprint: fp, bug_issue: number, epoch: 1, first_source: { run_id: runId, run_attempt: 1 } });
+      return { number, title: 'synthetic backlog fixture', state: 'open', body: fingerprintMarker(fp),
+        labels: ['source:e2e', fingerprintLabel(fp)] };
+    });
+    const report = migrationDryRun({ issues: [...fixtures, { number: 4840, state: 'open', body: 'manual cohort' }],
+      readBinding: fp => bindings.get(fp) });
+    assert.equal(report.rows.length, 15);
+    assert.ok(report.identity_ready);
+    assert.equal(report.label_retirement_authorized, false);
+    assert.equal(report.rows.filter(row => row.candidate_cohort === 4840).length, 8);
+    assert.ok(report.rows.every(row => row.current_relevance === 'unverified' && row.cause_certainty === 'unknown'));
+    const badReport = migrationDryRun({ issues: fixtures, readBinding: () => null });
+    assert.equal(badReport.identity_ready, false);
+    assert.throws(() => migrationDryRun({ issues: [fixtures[0], { ...fixtures[0], number: 9999 }],
+      readBinding: fp => bindings.get(fp) }), /multiple migration Issues/);
     console.log('e2e failure analysis publish closure policy self-test: passed');
     console.log('e2e failure analysis publish CLI self-test: passed');
   } finally {
@@ -213,6 +291,14 @@ function main() {
       diagnosis: JSON.parse(fs.readFileSync(diagnosisFile, 'utf8')),
       issues: JSON.parse(fs.readFileSync(issuesFile, 'utf8')),
     });
+    fs.writeFileSync(out, JSON.stringify(result, null, 2) + '\n');
+    return;
+  }
+  if (command === 'migration-dry-run') {
+    const [store, issuesFile, out] = args;
+    if (!store || !issuesFile || !out) fail('usage: migration-dry-run STORE ISSUES_JSON OUT');
+    const result = migrationDryRun({ issues: JSON.parse(fs.readFileSync(issuesFile, 'utf8')),
+      readBinding: fp => readFailureAdmission(store, fp).state });
     fs.writeFileSync(out, JSON.stringify(result, null, 2) + '\n');
     return;
   }
