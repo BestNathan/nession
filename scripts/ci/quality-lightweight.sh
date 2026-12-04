@@ -41,6 +41,8 @@ case "${1:-}" in
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 ARG PACKAGES
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $PACKAGES && rm -rf /var/lib/apt/lists/*
+# Seed anonymous workload volumes with the unprivileged user's ownership.
+RUN install -d -o 65534 -g 65534 -m 0700 /work && install -o 65534 -g 65534 -m 0600 /dev/null /work/.volume-owner
 DOCKERFILE
     ;;
   execute)
@@ -143,10 +145,12 @@ DOCKERFILE
     [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
 
     job="$(mktemp -d "$RUNNER_TEMP/quality-workload.XXXXXX")"
-    container="${job##*/}"
-    trap 'docker rm -f "$container" >/dev/null 2>&1 || true; rm -rf "$job"' EXIT
-    mkdir "$job/build"
-    chmod 0777 "$job/build"
+    container=''
+    trap 'if [[ -n "$container" ]]; then docker rm -fv "$container" >/dev/null; fi; rm -rf "$job"' EXIT
+    # Preserve the fetched upstream Git state for offline readers such as the
+    # GitOps Gates. Import only ref names and object IDs, never Git config.
+    git -C objects for-each-ref --format='update %(refname) %(objectname)' refs/remotes/origin/ > "$job/source-refs"
+    chmod 0444 "$job/source-refs"
 
     mounts=()
     network=none
@@ -178,12 +182,14 @@ DOCKERFILE
       *' web-deps '*|*' e2e-deps '*|*' browser '*) network=bridge ;;
     esac
 
-    docker run --detach --name "$container" --entrypoint /bin/bash --read-only --network "$network" \
+    container="$(docker create --name "${job##*/}" --entrypoint /bin/bash --read-only --network "$network" \
       --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 --pids-limit 2048 \
       --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=2g \
       --mount "type=bind,source=$GITHUB_WORKSPACE/objects/.git/objects,target=/objects,readonly" \
-      --mount "type=bind,source=$job/build,target=/work" "${mounts[@]}" \
-      "$image" -c 'exec sleep infinity' >/dev/null
+      --mount "type=bind,source=$job/source-refs,target=/source-refs,readonly" \
+      --mount type=volume,target=/work "${mounts[@]}" \
+      "$image" -c 'exec sleep infinity')"
+    docker start "$container" >/dev/null
 
     # Every Docker command runs without the runner's token, command files or home.
     run() {
@@ -201,6 +207,7 @@ DOCKERFILE
       cd /work/source
       git -c core.hooksPath=/dev/null checkout -q --detach "$1"
       test "$(git rev-parse HEAD)" = "$1"
+      git update-ref --stdin < /source-refs
       git update-ref refs/remotes/origin/main "$2"
       required=" $3 "
       if [[ "$required" == *" cargo "* || "$required" == *" clippy "* ||
