@@ -141,6 +141,14 @@ jobs:
                 jq -r .draft.body "$RUNNER_TEMP/publish-plan.json" > "$RUNNER_TEMP/body.md"
                 label_args=()
                 while IFS= read -r draft_label; do
+                  # The validated trusted publisher draft owns the finite label
+                  # vocabulary. Model prose cannot introduce label names.
+                  case "$draft_label" in
+                    source:e2e|cause:*|triage:*|e2e-failure:*)
+                      gh label create "$draft_label" --repo "$GITHUB_REPOSITORY" \
+                        --description "E2E triage: $draft_label" --color "6E7781" --force >/dev/null
+                      ;;
+                  esac
                   label_args+=(--label "$draft_label")
                 done < <(jq -r '.draft.labels[]' "$RUNNER_TEMP/publish-plan.json")
                 issue_url="$(gh issue create --repo "$GITHUB_REPOSITORY" \
