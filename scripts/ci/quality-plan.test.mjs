@@ -1,0 +1,501 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {execFile,execFileSync} from 'node:child_process';
+import {promisify} from 'node:util';
+import test from 'node:test';
+import {atomicQualityPlan,qualityJobOutputs} from './quality-plan.mjs';
+import {compareBundles,inspectBundle} from './quality-plan-bundle.mjs';
+import {qualityProfiles} from './quality-scope.mjs';
+import {digest} from '../../gates/lib/impact.mjs';
+import {producerScope} from './quality-producers.mjs';
+
+const root = fileURLToPath(new URL('../../',import.meta.url));
+const env = Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('GIT_')));
+const git = (dir,...args)=>execFileSync('git',['-C',dir,...args],{
+  env:{...env,GIT_CONFIG_GLOBAL:os.devNull,GIT_CONFIG_NOSYSTEM:'1'},encoding:'utf8',stdio:'pipe',
+}).trim();
+
+function fixture(t) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(),'quality-atomic-plan-'));
+  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}));
+  const trusted=path.join(tmp,'trusted'),source=path.join(tmp,'source');
+  fs.mkdirSync(trusted);
+  for(const name of ['checks','suites']) {
+    fs.cpSync(path.join(root,'gates',name),path.join(trusted,'gates',name),{recursive:true});
+  }
+  const workflow='.github/workflows/ci-quality.yml';
+  fs.mkdirSync(path.join(trusted,path.dirname(workflow)),{recursive:true});
+  fs.copyFileSync(path.join(root,workflow),path.join(trusted,workflow));
+  git(trusted,'init','-q');
+  const commit = dir=>{
+    git(dir,'add','.');
+    git(dir,'-c','user.name=Fixture','-c','user.email=fx@example.invalid','commit','-qm','fixture');
+    return git(dir,'rev-parse','HEAD');
+  };
+  const policySha=commit(trusted);
+  git(tmp,'clone','-q',trusted,source);
+  const plan = () => atomicQualityPlan({policyRoot:trusted,sourceRoot:source,policySha,base:policySha,
+    head:git(source,'rev-parse','HEAD'),repo:'fixture/nession',event:'pull_request',runId:'3',attempt:'1'});
+  const write = (file,data)=>{
+    fs.mkdirSync(path.dirname(path.join(source,file)),{recursive:true});
+    fs.writeFileSync(path.join(source,file),data);
+  };
+  return {trusted,source,plan,commit:()=>commit(source),write};
+}
+
+test('exact tooling impact drives capability setup and independent artifact obligations',t=>{
+  const {plan,commit,write}=fixture(t);
+  write('scripts/evidence/providers/ci-actions.mjs','// fixture');
+  write('.github/workflows/e2e-full-failure-ingest.yml','# fixture');
+  commit();
+  const report=plan();
+  assert.equal(report.enforcement,'atomic');
+  // Every legacy step can evaluate fromJSON before GitHub applies its condition.
+  const outputs=qualityJobOutputs(report);
+  assert.deepEqual(JSON.parse(outputs.bootstrap),{});
+  assert.deepEqual(JSON.parse(outputs.matrix),report.matrix);
+  assert.equal(outputs.receipt_digest,report.reportDigest);
+  const seal=({reportDigest:unused,...payload})=>({...payload,reportDigest:digest(payload)});
+  const {web,...missingWeb}=report.flags;
+  assert.throws(()=>qualityJobOutputs(seal({...report,flags:missingWeb})),/incomplete Quality applicability/);
+  assert.throws(()=>qualityJobOutputs(seal({...report,flags:{...report.flags,web:String(web)}})),/invalid web applicability/);
+  assert.throws(()=>qualityJobOutputs({...report,reportDigest:'0'.repeat(64)}),/invalid Quality plan digest/);
+  assert.throws(()=>qualityJobOutputs(seal({...report,matrix:{include:[]}})),/matrix and selected Gates differ/);
+
+  assert.ok(report.selectedIds.includes('evidence-architecture'));
+  assert.ok(report.selectedIds.includes('tmux-socket-isolation'));
+  assert.equal(new Set(report.selectedIds).size,report.selectedIds.length);
+  for(const item of report.matrix.include) {
+    assert.ok(!item.requires.includes('cargo')&&!item.requires.includes('web-deps'));
+  }
+  assert.ok(report.matrix.include.length < report.selectedIds.length);
+  assert.deepEqual(report.matrix.include.flatMap(item=>item.ids).sort(),report.selectedIds);
+  assert.deepEqual(report.baseline.suites,qualityProfiles);
+  assert.deepEqual(report,plan());
+  assert.equal(report.flags.actionlint,true);
+  assert.equal(report.flags.ws_baseline,false);
+  assert.equal(report.flags.web,false);
+  assert.equal(report.flags.native,false);
+  assert.equal(report.inline.find(o=>o.id==='ws-runtime-baseline').decision,'not_applicable');
+  write('crates/nession-runtime/src/lib.rs','// real Git diff');
+  write('web/src/App.tsx','// positive');
+  commit();
+  const mixed=plan();
+  for(const id of ['rust-test-unit','web-test-unit']) assert.ok(mixed.selectedIds.includes(id));
+  for(const flag of ['rust','web','native','ws_baseline']) assert.equal(mixed.flags[flag],true);
+  assert.equal(mixed.inline.find(o=>o.id==='ws-runtime-baseline').decision,'required');
+});
+
+test('suite removal and required capability removal block planning; narrowing retains baseline',t=>{
+  const {plan,commit,write,source}=fixture(t);
+  const name='gates/checks/rust-format.sh';
+  const original=fs.readFileSync(path.join(source,name),'utf8');
+  write(name,original.replace('crates/**/*.rs','narrow/**/*.rs'));
+  write('crates/nession-agent/src/lib.rs','// positive');
+  commit();
+  const first=plan();
+  assert.ok(first.selectedIds.includes('rust-format'));
+  assert.ok(first.comparison.changes.some(c=>c.id==='rust-format'));
+  write(name,original.replace("'cargo' 'rustfmt'","'cargo'"));
+  commit();
+  assert.throws(plan,/removed-capability/);
+  write(name,original);
+  write('gates/suites/quality-web-ci.gates','web-eslint\n');
+  commit();
+  assert.throws(plan,/removed-suite-obligation/);
+});
+
+test('native, WS, Web artifact, analytics and workflow producers are scoped independently',()=>{
+  const flags=paths=>producerScope(paths).flags;
+  assert.equal(flags(['scripts/native-macos-runtime-check.sh']).native,true);
+  assert.equal(flags(['docs/unrelated.md']).native,false);
+  assert.equal(flags(['scripts/ci/seal-gitops-secret.test.mjs']).ws_baseline,false);
+  assert.equal(flags(['.github/workflows/metrics-repository-analytics.yml']).analytics,true);
+  assert.equal(flags(['web/index.html']).web_build,true);
+  assert.equal(flags(['scripts/lib/agent/orchestration/dispatch-intent.mjs']).controller,true);
+  assert.ok(Object.values(producerScope([],true).flags).every(Boolean));
+  assert.ok(Object.values(producerScope([]).flags).every(v=>!v));
+});
+
+test('independent preflight binds component modes, output producers and obligations to one immutable revision',t=>{
+  const {source,write,commit}=fixture(t);
+  // Exercise the exact production components even when CI only materializes a
+  // shallow source checkout. No candidate policy module is imported.
+  for (const dir of ['scripts/ci','scripts/evidence','gates/lib']) {
+    fs.mkdirSync(path.join(source,dir),{recursive:true});
+    for (const filename of fs.readdirSync(path.join(root,dir))) {
+      if (/^(quality-.*\.(mjs|sh)|reader\.mjs|common\.sh|catalog\.mjs|impact\.mjs)$/.test(filename)) {
+        fs.copyFileSync(path.join(root,dir,filename),path.join(source,dir,filename));
+      }
+    }
+  }
+  fs.copyFileSync(path.join(root,'gates/run'),path.join(source,'gates/run'));
+  const baseline=commit();
+  const bundle=inspectBundle(source,baseline);
+  assert.equal(bundle.revision,baseline);
+  assert.match(bundle.manifestDigest,/^[a-f0-9]{64}$/);
+  assert.deepEqual(compareBundles(source,baseline,baseline).blockers,[]);
+  assert.throws(()=>inspectBundle(source,'HEAD'),/full policy commit/);
+  assert.throws(()=>inspectBundle(source,bundle.tree),/must be a commit/);
+
+  const planner='scripts/ci/quality-plan.mjs';
+  write(planner,'throw Error("candidate planner must never run during static inspection");');
+  assert.deepEqual(inspectBundle(source,baseline),bundle,'dirty files must not enter a sealed manifest');
+  const broken=commit();
+  const comparison=compareBundles(source,baseline,broken);
+  assert.notEqual(comparison.candidate.manifestDigest,bundle.manifestDigest);
+  assert.notDeepEqual(comparison.candidate.objects.planner,bundle.objects.planner);
+  assert.deepEqual(comparison.candidate.objects.verifier,bundle.objects.verifier);
+
+  const gate='gates/checks/rust-format.sh';
+  const original=fs.readFileSync(path.join(source,gate),'utf8');
+  write(gate,original.replace('crates/**/*.rs','narrow/**/*.rs'));
+  assert.ok(compareBundles(source,baseline,commit()).blockers.some(b=>b.id==='rust-format' && b.reason==='removed-declared-input'));
+  write(gate,original);
+  const dispatch='.github/workflows/ci-quality.yml';
+  const yaml=fs.readFileSync(path.join(source,dispatch),'utf8');
+  write(dispatch,yaml.replace(/^      bootstrap:.*\n/m,''));
+  assert.throws(()=>inspectBundle(source,commit()),/incomplete scope output/);
+  write(dispatch,yaml.replace('steps.plan.outputs.bootstrap','steps.plan.outputs.matrix'));
+  assert.throws(()=>inspectBundle(source,commit()),/wrong producer/);
+  write(dispatch,yaml.replace('fromJSON(needs.scope.outputs.bootstrap)','fromJSON(needs.scope.outputs.unknown)'));
+  assert.throws(()=>inspectBundle(source,commit()),/undeclared scope output/);
+  write(dispatch,yaml);
+  fs.unlinkSync(path.join(source,planner));
+  assert.throws(()=>inspectBundle(source,commit()),/missing planner component/);
+  fs.symlinkSync('quality-impact.mjs',path.join(source,planner));
+  assert.throws(()=>inspectBundle(source,commit()),/unexpected mode/);
+});
+
+test('failed scope exits nonzero and emits complete parseable outputs for skipped steps',t=>{
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'quality-plan-error-'));
+  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}));
+  const out=path.join(tmp,'outputs'),artifact=path.join(tmp,'plan.json');
+  assert.throws(()=>execFileSync(process.execPath,[path.join(root,'scripts/ci/quality-plan.mjs'),tmp,artifact],{
+    env:{...env,QUALITY_SCOPE:'{invalid',GITHUB_OUTPUT:out},stdio:'pipe',
+  }),error=>error.status===2);
+  const report=JSON.parse(fs.readFileSync(artifact,'utf8'));
+  assert.equal(report.enforcement,'planning-error');
+  const lines=Object.fromEntries(fs.readFileSync(out,'utf8').trim().split('\n').map(line=>line.split('=')));
+  assert.equal(lines.receipt_digest,report.reportDigest);
+  assert.equal(lines.atomic,'true');
+  assert.equal(lines.has_gates,'false');
+  assert.equal(lines.rust,'true');
+  assert.equal(lines.web,'true');
+  assert.deepEqual(JSON.parse(lines.bootstrap),{});
+  assert.deepEqual(JSON.parse(lines.matrix),{include:[]});
+});
+
+test('owner review needs a first-attempt protected dispatch and binds the sealed proposal to an independent job',async()=>{
+  const {ownerDispatch,reviewRequest,reviewedPreflight,readOwnerReview}=await import('./quality-plan-review.mjs');
+  const {digest}=await import('../../gates/lib/impact.mjs');
+  const name='BestNathan/nession',control='1'.repeat(40),policy='2'.repeat(40),active='3'.repeat(40);
+  const owner={id:42,login:'BestNathan'};
+  const repo={full_name:name,id:7,owner};
+  const env={GITHUB_REPOSITORY:name,GITHUB_EVENT_NAME:'workflow_dispatch',GITHUB_REF:'refs/heads/main',
+    GITHUB_REF_PROTECTED:'true',GITHUB_RUN_ATTEMPT:'1',GITHUB_ACTOR:owner.login,
+    GITHUB_TRIGGERING_ACTOR:owner.login,GITHUB_ACTOR_ID:'42'};
+  const event={repository:repo,sender:owner};
+  assert.equal(ownerDispatch(env,event,repo),42);
+  for (const patch of [{GITHUB_ACTOR_ID:'41'},{GITHUB_RUN_ATTEMPT:'2'},{GITHUB_REF:'refs/heads/candidate'},
+    {GITHUB_TRIGGERING_ACTOR:'another'},{GITHUB_REF_PROTECTED:'false'}]) {
+    assert.throws(()=>ownerDispatch({...env,...patch},event,repo));
+  }
+  const manifest=revision=>({revision,manifestDigest:digest({revision})});
+  const report={schemaVersion:1,baseline:manifest(active),candidate:manifest(policy),blockers:[]};
+  const request=reviewRequest({operation:'recover',policy,source:policy,active,control,
+    manifest:report.candidate.manifestDigest,preflightRun:'123',preflightAttempt:'1'});
+  assert.throws(()=>reviewRequest({...request,policy:'main'}));
+  assert.throws(()=>reviewRequest({...request,operation:'force'}));
+  const run={id:123,run_attempt:1,repository:repo,head_repository:repo,path:'.github/workflows/ci-quality-policy-preflight.yml',
+    event:'workflow_dispatch',head_branch:'main',head_sha:control,status:'completed',conclusion:'success'};
+  const job={id:45,run_id:123,run_attempt:1,head_sha:control,name:'inspect',status:'completed',conclusion:'success',
+    started_at:'2026-01-01T00:00:01Z',completed_at:'2026-01-01T00:00:03Z',
+    steps:['Validate immutable revisions','Inspect policy components and obligations','Preserve exact revision comparison']
+      .map(name=>({name,status:'completed',conclusion:'success'}))};
+  const artifact={id:5,name:'quality-preflight-123-1',expired:false,size_in_bytes:300,
+    digest:'sha256:'+'e'.repeat(64),workflow_run:{id:123,head_sha:control},created_at:'2026-01-01T00:00:02Z'};
+  const get=async route=>{
+    if (route.endsWith('/attempts/1')) return run;
+    if (route.includes('/jobs?')) return {total_count:1,jobs:[job]};
+    if (route.includes('/artifacts?')) return {total_count:1,artifacts:[artifact]};
+    if (route.endsWith('/git/commits/'+policy)) return {sha:policy};
+    if (route.endsWith('/compare/'+active+'...'+control+'?per_page=1')) return {merge_base_commit:{sha:active}};
+    throw Error('unexpected fixture route '+route);
+  };
+  assert.equal((await reviewedPreflight(request,get,()=>report)).artifact,5);
+  const registryCommit = '5'.repeat(40);
+  const registryRequest = reviewRequest({...request,registryCommit});
+  assert.equal((await reviewedPreflight(registryRequest,get,()=>({...report,registryCommit}))).artifact,5);
+  await assert.rejects(reviewedPreflight(request,get,()=>({...report,registryCommit})),/bind the preflight registry/);
+  await assert.rejects(reviewedPreflight(registryRequest,get,()=>({...report,registryCommit:active})),/bind the preflight registry/);
+  const exercisePayload = {schemaVersion:1,kind:'quality-planner-qualification',repository:name,
+    runId:'123',attempt:'1',control,active,candidate:policy,manifest:request.manifest,
+    source:policy,registryCommit:null};
+  const exercise = {...exercisePayload,qualificationDigest:digest(exercisePayload)};
+  const exerciseRequest = reviewRequest({...request,plannerExerciseDigest:exercise.qualificationDigest});
+  assert.throws(()=>reviewRequest({...request,workloadExecution:true}),/needs a planner exercise/);
+  await assert.rejects(reviewedPreflight({...exerciseRequest,workloadExecution:true},get,()=>report),/Fetch immutable/);
+  await assert.rejects(reviewedPreflight(exerciseRequest,get,()=>report),/Fetch immutable/);
+  job.steps.push(...['Fetch immutable planner exercise source','Prepare isolated planner environment',
+    'Exercise candidate planner without credentials','Authenticate observed planner outputs',
+    'Preserve authenticated planner exercise'].map(name=>({name,status:'completed',conclusion:'success'})));
+  const exerciseArtifact = {...artifact,id:67,name:'quality-planner-qualification-123-1'};
+  const exerciseGet = route=>route.includes('/artifacts?')
+    ? {total_count:2,artifacts:[artifact,exerciseArtifact]} : get(route);
+  const readExercise = (_,filename)=>filename==='quality-preflight.json'?report:exercise;
+  assert.equal((await reviewedPreflight(exerciseRequest,exerciseGet,readExercise)).plannerExercise.artifact,67);
+  const wrongExercise = {...exercisePayload,source:active};
+  const wrongDigest = digest(wrongExercise);
+  await assert.rejects(reviewedPreflight({...exerciseRequest,plannerExerciseDigest:wrongDigest},
+    exerciseGet,(_,filename)=>filename==='quality-preflight.json'?report:{...wrongExercise,qualificationDigest:wrongDigest}),
+    /exercise source mismatch/);
+  job.steps.splice(3);
+  await assert.rejects(reviewedPreflight({...request,manifest:'f'.repeat(64)},get,()=>report));
+  await assert.rejects(reviewedPreflight(request,get,()=>({...report,blockers:[{reason:'removed-gate'}]})));
+  const proof=await reviewedPreflight(request,get,()=>report);
+  const payload={schemaVersion:1,repository:name,ownerId:owner.id,request,proof};
+  const record={...payload,reviewDigest:digest(payload)};
+  const reviewRun={...run,id:456,path:'.github/workflows/ci-quality-policy-review.yml',actor:owner,triggering_actor:owner};
+  const reviewJob={...job,id:46,run_id:456,name:'review',
+    steps:['Authenticate owner, revisions and independent preflight','Record owner review ['+record.reviewDigest+']']
+      .map(name=>({name,status:'completed',conclusion:'success'}))};
+  const reviewArtifact={...artifact,id:6,name:'quality-review-456-1',workflow_run:{id:456,head_sha:control}};
+  const fetchReview=async route=>{
+    if (route==='/repos/'+name) return repo;
+    if (route.endsWith('/compare/'+control+'...main?per_page=1')) return {merge_base_commit:{sha:control}};
+    if (route.endsWith('/456/attempts/1')) return reviewRun;
+    if (route.endsWith('/456/attempts/1/jobs?per_page=100')) return {total_count:1,jobs:[reviewJob]};
+    if (route.endsWith('/456/artifacts?per_page=100')) return {total_count:1,artifacts:[reviewArtifact]};
+    return get(route);
+  };
+  const read=(artifact,file)=>{
+    if (file==='quality-review.json' && artifact.id===6) return record;
+    if (file==='quality-preflight.json' && artifact.id===5) return report;
+    throw Error('incorrect artifact');
+  };
+  assert.equal((await readOwnerReview('456',request,fetchReview,read)).reviewDigest,record.reviewDigest);
+  await assert.rejects(readOwnerReview('456',{...request,operation:'rollback'},fetchReview,read),/does not bind/);
+  // Both source commits exist. The same successful preflight cannot transfer
+  // an owner's review to a different source using the identical policy.
+  const otherSource='4'.repeat(40);
+  const fetchOther=route=>route.endsWith('/git/commits/'+otherSource)?{sha:otherSource}:fetchReview(route);
+  await assert.rejects(readOwnerReview('456',{...request,source:otherSource},fetchOther,read),/does not bind/);
+
+  reviewRun.triggering_actor={id:41};
+  await assert.rejects(readOwnerReview('456',request,fetchReview,read));
+  reviewRun.triggering_actor=owner;
+  reviewJob.steps.pop();
+  await assert.rejects(readOwnerReview('456',request,fetchReview,read),/Record owner review/);
+  await assert.rejects(reviewedPreflight(request,get,()=>({...report,baseline:manifest(control)})),/policy comparison revision/);
+  const unrelated=async route=>route.includes('/compare/')?{merge_base_commit:{sha:policy}}:get(route);
+  await assert.rejects(reviewedPreflight(request,unrelated,()=>report),/unprotected expected active policy/);
+  job.steps.pop();
+  await assert.rejects(reviewedPreflight(request,get,()=>report),/Preserve exact revision comparison/);
+});
+
+test('activation health requires the same reviewed tree, parents and protected push', async () => {
+  const {verifyActivationSource}=await import('./quality-plan-review.mjs');
+  const repo='BestNathan/nession';
+  const active='1'.repeat(40), policy='2'.repeat(40), mergeSha='3'.repeat(40), tree='4'.repeat(40);
+  const request={operation:'activate',control:active,active,policy,source:policy};
+  const pr={number:8,merged:true,merged_at:'2026-12-01T12:01:00Z',merge_commit_sha:mergeSha,
+    base:{ref:'main',sha:active,repo:{full_name:repo}},
+    head:{sha:policy,repo:{full_name:repo}}};
+  const review={completedAt:'2026-12-01T12:00:00Z'};
+  const merge={sha:mergeSha,tree:{sha:tree},parents:[{sha:active},{sha:policy}]};
+  const candidate={sha:policy,tree:{sha:tree}};
+  const run={id:9,run_attempt:1,head_sha:mergeSha,event:'push',head_branch:'main',
+    head_repository:{full_name:repo},created_at:'2026-12-01T12:01:01Z'};
+  const input={request,pr,review,merge,candidate,run};
+  assert.equal(verifyActivationSource(input),mergeSha);
+  assert.throws(()=>verifyActivationSource({...input,review:{completedAt:'2026-12-01T12:02:00Z'}}),/review.*before/);
+  assert.throws(()=>verifyActivationSource({...input,merge:{...merge,parents:[{sha:policy},{sha:active}]}}),/parents/);
+  assert.throws(()=>verifyActivationSource({...input,merge:{...merge,tree:{sha:active}}}),/reviewed tree/);
+  assert.throws(()=>verifyActivationSource({...input,run:{...run,event:'pull_request'}}),/main push/);
+  assert.throws(()=>verifyActivationSource({...input,run:{...run,created_at:'2026-12-01T12:00:01Z'}}),/after activation/);
+  assert.throws(()=>verifyActivationSource({...input,request:{...request,operation:'rollback'}}),/merge activation/);
+});
+
+test('policy registry retains the last healthy policy and rejects stale, raced and replayed transactions', async t => {
+  const {bootstrapRegistry, loadRegistry, appendPolicyTransition, appendPolicyHealth} = await import('./quality-policy-registry.mjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quality-registry-'));
+  t.after(() => fs.rmSync(root, {recursive:true, force:true}));
+  git(root, 'init', '--bare', '-q');
+  git(root, 'config', 'user.name', 'Registry Fixture');
+  git(root, 'config', 'user.email', 'fixture@example.invalid');
+  const policy = (revision, manifest) => ({revision:revision.repeat(40),manifest:manifest.repeat(64)});
+  const initial = policy('1','a'), candidate = policy('2','b'), different = policy('3','c');
+  const bootstrap = bootstrapRegistry(root, initial);
+  const source = '4'.repeat(40);
+  const proposal = {operation:'activate',expectedActive:initial,policy:candidate,source};
+  const evidence = (request, signature) => ({
+    review:{request,digest:signature.repeat(64)}, qualification:{request,digest:'e'.repeat(64)},
+  });
+  const input = evidence(proposal,'d');
+  const activated = appendPolicyTransition(root, bootstrap, bootstrap, input);
+  assert.deepEqual(loadRegistry(root,bootstrap).active,candidate);
+  assert.deepEqual(activated.lastKnownGood,initial);
+  assert.throws(()=>appendPolicyTransition(root,bootstrap,bootstrap,input),/stale registry/);
+  const competing=evidence({...proposal,policy:different},'1');
+  assert.throws(()=>appendPolicyTransition(root,bootstrap,bootstrap,competing),/stale registry/);
+  assert.throws(()=>appendPolicyTransition(root,bootstrap,activated.commit,competing),/stale active/);
+  const wrongRollback={operation:'rollback',expectedActive:candidate,policy:different,source};
+  assert.throws(()=>appendPolicyTransition(root,bootstrap,activated.commit,evidence(wrongRollback,'f')),/last known good/);
+  const rollback={...wrongRollback,policy:initial};
+  assert.throws(()=>appendPolicyTransition(root,bootstrap,activated.commit,{
+    ...evidence(rollback,'f'),qualification:input.qualification,
+  }),/qualification request/);
+  const restored=appendPolicyTransition(root,bootstrap,activated.commit,evidence(rollback,'f'));
+  assert.deepEqual(restored.active,initial);
+  assert.throws(()=>appendPolicyTransition(root,bootstrap,restored.commit,input),/replayed review/);
+  assert.throws(()=>loadRegistry(root,activated.commit),/bootstrap anchor/);
+  assert.deepEqual(loadRegistry(root,bootstrap,activated.commit).active,candidate);
+  assert.throws(()=>appendPolicyHealth(root,bootstrap,restored.commit,{
+    policy:candidate, source, digest:'9'.repeat(64),
+  }),/health does not match/);
+  const healthy = appendPolicyHealth(root,bootstrap,restored.commit,{
+    policy:initial, source, digest:'9'.repeat(64),
+  });
+  assert.equal(healthy.healthy,true);
+
+  const registry = new URL('./quality-policy-registry.mjs',import.meta.url).href;
+  const runner = "import {appendPolicyTransition} from " + JSON.stringify(registry) +
+    "; const [root, bootstrap, tip, raw]=process.argv.slice(1);" +
+    "appendPolicyTransition(root,bootstrap,tip,JSON.parse(raw));";
+  const result = await Promise.allSettled([candidate,different].map((policy,index) =>
+    promisify(execFile)(process.execPath,['--input-type=module','--eval',runner,root,bootstrap,healthy.commit,
+      JSON.stringify(evidence({...proposal,policy},String(index+6)))])));
+  assert.equal(result.filter(item=>item.status==='fulfilled').length,1);
+  assert.match(result.find(item=>item.status==='rejected').reason.stderr,/stale registry|compare and swap/);
+  assert.ok([candidate.revision,different.revision].includes(loadRegistry(root,bootstrap).active.revision));
+});
+
+test('registry bootstrap health must come from a protected main Quality push at the exact source', async () => {
+  const {readMainPolicyHealth} = await import('./quality-plan-review.mjs');
+  const head = '7'.repeat(40), base = '8'.repeat(40);
+  const expected = {head,runId:'123',attempt:'1'};
+  const run = {event:'push',head_branch:'main',head_sha:head,head_repository:{full_name:'BestNathan/nession'}};
+  const main = {merge_base_commit:{sha:head}};
+  const get = (observed, ancestry = main) => async route => {
+    if (route.includes('/compare/')) return ancestry;
+    if (route.endsWith('/git/commits/'+head)) return {sha:head,parents:[{sha:base}]};
+    if (route.endsWith('/attempts/1')) return observed;
+    throw Error('reached execution receipt readback');
+  };
+  await assert.rejects(readMainPolicyHealth(expected,get({...run,event:'pull_request'})),/expected protected main push/);
+  await assert.rejects(readMainPolicyHealth(expected,get({...run,head_sha:base})),/health run belongs to another source/);
+  await assert.rejects(readMainPolicyHealth(expected,get(run,{merge_base_commit:{sha:base}})),/outside protected main/);
+  await assert.rejects(readMainPolicyHealth(expected,get(run)),/reached execution receipt readback/);
+});
+
+test('protected registry admission authenticates the fetched tip and preserves the selected policy on replay', async t => {
+  const {bootstrapRegistry, appendPolicyTransition, readProtectedRegistry} =
+    await import('./quality-policy-registry.mjs');
+  const repository = fs.mkdtempSync(path.join(os.tmpdir(), 'quality-registry-admission-'));
+  t.after(() => fs.rmSync(repository,{recursive:true,force:true}));
+  git(repository,'clone','--bare','--shared',root,'.');
+  git(repository,'config','user.name','Registry Fixture');
+  git(repository,'config','user.email','fixture@example.invalid');
+  const policyAt = ref => {
+    const revision = git(repository,'rev-parse',ref);
+    return {revision,manifest:inspectBundle(repository,revision).manifestDigest};
+  };
+  // A staging merge can have a first parent from before the policy bundle
+  // existed. Create the reviewed transition inside the isolated repository.
+  const baseline = policyAt('HEAD');
+  const candidate = policyAt(git(repository,'commit-tree','HEAD^{tree}','-p',baseline.revision,
+    '-m','Fixture candidate policy'));
+  const branchAt = commit => ({name:'quality-policy-state',protected:true,commit:{sha:commit}});
+  const uncheckedBootstrap = bootstrapRegistry(repository,baseline);
+  assert.throws(()=>readProtectedRegistry(repository,uncheckedBootstrap,branchAt(uncheckedBootstrap)),
+    /missing bootstrap health receipt/);
+  git(repository,'update-ref','-d','refs/heads/quality-policy-state',uncheckedBootstrap);
+  const health = {source:baseline.revision,run:123,attempt:1,job:4,artifact:5,
+    artifactDigest:'sha256:'+'c'.repeat(64),planDigest:'d'.repeat(64),selected:2,executed:2};
+  assert.throws(()=>bootstrapRegistry(repository,baseline,{...health,source:candidate.revision}),/bootstrap health source/);
+  assert.throws(()=>bootstrapRegistry(repository,baseline,{...health,executed:1}),/incomplete bootstrap Gate execution/);
+  const bootstrap = bootstrapRegistry(repository,baseline,health);
+  assert.equal(readProtectedRegistry(repository,bootstrap,branchAt(bootstrap)).registryCommit,bootstrap);
+  assert.deepEqual(readProtectedRegistry(repository,bootstrap,branchAt(bootstrap)).bootstrapHealth,health);
+  const request = {operation:'activate',expectedActive:baseline,policy:candidate,source:candidate.revision};
+  const activated = appendPolicyTransition(repository,bootstrap,bootstrap,{
+    review:{request,digest:'a'.repeat(64)},qualification:{request,digest:'b'.repeat(64)},
+  });
+  const branch = branchAt(activated.commit);
+  assert.deepEqual(readProtectedRegistry(repository,bootstrap,branch).active,candidate);
+  assert.deepEqual(readProtectedRegistry(repository,bootstrap,branch).bootstrapHealth,health);
+  assert.deepEqual(readProtectedRegistry(repository,bootstrap,branch,bootstrap).active,baseline);
+  assert.throws(()=>readProtectedRegistry(repository,bootstrap,branchAt(bootstrap)),/registry ref changed/);
+  assert.throws(()=>readProtectedRegistry(repository,bootstrap,{...branch,protected:false}),/not protected/);
+  assert.throws(()=>readProtectedRegistry(repository,bootstrap,{...branch,name:'main'}),/unexpected registry branch/);
+  assert.throws(()=>readProtectedRegistry(repository,bootstrap,branch,candidate.revision),/outside the live registry history/);
+
+  const wrongPolicy = {...baseline,manifest:'c'.repeat(64)};
+  const rollback = {...request,operation:'recover',expectedActive:candidate,policy:wrongPolicy};
+  const invalid = appendPolicyTransition(repository,bootstrap,activated.commit,{
+    review:{request:rollback,digest:'d'.repeat(64)},qualification:{request:rollback,digest:'e'.repeat(64)},
+  });
+  assert.throws(()=>readProtectedRegistry(repository,bootstrap,branchAt(invalid.commit)),/active policy manifest mismatch/);
+});
+
+test('independent planner exercise recomputes the plan and rejects missing outputs or dropped obligations', async t => {
+  const {verifyPlannerExercise} = await import('./quality-plan-qualification.mjs');
+  const {plan,commit,write,source} = fixture(t);
+  write('crates/nession-runtime/src/lib.rs','// Rust positive');
+  commit();
+  const reference = plan();
+  const wire = report => Object.fromEntries(Object.entries(qualityJobOutputs(report))
+    .map(([key,value])=>[key,String(value)]));
+  assert.equal(verifyPlannerExercise(reference, reference, wire(reference), reference).selected,
+    reference.selectedIds.length);
+
+  const {bootstrap, ...withoutBootstrap} = wire(reference);
+  assert.throws(()=>verifyPlannerExercise(reference,reference,withoutBootstrap,reference),/bootstrap/);
+  const {reportDigest, ...payload} = reference;
+  const wrongSource = {...payload,head:'e'.repeat(40)};
+  assert.throws(()=>verifyPlannerExercise({...wrongSource,reportDigest:digest(wrongSource)},reference,
+    wire({...wrongSource,reportDigest:digest(wrongSource)}),reference),/trusted reference/);
+  assert.throws(()=>verifyPlannerExercise(reference,reference,wire(reference),{
+    ...reference, selectedIds:[...reference.selectedIds,'required-legacy-gate'],
+  }),/required-legacy-gate/);
+});
+
+test('hosted qualification requires every isolated Gate job on the same protected attempt', async () => {
+  const {verifyQualificationJobs}=await import('./quality-plan-qualification.mjs');
+  const repo='BestNathan/nession';
+  const control='a'.repeat(40), source='b'.repeat(40);
+  const matrix={include:[
+    {kind:'group',id:'light-1',ids:['alpha','beta'],requires:['node'],runsOn:'ubuntu-24.04'},
+    {kind:'gate',id:'heavy',ids:['heavy'],requires:['cargo'],runsOn:'ubuntu-24.04'},
+  ]};
+  const payload={schemaVersion:1,kind:'quality-planner-qualification',repository:repo,runId:'11',attempt:'1',
+    control,source,matrix,workloadRequested:true,selected:3,selectedIds:['alpha','beta','heavy'],
+    inline:[{id:'native-macos',decision:'required'}]};
+  const record={...payload,qualificationDigest:digest(payload)};
+  const run={id:11,run_attempt:1,head_sha:control,event:'workflow_dispatch',head_branch:'main',
+    path:'.github/workflows/ci-quality-policy-preflight.yml',repository:{full_name:repo},
+    head_repository:{full_name:repo},status:'completed',conclusion:'success'};
+  const job=(id,name,steps)=>({id,name,run_id:11,run_attempt:1,head_sha:control,
+    status:'completed',conclusion:'success',labels:['ubuntu-24.04'],
+    steps:steps.map(name=>({name,status:'completed',conclusion:'success'}))});
+  const jobs=[
+    job(10,'inspect',['Authenticate observed planner outputs','Preserve authenticated planner exercise']),
+    job(20,'Qualify Gate group light-1 ['+record.qualificationDigest+']',['Verify source and protected runner','Execute planned Gates']),
+    job(21,'Qualify Gate heavy ['+record.qualificationDigest+']',['Verify source and protected runner','Execute planned Gates']),
+  ];
+  const proof=verifyQualificationJobs(record,run,jobs);
+  assert.deepEqual(proof.executedIds,payload.selectedIds);
+  assert.deepEqual(proof.inlineRequired,['native-macos']);
+  assert.throws(()=>verifyQualificationJobs(record,run,jobs.slice(0,2)),/Gate jobs/);
+  assert.throws(()=>verifyQualificationJobs(record,run,[...jobs,{...jobs[2],id:31}]),/Gate jobs/);
+  assert.throws(()=>verifyQualificationJobs(record,run,[...jobs.slice(0,2),{...jobs[2],run_attempt:2}]),/foreign attempt/);
+  const failed=structuredClone(jobs);
+  failed[2].steps[1].conclusion='failure';
+  assert.throws(()=>verifyQualificationJobs(record,run,failed),/unsuccessful step/);
+  assert.throws(()=>verifyQualificationJobs(record,{...run,head_sha:source},jobs),/control revision/);
+  assert.throws(()=>verifyQualificationJobs({...record,selected:2},run,jobs),/unsealed/);
+});

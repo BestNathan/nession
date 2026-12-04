@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+set -euo pipefail
+GATES_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+command -v node >/dev/null || { echo '[ERROR] gate catalog requires node' >&2; exit 2; }
+exec node "${GATES_DIR}/lib/catalog.mjs" "$@"

@@ -129,6 +129,11 @@ function makeMockGithubRequest(routes) {
       const value = routes[apiPath];
       return typeof value === 'function' ? await value(apiPath) : value;
     }
+    if (apiPath.startsWith('/repos/'+REPO+'/actions/workflows/ci-quality.yml/runs?branch=main&event=push&')) {
+      return {workflow_runs:[{id:1,repository:{full_name:REPO},event:'push',head_branch:'main',
+        path:'.github/workflows/ci-quality.yml',created_at:'2026-01-01T00:00:00Z',head_sha:SHA_ANCESTOR}]};
+    }
+    if (apiPath === '/repos/'+REPO+'/git/trees/'+SHA_ANCESTOR) return {truncated:false,tree:[]};
     return { workflow_runs: [] };
   };
   fn.calls = calls;
@@ -427,6 +432,21 @@ async function testSc02RegressionAndGenericCollection() {
   assert.equal(pagProv.status, 'partial');
   assert.equal(pagProv.coverage.pagination_limit_hit, true);
   assert.equal(pagRes.legacyPrViews.pr_required_quality.status, 'pending');
+
+  const fullAttempt = makeQualitySnapshot(SHA_4837);
+  const named = fullAttempt.jobs.jobs;
+  const extra = Array.from({length:95}, (_,i) => ({...named[0], id:5000+i, name:'matrix-' + i}));
+  const allJobs = [...extra, ...named];
+  const manyRoutes = {
+    [qRunsUrl]: fullAttempt.runs,
+    [qJobsUrl]: {total_count:allJobs.length, jobs:allJobs.slice(0,100)},
+    [qJobsUrl+'&page=2']: {total_count:allJobs.length, jobs:allJobs.slice(100)},
+  };
+  const many = await collectCanonicalEvidence(
+    {repository:REPO, target_sha:SHA_4837, stage:'pr'}, {requestJson:makeMockGithubRequest(manyRoutes)});
+  assert.equal(many.collection.providers.find(p => p.provider_id === 'ci.pr-quality').status,'collected');
+  assert.equal(many.legacyPrViews.pr_required_quality.status,'pass');
+  assert.equal(many.legacyPrViews.pr_web_quality.status,'pass');
 
   const wrongAttemptSnap = makeQualitySnapshot(SHA_4837, { attempt: 2, jobAttempt: 1 });
   const wrongAttemptJobsUrl = '/repos/' + REPO + '/actions/runs/46651574636/attempts/2/jobs?per_page=100';
@@ -952,6 +972,41 @@ async function testSc03CompatibilityAndAdversarialGuards() {
 }
 
 // ============================================================================
+// A target run listing failure must remain visible without preempting reads
+// of historical artifact bindings. An unrelated policy ancestor proves nothing.
+async function testHistoricalArtifactIsolation() {
+  const requests = [];
+  const result = await collectCanonicalEvidence({
+    repository: REPO, stage: 'post-merge', target_sha: SHA_OTHER, issue_number: 4921,
+  }, {
+    issue: { number: 4921, body: '' },
+    requestJson: async (route) => {
+      requests.push(route);
+      if (route.includes('/compare/')) return { merge_base_commit: { sha: SHA_ANCESTOR } };
+      if (/\/(pulls\/\d+|actions\/runs\/\d+\/attempts\/1)$/.test(route)) return {};
+      throw Error('target timeline unavailable');
+    },
+  });
+  const provider = id => result.collection.providers.find(entry => entry.provider_id === id);
+  assert.equal(provider('ci.actions').status, 'error');
+  assert.match(provider('ci.actions').reason, /target timeline unavailable/);
+  assert.equal(provider('artifact.provenance').status, 'unavailable');
+  const activation = SOURCE_BINDINGS.find(entry => entry.codec === 'quality-activation');
+  assert.ok(requests.includes('/repos/' + REPO + '/compare/' +
+    activation.observation.activation + '...' + SHA_OTHER + '?per_page=1'));
+  assert.ok(!result.legacyCiEvidence[activation.field]);
+  const fixtureReceipt = {activePolicy: activation.observation.activation, health: {executed: 114}};
+  assert.deepEqual(buildLegacyCiEvidence(result.collection.query, {
+    [activation.field]: fixtureReceipt,
+  })[activation.field], fixtureReceipt);
+  const history = SOURCE_BINDINGS.filter(entry => entry.codec === 'quality-attempt');
+  assert.equal(history.length, 2);
+  for (const binding of history) {
+    assert.ok(requests.includes('/repos/' + REPO + '/pulls/' + binding.observation.prNumber));
+    assert.ok(!result.legacyCiEvidence[binding.field]);
+  }
+}
+
 // SC-04: Inventory parity, default registry completeness, diagnostics format
 // ============================================================================
 async function testSc04InventoryAndDiagnostics() {
@@ -1014,7 +1069,7 @@ async function testSc04InventoryAndDiagnostics() {
 
   const stats = ledgerDiagnostics();
   assert.equal(stats.baseline_inventory_rows, 19);
-  assert.equal(stats.ledger_rows, 19 - 1 + stats.expanded_historical_issue_rows);
+  assert.equal(stats.ledger_rows, 19 - 1 + stats.expanded_historical_issue_rows + 2); // Quality attempt and activation history
   assert.equal(stats.expanded_historical_issue_rows, 50);
   assert.deepEqual(stats.grouped_issue_rows, []);
   assert.equal(stats.binding_rows, SOURCE_BINDINGS.length);
@@ -1060,5 +1115,6 @@ await testSc01ContractAndValidators();
 await testSc02RegressionAndGenericCollection();
 await testSc02NativeMacosAttemptRegression();
 await testSc03CompatibilityAndAdversarialGuards();
+await testHistoricalArtifactIsolation();
 await testSc04InventoryAndDiagnostics();
 console.log('evidence infrastructure self-test: SC-01 contract, SC-02 #4837/generic dedup + native 30x attempt, SC-03 compatibility/adversarial, SC-04 inventory/diagnostics passed');

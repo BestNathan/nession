@@ -11,6 +11,14 @@ GATE_SUCCESS='every requirement implemented by the PR has accepted PR criteria'
 GATE_FAILURE='a requirement implemented by the PR does not satisfy its PR acceptance criteria'
 GATE_REPAIR='fix the implementation or acceptance evidence, rerun PR Acceptance, keep the blocked PR open for further work'
 GATE_OWNER='scripts/requirement-acceptance.mjs + GitHub requirement issue state'
+GATE_MATCH_MODE='always'
+GATE_INPUTS=(
+  'scripts/acceptance-plan.mjs'
+  'scripts/issue-lifecycle-reconcile.mjs'
+  'scripts/requirement-acceptance.mjs'
+  '.github/workflows/**'
+)
+GATE_REQUIRES=('node')
 
 gate_check() {
   gate_require_command node "Install Node.js and rerun the gate." || return $?

@@ -45,6 +45,19 @@ try{
         session_id:options?.resumeSessionId??options?.sessionId??session,result:'ok'})};
     }),
   });
+  const longPrompt = '证据\n'.repeat(32 * 1024);
+  const verifyTransport = (promptViaStdin) => execute({
+    prompt: longPrompt, promptViaStdin,
+    spawn: (cmd, args, opts) => {
+      assert.equal(cmd, 'claude');
+      assert.equal(args.includes(longPrompt), !promptViaStdin);
+      assert.equal(opts.input, promptViaStdin ? longPrompt : undefined);
+      assert.ok(args.includes('--restricted'));
+      return {status: 0, stdout: '{"result":"ok"}'};
+    },
+  });
+  verifyTransport(true);
+  verifyTransport(false);
   const started=execute({sessionId:session});
   assert.equal(started.parsed.session_id,session);
   assert.ok(calls[0].args.includes('--session-id'));

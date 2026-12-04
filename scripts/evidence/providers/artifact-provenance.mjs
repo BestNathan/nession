@@ -4,7 +4,7 @@
 
 import { bindingsFor } from '../bindings.mjs';
 import { executeBindings } from '../codecs.mjs';
-import { sourceContext } from '../source-context.mjs';
+import { sourceAccess } from '../source-context.mjs';
 import { appendBindingEvidence, providerResult } from './provider-helpers.mjs';
 
 export function createArtifactProvenanceProvider() {
@@ -15,7 +15,7 @@ export function createArtifactProvenanceProvider() {
       return ['pr', 'staging', 'post-merge'].includes(query.stage);
     },
     async collect(query, reader) {
-      const context = await sourceContext(query, reader);
+      const context = sourceAccess(reader);
       const bindings = bindingsFor('artifact.provenance', query);
       const bound = await executeBindings('artifact.provenance', query, context, bindings);
       const evidence = [];

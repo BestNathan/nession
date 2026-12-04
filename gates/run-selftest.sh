@@ -10,7 +10,8 @@ assert_contains() { grep -F -- "$2" "$1" >/dev/null || fail "missing '$2' in: $(
 assert_not_contains() { ! grep -F -- "$2" "$1" >/dev/null || fail "unexpected '$2' in: $(cat "$1")"; }
 
 mkdir -p "$TMP_DIR/repo/gates/lib" "$TMP_DIR/repo/gates/checks" "$TMP_DIR/repo/gates/suites"
-cp "$GATES_DIR/run" "$TMP_DIR/repo/gates/run"
+cp "$GATES_DIR/run" "$GATES_DIR/catalog" "$TMP_DIR/repo/gates/"
+cp "$GATES_DIR/lib/catalog.mjs" "$TMP_DIR/repo/gates/lib/"
 cp "$GATES_DIR/lib/common.sh" "$TMP_DIR/repo/gates/lib/common.sh"
 chmod +x "$TMP_DIR/repo/gates/run"
 
@@ -21,13 +22,16 @@ make_gate() {
 set -euo pipefail
 GATE_DIR="\$(cd "\$(dirname "\${BASH_SOURCE[0]}")" && pwd -P)"
 source "\${GATE_DIR}/../lib/common.sh"
-GATE_ID="$id"
-GATE_NAME="$id fixture"
-GATE_COMMAND="fixture $id"
-GATE_SUCCESS="$id passed"
-GATE_FAILURE="$id failed"
-GATE_REPAIR="repair $id"
-GATE_OWNER="run-selftest"
+GATE_ID='$id'
+GATE_NAME='$id fixture'
+GATE_COMMAND='fixture $id'
+GATE_SUCCESS='$id passed'
+GATE_FAILURE='$id failed'
+GATE_REPAIR='repair $id'
+GATE_OWNER='run-selftest'
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=('fixtures/$id')
+GATE_REQUIRES=('bash')
 gate_check() {
   echo "raw output from $id"
   return $status
@@ -53,7 +57,7 @@ capture() {
   shift 2
   local status=0
   set +e
-  (cd / && "$@") >"$outfile" 2>&1
+  (cd / && unset NESSION_GATE_RECEIPT_DIGEST && "$@") >"$outfile" 2>&1
   status=$?
   set -e
   [ "$status" -eq "$expected" ] || fail "expected exit ${expected}, got ${status}; output: $(cat "$outfile")"
@@ -62,11 +66,8 @@ capture() {
 capture 0 "$TMP_DIR/validate.out" "$TMP_DIR/repo/gates/run" --validate
 assert_contains "$TMP_DIR/validate.out" '✓ gate catalog: 3 gates, 1 suites'
 
-cat >"$TMP_DIR/repo/gates/checks/broken.sh" <<'EOF_BROKEN'
-#!/usr/bin/env bash
-if then
-EOF_BROKEN
-chmod +x "$TMP_DIR/repo/gates/checks/broken.sh"
+make_gate broken 0
+echo 'if then' >>"$TMP_DIR/repo/gates/checks/broken.sh"
 capture 2 "$TMP_DIR/syntax.out" "$TMP_DIR/repo/gates/run" --validate
 assert_contains "$TMP_DIR/syntax.out" '[ERROR] gate shell syntax invalid: broken'
 rm -f "$TMP_DIR/repo/gates/checks/broken.sh"
@@ -88,6 +89,15 @@ assert_contains "$TMP_DIR/suite.out" '[FAIL] beta'
 assert_contains "$TMP_DIR/suite.out" 'raw output from beta'
 assert_not_contains "$TMP_DIR/suite.out" 'raw output from alpha'
 
+receipt_digest='0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+capture 2 "$TMP_DIR/receipts.out" env NESSION_GATE_RECEIPT_DIGEST="$receipt_digest" "$TMP_DIR/repo/gates/run" alpha beta gamma
+for result in 'alpha 0' 'beta 1' 'gamma 2'; do
+  assert_contains "$TMP_DIR/receipts.out" "GATE_RESULT_V1 {\"reportDigest\":\"$receipt_digest\",\"id\":\"${result% *}\",\"exitCode\":${result#* }}"
+done
+capture 2 "$TMP_DIR/bad-receipt.out" env NESSION_GATE_RECEIPT_DIGEST=invalid "$TMP_DIR/repo/gates/run" alpha
+assert_contains "$TMP_DIR/bad-receipt.out" '[ERROR] invalid Quality receipt digest'
+assert_not_contains "$TMP_DIR/suite.out" 'GATE_RESULT_V1'
+
 capture 2 "$TMP_DIR/error.out" "$TMP_DIR/repo/gates/run" alpha gamma
 assert_contains "$TMP_DIR/error.out" '✓ alpha'
 assert_contains "$TMP_DIR/error.out" '! gamma'
@@ -108,6 +118,9 @@ assert_contains "$TMP_DIR/list.out" 'gamma'
 capture 0 "$TMP_DIR/describe.out" "$TMP_DIR/repo/gates/run" --describe alpha
 assert_contains "$TMP_DIR/describe.out" 'id: alpha'
 assert_not_contains "$TMP_DIR/describe.out" 'raw output from alpha'
+capture 0 "$TMP_DIR/describe.json" "$TMP_DIR/repo/gates/run" --describe alpha --json
+assert_contains "$TMP_DIR/describe.json" '"mode":"strict"'
+assert_contains "$TMP_DIR/describe.json" '"requires":["bash"]'
 
 
 # #2530: Exercise the REAL e2e-playwright adapter, not just the generic Gate

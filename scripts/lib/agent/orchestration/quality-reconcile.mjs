@@ -51,6 +51,22 @@ export function approvedBinding(state,reviewerReceipt){
 // request is a trusted GitHub REST reader. The canonical Quality attestor
 // remains the sole job/step policy. Narrow the source run listing to the
 // authenticated implementing PR; absent PR association fails closed.
+export function collectAssociatedQuality(sha,request,pr){
+  return collectPrRequiredQualityAsync(sha,async endpoint=>{
+    const value=await request(endpoint);
+    // PR association applies to candidate runs. The attestor also reads
+    // protected Main pushes to identify the policy active for historical PRs.
+    const url=new URL(endpoint,'https://api.github.com');
+    if(url.pathname==='/repos/'+REPO+'/actions/workflows/ci-quality.yml/runs' &&
+        url.searchParams.get('event')==='pull_request'){
+      if(!Array.isArray(value?.workflow_runs)||value.total_count>value.workflow_runs.length)
+        return {workflow_runs:[]};
+      return {...value,workflow_runs:value.workflow_runs.filter(run=>associated(run,pr))};
+    }
+    return value;
+  });
+}
+
 export async function planQualityReconciliation({state,expectedVersion,reviewerReceipt,request,registry}){
   validateDevelopmentState(state);
   if(state.version!==expectedVersion)fail('stale state CAS');
@@ -66,15 +82,7 @@ export async function planQualityReconciliation({state,expectedVersion,reviewerR
   const issue=await request('/repos/'+REPO+'/issues/'+state.issue);
   if(issue?.number!==state.issue||issue.state!=='open'||issue.pull_request)
     return pending('owning Issue is not open');
-  const proof=await collectPrRequiredQualityAsync(sha,async endpoint=>{
-    const value=await request(endpoint);
-    if(endpoint.includes('/actions/workflows/ci-quality.yml/runs?')){
-      if(!Array.isArray(value?.workflow_runs)||value.total_count>value.workflow_runs.length)
-        return {workflow_runs:[]};
-      return {...value,workflow_runs:value.workflow_runs.filter(run=>associated(run,pr))};
-    }
-    return value;
-  });
+  const proof=await collectAssociatedQuality(sha,request,pr);
   if(proof.status!=='pass'||!validPrRequiredQualityReceipt(proof.receipt,sha))
     return pending(proof.reason??'Quality not authenticated');
   const q=proof.receipt;

@@ -4,7 +4,9 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { appendFileSync, readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { commandPlan, parseCommand, workflowTitle, dispatchInputs } from './github-comment-command.mjs';
+import {
+  commandPlan, parseCommand, workflowTitle, dispatchInputs, siteConfigSourceKind,
+} from './github-comment-command.mjs';
 import { resolveCaseTarget } from './github-comment-case-request.mjs';
 import { verifyLiveBugDevelopSource } from './lib/agent/orchestration/bug-develop-comment.mjs';
 
@@ -43,6 +45,7 @@ export async function resolve(event, read = api) {
   ]);
   if (!['OWNER', 'MEMBER', 'COLLABORATOR'].includes(comment?.author_association)) return null;
   const isPr = Boolean(issue?.pull_request);
+  const command = parseCommand(event.comment.body);
   let pr = null, permission = null;
   if (isPr) {
     pr = await read('/repos/' + REPO + '/pulls/' + number);
@@ -50,6 +53,11 @@ export async function resolve(event, read = api) {
       comment.author_association === 'OWNER' ? 'admin' :
       (await read('/repos/' + REPO + '/collaborators/' +
         encodeURIComponent(event.comment.user.login) + '/permission')).permission;
+  } else if (command?.handler === 'site-config') {
+    // Issue comments carry no PR permission lookup; Site Config still needs
+    // the actual repository permission, not author_association alone.
+    permission = (await read('/repos/' + REPO + '/collaborators/' +
+      encodeURIComponent(event.comment.user.login) + '/permission')).permission;
   }
   const plan = commandPlan(event, comment, issue, pr, permission);
   if (plan?.handler === 'develop') {
@@ -66,7 +74,9 @@ function outputs(plan) {
     handler: plan.handler, issue_number: plan.issue_number, comment_id: plan.comment_id,
     target_sha: plan.target_sha ?? '', target_ref: plan.target_ref ?? '',
     criterion: plan.criterion ?? '', stage: plan.stage ?? '',
-    environment: plan.environment ?? '',
+    environment: plan.environment ?? '', action: plan.action ?? '', site: plan.site ?? '',
+    plan_run_id: plan.plan_run_id ?? '',
+    source_kind: plan.handler === 'site-config' ? siteConfigSourceKind(plan) : '',
     platform: plan.platform ?? '', runtime_profile: plan.runtime_profile ?? '',
   })) {
     if (!/^[a-z_]+$/.test(key) || /[\r\n]/.test(String(value))) throw Error('invalid output');
@@ -82,6 +92,11 @@ function matchesPlan(plan) {
     (plan.criterion ?? '') === (process.env.EXPECTED_CRITERION ?? '') &&
     (plan.stage ?? '') === (process.env.EXPECTED_STAGE ?? '') &&
     (plan.environment ?? '') === (process.env.EXPECTED_ENVIRONMENT ?? '') &&
+    (plan.action ?? '') === (process.env.EXPECTED_ACTION ?? '') &&
+    (plan.site ?? '') === (process.env.EXPECTED_SITE ?? '') &&
+    (plan.plan_run_id ?? '') === (process.env.EXPECTED_PLAN_RUN ?? '') &&
+    (plan.handler === 'site-config' ? siteConfigSourceKind(plan) : '') ===
+      (process.env.EXPECTED_SOURCE_KIND ?? '') &&
     (plan.platform ?? '') === (process.env.EXPECTED_PLATFORM ?? '') &&
     (plan.runtime_profile ?? '') === (process.env.EXPECTED_RUNTIME_PROFILE ?? '');
 }
@@ -98,10 +113,13 @@ async function inventory(read, plan) {
 }
 function marker(plan) { return '<!-- nession-command-comment:' + plan.comment_id + ' -->'; }
 async function acknowledge(read, plan, link) {
-  const target = plan.kind === 'pull_request'
-    ? 'PR #' + plan.issue_number + ' at ' + plan.target_sha
-    : 'Issue #' + plan.issue_number +
-      (plan.handler === 'case' ? ' / ' + plan.criterion + ' at ' + plan.target_sha : '');
+  const target = plan.handler === 'site-config'
+    ? (plan.kind === 'pull_request' ? 'PR #' : 'Issue #') + plan.issue_number +
+      ' request context (trusted main)'
+    : plan.kind === 'pull_request'
+      ? 'PR #' + plan.issue_number + ' at ' + plan.target_sha
+      : 'Issue #' + plan.issue_number +
+        (plan.handler === 'case' ? ' / ' + plan.criterion + ' at ' + plan.target_sha : '');
   const body = 'Comment command ' + String.fromCharCode(96) + plan.command +
     String.fromCharCode(96) + ' accepted for ' + target +
     '. [Actions run](' + link + '). This request is not an Acceptance Pass or proof that a Developer has started.\n\n' + marker(plan);
@@ -371,6 +389,72 @@ async function selfTest() {
     assert.equal((await dispatch(plan, async path => path.endsWith('/comments?per_page=100&sort=created&direction=desc')
       ? [{ body: marker(plan), user: { login: 'github-actions[bot]', type: 'Bot' } }]
       : { workflow_runs: [] })).state, 'already-acknowledged');
+    // #4918: Issue Site Config needs actual write permission, and a PR comment
+    // is context only. Dispatch binds the original comment and all typed fields.
+    const siteBody = '/site-config plan staging staging-server';
+    const siteComment = { ...comment, body: siteBody,
+      created_at: '2026-12-03T01:00:00Z', updated_at: '2026-12-03T01:00:00Z' };
+    const siteEvent = { ...event, comment: { ...event.comment, body: siteBody } };
+    const siteReader = async path => {
+      if (path.endsWith('/issues/comments/88')) return siteComment;
+      if (path.endsWith('/issues/17')) return issue;
+      if (path.endsWith('/collaborators/BestNathan/permission')) return { permission: 'write' };
+      throw Error('unexpected site-config lookup ' + path);
+    };
+    const sitePlan = await resolve(siteEvent, siteReader);
+    assert.equal(sitePlan.handler, 'site-config');
+    assert.equal(sitePlan.action, 'plan');
+    assert.equal(sitePlan.environment, 'staging');
+    assert.equal(sitePlan.site, 'staging-server');
+    assert.equal(await resolve(siteEvent, async path =>
+      path.endsWith('/collaborators/BestNathan/permission') ? { permission: 'read' } :
+        siteReader(path)), null, 'read permission cannot request Site Config');
+    assert.equal(workflowTitle(sitePlan),
+      'Comment Site Config issue #17 plan staging staging-server comment:88');
+    let siteDispatch = null, siteDispatched = false;
+    const siteRun = { display_title: workflowTitle(sitePlan), event: 'workflow_dispatch',
+      head_branch: 'main', repository: repo, head_repository: repo,
+      html_url: 'https://github.com/BestNathan/nession/actions/runs/33' };
+    assert.equal((await dispatch(sitePlan, async (path, options = {}) => {
+      if (options.method === 'POST') {
+        if (path.endsWith('/dispatches')) {
+          siteDispatch = options.body; siteDispatched = true;
+        }
+        return {};
+      }
+      if (path.includes('/comments?per_page=100&sort=created&direction=desc')) return [];
+      return { workflow_runs: siteDispatched ? [siteRun] : [] };
+    })).state, 'dispatched');
+    assert.deepEqual(siteDispatch, { ref: 'main', inputs: {
+      environment: 'staging', site: 'staging-server', action: 'plan', plan_run_id: '',
+      source_comment_id: '88', issue_number: '17', source_kind: 'issue',
+    } }, 'Site Config dispatch binds source and typed fields only');
+    let duplicateDispatch = false;
+    assert.equal((await dispatch(sitePlan, async (path, options = {}) => {
+      if (options.method === 'POST') {
+        if (path.endsWith('/dispatches')) duplicateDispatch = true;
+        return {};
+      }
+      if (path.includes('/comments?per_page=100&sort=created&direction=desc')) return [];
+      return { workflow_runs: [siteRun] };
+    })).state, 'already-dispatched');
+    assert.equal(duplicateDispatch, false, 'one comment identity cannot redispatch Site Config');
+    const sitePrBody = '/site-config verify staging staging-mcp';
+    const sitePrPlan = await resolve({ ...prEvent,
+      comment: { ...prEvent.comment, body: sitePrBody } }, async path => {
+      if (path.endsWith('/issues/comments/88')) return { ...comment, body: sitePrBody,
+        created_at: '2026-12-03T01:00:00Z', updated_at: '2026-12-03T01:00:00Z' };
+      if (path.endsWith('/issues/17')) return { ...issue, pull_request: {} };
+      if (path.endsWith('/pulls/17')) return pr;
+      throw Error('unexpected Site Config PR lookup ' + path);
+    });
+    assert.equal(sitePrPlan.kind, 'pull_request');
+    assert.equal(sitePrPlan.environment, 'staging');
+    assert.equal(sitePrPlan.site, 'staging-mcp');
+    assert.equal(Object.hasOwn(dispatchInputs(sitePrPlan), 'target_sha'), false,
+      'PR Site Config routes the trusted workflow, not PR HEAD');
+    assert.equal(dispatchInputs(sitePrPlan).source_kind, 'pr',
+      'PR Site Config dispatch names the PR surface');
     // #3488: post-Controller wake must authenticate the exact completed
     // source Run before issuing exactly one GITHUB_TOKEN workflow_dispatch.
     const dev={...plan,handler:'develop',command:'/develop dev-qwen-01',

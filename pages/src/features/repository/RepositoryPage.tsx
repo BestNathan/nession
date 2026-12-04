@@ -1,4 +1,5 @@
 import type {ReactElement} from 'react';
+import {RepositoryAnalyticsPanel} from './RepositoryAnalyticsPanel.tsx';
 import type {SiteSnapshot} from '../../data/types.ts';
 import {date, fmt, pct} from '../../lib/format.ts';
 import {GitHubLink} from '../../components/Links.tsx';
@@ -45,6 +46,7 @@ export function RepositoryPage({snapshot}: {snapshot: SiteSnapshot}): ReactEleme
           <Metric label="Merged PRs" value={fmt(efficiency.merged_7d)} note="last 7 days" />
         </Grid>
       </Section>
+      {repository.analytics_index ? <RepositoryAnalyticsPanel analytics={repository.analytics_index.summary} index={repository.analytics_index}/> : repository.analytics && <RepositoryAnalyticsPanel analytics={repository.analytics}/>}
       <Section
         kicker="SOURCE"
         title="The measurements"

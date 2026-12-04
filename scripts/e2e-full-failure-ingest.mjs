@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import crypto from 'node:crypto';
 import {
   FULL_WORKFLOW_NAME, FULL_WORKFLOW_PATH, isTrustedMainFullEvent, parseFullRunTarget,
@@ -344,4 +345,6 @@ function main() {
   }
   reject('usage: self-test | classify-source RUN_JSON JOBS_JSON | verify-json INPUT_JSON OUT_DIR');
 }
-try { main(); } catch (e) { console.error(e.stack ?? e); process.exitCode = 2; }
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { main(); } catch (e) { console.error(e.stack ?? e); process.exitCode = 2; }
+}

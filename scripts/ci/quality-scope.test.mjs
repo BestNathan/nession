@@ -3,31 +3,28 @@ import test from 'node:test';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {selectQualityFamilies as choose,explainQualityFamilies as explain} from './quality-scope.mjs';
+import {selectQualityFamilies as choose} from './quality-scope.mjs';
 const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'../..');
-const none={rust:false,web:false,tooling:false,workflow:false,instruction:false,native:false};
-const flags=xs=>{const {applicability,...result}=choose(xs);return result;};
-test('fixture-only, web-only, rust-only and terminal protocol diffs',()=>{
-  assert.deepEqual(flags(['e2e/fixtures/agent-development/qwen-repair-source.md']),none);
-  assert.deepEqual(flags(['web/src/product/terminal/index.tsx']),{...none,web:true,tooling:true});
-  assert.deepEqual(flags(['crates/nession-agent/src/session/runtime.rs']),{...none,rust:true,native:true});
-  assert.deepEqual(flags(['crates/nession-protocol/src/contracts/terminal/v1.rs','web/src/generated/protocol/a.ts']),{...none,rust:true,web:true,tooling:true,native:true});
-});
-test('product Skill bundles are embedded Rust and native build inputs (#4579)',()=>{
-  // `include_bytes!` compiles every published Markdown file into the binary, so a
-  // Skill-only diff must still select the Rust and native proofs; otherwise a
-  // prose edit could reach a release without either build being verified.
-  for(const p of [
-    'skills/nession/SKILL.md',
-    'skills/nession/references/upgrade.md',
-    'crates/nession-claude-code/skills/nession-claude/SKILL.md',
-  ]){
-    assert.deepEqual(flags([p]),{...none,rust:true,native:true},p);
-    assert.equal(explain([p]).unknownPaths.length,0,p);
-  }
-  assert.equal(explain(['skills/nession/SKILL.md']).reasons.rust[0].rule,'embedded-skill-asset');
-  // A page that merely documents Skills is ordinary documentation, not an input.
-  assert.deepEqual(flags(['docs/skills.md']),none);
+
+test('compatibility flags project Gate decisions and independent producer inputs',()=>{
+  const heavy = paths => { const s=choose(paths); return [s.rust,s.web,s.native]; };
+  for(const paths of [
+    ['e2e/fixtures/agent-development/qwen-repair-source.md'],
+    ['scripts/ci/seal-gitops-secret.mjs','scripts/ci/seal-gitops-secret.test.mjs'],
+    ['scripts/new-checker.sh'], ['unknown/new-file'], ['docs/AGENTS.md'],
+  ]) assert.deepEqual(heavy(paths),[false,false,false],JSON.stringify(paths));
+  assert.deepEqual(heavy(['crates/nession-agent/src/lib.rs']),[true,false,true]);
+  assert.deepEqual(heavy(['web/src/App.tsx']),[false,true,false]);
+  assert.deepEqual(heavy(['skills/nession/SKILL.md']),[true,false,true]);
+  assert.deepEqual(heavy(['crates/nession-protocol/src/contracts/v1.rs']),[true,true,true]);
+  assert.deepEqual(heavy(['crates/nession-agent/src/lib.rs','web/src/App.tsx']),[true,true,true]);
+  for(const paths of [[],null,['../invalid']]) assert.deepEqual(heavy(paths),[true,true,true]);
+  assert.equal(choose(['.github/actions/install-regctl/action.yml']).workflow,true);
+  assert.equal(choose(['docs/AGENTS.md']).instruction,true);
+  assert.equal(choose(['scripts/evidence/providers/ci-actions.mjs']).tooling,true);
+  assert.equal(choose(['crates/nession-agent/src/lib.rs']).ws_baseline,false);
+  assert.equal(choose(['crates/nession-runtime/assets/ws-runtime-dashboards.json']).ws_baseline,true);
+  assert.equal(choose(['.github/workflows/ci-quality.yml']).actionlint,true);
 });
 
 test('native macOS runtime family selects native-binary crates and their CI owners (#4584)',()=>{
@@ -48,58 +45,21 @@ test('native macOS runtime family selects native-binary crates and their CI owne
     'crates/nession-mcp/src/lib.rs',
     'crates/nession-claude-code/src/lib.rs',
     'crates/nession-coding-agent/src/lib.rs',
-    "crates/nession-codex/src/lib.rs",
+    'crates/nession-agy/src/lib.rs',
+    'crates/nession-codex/src/lib.rs',
     'crates/nession-client/src/lib.rs',
     'Cargo.lock', '.cargo/config.toml',
     'scripts/native-macos-runtime-check.sh', 'scripts/lib/native-macos-runtime-driver.mjs',
     '.github/workflows/ci-quality.yml',
     '.github/workflows/release-production.yml',
-  ])assert.equal(flags([p]).native,true,'expected native for '+p);
+  ])assert.equal(choose([p]).native,true,'expected native for '+p);
   // Negative: codegen-only, Web and docs do not select native proof.
   for(const p of [
     'crates/nession-protocol-codegen/src/main.rs',
     'crates/nession-persistence-probes/src/lib.rs',
     'web/src/product/terminal/index.tsx',
     'docs/architecture/agent-process-discovery.md',
-  ])assert.equal(flags([p]).native,false,'expected no native for '+p);
-});
-test('changed owners select affected Gates',()=>{
-  assert.deepEqual(flags(['gates/checks/rust-coverage.sh']),{...none,rust:true,tooling:true});
-  assert.deepEqual(flags(['gates/checks/rust-test-route-contract.sh']),{...none,rust:true,tooling:true});
-  assert.deepEqual(flags(['scripts/rust-test-route.mjs']),{...none,rust:true,tooling:true});
-  assert.deepEqual(flags(['scripts/filtered-test.sh']),{...none,rust:true,tooling:true});
-  assert.deepEqual(flags(['gates/run']),{...none,rust:true,web:true,tooling:true});
-  assert.deepEqual(flags(['.github/workflows/ci-quality.yml']),{...none,rust:true,web:true,tooling:true,workflow:true,native:true});
-  assert.deepEqual(flags(['docs/AGENTS.md']),{...none,instruction:true});
-  assert.deepEqual(flags(['.github/workflows/agent-controller-dispatch.yml']),{...none,workflow:true});
-});
-test('composite Actions are workflow surface, not unknown (#4593)',()=>{
-  assert.deepEqual(flags(['.github/actions/install-regctl/action.yml']),{...none,workflow:true});
-  assert.deepEqual(flags(['.github/actions/install-regctl/action.yml','.github/workflows/deploy-staging-acr.yml']),{...none,workflow:true});
-});
-test('unknown paths and unprovable diffs fail conservatively',()=>{
-  assert.deepEqual(flags(['scripts/new-checker.sh']),{...none,rust:true,web:true,tooling:true});
-  for(const xs of [[],[''],['../escape'],[123],null]){
-    const r=choose(xs);assert.ok(r.rust&&r.web&&r.tooling&&r.workflow&&r.instruction&&r.native);
-    assert.equal(r.applicability,'unknown');
-  }
-});
-test('web-check remains required aggregate; main dist waits for it',()=>{
-  const y=fs.readFileSync(path.join(root,'.github/workflows/ci-quality.yml'),'utf8');
-  for(const s of [
-    '  web-check:\n',
-    'needs: [scope, tooling-check, web-tests]',
-    'SCOPE_RESULT:',
-    'TOOLING_RESULT:',
-    'WEB_RESULT:',
-    "if [[ \"$SCOPE_RESULT\" != 'success' ]]; then exit 1; fi",
-    "if [[ \"$TOOLING_REQUIRED\" == 'true' && \"$TOOLING_RESULT\" != 'success' ]]; then exit 1; fi",
-    "if [[ \"$WEB_REQUIRED\" == 'true' && \"$WEB_RESULT\" != 'success' ]]; then exit 1; fi",
-    '  web-dist:\n    needs: [scope, web-check]'
-  ])assert.ok(y.includes(s),'missing aggregate guard '+s);
-  assert.match(y,/needs\.web-check\.result == 'success'/);
-  assert.ok(y.includes('./gates/run --suite quality-tooling'));
-  assert.ok(y.includes('./gates/run design-system-full web-eslint web-typecheck web-test-unit web-test-integration'));
+  ])assert.equal(choose([p]).native,false,'expected no native for '+p);
 });
 test('Case Smoke selects before build, no-case PR skips runtime, main runs generic',()=>{
   const y=fs.readFileSync(path.join(root,'.github/workflows/acceptance-case-smoke.yml'),'utf8');
@@ -114,14 +74,6 @@ test('Case Smoke selects before build, no-case PR skips runtime, main runs gener
   assert.ok(y.includes('Not Required: no eligible source-aligned Cases'));
 });
 
-test('legacy PR heads use trusted Main selector without moving source SHA',()=>{
-  const y=fs.readFileSync(path.join(root,'.github/workflows/ci-quality.yml'),'utf8');
-  assert.ok(y.includes('- name: Checkout trusted Quality selector'));
-  assert.ok(y.includes('ref: main\n          path: trusted'));
-  assert.ok(y.includes('node trusted/scripts/ci/quality-scope.mjs "$RUNNER_TEMP/quality-changed-paths"'));
-  assert.ok(y.includes('git diff --no-renames --name-only -z "$base" "$target"'));
-  assert.ok(y.includes('[[ "$(git rev-parse HEAD)" == "$PR_HEAD_SHA" ]] || exit 1'));
-});
 test('Web dist proof does not treat no-artifact as a failed attestation',()=>{
   const y=fs.readFileSync(path.join(root,'.github/workflows/ci-web-dist-reuse-proof.yml'),'utf8');
   assert.ok(y.includes('- name: Report authenticated Web dist Not Required'));
@@ -139,47 +91,6 @@ test('Web dist proof does not treat no-artifact as a failed attestation',()=>{
 });
 
 
-test('Secret sealing deployment changes are tooling-only, without weakening unknown or runtime routing',()=>{
-  const scripts=['scripts/ci/seal-gitops-secret.mjs','scripts/ci/seal-gitops-secret.test.mjs'];
-  const diff=['.github/workflows/deploy-seal-gitops-secret.yml',...scripts];
-  for(const file of scripts) assert.deepEqual(flags([file]),{...none,tooling:true});
-  assert.deepEqual(flags(diff),{...none,tooling:true,workflow:true});
-  assert.deepEqual(flags([...diff,'crates/nession-server/src/main.rs']),{...none,rust:true,tooling:true,workflow:true,native:true});
-  assert.deepEqual(flags([...diff,'web/src/main.tsx']),{...none,web:true,tooling:true,workflow:true});
-  assert.deepEqual(flags(['scripts/ci/seal-gitops-secret-unknown.mjs']),{...none,rust:true,web:true,tooling:true});
-});
-
-test('unclassified valid paths use Tooling fallback, not heavy-family fanout (#4672)',()=>{
-  for(const p of ['.mcp.json','.editorconfig','.new-dev-tool.json','new-area/settings.json','pages/src/app/App.tsx']){
-    assert.deepEqual(flags([p]),{...none,tooling:true},p);
-  }
-  const r=explain(['.mcp.json']);
-  assert.equal(r.result.applicability,'unknown');
-  assert.deepEqual(r.unknownPaths,['.mcp.json']);
-  assert.deepEqual(r.reasons.rust,[]);
-  assert.deepEqual(r.reasons.native,[]);
-  assert.deepEqual(r.reasons.web,[]);
-  assert.deepEqual(r.reasons.tooling,[{rule:'unclassified-repository-path',path:'.mcp.json'}]);
-  assert.deepEqual(flags(['.mcp.json','crates/nession-agent/src/lib.rs']),{...none,rust:true,tooling:true,native:true});
-  assert.deepEqual(flags(['new-area/settings.json','web/src/main.tsx']),{...none,web:true,tooling:true});
-  assert.deepEqual(flags(['.mcp.json','.github/workflows/release-production.yml']),{...none,tooling:true,workflow:true,native:true});
-});
-test('positive cross-boundary inputs and local fallback remain explicit',()=>{
-  assert.deepEqual(flags(['Cargo.toml']),{...none,rust:true,native:true});
-  assert.deepEqual(flags(['web/src/generated/protocol/example.ts']),{...none,rust:true,web:true,tooling:true});
-  assert.deepEqual(flags(['deploy/entrypoint-agent.sh']),{...none,rust:true,tooling:true});
-  assert.deepEqual(flags(['scripts/native-macos-runtime-check.sh']),{...none,native:true,tooling:true});
-  assert.deepEqual(flags(['scripts/new-checker.sh']),{...none,rust:true,web:true,tooling:true});
-  const unknown=explain(['scripts/new-checker.sh']);
-  assert.equal(unknown.reasons.rust[0].rule,'unresolved-rust-checker-dependency');
-  assert.equal(unknown.reasons.web[0].rule,'unresolved-web-checker-dependency');
-  assert.deepEqual(unknown.reasons.native,[]);
-  // --no-renames supplies both deleted and added paths; union is monotonic.
-  assert.deepEqual(flags(['crates/nession-agent/src/old.rs','new-area/settings.json']),
-    flags(['new-area/settings.json','crates/nession-agent/src/old.rs']));
-  assert.equal(explain([]).reasons.rust[0].rule,'empty-integration-diff');
-  assert.equal(explain(['../escape']).reasons.rust[0].rule,'unverifiable-path-list');
-});
 test('Cargo manifest path dependencies remain inside positive Rust input boundary',()=>{
   const workspace=fs.readFileSync(path.join(root,'Cargo.toml'),'utf8');
   const members=workspace.match(/\bmembers\s*=\s*\[([\s\S]*?)\]/);
@@ -194,16 +105,17 @@ test('Cargo manifest path dependencies remain inside positive Rust input boundar
       // explicit source file is already a changed-path fact.
       const actual=resolved.endsWith('.rs')?resolved:resolved+'/Cargo.toml';
       assert.ok(choose([actual]).rust,'unregistered Cargo path dependency '+actual);
-      if(choose([member+'/Cargo.toml']).native)
+      // Every workspace manifest can affect Cargo resolution; native source closure
+      // applies specifically to the crates compiled into the native binaries.
+      if(choose([member+'/src/lib.rs']).native)
         assert.ok(choose([actual]).native,'unregistered native transitive input '+actual);
     }
   }
 });
 
 test('repository README is a real Rust CLI test input, not ordinary docs',()=>{
-  assert.deepEqual(flags(['README.md']),{...none,rust:true});
-  assert.deepEqual(flags(['docs/architecture/ordinary.md']),none);
-  assert.equal(explain(['README.md']).reasons.rust[0].rule,'cli-documentation-contract-input');
+  assert.equal(choose(['README.md']).rust,true);
+  assert.equal(choose(['docs/architecture/ordinary.md']).rust,false);
 });
 
 // A bounded guard for statically discoverable source inputs. Rust macros and

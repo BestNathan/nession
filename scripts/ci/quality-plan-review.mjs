@@ -1,0 +1,299 @@
+// Protected-main owner review of a proposed policy. This records the exact
+// authorization scope. Activation separately needs execution and CAS evidence.
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {digest,repositoryGit} from '../../gates/lib/impact.mjs';
+import {inspectBundle} from './quality-plan-bundle.mjs';
+import {bootstrapRegistry} from './quality-policy-registry.mjs';
+import {createTrustedReadContext,readAttemptJobs} from '../evidence/reader.mjs';
+import {authenticatePolicy,completedStep,only,successfulJob} from '../evidence/quality-attempt.mjs';
+import {readQualityArtifact} from '../evidence/quality-history.mjs';
+import {verifyJobArtifact} from './quality-impact-receipts.mjs';
+import {verifyCompletedAttempt} from './quality-atomic-receipts.mjs';
+import {verifyQualificationJobs} from './quality-plan-qualification.mjs';
+
+const repo='BestNathan/nession';
+const sha=/^[a-f0-9]{40}$/;
+const seal=/^[a-f0-9]{64}$/;
+const id=/^[1-9]\d*$/;
+
+export function reviewRequest(raw) {
+  const fields=['operation','control','active','policy','source','manifest','preflightRun','preflightAttempt'];
+  if (Object.hasOwn(raw,'registryCommit')) {
+    assert.match(raw.registryCommit,sha,'registryCommit');
+    fields.push('registryCommit');
+  }
+  if (Object.hasOwn(raw,'plannerExerciseDigest')) {
+    assert.match(raw.plannerExerciseDigest,seal,'plannerExerciseDigest');
+    fields.push('plannerExerciseDigest');
+  }
+  if (Object.hasOwn(raw,'workloadExecution')) {
+    assert.equal(raw.workloadExecution,true,'workloadExecution must be true');
+    assert.match(raw.plannerExerciseDigest,seal,'workload execution needs a planner exercise');
+    fields.push('workloadExecution');
+  }
+  assert.deepEqual(Object.keys(raw).sort(),[...fields].sort(),'incomplete review request');
+  assert.ok(['activate','recover','rollback'].includes(raw.operation),'unknown transaction');
+  for (const key of ['control','active','policy','source']) assert.match(raw[key],sha,key);
+  assert.match(raw.manifest,seal,'manifest');
+  for (const key of ['preflightRun','preflightAttempt']) assert.match(raw[key],id,key);
+  return Object.fromEntries(fields.map(key=>[key,raw[key]]));
+}
+
+export function ownerDispatch(envelope,event,repository) {
+  assert.equal(envelope.GITHUB_REPOSITORY,repo);
+  assert.equal(event.repository.full_name,repo);
+  assert.equal(repository.full_name,repo);
+  assert.equal(envelope.GITHUB_EVENT_NAME,'workflow_dispatch');
+  assert.equal(envelope.GITHUB_REF,'refs/heads/main');
+  assert.equal(envelope.GITHUB_REF_PROTECTED,'true');
+  assert.equal(envelope.GITHUB_RUN_ATTEMPT,'1','owner must make a fresh review');
+  assert.equal(envelope.GITHUB_ACTOR,repository.owner.login);
+  assert.equal(envelope.GITHUB_TRIGGERING_ACTOR,repository.owner.login);
+  assert.equal(envelope.GITHUB_ACTOR_ID,String(repository.owner.id));
+  assert.equal(event.sender.id,repository.owner.id);
+  assert.equal(event.repository.id,repository.id);
+  return repository.owner.id;
+}
+
+export async function reviewedPreflight(request,get,readArtifact) {
+  const api=resource=>get('/repos/'+repo+'/'+resource);
+  const route='actions/runs/'+request.preflightRun+'/attempts/'+request.preflightAttempt;
+  const [run,{jobs},artifacts,source,ancestry]=await Promise.all([api(route),readAttemptJobs(api,route+'/jobs?per_page=100'),
+    api('actions/runs/'+request.preflightRun+'/artifacts?per_page=100'),api('git/commits/'+request.source),
+    api('compare/'+request.active+'...'+request.control+'?per_page=1')]);
+  assert.equal(ancestry.merge_base_commit?.sha,request.active,'unprotected expected active policy');
+  assert.equal(source.sha,request.source);
+  assert.equal(String(run.id),request.preflightRun);
+  assert.equal(String(run.run_attempt),request.preflightAttempt);
+  assert.equal(run.repository.full_name,repo);
+  assert.equal(run.head_repository.full_name,repo);
+  assert.equal(run.path,'.github/workflows/ci-quality-policy-preflight.yml');
+  assert.equal(run.event,'workflow_dispatch');
+  assert.equal(run.head_branch,'main');
+  assert.equal(run.head_sha,request.control);
+  assert.equal(run.status,'completed');
+  assert.equal(run.conclusion,'success');
+  const job=only(jobs.filter(j=>j.name==='inspect'),'independent inspection job');
+  successfulJob(job,run);
+  completedStep(job,'Validate immutable revisions');
+  completedStep(job,'Inspect policy components and obligations');
+  completedStep(job,'Preserve exact revision comparison');
+  const artifact=verifyJobArtifact(artifacts,'quality-preflight-'+run.id+'-'+run.run_attempt,job,run,{head:request.control});
+  const report=await readArtifact(artifact,'quality-preflight.json');
+  assert.deepEqual(report.blockers,[],'policy compatibility blockers');
+  assert.equal(report.schemaVersion,1);
+  assert.equal(report.registryCommit,request.registryCommit,'review must bind the preflight registry commit');
+  for (const [manifest,revision] of [[report.baseline,request.active],[report.candidate,request.policy]]) {
+    const {manifestDigest,...payload}=manifest;
+    assert.equal(payload.revision,revision,'policy comparison revision');
+    assert.equal(digest(payload),manifestDigest,'unsealed policy manifest');
+  }
+  assert.equal(report.candidate.manifestDigest,request.manifest);
+  const proof = {run:run.id,attempt:run.run_attempt,job:job.id,artifact:artifact.id,artifactDigest:artifact.digest};
+  if (request.plannerExerciseDigest) {
+    for (const step of ['Fetch immutable planner exercise source','Prepare isolated planner environment',
+      'Exercise candidate planner without credentials','Authenticate observed planner outputs',
+      'Preserve authenticated planner exercise']) completedStep(job,step);
+    const exercise = verifyJobArtifact(artifacts,'quality-planner-qualification-'+run.id+'-'+run.run_attempt,
+      job,run,{head:request.control});
+    const observed = await readArtifact(exercise,'quality-planner-qualification.json');
+    const {qualificationDigest,...payload} = observed;
+    assert.equal(qualificationDigest,digest(payload),'unsealed planner exercise');
+    assert.equal(qualificationDigest,request.plannerExerciseDigest,'review planner exercise mismatch');
+    assert.equal(payload.schemaVersion,1);
+    assert.equal(payload.kind,'quality-planner-qualification');
+    assert.equal(payload.repository,repo);
+    assert.equal(payload.runId,request.preflightRun);
+    assert.equal(payload.attempt,request.preflightAttempt);
+    assert.equal(payload.control,request.control);
+    assert.equal(payload.active,request.active);
+    assert.equal(payload.candidate,request.policy);
+    assert.equal(payload.manifest,request.manifest);
+    assert.equal(payload.source,request.source,'planner exercise source mismatch');
+    assert.equal(payload.registryCommit,request.registryCommit ?? null);
+    proof.plannerExercise = {artifact:exercise.id,artifactDigest:exercise.digest,qualificationDigest};
+    if (request.workloadExecution) proof.workload = verifyQualificationJobs(observed,run,jobs);
+  }
+  return proof;
+}
+
+// Read a review from GitHub using the caller's independently selected request.
+// A review can be evidence for a later transaction only in this exact scope.
+export async function readOwnerReview(runId,expected,get,readArtifact=readQualityArtifact) {
+  assert.match(runId,id,'expected review run ID');
+  const request=reviewRequest(expected);
+  const prefix='/repos/'+repo;
+  const route=prefix+'/actions/runs/'+runId+'/attempts/1';
+  const [repository,run,{jobs},artifacts,lineage]=await Promise.all([
+    get(prefix),get(route),readAttemptJobs(get,route+'/jobs?per_page=100'),
+    get(prefix+'/actions/runs/'+runId+'/artifacts?per_page=100'),
+    get(prefix+'/compare/'+request.control+'...main?per_page=1'),
+  ]);
+  assert.equal(repository.full_name,repo);
+  assert.equal(lineage.merge_base_commit?.sha,request.control,'unprotected review control');
+  assert.equal(String(run.id),runId);
+  assert.equal(run.run_attempt,1);
+  assert.equal(run.repository.id,repository.id);
+  assert.equal(run.head_repository.id,repository.id);
+  assert.equal(run.event,'workflow_dispatch');
+  assert.equal(run.path,'.github/workflows/ci-quality-policy-review.yml');
+  assert.equal(run.head_branch,'main');
+  assert.equal(run.head_sha,request.control);
+  assert.equal(run.status,'completed');
+  assert.equal(run.conclusion,'success');
+  assert.equal(run.actor.id,repository.owner.id);
+  assert.equal(run.triggering_actor.id,repository.owner.id);
+  const job=only(jobs.filter(j=>j.name==='review'),'owner review job');
+  successfulJob(job,run);
+  completedStep(job,'Authenticate owner, revisions and independent preflight');
+  const artifact=verifyJobArtifact(artifacts,'quality-review-'+runId+'-1',job,run,{head:request.control});
+  const record=await readArtifact(artifact,'quality-review.json');
+  const proof=await reviewedPreflight(request,get,readArtifact);
+  const payload={schemaVersion:1,repository:repo,ownerId:repository.owner.id,request,proof};
+  const reviewDigest=digest(payload);
+  assert.deepEqual(record,{...payload,reviewDigest},'owner review does not bind the expected transaction');
+  completedStep(job,'Record owner review ['+reviewDigest+']');
+  return {run:run.id,attempt:1,job:job.id,artifact:artifact.id,artifactDigest:artifact.digest,reviewDigest,completedAt:job.completed_at};
+}
+
+// The current main-merge activation must carry the reviewed tree, even if
+// GitHub generated a different commit SHA for the two-parent merge.
+export function verifyActivationSource({request, pr, review, merge, candidate, run}) {
+  assert.equal(request.operation, 'activate', 'expected merge activation review');
+  assert.equal(request.control, request.active, 'review must match the active main base');
+  assert.equal(request.source, request.policy, 'review must bind the policy source tree');
+  assert.equal(pr.merged, true, 'activation PR is not merged');
+  assert.equal(pr.base.ref, 'main');
+  assert.equal(pr.base.repo.full_name, repo);
+  assert.equal(pr.head.repo.full_name, repo);
+  assert.equal(pr.base.sha, request.active, 'stale activation base');
+  assert.equal(pr.head.sha, request.source, 'unreviewed activation source');
+  assert.equal(merge.sha, pr.merge_commit_sha);
+  assert.deepEqual(merge.parents.map(parent => parent.sha), [request.active, request.source],
+    'activation merge has unexpected parents');
+  assert.equal(candidate.sha, request.source);
+  assert.match(candidate.tree.sha, sha);
+  assert.equal(merge.tree.sha, candidate.tree.sha, 'activation must retain the reviewed tree');
+  assert.ok(Date.parse(review.completedAt) <= Date.parse(pr.merged_at), 'review must complete before activation');
+  assert.ok(run.event === 'push' && run.head_branch === 'main', 'expected protected main push');
+  assert.equal(run.head_repository?.full_name, repo);
+  assert.equal(run.head_sha, merge.sha, 'health run belongs to another source');
+  assert.ok(Date.parse(run.created_at) >= Date.parse(pr.merged_at), 'health run must start after activation');
+  return merge.sha;
+}
+
+async function verifyMainQualityExecution(expected, run, api, readArtifact) {
+  const {head,runId,attempt} = expected;
+  const route = 'actions/runs/' + runId + '/attempts/' + attempt;
+  const [{jobs}, artifacts] = await Promise.all([
+    readAttemptJobs(api, route + '/jobs?per_page=100'), api('actions/runs/' + runId + '/artifacts?per_page=100'),
+  ]);
+  const scope = only(jobs.filter(job => job.name === 'scope'), 'main Quality scope job');
+  completedStep(scope, 'Bind protected Quality policy [' + head + ']');
+  const artifact = verifyJobArtifact(artifacts, 'quality-impact-' + runId + '-' + attempt, scope, run, expected);
+  const report = await readArtifact(artifact, 'quality-impact.json');
+  const bound = {...expected,reportDigest:report.reportDigest};
+  await authenticatePolicy(bound, head, (_, resource) => api(resource));
+  const receipt = verifyCompletedAttempt({report,expected:bound,run,jobs,artifacts});
+  return {run:run.id,attempt:run.run_attempt,job:receipt.verifierId,artifact:artifact.id,
+    artifactDigest:artifact.digest,planDigest:receipt.reportDigest,
+    selected:receipt.selectedCount,executed:receipt.executedCount};
+}
+
+// Bootstrap evidence comes from real execution of the previously active main
+// policy. This readback grants no authority to move the registry.
+export async function readMainPolicyHealth({head,runId,attempt}, get, readArtifact = readQualityArtifact) {
+  assert.match(head,sha);
+  for (const identifier of [runId,attempt]) assert.match(identifier,id);
+  const api = resource => get('/repos/' + repo + '/' + resource);
+  const [commit, ancestry, run] = await Promise.all([
+    api('git/commits/' + head), api('compare/' + head + '...main?per_page=1'),
+    api('actions/runs/' + runId + '/attempts/' + attempt),
+  ]);
+  assert.equal(ancestry.merge_base_commit?.sha,head,'health source is outside protected main');
+  assert.ok(run.event === 'push' && run.head_branch === 'main','expected protected main push');
+  assert.equal(run.head_repository?.full_name,repo);
+  assert.equal(run.head_sha,head,'health run belongs to another source');
+  assert.equal(commit.sha,head);
+  const base = commit.parents?.[0]?.sha;
+  assert.match(base,sha,'health source has no main parent');
+  const expected = {repo,event:'push',head,base,policySha:head,runId,attempt};
+  return {head,base,policy:head,health:await verifyMainQualityExecution(expected,run,api,readArtifact)};
+}
+
+export async function prepareRegistryBootstrap(root, locator, get) {
+  const bare = repositoryGit(root,['rev-parse','--is-bare-repository']).toString('utf8').trim();
+  assert.equal(bare,'true','prepare the registry bootstrap in a separate bare repository');
+  const proof = await readMainPolicyHealth(locator,get);
+  const main = await get('/repos/' + repo + '/git/ref/heads/main');
+  assert.equal(main.object?.sha,proof.policy,'protected main moved since the bootstrap health source');
+  const revision = proof.policy;
+  const policy = {revision,manifest:inspectBundle(root,revision).manifestDigest};
+  const health = {source:proof.head,...proof.health};
+  const bootstrap = bootstrapRegistry(root,policy,health);
+  return {bootstrap,policy,health};
+}
+
+export async function readActivationHealth({reviewRunId, request, prNumber, runId, attempt}, get,
+  readArtifact = readQualityArtifact) {
+  for (const identifier of [prNumber, runId, attempt]) assert.match(identifier, id);
+  request = reviewRequest(request);
+  const api = resource => get('/repos/' + repo + '/' + resource);
+  const route = 'actions/runs/' + runId + '/attempts/' + attempt;
+  const [review, pr, candidate, run] = await Promise.all([
+    readOwnerReview(reviewRunId, request, get, readArtifact),
+    api('pulls/' + prNumber), api('git/commits/' + request.source), api(route),
+  ]);
+  assert.equal(String(pr.number), prNumber);
+  assert.match(pr.merge_commit_sha, sha);
+  const merge = await api('git/commits/' + pr.merge_commit_sha);
+  const head = verifyActivationSource({request, pr, review, merge, candidate, run});
+  const expected = {repo, event:'push', head, base:request.active, policySha:head, runId, attempt};
+  const health = await verifyMainQualityExecution(expected,run,api,readArtifact);
+  return {
+    schemaVersion:1, operation:request.operation, pr:pr.number, previousPolicy:request.active,
+    approvedPolicy:request.policy, activePolicy:head, manifest:request.manifest, review,
+    health,
+  };
+}
+
+if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
+  const get=createTrustedReadContext({}).getJson;
+  if (process.argv[2]==='read-review') {
+    assert.equal(process.argv.length,5,'usage: read-review RUN_ID EXPECTED_REQUEST.json');
+    const expected=JSON.parse(fs.readFileSync(process.argv[4],'utf8'));
+    console.log(JSON.stringify(await readOwnerReview(process.argv[3],expected,get)));
+  } else if (process.argv[2]==='read-workload') {
+    assert.equal(process.argv.length,4,'usage: read-workload EXPECTED_REQUEST.json');
+    const request = reviewRequest(JSON.parse(fs.readFileSync(process.argv[3],'utf8')));
+    assert.equal(request.workloadExecution,true,'expected an executed workload request');
+    console.log(JSON.stringify(await reviewedPreflight(request,get,readQualityArtifact)));
+  } else if (process.argv[2]==='read-main-health') {
+    assert.equal(process.argv.length,6,'usage: read-main-health MAIN_SHA QUALITY_RUN_ID ATTEMPT');
+    const [, , , head, runId, attempt] = process.argv;
+    console.log(JSON.stringify(await readMainPolicyHealth({head,runId,attempt},get)));
+  } else if (process.argv[2]==='prepare-registry-bootstrap') {
+    assert.equal(process.argv.length,7,'usage: prepare-registry-bootstrap BARE_ROOT MAIN_SHA QUALITY_RUN_ID ATTEMPT');
+    const [, , , root, head, runId, attempt] = process.argv;
+    console.log(JSON.stringify(await prepareRegistryBootstrap(root,{head,runId,attempt},get)));
+  } else if (process.argv[2]==='read-activation') {
+    assert.equal(process.argv.length,8,'usage: read-activation REVIEW_RUN_ID EXPECTED_REQUEST.json PR_NUMBER QUALITY_RUN_ID ATTEMPT');
+    const [, , , reviewRunId, file, prNumber, runId, attempt] = process.argv;
+    const request = JSON.parse(fs.readFileSync(file,'utf8'));
+    console.log(JSON.stringify(await readActivationHealth({reviewRunId, request, prNumber, runId, attempt}, get)));
+  } else {
+    assert.equal(process.argv.length,3,'usage: quality-plan-review.mjs OUTPUT.json');
+    const event=JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));
+    const ownerId=ownerDispatch(process.env,event,await get('/repos/'+repo));
+    const request=reviewRequest(JSON.parse(event.inputs.request));
+    assert.equal(request.control,process.env.GITHUB_SHA,'review control SHA moved');
+    const proof=await reviewedPreflight(request,get,readQualityArtifact);
+    const review={schemaVersion:1,repository:repo,ownerId,request,proof};
+    const reviewDigest=digest(review);
+    fs.writeFileSync(process.argv[2],JSON.stringify({...review,reviewDigest})+'\n');
+    fs.appendFileSync(process.env.GITHUB_OUTPUT,'digest='+reviewDigest+'\n');
+  }
+}

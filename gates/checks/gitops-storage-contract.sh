@@ -10,6 +10,9 @@ GATE_SUCCESS='every managed environment renders Server registry/blobs and the Ag
 GATE_FAILURE='a managed environment lost its durable data mount, rendered an ephemeral volume, or reused/replaced another environment storage identity'
 GATE_REPAIR='restore NESSION_HOME and AGENT_EROFS_STORAGE_DIR under /data, mount that volume from the environment NFS PVC/PV, and keep each environment root distinct'
 GATE_OWNER='gitops branch base/nession + environments/*/nession, checked by scripts/gitops-storage-contract.mjs'
+GATE_MATCH_MODE='loose'
+GATE_INPUTS=('scripts/gitops-storage-contract.mjs')
+GATE_REQUIRES=('bash' 'git' 'node')
 
 gate_check() {
   gate_require_command node "Install Node.js to run the GitOps storage contract." || return $?

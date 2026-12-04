@@ -9,6 +9,13 @@ GATE_SUCCESS='two independent versioned handler edits merge without overlapping 
 GATE_FAILURE='isolated handler worktree edits produced conflicts, drift or missing results'
 GATE_REPAIR='fix handler locality or the deterministic Git-worktree fixture; do not weaken the merge proof'
 GATE_OWNER='scripts/server-handler-concurrency-selftest.mjs + crates/nession-server/src/server/handler'
+GATE_MATCH_MODE='strict'
+GATE_INPUTS=(
+  'crates/nession-server/src/server/handler/server_agent_rename_v1.rs'
+  'crates/nession-server/src/server/handler/server_env_write_v1.rs'
+  'scripts/server-handler-concurrency-selftest.mjs'
+)
+GATE_REQUIRES=('git' 'node')
 gate_check() {
   gate_require_command node "Install Node.js and rerun the worktree fixture." || return $?
   gate_require_command git "Install Git and rerun the worktree fixture." || return $?
