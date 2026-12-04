@@ -121,11 +121,9 @@ def check_remote_assets(release, hashes, directory, complete=True):
 
 
 def release_notes(source, version):
-    images = ("server", "agent", "mcp", "ui")
     return "\n".join([
         f"## Nession v{version}", "",
-        "### Container images", "",
-        *[f"- `ghcr.io/{REPO.split('/')[0].lower()}/nession:{image}-{version}`" for image in images],
+        os.environ["RELEASE_IMAGE_NOTES"].strip(),
         "", "### Native downloads and Agent Plugins", "",
         "Native Linux and macOS archives are available for amd64 and arm64.",
         "Choose the standard, Claude Code, or Antigravity ZIP and verify it against `checksums.txt`.",
