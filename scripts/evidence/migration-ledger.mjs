@@ -125,7 +125,7 @@ function providerOwner(providerId) {
 export const COLLECTOR_MIGRATION_LEDGER = Object.freeze([
   ...BASELINE_ROWS,
   row('quality-attempt-history', 'scripts/evidence/quality-history.mjs',
-    'retained-read-only-provider', ['ci.actions'], ['quality-attempt-4927','quality-attempt-4932'], [4921],
+    'retained-read-only-provider', ['artifact.provenance'], ['quality-attempt-4927','quality-attempt-4932'], [4921],
     { applicability: ['post-merge'] }),
   ...HISTORICAL_ADAPTER_ISSUES.map(historicalRow),
 ]);

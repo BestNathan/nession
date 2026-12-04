@@ -30,7 +30,7 @@ function issueBinding(spec) {
 
 export const SOURCE_BINDINGS = Object.freeze([
   issueBinding({
-    id: 'quality-attempt-4927', family: 'ci.actions', provider: 'ci.actions',
+    id: 'quality-attempt-4927', family: 'artifact.provenance', provider: 'artifact.provenance',
     owner: 'scripts/evidence/quality-history.mjs', stages: POST, issues: [4921],
     codec: 'quality-attempt', field: 'verified_tooling_quality_attempt',
     observation: {
@@ -41,7 +41,7 @@ export const SOURCE_BINDINGS = Object.freeze([
     },
   }),
   issueBinding({
-    id: 'quality-attempt-4932', family: 'ci.actions', provider: 'ci.actions',
+    id: 'quality-attempt-4932', family: 'artifact.provenance', provider: 'artifact.provenance',
     owner: 'scripts/evidence/quality-history.mjs', stages: POST, issues: [4921],
     codec: 'quality-attempt', field: 'verified_mixed_quality_attempt',
     observation: {

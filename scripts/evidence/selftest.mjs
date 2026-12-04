@@ -972,6 +972,33 @@ async function testSc03CompatibilityAndAdversarialGuards() {
 }
 
 // ============================================================================
+// A target run listing failure must remain visible without preempting reads
+// of historical artifact bindings. An unrelated policy ancestor proves nothing.
+async function testHistoricalArtifactIsolation() {
+  const requests = [];
+  const result = await collectCanonicalEvidence({
+    repository: REPO, stage: 'post-merge', target_sha: SHA_OTHER, issue_number: 4921,
+  }, {
+    issue: { number: 4921, body: '' },
+    requestJson: async (route) => {
+      requests.push(route);
+      if (route.includes('/compare/')) return { merge_base_commit: { sha: SHA_ANCESTOR } };
+      if (/\/(pulls\/\d+|actions\/runs\/\d+\/attempts\/1)$/.test(route)) return {};
+      throw Error('target timeline unavailable');
+    },
+  });
+  const provider = id => result.collection.providers.find(entry => entry.provider_id === id);
+  assert.equal(provider('ci.actions').status, 'error');
+  assert.match(provider('ci.actions').reason, /target timeline unavailable/);
+  assert.equal(provider('artifact.provenance').status, 'unavailable');
+  const history = SOURCE_BINDINGS.filter(entry => entry.codec === 'quality-attempt');
+  assert.equal(history.length, 2);
+  for (const binding of history) {
+    assert.ok(requests.includes('/repos/' + REPO + '/pulls/' + binding.observation.prNumber));
+    assert.ok(!result.legacyCiEvidence[binding.field]);
+  }
+}
+
 // SC-04: Inventory parity, default registry completeness, diagnostics format
 // ============================================================================
 async function testSc04InventoryAndDiagnostics() {
@@ -1080,5 +1107,6 @@ await testSc01ContractAndValidators();
 await testSc02RegressionAndGenericCollection();
 await testSc02NativeMacosAttemptRegression();
 await testSc03CompatibilityAndAdversarialGuards();
+await testHistoricalArtifactIsolation();
 await testSc04InventoryAndDiagnostics();
 console.log('evidence infrastructure self-test: SC-01 contract, SC-02 #4837/generic dedup + native 30x attempt, SC-03 compatibility/adversarial, SC-04 inventory/diagnostics passed');
