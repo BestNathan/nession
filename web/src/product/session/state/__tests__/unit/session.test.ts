@@ -80,6 +80,15 @@ describe('action atoms', () => {
     expect(store.get(attachDialogSessionAtom)).toBeNull();
   });
 
+  it('uses the selected Session’s Agent identity for opaque Session IDs', () => {
+    const store = createStore();
+    const session = { ...makeSession(), session_id: 'opaque-session', agent_id: 'discovered-agent' };
+    store.set(attachToSessionAtom, { session, choice: makeChoice(session), navigate });
+    expect(store.get(agentIdAtom)).toBe('discovered-agent');
+    store.set(disconnectAtom, navigate);
+    expect(store.get(agentIdAtom)).toBeNull();
+  });
+
   it('attachToSessionAtom bumps the route intent when re-attaching the session already attached', () => {
     // Repro for #668: a second confirm on the SAME session carries a fresh
     // connection token (server mints one per attach-info request). Without a

@@ -4,7 +4,8 @@ import { WebSocketService } from '@/platform/socket';
 import type { ConnectionState, HandshakeSurface, SentSocketMessage } from '@/platform/socket/types';
 import { getOrCreateClientId } from '@/platform/socket/clientId';
 import { WIRE as CLIENT_AUTH_WIRE, type AuthResponsePayload } from '@/generated/protocol/core/client-auth/v1';
-import { AddressAttachPolicy } from '@/platform/attach/AddressAttachPolicy';
+import { probeScheduler } from '@/platform/probe/ProbeScheduler';
+import { AddressAttachPolicy, rankObservedAddresses } from '@/platform/attach/AddressAttachPolicy';
 import { AttachStateMachine, type AttachPhase, type AttachTransitionResult } from '@/platform/attach/AttachStateMachine';
 import { SessionAttachController } from '@/platform/attach/SessionAttachController';
 // Types only, like the capability factories below: the runtime decides WHEN a
@@ -43,6 +44,8 @@ export interface SessionRuntimeConfig {
   sessionName: string;
   attachInfo: AttachInfo | null;
   orderedUrls: string[] | null;
+  /** Agent identified by the selected Session, for browser-vantage observations. */
+  probeAgentId?: string | null;
   manualOverride: string | null;
   /**
    * The STATIC relay intent (the attach choice was not P2P). The dynamic
@@ -56,7 +59,7 @@ export interface SessionRuntimeConfig {
   forcedRelay: boolean;
   /** Ordered candidate URLs, best-first (#1430: resolved synchronously). */
   addressUrls: string[];
-  /** User-initiated route identity (manual switch); resets candidate index when changed. */
+  /** User-initiated route identity (manual switch); resets candidate selection when changed. */
   routeIntentEpoch: number;
   /**
    * Relay-mode server connection — runtime re-begins relay after server
@@ -497,8 +500,7 @@ export class SessionRuntime {
       orderedUrls: config.orderedUrls,
       manualOverride: config.manualOverride,
       forcedRelay: config.forcedRelay,
-      addressUrls: config.addressUrls,
-      addressIndex: 0,
+      addressUrls: this.rankedAddressUrls(),
     });
     // transportReady and lastResize are NOT config: they are facts about the
     // live xterm viewport, pushed by its adapter (setTransportReady /
@@ -1169,7 +1171,9 @@ export class SessionRuntime {
     const backwards = incoming.agent_token !== undefined
       && incoming.agent_token === this.supersededAttachToken;
     if (sameSession && (sameCredential || backwards)) {
-      return { ...next, attachInfo: this.freshAttach };
+      const attachInfo = this.freshAttach;
+      const manual = next.manualOverride === undefined ? this.config.manualOverride : next.manualOverride;
+      return { ...next, attachInfo, addressUrls: this.freshInventoryUrls(attachInfo, manual) };
     }
     this.freshAttach = null;
     this.supersededAttachToken = null;
@@ -1177,35 +1181,40 @@ export class SessionRuntime {
   }
 
   updateContext(next: Partial<SessionRuntimeConfig>): RuntimeMirrorSnapshot {
+    next = this.fenceStaleAttachSync(next);
     const previousServerConnection = this.config.serverConnection;
     const previousAttachInfo = this.config.attachInfo;
     const previousRelay = this.effectiveForcedRelay;
+    const previousManualOverride = this.config.manualOverride;
+    const previousUrl = this.activeUrl;
     const routeChanged =
       next.routeIntentEpoch !== undefined
       && next.routeIntentEpoch !== this.routeIntentEpoch;
-    const planUrlsChanged =
-      next.addressUrls !== undefined
-      && next.addressUrls.join('|') !== this.config.addressUrls.join('|');
-    next = this.fenceStaleAttachSync(next);
+    // Ranking updates change only the standby order. Compare membership
+    // before treating a plan update as a new fallback decision.
+    const previousUrls = new Set(this.config.addressUrls);
+    const planMembershipChanged = next.addressUrls !== undefined
+      && (previousUrls.size !== new Set(next.addressUrls).size
+        || next.addressUrls.some((url) => !previousUrls.has(url)));
     this.config = { ...this.config, ...next };
     // A fresh attach (a new token, or a different Session) is the new
     // authority; a steady-state sync carries the older attach and must leave a
     // renewed credential alone (#2645).
-    if (
-      next.attachInfo !== undefined
+    const credentialChanged = next.attachInfo !== undefined
       && (next.attachInfo?.session_id !== previousAttachInfo?.session_id
-        || next.attachInfo?.agent_token !== previousAttachInfo?.agent_token)
-    ) {
+        || next.attachInfo?.agent_token !== previousAttachInfo?.agent_token);
+    if (credentialChanged || (routeChanged
+      && (previousManualOverride !== this.config.manualOverride || previousRelay !== this.effectiveForcedRelay))) {
       this.invalidateAgentToken();
     }
     if (previousServerConnection !== this.config.serverConnection
-      || routeChanged || planUrlsChanged || previousRelay !== this.effectiveForcedRelay) {
+      || routeChanged || planMembershipChanged || previousRelay !== this.effectiveForcedRelay) {
       this.revokeRelayProof();
     }
     if (next.routeIntentEpoch !== undefined) {
       this.routeIntentEpoch = next.routeIntentEpoch;
     }
-    if (routeChanged || planUrlsChanged) {
+    if (routeChanged || planMembershipChanged) {
       // The fallback was a verdict about the old route's candidates; a new
       // route intent or a fresh address plan retries P2P (#1309 SC-02). A
       // steady-state config sync touches neither and must NOT clear it — that
@@ -1224,17 +1233,8 @@ export class SessionRuntime {
       this.resetTerminalAppliedCursor();
     }
 
-    this.addressPolicy.update({
-      attachInfo: this.config.attachInfo,
-      orderedUrls: this.config.orderedUrls,
-      manualOverride: this.config.manualOverride,
-      forcedRelay: this.effectiveForcedRelay,
-      addressUrls: this.config.addressUrls,
-      addressIndex: this.addressPolicy.currentIndex,
-    });
-
+    this.updateAddressSelection(previousUrl, previousRelay === this.effectiveForcedRelay, routeChanged);
     if (routeChanged) {
-      this.addressPolicy.resetIndex();
       this.handleRouteIntentChange();
       this.emitSnapshot();
       return this.getMirrorSnapshot();
@@ -1254,6 +1254,7 @@ export class SessionRuntime {
       return;
     }
     // Moving to Relay ends P2P credential recovery for this route.
+    this.invalidateAgentToken();
     this.revokeRelayProof();
     this.forcedRelayFallback = true;
     // A P2P → Relay fallback cuts the route: the Relay subscription cannot
@@ -1570,8 +1571,54 @@ export class SessionRuntime {
     }
   }
 
+  private updateAddressSelection(previousUrl: string | null, sameMode: boolean, routeChanged: boolean): void {
+    this.addressPolicy.update({
+      attachInfo: this.config.attachInfo,
+      orderedUrls: this.config.orderedUrls,
+      manualOverride: this.config.manualOverride,
+      forcedRelay: this.effectiveForcedRelay,
+      addressUrls: this.rankedAddressUrls(),
+    });
+    if (routeChanged) {
+      this.addressPolicy.resetSelection();
+    } else if (sameMode && previousUrl && previousUrl !== this.activeUrl) {
+      this.transportGeneration += 1;
+      this.attachedTransportGeneration = null;
+    }
+  }
+
+  private freshInventoryUrls(attachInfo: AttachInfo, manual: string | null): string[] {
+    if (manual) { return [manual]; }
+    if (attachInfo.addresses?.length) {
+      return attachInfo.addresses.map((address) => address.url);
+    }
+    return attachInfo.agent_address ? [attachInfo.agent_address] : [];
+  }
+
+  getAutoP2pUrl(): string | null {
+    const { attachInfo } = this.config;
+    return attachInfo?.mode === 'p2p'
+      ? this.rankedAddressUrls(this.freshInventoryUrls(attachInfo, null), null)[0] ?? null
+      : null;
+  }
+
+  private rankedAddressUrls(
+    addressUrls = this.config.addressUrls,
+    manualOverride = this.config.manualOverride,
+  ): string[] {
+    const { probeAgentId, attachInfo } = this.config;
+    if (!probeAgentId || manualOverride || attachInfo?.mode !== 'p2p') {
+      return addressUrls;
+    }
+    return rankObservedAddresses(addressUrls, attachInfo.addresses, probeScheduler.freshTargetStates(probeAgentId));
+  }
+
   private applyCandidateDisconnect(): 'next-candidate' | 'force-relay' | 'transport-exhausted' | 'none' {
+    this.addressPolicy.update({ addressUrls: this.rankedAddressUrls() });
     const action = this.addressPolicy.onCandidateDisconnected();
+    if (this.config.probeAgentId && action.type !== 'none') {
+      probeScheduler.noteTransportLoss(this.config.probeAgentId);
+    }
     if (action.type === 'next-candidate') {
       this.attachedTransportGeneration = null;
       this.transportGeneration += 1;
@@ -2011,6 +2058,7 @@ export class SessionRuntime {
         if (
           this.disposed
           || epoch !== this.agentTokenEpoch
+          || this.effectiveForcedRelay
           || this.agentTokenRefresh !== flight.current
           || fresh.mode !== 'p2p'
           || fresh.session_id !== this.config.sessionId
@@ -2028,6 +2076,7 @@ export class SessionRuntime {
         this.supersededAttachToken = this.config.attachInfo?.agent_token ?? null;
         this.freshAttach = fresh;
         this.config = { ...this.config, attachInfo: fresh };
+        this.updateContext({ addressUrls: this.freshInventoryUrls(fresh, this.config.manualOverride) });
         this.emitRuntimeEvent({ type: 'attach-inventory-adopted', attachInfo: fresh });
         return true;
       } catch {
@@ -2053,8 +2102,9 @@ export class SessionRuntime {
     if (this.disposed || this.effectiveForcedRelay) {
       return;
     }
+    const previousTransport = this.agentWs;
     const refreshed = await this.refreshAgentToken();
-    if (!refreshed || this.disposed) {
+    if (!refreshed || this.disposed || this.agentWs !== previousTransport) {
       return;
     }
     this.agentTokenRejected = false;

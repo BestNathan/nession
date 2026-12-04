@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { probeScheduler } from '@/platform/probe/ProbeScheduler';
+import type { AddressProbeState } from '@/platform/probe/types';
 import { createFilesApi } from '@/capabilities/files';
 import { createTerminalAgentApi, type RelaySubscriptionProof } from '@/product/terminal';
 import { SessionRuntime } from '@/platform/session-runtime/SessionRuntime';
@@ -974,6 +976,7 @@ describe('SessionRuntime', () => {
       const rt = new SessionRuntime(makeConfig({ requestFreshAttach }));
       const events: { type: string; attachInfo?: AttachInfo }[] = [];
       rt.subscribeRuntimeEvents((event) => events.push(event as { type: string; attachInfo?: AttachInfo }));
+      const previousGeneration = rt.getSnapshot().transportGeneration;
       rt.setTransportReady(true);
       rt.attachController.dispatch({ type: 'SESSION_SELECTED' });
 
@@ -989,10 +992,13 @@ describe('SessionRuntime', () => {
       expect(requestFreshAttach).toHaveBeenCalledWith('agent:s1');
       expect(events.some((e) => e.type === 'attach-inventory-adopted'
         && e.attachInfo?.agent_token === 'fresh-token')).toBe(true);
+      expect(rt.activeUrl).toBe('ws://c/ws');
+      expect(rt.getSnapshot().transportGeneration).toBeGreaterThan(previousGeneration);
 
       // A backwards React sync still carrying the superseded credential and the
       // old addresses must not revert the adopted inventory/credential.
       rt.updateContext({ attachInfo: base, addressUrls: ['ws://a/ws', 'ws://b/ws'] });
+      expect(rt.activeUrl).toBe('ws://c/ws');
       rt.updateContext({ routeIntentEpoch: 1 });
       await drainHandshake();
       await openWs();
@@ -1002,6 +1008,25 @@ describe('SessionRuntime', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('ignores a pending Auto credential refresh after the user pins a P2P route', async () => {
+    const pending = deferred<AttachInfo>();
+    const requestFreshAttach = vi.fn().mockReturnValue(pending.promise);
+    const rt = new SessionRuntime(makeConfig({ requestFreshAttach }));
+    const events = vi.fn();
+    rt.subscribeRuntimeEvents(events);
+
+    rejectAuth();
+    await drainHandshake();
+    expect(requestFreshAttach).toHaveBeenCalledTimes(1);
+    rt.updateContext({ routeIntentEpoch: 1, manualOverride: 'ws://b/ws', addressUrls: ['ws://b/ws'] });
+    pending.resolve({ ...makeAttachInfo(), agent_token: 'retired-refresh' });
+    await drainHandshake();
+
+    expect(rt.activeUrl).toBe('ws://b/ws');
+    expect(events.mock.calls.some(([event]) => event.type === 'attach-inventory-adopted')).toBe(false);
+    rt.dispose();
   });
 
   it('fences a superseded token refresh: a stale response never replaces the newer attach token (#4290 SC-01)', async () => {
@@ -1897,6 +1922,35 @@ describe('SessionRuntime', () => {
   });
 
 
+  it('ranks actual initial and standby dials from current browser observations', () => {
+    function observation(url: string, latencyMs: number | null): AddressProbeState {
+      return {
+        targetId: 'rank-test', addressId: url, wsUrl: url, inventoryGeneration: 1,
+        networkEpoch: 0, probeGeneration: 1, probing: false, method: 'http',
+        reachability: latencyMs === null ? 'unreachable' : 'reachable',
+        latencyMs, measuredAt: 1, lastReachableAt: latencyMs === null ? null : 1,
+      };
+    }
+    const a = 'ws://a/ws';
+    const b = 'ws://b/ws';
+    const c = 'ws://c/ws';
+    const observations = vi.spyOn(probeScheduler, 'freshTargetStates')
+      .mockReturnValue([observation(b, 10), observation(a, 20)]);
+    const rt = new SessionRuntime(makeConfig({ probeAgentId: 'rank-test', addressUrls: [a, b, c],
+      attachInfo: { ...makeAttachInfo(), addresses: [a, b, c].map((url) => ({
+        url, label: url, network_type: 'lan', priority: 0, status: 'reachable',
+      })) }, }));
+    try {
+      expect(rt.activeUrl).toBe(b);
+      observations.mockReturnValue([observation(a, null), observation(b, 1)]);
+      expect(rt.onCandidateDisconnected()).toBe('next-candidate');
+      expect(rt.activeUrl).toBe(c);
+    } finally {
+      rt.dispose();
+      observations.mockRestore();
+    }
+  });
+
   describe('relay fallback ownership (#1309 SC-02)', () => {
     /** Drive a default (two-candidate) runtime into its relay fallback. */
     function forceRelayNow(rt: InstanceType<typeof SessionRuntime>): void {
@@ -1967,6 +2021,22 @@ describe('SessionRuntime', () => {
       expect(rt.getSnapshot().forcedRelay).toBe(true);
       expect(rt.activeUrl).toBeNull();
       expect(wsInstances).toHaveLength(socketsBefore);
+      rt.dispose();
+    });
+
+    it('keeps a healthy fallback attached when standby addresses reorder', async () => {
+      const serverConnection = makeRelayServerConnection('connected');
+      const rt = new SessionRuntime(makeConfig({ serverConnection }));
+      rt.setTransportReady(true);
+      forceRelayNow(rt);
+      await flushMicrotasks();
+
+      const before = rt.getSnapshot();
+      rt.updateContext({ addressUrls: ['ws://b/ws', 'ws://a/ws'] });
+      expect(rt.getSnapshot()).toBe(before);
+      expect(rt.attachState.phase).toBe('attached');
+      expect(serverConnection.beginRelay).toHaveBeenCalledTimes(1);
+      expect(serverConnection.endRelay).not.toHaveBeenCalled();
       rt.dispose();
     });
 

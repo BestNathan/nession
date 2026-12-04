@@ -1,4 +1,31 @@
 import type { AttachInfo } from '@/types';
+import type { AddressProbeState } from '@/platform/probe/types';
+
+function probePriority(probe: AddressProbeState | undefined): number {
+  if (probe?.reachability === 'reachable') {
+    // HTTP and legacy WS measure different work. Compare latency only within
+    // the same method and prefer the canonical HTTP observation across methods.
+    return probe.method === 'http' ? 0 : 1;
+  }
+  return probe?.reachability === 'unreachable' ? 3 : 2;
+}
+
+export function rankObservedAddresses(
+  urls: string[],
+  addresses: AttachInfo['addresses'],
+  observations: AddressProbeState[],
+): string[] {
+  const advertised = new Map(addresses?.map((address) => [address.url, address.probe_url ?? null]));
+  const facts = new Map(observations
+    .filter((state) => advertised.get(state.wsUrl) === (state.probeUrl ?? null))
+    .map((state) => [state.wsUrl, state]));
+  return [...urls].sort((a, b) => {
+    const left = facts.get(a);
+    const right = facts.get(b);
+    return probePriority(left) - probePriority(right)
+      || (left?.latencyMs ?? 0) - (right?.latencyMs ?? 0);
+  });
+}
 
 export type AddressPolicyAction =
   | { type: 'none' }
@@ -11,21 +38,23 @@ export interface AddressAttachPolicyConfig {
   orderedUrls: string[] | null;
   manualOverride: string | null;
   forcedRelay: boolean;
-  /** Ordered candidate URLs, best-first — `useAddressPlan`'s value (#1430). */
+  /** Current candidate URLs, ranked best-first. */
   addressUrls: string[];
-  addressIndex: number;
 }
 
 /**
  * Pure address rotation + relay fallback policy extracted from useP2PAttachTransport.
  */
 export class AddressAttachPolicy {
-  private addressIndex = 0;
+  private selectedUrl: string | null;
+  private readonly failedUrls = new Set<string>();
 
-  constructor(private config: AddressAttachPolicyConfig) {}
+  constructor(private config: AddressAttachPolicyConfig) {
+    this.selectedUrl = config.addressUrls[0] ?? null;
+  }
 
   get activeUrl(): string | null {
-    const { attachInfo, forcedRelay, manualOverride, addressUrls } = this.config;
+    const { attachInfo, forcedRelay, manualOverride } = this.config;
     const isP2P = attachInfo?.mode === 'p2p' && !forcedRelay;
     if (!isP2P) {
       return null;
@@ -33,11 +62,7 @@ export class AddressAttachPolicy {
     if (manualOverride) {
       return manualOverride;
     }
-    return addressUrls[this.addressIndex] ?? null;
-  }
-
-  get currentIndex(): number {
-    return this.addressIndex;
+    return this.selectedUrl;
   }
 
   get isP2P(): boolean {
@@ -57,38 +82,47 @@ export class AddressAttachPolicy {
   }
 
   update(config: Partial<AddressAttachPolicyConfig>): AddressPolicyAction {
-    const previousUrls = this.config.addressUrls;
-    const currentUrl = previousUrls[this.addressIndex] ?? null;
+    const previous = this.config.attachInfo;
     this.config = { ...this.config, ...config };
-    const nextUrls = this.config.addressUrls;
-    // #4618 SC-04: a latency-only reorder or a membership change recomputes the
-    // STANDBY plan, but never migrates the current selection while it is still a
-    // member. The healthy/progressing socket keeps its candidate; only a removed
-    // current address (or an explicit route intent, which calls resetIndex)
-    // restarts from the best candidate. This is what stops latency jitter — and
-    // a newly reachable sibling — from tearing down a healthy Relay or P2P route.
-    if (currentUrl && nextUrls.includes(currentUrl)) {
-      this.addressIndex = nextUrls.indexOf(currentUrl);
-    } else {
-      this.addressIndex = 0;
+    if (previous?.session_id !== this.config.attachInfo?.session_id
+      || previous?.agent_token !== this.config.attachInfo?.agent_token) {
+      this.failedUrls.clear();
+    }
+    const urls = this.config.addressUrls;
+    for (const url of this.failedUrls) {
+      if (!urls.includes(url)) {
+        this.failedUrls.delete(url);
+      }
+    }
+    if (this.selectedUrl === null || !urls.includes(this.selectedUrl)) {
+      this.selectedUrl = urls.find((url) => !this.failedUrls.has(url)) ?? null;
     }
     return { type: 'none' };
   }
 
-  resetIndex(): void {
-    this.addressIndex = 0;
+  resetSelection(): void {
+    this.failedUrls.clear();
+    this.selectedUrl = this.config.addressUrls[0] ?? null;
+  }
+
+  private nextCandidate(): string | undefined {
+    return this.config.addressUrls.find((url) => url !== this.selectedUrl && !this.failedUrls.has(url));
   }
 
   onCandidateDisconnected(): AddressPolicyAction {
-    const { attachInfo, manualOverride, addressUrls } = this.config;
+    const { attachInfo, manualOverride } = this.config;
     if (!attachInfo) {
       return { type: 'none' };
     }
     if (manualOverride) {
       return { type: 'transport-exhausted', manualRoute: true };
     }
-    if (this.addressIndex + 1 < addressUrls.length) {
-      this.addressIndex += 1;
+    const next = this.nextCandidate();
+    if (this.selectedUrl !== null) {
+      this.failedUrls.add(this.selectedUrl);
+    }
+    if (next !== undefined) {
+      this.selectedUrl = next;
       return { type: 'next-candidate' };
     }
     return { type: 'force-relay' };
@@ -99,7 +133,7 @@ export class AddressAttachPolicy {
     if (manualOverride) {
       return 2;
     }
-    const hasMoreCandidates = this.addressIndex + 1 < addressUrls.length;
+    const hasMoreCandidates = this.nextCandidate() !== undefined;
     const singleLegacyFallback =
       addressUrls.length === 1
       && addressUrls[0] === attachInfo?.agent_address

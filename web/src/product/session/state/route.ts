@@ -42,10 +42,11 @@ export const switchAddressAtom = atom(
     }
 
     // Explicit → Auto when Auto would resolve to the same URL: clear override only.
-    // Skips disconnect/reconnect and useAddressPlan async re-probe (orderedUrls already set).
+    // The live runtime decides which route Auto would select.
     if (url === null && currentOverride !== null) {
+      const runtime = sessionRuntimeRegistry.get(get(sessionIdAtom));
       const probe = get(probeResultsAtom).get(get(agentIdAtom) ?? '');
-      const autoUrl = resolveAutoP2pUrl(
+      const autoUrl = runtime ? runtime.getAutoP2pUrl() : resolveAutoP2pUrl(
         get(orderedUrlsAtom),
         probe?.orderedUrls ?? [],
         get(attachInfoAtom),
@@ -56,7 +57,7 @@ export const switchAddressAtom = atom(
         // terminal subtree unmounted) reads as not-failed: there is no live
         // attach to recover, so clearing the override is enough.
         const terminalPhase =
-          sessionRuntimeRegistry.get(get(sessionIdAtom))?.getSnapshot().phase ?? 'idle';
+          runtime?.getSnapshot().phase ?? 'idle';
         if (terminalPhase !== 'failed') {
           set(manualOverrideAtom, null);
           return;

@@ -349,15 +349,24 @@ Reachability observation is separate from transport authority:
   hidden/offline suspend, and foreground/online/network-change/inventory/
   transport-loss/manual triggers. Each address publishes incrementally — never
   behind a `Promise.all` barrier. Inventory/probe/network generations fence
-  obsolete results. The scheduler observes; it never decides routes, clears a
-  WS failure budget, or attaches a Session.
-- **Policy separation.** A successful HTTP probe never clears a WS failure
-  budget. `AddressAttachPolicy` preserves the current selection across
-  latency-only reorders and membership changes while it remains a member, so
-  jitter never migrates a healthy Relay/P2P route; only a real transport failure
-  (or an explicit user switch) retires it. `SessionRuntime` adopts a fresh
-  attach's candidate membership atomically with the credential for the same
-  Session and fences backwards/stale React syncs.
+  obsolete results. The scheduler can reuse a bounded set of recent Agent
+  measurements after the last subscriber releases a target. Released targets
+  stop probing, and observations expire by age or a change in network or
+  authenticated connection scope. The scheduler supplies observations to the
+  route planner without modifying the WebSocket failure budget.
+- **Auto candidate selection.** At initial selection and on candidate
+  exhaustion, `SessionRuntime` reads the attached Agent's fresh browser
+  observations from the scheduler and matches them to the current advertised
+  endpoints. Reachable addresses rank ahead of unmeasured addresses, and
+  recent failures rank last. HTTP and legacy upgrade latencies are compared
+  within their own measurement method. A probe result cannot create a
+  candidate or clear a WebSocket failure budget.
+- **Route continuity.** `AddressAttachPolicy` tracks failed candidates by
+  address identity. A new order can change the next unused candidate without
+  replacing the current P2P socket or invalidating an attached Relay's proof.
+  The credential issuer's fresh reply replaces Auto membership inside
+  `SessionRuntime` before React mirrors it. A stale UI update cannot bring a
+  removed address back. Explicit P2P pins and Relay choices bypass Auto ranking.
 - **Physical dial deadline.** `WebSocketService` arms an independent dial
   deadline (default 5 s): a CONNECTING socket whose browser callbacks never fire
   settles once through the ordinary loss/retry path, waiters reject exactly

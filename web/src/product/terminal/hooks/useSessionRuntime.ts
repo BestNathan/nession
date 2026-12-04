@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import {
-  attachInfoAtom, manualOverrideAtom,
+  agentIdAtom, attachInfoAtom, manualOverrideAtom,
   orderedUrlsAtom, sessionIdAtom, sessionNameAtom, sessionWireNameAtom,
 } from '@/product/session/state';
 import { routeIntentEpochAtom } from '@/platform/attach/state';
@@ -253,6 +253,7 @@ function useRuntimeConnectionSync(opts: {
 
 export function useSessionRuntime(options: UseSessionRuntimeOptions): UseSessionRuntimeResult {
   const [sessionId] = useAtom(sessionIdAtom);
+  const probeAgentId = useAtomValue(agentIdAtom);
   const [sessionName] = useAtom(sessionNameAtom);
   const [sessionWireName] = useAtom(sessionWireNameAtom);
   const [attachInfo, setAttachInfo] = useAtom(attachInfoAtom);
@@ -265,7 +266,7 @@ export function useSessionRuntime(options: UseSessionRuntimeOptions): UseSession
   // routes the transport's report here through its config.
   const setInputDrop = useSetAtom(inputDropAtomFamily(sessionId));
 
-  const addressUrls = useAddressPlan(attachInfo, { orderedUrls, manualUrl: manualOverride });
+  const addressUrls = useAddressPlan(attachInfo, { orderedUrls: null, manualUrl: manualOverride });
 
   // Relay has two sources with two owners (#1309 SC-02): the static intent
   // (the attach choice was not P2P) is a config fact this hook computes, and
@@ -288,6 +289,7 @@ export function useSessionRuntime(options: UseSessionRuntimeOptions): UseSession
       sessionName: sessionWireName || sessionName,
       attachInfo,
       orderedUrls,
+      probeAgentId,
       manualOverride,
       // Static intent only — the runtime's own fallback lives inside the
       // runtime and must never be overwritten by a config sync.
@@ -321,6 +323,7 @@ export function useSessionRuntime(options: UseSessionRuntimeOptions): UseSession
     sessionWireName,
     attachInfo,
     orderedUrls,
+    probeAgentId,
     manualOverride,
     p2pIntent,
     addressUrls,
@@ -351,7 +354,7 @@ export function useSessionRuntime(options: UseSessionRuntimeOptions): UseSession
 
   // Maintain the attached Agent's reachability and wake existing recovery when a
   // candidate becomes reachable while the route is unhealthy (#4618 SC-02/04).
-  useAttachedAgentProbe({ runtime, snapshot, attachInfo, sessionId });
+  useAttachedAgentProbe({ runtime, snapshot, attachInfo, sessionId, probeAgentId });
 
   // The effective transport: P2P only when the intent is P2P AND the runtime
   // has not fallen back to relay. Before the runtime exists (no snapshot)

@@ -483,6 +483,9 @@ manual attach or re-login to restore it.
   renewal before a new Agent upgrade, epoch-fenced stale replies, and one
   bounded reissue retry after an Agent identity rejection. Expiry alone never
   closes a healthy socket.
+- Session attachment uses the [WebSocket runtime's Auto candidate policy](websocket-runtime.md#reachability-probe-and-physical-dial-deadline-4618).
+  The React probe projection supplies diagnostics and preference display.
+  `SessionRuntime` reads browser observations directly at route selection.
 - Transport diagnostics are classified (close code/`wasClean`, handshake failure
   class, physical generation, attempt, Server close reason) and never carry a
   URL, auth token or P2P credential.
