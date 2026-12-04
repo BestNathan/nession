@@ -1,11 +1,11 @@
 'use strict';
 
-const { run, checked, crateTests, assertRan } = require('../../../shared/mcp-cases.cjs');
+const { run, checked, checkedJson, crateTests, assertRan } = require('../../../shared/mcp-cases.cjs');
 const { codingAgentBaseline, verifySourceTrees } = require('../../../shared/coding-agent-contract.cjs');
 
 run(({ evidence }) => {
   const sha = verifySourceTrees(codingAgentBaseline);
-  const metadata = JSON.parse(checked('cargo', ['metadata', '--no-deps', '--format-version', '1'], 30000));
+  const metadata = checkedJson('cargo', ['metadata', '--no-deps', '--format-version', '1'], 30000);
   const codex = metadata.packages.find(pkg => pkg.name === 'nession-codex');
   const agent = metadata.packages.find(pkg => pkg.name === 'nession-agent');
   if (!codex || !agent) throw new Error('Missing the Codex provider or the composing Agent');
