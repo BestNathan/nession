@@ -1,0 +1,130 @@
+name: CI / Quality Policy Registry
+
+on:
+  workflow_run:
+    workflows: ["CI / Quality Policy Review"]
+    types: [completed]
+
+permissions:
+  actions: read
+  contents: read
+
+concurrency:
+  group: quality-policy-review-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+jobs:
+  inspect:
+    if: >-
+      github.repository == 'BestNathan/nession' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.QUALITY_POLICY_REGISTRY_PUBLISH_ENABLED == 'true' &&
+      github.event.workflow_run.event == 'workflow_dispatch' &&
+      github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.run_attempt == 1 &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == github.repository_owner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      requested: ${{ steps.request.outputs.requested }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Authenticate the owner's publication intent
+        id: request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          request="$RUNNER_TEMP/quality-publication-request.json"
+          node scripts/ci/quality-plan-review.mjs read-registry-publication "$REVIEW_RUN" > "$request"
+          if jq -e '.publishRegistry == true' "$request" > /dev/null; then
+            test "$(jq -er .control "$request")" = "$GITHUB_SHA"
+            echo 'requested=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    needs: inspect
+    if: needs.inspect.outputs.requested == 'true'
+    environment: quality-policy-registry
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      REVIEW_RUN: ${{ github.event.workflow_run.id }}
+      REGISTRY_BOOTSTRAP: ${{ vars.QUALITY_POLICY_REGISTRY_BOOTSTRAP }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Prepare the reviewed append-only transition
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          request="$RUNNER_TEMP/quality-publication-request.json"
+          node scripts/ci/quality-plan-review.mjs read-registry-publication "$REVIEW_RUN" > "$request"
+          jq -e '.publishRegistry == true' "$request" > /dev/null
+          test "$(jq -er .control "$request")" = "$GITHUB_SHA"
+          policy="$(jq -er .policy "$request")"
+          [[ "$policy" =~ ^[a-f0-9]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/rules/branches/quality-policy-state" |
+            jq -e 'map(.type) as $types |
+              ["creation", "update", "deletion", "non_fast_forward", "required_linear_history"] |
+              all(. as $type | $types | index($type) != null)' > /dev/null
+          objects="$RUNNER_TEMP/quality-registry.git"
+          git init --bare "$objects"
+          git -C "$objects" config user.name 'Nession Quality Registry'
+          git -C "$objects" config user.email 'github-actions[bot]@users.noreply.github.com'
+          git -C "$objects" remote add origin https://github.com/BestNathan/nession.git
+          git -C "$objects" fetch --no-tags origin \
+            refs/heads/main "$policy" refs/heads/quality-policy-state:refs/heads/quality-policy-state
+          node scripts/ci/quality-plan-review.mjs prepare-registry-transition \
+            "$objects" "$REGISTRY_BOOTSTRAP" "$REVIEW_RUN" "$request" > "$RUNNER_TEMP/quality-transition.json"
+      - name: Mint the scoped registry writer token
+        id: registry_app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.QUALITY_POLICY_WRITER_APP_ID }}
+          private-key: ${{ secrets.QUALITY_POLICY_WRITER_APP_PRIVATE_KEY }}
+          repositories: nession
+          permission-contents: write
+      - name: Publish and verify the exact registry transition
+        env:
+          GH_TOKEN: ${{ steps.registry_app.outputs.token }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          test -n "$GH_TOKEN"
+          objects="$RUNNER_TEMP/quality-registry.git"
+          transition="$RUNNER_TEMP/quality-transition.json"
+          ref=refs/heads/quality-policy-state
+          previous="$(jq -er .previous "$transition")"
+          commit="$(jq -er .commit "$transition")"
+          [[ "$previous" =~ ^[a-f0-9]{40}$ && "$commit" =~ ^[a-f0-9]{40}$ ]]
+          test "$(git -C "$objects" rev-parse "$ref")" = "$commit"
+          test "$(git -C "$objects" show -s --format=%P "$commit")" = "$previous"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/quality-policy-state" --jq .object.sha)" = "$previous"
+          git -C "$objects" -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            push origin "$commit:$ref"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/quality-policy-state" --jq .object.sha)" = "$commit"
+          jq --arg ref "$ref" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg reviewRun "$REVIEW_RUN" '. + {ref:$ref,run:$run,attempt:$attempt,reviewRun:$reviewRun}' \
+            "$transition" > "$RUNNER_TEMP/quality-publication.json"
+      - name: Preserve the verified registry publication
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-registry-publication-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality-publication.json
+          if-no-files-found: error
