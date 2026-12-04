@@ -25,17 +25,18 @@ on:
     # push whose entire file set is ignored. (Deploys no longer write to main:
     # deploy-staging-gitops pushes a deploy commit to the gitops branch, which
     # this workflow's paths-ignore cannot loop on.)
-    paths-ignore:
-      - '**.md'
-      - 'docs/**'
-      - '.claude/**'
-      - '.githooks/**'
-      - '.github/**'
-      - 'LICENSE'
-  # Escape hatch for the case paths-ignore skipped a build you actually want
-  # (e.g. a workflow fix that needs to take effect on staging). release-production.yml
-  # deliberately has no dispatch: without github.event.before, version-check
-  # treats the version as changed and would force a full production release.
+    paths:
+      - '**'
+      - '!**.md'
+      - '!docs/**'
+      - '!.claude/**'
+      - '!.githooks/**'
+      - '!.github/**'
+      - '!LICENSE'
+      - 'skills/nession/**'
+      - 'crates/nession-claude-code/skills/**'
+      - 'plugins/product/nession/**'
+  # Allows rebuilding an explicitly selected staging commit.
   workflow_dispatch:
 
 # Serialize staging runs. deploy-staging-gitops pushes to the gitops branch;
@@ -47,6 +48,16 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  agent-plugins:
+    if: github.ref == 'refs/heads/staging'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-agent-plugins.yml
+    with:
+      source: ${{ github.sha }}
+      base: ${{ github.event.before }}
+      native_smoke: true
+
   # ═══════════════════════════════════════════════════════════════════
   # Phase 1 — Check (parallel)
   # ═══════════════════════════════════════════════════════════════════

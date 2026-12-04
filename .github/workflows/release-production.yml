@@ -12,6 +12,13 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      plugin_version:
+        description: 'Retry Git distribution of this published plugin version'
+        type: string
+      plugin_source:
+        description: 'Full commit SHA of the published source tag'
+        type: string
 
 # Serialize releases. promote-production writes the gitops branch; the
 # gitops-writer concurrency group (shared across workflows) plus the
@@ -70,56 +77,23 @@ jobs:
           echo "terminal_cols=${RELEASE_TERMINAL_COLS}" >> $GITHUB_OUTPUT
           echo "terminal_web_font_size=${RELEASE_TERMINAL_WEB_FONT_SIZE}" >> $GITHUB_OUTPUT
 
-          # Strictly greater, by version order. `sort -V` handles the component
-          # widths that string comparison gets wrong (`0.9.0` vs `0.10.0`).
-          version_gt() {
-            [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]
-          }
-
-          # If the release tag doesn't exist yet, the previous release attempt
-          # either never ran or failed. Re-trigger regardless of version change
-          # so the same version can be retried without bumping. (#71)
-          TAG="v${RUST_VER}"
-          # Manual execution only repairs an already-released production version.
+          # Reserve an unpublished version for one exact Main push. A rerun
+          # keeps that source; a later push cannot rebuild the reserved version.
+          TAG="v$RUST_VER"
           if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
             echo 'version_changed=false' >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          if ! git rev-parse "$TAG" >/dev/null 2>&1; then
-            echo "Release tag $TAG not found — release needed (retry or first run)."
-            echo "version_changed=true" >> $GITHUB_OUTPUT
+          elif ! tagged="$(git rev-parse --verify "${TAG}^{commit}" 2>/dev/null)"; then
+            echo 'version_changed=true' >> "$GITHUB_OUTPUT"
+          elif [[ "$tagged" == "$GITHUB_SHA" ]]; then
+            echo 'version_changed=true' >> "$GITHUB_OUTPUT"
           else
-            BEFORE="${{ github.event.before }}"
-            if [ -z "$BEFORE" ] || [ "$BEFORE" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "$BEFORE" 2>/dev/null; then
-              echo "No comparable previous commit — treating as version change."
-              echo "version_changed=true" >> $GITHUB_OUTPUT
-            else
-              PREV_RUST=$(git show ${BEFORE}:Cargo.toml 2>/dev/null | grep -m1 '^version' | sed 's/.*"\(.*\)".*/\1/')
-              PREV_WEB=$(git show ${BEFORE}:web/package.json 2>/dev/null | grep '"version"' | head -1 | sed 's/.*"\([0-9][^"]*\)".*/\1/')
-              # Forward only. A version that moves *backwards* is someone
-              # reverting to an earlier release, not cutting a new one — and
-              # releasing it would rebuild `${IMG}:server-${RUST_VER}` from the
-              # current tree and push it over the images that version's
-              # deployment is already running. Nothing approves that: the docker
-              # jobs push before `promote-production` is ever reached. So a
-              # downgrade is skipped, the same as no change at all.
-              #
-              # The retry path above is unaffected: it keys on the tag being
-              # absent, which is a different question from which way the version
-              # moved.
-              if version_gt "$RUST_VER" "$PREV_RUST" || version_gt "$WEB_VER" "$PREV_WEB"; then
-                echo "Version moved forward (rust: ${PREV_RUST} -> ${RUST_VER}, web: ${PREV_WEB} -> ${WEB_VER})."
-                echo "version_changed=true" >> $GITHUB_OUTPUT
-              else
-                echo "Version did not move forward (rust: ${PREV_RUST} -> ${RUST_VER}, web: ${PREV_WEB} -> ${WEB_VER}) and tag $TAG exists. Skipping release."
-                echo "version_changed=false" >> $GITHUB_OUTPUT
-              fi
-            fi
+            echo "Version $RUST_VER already belongs to $tagged."
+            echo 'version_changed=false' >> "$GITHUB_OUTPUT"
           fi
 
       - name: Detect existing production version drift
         id: repair
-        if: steps.check.outputs.version_changed == 'false'
+        if: steps.check.outputs.version_changed == 'false' && inputs.plugin_version == '' && inputs.plugin_source == ''
         shell: bash
         run: |
           set -euo pipefail
@@ -430,7 +404,7 @@ jobs:
 
   # ── amd64 ──────────────────────────────────────────────────────────
   docker-server-amd64:
-    needs: [version-check, regression-ready, build-web, build-linux-amd64]
+    needs: [version-check, regression-ready, reserve-release-source, build-web, build-linux-amd64]
     if: needs.version-check.outputs.version_changed == 'true'
     runs-on: ubuntu-24.04
     permissions:
@@ -468,7 +442,7 @@ jobs:
             web-dist=/tmp/web-dist
 
   docker-agent-amd64:
-    needs: [version-check, regression-ready, build-web, build-linux-amd64]
+    needs: [version-check, regression-ready, reserve-release-source, build-web, build-linux-amd64]
     if: needs.version-check.outputs.version_changed == 'true'
     runs-on: ubuntu-24.04
     permissions:
@@ -507,7 +481,7 @@ jobs:
   # Standalone MCP host image (#3791). Published with the common workspace
   # release and promoted in the same GitOps commit as Server/Agent/UI.
   docker-mcp-amd64:
-    needs: [version-check, regression-ready, build-linux-amd64]
+    needs: [version-check, regression-ready, reserve-release-source, build-linux-amd64]
     if: needs.version-check.outputs.version_changed == 'true'
     runs-on: ubuntu-24.04
     permissions:
@@ -541,7 +515,7 @@ jobs:
             mcp-bin=/tmp/mcp-bin
 
   docker-ui-amd64:
-    needs: [version-check, regression-ready, build-web]
+    needs: [version-check, regression-ready, reserve-release-source, build-web]
     if: needs.version-check.outputs.version_changed == 'true'
     runs-on: ubuntu-24.04
     permissions:
@@ -576,7 +550,7 @@ jobs:
 
   # ── arm64 ──────────────────────────────────────────────────────────
   docker-server-arm64:
-    needs: [version-check, regression-ready, build-web, build-linux-arm64]
+    needs: [version-check, regression-ready, reserve-release-source, build-web, build-linux-arm64]
     if: needs.version-check.outputs.version_changed == 'true'
     runs-on: ubuntu-24.04-arm
     permissions:
@@ -614,7 +588,7 @@ jobs:
             web-dist=/tmp/web-dist
 
   docker-agent-arm64:
-    needs: [version-check, regression-ready, build-web, build-linux-arm64]
+    needs: [version-check, regression-ready, reserve-release-source, build-web, build-linux-arm64]
     if: needs.version-check.outputs.version_changed == 'true'
     runs-on: ubuntu-24.04-arm
     permissions:
@@ -651,7 +625,7 @@ jobs:
             web-dist=/tmp/web-dist
 
   docker-mcp-arm64:
-    needs: [version-check, regression-ready, build-linux-arm64]
+    needs: [version-check, regression-ready, reserve-release-source, build-linux-arm64]
     if: needs.version-check.outputs.version_changed == 'true'
     runs-on: ubuntu-24.04-arm
     permissions:
@@ -685,7 +659,7 @@ jobs:
             mcp-bin=/tmp/mcp-bin
 
   docker-ui-arm64:
-    needs: [version-check, regression-ready, build-web]
+    needs: [version-check, regression-ready, reserve-release-source, build-web]
     if: needs.version-check.outputs.version_changed == 'true'
     runs-on: ubuntu-24.04-arm
     permissions:
@@ -928,9 +902,36 @@ jobs:
   # ═══════════════════════════════════════════════════════════════════
   # Create GitHub Release
   # ═══════════════════════════════════════════════════════════════════
+  reserve-release-source:
+    needs: [version-check, regression-ready]
+    if: needs.version-check.outputs.version_changed == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Reserve the workspace version for this exact Main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version-check.outputs.rust_version }}
+        run: python3 -B scripts/agent-plugins/release.py reserve "$GITHUB_SHA" "$VERSION"
+
+  build-agent-plugins:
+    needs: version-check
+    if: needs.version-check.outputs.version_changed == 'true'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/release-agent-plugins.yml
+    with:
+      source: ${{ github.sha }}
+      native_smoke: true
+
   create-release:
     needs:
-      [version-check, regression-ready, merge,
+      [version-check, regression-ready, reserve-release-source, merge, build-agent-plugins,
        build-linux-amd64, build-linux-arm64, build-macos]
     if: needs.version-check.outputs.version_changed == 'true'
     runs-on: ubuntu-24.04
@@ -938,57 +939,85 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
-
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
           pattern: binaries-*
           path: release-assets
           merge-multiple: true
-
       - uses: actions/download-artifact@v4
         with:
           pattern: checksums-*
-          path: ./
+          path: release-checksums
           merge-multiple: true
-
-      - name: Merge checksums
-        run: |
-          cat checksums-*.txt > release-assets/checksums.txt
-          rm -f checksums-*.txt
-
-      - name: Copy install.sh to release assets
-        run: cp scripts/install.sh release-assets/install.sh
-
-      - name: List assets
-        run: ls -la release-assets/
-
-      - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+      - uses: actions/download-artifact@v4
         with:
-          tag_name: v${{ needs.version-check.outputs.rust_version }}
-          name: v${{ needs.version-check.outputs.rust_version }}
-          body: |
-            ## Nession v${{ needs.version-check.outputs.rust_version }}
+          name: ${{ needs.build-agent-plugins.outputs.artifact }}
+          path: release-assets
+      - name: Verify packages and publish the exact source Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version-check.outputs.rust_version }}
+        run: |
+          cp scripts/install.sh release-assets/install.sh
+          python3 -B scripts/agent-plugins/release.py create "$GITHUB_SHA" "$VERSION" \
+            --assets release-assets --checksums release-checksums
 
-            ### Docker Images
-            - `ghcr.io/${{ github.repository_owner }}/nession:server-${{ needs.version-check.outputs.rust_version }}`
-            - `ghcr.io/${{ github.repository_owner }}/nession:agent-${{ needs.version-check.outputs.rust_version }}`
-            - `ghcr.io/${{ github.repository_owner }}/nession:mcp-${{ needs.version-check.outputs.rust_version }}` (standalone MCP host, promoted with the production release)
-            - `ghcr.io/${{ github.repository_owner }}/nession:ui-${{ needs.version-check.outputs.web_version }}`
-
-            ### Native Binaries
-            | Platform | Architectures |
-            |----------|---------------|
-            | Linux | amd64, arm64 |
-            | macOS | amd64 (Intel), arm64 (Apple Silicon) |
-
-            ### Verification
-            Verify downloads with `checksums.txt`:
-            ```bash
-            sha256sum -c checksums.txt
-            ```
-          files: release-assets/*
-          generate_release_notes: true
+  distribute-agent-plugins:
+    needs: [version-check, create-release]
+    if: >-
+      !cancelled() && github.repository == 'BestNathan/nession' &&
+      github.ref == 'refs/heads/main' &&
+      (
+        needs.create-release.result == 'success' ||
+        (github.event_name == 'workflow_dispatch' && github.actor == 'BestNathan' &&
+         inputs.plugin_version != '' && inputs.plugin_source != '')
+      )
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    environment: agent-plugin-publish
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ inputs.plugin_version || needs.version-check.outputs.rust_version }}
+      SOURCE: ${{ inputs.plugin_source || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify public Release and exact source tag before requesting write access
+        run: python3 -B scripts/agent-plugins/release.py readback "$SOURCE" "$VERSION"
+      - name: Verify current branch and tag protections
+        env:
+          PLUGIN_RULESET_READ_TOKEN: ${{ secrets.PLUGIN_RULESET_READ_TOKEN }}
+          PLUGIN_PUBLISHER_APP_ID: ${{ vars.PLUGIN_PUBLISHER_APP_ID }}
+        run: python3 -B scripts/agent-plugins/publisher_policy.py
+      - name: Mint dedicated contents writer
+        id: writer
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.PLUGIN_PUBLISHER_APP_ID }}
+          private-key: ${{ secrets.PLUGIN_PUBLISHER_APP_PRIVATE_KEY }}
+          owner: BestNathan
+          repositories: nession
+          permission-contents: write
+      - name: Publish and independently read back the generated Git distribution
+        env:
+          PLUGIN_WRITE_TOKEN: ${{ steps.writer.outputs.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/BestNathan/nession.git.extraheader
+          GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$PLUGIN_WRITE_TOKEN" | base64 -w0)"
+          export GIT_CONFIG_VALUE_0
+          echo "::add-mask::$GIT_CONFIG_VALUE_0"
+          python3 -B scripts/agent-plugins/release.py distribute "$SOURCE" "$VERSION"
 
   # Mirror published multi-arch GHCR images to ACR, without rebuilding.
   # This job is independent of GitOps deployment and GitHub Release; an ACR
