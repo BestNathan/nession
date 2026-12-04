@@ -11,6 +11,7 @@ path = "src/main.rs"
 test-utils = []
 
 [dependencies]
+nession-coding-agent = { path = "../nession-coding-agent" }
 # The Protocol Kernel. A host runtime consumes the kernel; the kernel never
 # names a host runtime — see docs/architecture/protocol.md.
 nession-protocol = { path = "../nession-protocol" }

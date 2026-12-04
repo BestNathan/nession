@@ -1108,6 +1108,7 @@ pub struct AgentServer {
     handshake_policy: P2pHandshakePolicy,
     /// The MCP endpoint (`#565`) mounted on this listener, when enabled.
     mcp: Option<Arc<McpService>>,
+    coding_agent: Option<Arc<crate::coding_agent::CodingAgentEndpoint>>,
     /// The opt-in read-only OCI Registry capability (`#4090`) mounted on this
     /// listener when `[registry] enabled = true`. `None` exposes no `/v2/`
     /// endpoint and advertises nothing of the private local CAS.
@@ -1349,6 +1350,7 @@ struct AgentIngress {
     /// refuses with a truthful unavailable answer.
     mcp_catalog: Option<Arc<nession_mcp::McpCatalog>>,
     mcp_tool_context: Option<Arc<nession_mcp::ToolContext>>,
+    coding_agent: Option<Arc<crate::coding_agent::CodingAgentEndpoint>>,
     /// Capability preparation after a Session is created (`#4073`). `None`
     /// when the runtime did not compose one (direct test constructions).
     session_created: Option<crate::session_created::SharedSessionCreatedHook>,
@@ -1814,6 +1816,7 @@ struct Connection {
     /// The composed contribution catalog and its context (`#3778`).
     mcp_catalog: Option<Arc<nession_mcp::McpCatalog>>,
     mcp_tool_context: Option<Arc<nession_mcp::ToolContext>>,
+    coding_agent: Option<Arc<crate::coding_agent::CodingAgentEndpoint>>,
     /// Capability preparation after a Session is created (`#4073`).
     session_created: Option<crate::session_created::SharedSessionCreatedHook>,
     /// The verified server registry for scoped attach (#4601).
@@ -2061,6 +2064,18 @@ impl Frame {
             payload,
             connection,
         } = self;
+
+        if let Some(endpoint) = &connection.coding_agent {
+            if nession_coding_agent::protocol::serves(&msg_type) {
+                let reply = endpoint
+                    .dispatch(&msg_type, payload)
+                    .await
+                    .and_then(|payload| {
+                        serde_json::to_string(&make_response(&id, &msg_type, payload)).ok()
+                    });
+                return write_frame(&connection, reply).await;
+            }
+        }
 
         // Everything an arm needs to read, borrowed once. Before this the arms
         // named the locals directly, which is how the handler grew a closure
@@ -4145,6 +4160,7 @@ impl AgentServer {
             auth: context.auth,
             handshake_policy: context.handshake_policy,
             mcp: None,
+            coding_agent: None,
             registry: None,
             session_created: None,
             #[cfg(unix)]
@@ -4171,6 +4187,14 @@ impl AgentServer {
         hook: crate::session_created::SharedSessionCreatedHook,
     ) -> Self {
         self.session_created = Some(hook);
+        self
+    }
+
+    pub fn with_coding_agent(
+        mut self,
+        endpoint: Arc<crate::coding_agent::CodingAgentEndpoint>,
+    ) -> Self {
+        self.coding_agent = Some(endpoint);
         self
     }
 
@@ -4307,6 +4331,7 @@ impl AgentServer {
             resize: self.resize.clone(),
             mcp_catalog: self.mcp.as_ref().map(|mcp| mcp.catalog()),
             mcp_tool_context: self.mcp.as_ref().map(|mcp| mcp.tool_context()),
+            coding_agent: self.coding_agent.clone(),
             session_created: self.session_created.clone(),
             #[cfg(unix)]
             discovery: self.discovery.clone(),
@@ -4535,6 +4560,7 @@ impl AgentServer {
             resize,
             mcp_catalog,
             mcp_tool_context,
+            coding_agent,
             session_created,
             #[cfg(unix)]
             discovery,
@@ -4563,6 +4589,7 @@ impl AgentServer {
             authority: Arc::new(StdMutex::new(None)),
             mcp_catalog,
             mcp_tool_context,
+            coding_agent,
             session_created,
             #[cfg(unix)]
             discovery,
@@ -4788,8 +4815,18 @@ impl AgentServer {
                             // the honest default for a message whose semantics
                             // belong to someone else is the one that does not
                             // reorder it.
-                            let policy =
-                                p2p_policy(&frame.msg_type, &frame.payload).unwrap_or(Inline);
+                            let policy = p2p_policy(&frame.msg_type, &frame.payload)
+                                .unwrap_or_else(|| {
+                                    if frame.connection.coding_agent.is_some()
+                                        && nession_coding_agent::protocol::serves(&frame.msg_type)
+                                    {
+                                        // The Endpoint enters the same process-owned Session
+                                        // mutation lane as MCP and the central connection.
+                                        Query
+                                    } else {
+                                        Inline
+                                    }
+                                });
                             match policy {
                                 Ordered => {
                                     lanes.drain().await;

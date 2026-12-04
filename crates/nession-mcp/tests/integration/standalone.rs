@@ -359,15 +359,25 @@ async fn register_real_agent_with(
 /// This is how a Web client reaches the real `server_routes!` table. The
 /// connection is closed after the reply; only the reply payload is returned.
 async fn server_call(addr: SocketAddr, wire: &str, payload: Value) -> Value {
+    websocket_call(addr, "server.auth", SERVER_TOKEN, wire, payload).await
+}
+
+async fn websocket_call(
+    addr: SocketAddr,
+    auth_wire: &str,
+    token: &str,
+    wire: &str,
+    payload: Value,
+) -> Value {
     let (ws, _) = tokio_tungstenite::connect_async(format!("ws://{addr}"))
         .await
         .expect("server socket");
     let (mut sink, mut stream) = ws.split();
     let auth = json!({
-        "msg_type": "server.auth",
+        "msg_type": auth_wire,
         "id": "auth-1",
         "timestamp": 0,
-        "payload": { "auth_token": SERVER_TOKEN, "client_id": "project-test" }
+        "payload": { "auth_token": token, "client_id": "integration-test" }
     });
     sink.send(WsMessage::Text(auth.to_string()))
         .await
@@ -4842,5 +4852,371 @@ async fn an_offline_contributor_keeps_its_verified_skill() {
         .skill;
     assert_eq!(entry, *claude);
     client.cancel().await.expect("cancel");
+    server_task.abort();
+}
+
+/// #4949 SC-07/08. Real transport hosts use one Agent endpoint and one mutation
+/// lane. The conformance adapter is deterministic, so the input counter is
+/// evidence of a duplicate side effect even when both routes report success.
+#[tokio::test]
+async fn coding_agent_routes_share_one_admission_and_receipt() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use nession_agent::coding_agent::{CodingAgentEndpoint, CodingAgentExtension};
+    use nession_coding_agent::{
+        protocol::submit::v1::WIRE as SUBMIT_WIRE, tools::CodingAgentTools, Binding, Discovery,
+        Freshness, GuardedRuntime, ObservationSource, ProcessPresence, Provider, Refusal,
+        RuntimeActivity, RuntimeObservation, RuntimeRef, SessionRef, TerminalAdapter,
+        TerminalInput,
+    };
+    use nession_protocol::contracts::session::v1::{
+        SessionInputAction, SessionInputDelivery, SessionInputKey,
+    };
+
+    struct Input {
+        target: RuntimeRef,
+        writes: AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl TerminalInput for Input {
+        async fn observe(&self, target: &SessionRef) -> Result<Discovery, Refusal> {
+            if target != &self.target.target {
+                return Ok(Discovery::Absent);
+            }
+            Ok(Discovery::Present {
+                observation: Box::new(RuntimeObservation {
+                    runtime_ref: self.target.clone(),
+                    process: ProcessPresence::Running,
+                    activity: RuntimeActivity::Idle,
+                    waiting_reason: None,
+                    native_turn_ref: None,
+                    binding: Binding::Unbound,
+                    observed_at: std::time::SystemTime::now().into(),
+                    source: ObservationSource::TerminalFixture,
+                    freshness: Freshness::Current,
+                }),
+            })
+        }
+
+        async fn write(
+            &self,
+            target: &GuardedRuntime,
+            actions: Vec<SessionInputAction>,
+        ) -> SessionInputDelivery {
+            assert_eq!(target.runtime_ref, self.target);
+            assert_eq!(
+                actions,
+                [
+                    SessionInputAction::Text {
+                        text: "literal & 'quoted'".into()
+                    },
+                    SessionInputAction::Key {
+                        key: SessionInputKey::Enter
+                    },
+                ]
+            );
+            self.writes.fetch_add(1, Ordering::SeqCst);
+            SessionInputDelivery::Applied
+        }
+    }
+
+    struct ScopedHistory;
+    #[async_trait::async_trait]
+    impl Provider for ScopedHistory {
+        fn descriptor(&self) -> nession_coding_agent::ProviderDescriptor {
+            use nession_coding_agent::{
+                Availability, CapabilityMode, Operation, ProviderCapability,
+            };
+            nession_coding_agent::ProviderDescriptor {
+                provider_id: "scoped-history".into(),
+                display_name: "Scoped history fixture".into(),
+                detected_version: None,
+                availability: Availability::Available,
+                capabilities: vec![ProviderCapability {
+                    operation: Operation::Conversations,
+                    mode: CapabilityMode::Native,
+                    availability: Availability::Available,
+                    reason: None,
+                }],
+            }
+        }
+
+        async fn conversations(
+            &self,
+            scope: &nession_coding_agent::HistoryScope,
+        ) -> Result<nession_coding_agent::HistorySnapshot, Refusal> {
+            if scope.storage_scope_id != "fixture-allowed" {
+                return Err(Refusal::Forbidden);
+            }
+            Ok(nession_coding_agent::HistorySnapshot {
+                generation: "fixture".into(),
+                completeness: nession_coding_agent::Completeness::Complete,
+                items: vec![],
+            })
+        }
+    }
+
+    let (server_addr, server_task, _db) = start_server_with_mcp(true).await;
+    let dir = tempfile::tempdir().expect("temporary Agent data");
+    let root = dir.path().to_string_lossy().into_owned();
+    let tmux = Arc::new(SessionManager::new());
+    let store = Arc::new(SessionMetadataStore::with_root(
+        Arc::clone(&tmux),
+        dir.path().join("sessions"),
+    ));
+    let name = unique_name("coding-agent-routes");
+    tmux.create_session(&name, 96, 24, &root, &[])
+        .await
+        .expect("create fixture Session");
+    let instance = tmux
+        .session_instance_id(&name)
+        .await
+        .expect("Session incarnation");
+    let input = Arc::new(Input {
+        target: RuntimeRef {
+            target: SessionRef {
+                agent_id: AGENT_ID.into(),
+                session: name.clone(),
+            },
+            session_instance_id: instance.clone(),
+            runtime_instance_id: "fixture-runtime".into(),
+            provider_id: "generic-terminal".into(),
+        },
+        writes: 0.into(),
+    });
+    let provider = TerminalAdapter::new(input.clone(), vec![SessionInputKey::Enter])
+        .expect("valid terminal fixture");
+    let mutations = nession_agent::execution::mutation_scheduler();
+    let endpoint = Arc::new(
+        CodingAgentEndpoint::new(
+            AGENT_ID,
+            Arc::clone(&tmux),
+            Arc::clone(&mutations),
+            [
+                Arc::new(provider) as Arc<dyn Provider>,
+                Arc::new(ScopedHistory),
+            ],
+        )
+        .expect("common endpoint"),
+    );
+    let (resize, _updates) = nession_agent::server::ResizeReporter::new();
+    let mut agent = AgentServer::new(
+        "127.0.0.1:0",
+        AGENT_ID,
+        None,
+        root.clone(),
+        &root,
+        AttachMode::Plain,
+        AgentServerContext {
+            resize,
+            auth: Arc::new(P2pAuth::new(AGENT_TOKEN)),
+            mutations: Arc::clone(&mutations),
+            tmux: Arc::clone(&tmux),
+            session_metadata: Arc::clone(&store),
+            terminal_cols: 96,
+            handshake_policy: Default::default(),
+            #[cfg(unix)]
+            discovery: None,
+        },
+    )
+    .expect("Agent listener")
+    .with_coding_agent(Arc::clone(&endpoint));
+    let config = AgentConfig {
+        mcp: McpConfig {
+            enabled: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    agent
+        .mount_mcp(
+            &config,
+            AGENT_TOKEN,
+            vec![Arc::new(CodingAgentTools(endpoint.clone()))],
+        )
+        .expect("mount common MCP Tools");
+    let catalog = agent.mcp_catalog().expect("MCP catalog");
+    let context = agent.mcp_tool_context().expect("MCP context");
+    let (sessions, service) = agent.session_runtime();
+    let (agent_handle, agent_addr) = agent.start().await.expect("start Agent");
+    let registry = ExtensionRegistry::new(
+        AGENT_ID,
+        vec![Box::new(CodingAgentExtension(endpoint))],
+        nession_agent::protocol::served_descriptors().expect("core descriptors"),
+    )
+    .expect("extension registry");
+    let client = ServerClient::new(
+        format!("ws://{server_addr}"),
+        SERVER_TOKEN,
+        AGENT_ID,
+        "fixture",
+        "127.0.0.1",
+        agent_addr.port(),
+        None,
+        vec![],
+        None,
+        AgentMetadata {
+            tmux_version: "3.3".into(),
+            os_version: "test".into(),
+            nession_version: "1.2.0".into(),
+            image_tag: "test".into(),
+            architecture: String::new(),
+            os: String::new(),
+            variant: None,
+        },
+        Arc::clone(&tmux),
+        root,
+        Some(Arc::new(registry)),
+        SecretString::new(AGENT_TOKEN),
+        mutations,
+    )
+    .with_session_metadata(store)
+    .with_session_runtime(sessions, service)
+    .with_mcp_tools(catalog, context);
+    let (central, _) = client.connect_and_run().await.expect("Agent registered");
+
+    let routed_dir = tempfile::tempdir().expect("routed data");
+    let mut routed = spawn_standalone(&write_routed_config(routed_dir.path(), server_addr));
+    let routed_addr = await_listen_addr(&mut routed.0).await;
+    let direct_dir = tempfile::tempdir().expect("direct data");
+    let mut direct = spawn_standalone(&write_direct_config(
+        direct_dir.path(),
+        server_addr,
+        agent_addr,
+    ));
+    let direct_addr = await_listen_addr(&mut direct.0).await;
+
+    let args = json!({
+        "agent_id": AGENT_ID, "session": name, "expected_session_instance_id": instance,
+        "provider_id": "generic-terminal", "runtime_instance_id": "fixture-runtime",
+        "operation_request_id": "same-attempt", "prompt": "literal & 'quoted'",
+    });
+    let mut wire = args.clone();
+    wire["contract_version"] = json!(1);
+    let expected = json!({ "contract_version": 1, "result": { "outcome": "input_dispatched" } });
+    assert_eq!(
+        websocket_call(
+            agent_addr,
+            "client.auth",
+            AGENT_TOKEN,
+            SUBMIT_WIRE,
+            wire.clone()
+        )
+        .await,
+        expected,
+    );
+    assert_eq!(
+        server_call(server_addr, SUBMIT_WIRE, wire.clone()).await,
+        expected
+    );
+
+    for (addr, token) in [
+        (agent_addr, AGENT_TOKEN),
+        (server_addr, SERVER_TOKEN),
+        (routed_addr, MCP_TOKEN),
+        (direct_addr, MCP_TOKEN),
+    ] {
+        let session = initialize_with(addr, token).await;
+        let receipt = call_tool(
+            addr,
+            token,
+            &session,
+            "nession_coding_agent_submit",
+            args.clone(),
+        )
+        .await;
+        assert_eq!(receipt["isError"], false, "{receipt}");
+        assert_eq!(
+            receipt["structuredContent"],
+            json!({ "result": expected["result"] })
+        );
+        let mut stale = args.clone();
+        stale["expected_session_instance_id"] = json!("superseded");
+        let receipt = call_tool(addr, token, &session, "nession_coding_agent_submit", stale).await;
+        assert_eq!(receipt["isError"], true, "{receipt}");
+
+        let unsupported = call_tool(addr, token, &session, "nession_coding_agent_list_conversations",
+            json!({"agent_id": AGENT_ID, "provider_id": "generic-terminal", "storage_scope_id": "fixture"})).await;
+        assert_eq!(unsupported["isError"], true, "{unsupported}");
+
+        let denied = call_tool(addr, token, &session, "nession_coding_agent_list_conversations",
+            json!({"agent_id": AGENT_ID, "provider_id": "scoped-history", "storage_scope_id": "foreign"})).await;
+        assert_eq!(denied["isError"], true, "{denied}");
+        let allowed = call_tool(addr, token, &session, "nession_coding_agent_list_conversations",
+            json!({"agent_id": AGENT_ID, "provider_id": "scoped-history", "storage_scope_id": "fixture-allowed"})).await;
+        assert_eq!(allowed["isError"], false, "{allowed}");
+        assert_eq!(
+            allowed["structuredContent"]["result"]["completeness"],
+            "complete"
+        );
+    }
+
+    let mut wrong = wire.clone();
+    wrong["agent_id"] = json!("foreign");
+    assert_eq!(
+        websocket_call(agent_addr, "client.auth", AGENT_TOKEN, SUBMIT_WIRE, wrong).await["error"],
+        "forbidden"
+    );
+    let mut stale = wire.clone();
+    stale["runtime_instance_id"] = json!("superseded");
+    assert_eq!(
+        server_call(server_addr, SUBMIT_WIRE, stale).await["error"],
+        "conflict"
+    );
+    let mut stale_binding = wire.clone();
+    stale_binding["expected_conversation_ref"] = json!({
+        "scope": {"agent_id": AGENT_ID, "provider_id": "generic-terminal", "storage_scope_id": "fixture"},
+        "provider_conversation_id": "superseded",
+    });
+    assert_eq!(
+        websocket_call(
+            agent_addr,
+            "client.auth",
+            AGENT_TOKEN,
+            SUBMIT_WIRE,
+            stale_binding
+        )
+        .await["error"],
+        "conflict"
+    );
+    let older = register_real_agent_with(
+        server_addr,
+        "older-coding-agent-fixture",
+        Arc::clone(&tmux),
+        Arc::new(SessionMetadataStore::with_root(
+            Arc::clone(&tmux),
+            dir.path().join("older"),
+        )),
+    )
+    .await;
+    let mut old_target = wire.clone();
+    old_target["agent_id"] = json!("older-coding-agent-fixture");
+    assert_eq!(
+        server_call(server_addr, SUBMIT_WIRE, old_target).await["error"],
+        "contract_not_supported"
+    );
+    older.shutdown().await.expect("disconnect older fixture");
+
+    let mut unsupported_version = wire.clone();
+    unsupported_version["contract_version"] = json!(2);
+    assert_eq!(
+        server_call(server_addr, SUBMIT_WIRE, unsupported_version).await["error"],
+        "contract_not_supported"
+    );
+    wire["prompt"] = json!("different literal");
+    assert_eq!(
+        server_call(server_addr, SUBMIT_WIRE, wire).await["error"],
+        "conflict"
+    );
+    assert_eq!(input.writes.load(Ordering::SeqCst), 1);
+
+    tmux.kill_session(&name)
+        .await
+        .expect("remove fixture Session");
+    terminate_and_wait(&mut direct.0).await;
+    terminate_and_wait(&mut routed.0).await;
+    central.shutdown().await.expect("disconnect Agent");
+    agent_handle.shutdown().await.expect("stop Agent");
     server_task.abort();
 }
