@@ -268,3 +268,26 @@ test('owner review needs a first-attempt protected dispatch and binds the sealed
   job.steps.pop();
   await assert.rejects(reviewedPreflight(request,get,()=>report),/Preserve exact revision comparison/);
 });
+
+test('activation health requires the same reviewed tree, parents and protected push', async () => {
+  const {verifyActivationSource}=await import('./quality-plan-review.mjs');
+  const repo='BestNathan/nession';
+  const active='1'.repeat(40), policy='2'.repeat(40), mergeSha='3'.repeat(40), tree='4'.repeat(40);
+  const request={operation:'activate',control:active,active,policy,source:policy};
+  const pr={number:8,merged:true,merged_at:'2026-12-01T12:01:00Z',merge_commit_sha:mergeSha,
+    base:{ref:'main',sha:active,repo:{full_name:repo}},
+    head:{sha:policy,repo:{full_name:repo}}};
+  const review={completedAt:'2026-12-01T12:00:00Z'};
+  const merge={sha:mergeSha,tree:{sha:tree},parents:[{sha:active},{sha:policy}]};
+  const candidate={sha:policy,tree:{sha:tree}};
+  const run={id:9,run_attempt:1,head_sha:mergeSha,event:'push',head_branch:'main',
+    head_repository:{full_name:repo},created_at:'2026-12-01T12:01:01Z'};
+  const input={request,pr,review,merge,candidate,run};
+  assert.equal(verifyActivationSource(input),mergeSha);
+  assert.throws(()=>verifyActivationSource({...input,review:{completedAt:'2026-12-01T12:02:00Z'}}),/review.*before/);
+  assert.throws(()=>verifyActivationSource({...input,merge:{...merge,parents:[{sha:policy},{sha:active}]}}),/parents/);
+  assert.throws(()=>verifyActivationSource({...input,merge:{...merge,tree:{sha:active}}}),/reviewed tree/);
+  assert.throws(()=>verifyActivationSource({...input,run:{...run,event:'pull_request'}}),/main push/);
+  assert.throws(()=>verifyActivationSource({...input,run:{...run,created_at:'2026-12-01T12:00:01Z'}}),/after activation/);
+  assert.throws(()=>verifyActivationSource({...input,request:{...request,operation:'rollback'}}),/merge activation/);
+});
