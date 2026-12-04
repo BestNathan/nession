@@ -219,7 +219,7 @@ function selfTest() {
     assert.equal(admission.state.bug_issue, 9);
     assert.equal(plan({ store: root, fingerprint, analysisRun, diagnosis, issues: [] }).action, 'SKIP');
     assert.throws(() => record({ store: root, fingerprint, analysisId: created.analysis_id, bugIssue: 10 }),
-      /not awaiting a diagnosis/);
+      /cannot replace durable Bug binding/);
     // The publisher never emits a close action; a trusted closer must satisfy
     // the authorizedBugClosure policy (verified fixed-SHA replay + authorized
     // acceptance bound to the same fingerprint and SHA).
