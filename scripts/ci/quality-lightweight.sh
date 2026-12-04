@@ -188,7 +188,8 @@ DOCKERFILE
       *' web-deps '*|*' e2e-deps '*|*' browser '*) network=bridge ;;
     esac
 
-    container="$(docker create --name "${job##*/}" --entrypoint /bin/bash --read-only --network "$network" \
+    # Lifecycle tests leave orphaned children for PID 1 to reap.
+    container="$(docker create --init --name "${job##*/}" --entrypoint /bin/bash --read-only --network "$network" \
       --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 --pids-limit 2048 \
       --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=2g \
       --mount "type=bind,source=$GITHUB_WORKSPACE/objects/.git/objects,target=/objects,readonly" \
