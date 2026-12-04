@@ -1,0 +1,54 @@
+name: Acceptance / E2E Fingerprint Migration Readback
+
+# Read-only, exact protected-main evidence. This workflow cannot delete labels,
+# mutate the Store, close Issues or grant acceptance.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/acceptance-e2e-fingerprint-migration-readback.yml'
+      - '.github/workflows/acceptance-e2e-failure-bug.yml'
+      - 'scripts/e2e-failure-migration-audit.mjs'
+      - 'scripts/e2e-failure-analysis-publish.mjs'
+      - 'scripts/e2e-failure-analysis-outbox.mjs'
+      - 'scripts/lib/agent/publisher/e2e-failure-bug.mjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+  issues: read
+concurrency:
+  group: e2e-fingerprint-migration-readback
+  cancel-in-progress: false
+jobs:
+  readback:
+    if: >-
+      github.repository == 'BestNathan/nession' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.actor == github.repository_owner)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: agent-store
+          path: agent-store-readback
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Verify readback contract
+        run: node scripts/e2e-failure-migration-audit.mjs self-test
+      - name: Read actual Issue and Store inventory
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/e2e-failure-migration-audit.mjs agent-store-readback "${RUNNER_TEMP}/e2e-fingerprint-migration.json"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: e2e-fingerprint-migration-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/e2e-fingerprint-migration.json
+          if-no-files-found: error
