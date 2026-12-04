@@ -153,12 +153,34 @@ jobs:
             jq -e --arg marker "<!-- nession-e2e-failure-fingerprint: $fingerprint -->" \
               '[.[] | select((.body // "") | contains($marker))] | length <= 1' \
               "$RUNNER_TEMP/issues.json" >/dev/null
+            current_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)"
+            [[ "$current_sha" =~ ^[a-f0-9]{40}$ ]]
             node scripts/e2e-failure-analysis-publish.mjs plan \
               "$store" "$fingerprint" "$RUNNER_TEMP/analysis-run.json" \
               "$RUNNER_TEMP/diagnosis/diagnosis.json" "$RUNNER_TEMP/issues.json" \
-              "$RUNNER_TEMP/publish-plan.json"
+              "$RUNNER_TEMP/publish-plan.json" "$current_sha"
             action="$(jq -r .action "$RUNNER_TEMP/publish-plan.json")"
+            planned_source="$(jq -r '.source_sha // empty' "$RUNNER_TEMP/publish-plan.json")"
+            if [[ "$action" == CREATE || "$action" == REOPEN ]]; then
+              # Compatible with the pre-migration planner, which does not yet
+              # emit source_sha. Once the new planner is active, a moving
+              # main target is deferred instead of creating a stale Bug.
+              if [[ -n "$planned_source" ]]; then
+                fresh_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)"
+                [[ "$fresh_sha" =~ ^[a-f0-9]{40}$ ]]
+                if [[ "$fresh_sha" != "$current_sha" ]]; then
+                  current_sha="$fresh_sha"
+                  action=DEFER_REPLAY
+                fi
+              fi
+            fi
             case "$action" in
+              DEFER_REPLAY)
+                node scripts/e2e-failure-analysis-publish.mjs defer \
+                  "$store" "$fingerprint" "$analysis_id" "$planned_source" "$current_sha"
+                echo "Replay pending for ${analysis_id}: source ${planned_source}, current main ${current_sha}" >> "$GITHUB_STEP_SUMMARY"
+                continue
+                ;;
               CREATE)
                 gh label create "$label" --repo "$GITHUB_REPOSITORY" \
                   --description "E2E failure fingerprint (automation)" --color "5319e7" --force > /dev/null 2>&1 || true
