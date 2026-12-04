@@ -2950,7 +2950,7 @@
       "file": "crates/nession-server/src/server/websocket.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 3468
+      "line": 3518
     },
     {
       "file": "crates/nession-server/tests/integration/agent_address_update_race.rs",
@@ -15970,7 +15970,7 @@
     },
     {
       "file": "crates/nession-server/src/server/websocket.rs",
-      "line": 5012,
+      "line": 5077,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

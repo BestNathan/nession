@@ -2049,6 +2049,7 @@ export class SessionRuntime {
     const opts = {
       cols: resize?.cols,
       rows: resize?.rows,
+      confirmRetirement: trackedEpisode || undefined,
       needsBootstrap: this.requestBootstrapForAttach(),
     };
     // `isReady()` is a check, not a lock: the Server socket can close between

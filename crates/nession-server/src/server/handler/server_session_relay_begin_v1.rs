@@ -48,6 +48,7 @@ impl ConnectionHandler {
                 // own rule is what a caller that says nothing already gets.
                 needs_bootstrap: None,
                 subscription_id: None,
+                confirm_retirement: None,
             });
 
         let session_id = payload.session_id.as_str();

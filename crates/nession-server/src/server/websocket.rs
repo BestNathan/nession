@@ -1080,6 +1080,7 @@ async fn handle_ws_stream(
     // It is logged once below and is what makes a browser's close event
     // correlatable with the Server's own view (#3358 SC-05).
     let mut close_reason = "peer-closed";
+    let mut uncommitted_relay: Option<RelayScope> = None;
 
     // Read and dispatch to completion, and **capture** the outcome rather than
     // returning through the function. Teardown below must run for every way the
@@ -1180,6 +1181,23 @@ async fn handle_ws_stream(
                     return Err(error.into());
                 }
             };
+            if let Some((session, begin)) = uncommitted_relay.as_ref() {
+                if msg.msg_type == RELAY_END_WIRE && relay_scope_matches(&msg, (session, begin)) {
+                    send_relay_end_receipt(&sender, &msg.id, (session, begin)).await?;
+                    uncommitted_relay = None;
+                    continue;
+                }
+            }
+            let tracked_begin = if msg.msg_type == "server.session.relay.begin" {
+                uncommitted_relay = None;
+                if handler.is_authenticated() {
+                    tracked_relay_begin(&msg)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
             let policy = policy_for_wire(&msg.msg_type, &msg.payload);
 
             match policy {
@@ -1271,6 +1289,10 @@ async fn handle_ws_stream(
 
             match action {
                 HandlerAction::Reply(Some(response)) => {
+                    // Every inline begin refusal occurs before sending an Agent attach.
+                    if tracked_begin.is_some() {
+                        uncommitted_relay = tracked_begin;
+                    }
                     // A reply is not droppable, so it waits for room rather than
                     // failing. The only error left is the queue being closed, which
                     // means this connection is over: leave the loop by the normal
@@ -1337,6 +1359,14 @@ async fn handle_ws_stream(
                     // cleanup block below (WS-close path) doesn't double-free.
                     client_registry.unregister(&session_id, &client_id).await;
                     match outcome {
+                        Ok(RelayEnd::Unprepared) if tracked_begin.is_some() => {
+                            uncommitted_relay = tracked_begin;
+                            continue;
+                        }
+                        Ok(RelayEnd::Unprepared) => {
+                            close_reason = "relay-error";
+                            anyhow::bail!("Could not open the Agent connection for the relay");
+                        }
                         Ok(RelayEnd::Ended) => {
                             // Don't break — the WebSocket stays open for dashboard
                             // use.
@@ -1626,6 +1656,8 @@ async fn claim_agent_channel(
 /// connection it ran on (#961).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RelayEnd {
+    /// No Agent connection opened, so this begin cannot have sent an attach.
+    Unprepared,
     /// The relay stopped for an ordinary reason: the client detached or asked
     /// to stop, or the client's own socket ended. The WebSocket stays open for
     /// the connection's other work.
@@ -2159,15 +2191,8 @@ where
         }
     }
 
-    let agent_ws = match agent_ws {
-        Some(ws) => ws,
-        None => {
-            anyhow::bail!(
-                "Could not connect to agent for session '{}': tried {} URL(s)",
-                session_name,
-                agent_ws_urls.len()
-            );
-        }
+    let Some(agent_ws) = agent_ws else {
+        return Ok(RelayEnd::Unprepared);
     };
 
     let (agent_write, agent_read) = agent_ws.split();
@@ -2454,20 +2479,12 @@ where
 
     if let Some(ClientToAgent::Retire { request_id }) = client_outcome {
         if retire_relay_subscription(&mut agent_write, &mut agent_read, session_name).await {
-            let reply = nession_protocol::contracts::session::v1::ClientRelayEndPayload {
-                session_id: dispatch.session_id.to_string(),
-                relay_request_id: Some(relay_request_id.to_string()),
-            };
-            let _ = sender
-                .send_reply(WsFrame::Text(serde_json::to_string(
-                    &ProtocolMessage::new(
-                        RELAY_END_WIRE,
-                        &request_id,
-                        u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or_default(),
-                        reply,
-                    ),
-                )?))
-                .await;
+            let _ = send_relay_end_receipt(
+                &sender,
+                &request_id,
+                (dispatch.session_id, relay_request_id),
+            )
+            .await;
         }
         return Ok(RelayEnd::Ended);
     }
@@ -3101,23 +3118,56 @@ struct RelayDispatch<'a> {
     relay_request_id: &'a str,
 }
 
+type RelayScope = (String, String);
+
+fn tracked_relay_begin(msg: &ProtocolMessage<serde_json::Value>) -> Option<RelayScope> {
+    if msg.payload.get("confirm_retirement")?.as_bool() != Some(true) {
+        return None;
+    }
+    let session = msg.payload.get("session_id")?.as_str()?;
+    Some((session.to_string(), msg.id.clone()))
+}
+
+fn relay_scope_matches(msg: &ProtocolMessage<serde_json::Value>, scope: (&str, &str)) -> bool {
+    msg.payload
+        .get("session_id")
+        .and_then(serde_json::Value::as_str)
+        == Some(scope.0)
+        && msg
+            .payload
+            .get("relay_request_id")
+            .and_then(serde_json::Value::as_str)
+            == Some(scope.1)
+}
+
+async fn send_relay_end_receipt(
+    sender: &WsMessageSender,
+    id: &str,
+    scope: (&str, &str),
+) -> anyhow::Result<()> {
+    let reply = nession_protocol::contracts::session::v1::ClientRelayEndPayload {
+        session_id: scope.0.to_string(),
+        relay_request_id: Some(scope.1.to_string()),
+    };
+    let msg = ProtocolMessage::new(
+        RELAY_END_WIRE,
+        id,
+        u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or_default(),
+        reply,
+    );
+    sender
+        .send_reply(WsFrame::Text(serde_json::to_string(&msg)?))
+        .await?;
+    Ok(())
+}
+
 fn relay_end_outcome(msg: &WsFrame, active: Option<(&str, &str)>) -> Option<ClientToAgent> {
     let request: ProtocolMessage<serde_json::Value> =
         serde_json::from_str(msg.to_text().ok()?).ok()?;
-    let Some(begin_id) = request.payload.get("relay_request_id") else {
+    if request.payload.get("relay_request_id").is_none() {
         return Some(ClientToAgent::ClientRequested);
-    };
-    let (session_id, active_begin_id) = active?;
-    if request
-        .payload
-        .get("session_id")
-        .and_then(serde_json::Value::as_str)
-        != Some(session_id)
-        || begin_id.as_str() != Some(active_begin_id)
-    {
-        return None;
     }
-    Some(ClientToAgent::Retire {
+    relay_scope_matches(&request, active?).then_some(ClientToAgent::Retire {
         request_id: request.id,
     })
 }
@@ -3846,6 +3896,21 @@ mod tests {
 
     fn relay_end(id: &str) -> WsFrame {
         frame(RELAY_END_WIRE, id)
+    }
+
+    #[test]
+    fn a_begin_must_opt_into_preparation_retirement() {
+        let begin =
+            |payload| ProtocolMessage::new("server.session.relay.begin", "begin", 1, payload);
+        let legacy = begin(json!({"session_id": "s1"}));
+        assert_eq!(tracked_relay_begin(&legacy), None);
+        let invalid = begin(json!({"confirm_retirement": true}));
+        assert_eq!(tracked_relay_begin(&invalid), None);
+        let tracked = begin(json!({"session_id": "s1", "confirm_retirement": true}));
+        assert_eq!(
+            tracked_relay_begin(&tracked),
+            Some(("s1".into(), "begin".into()))
+        );
     }
 
     #[test]
@@ -5046,6 +5111,76 @@ mod tests {
         let mut ctx = sc03_context(manager, auth, false).await;
         ctx.allowed_origins = Arc::new(allowed_origins);
         (ctx, dir)
+    }
+
+    #[tokio::test]
+    async fn a_declined_tracked_relay_can_confirm_its_exact_end() {
+        use futures_util::{SinkExt, StreamExt};
+        let (ctx, _dir) = probe_context(Vec::new()).await;
+        let router = http_router(ctx, sc03_slot(), Arc::new(tokio::sync::Semaphore::new(8)));
+        let (base, _server) = sc03_serve_loopback(router).await;
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws{}/ws", &base[4..]))
+            .await
+            .expect("browser connection");
+        let session = "test:unpublished";
+        let steps = [
+            (
+                "server.auth",
+                "auth",
+                json!({"auth_token": SC03_TOKEN}),
+                Some("success"),
+            ),
+            (
+                "server.session.relay.begin",
+                "begin",
+                json!({
+                    "session_id": session, "confirm_retirement": true,
+                }),
+                Some("error"),
+            ),
+            (
+                RELAY_END_WIRE,
+                "stale",
+                json!({"session_id": session, "relay_request_id": "older"}),
+                None,
+            ),
+            (
+                RELAY_END_WIRE,
+                "retire",
+                json!({"session_id": session, "relay_request_id": "begin"}),
+                Some(""),
+            ),
+        ];
+        for (wire, id, payload, reply_status) in steps {
+            let message =
+                serde_json::to_string(&ProtocolMessage::new(wire, id, 1, payload)).unwrap();
+            client
+                .send(tokio_tungstenite::tungstenite::Message::Text(
+                    message.into(),
+                ))
+                .await
+                .unwrap();
+            if let Some(status) = reply_status {
+                let response =
+                    tokio::time::timeout(std::time::Duration::from_secs(2), client.next())
+                        .await
+                        .expect("bounded reply")
+                        .expect("socket stays open")
+                        .expect("valid frame");
+                let envelope: serde_json::Value =
+                    serde_json::from_str(response.to_text().unwrap()).unwrap();
+                assert_eq!(envelope["id"], id);
+                assert_eq!(envelope["msg_type"], wire);
+                if status.is_empty() {
+                    assert_eq!(
+                        envelope["payload"],
+                        json!({"session_id": session, "relay_request_id": "begin"})
+                    );
+                } else {
+                    assert_eq!(envelope["payload"]["status"], status);
+                }
+            }
+        }
     }
 
     #[tokio::test]

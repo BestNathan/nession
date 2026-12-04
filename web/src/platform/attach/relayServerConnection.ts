@@ -22,6 +22,7 @@ export interface RelayBeginOptions {
    * own rule for a client that says nothing.
    */
   needsBootstrap?: boolean;
+  confirmRetirement?: boolean;
 }
 
 /**

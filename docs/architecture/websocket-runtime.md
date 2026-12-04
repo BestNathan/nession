@@ -392,9 +392,12 @@ If a commit times out, the browser fences another commit across runtime
 disposal and reselection until retirement is proven. P2P uses the correlated
 detach reply on its original socket. Scoped `server.session.relay.end` carries
 the Session and original begin ID and replies only after detach on the same
-Relay→Agent socket. Mismatched scope cannot end the current relay. If the
-original peer cannot confirm retirement, the runtime reports failure and
-keeps the fence. Older one-way Relay shutdown retains its compatibility path.
+Relay→Agent socket. A tracked begin signals `confirm_retirement`. If the
+Server refused that begin before dispatch or could not open an Agent socket,
+it can answer the matching end on the same browser connection using its
+record that no Agent attach was sent. Mismatched scope cannot end the current
+relay. If the original peer cannot confirm retirement, the runtime reports
+failure and keeps the fence. Older begins retain their existing recovery path.
 
 ## 8. Observability
 

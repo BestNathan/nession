@@ -418,6 +418,9 @@ export class TerminalServerPlugin implements TransportPlugin, TerminalServerApi 
     if (opts?.needsBootstrap !== undefined) {
       payload.needs_bootstrap = opts.needsBootstrap;
     }
+    if (opts?.confirmRetirement) {
+      payload.confirm_retirement = true;
+    }
     return payload;
   }
 

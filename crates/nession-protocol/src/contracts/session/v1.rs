@@ -1022,6 +1022,9 @@ pub struct ClientRelayBeginPayload {
     /// legacy identity rule as [`ClientAttachPayload::subscription_id`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subscription_id: Option<String>,
+    /// Keep the Server connection available for a scoped end receipt if this begin never reaches the Agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_retirement: Option<bool>,
 }
 
 fn default_cols() -> u16 {
