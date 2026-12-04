@@ -91,11 +91,12 @@ function areaOf(diagnosis) {
 // V1 diagnoses carry hypotheses, not verified causes. Derive the visible
 // symptom only from authenticated request fields, never from model prose.
 const OBSERVED_KIND = Object.freeze({
-  assertion_failed: 'assertion failed',
-  test_timeout: 'test timed out',
-  harness_error: 'test harness error',
-  environment_error: 'test environment error',
+  assertion_failed: { symptom: 'assertion failed', label: 'e2e-failure:assertion' },
+  test_timeout: { symptom: 'test timed out', label: 'e2e-failure:timeout' },
+  harness_error: { symptom: 'test harness error', label: 'e2e-failure:reporting' },
+  environment_error: { symptom: 'test environment error', label: 'e2e-failure:setup' },
 });
+const UNKNOWN_OBSERVED_KIND = Object.freeze({ symptom: 'failure observed', label: 'e2e-failure:unknown' });
 const VISUAL_SURFACE = Object.freeze({
   'fixture-visual': 'Web Visual Fixture',
   'fixture-visual-web-compact': 'Web Compact Fixture',
@@ -106,8 +107,9 @@ const VISUAL_SURFACE = Object.freeze({
 
 function observedFailure(request, testIds) {
   const tests = request.failed_tests.filter((item) => testIds.includes(item.id));
-  const kinds = [...new Set(tests.map((item) => Object.hasOwn(OBSERVED_KIND, item.kind) ? OBSERVED_KIND[item.kind] : 'failure observed'))];
-  const symptom = kinds.length === 0 ? 'failure observed' : kinds.length === 1 ? kinds[0] : 'multiple failures observed';
+  const kinds = [...new Set(tests.map((item) => Object.hasOwn(OBSERVED_KIND, item.kind) ? OBSERVED_KIND[item.kind] : UNKNOWN_OBSERVED_KIND))];
+  const symptom = kinds.length === 0 ? UNKNOWN_OBSERVED_KIND.symptom : kinds.length === 1 ? kinds[0].symptom : 'multiple failures observed';
+  const failureLabel = kinds.length === 1 ? kinds[0].label : UNKNOWN_OBSERVED_KIND.label;
   const single = testIds.length === 1 ? testIds[0] : null;
   const surface = single ? (Object.hasOwn(VISUAL_SURFACE, single) ? VISUAL_SURFACE[single] : 'E2E ' + single) : 'E2E' + (testIds.length ? ' ' + testIds.slice(0, 3).join(', ') : '');
   // Only a bounded source frame in a host-supplied signature is eligible.
@@ -121,7 +123,7 @@ function observedFailure(request, testIds) {
   const frame = frames.size === 1 ? [...frames][0] : null;
   const title = ('Bug: ' + surface + ' — ' + symptom + (frame ? ' at ' + frame : '') +
     '; investigation needed').slice(0, 240);
-  return { title, symptom, frame, surface };
+  return { title, symptom, frame, surface, failureLabel };
 }
 
 function summaryText(value) {
@@ -280,7 +282,8 @@ export function bugDraft({ bound }) {
   const issue = {
     title, body,
     // Keep the legacy lookup label until both trusted consumers migrate (#4995).
-    labels: ['bug', areaOf(diagnosis), 'e2e', fingerprintLabel(diagnosis.fingerprint), 'verification:scoped'],
+    labels: ['bug', areaOf(diagnosis), 'source:e2e', observed.failureLabel, 'cause:unknown',
+      'triage:needs-evidence', fingerprintLabel(diagnosis.fingerprint), 'verification:scoped'],
     createdAt: new Date().toISOString(),
   };
   const audit = auditIssue(issue);
@@ -388,7 +391,12 @@ function selfTest() {
   const draft = bugDraft({ bound });
   assert.equal(draft.labels.includes('bug'), true);
   assert.equal(draft.labels.includes('web'), true);
-  assert.ok(draft.labels.includes('e2e'));
+  assert.ok(draft.labels.includes('source:e2e'));
+  assert.ok(draft.labels.includes('cause:unknown'));
+  assert.ok(draft.labels.includes('triage:needs-evidence'));
+  assert.ok(draft.labels.includes('e2e-failure:assertion'));
+  assert.equal(observedFailure({ failed_tests: [{ id: 'terminal-attach', kind: 'test_timeout' }] }, ['terminal-attach']).failureLabel, 'e2e-failure:timeout');
+  assert.equal(observedFailure({ failed_tests: [{ id: 'terminal-attach', kind: 'constructor' }] }, ['terminal-attach']).failureLabel, 'e2e-failure:unknown');
   assert.ok(draft.labels.includes(fingerprintLabel(diagnosis.fingerprint)), 'legacy lookup retained');
   assert.equal(draft.title, 'Bug: E2E terminal-attach — assertion failed at Terminal.spec.ts:42; investigation needed');
   assert.match(draft.body, /Cause: \*\*unknown \/ not verified\*\*/);
