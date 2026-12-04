@@ -35,10 +35,11 @@ GATE_INPUTS=(
   'scripts/install.sh'
   'deploy/entrypoint-agent.sh'
 )
-GATE_REQUIRES=('cargo' 'git' 'node' 'tmux')
+GATE_REQUIRES=('cargo' 'curl' 'git' 'node' 'tmux')
 
 gate_check() {
   gate_require_command cargo "Install the repository Rust toolchain and rerun the gate." || return $?
+  gate_require_command curl "Install curl for the installer integration tests." || return $?
   gate_require_command node "Install Node.js; the canonical test route selects targets from workspace metadata." || return $?
   gate_require_command tmux "Install tmux; the test harness requires isolated tmux sessions." || return $?
   gate_require_path "./scripts/rust-test-route.mjs" "Restore scripts/rust-test-route.mjs." || return $?
