@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 47314478063,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "fix/4961-staging-convergence",
+    "target_sha": "596caf8415ac0d3595c2c7abac9ed9fbdbc87399",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/47314478063",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "a12157c047c1fed6bef127686ba8d4e8e781552231802a18606d60a2f2646beb"
+  },
+  "record": "runs/2026-12-04/47314478063-1/scenario/terminal-attach-resume-2.json",
+  "execution_id": "1007a9c37673566e2f01b2b2a127011950a04b54e8d20f9bd91ecbfbae2debae"
+}
