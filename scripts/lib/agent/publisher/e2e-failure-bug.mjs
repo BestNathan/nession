@@ -149,7 +149,7 @@ function impactOf(diagnosis) {
   }
 }
 
-export function bugDraft({ bound }) {
+export function bugDraft({ bound, currentFailure = null }) {
   const { diagnosis, request, analysis_run: run, analysis_id: analysisId } = bound;
   const testIds = diagnosis.failed_test_ids;
   const observed = observedFailure(request, testIds);
@@ -181,7 +181,8 @@ export function bugDraft({ bound }) {
     '**Failure summary:** ' + observed.surface + ' — ' + observed.symptom + (observed.frame ? ' at ' + observed.frame : '') + '.',
     '',
     '- Cause: **unknown / not verified**; see the bounded hypothesis below.',
-    '- Current relevance: **unverified**; compare with a current source-aligned replay or equivalent authenticated evidence.',
+    currentFailure ? '- Current relevance: **reproduced-current**; [matching failure receipt](https://github.com/' + REPO + '/actions/runs/' + currentFailure.run_id + '/attempts/' + currentFailure.run_attempt + ') at `' + currentFailure.target_sha + '`.' :
+      '- Current relevance: **unverified**; compare with a current source-aligned replay or equivalent authenticated evidence.',
     '- Analysis-reported expected: ' + summaryText(diagnosis.expected),
     '- Analysis-reported actual: ' + summaryText(diagnosis.actual),
     '- Next action: obtain the exact assertion/error output, inspect evidence and verify current relevance before choosing a fix.',
@@ -370,7 +371,7 @@ export function existingBugDecision({ issues, fingerprint, analysisId, boundIssu
   return { action: 'PROCEED', prior_bug_issue: matches[0].number };
 }
 
-export function recurrenceComment({ bound }) {
+export function recurrenceComment({ bound, currentFailure = null }) {
   const { diagnosis, request, analysis_run: run, analysis_id: analysisId } = bound;
   return [
     analysisMarker(analysisId),
@@ -383,7 +384,10 @@ export function recurrenceComment({ bound }) {
     '- Analysis run: `' + run.id + '/' + run.attempt + '`' + (run.url ? ' (' + run.url + ')' : ''),
     '- Fingerprint epoch: ' + bound.epoch + ' (`' + diagnosis.fingerprint + '`)',
     '',
-    'This observation was attached to the existing Bug; no additional analysis Agent was invoked for the same unresolved fingerprint.',
+    currentFailure ? 'Current failure: [matching receipt](https://github.com/' + REPO + '/actions/runs/' + currentFailure.run_id + '/attempts/' + currentFailure.run_attempt + ') at `' + currentFailure.target_sha + '`.' :
+      'Current relevance is unverified; this is historical evidence, not proof of a current defect.',
+    '',
+    'This observation was attached to the existing Bug; no additional analysis Agent was invoked by the publisher for the same unresolved fingerprint.',
   ].join('\n');
 }
 
