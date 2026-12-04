@@ -1133,7 +1133,7 @@ export async function collectTargetPushE2eRuns(repo,sha,request=githubGet) {
 }
 
 // #4253: GitHub read transport failures are evidence-unavailable, never
-// acceptance failures or implicit Passes. Retry only network/timeout errors
+// acceptance failures or implicit Passes. Retry transport and temporary gateway errors
 // with a hard bound; expose a safe API path and cause code, never credentials.
 // The same owner handles Job-log redirects and ordinary JSON API reads.
 export async function authenticatedGithubRead(apiPath,{
@@ -1158,6 +1158,11 @@ export async function authenticatedGithubRead(apiPath,{
         signal:AbortSignal.timeout(20000),
       });
       if(!response.ok){
+        if(attempt<3 && [502,503,504].includes(response.status)){
+          await response.body?.cancel();
+          await sleep(250*attempt);
+          continue;
+        }
         throw Error('GitHub API '+response.status+' for '+apiPath);
       }
       if(format==='json')return await response.json();
@@ -1212,6 +1217,25 @@ export async function selfTestAuthenticatedGithubRead(){
   await assert.rejects(authenticatedGithubRead(apiPath,{
     ...options,fetcher:async()=>{calls++;
       return {ok:false,status:403};}}),/GitHub API 403/);
+  assert.equal(calls,1);
+  const requested=[];
+  const pauses=[];
+  const recovered=await authenticatedGithubRead(apiPath,{
+    ...options,sleep:async ms=>{pauses.push(ms);},
+    fetcher:async url=>{
+      requested.push(url);
+      return requested.length===3 ? response : {ok:false,status:requested.length===1?502:503};
+    }});
+  assert.deepEqual(recovered,{verified:true});
+  assert.deepEqual(requested,Array(3).fill('https://api.github.com'+apiPath));
+  assert.deepEqual(pauses,[250,500]);
+  calls=0;
+  await assert.rejects(authenticatedGithubRead(apiPath,{
+    ...options,fetcher:async()=>{calls++;return {ok:false,status:504};}}),/GitHub API 504/);
+  assert.equal(calls,3);
+  calls=0;
+  await assert.rejects(authenticatedGithubRead(apiPath,{
+    ...options,fetcher:async()=>{calls++;return {ok:true,json:async()=>JSON.parse('invalid')};}}),SyntaxError);
   assert.equal(calls,1);
   await assert.rejects(authenticatedGithubRead('/repos/attacker/fork/issues/1',
     options),/outside canonical repository/);
