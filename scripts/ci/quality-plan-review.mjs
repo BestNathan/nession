@@ -6,12 +6,13 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {digest,repositoryGit} from '../../gates/lib/impact.mjs';
 import {inspectBundle} from './quality-plan-bundle.mjs';
-import {bootstrapRegistry} from './quality-policy-registry.mjs';
+import {appendPolicyTransition,bootstrapRegistry,readProtectedRegistry} from './quality-policy-registry.mjs';
 import {createTrustedReadContext,readAttemptJobs} from '../evidence/reader.mjs';
-import {authenticatePolicy,completedStep,only,successfulJob} from '../evidence/quality-attempt.mjs';
-import {readQualityArtifact} from '../evidence/quality-history.mjs';
+import {authenticatePolicy,completedStep,only,successfulJob,workflowSources} from '../evidence/quality-attempt.mjs';
+import {readQualityArtifact,verifyHistoricalSource} from '../evidence/quality-history.mjs';
 import {verifyJobArtifact} from './quality-impact-receipts.mjs';
-import {verifyCompletedAttempt} from './quality-atomic-receipts.mjs';
+import {verifyCompletedAttempt,verifyInlineEvidence} from './quality-atomic-receipts.mjs';
+import {workflow} from './quality-impact.mjs';
 import {verifyQualificationJobs} from './quality-plan-qualification.mjs';
 
 const repo='BestNathan/nession';
@@ -33,6 +34,19 @@ export function reviewRequest(raw) {
     assert.equal(raw.workloadExecution,true,'workloadExecution must be true');
     assert.match(raw.plannerExerciseDigest,seal,'workload execution needs a planner exercise');
     fields.push('workloadExecution');
+  }
+  if (Object.hasOwn(raw,'inlineQuality')) {
+    assert.equal(raw.workloadExecution,true,'inline Quality needs hosted Gate execution');
+    assert.ok(raw.inlineQuality && typeof raw.inlineQuality==='object','invalid inline Quality locator');
+    const inlineFields = ['attempt','run'];
+    if (Object.hasOwn(raw.inlineQuality,'pr')) {
+      assert.match(raw.inlineQuality.pr,id,'invalid inline Quality PR number');
+      inlineFields.push('pr');
+    }
+    assert.deepEqual(Object.keys(raw.inlineQuality).sort(),inlineFields.sort(),'invalid inline Quality locator');
+    assert.match(raw.inlineQuality.run,id,'invalid inline Quality run');
+    assert.match(raw.inlineQuality.attempt,id,'invalid inline Quality attempt');
+    fields.push('inlineQuality');
   }
   assert.deepEqual(Object.keys(raw).sort(),[...fields].sort(),'incomplete review request');
   assert.ok(['activate','recover','rollback'].includes(raw.operation),'unknown transaction');
@@ -56,6 +70,61 @@ export function ownerDispatch(envelope,event,repository) {
   assert.equal(event.sender.id,repository.owner.id);
   assert.equal(event.repository.id,repository.id);
   return repository.owner.id;
+}
+
+export async function readInlineQuality(qualification,locator,get,readArtifact=readQualityArtifact) {
+  const {run:runId,attempt}=locator;
+  assert.match(runId,id,'invalid inline Quality run');
+  assert.match(attempt,id,'invalid inline Quality attempt');
+  const {source:head,base}=qualification;
+  assert.match(head,sha);
+  assert.match(base,sha);
+  const required = qualification.inline.filter(obligation=>obligation.decision==='required');
+  const api = resource=>get('/repos/'+repo+'/'+resource);
+  const route = 'actions/runs/'+runId+'/attempts/'+attempt;
+  const run = await api(route);
+  assert.equal(run.path,workflow,'foreign inline Quality workflow');
+  assert.equal(run.repository?.full_name,repo);
+  assert.equal(run.head_repository?.full_name,repo);
+  assert.equal(String(run.id),runId);
+  assert.equal(String(run.run_attempt),attempt);
+  assert.equal(run.head_sha,head,'inline Quality source differs from qualification');
+  let sources;
+  if (run.event==='push') {
+    assert.equal(locator.pr,undefined,'a main push cannot name a PR');
+    sources = workflowSources(run);
+    const [commit,lineage] = await Promise.all([
+      api('git/commits/'+head),api('compare/'+head+'...main?per_page=1'),
+    ]);
+    assert.equal(lineage.merge_base_commit?.sha,head,'inline Quality source is outside protected main');
+    assert.equal(commit.sha,head);
+    assert.equal(commit.parents[0]?.sha,base,'inline Quality base differs from qualification');
+  } else if (run.event==='pull_request' && locator.pr) {
+    assert.match(locator.pr,id,'invalid inline Quality PR number');
+    const pr = await api('pulls/'+locator.pr);
+    assert.equal(pr.merged,true,'inline Quality fallback requires a merged PR');
+    const merge = await api('git/commits/'+pr.merge_commit_sha);
+    verifyHistoricalSource({prNumber:Number(locator.pr),head,base},repo,pr,run,merge,{allowFailedAttempt:true});
+    const lineage = await api('compare/'+merge.sha+'...main?per_page=1');
+    assert.equal(lineage.merge_base_commit?.sha,merge.sha,'inline Quality PR merge is outside protected main');
+    sources = [head,base,merge.sha];
+  } else {
+    sources = workflowSources(run);
+    const pr=only(run.pull_requests.filter(item=>item.head?.sha===head),'inline Quality PR');
+    assert.equal(pr.base.ref,'main','inline Quality did not target main');
+    const lineage=await api('compare/'+sources[1]+'...'+head+'?per_page=1');
+    assert.equal(lineage.merge_base_commit?.sha,base,'inline Quality base differs from qualification');
+  }
+  const [{jobs},artifacts]=await Promise.all([
+    readAttemptJobs(api,route+'/jobs?per_page=100'),api('actions/runs/'+runId+'/artifacts?per_page=100'),
+  ]);
+  const scope=only(jobs.filter(job=>job.name==='scope'),'inline Quality scope');
+  successfulJob(scope,run);
+  const artifact=verifyJobArtifact(artifacts,'quality-impact-'+runId+'-'+attempt,scope,run,{head});
+  const report=await readArtifact(artifact,'quality-impact.json');
+  const expected={repo,event:run.event,head,base,runId,attempt,policySha:report.policySha,reportDigest:report.reportDigest};
+  await authenticatePolicy(expected,sources,(_,resource)=>api(resource));
+  return verifyInlineEvidence({report,expected,run,jobs,artifacts},required);
 }
 
 export async function reviewedPreflight(request,get,readArtifact) {
@@ -116,13 +185,14 @@ export async function reviewedPreflight(request,get,readArtifact) {
     assert.equal(payload.registryCommit,request.registryCommit ?? null);
     proof.plannerExercise = {artifact:exercise.id,artifactDigest:exercise.digest,qualificationDigest};
     if (request.workloadExecution) proof.workload = verifyQualificationJobs(observed,run,jobs);
+    if (request.inlineQuality) proof.inline = await readInlineQuality(payload,request.inlineQuality,get,readArtifact);
   }
   return proof;
 }
 
 // Read a review from GitHub using the caller's independently selected request.
 // A review can be evidence for a later transaction only in this exact scope.
-export async function readOwnerReview(runId,expected,get,readArtifact=readQualityArtifact) {
+async function readOwnerReviewEvidence(runId,expected,get,readArtifact) {
   assert.match(runId,id,'expected review run ID');
   const request=reviewRequest(expected);
   const prefix='/repos/'+repo;
@@ -156,7 +226,57 @@ export async function readOwnerReview(runId,expected,get,readArtifact=readQualit
   const reviewDigest=digest(payload);
   assert.deepEqual(record,{...payload,reviewDigest},'owner review does not bind the expected transaction');
   completedStep(job,'Record owner review ['+reviewDigest+']');
-  return {run:run.id,attempt:1,job:job.id,artifact:artifact.id,artifactDigest:artifact.digest,reviewDigest,completedAt:job.completed_at};
+  return {proof,review:{run:run.id,attempt:1,job:job.id,artifact:artifact.id,
+    artifactDigest:artifact.digest,reviewDigest,completedAt:job.completed_at}};
+}
+
+export async function readOwnerReview(runId,expected,get,readArtifact=readQualityArtifact) {
+  return (await readOwnerReviewEvidence(runId,expected,get,readArtifact)).review;
+}
+
+export function registryTransitionRecord(registry,request,approval,qualification) {
+  assert.equal(registry.registryCommit,request.registryCommit,'stale registry revision');
+  assert.equal(registry.active.revision,request.active,'stale active policy');
+  const {workload,inline} = qualification;
+  assert.ok(workload && request.workloadExecution,'missing hosted Gate execution');
+  assert.ok(inline && request.inlineQuality,'missing inline Quality evidence');
+  assert.equal(workload.qualificationDigest,request.plannerExerciseDigest,'different qualification digest');
+  assert.equal(workload.source,request.source,'workload evidence belongs to a different source');
+  assert.equal(inline.source,request.source,'inline Quality evidence belongs to a different source');
+  assert.equal(String(inline.run),request.inlineQuality.run);
+  assert.equal(String(inline.attempt),request.inlineQuality.attempt);
+  assert.deepEqual(inline.obligations.map(item=>item.id).sort(),[...workload.inlineRequired].sort(),
+    'incomplete inline obligations');
+  const scoped = {operation:request.operation,expectedActive:registry.active,
+    policy:{revision:request.policy,manifest:request.manifest},source:request.source,
+    control:request.control,registryCommit:request.registryCommit};
+  return {
+    review:{request:scoped,digest:approval.reviewDigest,receipt:approval},
+    qualification:{request:scoped,digest:digest(qualification),receipt:qualification},
+  };
+}
+
+// Prepare an append-only transition locally so a separate authorized writer
+// can publish the exact commit with a normal fast-forward update.
+export async function prepareRegistryTransition(root,bootstrap,reviewRunId,expected,get,readArtifact=readQualityArtifact) {
+  const request = reviewRequest(expected);
+  assert.match(request.registryCommit,sha,'missing registry commit');
+  assert.equal(request.workloadExecution,true,'missing hosted Gate execution');
+  assert.ok(request.inlineQuality,'missing inline Quality evidence');
+  const bare = repositoryGit(root,['rev-parse','--is-bare-repository']).toString('utf8').trim();
+  assert.equal(bare,'true','prepare the registry transition in a separate bare repository');
+  const api = resource=>get('/repos/'+repo+'/'+resource);
+  const {proof,review} = await readOwnerReviewEvidence(reviewRunId,request,get,readArtifact);
+  const [branch,main] = await Promise.all([
+    api('branches/quality-policy-state'),api('git/ref/heads/main'),
+  ]);
+  assert.equal(main.object?.sha,request.control,'protected main moved since the owner review');
+  const registry = readProtectedRegistry(root,bootstrap,branch);
+  const evidence = registryTransitionRecord(registry,request,review,proof);
+  assert.equal(inspectBundle(root,request.policy).manifestDigest,request.manifest,'proposed policy manifest mismatch');
+  const {commit,active,lastKnownGood,healthy} = appendPolicyTransition(root,bootstrap,registry.registryCommit,evidence);
+  return {operation:request.operation,previous:registry.registryCommit,commit,active,lastKnownGood,healthy,
+    reviewDigest:evidence.review.digest,qualificationDigest:evidence.qualification.digest};
 }
 
 // The current main-merge activation must carry the reviewed tree, even if
@@ -279,6 +399,12 @@ if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta
     assert.equal(process.argv.length,7,'usage: prepare-registry-bootstrap BARE_ROOT MAIN_SHA QUALITY_RUN_ID ATTEMPT');
     const [, , , root, head, runId, attempt] = process.argv;
     console.log(JSON.stringify(await prepareRegistryBootstrap(root,{head,runId,attempt},get)));
+  } else if (process.argv[2]==='prepare-registry-transition') {
+    assert.equal(process.argv.length,7,
+      'usage: prepare-registry-transition BARE_ROOT BOOTSTRAP_SHA OWNER_REVIEW_RUN EXPECTED_REQUEST.json');
+    const [, , , root, bootstrap, reviewRun, file] = process.argv;
+    const expected=JSON.parse(fs.readFileSync(file,'utf8'));
+    console.log(JSON.stringify(await prepareRegistryTransition(root,bootstrap,reviewRun,expected,get)));
   } else if (process.argv[2]==='read-activation') {
     assert.equal(process.argv.length,8,'usage: read-activation REVIEW_RUN_ID EXPECTED_REQUEST.json PR_NUMBER QUALITY_RUN_ID ATTEMPT');
     const [, , , reviewRunId, file, prNumber, runId, attempt] = process.argv;

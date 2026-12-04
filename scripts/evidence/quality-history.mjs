@@ -29,7 +29,7 @@ export function readQualityArtifact(artifact,filename) {
   }
 }
 
-export function verifyHistoricalSource({prNumber,head,base},repository,pr,run,merge) {
+export function verifyHistoricalSource({prNumber,head,base},repository,pr,run,merge,{allowFailedAttempt=false}={}) {
   assert.equal(pr.number,prNumber);
   assert.equal(pr.base.repo.full_name,repository);
   assert.equal(pr.head.repo.full_name,repository);
@@ -38,7 +38,8 @@ export function verifyHistoricalSource({prNumber,head,base},repository,pr,run,me
   assert.equal(pr.head.sha,head);
   assert.equal(run.head_repository?.full_name,repository);
   assert.equal(run.head_branch,pr.head.ref);
-  assert.equal(run.conclusion,'success');
+  assert.ok(run.conclusion==='success' || (allowFailedAttempt && run.conclusion==='failure'),
+    'historical Quality attempt did not succeed');
   assert.equal(merge.sha,pr.merge_commit_sha);
   assert.deepEqual(merge.parents.map(parent=>parent.sha),[base,head]);
   assert.ok(Array.isArray(run.pull_requests),'missing GitHub association field');

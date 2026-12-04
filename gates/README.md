@@ -309,3 +309,23 @@ This receipt proves execution of the planned Gate matrix. Record separate
 exact-source evidence for required inline checks such as native macOS and
 the Web artifact lane. The workload's GitHub jobs do not publish ordinary
 PR check contexts.
+
+Set `inlineQuality` in the review request to bind the supplemental ordinary
+Quality attempt. Its `run` and `attempt` fields are strings. For an already
+merged PR, add its number as a string in `pr` if the Actions run no longer lists
+the PR. The reader checks the exact source and diff base, the protected
+producer files, and each required successful job step and artifact.
+An unrelated ordinary Gate failure leaves the successful inline receipts
+available for independent qualification.
+
+After the owner review, prepare a transition in the bare checkout containing
+the protected registry history and reviewed policy objects.
+
+```sh
+node scripts/ci/quality-plan-review.mjs prepare-registry-transition \
+  "$BARE_REPO" "$REGISTRY_BOOTSTRAP" "$OWNER_REVIEW_RUN" "$EXACT_REQUEST"
+```
+
+The command rechecks the owner review, protected main, required execution
+and registry parent before creating the local commit. A scoped writer must
+publish that commit as a fast-forward.

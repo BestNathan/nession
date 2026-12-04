@@ -16,7 +16,7 @@ const sha = /^[a-f0-9]{40}$/;
 const gitHubId = /^[1-9]\d*$/;
 const gateId = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
-export function verifyMatrix({report, expected, run, jobs}) {
+function verifyPlanIdentity({report, expected, run, jobs}) {
   assert.equal(report.schemaVersion, 1);
   assert.equal(report.enforcement, 'atomic');
   const {reportDigest, ...payload} = report;
@@ -36,6 +36,16 @@ export function verifyMatrix({report, expected, run, jobs}) {
   assert.equal(run.head_sha, report.head);
   assert.equal(String(run.id), report.runId);
   assert.equal(String(run.run_attempt), report.attempt);
+  const scope = only(jobs.filter(j => j.name === 'scope'), 'scope job');
+  successfulJob(scope, run);
+  completedStep(scope, 'Plan exact-source Quality Gates and producers');
+  completedStep(scope, 'Preserve exact-source Quality plan ['+reportDigest+']');
+  return scope;
+}
+
+export function verifyMatrix({report, expected, run, jobs}) {
+  verifyPlanIdentity({report,expected,run,jobs});
+  const {reportDigest} = report;
   assert.ok(['in_progress','completed'].includes(run.status), 'invalid attempt lifecycle');
   if (run.status === 'completed') assert.equal(run.conclusion, 'success', 'Quality attempt did not succeed');
   assert.equal(new Set(jobs.map(j => j.id)).size, jobs.length, 'duplicate GitHub job ID');
@@ -48,11 +58,6 @@ export function verifyMatrix({report, expected, run, jobs}) {
         'Gate executed outside its planned job');
     }
   }
-
-  const scope = only(jobs.filter(j => j.name === 'scope'), 'scope job');
-  successfulJob(scope, run);
-  completedStep(scope, 'Plan exact-source Quality Gates and producers');
-  completedStep(scope, `Preserve exact-source Quality plan [${reportDigest}]`);
 
   assert.ok(Array.isArray(report.selectedIds) && report.selectedIds.every(id => gateId.test(id)), 'invalid planned Gate');
   const selected = [...report.selectedIds].sort();
@@ -95,6 +100,43 @@ export function verifyMatrix({report, expected, run, jobs}) {
     selectedCount:selected.length,executedCount:executedIds.length,executedIds,jobs:records};
 }
 
+function verifyRequiredInline(obligation,job,run,verifyArtifact,artifactNames) {
+  successfulJob(job,run);
+  for (const step of obligation.steps) completedStep(job,step);
+  const artifact = artifactNames[obligation.id];
+  if (artifact) verifyArtifact(artifact,job);
+}
+
+// A protected ordinary attempt may have a failed aggregate even when one of its
+// own positive inline producers succeeded. Its receipts supplement an
+// independent Gate qualification on the same source and diff.
+export function verifyInlineEvidence(input,required) {
+  const {report,expected,run,jobs,artifacts} = input;
+  assert.ok(run.status==='completed' && ['success','failure'].includes(run.conclusion),
+    'inline evidence needs a completed execution');
+  const scope = verifyPlanIdentity(input);
+  completedStep(scope,'Bind protected Quality policy ['+expected.policySha+']');
+  assert.equal(new Set(jobs.map(job=>job.id)).size,jobs.length,'duplicate GitHub job ID');
+  const proof = [];
+  const verifyArtifact = (name,job) => {
+    const item = verifyJobArtifact(artifacts,name,job,run,report);
+    proof.push({id:item.id,name:item.name,digest:item.digest,jobId:job.id});
+  };
+  verifyArtifact('quality-impact-'+report.runId+'-'+report.attempt,scope);
+  const artifactNames = qualityArtifactNames(report);
+  assert.equal(new Set(required.map(item=>item.id)).size,required.length,'duplicate inline obligation');
+  const obligations = required.map(obligation => {
+    assert.equal(obligation.decision,'required');
+    const actual = only(report.inline.filter(item=>item.id===obligation.id),'inline obligation '+obligation.id);
+    assert.deepEqual(actual,obligation,'ordinary inline evidence does not match '+obligation.id);
+    const job = only(jobs.filter(item=>item.name===obligation.job),obligation.job);
+    verifyRequiredInline(obligation,job,run,verifyArtifact,artifactNames);
+    return {id:obligation.id,job:job.id,steps:obligation.steps};
+  });
+  return {run:run.id,attempt:run.run_attempt,source:expected.head,base:expected.base,
+    policy:expected.policySha,planDigest:expected.reportDigest,obligations,artifacts:proof};
+}
+
 // Offline SC/readback also verifies the final aggregate and downstream inline
 // producers. Their jobs cannot yet have completed when the in-run matrix guard runs.
 export function verifyCompletedAttempt({report, expected, run, jobs, artifacts}) {
@@ -114,9 +156,7 @@ export function verifyCompletedAttempt({report, expected, run, jobs, artifacts})
   for (const obligation of report.inline) {
     const job = jobFor(obligation.job);
     if (obligation.decision === 'required') {
-      successfulJob(job,run);
-      for (const step of obligation.steps) completedStep(job,step);
-      if (names[obligation.id]) verifyArtifact(names[obligation.id],job);
+      verifyRequiredInline(obligation,job,run,verifyArtifact,names);
     } else {
       assert.equal(obligation.decision, 'not_applicable');
       if (job.conclusion === 'skipped') continue;
