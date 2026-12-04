@@ -106,10 +106,10 @@ const VISUAL_SURFACE = Object.freeze({
 
 function observedFailure(request, testIds) {
   const tests = request.failed_tests.filter((item) => testIds.includes(item.id));
-  const kinds = [...new Set(tests.map((item) => OBSERVED_KIND[item.kind] ?? 'failure observed'))];
-  const symptom = kinds.length === 1 ? kinds[0] : 'multiple failures observed';
+  const kinds = [...new Set(tests.map((item) => Object.hasOwn(OBSERVED_KIND, item.kind) ? OBSERVED_KIND[item.kind] : 'failure observed'))];
+  const symptom = kinds.length === 0 ? 'failure observed' : kinds.length === 1 ? kinds[0] : 'multiple failures observed';
   const single = testIds.length === 1 ? testIds[0] : null;
-  const surface = single ? (VISUAL_SURFACE[single] ?? 'E2E ' + single) : 'E2E ' + testIds.slice(0, 3).join(', ');
+  const surface = single ? (Object.hasOwn(VISUAL_SURFACE, single) ? VISUAL_SURFACE[single] : 'E2E ' + single) : 'E2E' + (testIds.length ? ' ' + testIds.slice(0, 3).join(', ') : '');
   // Only a bounded source frame in a host-supplied signature is eligible.
   // A visual spec can contain functional assertions or capture failures.
   const frames = new Set();
