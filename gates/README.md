@@ -339,6 +339,17 @@ only that App can create or update it, and enforce deletion, non-fast-forward
 and linear-history rules without a writer bypass. The workflow records the
 published commit and its reviewed predecessor in the publication artifact.
 
+Read back that publication from GitHub with the exact expected owner request.
+
+```sh
+node scripts/ci/quality-plan-review.mjs read-registry-publication-receipt \
+  "$PUBLICATION_RUN" "$ATTEMPT" "$OWNER_REVIEW_RUN" "$PUBLISHED_SHA" "$EXACT_REQUEST"
+```
+
+The reader verifies the protected writer attempt and artifact against the
+immutable Git registry entry and its owner review. A separate Quality health
+observation is still required after publication.
+
 Set `QUALITY_POLICY_REGISTRY_BOOTSTRAP` to the reviewed bootstrap commit and
 enable `QUALITY_POLICY_REGISTRY_PUBLISH_ENABLED` after ordinary CI admission
 and repository-side writer enforcement are verified.

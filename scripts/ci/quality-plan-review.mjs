@@ -1,12 +1,13 @@
 // Protected-main owner review of a proposed policy. This records the exact
 // authorization scope. Activation separately needs execution and CAS evidence.
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {digest,repositoryGit} from '../../gates/lib/impact.mjs';
 import {inspectBundle} from './quality-plan-bundle.mjs';
-import {appendPolicyTransition,bootstrapRegistry,readProtectedRegistry} from './quality-policy-registry.mjs';
+import {appendPolicyTransition,bootstrapRegistry,readProtectedRegistry,registryRef} from './quality-policy-registry.mjs';
 import {createTrustedReadContext,readAttemptJobs} from '../evidence/reader.mjs';
 import {authenticatePolicy,completedStep,only,successfulJob,workflowSources} from '../evidence/quality-attempt.mjs';
 import {readQualityArtifact,verifyHistoricalSource} from '../evidence/quality-history.mjs';
@@ -301,6 +302,91 @@ export async function prepareRegistryTransition(root,bootstrap,reviewRunId,expec
     reviewDigest:evidence.review.digest,qualificationDigest:evidence.qualification.digest};
 }
 
+export function verifyRegistryPublicationRecord({gitCommit,record,publication,request,approval,proof}) {
+  assert.equal(publication.ref,registryRef,'unexpected published registry ref');
+  assert.equal(publication.commit,gitCommit.sha,'published commit differs from GitHub');
+  assert.equal(publication.previous,request.registryCommit,'publication does not bind registry parent');
+  assert.deepEqual(gitCommit.parents.map(parent=>parent.sha),[request.registryCommit],
+    'published commit has an unexpected registry parent');
+  assert.equal(publication.operation,request.operation);
+  assert.deepEqual(publication.active,{revision:request.policy,manifest:request.manifest});
+  assert.equal(publication.healthy,false,'publication cannot certify post-transition health');
+  assert.deepEqual(record.review.receipt,approval,'registry record does not bind the owner review receipt');
+  const registry = {registryCommit:publication.previous,active:record.review.request.expectedActive};
+  assert.match(registry.active.manifest,seal,'invalid predecessor manifest');
+  const evidence = registryTransitionRecord(registry,request,approval,proof);
+  assert.deepEqual(record,{schemaVersion:1,operation:request.operation,...evidence},
+    'published registry record differs from the reviewed execution evidence');
+  assert.equal(publication.reviewDigest,evidence.review.digest);
+  assert.equal(publication.qualificationDigest,evidence.qualification.digest);
+  return publication;
+}
+
+export async function readRegistryPublication({runId,attempt,reviewRun,commit,expected},get,readArtifact=readQualityArtifact) {
+  for (const identifier of [runId,attempt,reviewRun]) assert.match(identifier,id);
+  assert.match(commit,sha);
+  const request = reviewRequest(expected);
+  assert.equal(request.publishRegistry,true,'owner review does not authorize publication');
+  const api = resource=>get('/repos/'+repo+'/'+resource);
+  const route = 'actions/runs/'+runId+'/attempts/'+attempt;
+  const [run,{jobs},artifacts,control] = await Promise.all([
+    api(route),readAttemptJobs(api,route+'/jobs?per_page=100'),api('actions/runs/'+runId+'/artifacts?per_page=100'),
+    api('compare/'+request.control+'...main?per_page=1'),
+  ]);
+  assert.equal(control.merge_base_commit?.sha,request.control,'unprotected publication control');
+  assert.equal(String(run.id),runId);
+  assert.equal(String(run.run_attempt),attempt);
+  assert.equal(run.repository?.full_name,repo);
+  assert.equal(run.head_repository?.full_name,repo);
+  assert.equal(run.event,'workflow_run');
+  assert.equal(run.path,'.github/workflows/ci-quality-policy-registry.yml');
+  assert.equal(run.head_branch,'main');
+  assert.equal(run.head_sha,request.control);
+  assert.equal(run.status,'completed');
+  assert.equal(run.conclusion,'success');
+  const job = only(jobs.filter(item=>item.name==='publish'),'registry publication job');
+  successfulJob(job,run);
+  for (const step of ['Prepare the reviewed append-only transition','Mint the scoped registry writer token',
+    'Publish and verify the exact registry transition','Preserve the verified registry publication']) completedStep(job,step);
+  const artifact = verifyJobArtifact(artifacts,'quality-registry-publication-'+runId+'-'+attempt,job,run,{head:request.control});
+  const publication = await readArtifact(artifact,'quality-publication.json');
+  assert.equal(publication.run,runId);
+  assert.equal(publication.attempt,attempt);
+  assert.equal(publication.reviewRun,reviewRun);
+  assert.equal(publication.commit,commit);
+  const [gitCommit,branch,{review:approval,proof}] = await Promise.all([
+    api('git/commits/'+commit),api('branches/quality-policy-state'),
+    readOwnerReviewEvidence(reviewRun,request,get,readArtifact),
+  ]);
+  assert.ok(Date.parse(job.started_at) >= Date.parse(approval.completedAt),
+    'registry publication began before the owner review completed');
+  assert.equal(branch.name,'quality-policy-state');
+  assert.equal(branch.protected,true,'published registry is not protected');
+  assert.match(branch.commit?.sha,sha);
+  assert.equal(gitCommit.sha,commit);
+  assert.match(gitCommit.tree?.sha,sha);
+  const [lineage,tree] = await Promise.all([
+    api('compare/'+commit+'...'+branch.commit.sha+'?per_page=1'),api('git/trees/'+gitCommit.tree.sha),
+  ]);
+  assert.equal(lineage.merge_base_commit?.sha,commit,'published commit is outside the protected registry');
+  assert.equal(tree.truncated,false);
+  assert.equal(tree.sha,gitCommit.tree.sha);
+  const entry = only(tree.tree,'registry record file');
+  assert.equal(entry.path,'quality-policy.json');
+  assert.equal(entry.type,'blob');
+  assert.equal(entry.mode,'100644');
+  assert.match(entry.sha,sha);
+  const blob = await api('git/blobs/'+entry.sha);
+  assert.equal(blob.sha,entry.sha);
+  assert.equal(blob.encoding,'base64');
+  const bytes = Buffer.from(blob.content,'base64');
+  assert.equal(bytes.length,blob.size);
+  assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),entry.sha);
+  const record = JSON.parse(bytes.toString('utf8'));
+  const receipt = verifyRegistryPublicationRecord({gitCommit,record,publication,request,approval,proof});
+  return {...receipt,job:job.id,artifact:artifact.id,artifactDigest:artifact.digest,registryTip:branch.commit.sha};
+}
+
 // The current main-merge activation must carry the reviewed tree, even if
 // GitHub generated a different commit SHA for the two-parent merge.
 export function verifyActivationSource({request, pr, review, merge, candidate, run}) {
@@ -411,6 +497,12 @@ if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta
   } else if (process.argv[2]==='read-registry-publication') {
     assert.equal(process.argv.length,4,'usage: read-registry-publication OWNER_REVIEW_RUN');
     console.log(JSON.stringify(await readRegistryPublicationRequest(process.argv[3],get)));
+  } else if (process.argv[2]==='read-registry-publication-receipt') {
+    assert.equal(process.argv.length,8,
+      'usage: read-registry-publication-receipt PUBLICATION_RUN ATTEMPT OWNER_REVIEW_RUN COMMIT EXPECTED_REQUEST.json');
+    const [, , , runId, attempt, reviewRun, commit, file] = process.argv;
+    const expected=JSON.parse(fs.readFileSync(file,'utf8'));
+    console.log(JSON.stringify(await readRegistryPublication({runId,attempt,reviewRun,commit,expected},get)));
   } else if (process.argv[2]==='read-workload') {
     assert.equal(process.argv.length,4,'usage: read-workload EXPECTED_REQUEST.json');
     const request = reviewRequest(JSON.parse(fs.readFileSync(process.argv[3],'utf8')));

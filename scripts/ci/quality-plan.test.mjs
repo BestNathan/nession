@@ -500,6 +500,33 @@ test('registry transactions bind complete hosted evidence to the currently activ
   assert.throws(()=>registryTransitionRecord(registry,request,approval,foreign),/different source/);
 });
 
+test('a published transition receipt must match the registry parent and authenticated owner evidence',async () => {
+  const {verifyRegistryPublicationRecord}=await import('./quality-plan-review.mjs');
+  const active='1'.repeat(40), policy='2'.repeat(40), source='3'.repeat(40), parent='4'.repeat(40), commit='5'.repeat(40);
+  const request={operation:'recover',active,policy,source,manifest:'a'.repeat(64),registryCommit:parent,control:active,
+    workloadExecution:true,inlineQuality:{run:'16',attempt:'1'},plannerExerciseDigest:'d'.repeat(64)};
+  const approval={run:17,attempt:1,reviewDigest:'b'.repeat(64)};
+  const proof={workload:{source,qualificationDigest:request.plannerExerciseDigest,inlineRequired:['native-runtime']},
+    inline:{source,run:16,attempt:1,obligations:[{id:'native-runtime'}]}};
+  const scopes={operation:request.operation,expectedActive:{revision:active,manifest:'c'.repeat(64)},
+    policy:{revision:policy,manifest:request.manifest},source,control:active,registryCommit:parent};
+  const record={schemaVersion:1,operation:request.operation,
+    review:{request:scopes,digest:approval.reviewDigest,receipt:approval},
+    qualification:{request:scopes,digest:digest(proof),receipt:proof}};
+  const publication={commit,previous:parent,active:scopes.policy,healthy:false,
+    ref:'refs/heads/quality-policy-state',operation:request.operation,
+    reviewDigest:approval.reviewDigest,qualificationDigest:digest(proof)};
+  const gitCommit={sha:commit,parents:[{sha:parent}]};
+  const input={gitCommit,record,publication,request,approval,proof};
+  assert.equal(verifyRegistryPublicationRecord(input).commit,commit);
+  assert.throws(()=>verifyRegistryPublicationRecord({...input,gitCommit:{...gitCommit,parents:[{sha:source}]}}),
+    /registry parent/);
+  assert.throws(()=>verifyRegistryPublicationRecord({...input,record:{...record,review:{...record.review,receipt:{...approval,run:18}}}}),
+    /owner review receipt/);
+  assert.throws(()=>verifyRegistryPublicationRecord({...input,publication:{...publication,healthy:true}}),
+    /post-transition health/);
+});
+
 test('independent planner exercise recomputes the plan and rejects missing outputs or dropped obligations', async t => {
   const {verifyPlannerExercise} = await import('./quality-plan-qualification.mjs');
   const {plan,commit,write,source} = fixture(t);
