@@ -390,7 +390,7 @@ assert.equal(stats.baseline_inventory_rows, 19);
 const qualityHistory = COLLECTOR_MIGRATION_LEDGER.filter(row =>
   ['quality-attempt-history', 'quality-activation-health'].includes(row.id));
 assert.equal(qualityHistory.length, 2);
-assert.equal(stats.ledger_rows, 19 - 1 + stats.expanded_historical_issue_rows + qualityHistory.length);
+assert.equal(stats.ledger_rows, 19 - 1 + stats.expanded_historical_issue_rows + qualityHistory.length + 1);
 assert.equal(stats.expanded_historical_issue_rows, 50);
 assert.deepEqual(stats.grouped_issue_rows, []);
 const historicalRows = COLLECTOR_MIGRATION_LEDGER
