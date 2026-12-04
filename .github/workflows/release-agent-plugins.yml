@@ -1,0 +1,105 @@
+name: Release / Agent Plugins
+
+on:
+  workflow_call:
+    inputs:
+      source:
+        required: true
+        type: string
+      base:
+        type: string
+      native_smoke:
+        default: false
+        type: boolean
+    outputs:
+      artifact:
+        value: ${{ jobs.build.outputs.artifact }}
+
+permissions:
+  contents: read
+
+jobs:
+  scope:
+    runs-on: ubuntu-24.04
+    outputs:
+      required: ${{ steps.scope.outputs.required }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Select plugin package inputs
+        id: scope
+        env:
+          SOURCE: ${{ inputs.source }}
+          BASE: ${{ inputs.base }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE" == "$GITHUB_SHA" ]]
+          if [[ ! -f gates/checks/agent-plugin-package.sh ]]; then
+            if [[ -e scripts/agent-plugins || -e plugins/product/nession ]]; then
+              printf '%s\n' 'Product plugin source requires the package Gate' >&2
+              exit 1
+            fi
+            echo 'required=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -z "$BASE" || "$BASE" == 0000000000000000000000000000000000000000 ]]; then
+            echo 'required=true' >> "$GITHUB_OUTPUT"
+          else
+            decision="$(./gates/impact --candidate --gate agent-plugin-package --explain agent-plugin-package \
+              --base "$BASE" --head "$SOURCE" | jq -er .decision)"
+            case "$decision" in
+              required) echo 'required=true' >> "$GITHUB_OUTPUT" ;;
+              not_applicable) echo 'required=false' >> "$GITHUB_OUTPUT" ;;
+              *) printf 'Unexpected plugin Gate decision: %s\n' "$decision" >&2; exit 1 ;;
+            esac
+          fi
+
+  build:
+    needs: scope
+    if: needs.scope.outputs.required == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      artifact: ${{ steps.build.outputs.artifact }}
+    env:
+      RUSTC_WRAPPER: ""
+      SOURCE: ${{ inputs.source }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.source }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        with: { cache-workspaces: ".", cache-all-crates: "true" }
+      - name: Build and verify immutable plugin packages
+        id: build
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$SOURCE" == "$GITHUB_SHA" ]]
+          python3 -B scripts/agent-plugins/packages.py build "$SOURCE" "$RUNNER_TEMP/agent-plugins" --exact
+          version="$(jq -er .version "$RUNNER_TEMP/agent-plugins/plugin-release.json")"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "artifact=agent-plugins-$SOURCE-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+      - name: Verify native install and Skill discovery
+        if: inputs.native_smoke
+        env:
+          VERSION: ${{ steps.build.outputs.version }}
+        run: |
+          bash scripts/agent-plugins/run_native_ci.sh "$SOURCE" "$RUNNER_TEMP/agent-plugins" "$VERSION"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.build.outputs.artifact }}
+          path: ${{ runner.temp }}/agent-plugins
+          if-no-files-found: error
+          retention-days: 7
