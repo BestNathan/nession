@@ -11,6 +11,7 @@ sandbox() {
 case "${1:-}" in
   prepare|prepare-workload)
     packages='git ca-certificates diffutils findutils grep sed gawk tar gzip'
+    tmux_workload=false
     for cap in ${REQUIRED_CAPABILITIES:?}; do
       case "$cap" in
         curl|jq|python3) packages+=" $cap" ;;
@@ -22,6 +23,7 @@ case "${1:-}" in
         tmux)
           [[ "$1" == prepare-workload ]] || exit 2
           packages+=' tmux'
+          tmux_workload=true
           ;;
         web-deps|e2e-deps)
           [[ "$1" == prepare-workload ]] || exit 2
@@ -37,10 +39,14 @@ case "${1:-}" in
     # The builder has an empty context and sees no candidate files.
     context="$(mktemp -d "$RUNNER_TEMP/quality-image.XXXXXX")"
     trap 'rmdir "$context"' EXIT
-    docker build --quiet --iidfile "$image_file" --build-arg "PACKAGES=$packages" -f - "$context" <<'DOCKERFILE'
+    docker build --quiet --iidfile "$image_file" --build-arg "PACKAGES=$packages" \
+      --build-arg "TMUX_WORKLOAD=$tmux_workload" -f - "$context" <<'DOCKERFILE'
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 ARG PACKAGES
+ARG TMUX_WORKLOAD
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $PACKAGES && rm -rf /var/lib/apt/lists/*
+# tmux and the Agent both resolve the account shell with SHELL absent.
+RUN if [ "$TMUX_WORKLOAD" = true ]; then usermod --home /work/home --shell /bin/bash nobody; fi
 # Seed anonymous workload volumes with the unprivileged user's ownership.
 RUN install -d -o 65534 -g 65534 -m 0700 /work && install -o 65534 -g 65534 -m 0600 /dev/null /work/.volume-owner
 DOCKERFILE
@@ -230,7 +236,11 @@ DOCKERFILE
         export CARGO_NET_OFFLINE=true
         for cap in $required; do
           case "$cap" in
-            bash|cargo|cargo-llvm-cov|curl|git|jq|node|npm|python3|rustfmt|tmux) command -v "$cap" >/dev/null ;;
+            bash|cargo|cargo-llvm-cov|curl|git|jq|node|npm|python3|rustfmt) command -v "$cap" >/dev/null ;;
+            tmux)
+              command -v tmux >/dev/null
+              test "$(getent passwd "$(id -u)" | cut -d: -f7)" = /bin/bash
+              ;;
             clippy) cargo clippy --version ;;
             web-deps) test -d web/node_modules ;;
             e2e-deps) test -d e2e/node_modules ;;
