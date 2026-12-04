@@ -167,6 +167,26 @@ test('an unreviewed producer or symlink cannot authenticate planned execution', 
   assert.throws(()=>authenticatePolicy(f.expected,f.expected.head,read),/special producer/);
 });
 
+test('an ancestor PR base may have an older workflow when its exact merged tree uses the protected producer', () => {
+  const f=fixture();
+  const {roots,read}=sourceReads(f);
+  const base=id('5');
+  const olderRoot=id('0'), olderDirectory=id('1');
+  const table = item => ({truncated:false,tree:[item]});
+  roots.set(base,table({path:'.github',type:'tree',mode:'040000',sha:olderRoot}));
+  roots.set(olderRoot,table({path:'workflows',type:'tree',mode:'040000',sha:olderDirectory}));
+  roots.set(olderDirectory,table({path:'ci-quality.yml',type:'blob',mode:'100644',sha:id('2')}));
+  const compare='compare/'+base+'...'+f.expected.head+'?per_page=1&page=2';
+  const withLineage=(ancestor=base)=>(repo,resource)=>resource===compare ?
+    {merge_base_commit:{sha:ancestor}} : read(repo,resource);
+  const sources=[f.expected.head,base];
+  assert.equal(authenticatePolicy(f.expected,sources,withLineage()),f.expected.policySha);
+  assert.throws(()=>authenticatePolicy(f.expected,sources,withLineage(f.expected.policySha)),/unreviewed Quality producer/);
+  assert.throws(()=>authenticatePolicy(f.expected,base,withLineage()),/unreviewed Quality producer/);
+  roots.get(id('e')).tree[0].sha=id('f');
+  assert.throws(()=>authenticatePolicy(f.expected,sources,withLineage()),/unreviewed Quality producer gates/);
+});
+
 test('exact producer approval is consulted only for the changed workflow', async () => {
   const f=fixture();
   const {roots,read}=sourceReads(f);

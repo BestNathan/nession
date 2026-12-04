@@ -19,6 +19,22 @@ const sorted = values => [...new Set(values)].sort();
 const difference = (left, right) => left.filter(value => !right.includes(value));
 const git = (root,...args) => repositoryGit(root,args).toString('utf8');
 
+// A staging integration can change a path relative to its own base by adopting
+// a byte-identical protected object. Independent qualification applies only to
+// definitions the candidate actually changes relative to the trusted policy.
+export function changedPolicyDefinitions(paths, {policyRoot,policySha,sourceRoot,head}) {
+  const touched = paths.filter(file => file === workflow || /^gates\/checks\/[a-z0-9-]+\.sh$/.test(file));
+  if (!touched.length) return new Set();
+  const entries = (root,sha) => new Map(git(root,'ls-tree','-z',sha,'--',...touched)
+    .split('\0').filter(Boolean).map(row=>{
+      const split = row.indexOf('\t');
+      return [row.slice(split+1),row.slice(0,split)];
+    }));
+  const protectedEntries = entries(policyRoot,policySha);
+  const candidateEntries = entries(sourceRoot,head);
+  return new Set(touched.filter(file=>protectedEntries.get(file)!==candidateEntries.get(file)));
+}
+
 // Audit the literal production consumers instead of assuming the historical
 // aggregate quality or quality-web profiles enumerate every enforced invariant.
 export function gateConsumers(yaml) {
@@ -182,7 +198,8 @@ export function qualityShadow({policyRoot, sourceRoot, scope, repo, event, runId
   const options = {sourceRoot, base, head, repo, context:event};
   // A changed Gate also qualifies independently if its normal consumers live
   // outside Quality (e.g. a release-only Gate).
-  const files = new Set(changedPaths(sourceRoot,base,head));
+  const files = changedPolicyDefinitions(changedPaths(sourceRoot,base,head),
+    {policyRoot,policySha,sourceRoot,head});
   const changedGateIds = policy => policy.gates.filter(({id}) => files.has('gates/checks/'+id+'.sh')).map(g => g.id);
   const planFor = (root,sha,policy) => planFromTree({...options,policyRoot:root,policySha:sha,
     suites: sorted(policy.consumers.flatMap(c => c.suites)), ids: sorted([...policy.consumers.flatMap(c => c.ids),...changedGateIds(policy)])});
