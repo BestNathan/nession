@@ -88,11 +88,18 @@ async function collectJob(run, job) {
     ['/repos/Example/other/actions/runs/11/attempts/2', run],
     ['/repos/Example/other/actions/jobs/22', job],
   ]);
-  return executeBindings('ci.actions', workflowQuery, {
-    get: async path => {
+  const reader = createTrustedReadContext({
+    requestJson: async () => { throw Error('repository-scoped token cannot read another repository'); },
+    requestPublicActionsJson: async path => {
       assert.ok(responses.has(path), path);
       return responses.get(path);
     },
+  });
+  assert.throws(() => reader.getPublicActionsJson('/repos/Example/other/actions/jobs/22/logs'),
+    /Invalid public GitHub Actions metadata path/);
+  return executeBindings('ci.actions', workflowQuery, {
+    get: reader.getJson,
+    getPublic: reader.getPublicActionsJson,
   }, [workflowBinding]);
 }
 const workflowProof = await collectJob(workflowRun, workflowJob);
