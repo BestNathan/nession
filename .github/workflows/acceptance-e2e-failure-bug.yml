@@ -88,6 +88,175 @@ jobs:
             jq '{workflow_runs: [.[] | {id: .databaseId, run_attempt: .attempt,
               display_title: .displayTitle, event, status, conclusion, head_branch: .headBranch}]}' \
               "$RUNNER_TEMP/analysis-runs.json.tmp" > "$RUNNER_TEMP/analysis-runs.json"
+            # Include eligible durable replay-pending analyses outside the
+            # recent-run window. The optional export permits the workflow
+            # bootstrap to merge before the new planner.
+            scan_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)"
+            [[ "$scan_sha" =~ ^[a-f0-9]{40}$ ]]
+            node --input-type=module -e '
+              import * as publisher from "./scripts/e2e-failure-analysis-publish.mjs";
+              const rows = publisher.deferredPublicationCandidates?.({store:process.argv[1],currentSha:process.argv[2]}) ?? [];
+              console.log(JSON.stringify(rows));
+            ' "$store" "$scan_sha" > "$RUNNER_TEMP/deferred-runs.json"
+            echo '[]' > "$RUNNER_TEMP/deferred-run-records.json"
+            while IFS=
+
+          jq -c '.workflow_runs[] | select(.event == "workflow_dispatch" and .conclusion == "success"
+            and .head_branch == "main" and (.display_title | startswith("E2E Failure Analysis ")))' \
+            "$RUNNER_TEMP/analysis-runs.json" |
+          while IFS= read -r run; do
+            run_id="$(jq -r .id <<< "$run")"
+            run_attempt="$(jq -r .run_attempt <<< "$run")"
+            analysis_id="$(jq -r '.display_title | sub("^E2E Failure Analysis "; "")' <<< "$run")"
+            if [[ ! "$analysis_id" =~ ^[a-f0-9]{64}:[1-9][0-9]*$ ]]; then
+              echo "Invalid analysis identity; refusing publication" >&2
+              exit 1
+            fi
+            fingerprint="e2e1:$(cut -d: -f1 <<< "$analysis_id")"
+            label="e2e-fp-$(cut -c1-16 <<< "${fingerprint#e2e1:}")"
+            echo "Candidate analysis ${analysis_id} (run ${run_id}/${run_attempt})"
+            # The planner re-validates the exact run identity and conclusion, so the
+            # projected record must keep the REST `run_attempt` under the planner's
+            # `attempt` field and carry the observed `conclusion`. The earlier
+            # projection dropped both, making every real publication fail closed.
+            jq '{id, attempt: .run_attempt, run_attempt, display_title,
+              event, head_branch: .head_branch, conclusion: .conclusion,
+              name: "Agent / E2E Failure Analysis",
+              path: ".github/workflows/agent-e2e-failure-analysis.yml",
+              repository: {full_name: env.GITHUB_REPOSITORY}}' <<< "$run" \
+              > "$RUNNER_TEMP/analysis-run.json"
+            rm -rf "$RUNNER_TEMP/diagnosis"
+            if ! gh run download "$run_id" -R "$GITHUB_REPOSITORY" \
+              -n "e2e-failure-diagnosis-${run_id}-${run_attempt}" -D "$RUNNER_TEMP/diagnosis" 2>/dev/null; then
+              echo "No diagnosis artifact for ${analysis_id}; skipping"
+              continue
+            fi
+            # Migration dual-read: the fixed source label and the legacy hint
+            # are discovery surfaces, never substitutes for the full marker.
+            # Any incomplete read or conflicting copy blocks publication.
+            for lookup in source%3Ae2e "$label"; do
+              gh api "repos/$GITHUB_REPOSITORY/issues?state=all&labels=$lookup&per_page=100" \
+                --paginate --slurp > "$RUNNER_TEMP/issue-pages-$lookup.json"
+              jq -e 'if type == "array" and length > 0 and all(.[]; type == "array")
+                then flatten(1) | map(select(has("pull_request") | not) | {number,state,body})
+                else error("incomplete existing Bug inventory") end' \
+                "$RUNNER_TEMP/issue-pages-$lookup.json" > "$RUNNER_TEMP/issues-$lookup.json"
+            done
+            bound_issue="$(node --input-type=module -e '
+              import { readFailureAdmission } from "./scripts/lib/agent/orchestration/e2e-failure-ledger.mjs";
+              const state = readFailureAdmission(process.argv[1], process.argv[2]).state;
+              const n = state?.bug_issue ?? state?.prior_bug_issue ?? null;
+              if (n !== null && (!Number.isSafeInteger(n) || n < 1)) throw new Error("invalid durable Bug binding");
+              console.log(n ?? "");
+            ' "$store" "$fingerprint")"
+            echo '[]' > "$RUNNER_TEMP/issues-bound.json"
+            if [[ -n "$bound_issue" ]]; then
+              gh api "repos/$GITHUB_REPOSITORY/issues/$bound_issue" > "$RUNNER_TEMP/issue-bound.json"
+              jq -e --argjson n "$bound_issue" --arg marker "<!-- nession-e2e-failure-fingerprint: $fingerprint -->" \
+                'if .number == $n and (has("pull_request") | not) and ((.body // "") | contains($marker))
+                then [{number,state,body}] else error("durable Bug binding missing or mismatched") end' \
+                "$RUNNER_TEMP/issue-bound.json" > "$RUNNER_TEMP/issues-bound.json"
+            fi
+            jq -es 'add | group_by(.number) | map(
+                if (unique | length) == 1 then .[0] else error("Issue changed during lookup") end
+              )' "$RUNNER_TEMP/issues-source%3Ae2e.json" "$RUNNER_TEMP/issues-$label.json" \
+              "$RUNNER_TEMP/issues-bound.json" > "$RUNNER_TEMP/issues.json"
+            jq -e --arg marker "<!-- nession-e2e-failure-fingerprint: $fingerprint -->" \
+              '[.[] | select((.body // "") | contains($marker))] | length <= 1' \
+              "$RUNNER_TEMP/issues.json" >/dev/null
+            current_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)"
+            [[ "$current_sha" =~ ^[a-f0-9]{40}$ ]]
+            node scripts/e2e-failure-analysis-publish.mjs plan \
+              "$store" "$fingerprint" "$RUNNER_TEMP/analysis-run.json" \
+              "$RUNNER_TEMP/diagnosis/diagnosis.json" "$RUNNER_TEMP/issues.json" \
+              "$RUNNER_TEMP/publish-plan.json" "$current_sha"
+            action="$(jq -r .action "$RUNNER_TEMP/publish-plan.json")"
+            planned_source="$(jq -r '.source_sha // empty' "$RUNNER_TEMP/publish-plan.json")"
+            if [[ "$action" == CREATE || "$action" == REOPEN ]]; then
+              # Compatible with the pre-migration planner, which does not yet
+              # emit source_sha. Once the new planner is active, a moving
+              # main target is deferred instead of creating a stale Bug.
+              if [[ -n "$planned_source" ]]; then
+                fresh_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)"
+                [[ "$fresh_sha" =~ ^[a-f0-9]{40}$ ]]
+                if [[ "$fresh_sha" != "$current_sha" ]]; then
+                  current_sha="$fresh_sha"
+                  action=DEFER_REPLAY
+                fi
+              fi
+            fi
+            case "$action" in
+              DEFER_REPLAY)
+                node scripts/e2e-failure-analysis-publish.mjs defer \
+                  "$store" "$fingerprint" "$analysis_id" "$planned_source" "$current_sha"
+                echo "Replay pending for ${analysis_id}: source ${planned_source}, current main ${current_sha}" >> "$GITHUB_STEP_SUMMARY"
+                continue
+                ;;
+              CREATE)
+                gh label create "$label" --repo "$GITHUB_REPOSITORY" \
+                  --description "E2E failure fingerprint (automation)" --color "5319e7" --force > /dev/null 2>&1 || true
+                jq -r .draft.title "$RUNNER_TEMP/publish-plan.json" > "$RUNNER_TEMP/title.txt"
+                jq -r .draft.body "$RUNNER_TEMP/publish-plan.json" > "$RUNNER_TEMP/body.md"
+                label_args=()
+                while IFS= read -r draft_label; do
+                  # The validated trusted publisher draft owns the finite label
+                  # vocabulary. Model prose cannot introduce label names.
+                  case "$draft_label" in
+                    source:e2e|cause:*|triage:*|e2e-failure:*)
+                      gh label create "$draft_label" --repo "$GITHUB_REPOSITORY" \
+                        --description "E2E triage: $draft_label" --color "6E7781" --force >/dev/null
+                      ;;
+                  esac
+                  label_args+=(--label "$draft_label")
+                done < <(jq -r '.draft.labels[]' "$RUNNER_TEMP/publish-plan.json")
+                issue_url="$(gh issue create --repo "$GITHUB_REPOSITORY" \
+                  --title "$(cat "$RUNNER_TEMP/title.txt")" \
+                  --body-file "$RUNNER_TEMP/body.md" "${label_args[@]}")"
+                bug_number="${issue_url##*/}"
+                ;;
+              COMMENT|REOPEN)
+                issue_number="$(jq -r .issue_number "$RUNNER_TEMP/publish-plan.json")"
+                jq -r .comment "$RUNNER_TEMP/publish-plan.json" > "$RUNNER_TEMP/comment.md"
+                if [[ "$action" == REOPEN ]]; then
+                  gh issue reopen "$issue_number" --repo "$GITHUB_REPOSITORY"
+                fi
+                gh issue comment "$issue_number" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/comment.md"
+                bug_number="$issue_number"
+                ;;
+              *)
+                echo "No publication for ${analysis_id}: ${action}"
+                continue
+                ;;
+            esac
+            node scripts/e2e-failure-analysis-publish.mjs record \
+              "$store" "$fingerprint" "$analysis_id" "$bug_number"
+            echo "Published Bug #${bug_number} for ${analysis_id}" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+          git -C "$store" add -A
+          node scripts/run-store-integrity.mjs staged agent-store "$store"
+          if ! git -C "$store" diff --cached --quiet; then
+            git -C "$store" -c user.name=nession-store-writer \
+              -c user.email=nession-store-writer@users.noreply.github.com \
+              commit -m "e2e: link failure analyses to canonical Bugs ${SOURCE_RUN_ID:-sweep}"
+            node scripts/run-store-cas-push.mjs agent-store "$store"
+          fi
+          echo "Publisher drained; no analysis is marked analyzed without a canonical Bug link." >> "$GITHUB_STEP_SUMMARY"
+\t' read -r deferred_id deferred_attempt; do
+              [[ "$deferred_id" =~ ^[1-9][0-9]*$ && "$deferred_attempt" =~ ^[1-9][0-9]*$ ]]
+              gh api "repos/$GITHUB_REPOSITORY/actions/runs/$deferred_id/attempts/$deferred_attempt" \
+                > "$RUNNER_TEMP/deferred-run.json"
+              jq -e --argjson id "$deferred_id" --argjson attempt "$deferred_attempt" \
+                '.id == $id and .run_attempt == $attempt and .repository.full_name == env.GITHUB_REPOSITORY
+                and .path == ".github/workflows/agent-e2e-failure-analysis.yml" and .event == "workflow_dispatch"
+                and .head_branch == "main" and .conclusion == "success"' "$RUNNER_TEMP/deferred-run.json" >/dev/null
+              jq -s '.[0] + [.[1]]' "$RUNNER_TEMP/deferred-run-records.json" "$RUNNER_TEMP/deferred-run.json" \
+                > "$RUNNER_TEMP/deferred-run-records-next.json"
+              mv "$RUNNER_TEMP/deferred-run-records-next.json" "$RUNNER_TEMP/deferred-run-records.json"
+            done < <(jq -r '.[] | [.run_id,.run_attempt] | @tsv' "$RUNNER_TEMP/deferred-runs.json")
+            jq -s '{workflow_runs: (.[1] + .[0].workflow_runs | unique_by([.id,.run_attempt]))}' \
+              "$RUNNER_TEMP/analysis-runs.json" "$RUNNER_TEMP/deferred-run-records.json" > "$RUNNER_TEMP/analysis-runs-next.json"
+            mv "$RUNNER_TEMP/analysis-runs-next.json" "$RUNNER_TEMP/analysis-runs.json"
           fi
 
           jq -c '.workflow_runs[] | select(.event == "workflow_dispatch" and .conclusion == "success"
