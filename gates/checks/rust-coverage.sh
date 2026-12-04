@@ -33,10 +33,11 @@ GATE_INPUTS=(
   'scripts/install.sh'
   'deploy/entrypoint-agent.sh'
 )
-GATE_REQUIRES=('cargo' 'cargo-llvm-cov' 'git' 'jq' 'tmux')
+GATE_REQUIRES=('cargo' 'cargo-llvm-cov' 'curl' 'git' 'jq' 'tmux')
 
 gate_check() {
   gate_require_command cargo "Install the repository Rust toolchain and rerun the gate." || return $?
+  gate_require_command curl "Install curl for the installer tests run during coverage." || return $?
   gate_require_command jq "Install jq and rerun the gate." || return $?
   gate_require_command cargo-llvm-cov "Install with `cargo install cargo-llvm-cov` and add llvm-tools-preview." || return $?
   gate_require_command tmux "Install tmux; coverage executes the Rust tests." || return $?
