@@ -44,7 +44,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
   });
 }
 
-test('SC-04: a bounded unavailable state keeps the terminal and recovers after an online hint', async ({ page, context }) => {
+test('SC-04: a bounded unavailable state keeps the terminal and manual Retry restores it', async ({ page, context }) => {
   const { runtime, sha } = verifiedRuntime('SC-04');
   const routes = await installRouteFixture(context, runtime);
   routes.holdCandidates = true;
@@ -56,17 +56,13 @@ test('SC-04: a bounded unavailable state keeps the terminal and recovers after a
   await expect(terminal).toHaveAttribute('data-1213-case-instance', 'original');
   routes.holdCandidates = false;
   routes.holdRelayReady = false;
-  await page.evaluate(() => {
-    window.dispatchEvent(new Event('offline'));
-    window.dispatchEvent(new Event('online'));
-    window.dispatchEvent(new PageTransitionEvent('pageshow'));
-  });
+  await page.getByTestId('terminal-pane').getByRole('button', { name: 'Retry' }).click();
   await expect.poll(() => routes.routeCommits, { timeout: 20000 }).toEqual(['relay', 'p2p']);
   await printMarker(page, expect, 'route-online');
   await expect(terminal).toHaveAttribute('data-1213-case-instance', 'original');
   console.log('CASE_EVIDENCE ' + JSON.stringify({
     target_sha: sha, unavailable_exited_spinner: true,
-    relay_retired_before_retry: true, same_renderer_after_online: true,
+    relay_retired_before_retry: true, same_renderer_after_manual_retry: true,
   }));
 });
 

@@ -271,6 +271,7 @@ export function useTerminalOrchestration({
     inputDisabled,
     terminalState,
     reconnectCount,
+    onRetry: runtime ? () => runtime.resumeOnForeground() : undefined,
     /** Observed output loss, for the surface's quiet notice (#2155). */
     historyDegraded: snapshot?.historyDegraded ?? false,
     streamState: snapshot?.streamState ?? 'unavailable',

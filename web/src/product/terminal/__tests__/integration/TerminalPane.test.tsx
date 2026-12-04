@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { TerminalPane } from '@/product/terminal/TerminalPane';
 import type { TerminalController } from '@/platform/terminal-runtime/controller/TerminalController';
@@ -54,6 +54,7 @@ describe('TerminalPane', () => {
   });
 
   it('leaves the terminal mounted without a spinner after the foreground route fails', () => {
+    const onRetry = vi.fn();
     render(
       <TerminalPane
         sessionId="agent:sess"
@@ -61,11 +62,15 @@ describe('TerminalPane', () => {
         terminalState="failed"
         viewportReady
         inputDisabled
+        onRetry={onRetry}
       />,
     );
     expect(screen.getByTestId('terminal-viewport')).toBeInTheDocument();
     expect(screen.queryByTestId('terminal-connecting')).not.toBeInTheDocument();
     expect(screen.queryByTestId('terminal-loading')).not.toBeInTheDocument();
+    expect(screen.getByRole('status')).toHaveTextContent('Terminal connection unavailable');
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(onRetry).toHaveBeenCalledOnce();
   });
 
   it('forwards the input gate and the shell edge reservation to the viewport', () => {

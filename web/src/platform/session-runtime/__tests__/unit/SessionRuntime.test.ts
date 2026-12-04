@@ -3,7 +3,7 @@ import { probeScheduler } from '@/platform/probe/ProbeScheduler';
 import type { AddressProbeState } from '@/platform/probe/types';
 import { createFilesApi } from '@/capabilities/files';
 import { createTerminalAgentApi, type RelaySubscriptionProof } from '@/product/terminal';
-import { SessionRuntime } from '@/platform/session-runtime/SessionRuntime';
+import { SessionRuntime, type SessionRouteDiagnostic } from '@/platform/session-runtime/SessionRuntime';
 import { ATTACH_TIMEOUT_MS, P2P_MAX_RECONNECT, type AttachTransitionResult } from '@/platform/attach/AttachStateMachine';
 import { WebSocketService } from '@/platform/socket/WebSocketService';
 import type { RelayServerTransport } from '@/platform/attach/relayServerConnection';
@@ -2078,10 +2078,18 @@ describe('SessionRuntime', () => {
       }
     });
 
+    function summarizeRouteSamples(samples: number[]) {
+      const ordered = [...samples].sort((a, b) => a - b);
+      const at = (percentile: number) => ordered[Math.ceil(percentile * ordered.length) - 1];
+      return { count: ordered.length, p50: at(0.5), p95: at(0.95), p99: at(0.99) };
+    }
+
     it('benchmarks thirty deterministic cold attach samples against serial dialing', async () => {
       const rows: Record<'serial' | 'race', number[]> = { serial: [], race: [] };
+      const socketHighWater = { serial: 0, race: 0 };
       for (const mode of ['serial', 'race'] as const) {
         for (let sample = 0; sample < 30; sample += 1) {
+          wsInstances = [];
           const started = performance.now();
           const rt = new SessionRuntime(makeConfig({
             attachInfo: { ...raceInfo, p2p_preparation_safe: mode === 'race' },
@@ -2091,6 +2099,8 @@ describe('SessionRuntime', () => {
             rt.setTransportReady(true);
             await vi.advanceTimersByTimeAsync((mode === 'race' ? 500 : 10_000) + 50);
             expect(lastWs().url).toBe('ws://c/ws');
+            socketHighWater[mode] = Math.max(socketHighWater[mode],
+              wsInstances.filter((ws) => ws.onclose !== null).length);
             await openWs({ answerAuth: false });
             await vi.advanceTimersByTimeAsync(100);
             expect(answerPending('client.auth', 'ok', { status: 'success' })).toBe(1);
@@ -2102,20 +2112,83 @@ describe('SessionRuntime', () => {
           } finally {
             rt.dispose();
           }
+          expect(wsInstances.every((ws) => ws.onclose === null)).toBe(true);
         }
       }
-      function summarize(samples: number[]) {
-        const ordered = [...samples].sort((a, b) => a - b);
-        const at = (percentile: number) => ordered[Math.ceil(percentile * ordered.length) - 1];
-        return { count: ordered.length, p50: at(0.5), p95: at(0.95), p99: at(0.99) };
-      }
-      const serial = summarize(rows.serial);
-      const race = summarize(rows.race);
+      const serial = summarizeRouteSamples(rows.serial);
+      const race = summarizeRouteSamples(rows.race);
       expect(race.p95).toBeLessThanOrEqual(1000);
       expect(serial.p50).toBeGreaterThanOrEqual(10_000);
+      expect(socketHighWater).toEqual({ serial: 1, race: 3 });
       console.log('SESSION_ROUTE_BENCHMARK', {
         clock: 'Vitest virtual timers',
         milestone: 'attach-confirmed', dialMs: 50, authMs: 100, serial, race,
+        socketHighWater, activeSocketsAfterDispose: 0,
+      });
+    });
+
+    it('benchmarks verified stream readiness at selection and after detected loss', async () => {
+      const initial: number[] = [];
+      const recovery: number[] = [];
+      let socketHighWater = 0;
+      for (let sample = 0; sample < 30; sample += 1) {
+        wsInstances = [];
+        const diagnostics: SessionRouteDiagnostic[] = [];
+        const rt = new SessionRuntime(makeConfig({
+          attachInfo: raceInfo,
+          onRouteDiagnostic: (event) => {
+            diagnostics.push(event);
+            if (event.phase === 'dial') { throw new Error('diagnostic sink unavailable'); }
+          },
+        }));
+        try {
+          rt.setTransportReady(true);
+          for (const [recovering, results] of [[false, initial], [true, recovery]] as const) {
+            if (recovering) { lastWs().onclose?.(new CloseEvent('close')); }
+            await vi.advanceTimersByTimeAsync(50);
+            socketHighWater = Math.max(socketHighWater, wsInstances.filter(
+              (ws) => ws.onclose !== null,
+            ).length);
+            await openWs({ answerAuth: false });
+            await vi.advanceTimersByTimeAsync(100);
+            expect(answerPending('client.auth', 'ok', { status: 'success' })).toBe(1);
+            await vi.advanceTimersByTimeAsync(0);
+            const streamEpoch = recovering ? 8 : 7;
+            expect(answerPending('agent.attach', 'ok', {
+              stream_epoch: streamEpoch, stream_cursor: 0, subscriber_generation: 1,
+            })).toBe(1);
+            await drainHandshake();
+            expect(rt.attachState.phase).toBe('attached');
+            expect(rt.getSnapshot().streamState).toBe('degraded-live');
+            await vi.advanceTimersByTimeAsync(25);
+            rt.setVerifiedTerminalBaseline({ kind: 'verified', streamEpoch, appliedThrough: 0 });
+            rt.noteBootstrapApplied();
+            rt.noteStreamEventParsed({ streamEpoch, streamSeq: 1 }, 32);
+            expect(rt.getSnapshot().streamState).toBe('synchronized');
+            expect(rt.terminalAppliedSnapshot?.appliedSeq).toBe(1);
+            const routeEvents = diagnostics.filter((event) => event.recovering === recovering);
+            expect(routeEvents.map((event) => event.phase)).toEqual([
+              'discovery', 'dial', 'auth', 'commit', 'attached', 'first-output',
+            ]);
+            for (const event of routeEvents) {
+              expect(Object.keys(event).sort()).toEqual(['durationMs', 'phase', 'recovering']);
+            }
+            results.push(routeEvents[routeEvents.length - 1].durationMs);
+          }
+        } finally {
+          rt.dispose();
+        }
+        expect(wsInstances.every((ws) => ws.onclose === null)).toBe(true);
+      }
+      expect(socketHighWater).toBe(1);
+      const selectedToParser = summarizeRouteSamples(initial);
+      const detectedLossToParser = summarizeRouteSamples(recovery);
+      expect(selectedToParser.p95).toBeLessThanOrEqual(2000);
+      expect(detectedLossToParser.p95).toBeLessThanOrEqual(3000);
+      console.log('SESSION_ROUTE_BENCHMARK', {
+        clock: 'Vitest virtual timers', milestone: 'verified-stream-and-parser-output',
+        dialMs: 50, authMs: 100, parserMs: 25, socketHighWater, activeSocketsAfterDispose: 0,
+        selectedToParser, detectedLossToParser,
       });
     });
 

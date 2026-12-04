@@ -1,4 +1,6 @@
 import { Loader2 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import type { TerminalController } from '@/platform/terminal-runtime/controller/TerminalController';
 import { TerminalViewport } from '@/product/terminal/components/TerminalViewport';
 import { TerminalInputOverlay } from '@/product/terminal/components/input/TerminalInputOverlay';
@@ -9,6 +11,7 @@ interface TerminalPaneProps {
   controller: TerminalController | null;
   terminalState: TerminalStatus;
   viewportReady: boolean;
+  onRetry?: () => void;
   onOpenWorkspaceFile?: (path: string, line?: number, column?: number) => void;
   /** False while this client may not send input (observer/reconnect/switch). */
   inputDisabled?: boolean;
@@ -25,6 +28,7 @@ export function TerminalPane({
   controller,
   terminalState,
   viewportReady,
+  onRetry,
   onOpenWorkspaceFile,
   inputDisabled = false,
   touchEdgeReservation,
@@ -36,6 +40,12 @@ export function TerminalPane({
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" data-testid="terminal-pane">
+      {terminalState === 'failed' ? (
+        <div className="flex shrink-0 items-center justify-center gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-3)] py-[var(--nession-shell-space-1)] text-muted-foreground">
+          <span role="status" className={chromeSansRole('secondary')}>Terminal connection unavailable</span>
+          {onRetry ? <Button type="button" size="sm" variant="ghost" onClick={onRetry}>Retry</Button> : null}
+        </div>
+      ) : null}
       <div className="relative min-h-0 flex-1">
         {showViewport ? (
           <TerminalViewport

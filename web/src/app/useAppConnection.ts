@@ -63,7 +63,6 @@ class AuthenticationRejectedError extends Error {
 }
 
 function retryCurrentTransport(service: WebSocketService | null): void {
-  sessionRuntimeRegistry.resumeForeground();
   // A manual Retry refreshes the current probe/inventory as well as waking the
   // transport (#4618): recovery re-reads reachability rather than replaying a
   // stale candidate order.
