@@ -546,7 +546,8 @@ function selfTest() {
       " if(fs.existsSync(hook)){cp.execFileSync(process.execPath,[path.join(dir,'concurrent.mjs')],{stdio:'ignore'});}",
       " if(!args.includes('--paginate')||!args.includes('--slurp'))process.exit(2);",
       " const issues=JSON.parse(fs.readFileSync(path.join(dir,'issues.json'),'utf8'));",
-      " process.stdout.write(JSON.stringify([[],issues]));process.exit(0);}",
+      " const matching=args[1].includes('labels=')?issues.filter(issue=>!issue.unlabelled):issues;",
+      " process.stdout.write(JSON.stringify([[],matching]));process.exit(0);}",
       "if(args[0]==='api'){const m=(args[1]||'').match(/[?&]page=(\\d+)/);const p=m?Number(m[1]):1;",
       " const pages=JSON.parse(fs.readFileSync(path.join(dir,'pages.json'),'utf8'));",
       " const data=pages[p-1]||{total_count:pages.reduce((n,x)=>n+(x.workflow_runs||[]).length,0),workflow_runs:[]};",
@@ -728,7 +729,7 @@ function selfTest() {
       'expected websocket reconnect after drop', 'web/src/terminal/Reconnect.spec.ts:27'),
     '2026-12-01T08:00:00Z');
     baseline();
-    writeIssues([{ number: 5151, state: 'OPEN',
+    writeIssues([{ number: 5151, state: 'OPEN', unlabelled: true,
       body: 'existing\n<!-- nession-e2e-failure-fingerprint: ' + fourth.fingerprint + ' -->\n' +
         analysisMarker(fourth.analysis_id) }]);
     writePages([{ total_count: 0, workflow_runs: [] }]);
@@ -742,6 +743,8 @@ function selfTest() {
     assert.equal(workflowCalls().length, 1);
     assert.equal(state(fourth.fingerprint).status, 'issue_linked');
     assert.equal(state(fourth.fingerprint).bug_issue, 5151);
+    assert.ok(calls().some(args => args[0] === 'api' && args[1] === `repos/${REPO}/issues?state=all&per_page=100`),
+      'unlabelled Issue must be discovered by the complete inventory fallback');
     writeIssues([]);
 
     // A proven-local failure is retryable and never classified as an uncertain
