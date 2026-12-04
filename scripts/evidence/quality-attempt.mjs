@@ -59,17 +59,10 @@ function all(values, use) {
   return values.some(value => typeof value?.then === 'function') ? Promise.all(values).then(use) : use(values);
 }
 
-// Compare the regular blob AND Git mode. The Contents API dereferences some
-// symlinks. Walk only the specific directories needed by the producer files.
-export function authenticatePolicy(expected, workflowShas, read) {
-  const {repo, head, policySha} = expected;
-  assert.match(repo, /^[A-Za-z0-9-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/);
-  const sources = Array.isArray(workflowShas) ? workflowShas : [workflowShas];
-  assert.ok(sources.length);
-  for (const revision of [head,policySha,...sources]) assert.match(revision,sha);
+export function qualityProducerObjectLookup(read) {
   const trees = new Map();
   function lookup(revision, parts) {
-    if (!trees.has(revision)) trees.set(revision,read(repo,'git/trees/'+revision));
+    if (!trees.has(revision)) trees.set(revision,read('git/trees/'+revision));
     return then(trees.get(revision), tree => {
       assert.equal(tree.truncated,false,'incomplete producer tree');
       const [name,...remaining] = parts;
@@ -84,12 +77,30 @@ export function authenticatePolicy(expected, workflowShas, read) {
       return entry.mode + ' ' + entry.sha;
     });
   }
+  return lookup;
+}
+
+// Compare the regular blob AND Git mode. The Contents API dereferences some
+// symlinks. Walk only the specific directories needed by the producer files.
+export function authenticatePolicy(expected, workflowShas, read, approveWorkflow) {
+  const {repo, head, policySha} = expected;
+  assert.match(repo, /^[A-Za-z0-9-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/);
+  const sources = Array.isArray(workflowShas) ? workflowShas : [workflowShas];
+  assert.ok(sources.length);
+  for (const revision of [head,policySha,...sources]) assert.match(revision,sha);
+  const lookup = qualityProducerObjectLookup(resource=>read(repo,resource));
   return then(read(repo,'compare/'+policySha+'...main?per_page=1'), comparison => {
     assert.equal(comparison.merge_base_commit?.sha,policySha,'unprotected policy revision');
     const checks = producerFiles.flatMap(file => {
       const parts = file.split('/');
       return (file === workflow ? sources : [head]).map(source =>
         all([lookup(policySha,parts),lookup(source,parts)], ([approved,actual]) => {
+          if (actual===approved) return;
+          if (file===workflow && approveWorkflow) {
+            return then(approveWorkflow({head,policySha,approved,actual}), allowed => {
+              assert.equal(allowed,true,'unreviewed Quality producer '+file);
+            });
+          }
           assert.equal(actual,approved,'unreviewed Quality producer '+file);
         }));
     });

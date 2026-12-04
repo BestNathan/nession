@@ -1,12 +1,13 @@
 // Protected-main owner review of a proposed policy. This records the exact
 // authorization scope. Activation separately needs execution and CAS evidence.
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {digest,repositoryGit} from '../../gates/lib/impact.mjs';
 import {inspectBundle} from './quality-plan-bundle.mjs';
-import {appendPolicyTransition,bootstrapRegistry,readProtectedRegistry} from './quality-policy-registry.mjs';
+import {appendPolicyHealth,appendPolicyTransition,bootstrapRegistry,readProtectedRegistry,registryRef,verifyBootstrapForPublication} from './quality-policy-registry.mjs';
 import {createTrustedReadContext,readAttemptJobs} from '../evidence/reader.mjs';
 import {authenticatePolicy,completedStep,only,successfulJob,workflowSources} from '../evidence/quality-attempt.mjs';
 import {readQualityArtifact,verifyHistoricalSource} from '../evidence/quality-history.mjs';
@@ -53,6 +54,16 @@ export function reviewRequest(raw) {
     assert.match(raw.registryCommit,sha,'publication needs a registry commit');
     assert.ok(raw.inlineQuality,'publication needs inline Quality evidence');
     fields.push('publishRegistry');
+  }
+  if (Object.hasOwn(raw,'workflowProducerAdmission')) {
+    assert.equal(raw.workflowProducerAdmission,true,'workflowProducerAdmission must be true');
+    assert.equal(raw.operation,'activate','workflow producer admission requires an activation proposal');
+    assert.equal(raw.active,raw.control,'workflow producer admission must bind the protected active base');
+    assert.equal(raw.source,raw.policy,'workflow producer admission must qualify the exact policy source');
+    assert.equal(raw.workloadExecution,true,'workflow producer admission needs hosted Gate execution');
+    assert.ok(!raw.registryCommit && !raw.publishRegistry,'workflow producer admission cannot activate the registry');
+    assert.ok(!raw.inlineQuality,'workflow producer admission cannot use candidate ordinary Quality to authorize itself');
+    fields.push('workflowProducerAdmission');
   }
   assert.deepEqual(Object.keys(raw).sort(),[...fields].sort(),'incomplete review request');
   assert.ok(['activate','recover','rollback'].includes(raw.operation),'unknown transaction');
@@ -133,6 +144,23 @@ export async function readInlineQuality(qualification,locator,get,readArtifact=r
   return verifyInlineEvidence({report,expected,run,jobs,artifacts},required);
 }
 
+export function verifyReviewedWorkflowChange({request,baseline,candidate,exercise}) {
+  assert.equal(exercise.base,request.active,'workflow producer admission uses a different exercise base');
+  assert.equal(exercise.source,request.source,'workflow producer admission uses a different exercise source');
+  assert.equal(baseline.revision,request.active,'workflow producer admission baseline differs');
+  assert.equal(candidate.revision,request.policy,'workflow producer admission candidate differs');
+  assert.deepEqual(candidate.objects.runner,baseline.objects.runner,'workflow producer admission changed shared runner');
+  const blob = manifest => {
+    const entry=only(manifest.objects.dispatch.filter(item=>item.file===workflow),'workflow producer');
+    assert.equal(entry.mode,'100644','workflow producer is not a regular file');
+    assert.match(entry.oid,sha,'invalid workflow producer blob');
+    return entry.oid;
+  };
+  const previousWorkflow=blob(baseline), nextWorkflow=blob(candidate);
+  assert.notEqual(nextWorkflow,previousWorkflow,'workflow producer did not change');
+  return {base:request.active,source:request.source,previousWorkflow,workflow:nextWorkflow};
+}
+
 export async function reviewedPreflight(request,get,readArtifact) {
   const api=resource=>get('/repos/'+repo+'/'+resource);
   const route='actions/runs/'+request.preflightRun+'/attempts/'+request.preflightAttempt;
@@ -192,6 +220,9 @@ export async function reviewedPreflight(request,get,readArtifact) {
     proof.plannerExercise = {artifact:exercise.id,artifactDigest:exercise.digest,qualificationDigest};
     if (request.workloadExecution) proof.workload = verifyQualificationJobs(observed,run,jobs);
     if (request.inlineQuality) proof.inline = await readInlineQuality(payload,request.inlineQuality,get,readArtifact);
+    if (request.workflowProducerAdmission) proof.producerAdmission=verifyReviewedWorkflowChange({
+      request,baseline:report.baseline,candidate:report.candidate,exercise:payload,
+    });
   }
   return proof;
 }
@@ -256,6 +287,18 @@ export async function readOwnerReview(runId,expected,get,readArtifact=readQualit
   return (await readOwnerReviewEvidence(runId,expected,get,readArtifact)).review;
 }
 
+export async function readReviewedWorkflowAdmission(runId,expected,get,readArtifact=readQualityArtifact) {
+  const {request}=await readOwnerReviewRecord(runId,get,readArtifact);
+  assert.equal(request.workflowProducerAdmission,true,'owner review does not authorize workflow producer admission');
+  assert.equal(request.active,expected.base,'owner review belongs to a different protected base');
+  assert.equal(request.source,expected.source,'owner review belongs to a different PR head');
+  const {review,proof}=await readOwnerReviewEvidence(runId,request,get,readArtifact);
+  const admission=proof.producerAdmission;
+  assert.equal(admission.previousWorkflow,expected.previousWorkflow,'owner review binds a different baseline workflow blob');
+  assert.equal(admission.workflow,expected.workflow,'owner review binds a different proposed workflow blob');
+  return {review,admission};
+}
+
 export function registryTransitionRecord(registry,request,approval,qualification) {
   assert.equal(registry.registryCommit,request.registryCommit,'stale registry revision');
   assert.equal(registry.active.revision,request.active,'stale active policy');
@@ -301,6 +344,92 @@ export async function prepareRegistryTransition(root,bootstrap,reviewRunId,expec
     reviewDigest:evidence.review.digest,qualificationDigest:evidence.qualification.digest};
 }
 
+export function verifyRegistryPublicationRecord({gitCommit,record,publication,request,approval,proof}) {
+  assert.equal(publication.ref,registryRef,'unexpected published registry ref');
+  assert.equal(publication.commit,gitCommit.sha,'published commit differs from GitHub');
+  assert.equal(publication.previous,request.registryCommit,'publication does not bind registry parent');
+  assert.deepEqual(gitCommit.parents.map(parent=>parent.sha),[request.registryCommit],
+    'published commit has an unexpected registry parent');
+  assert.equal(publication.operation,request.operation);
+  assert.deepEqual(publication.active,{revision:request.policy,manifest:request.manifest});
+  assert.equal(publication.healthy,false,'publication cannot certify post-transition health');
+  assert.deepEqual(record.review.receipt,approval,'registry record does not bind the owner review receipt');
+  const registry = {registryCommit:publication.previous,active:record.review.request.expectedActive};
+  assert.match(registry.active.manifest,seal,'invalid predecessor manifest');
+  const evidence = registryTransitionRecord(registry,request,approval,proof);
+  assert.deepEqual(record,{schemaVersion:1,operation:request.operation,...evidence},
+    'published registry record differs from the reviewed execution evidence');
+  assert.equal(publication.reviewDigest,evidence.review.digest);
+  assert.equal(publication.qualificationDigest,evidence.qualification.digest);
+  return publication;
+}
+
+export async function readRegistryPublication({runId,attempt,reviewRun,commit,expected},get,readArtifact=readQualityArtifact) {
+  for (const identifier of [runId,attempt,reviewRun]) assert.match(identifier,id);
+  assert.match(commit,sha);
+  const request = reviewRequest(expected);
+  assert.equal(request.publishRegistry,true,'owner review does not authorize publication');
+  const api = resource=>get('/repos/'+repo+'/'+resource);
+  const route = 'actions/runs/'+runId+'/attempts/'+attempt;
+  const [run,{jobs},artifacts,control] = await Promise.all([
+    api(route),readAttemptJobs(api,route+'/jobs?per_page=100'),api('actions/runs/'+runId+'/artifacts?per_page=100'),
+    api('compare/'+request.control+'...main?per_page=1'),
+  ]);
+  assert.equal(control.merge_base_commit?.sha,request.control,'unprotected publication control');
+  assert.equal(String(run.id),runId);
+  assert.equal(String(run.run_attempt),attempt);
+  assert.equal(run.repository?.full_name,repo);
+  assert.equal(run.head_repository?.full_name,repo);
+  assert.equal(run.event,'workflow_run');
+  assert.equal(run.path,'.github/workflows/ci-quality-policy-registry.yml');
+  assert.equal(run.head_branch,'main');
+  assert.equal(run.head_sha,request.control);
+  assert.equal(run.status,'completed');
+  assert.equal(run.conclusion,'success');
+  const job = only(jobs.filter(item=>item.name==='publish'),'registry publication job');
+  successfulJob(job,run);
+  for (const step of ['Prepare the reviewed append-only transition','Mint the scoped registry writer token',
+    'Publish and verify the exact registry transition','Preserve the verified registry publication']) completedStep(job,step);
+  const artifact = verifyJobArtifact(artifacts,'quality-registry-publication-'+runId+'-'+attempt,job,run,{head:request.control});
+  const publication = await readArtifact(artifact,'quality-publication.json');
+  assert.equal(publication.run,runId);
+  assert.equal(publication.attempt,attempt);
+  assert.equal(publication.reviewRun,reviewRun);
+  assert.equal(publication.commit,commit);
+  const [gitCommit,branch,{review:approval,proof}] = await Promise.all([
+    api('git/commits/'+commit),api('branches/quality-policy-state'),
+    readOwnerReviewEvidence(reviewRun,request,get,readArtifact),
+  ]);
+  assert.ok(Date.parse(job.started_at) >= Date.parse(approval.completedAt),
+    'registry publication began before the owner review completed');
+  assert.equal(branch.name,'quality-policy-state');
+  assert.equal(branch.protected,true,'published registry is not protected');
+  assert.match(branch.commit?.sha,sha);
+  assert.equal(gitCommit.sha,commit);
+  assert.match(gitCommit.tree?.sha,sha);
+  const [lineage,tree] = await Promise.all([
+    api('compare/'+commit+'...'+branch.commit.sha+'?per_page=1'),api('git/trees/'+gitCommit.tree.sha),
+  ]);
+  assert.equal(lineage.merge_base_commit?.sha,commit,'published commit is outside the protected registry');
+  assert.equal(tree.truncated,false);
+  assert.equal(tree.sha,gitCommit.tree.sha);
+  const entry = only(tree.tree,'registry record file');
+  assert.equal(entry.path,'quality-policy.json');
+  assert.equal(entry.type,'blob');
+  assert.equal(entry.mode,'100644');
+  assert.match(entry.sha,sha);
+  const blob = await api('git/blobs/'+entry.sha);
+  assert.equal(blob.sha,entry.sha);
+  assert.equal(blob.encoding,'base64');
+  const bytes = Buffer.from(blob.content,'base64');
+  assert.equal(bytes.length,blob.size);
+  assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),entry.sha);
+  const record = JSON.parse(bytes.toString('utf8'));
+  const receipt = verifyRegistryPublicationRecord({gitCommit,record,publication,request,approval,proof});
+  return {...receipt,job:job.id,artifact:artifact.id,artifactDigest:artifact.digest,
+    publishedAt:artifact.created_at,registryTip:branch.commit.sha};
+}
+
 // The current main-merge activation must carry the reviewed tree, even if
 // GitHub generated a different commit SHA for the two-parent merge.
 export function verifyActivationSource({request, pr, review, merge, candidate, run}) {
@@ -327,14 +456,37 @@ export function verifyActivationSource({request, pr, review, merge, candidate, r
   return merge.sha;
 }
 
-async function verifyMainQualityExecution(expected, run, api, readArtifact) {
+export function verifyRegistryHealthPin({pin,scope,run,publication}) {
+  const {pinDigest,...payload} = pin;
+  assert.equal(pinDigest,digest(payload),'registry pin digest mismatch');
+  assert.match(pin.bootstrap,sha,'invalid registry bootstrap');
+  assert.equal(pin.registryCommit,publication.commit,'health run pinned a different registry commit');
+  assert.deepEqual(pin.policy,publication.active,'health run pinned a different policy');
+  assert.deepEqual(payload,{schemaVersion:1,kind:'quality-registry-pin',
+    identity:{repository:repo,event:'push',source:run.head_sha,runId:String(run.id)},
+    bootstrap:pin.bootstrap,registryCommit:publication.commit,policy:publication.active});
+  assert.ok(Date.parse(run.created_at) >= Date.parse(publication.publishedAt),
+    'health run began before registry publication');
+  completedStep(scope,'Bind protected registry pin ['+pinDigest+']');
+  return pinDigest;
+}
+
+async function verifyMainQualityExecution(expected, run, api, readArtifact, publication) {
   const {head,runId,attempt} = expected;
   const route = 'actions/runs/' + runId + '/attempts/' + attempt;
   const [{jobs}, artifacts] = await Promise.all([
     readAttemptJobs(api, route + '/jobs?per_page=100'), api('actions/runs/' + runId + '/artifacts?per_page=100'),
   ]);
   const scope = only(jobs.filter(job => job.name === 'scope'), 'main Quality scope job');
-  completedStep(scope, 'Bind protected Quality policy [' + head + ']');
+  completedStep(scope, 'Bind protected Quality policy [' + expected.policySha + ']');
+  let registry;
+  if (publication) {
+    completedStep(scope,'Preserve the protected policy pin for reruns');
+    const pinArtifact = verifyJobArtifact(artifacts,'quality-policy-'+runId,scope,run,expected);
+    const pin = await readArtifact(pinArtifact,'registry.json');
+    const pinDigest = verifyRegistryHealthPin({pin,scope,run,publication});
+    registry = {commit:publication.commit,pinDigest,artifact:pinArtifact.id,artifactDigest:pinArtifact.digest};
+  }
   const artifact = verifyJobArtifact(artifacts, 'quality-impact-' + runId + '-' + attempt, scope, run, expected);
   const report = await readArtifact(artifact, 'quality-impact.json');
   const bound = {...expected,reportDigest:report.reportDigest};
@@ -342,12 +494,12 @@ async function verifyMainQualityExecution(expected, run, api, readArtifact) {
   const receipt = verifyCompletedAttempt({report,expected:bound,run,jobs,artifacts});
   return {run:run.id,attempt:run.run_attempt,job:receipt.verifierId,artifact:artifact.id,
     artifactDigest:artifact.digest,planDigest:receipt.reportDigest,
-    selected:receipt.selectedCount,executed:receipt.executedCount};
+    selected:receipt.selectedCount,executed:receipt.executedCount,...(registry && {registry})};
 }
 
 // Bootstrap evidence comes from real execution of the previously active main
 // policy. This readback grants no authority to move the registry.
-export async function readMainPolicyHealth({head,runId,attempt}, get, readArtifact = readQualityArtifact) {
+async function readProtectedMainAttempt({head,runId,attempt}, get) {
   assert.match(head,sha);
   for (const identifier of [runId,attempt]) assert.match(identifier,id);
   const api = resource => get('/repos/' + repo + '/' + resource);
@@ -362,8 +514,65 @@ export async function readMainPolicyHealth({head,runId,attempt}, get, readArtifa
   assert.equal(commit.sha,head);
   const base = commit.parents?.[0]?.sha;
   assert.match(base,sha,'health source has no main parent');
+  return {base,run,api};
+}
+
+export async function readMainPolicyHealth({head,runId,attempt}, get, readArtifact = readQualityArtifact) {
+  const {base,run,api} = await readProtectedMainAttempt({head,runId,attempt},get);
   const expected = {repo,event:'push',head,base,policySha:head,runId,attempt};
   return {head,base,policy:head,health:await verifyMainQualityExecution(expected,run,api,readArtifact)};
+}
+
+export async function readRegistryPolicyHealth({publication,head,runId}, get, readArtifact = readQualityArtifact) {
+  // The first attempt owns the archived run pin. A fresh main observation keeps
+  // the publication, pin and Gate execution in authenticated chronological order.
+  const attempt = '1';
+  const [published,{base,run,api}] = await Promise.all([
+    readRegistryPublication(publication,get,readArtifact),
+    readProtectedMainAttempt({head,runId,attempt},get),
+  ]);
+  assert.equal(run.conclusion,'success','ordinary main Quality did not pass');
+  const expected = {repo,event:'push',head,base,policySha:published.active.revision,runId,attempt};
+  const health = await verifyMainQualityExecution(expected,run,api,readArtifact,published);
+  return {head,base,policy:published.active,publication:published,health};
+}
+
+export function registryHealthRecord(registry, {head,policy,publication,health}) {
+  assert.match(head,sha,'invalid health source');
+  assert.equal(registry.registryCommit,publication.commit,'protected registry moved since the health observation');
+  assert.equal(health.registry.commit,publication.commit,'health pin does not bind the published commit');
+  assert.deepEqual(registry.active,policy,'health policy is no longer active');
+  assert.equal(registry.healthy,false,'active policy health already recorded');
+  assert.equal(health.executed,health.selected,'incomplete ordinary Gate execution');
+  const receipt = {publicationCommit:publication.commit,policy,source:head,health};
+  return {policy,source:head,digest:digest(receipt),receipt};
+}
+
+export function registryHealthLocator(input) {
+  assert.deepEqual(Object.keys(input ?? {}).sort(),['head','publication','runId'],'invalid health request fields');
+  const {head,runId,publication}=input;
+  assert.match(head,sha,'invalid health Quality source');
+  assert.match(runId,id,'invalid health Quality run');
+  assert.deepEqual(Object.keys(publication ?? {}).sort(),['attempt','commit','expected','reviewRun','runId'],
+    'invalid health publication locator fields');
+  assert.match(publication.runId,id,'invalid publication run');
+  assert.match(publication.attempt,id,'invalid publication attempt');
+  assert.match(publication.reviewRun,id,'invalid publication review run');
+  assert.match(publication.commit,sha,'invalid publication commit');
+  const expected=reviewRequest(publication.expected);
+  assert.equal(expected.publishRegistry,true,'health requires a reviewed registry publication');
+  return {head,runId,publication:{...publication,expected}};
+}
+
+export async function prepareRegistryHealth(root,bootstrap,locator,get,readArtifact=readQualityArtifact) {
+  const bare = repositoryGit(root,['rev-parse','--is-bare-repository']).toString('utf8').trim();
+  assert.equal(bare,'true','prepare the registry health record in a separate bare repository');
+  const proof = await readRegistryPolicyHealth(locator,get,readArtifact);
+  const branch = await get('/repos/'+repo+'/branches/quality-policy-state');
+  const registry = readProtectedRegistry(root,bootstrap,branch);
+  const observation = registryHealthRecord(registry,proof);
+  const {commit,active,healthy} = appendPolicyHealth(root,bootstrap,registry.registryCommit,observation);
+  return {previous:registry.registryCommit,commit,active,healthy,observation};
 }
 
 export async function prepareRegistryBootstrap(root, locator, get) {
@@ -377,6 +586,80 @@ export async function prepareRegistryBootstrap(root, locator, get) {
   const health = {source:proof.head,...proof.health};
   const bootstrap = bootstrapRegistry(root,policy,health);
   return {bootstrap,policy,health};
+}
+
+export function verifyPublishedRegistryBootstrap({expected,gitCommit,entry,observation,publication,state}) {
+  assert.equal(gitCommit.sha,expected.commit);
+  assert.deepEqual(gitCommit.parents,[],'bootstrap must have no Git parent');
+  assert.deepEqual({type:entry.type,mode:entry.mode,path:entry.path,sha:entry.sha},
+    {type:'blob',mode:'100644',path:'quality-policy.json',sha:expected.record},
+    'Git tree does not contain the approved bootstrap record');
+  assert.equal(publication.bootstrap,expected.commit);
+  assert.equal(publication.record,expected.record);
+  assert.equal(publication.run,expected.runId);
+  assert.equal(publication.attempt,'1');
+  assert.equal(observation.head,expected.revision);
+  assert.equal(publication.policy.revision,observation.policy);
+  assert.match(publication.policy.manifest,seal);
+  assert.deepEqual(publication.health,{source:observation.head,...observation.health},
+    'bootstrap record differs from witnessed Quality');
+  assert.deepEqual(state,{schemaVersion:1,operation:'bootstrap',policy:publication.policy,health:publication.health},
+    'publication does not match the immutable registry record');
+  return publication;
+}
+
+export async function readRegistryBootstrapPublication(expected,get,readArtifact=readQualityArtifact) {
+  const {runId,commit,record,revision,qualityRun,qualityAttempt}=expected;
+  for (const value of [runId,qualityRun,qualityAttempt]) assert.match(value,id);
+  for (const value of [commit,record,revision]) assert.match(value,sha);
+  const prefix='/repos/'+repo;
+  const api=resource=>get(prefix+'/'+resource);
+  const route='actions/runs/'+runId+'/attempts/1';
+  const [repository,run,{jobs},artifacts,gitCommit,branch,observation] = await Promise.all([
+    get(prefix),api(route),readAttemptJobs(api,route+'/jobs?per_page=100'),
+    api('actions/runs/'+runId+'/artifacts?per_page=100'),api('git/commits/'+commit),
+    api('branches/quality-policy-state'),
+    readMainPolicyHealth({head:revision,runId:qualityRun,attempt:qualityAttempt},get,readArtifact),
+  ]);
+  assert.equal(repository.full_name,repo);
+  assert.equal(String(run.id),runId);
+  assert.equal(run.run_attempt,1);
+  assert.equal(run.repository.id,repository.id);
+  assert.equal(run.head_repository.id,repository.id);
+  assert.equal(run.actor.id,repository.owner.id);
+  assert.equal(run.triggering_actor.id,repository.owner.id);
+  assert.equal(run.event,'workflow_dispatch');
+  assert.equal(run.path,'.github/workflows/ci-quality-policy-registry.yml');
+  assert.equal(run.head_branch,'main');
+  assert.equal(run.head_sha,revision);
+  assert.equal(run.status,'completed');
+  assert.equal(run.conclusion,'success');
+  const job=only(jobs.filter(item=>item.name==='bootstrap'),'registry bootstrap job');
+  successfulJob(job,run);
+  for (const step of ['Rebuild the approved registry record from main Quality','Mint the scoped registry writer token',
+    'Create and read back the protected registry','Preserve the registry bootstrap publication']) completedStep(job,step);
+  const artifact=verifyJobArtifact(artifacts,'quality-registry-bootstrap-'+runId+'-1',job,run,{head:revision});
+  assert.equal(branch.name,'quality-policy-state');
+  assert.equal(branch.protected,true,'published registry is not protected');
+  assert.match(branch.commit?.sha,sha);
+  assert.match(gitCommit.tree?.sha,sha);
+  const [publication,lineage,tree,blob]=await Promise.all([
+    readArtifact(artifact,'quality-bootstrap-publication.json'),
+    api('compare/'+commit+'...'+branch.commit.sha+'?per_page=1'),
+    api('git/trees/'+gitCommit.tree.sha),api('git/blobs/'+record),
+  ]);
+  assert.equal(lineage.merge_base_commit?.sha,commit,'bootstrap is outside the protected registry history');
+  assert.equal(tree.sha,gitCommit.tree.sha);
+  assert.equal(tree.truncated,false);
+  const entry=only(tree.tree,'bootstrap record file');
+  assert.equal(blob.sha,record);
+  assert.equal(blob.encoding,'base64');
+  const bytes=Buffer.from(blob.content,'base64');
+  assert.equal(bytes.length,blob.size);
+  assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),record);
+  const state=JSON.parse(bytes.toString('utf8'));
+  const receipt=verifyPublishedRegistryBootstrap({expected,gitCommit,entry,observation,publication,state});
+  return {...receipt,job:job.id,artifact:artifact.id,artifactDigest:artifact.digest};
 }
 
 export async function readActivationHealth({reviewRunId, request, prNumber, runId, attempt}, get,
@@ -408,9 +691,44 @@ if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta
     assert.equal(process.argv.length,5,'usage: read-review RUN_ID EXPECTED_REQUEST.json');
     const expected=JSON.parse(fs.readFileSync(process.argv[4],'utf8'));
     console.log(JSON.stringify(await readOwnerReview(process.argv[3],expected,get)));
+  } else if (process.argv[2]==='read-reviewed-workflow-admission') {
+    assert.equal(process.argv.length,8,
+      'usage: read-reviewed-workflow-admission REVIEW_RUN BASE_SHA SOURCE_SHA PREVIOUS_WORKFLOW_BLOB WORKFLOW_BLOB');
+    const [, , , runId, base, source, previousWorkflow, workflow] = process.argv;
+    console.log(JSON.stringify(await readReviewedWorkflowAdmission(runId,{base,source,previousWorkflow,workflow},get)));
   } else if (process.argv[2]==='read-registry-publication') {
     assert.equal(process.argv.length,4,'usage: read-registry-publication OWNER_REVIEW_RUN');
     console.log(JSON.stringify(await readRegistryPublicationRequest(process.argv[3],get)));
+  } else if (process.argv[2]==='read-registry-publication-receipt') {
+    assert.equal(process.argv.length,8,
+      'usage: read-registry-publication-receipt PUBLICATION_RUN ATTEMPT OWNER_REVIEW_RUN COMMIT EXPECTED_REQUEST.json');
+    const [, , , runId, attempt, reviewRun, commit, file] = process.argv;
+    const expected=JSON.parse(fs.readFileSync(file,'utf8'));
+    console.log(JSON.stringify(await readRegistryPublication({runId,attempt,reviewRun,commit,expected},get)));
+  } else if (process.argv[2]==='prepare-hosted-registry-health') {
+    assert.equal(process.argv.length,6,'usage: prepare-hosted-registry-health BARE_ROOT BOOTSTRAP_SHA REQUEST.json');
+    const [, , , root, bootstrap, file] = process.argv;
+    const locator=registryHealthLocator(JSON.parse(fs.readFileSync(file,'utf8')));
+    console.log(JSON.stringify(await prepareRegistryHealth(root,bootstrap,locator,get)));
+  } else if (process.argv[2]==='prepare-registry-health') {
+    assert.equal(process.argv.length,12,
+      'usage: prepare-registry-health BARE_ROOT BOOTSTRAP_SHA PUBLICATION_RUN ATTEMPT OWNER_REVIEW_RUN COMMIT EXPECTED_REQUEST.json MAIN_SHA QUALITY_RUN');
+    const [, , , root, bootstrap, publicationRun, attempt, reviewRun, commit, file, head, runId] = process.argv;
+    const expected=JSON.parse(fs.readFileSync(file,'utf8'));
+    const publication={runId:publicationRun,attempt,reviewRun,commit,expected};
+    console.log(JSON.stringify(await prepareRegistryHealth(root,bootstrap,{publication,head,runId},get)));
+  } else if (process.argv[2]==='read-registry-health') {
+    assert.equal(process.argv.length,10,
+      'usage: read-registry-health PUBLICATION_RUN ATTEMPT OWNER_REVIEW_RUN COMMIT EXPECTED_REQUEST.json MAIN_SHA QUALITY_RUN');
+    const [, , , publicationRun, attempt, reviewRun, commit, file, head, runId] = process.argv;
+    const expected=JSON.parse(fs.readFileSync(file,'utf8'));
+    const publication={runId:publicationRun,attempt,reviewRun,commit,expected};
+    console.log(JSON.stringify(await readRegistryPolicyHealth({publication,head,runId},get)));
+  } else if (process.argv[2]==='read-registry-bootstrap') {
+    assert.equal(process.argv.length,9,
+      'usage: read-registry-bootstrap PUBLICATION_RUN COMMIT RECORD_BLOB MAIN_SHA QUALITY_RUN QUALITY_ATTEMPT');
+    const [, , , runId, commit, record, revision, qualityRun, qualityAttempt] = process.argv;
+    console.log(JSON.stringify(await readRegistryBootstrapPublication({runId,commit,record,revision,qualityRun,qualityAttempt},get)));
   } else if (process.argv[2]==='read-workload') {
     assert.equal(process.argv.length,4,'usage: read-workload EXPECTED_REQUEST.json');
     const request = reviewRequest(JSON.parse(fs.readFileSync(process.argv[3],'utf8')));
@@ -421,9 +739,12 @@ if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta
     const [, , , head, runId, attempt] = process.argv;
     console.log(JSON.stringify(await readMainPolicyHealth({head,runId,attempt},get)));
   } else if (process.argv[2]==='prepare-registry-bootstrap') {
-    assert.equal(process.argv.length,7,'usage: prepare-registry-bootstrap BARE_ROOT MAIN_SHA QUALITY_RUN_ID ATTEMPT');
-    const [, , , root, head, runId, attempt] = process.argv;
-    console.log(JSON.stringify(await prepareRegistryBootstrap(root,{head,runId,attempt},get)));
+    assert.ok([7,8].includes(process.argv.length),
+      'usage: prepare-registry-bootstrap BARE_ROOT MAIN_SHA QUALITY_RUN_ID ATTEMPT [APPROVED_RECORD_BLOB]');
+    const [, , , root, head, runId, attempt, record] = process.argv;
+    const prepared=await prepareRegistryBootstrap(root,{head,runId,attempt},get);
+    if (record!==undefined) verifyBootstrapForPublication(root,prepared.bootstrap,record);
+    console.log(JSON.stringify(prepared));
   } else if (process.argv[2]==='prepare-registry-transition') {
     assert.equal(process.argv.length,7,
       'usage: prepare-registry-transition BARE_ROOT BOOTSTRAP_SHA OWNER_REVIEW_RUN EXPECTED_REQUEST.json');
