@@ -171,7 +171,11 @@ protocols: { [key in ProtocolId]: ContractSupport },
  * to see this field: it is not passed to it, and there is a test that
  * resolution is unchanged when it moves.
  */
-software_version?: string | null, p2p_preparation_safe?: boolean | null, };
+software_version?: string | null, 
+/**
+ * The Agent guarantees that closing an auth-only P2P socket preserves existing Session subscriptions and control leases.
+ */
+p2p_preparation_safe?: boolean | null, };
 export type McpToolManifest = { 
 /**
  * The manifest contract version the sender used.

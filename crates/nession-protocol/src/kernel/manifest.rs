@@ -81,7 +81,7 @@ pub struct ProtocolManifest {
     /// resolution is unchanged when it moves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub software_version: Option<String>,
-    // An opt-in from the registered Agent that guarantees isolated socket cleanup.
+    /// The Agent guarantees that closing an auth-only P2P socket preserves existing Session subscriptions and control leases.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p2p_preparation_safe: Option<bool>,
 }

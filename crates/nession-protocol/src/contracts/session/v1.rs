@@ -526,7 +526,7 @@ pub struct ClientSessionAttachResponsePayload {
     /// for introspection (#2487). Not a PTY parameter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal_web_font_size: Option<f64>,
-    // An opt-in from the registered Agent that guarantees isolated socket cleanup.
+    /// Safe auth-only P2P preparation as advertised by the registered Agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub p2p_preparation_safe: Option<bool>,
 }
