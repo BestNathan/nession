@@ -88,28 +88,70 @@ function areaOf(diagnosis) {
   return 'ci';
 }
 
+// V1 diagnoses carry hypotheses, not verified causes. Derive the visible
+// symptom only from authenticated request fields, never from model prose.
+const OBSERVED_KIND = Object.freeze({
+  assertion_failed: 'assertion failed',
+  test_timeout: 'test timed out',
+  harness_error: 'test harness error',
+  environment_error: 'test environment error',
+});
+const VISUAL_SURFACE = Object.freeze({
+  'fixture-visual': 'Web Visual Fixture',
+  'fixture-visual-web-compact': 'Web Compact Fixture',
+  'fixture-visual-app': 'App Visual Fixture',
+  'fixture-visual-app-compact': 'App Compact Fixture',
+  'fixture-visual-app-landscape': 'App Landscape Fixture',
+});
+
+function observedFailure(request, testIds) {
+  const tests = request.failed_tests.filter((item) => testIds.includes(item.id));
+  const kinds = [...new Set(tests.map((item) => OBSERVED_KIND[item.kind] ?? 'failure observed'))];
+  const symptom = kinds.length === 1 ? kinds[0] : 'multiple failures observed';
+  const single = testIds.length === 1 ? testIds[0] : null;
+  const surface = single ? (VISUAL_SURFACE[single] ?? 'E2E ' + single) : 'E2E ' + testIds.slice(0, 3).join(', ');
+  // Only a bounded source frame in a host-supplied signature is eligible.
+  // A visual spec can contain functional assertions or capture failures.
+  const frames = new Set();
+  for (const item of request.evidence ?? []) {
+    if (!single || item.type !== 'log' || item.ref !== 'signature:' + single) continue;
+    const match = /(?:^|;\s*)frame=([A-Za-z0-9_./-]+\.spec\.[jt]sx?:[0-9]+(?::[0-9]+)?)(?=\s*;|$)/.exec(item.excerpt);
+    if (match) frames.add(match[1].split('/').at(-1));
+  }
+  const frame = frames.size === 1 ? [...frames][0] : null;
+  const title = ('Bug: ' + surface + ' — ' + symptom + (frame ? ' at ' + frame : '') +
+    '; investigation needed').slice(0, 240);
+  return { title, symptom, frame, surface };
+}
+
+function summaryText(value) {
+  // Model values are evidence leads, not Markdown or metadata instructions.
+  return String(value ?? 'Unavailable').replace(/[&<>@`]/g, (ch) =>
+    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '@': '&#64;', '`': '&#96;' })[ch]);
+}
+
 function impactOf(diagnosis) {
   switch (diagnosis.failure_category) {
     case 'product_regression':
-      return 'An authenticated E2E failure blocks the applicable release gate until a verified fix is accepted. Unrelated Issues and other failures are not blocked.';
+      return 'The authenticated failure affects applicable E2E qualification. The proposed product-regression classification is a hypothesis, not a verified product defect. Unrelated Issues are not blocked.';
     case 'environment_or_setup':
-      return 'Classified as environment/CI setup impact; it is tracked as tooling impact and does not assert a product defect.';
+      return 'Suspected environment/CI setup impact; confirm the cause before assigning a repair. No product defect is established.';
     case 'infrastructure_timeout':
-      return 'Classified as infrastructure timeout impact; it is tracked as tooling impact and does not assert a product defect.';
+      return 'Suspected infrastructure timeout; confirm with runtime evidence. No product defect is established.';
     case 'harness_or_reporting':
-      return 'Classified as harness/reporting impact; the failure evidence itself is preserved and no product defect is asserted.';
+      return 'Suspected harness/reporting impact; preserve the failure evidence and confirm the failing boundary.';
     case 'test_flake':
-      return 'Classified as a flaky test; repeated occurrences cost signal quality, while any real regression still blocks the applicable release gate.';
+      return 'Suspected test flake; comparable replay is required to distinguish non-determinism from a persistent defect.';
     default:
-      return 'The failure is repeatable but could not be classified; investigation is required before any product-defect claim.';
+      return 'The failure was observed but repeatability and cause are unverified; investigate before any product-defect claim.';
   }
 }
 
 export function bugDraft({ bound }) {
   const { diagnosis, request, analysis_run: run, analysis_id: analysisId } = bound;
   const testIds = diagnosis.failed_test_ids;
-  const category = diagnosis.failure_category.replaceAll('_', ' ');
-  const title = 'Bug: E2E ' + testIds.slice(0, 3).join(', ') + ' failed (' + category + ')';
+  const observed = observedFailure(request, testIds);
+  const title = observed.title;
   const steps = diagnosis.reproducible_steps.length
     ? diagnosis.reproducible_steps.map((step) => '- ' + step).join('\n')
     : '- No deterministic local steps: rely on the authenticated run evidence below.';
@@ -134,12 +176,22 @@ export function bugDraft({ bound }) {
     '',
     '## Description',
     '',
+    '**Failure summary:** ' + observed.surface + ' — ' + observed.symptom + (observed.frame ? ' at ' + observed.frame : '') + '.',
+    '',
+    '- Cause: **unknown / not verified**; see the bounded hypothesis below.',
+    '- Current relevance: **unverified**; compare with a current source-aligned replay or equivalent authenticated evidence.',
+    '- Analysis-reported expected: ' + summaryText(diagnosis.expected),
+    '- Analysis-reported actual: ' + summaryText(diagnosis.actual),
+    '- Next action: obtain the exact assertion/error output, inspect evidence and verify current relevance before choosing a fix.',
+    '',
     'An authenticated E2E / Full Regression run failed for `' + testIds.join('`, `') + '`.',
     '',
     '- Source run: `' + request.source.run_id + '/' + request.source.run_attempt + '`',
     '- Target SHA: `' + request.source.target_sha + '`',
     '- Environment: `' + request.source.environment_id + '`',
-    '- Failure category: `' + diagnosis.failure_category + '`',
+    '- Source completed at: `' + request.source.completed_at + '`',
+    '- Source evidence: [original run/attempt](https://github.com/' + REPO + '/actions/runs/' + request.source.run_id + '/attempts/' + request.source.run_attempt + ')',
+    '- Proposed failure category (hypothesis): `' + diagnosis.failure_category + '`',
     '- Fingerprint: `' + diagnosis.fingerprint + '` (epoch ' + bound.epoch + ')',
     '',
     '## Reproduction',
@@ -227,7 +279,8 @@ export function bugDraft({ bound }) {
   ].join('\n');
   const issue = {
     title, body,
-    labels: ['bug', areaOf(diagnosis), fingerprintLabel(diagnosis.fingerprint), 'verification:scoped'],
+    // Keep the legacy lookup label until both trusted consumers migrate (#4995).
+    labels: ['bug', areaOf(diagnosis), 'e2e', fingerprintLabel(diagnosis.fingerprint), 'verification:scoped'],
     createdAt: new Date().toISOString(),
   };
   const audit = auditIssue(issue);
@@ -240,7 +293,9 @@ export function bugDraft({ bound }) {
 export function findExistingBug({ issues, fingerprint }) {
   if (!Array.isArray(issues)) fail('issues must be an array');
   const marker = fingerprintMarker(fingerprint);
-  return issues.find((issue) => typeof issue?.body === 'string' && issue.body.includes(marker)) ?? null;
+  const matches = issues.filter((issue) => typeof issue?.body === 'string' && issue.body.includes(marker));
+  if (matches.length > 1) fail('multiple existing Bugs share a fingerprint; reconciliation required');
+  return matches[0] ?? null;
 }
 
 // `gh issue list --json state` emits the GitHub REST enum (`OPEN`/`CLOSED`);
@@ -270,11 +325,9 @@ export function existingBugDecision({ issues, fingerprint, analysisId }) {
     states.set(issue.number, state);
   }
   if (matches.length === 0) return { action: 'PROCEED' };
+  if (matches.length > 1) return { action: 'BLOCKED', reason: 'multiple existing Bugs share a fingerprint',
+    issue_numbers: matches.map((issue) => issue.number).sort((a, b) => a - b) };
   const current = matches.filter((issue) => issue.body.includes(currentMarker));
-  if (current.length > 1) {
-    return { action: 'BLOCKED', reason: 'duplicate Bugs for the current analysis epoch',
-      issue_numbers: current.map((issue) => issue.number).sort((a, b) => a - b) };
-  }
   if (current.length === 1) {
     const issue = current[0];
     if (states.get(issue.number) === 'open') return { action: 'LINK', bug_issue: issue.number };
@@ -335,6 +388,16 @@ function selfTest() {
   const draft = bugDraft({ bound });
   assert.equal(draft.labels.includes('bug'), true);
   assert.equal(draft.labels.includes('web'), true);
+  assert.ok(draft.labels.includes('e2e'));
+  assert.ok(draft.labels.includes(fingerprintLabel(diagnosis.fingerprint)), 'legacy lookup retained');
+  assert.equal(draft.title, 'Bug: E2E terminal-attach — assertion failed at Terminal.spec.ts:42; investigation needed');
+  assert.match(draft.body, /Cause: \*\*unknown \/ not verified\*\*/);
+  assert.match(draft.body, /Analysis-reported expected: buffer equals 42/);
+  assert.match(draft.body, /Analysis-reported actual: buffer equals 41/);
+  assert.doesNotMatch(draft.title, /product regression|render truncates/);
+  assert.equal(observedFailure({ failed_tests: [{ id: 'fixture-visual-app', kind: 'assertion_failed' }], evidence: [] }, ['fixture-visual-app']).title,
+    'Bug: App Visual Fixture — assertion failed; investigation needed');
+  assert.equal(summaryText('<!---->@example'), '&lt;!----&gt;&#64;example');
   assert.match(draft.body, /## Investigation Status/);
   assert.doesNotMatch(draft.body, /## Root Cause/);
   assert.match(draft.body, /read-only analysis Agent produced a bounded \*\*hypothesis\*\*/);
@@ -354,6 +417,8 @@ function selfTest() {
   const marker = fingerprintMarker(diagnosis.fingerprint);
   const existing = { number: 9, state: 'open', body: 'unrelated\n' + marker };
   assert.equal(findExistingBug({ issues: [existing], fingerprint: diagnosis.fingerprint }).number, 9);
+  assert.throws(() => findExistingBug({ issues: [existing, { ...existing, number: 10 }],
+    fingerprint: diagnosis.fingerprint }), /multiple existing Bugs/);
   assert.equal(findExistingBug({ issues: [{ number: 10, body: 'same title only' }],
     fingerprint: diagnosis.fingerprint }), null);
   const currentMarker = analysisMarker(bound.analysis_id);
