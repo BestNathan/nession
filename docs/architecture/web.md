@@ -485,7 +485,10 @@ manual attach or re-login to restore it.
   closes a healthy socket.
 - Session attachment uses the [WebSocket runtime's Auto candidate policy](websocket-runtime.md#reachability-probe-and-physical-dial-deadline-4618).
   The React probe projection supplies diagnostics and preference display.
-  `SessionRuntime` reads browser observations directly at route selection.
+  `SessionRuntime` reads browser observations directly at route selection
+  and owns [candidate preparation and commit](websocket-runtime.md#bounded-session-route-preparation-4991).
+  The runtime registry retains an unconfirmed commit across renderer disposal
+  so reselection cannot issue a second attach while the old route may own it.
 - Transport diagnostics are classified (close code/`wasClean`, handshake failure
   class, physical generation, attempt, Server close reason) and never carry a
   URL, auth token or P2P credential.

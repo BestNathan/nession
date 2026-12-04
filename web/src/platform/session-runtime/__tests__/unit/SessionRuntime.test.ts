@@ -1951,6 +1951,194 @@ describe('SessionRuntime', () => {
     }
   });
 
+  describe('bounded Auto preparation', () => {
+    const raceInfo = { ...makeAttachInfo(), p2p_preparation_safe: true };
+
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it('binds capabilities and commits only on the authenticated winner, then races recovery', async () => {
+      const createFiles = vi.fn(createFilesApi);
+      const rt = new SessionRuntime(makeConfig({
+        attachInfo: raceInfo,
+        addressUrls: ['ws://a/ws', 'ws://b/ws', 'ws://c/ws'],
+        createFilesApi: createFiles,
+      }));
+      try {
+        rt.setTransportReady(true);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(wsInstances.map(({ url }) => url)).toEqual(['ws://a/ws', 'ws://b/ws', 'ws://c/ws']);
+        expect(createFiles).not.toHaveBeenCalled();
+        expect(countClientAttach()).toBe(0);
+        await openWs();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(rt.activeUrl).toBe('ws://c/ws');
+        expect(createFiles).toHaveBeenCalledTimes(1);
+        expect(countClientAttach()).toBe(1);
+        expect(wsInstances[0].send).not.toHaveBeenCalled();
+        expect(wsInstances[1].send).not.toHaveBeenCalled();
+        answerAttach();
+        await drainHandshake();
+        expect(rt.attachState.phase).toBe('attached');
+        lastWs().onclose?.(new Event('close') as CloseEvent);
+        expect(rt.attachState.phase).toBe('reconnecting');
+        expect(lastWs().url).toBe('ws://a/ws');
+        expect(createFiles).toHaveBeenCalledTimes(1);
+      } finally {
+        rt.dispose();
+      }
+    });
+
+    it('keeps a timed-out attach fenced until the same peer confirms detach', async () => {
+      const conn = makeRelayServerConnection('connected');
+      const fence = { pending: false };
+      const rt = new SessionRuntime(makeConfig({
+        attachInfo: raceInfo, serverConnection: conn, routeCommitFence: fence,
+      }));
+      try {
+        rt.setTransportReady(true);
+        await openWs();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fence.pending).toBe(true);
+        expect(countClientAttach()).toBe(1);
+        await vi.advanceTimersByTimeAsync(3001);
+        expect(rt.attachState.phase).toBe('failed');
+        expect(fence.pending).toBe(true);
+        expect(countClientAttach()).toBe(1);
+        expect(conn.beginRelay).not.toHaveBeenCalled();
+        expect(answerPending('agent.detach', 'ok', { session_name: 's1' })).toBe(1);
+        await drainHandshake();
+        expect(fence.pending).toBe(false);
+        rt.resumeOnForeground();
+        expect(lastWs().url).toBe('ws://a/ws');
+        expect(rt.attachState.phase).toBe('connecting');
+      } finally {
+        rt.dispose();
+      }
+    });
+
+    it('retains the original P2P peer long enough to prove retirement on disposal', async () => {
+      const fence = { pending: false };
+      const rt = new SessionRuntime(makeConfig({ attachInfo: raceInfo, routeCommitFence: fence }));
+      rt.setTransportReady(true);
+      await openWs();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(countClientAttach()).toBe(1);
+
+      rt.dispose();
+      expect(fence.pending).toBe(true);
+      const replacement = new SessionRuntime(makeConfig({ attachInfo: raceInfo, routeCommitFence: fence }));
+      try {
+        expect(replacement.attachState.phase).toBe('failed');
+        expect(countClientAttach()).toBe(1);
+        expect(answerPending('agent.detach', 'ok', { session_name: 's1' })).toBe(1);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fence.pending).toBe(false);
+        replacement.resumeOnForeground();
+        expect(replacement.attachState.phase).toBe('connecting');
+      } finally {
+        replacement.dispose();
+      }
+    });
+
+    it('commits Relay once at 750 ms and requires matching Agent readiness', async () => {
+      const fence = { pending: false };
+      const ready = new Set<(proof: RelaySubscriptionProof, generation: number) => void>();
+      const server = {
+        ...makeRelayServerConnection('connected'),
+        beginRelayTracked: vi.fn(() => ({ id: 'route-begin', physicalGeneration: 1 })),
+        onRelayReady: (_: string, callback: (proof: RelaySubscriptionProof, generation: number) => void) => {
+          ready.add(callback);
+          return () => { ready.delete(callback); };
+        },
+      };
+      const rt = new SessionRuntime(makeConfig({
+        attachInfo: raceInfo, serverConnection: server, routeCommitFence: fence,
+      }));
+      const proof = {
+        sessionName: 's1', browserClientId: 'unit-client', relayRequestId: 'route-begin',
+        routeId: 'aabbccdd-1234-4000-8000-aabbccddeeff', subscriberGeneration: 2, streamEpoch: 1,
+      };
+      try {
+        rt.setTransportReady(true);
+        await vi.advanceTimersByTimeAsync(749);
+        expect(server.beginRelayTracked).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(server.beginRelayTracked).toHaveBeenCalledTimes(1);
+        expect(countClientAttach()).toBe(0);
+        expect(rt.attachState.phase).toBe('connecting');
+        expect(fence.pending).toBe(true);
+        for (const callback of ready) { callback(proof, 0); }
+        expect(rt.attachState.phase).toBe('connecting');
+        for (const callback of ready) { callback(proof, 1); }
+        expect(rt.attachState.phase).toBe('attached');
+        expect(fence.pending).toBe(false);
+      } finally {
+        rt.dispose();
+      }
+    });
+
+    it('benchmarks thirty deterministic cold attach samples against serial dialing', async () => {
+      const rows: Record<'serial' | 'race', number[]> = { serial: [], race: [] };
+      for (const mode of ['serial', 'race'] as const) {
+        for (let sample = 0; sample < 30; sample += 1) {
+          const started = performance.now();
+          const rt = new SessionRuntime(makeConfig({
+            attachInfo: { ...raceInfo, p2p_preparation_safe: mode === 'race' },
+            addressUrls: ['ws://a/ws', 'ws://b/ws', 'ws://c/ws'],
+          }));
+          try {
+            rt.setTransportReady(true);
+            await vi.advanceTimersByTimeAsync((mode === 'race' ? 500 : 10_000) + 50);
+            expect(lastWs().url).toBe('ws://c/ws');
+            await openWs({ answerAuth: false });
+            await vi.advanceTimersByTimeAsync(100);
+            expect(answerPending('client.auth', 'ok', { status: 'success' })).toBe(1);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(answerAttach()).toBe(1);
+            await drainHandshake();
+            expect(rt.attachState.phase).toBe('attached');
+            rows[mode].push(performance.now() - started);
+          } finally {
+            rt.dispose();
+          }
+        }
+      }
+      function summarize(samples: number[]) {
+        const ordered = [...samples].sort((a, b) => a - b);
+        const at = (percentile: number) => ordered[Math.ceil(percentile * ordered.length) - 1];
+        return { count: ordered.length, p50: at(0.5), p95: at(0.95), p99: at(0.99) };
+      }
+      const serial = summarize(rows.serial);
+      const race = summarize(rows.race);
+      expect(race.p95).toBeLessThanOrEqual(1000);
+      expect(serial.p50).toBeGreaterThanOrEqual(10_000);
+      console.log('SESSION_ROUTE_BENCHMARK', {
+        clock: 'Vitest virtual timers',
+        milestone: 'attach-confirmed', dialMs: 50, authMs: 100, serial, race,
+      });
+    });
+
+    it('exits the foreground at eight seconds and retries in the background', async () => {
+      const rt = new SessionRuntime(makeConfig({
+        attachInfo: raceInfo,
+        addressUrls: ['ws://a/ws', 'ws://b/ws', 'ws://c/ws', 'ws://d/ws'],
+      }));
+      try {
+        rt.setTransportReady(true);
+        await vi.advanceTimersByTimeAsync(7999);
+        expect(rt.attachState.phase).toBe('connecting');
+        await vi.advanceTimersByTimeAsync(1);
+        expect(rt.attachState.phase).toBe('failed');
+        expect(countClientAttach()).toBe(0);
+        await vi.advanceTimersByTimeAsync(16_000);
+        expect(rt.attachState.phase).toBe('connecting');
+      } finally {
+        rt.dispose();
+      }
+    });
+  });
+
   describe('relay fallback ownership (#1309 SC-02)', () => {
     /** Drive a default (two-candidate) runtime into its relay fallback. */
     function forceRelayNow(rt: InstanceType<typeof SessionRuntime>): void {

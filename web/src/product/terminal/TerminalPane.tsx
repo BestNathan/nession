@@ -2,7 +2,7 @@ import { Loader2 } from 'lucide-react';
 import type { TerminalController } from '@/platform/terminal-runtime/controller/TerminalController';
 import { TerminalViewport } from '@/product/terminal/components/TerminalViewport';
 import { TerminalInputOverlay } from '@/product/terminal/components/input/TerminalInputOverlay';
-import { isTerminalLive, type TerminalStatus } from '@/product/terminal/state/session';
+import type { TerminalStatus } from '@/product/terminal/state/session';
 
 interface TerminalPaneProps {
   sessionId: string;
@@ -30,7 +30,9 @@ export function TerminalPane({
   touchEdgeReservation,
 }: TerminalPaneProps) {
   const showViewport = Boolean(controller) && viewportReady;
-  const showBlockingLoader = !controller || !viewportReady;
+  const connecting = terminalState === 'connecting' || terminalState === 'connected'
+    || terminalState === 'reconnecting';
+  const showBlockingLoader = terminalState !== 'failed' && (!controller || !viewportReady);
 
   return (
     <div className="relative flex min-h-0 min-w-0 flex-1 flex-col" data-testid="terminal-pane">
@@ -48,15 +50,15 @@ export function TerminalPane({
             data-testid="terminal-loading"
             className="absolute inset-0 flex items-center justify-center bg-terminal-background"
           >
-            <Loader2 className="size-8 animate-spin text-muted-foreground" />
+            <Loader2 className="size-[length:var(--nession-control-md)] animate-spin text-muted-foreground" />
           </div>
         ) : null}
-        {showViewport && !isTerminalLive(terminalState) ? (
+        {showViewport && connecting ? (
           <div
             data-testid="terminal-connecting"
             className="pointer-events-none absolute inset-0 flex items-center justify-center bg-terminal-background/60"
           >
-            <Loader2 className="size-6 animate-spin text-muted-foreground" />
+            <Loader2 className="size-[length:var(--nession-control-sm)] animate-spin text-muted-foreground" />
           </div>
         ) : null}
       </div>

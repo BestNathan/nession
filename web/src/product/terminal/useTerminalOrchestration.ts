@@ -241,10 +241,10 @@ export function useTerminalOrchestration({
   const isSwitching =
     terminalState !== 'failed' && manualOverride !== null && connectionState !== 'connected';
   const inputDisabled = banner !== 'none' || isSwitching || observerReadOnly;
-  const modeGateOk = !(effectiveMode === 'p2p' && !agentTerminalApi);
-  // #1430: the address plan resolves synchronously, so there is no
-  // "waiting for the plan" state left to gate the viewport on.
-  const viewportReady = modeGateOk;
+  // Auth-only preparation has no Terminal API. Lay out xterm while the
+  // runtime selects a route so Relay can commit and state the actual size.
+  const viewportReady = effectiveMode === 'relay' || agentTerminalApi !== null
+    || attachInfo?.p2p_preparation_safe === true;
 
   useEffect(() => {
     if (!controller) { return; }

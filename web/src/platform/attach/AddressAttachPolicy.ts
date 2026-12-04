@@ -100,6 +100,10 @@ export class AddressAttachPolicy {
     return { type: 'none' };
   }
 
+  selectPrepared(url: string): void {
+    this.selectedUrl = url;
+  }
+
   resetSelection(): void {
     this.failedUrls.clear();
     this.selectedUrl = this.config.addressUrls[0] ?? null;

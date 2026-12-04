@@ -373,6 +373,29 @@ Reachability observation is separate from transport authority:
   once, and teardown fences any late callback. The post-open handshake keeps its
   own timeout.
 
+### Bounded Session route preparation (#4991)
+
+A Server carrying the registered Agent's `p2p_preparation_safe` opt-in enables
+auth-only candidate preparation. Closing an auth-only socket cannot change a
+terminal subscription or a scoped controller's lease. Older Agents keep serial
+selection. The browser starts the next candidate after 250 ms or a definitive
+failure, with three preparations per Session race and eight across the page.
+Only the selected authenticated socket receives Files or Terminal bindings.
+The route budget starts with Session selection, includes saved-profile/deep-link
+discovery, and ends after at most eight seconds. Measured browser observations
+can change the next launch while the episode stays on its original clock.
+
+The Server's authenticated socket allows Auto to consider Relay after 750 ms.
+The browser commits one route. For a tracked Relay it waits for Agent-origin
+readiness correlated with the original begin and the physical Server socket.
+If a commit times out, the browser fences another commit across runtime
+disposal and reselection until retirement is proven. P2P uses the correlated
+detach reply on its original socket. Scoped `server.session.relay.end` carries
+the Session and original begin ID and replies only after detach on the same
+Relay→Agent socket. Mismatched scope cannot end the current relay. If the
+original peer cannot confirm retirement, the runtime reports failure and
+keeps the fence. Older one-way Relay shutdown retains its compatibility path.
+
 ## 8. Observability
 
 #4437 owns the metric contract. The runtime guarantees the **hooks** exist at

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'reac
 import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import {
   agentIdAtom, attachInfoAtom, manualOverrideAtom,
-  orderedUrlsAtom, sessionIdAtom, sessionNameAtom, sessionWireNameAtom,
+  orderedUrlsAtom, routeSelectedAtAtom, sessionIdAtom, sessionNameAtom, sessionWireNameAtom,
 } from '@/product/session/state';
 import { routeIntentEpochAtom } from '@/platform/attach/state';
 import { sessionsApi } from '@/product/session';
@@ -254,6 +254,7 @@ function useRuntimeConnectionSync(opts: {
 export function useSessionRuntime(options: UseSessionRuntimeOptions): UseSessionRuntimeResult {
   const [sessionId] = useAtom(sessionIdAtom);
   const probeAgentId = useAtomValue(agentIdAtom);
+  const routeSelectedAt = useAtomValue(routeSelectedAtAtom);
   const [sessionName] = useAtom(sessionNameAtom);
   const [sessionWireName] = useAtom(sessionWireNameAtom);
   const [attachInfo, setAttachInfo] = useAtom(attachInfoAtom);
@@ -290,6 +291,8 @@ export function useSessionRuntime(options: UseSessionRuntimeOptions): UseSession
       attachInfo,
       orderedUrls,
       probeAgentId,
+      routeSelectedAt,
+      onRouteDiagnostic: (event) => console.info('[session-route]', event),
       manualOverride,
       // Static intent only — the runtime's own fallback lives inside the
       // runtime and must never be overwritten by a config sync.
@@ -312,7 +315,9 @@ export function useSessionRuntime(options: UseSessionRuntimeOptions): UseSession
       // The authenticated Server attach operation is the only credential
       // issuer; the runtime injects the call at the P2P reconnect boundary so
       // an expired lease never reaches an Agent upgrade (#2645).
-      requestFreshAttach: (targetSessionId) => sessionsApi.requestAttach(targetSessionId, 'p2p'),
+      requestFreshAttach: (targetSessionId, timeoutMs) => timeoutMs === undefined
+        ? sessionsApi.requestAttach(targetSessionId, 'p2p')
+        : sessionsApi.requestAttach(targetSessionId, 'p2p', undefined, timeoutMs),
       onInputDrop: (drop) => setInputDrop(drop),
       hasSessionOutput: options.hasSessionOutput,
       hasSessionHistory: options.hasSessionHistory,
@@ -324,6 +329,7 @@ export function useSessionRuntime(options: UseSessionRuntimeOptions): UseSession
     attachInfo,
     orderedUrls,
     probeAgentId,
+    routeSelectedAt,
     manualOverride,
     p2pIntent,
     addressUrls,

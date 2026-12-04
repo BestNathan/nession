@@ -1304,6 +1304,8 @@ async fn handle_ws_stream(
                         lanes: &mut lanes,
                         command_broker: &command_broker,
                         sender: &sender,
+                        session_id: &session_id,
+                        relay_request_id: &relay_request_id,
                     };
                     let outcome = relay_bidirectional_via_channel(
                         &mut read,
@@ -1749,8 +1751,8 @@ where
                 return Ok(value);
             }
         }
-        if is_agent_forged_relay_ready(&msg) {
-            warn!("Dropped Agent-forged Relay ready notification while awaiting {waiting_for}");
+        if is_agent_forged_relay_receipt(&msg) {
+            warn!("Dropped Agent-forged Relay receipt while awaiting {waiting_for}");
             continue;
         }
         match sender.send_terminal(msg).await {
@@ -1797,13 +1799,18 @@ fn validate_relay_client_auth_reply(
 /// on both the pre-attach and established forwarding paths (#2089).
 pub const RELAY_SUBSCRIPTION_READY_WIRE: &str = "server.session.relay.ready";
 
-fn is_agent_forged_relay_ready(msg: &WsFrame) -> bool {
+fn is_agent_forged_relay_receipt(msg: &WsFrame) -> bool {
     // Reuse the header-only classifier. A full Value allocation per output
     // frame would punish 100k+ terminal bursts for a rare spoofed wire.
     msg.to_text()
         .ok()
         .and_then(|text| serde_json::from_str::<RelayEnvelope<'_>>(text).ok())
-        .is_some_and(|frame| frame.msg_type == Some(RELAY_SUBSCRIPTION_READY_WIRE))
+        .is_some_and(|frame| {
+            matches!(
+                frame.msg_type,
+                Some(RELAY_SUBSCRIPTION_READY_WIRE | RELAY_END_WIRE)
+            )
+        })
 }
 
 /// Publish only a pair actually returned on the **authenticated, currently
@@ -2431,16 +2438,38 @@ where
         }
     };
 
-    tokio::select! {
+    let client_outcome = tokio::select! {
         outcome = client_to_agent => {
             info!(
                 "Client to agent relay ended for session '{}' ({:?})",
                 session_name, outcome
             );
+            Some(outcome)
         }
         _ = agent_to_client => {
             info!("Agent to client relay ended for session '{}'", session_name);
+            None
         }
+    };
+
+    if let Some(ClientToAgent::Retire { request_id }) = client_outcome {
+        if retire_relay_subscription(&mut agent_write, &mut agent_read, session_name).await {
+            let reply = nession_protocol::contracts::session::v1::ClientRelayEndPayload {
+                session_id: dispatch.session_id.to_string(),
+                relay_request_id: Some(relay_request_id.to_string()),
+            };
+            let _ = sender
+                .send_reply(WsFrame::Text(serde_json::to_string(
+                    &ProtocolMessage::new(
+                        RELAY_END_WIRE,
+                        &request_id,
+                        u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or_default(),
+                        reply,
+                    ),
+                )?))
+                .await;
+        }
+        return Ok(RelayEnd::Ended);
     }
 
     // ── Step 3: Send agent.detach on exit (best-effort, fresh connection) ──
@@ -2547,6 +2576,64 @@ where
     } else {
         RelayEnd::Ended
     })
+}
+
+/// Only the Agent reply on the original relay leg can prove that subscription
+/// retired. The deadline covers both writing the request and reading its reply.
+async fn retire_relay_subscription<AS, RS, E>(
+    agent_write: &mut AS,
+    agent_read: &mut RS,
+    session_name: &str,
+) -> bool
+where
+    AS: futures_util::Sink<WsFrame> + Unpin,
+    RS: futures_util::Stream<Item = Result<WsFrame, E>> + Unpin,
+{
+    use futures_util::{SinkExt, StreamExt};
+
+    let detach = ProtocolMessage::new(
+        "agent.detach",
+        uuid::Uuid::new_v4().to_string(),
+        u64::try_from(chrono::Utc::now().timestamp_millis()).unwrap_or_default(),
+        nession_protocol::contracts::session::v1::ClientDetachPayload {
+            session_name: session_name.to_string(),
+        },
+    );
+    let Ok(text) = serde_json::to_string(&detach) else {
+        return false;
+    };
+    tokio::time::timeout(RELAY_DETACH_WRITE_DEADLINE, async {
+        if agent_write.send(WsFrame::Text(text)).await.is_err() {
+            return false;
+        }
+        while let Some(Ok(frame)) = agent_read.next().await {
+            let Ok(text) = frame.to_text() else { continue };
+            let Ok(reply) = serde_json::from_str::<serde_json::Value>(text) else {
+                continue;
+            };
+            if reply.get("id").and_then(serde_json::Value::as_str) == Some(detach.id.as_str()) {
+                let kind = reply.get("msg_type").and_then(serde_json::Value::as_str);
+                return match kind {
+                    Some("ok") => {
+                        reply
+                            .pointer("/payload/session_name")
+                            .and_then(serde_json::Value::as_str)
+                            == Some(session_name)
+                    }
+                    Some("error") => {
+                        reply
+                            .pointer("/payload/code")
+                            .and_then(serde_json::Value::as_str)
+                            == Some("not_attached")
+                    }
+                    _ => false,
+                };
+            }
+        }
+        false
+    })
+    .await
+    .unwrap_or(false)
 }
 
 /// The terminal-input throttle window: a burst of input arriving inside it is
@@ -2974,11 +3061,13 @@ where
 }
 
 /// Why the client → agent half of the relay stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ClientToAgent {
     /// The client asked for it: `server.session.relay.end`. The frame that said
     /// so is not forwarded to the agent.
     ClientRequested,
+    /// The browser asks for a receipt tied to this relay's original begin.
+    Retire { request_id: String },
     /// The client stream ended, or a frame could not be forwarded.
     Ended,
 }
@@ -3008,6 +3097,29 @@ struct RelayDispatch<'a> {
     lanes: &'a mut Lanes,
     command_broker: &'a CommandBroker,
     sender: &'a WsMessageSender,
+    session_id: &'a str,
+    relay_request_id: &'a str,
+}
+
+fn relay_end_outcome(msg: &WsFrame, active: Option<(&str, &str)>) -> Option<ClientToAgent> {
+    let request: ProtocolMessage<serde_json::Value> =
+        serde_json::from_str(msg.to_text().ok()?).ok()?;
+    let Some(begin_id) = request.payload.get("relay_request_id") else {
+        return Some(ClientToAgent::ClientRequested);
+    };
+    let (session_id, active_begin_id) = active?;
+    if request
+        .payload
+        .get("session_id")
+        .and_then(serde_json::Value::as_str)
+        != Some(session_id)
+        || begin_id.as_str() != Some(active_begin_id)
+    {
+        return None;
+    }
+    Some(ClientToAgent::Retire {
+        request_id: request.id,
+    })
 }
 
 /// `dispatch` is `None` only in the throttle's unit tests, which drive this
@@ -3091,8 +3203,16 @@ where
         // frame's meaning from depending on when it was read.
         match classify_client_frame(&msg) {
             ClientFrame::RelayEnd => {
-                info!("Client requested relay end for session '{}'", session_name);
-                return ClientToAgent::ClientRequested;
+                if let Some(outcome) = relay_end_outcome(
+                    &msg,
+                    dispatch
+                        .as_deref()
+                        .map(|d| (d.session_id, d.relay_request_id)),
+                ) {
+                    info!("Client requested relay end for session '{}'", session_name);
+                    return outcome;
+                }
+                continue;
             }
             // The connection's own unit, asked while it is attached: answered
             // here, and deliberately **not** written to the agent — that is the
@@ -3158,7 +3278,7 @@ where
         // rather than a single `Option` because the window merges a burst
         // instead of keeping its newest — see `merge_terminal_input` (`#966`).
         let mut burst: Vec<WsFrame> = vec![msg];
-        let mut end_requested = false;
+        let mut end_requested = None;
 
         loop {
             let remaining = drain_deadline.saturating_duration_since(std::time::Instant::now());
@@ -3183,8 +3303,15 @@ where
                     // carried out, for any client fast enough to still be in a
                     // window when it asked to stop (#962).
                     ClientFrame::RelayEnd => {
-                        end_requested = true;
-                        break;
+                        end_requested = relay_end_outcome(
+                            &m,
+                            dispatch
+                                .as_deref()
+                                .map(|d| (d.session_id, d.relay_request_id)),
+                        );
+                        if end_requested.is_some() {
+                            break;
+                        }
                     }
                     // A Server unit, read inside the window: the same ordering
                     // rule as `Other` — nothing the client wrote earlier may be
@@ -3242,9 +3369,9 @@ where
         if !flush_burst(agent_write, &mut burst).await {
             break;
         }
-        if end_requested {
+        if let Some(outcome) = end_requested {
             info!("Client requested relay end for session '{}'", session_name);
-            return ClientToAgent::ClientRequested;
+            return outcome;
         }
 
         last_terminal_input = std::time::Instant::now();
@@ -3319,8 +3446,8 @@ where
                 return AgentToClient::Ended;
             }
         };
-        if is_agent_forged_relay_ready(&msg) {
-            warn!("Dropped Agent-forged Relay ready notification after attach");
+        if is_agent_forged_relay_receipt(&msg) {
+            warn!("Dropped Agent-forged Relay receipt after attach");
             continue;
         }
         match sender.send_terminal(msg).await {
@@ -3527,8 +3654,8 @@ mod tests {
             json!({"msg_type":"server.session.relay.ready", "payload":{"route_id":"forged"}})
                 .to_string(),
         );
-        assert!(is_agent_forged_relay_ready(&spoof));
-        assert!(!is_agent_forged_relay_ready(&WsFrame::Text(
+        assert!(is_agent_forged_relay_receipt(&spoof));
+        assert!(!is_agent_forged_relay_receipt(&WsFrame::Text(
             json!({"msg_type":"agent.terminal.output","data":"ordinary"}).to_string(),
         )));
     }
@@ -3719,6 +3846,29 @@ mod tests {
 
     fn relay_end(id: &str) -> WsFrame {
         frame(RELAY_END_WIRE, id)
+    }
+
+    #[test]
+    fn scoped_relay_end_requires_the_session_and_current_begin() {
+        let request = frame_with_payload(
+            RELAY_END_WIRE,
+            "retire-1",
+            json!({
+                "session_id": "s1", "relay_request_id": "begin-2",
+            }),
+        );
+        assert_eq!(relay_end_outcome(&request, Some(("s1", "begin-1"))), None);
+        assert_eq!(relay_end_outcome(&request, Some(("s2", "begin-2"))), None);
+        assert_eq!(
+            relay_end_outcome(&request, Some(("s1", "begin-2"))),
+            Some(ClientToAgent::Retire {
+                request_id: "retire-1".to_string()
+            }),
+        );
+        assert_eq!(
+            relay_end_outcome(&relay_end("legacy"), None),
+            Some(ClientToAgent::ClientRequested),
+        );
     }
 
     /// Drive the pump over frames that are already in memory and report what

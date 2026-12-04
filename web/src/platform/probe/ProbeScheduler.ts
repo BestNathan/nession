@@ -98,6 +98,10 @@ export class ProbeScheduler {
 
   getSnapshot = (): ProbeSnapshot => this.snapshot;
 
+  get observationEpoch(): number {
+    return this.networkEpoch;
+  }
+
   /** Current states for one target, in inventory order. */
   targetStates(targetId: string): AddressProbeState[] {
     const entry = this.targets.get(targetId);
@@ -212,6 +216,7 @@ export class ProbeScheduler {
   invalidateObservations(): void {
     this.networkEpoch += 1;
     this.retained.clear();
+    this.publish();
   }
 
   // ── Triggers ─────────────────────────────────────────────────────────────
@@ -275,7 +280,7 @@ export class ProbeScheduler {
     this.offline = false;
     if (wasOffline) {
       // Meaningful invalidation: the network observation changed.
-      this.networkEpoch += 1;
+      this.invalidateObservations();
     }
     this.refresh(null, 'online');
     this.ensurePeriodic();
@@ -293,7 +298,7 @@ export class ProbeScheduler {
     if (this.disposed || this.offline) {
       return;
     }
-    this.networkEpoch += 1;
+    this.invalidateObservations();
     this.refresh(null, 'network-change');
   }
 

@@ -61,6 +61,8 @@ export interface RelayServerHandle {
   ): () => void;
   /** Ask the server to stop relaying terminal traffic for a session. */
   endRelay(sessionId: string): void;
+  /** Proves retirement only for this binding's exact begin and physical socket. */
+  retireRelay?(sessionId: string, begin: SentSocketMessage): Promise<boolean>;
 }
 
 /**
@@ -132,6 +134,13 @@ export function relayServerHandle(
     endRelay: (sessionId) => {
       if (stale()) { return; }
       terminalServerApi.endRelay(sessionId);
+    },
+    retireRelay: async (sessionId, begin) => {
+      if (stale() || service.connectionState !== 'connected'
+        || service.physicalGeneration !== begin.physicalGeneration) { return false; }
+      const reply = await terminalServerApi.retireRelay(sessionId, begin.id);
+      return !stale() && service.physicalGeneration === begin.physicalGeneration
+        && reply.session_id === sessionId && reply.relay_request_id === begin.id;
     },
     sendRelayOutputApplied: (sessionName, ack) => {
       if (stale() || service.connectionState !== 'connected') { return false; }

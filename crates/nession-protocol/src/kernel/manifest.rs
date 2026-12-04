@@ -81,6 +81,9 @@ pub struct ProtocolManifest {
     /// resolution is unchanged when it moves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub software_version: Option<String>,
+    // An opt-in from the registered Agent that guarantees isolated socket cleanup.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub p2p_preparation_safe: Option<bool>,
 }
 
 impl ProtocolManifest {
@@ -140,8 +143,14 @@ impl ProtocolManifest {
         Self {
             provider: provider.into(),
             protocols,
+            p2p_preparation_safe: None,
             software_version: None,
         }
+    }
+
+    pub fn with_safe_p2p_preparation(mut self) -> Self {
+        self.p2p_preparation_safe = Some(true);
+        self
     }
 
     pub fn with_software_version(mut self, version: impl Into<String>) -> Self {

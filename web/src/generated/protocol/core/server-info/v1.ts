@@ -75,7 +75,7 @@ protocols: { [key in ProtocolId]: ContractSupport },
  * to see this field: it is not passed to it, and there is a test that
  * resolution is unchanged when it moves.
  */
-software_version?: string | null, };
+software_version?: string | null, p2p_preparation_safe?: boolean | null, };
 export type ContractSupport = { versions: Array<ContractVersion>, 
 /**
  * The wire message types this contract travels as.

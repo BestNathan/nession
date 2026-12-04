@@ -208,7 +208,7 @@ protocols: { [key in ProtocolId]: ContractSupport },
  * to see this field: it is not passed to it, and there is a test that
  * resolution is unchanged when it moves.
  */
-software_version?: string | null, };
+software_version?: string | null, p2p_preparation_safe?: boolean | null, };
 export type ProtocolId = string;
 export type ContractSupport = { versions: Array<ContractVersion>, 
 /**

@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 16,
-    "entries": 2035,
+    "entries": 2038,
     "references": 1195,
     "unresolved": 0
   },
@@ -337,7 +337,7 @@
       "file": "crates/nession-agent/src/session/registry.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1377
+      "line": 1383
     },
     {
       "file": "crates/nession-agent/src/session/scoped_input.rs",
@@ -2233,7 +2233,7 @@
       "file": "crates/nession-protocol/src/kernel/manifest.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 251
+      "line": 260
     },
     {
       "file": "crates/nession-protocol/src/kernel/resolver.rs",
@@ -2827,7 +2827,7 @@
       "file": "crates/nession-server/src/server/websocket.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 3341
+      "line": 3468
     },
     {
       "file": "crates/nession-server/tests/integration/agent_address_update_race.rs",
@@ -7526,6 +7526,16 @@
       "disposition": "e2e-runtime"
     },
     {
+      "file": "e2e/acceptance/cases/4991/SC-03/verify.spec.js",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
+      "file": "e2e/acceptance/cases/4991/SC-04/verify.spec.js",
+      "owner": "e2e/runner/runtime/full-stack.js",
+      "disposition": "e2e-runtime"
+    },
+    {
       "file": "e2e/acceptance/cases/565/SC-02/verify.cjs",
       "owner": "e2e/runner/runtime/full-stack.js",
       "disposition": "e2e-runtime"
@@ -9671,6 +9681,11 @@
       "disposition": "web-unit"
     },
     {
+      "file": "web/src/platform/attach/__tests__/unit/ConnectionRace.test.ts",
+      "owner": "web vitest",
+      "disposition": "web-unit"
+    },
+    {
       "file": "web/src/platform/attach/__tests__/unit/relayServerConnection.test.ts",
       "owner": "web vitest",
       "disposition": "web-unit"
@@ -11316,7 +11331,7 @@
     },
     {
       "file": "crates/nession-agent/src/session/registry.rs",
-      "line": 2030,
+      "line": 2057,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -11325,7 +11340,7 @@
     },
     {
       "file": "crates/nession-agent/src/session/registry.rs",
-      "line": 2110,
+      "line": 2137,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -15717,7 +15732,7 @@
     },
     {
       "file": "crates/nession-server/src/server/websocket.rs",
-      "line": 4862,
+      "line": 5012,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",

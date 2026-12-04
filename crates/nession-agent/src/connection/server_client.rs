@@ -1111,7 +1111,7 @@ impl ServerClient {
             protocol_manifest: self
                 .extension_registry
                 .as_ref()
-                .map(|registry| registry.manifest().clone()),
+                .map(|registry| registry.manifest().clone().with_safe_p2p_preparation()),
             mcp_tool_manifest: self.mcp_tool_manifest.clone(),
         };
         let msg = new_message(msg_types::AGENT_REGISTER, payload);

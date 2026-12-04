@@ -53,6 +53,21 @@ describe('TerminalPane', () => {
     expect(screen.queryByTestId('terminal-loading')).not.toBeInTheDocument();
   });
 
+  it('leaves the terminal mounted without a spinner after the foreground route fails', () => {
+    render(
+      <TerminalPane
+        sessionId="agent:sess"
+        controller={makeController()}
+        terminalState="failed"
+        viewportReady
+        inputDisabled
+      />,
+    );
+    expect(screen.getByTestId('terminal-viewport')).toBeInTheDocument();
+    expect(screen.queryByTestId('terminal-connecting')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('terminal-loading')).not.toBeInTheDocument();
+  });
+
   it('forwards the input gate and the shell edge reservation to the viewport', () => {
     const touchEdgeReservation = () => true;
     render(
