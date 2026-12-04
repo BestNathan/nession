@@ -193,8 +193,18 @@ jobs:
                 fresh_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)"
                 [[ "$fresh_sha" =~ ^[a-f0-9]{40}$ ]]
                 if [[ "$fresh_sha" != "$current_sha" ]]; then
+                  # Re-plan instead of blindly deferring: the new target
+                  # might equal the original source or have its own evidence.
                   current_sha="$fresh_sha"
-                  action=DEFER_REPLAY
+                  node scripts/e2e-failure-analysis-publish.mjs plan \
+                    "$store" "$fingerprint" "$RUNNER_TEMP/analysis-run.json" \
+                    "$RUNNER_TEMP/diagnosis/diagnosis.json" "$RUNNER_TEMP/issues.json" \
+                    "$RUNNER_TEMP/publish-plan.json" "$current_sha"
+                  action="$(jq -r .action "$RUNNER_TEMP/publish-plan.json")"
+                  if [[ "$action" == CREATE || "$action" == REOPEN ]]; then
+                    latest_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)"
+                    [[ "$latest_sha" == "$current_sha" ]] || continue
+                  fi
                 fi
               fi
             fi
@@ -206,8 +216,6 @@ jobs:
                 continue
                 ;;
               CREATE)
-                gh label create "$label" --repo "$GITHUB_REPOSITORY" \
-                  --description "E2E failure fingerprint (automation)" --color "5319e7" --force > /dev/null 2>&1 || true
                 jq -r .draft.title "$RUNNER_TEMP/publish-plan.json" > "$RUNNER_TEMP/title.txt"
                 jq -r .draft.body "$RUNNER_TEMP/publish-plan.json" > "$RUNNER_TEMP/body.md"
                 label_args=()
@@ -215,6 +223,11 @@ jobs:
                   # The validated trusted publisher draft owns the finite label
                   # vocabulary. Model prose cannot introduce label names.
                   case "$draft_label" in
+                    "$label")
+                      # Bootstrap compatibility for the old planner only.
+                      gh label create "$label" --repo "$GITHUB_REPOSITORY" \
+                        --description "E2E failure fingerprint (legacy)" --color "5319e7" --force >/dev/null
+                      ;;
                     source:e2e|cause:*|triage:*|e2e-failure:*)
                       gh label create "$draft_label" --repo "$GITHUB_REPOSITORY" \
                         --description "E2E triage: $draft_label" --color "6E7781" --force >/dev/null
