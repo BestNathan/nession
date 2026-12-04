@@ -259,6 +259,16 @@ the absent registry ref. After verifying the publication artifact, set
 `QUALITY_POLICY_REGISTRY_BOOTSTRAP` to the published commit and disable
 the bootstrap switch.
 
+Verify the archived bootstrap publication before using it as the registry
+anchor. Supply the publication run, published commit, approved record blob
+and original main Quality locators.
+
+```sh
+node scripts/ci/quality-plan-review.mjs read-registry-bootstrap \
+  "$PUBLICATION_RUN" "$PUBLISHED_SHA" "$APPROVED_RECORD_BLOB" \
+  "$MAIN_SHA" "$QUALITY_RUN" "$QUALITY_ATTEMPT"
+```
+
 The preflight accepts an exact `registry_bootstrap` commit for the protected
 `quality-policy-state` branch. In that mode it reads the active revision
 and manifest from a single registry commit and rejects an explicit baseline

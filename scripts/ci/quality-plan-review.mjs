@@ -1,6 +1,7 @@
 // Protected-main owner review of a proposed policy. This records the exact
 // authorization scope. Activation separately needs execution and CAS evidence.
 import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
@@ -379,6 +380,80 @@ export async function prepareRegistryBootstrap(root, locator, get) {
   return {bootstrap,policy,health};
 }
 
+export function verifyPublishedRegistryBootstrap({expected,gitCommit,entry,observation,publication,state}) {
+  assert.equal(gitCommit.sha,expected.commit);
+  assert.deepEqual(gitCommit.parents,[],'bootstrap must have no Git parent');
+  assert.deepEqual({type:entry.type,mode:entry.mode,path:entry.path,sha:entry.sha},
+    {type:'blob',mode:'100644',path:'quality-policy.json',sha:expected.record},
+    'Git tree does not contain the approved bootstrap record');
+  assert.equal(publication.bootstrap,expected.commit);
+  assert.equal(publication.record,expected.record);
+  assert.equal(publication.run,expected.runId);
+  assert.equal(publication.attempt,'1');
+  assert.equal(observation.head,expected.revision);
+  assert.equal(publication.policy.revision,observation.policy);
+  assert.match(publication.policy.manifest,seal);
+  assert.deepEqual(publication.health,{source:observation.head,...observation.health},
+    'bootstrap record differs from witnessed Quality');
+  assert.deepEqual(state,{schemaVersion:1,operation:'bootstrap',policy:publication.policy,health:publication.health},
+    'publication does not match the immutable registry record');
+  return publication;
+}
+
+export async function readRegistryBootstrapPublication(expected,get,readArtifact=readQualityArtifact) {
+  const {runId,commit,record,revision,qualityRun,qualityAttempt}=expected;
+  for (const value of [runId,qualityRun,qualityAttempt]) assert.match(value,id);
+  for (const value of [commit,record,revision]) assert.match(value,sha);
+  const prefix='/repos/'+repo;
+  const api=resource=>get(prefix+'/'+resource);
+  const route='actions/runs/'+runId+'/attempts/1';
+  const [repository,run,{jobs},artifacts,gitCommit,branch,observation] = await Promise.all([
+    get(prefix),api(route),readAttemptJobs(api,route+'/jobs?per_page=100'),
+    api('actions/runs/'+runId+'/artifacts?per_page=100'),api('git/commits/'+commit),
+    api('branches/quality-policy-state'),
+    readMainPolicyHealth({head:revision,runId:qualityRun,attempt:qualityAttempt},get,readArtifact),
+  ]);
+  assert.equal(repository.full_name,repo);
+  assert.equal(String(run.id),runId);
+  assert.equal(run.run_attempt,1);
+  assert.equal(run.repository.id,repository.id);
+  assert.equal(run.head_repository.id,repository.id);
+  assert.equal(run.actor.id,repository.owner.id);
+  assert.equal(run.triggering_actor.id,repository.owner.id);
+  assert.equal(run.event,'workflow_dispatch');
+  assert.equal(run.path,'.github/workflows/ci-quality-policy-registry.yml');
+  assert.equal(run.head_branch,'main');
+  assert.equal(run.head_sha,revision);
+  assert.equal(run.status,'completed');
+  assert.equal(run.conclusion,'success');
+  const job=only(jobs.filter(item=>item.name==='bootstrap'),'registry bootstrap job');
+  successfulJob(job,run);
+  for (const step of ['Rebuild the approved registry record from main Quality','Mint the scoped registry writer token',
+    'Create and read back the protected registry','Preserve the registry bootstrap publication']) completedStep(job,step);
+  const artifact=verifyJobArtifact(artifacts,'quality-registry-bootstrap-'+runId+'-1',job,run,{head:revision});
+  assert.equal(branch.name,'quality-policy-state');
+  assert.equal(branch.protected,true,'published registry is not protected');
+  assert.match(branch.commit?.sha,sha);
+  assert.match(gitCommit.tree?.sha,sha);
+  const [publication,lineage,tree,blob]=await Promise.all([
+    readArtifact(artifact,'quality-bootstrap-publication.json'),
+    api('compare/'+commit+'...'+branch.commit.sha+'?per_page=1'),
+    api('git/trees/'+gitCommit.tree.sha),api('git/blobs/'+record),
+  ]);
+  assert.equal(lineage.merge_base_commit?.sha,commit,'bootstrap is outside the protected registry history');
+  assert.equal(tree.sha,gitCommit.tree.sha);
+  assert.equal(tree.truncated,false);
+  const entry=only(tree.tree,'bootstrap record file');
+  assert.equal(blob.sha,record);
+  assert.equal(blob.encoding,'base64');
+  const bytes=Buffer.from(blob.content,'base64');
+  assert.equal(bytes.length,blob.size);
+  assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),record);
+  const state=JSON.parse(bytes.toString('utf8'));
+  const receipt=verifyPublishedRegistryBootstrap({expected,gitCommit,entry,observation,publication,state});
+  return {...receipt,job:job.id,artifact:artifact.id,artifactDigest:artifact.digest};
+}
+
 export async function readActivationHealth({reviewRunId, request, prNumber, runId, attempt}, get,
   readArtifact = readQualityArtifact) {
   for (const identifier of [prNumber, runId, attempt]) assert.match(identifier, id);
@@ -411,6 +486,11 @@ if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta
   } else if (process.argv[2]==='read-registry-publication') {
     assert.equal(process.argv.length,4,'usage: read-registry-publication OWNER_REVIEW_RUN');
     console.log(JSON.stringify(await readRegistryPublicationRequest(process.argv[3],get)));
+  } else if (process.argv[2]==='read-registry-bootstrap') {
+    assert.equal(process.argv.length,9,
+      'usage: read-registry-bootstrap PUBLICATION_RUN COMMIT RECORD_BLOB MAIN_SHA QUALITY_RUN QUALITY_ATTEMPT');
+    const [, , , runId, commit, record, revision, qualityRun, qualityAttempt] = process.argv;
+    console.log(JSON.stringify(await readRegistryBootstrapPublication({runId,commit,record,revision,qualityRun,qualityAttempt},get)));
   } else if (process.argv[2]==='read-workload') {
     assert.equal(process.argv.length,4,'usage: read-workload EXPECTED_REQUEST.json');
     const request = reviewRequest(JSON.parse(fs.readFileSync(process.argv[3],'utf8')));
