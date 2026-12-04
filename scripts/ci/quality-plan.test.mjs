@@ -116,6 +116,20 @@ test('an integration of already protected Gate and dispatch objects keeps their 
   assert.ok(modified.comparison.changes.some(change=>change.reason==='quality-dispatch-change'));
 });
 
+test('an exact candidate planner exercise retains workflow dispatch qualification',t=>{
+  const {trusted,source,plan,commit,write}=fixture(t);
+  const base=git(trusted,'rev-parse','HEAD');
+  const dispatch='.github/workflows/ci-quality.yml';
+  write(dispatch,fs.readFileSync(path.join(trusted,dispatch),'utf8')+'\n# Proposed dispatch\n');
+  const head=commit();
+  const baseline=plan();
+  const exercise=atomicQualityPlan({policyRoot:source,sourceRoot:source,policySha:head,base,head,
+    repo:'fixture/nession',event:'pull_request',runId:'3',attempt:'1'});
+  assert.ok(baseline.selectedIds.includes('compose-storage-contract'));
+  assert.deepEqual(exercise.selectedIds,baseline.selectedIds);
+  assert.ok(exercise.comparison.changes.some(change=>change.reason==='quality-dispatch-change'));
+});
+
 test('suite removal and required capability removal block planning; narrowing retains baseline',t=>{
   const {plan,commit,write,source}=fixture(t);
   const name='gates/checks/rust-format.sh';

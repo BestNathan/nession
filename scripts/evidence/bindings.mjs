@@ -14,6 +14,25 @@ const POST = Object.freeze(['post-merge']);
 const PR = Object.freeze(['pr']);
 const STAGING_OR_POST = Object.freeze(['staging', 'post-merge']);
 
+// Exact event sources reviewed for historical atomic Quality attempts. GitHub
+// stops returning their live pull_requests associations after a head advance or
+// merge. The reader still authenticates the merge lineage and the original
+// producer, policy, plan and attempt before accepting these locators.
+export const HISTORICAL_QUALITY_PR_SOURCES = Object.freeze([
+  Object.freeze({
+    repo:'BestNathan/nession', target:'staging', prNumber:4980, runId:47319949273, attempt:1,
+    head:'82cd194522ee4141ff1c1a3bf0393aa34b22592c', base:'b64201ae2c35d727e0b1746717595ab217bbe80d',
+    policySha:'d0faa51499c7119fd20351e1e0f5bdfde25d40ba',
+    digest:'4b7bff0dd15f26d2cb567dd1ddf1d778919a588f2e0edabcf7fed9e8405452aa',
+  }),
+  Object.freeze({
+    repo:'BestNathan/nession', target:'staging', prNumber:4980, runId:47327743750, attempt:1,
+    head:'767ede0cfb59d6381d22a0ac6796d817690054e4', base:'85efab5fb93de2ccd47777924eb49d11a9771f0a',
+    policySha:'799fe91e16d938e766e31353eb0133ac3cc6e149',
+    digest:'f71203813c30f7d9012e3f941dfd8b81c15d0debb17be0b928ac661e89a45c51',
+  }),
+]);
+
 function binding(spec) {
   return Object.freeze({
     ...spec,
