@@ -37,7 +37,7 @@ function fixture(t) {
   };
   const policySha=commit(trusted);
   git(tmp,'clone','-q',trusted,source);
-  const plan = () => atomicQualityPlan({policyRoot:trusted,sourceRoot:source,policySha,base:policySha,
+  const plan = (base=policySha) => atomicQualityPlan({policyRoot:trusted,sourceRoot:source,policySha,base,
     head:git(source,'rev-parse','HEAD'),repo:'fixture/nession',event:'pull_request',runId:'3',attempt:'1'});
   const write = (file,data)=>{
     fs.mkdirSync(path.dirname(path.join(source,file)),{recursive:true});
@@ -87,6 +87,33 @@ test('exact tooling impact drives capability setup and independent artifact obli
   for(const id of ['rust-test-unit','web-test-unit']) assert.ok(mixed.selectedIds.includes(id));
   for(const flag of ['rust','web','native','ws_baseline']) assert.equal(mixed.flags[flag],true);
   assert.equal(mixed.inline.find(o=>o.id==='ws-runtime-baseline').decision,'required');
+});
+
+test('an integration of already protected Gate and dispatch objects keeps their original CI scope',t=>{
+  const {trusted,plan,commit,write}=fixture(t);
+  const hook='gates/checks/dev-workspace-push.sh';
+  const dispatch='.github/workflows/ci-quality.yml';
+  const protectedHook=fs.readFileSync(path.join(trusted,hook),'utf8');
+  const protectedDispatch=fs.readFileSync(path.join(trusted,dispatch),'utf8');
+  write(hook,protectedHook+'\n# Historical staging Gate\n');
+  write(dispatch,protectedDispatch+'\n# Historical staging dispatch\n');
+  const stagingBase=commit();
+
+  write(hook,protectedHook);
+  write(dispatch,protectedDispatch);
+  write('scripts/check-dev-workspace.sh','# integration input');
+  commit();
+  const adopted=plan(stagingBase);
+  assert.ok(adopted.selectedIds.includes('dev-workspace-selftest'));
+  assert.ok(!adopted.selectedIds.includes('dev-workspace-push'));
+  assert.ok(!adopted.comparison.changes.some(change=>change.reason==='quality-dispatch-change'));
+
+  write(hook,protectedHook+'\n# Genuine candidate Gate change\n');
+  write(dispatch,protectedDispatch+'\n# Genuine candidate dispatch change\n');
+  commit();
+  const modified=plan(stagingBase);
+  assert.ok(modified.selectedIds.includes('dev-workspace-push'));
+  assert.ok(modified.comparison.changes.some(change=>change.reason==='quality-dispatch-change'));
 });
 
 test('suite removal and required capability removal block planning; narrowing retains baseline',t=>{
@@ -434,7 +461,20 @@ test('trusted PR admission checks workflow Git objects before honoring an owner 
     ()=>assert.fail('identical workflows must use normal admission')),null);
   assert.deepEqual((await reviewQualityWorkflowPr(pr,get,read)).admission.workflow,workflow);
   await assert.rejects(reviewQualityWorkflowPr({...pr,body:'ordinary description'},get,read),/exact owner review/);
-  await assert.rejects(reviewQualityWorkflowPr({...pr,base:{...pr.base,ref:'staging'}},get,read),/must target main/);
+  const staging = {...pr,base:{...pr.base,ref:'staging'},body:'Adopt protected Main'};
+  const protectedMain='9'.repeat(40);
+  trees.set(protectedMain,[entry('.github',newRoot)]);
+  const compare='/repos/BestNathan/nession/compare/'+base+'...'+head+'?per_page=1&page=2';
+  const stagingGet=(main=protectedMain,ancestor=base,protectedBranch=true)=>async route=>{
+    if (route.endsWith('/branches/main')) return {protected:protectedBranch,commit:{sha:main}};
+    if (route===compare) return {merge_base_commit:{sha:ancestor}};
+    return get(route);
+  };
+  assert.equal(await reviewQualityWorkflowPr(staging,stagingGet(),
+    ()=>assert.fail('protected workflow adoption must use normal admission')),null);
+  await assert.rejects(reviewQualityWorkflowPr(staging,stagingGet(base),read),/must target main/);
+  await assert.rejects(reviewQualityWorkflowPr(staging,stagingGet(protectedMain,head),read),/must target main/);
+  await assert.rejects(reviewQualityWorkflowPr(staging,stagingGet(protectedMain,base,false),read),/unprotected Main/);
   await assert.rejects(reviewQualityWorkflowPr({...pr,body:pr.body+'\n'+pr.body},get,read),/exact owner review/);
   trees.set(newDir,[entry('ci-quality.yml',workflow,'blob','120000')]);
   await assert.rejects(reviewQualityWorkflowPr(pr,get,read),/special producer file/);

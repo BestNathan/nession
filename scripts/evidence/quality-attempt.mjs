@@ -80,6 +80,13 @@ export function qualityProducerObjectLookup(read) {
   return lookup;
 }
 
+export function hasExactMergeBase(read, base, head) {
+  for (const revision of [base,head]) assert.match(revision,sha);
+  // GitHub includes file patches only on the first compare page.
+  return then(read('compare/'+base+'...'+head+'?per_page=1&page=2'), comparison =>
+    comparison.merge_base_commit?.sha===base);
+}
+
 // Compare the regular blob AND Git mode. The Contents API dereferences some
 // symlinks. Walk only the specific directories needed by the producer files.
 export function authenticatePolicy(expected, workflowShas, read, approveWorkflow) {
@@ -96,12 +103,26 @@ export function authenticatePolicy(expected, workflowShas, read, approveWorkflow
       return (file === workflow ? sources : [head]).map(source =>
         all([lookup(policySha,parts),lookup(source,parts)], ([approved,actual]) => {
           if (actual===approved) return;
-          if (file===workflow && approveWorkflow) {
-            return then(approveWorkflow({head,policySha,approved,actual}), allowed => {
-              assert.equal(allowed,true,'unreviewed Quality producer '+file);
-            });
+          const requireReview = () => {
+            if (file===workflow && approveWorkflow) {
+              return then(approveWorkflow({head,policySha,approved,actual}), allowed => {
+                assert.equal(allowed,true,'unreviewed Quality producer '+file);
+              });
+            }
+            assert.equal(actual,approved,'unreviewed Quality producer '+file);
+          };
+          // GitHub's PR mapping supplies [head, base]. An ancestor base has
+          // no independent changes to the merge tree, so its historical YAML
+          // cannot be the producer when head has the protected object.
+          if (file!==workflow || sources.length!==2 || sources[0]!==head || source!==sources[1] || source===head) {
+            return requireReview();
           }
-          assert.equal(actual,approved,'unreviewed Quality producer '+file);
+          return then(lookup(head,parts), candidate => {
+            if (candidate!==approved) return requireReview();
+            return then(hasExactMergeBase(resource=>read(repo,resource),source,head), exact => {
+              if (!exact) return requireReview();
+            });
+          });
         }));
     });
     return all(checks, () => policySha);
