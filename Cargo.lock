@@ -2409,6 +2409,7 @@ dependencies = [
  "chrono",
  "dirs",
  "libc",
+ "nession-agy",
  "nession-common",
  "nession-mcp",
  "nession-protocol",

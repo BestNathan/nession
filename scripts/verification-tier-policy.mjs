@@ -59,7 +59,11 @@ export function assessChangedPaths(paths) {
     // ignore rules are the same kind of repository metadata and cannot affect
     // a browser runtime.
     if (/^(docs\/|\.claude\/|\.gitignore$|AGENTS\.md$|README\.md$|CHANGELOG\.md$|\.github\/[^/]+\.md$)/.test(p)) continue;
-    if (/^skills\//.test(p)) {
+    if (/^(plugins\/product\/nession\/|scripts\/agent-plugins\/)/.test(p)) {
+      components.add('product-plugin');
+      floor = VERIFICATION_TIERS[1];
+      reasons.push('product-plugin-release-input:' + p);
+    } else if (/^skills\//.test(p)) {
       // Product Skill bundles are not documentation: `include_bytes!` compiles
       // every published file into the Rust/native binaries (the canonical
       // classification is `scripts/ci/quality-scope.mjs`'s `embedded-skill-asset`
@@ -211,6 +215,10 @@ function selfTest() {
   // binaries (see `scripts/ci/quality-scope.mjs`): a known build component
   // with an integration floor, not an unaudited unknown path. Classifying
   // them must not force a merged-SHA E2E audit (#4852).
+  const plugin = assessChangedPaths(['plugins/product/nession/metadata.json']);
+  assert.deepEqual(plugin.components, ['product-plugin']);
+  assert.equal(plugin.floor, VERIFICATION_TIERS[1]);
+  assert.equal(plugin.needsAudit, false);
   const skill = assessChangedPaths(['skills/nession/SKILL.md']);
   assert.equal(skill.needsAudit, false);
   assert.deepEqual(skill.components, ['rust']);
