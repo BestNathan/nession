@@ -124,6 +124,34 @@ export function migrationDryRun({ issues, readBinding, candidateCohorts = [] }) 
     note: 'Read-only identity audit; not a live replay, incident association, closure, or cutover authorization.' };
 }
 
+// Durable pending work must remain discoverable even after the original
+// analysis run falls outside GitHub's recent-run window. Only current
+// matching failures are eligible; a classifier replay is not E2E evidence.
+export function deferredPublicationCandidates({ store, currentSha, limit = 20 }) {
+  if (!/^[a-f0-9]{40}$/.test(currentSha ?? '') || !Number.isSafeInteger(limit) || limit < 1 || limit > 64) fail('invalid deferred publication scan');
+  const dir = path.join(store, 'e2e-failures');
+  if (!fs.existsSync(dir)) return [];
+  const stat = fs.lstatSync(dir);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) fail('unsafe failure ledger directory');
+  const result = [];
+  for (const key of fs.readdirSync(dir).filter(name => /^[a-f0-9]{64}$/.test(name)).sort()) {
+    const fp = 'e2e1:' + key;
+    const state = readFailureAdmission(store, fp).state;
+    if (!state || state.publication_triage?.status !== 'replay_pending' ||
+        !['in_flight','analyzed'].includes(state.status) || state.dispatch_intent?.status !== 'committed') continue;
+    const current = findCurrentFailureObservation(store, fp, currentSha);
+    if (!current) continue;
+    const run = state.dispatch_run;
+    if (!Number.isSafeInteger(run?.run_id) || run.run_id < 1 ||
+        !Number.isSafeInteger(run?.run_attempt) || run.run_attempt < 1) fail('invalid deferred analysis run identity');
+    result.push({ fingerprint: fp, run_id: run.run_id, run_attempt: run.run_attempt,
+      source_sha: currentSha, evidence_run_id: current.run_id,
+      deferred_at: state.publication_triage.at });
+  }
+  return result.sort((a,b) => Date.parse(a.deferred_at)-Date.parse(b.deferred_at) ||
+    a.run_id-b.run_id).slice(0,limit);
+}
+
 export function record({ store, fingerprint, analysisId, bugIssue }) {
   const receipt = recordFailureAnalysisLinked(store, fingerprint, { analysisId, bugIssue });
   return { action: 'LINKED', fingerprint, analysis_id: analysisId,
@@ -249,6 +277,8 @@ function selfTest() {
     const current = plan({ store: root, fingerprint, analysisRun, diagnosis, issues: [], currentSha: 'e'.repeat(40) });
     assert.equal(current.action, 'CREATE');
     assert.equal(current.current_failure.run_id, 40170599832);
+    assert.equal(deferredPublicationCandidates({ store: root, currentSha: 'e'.repeat(40) })[0].run_id, 77);
+    assert.deepEqual(deferredPublicationCandidates({ store: root, currentSha: 'f'.repeat(40) }), []);
     assert.match(current.draft.body, /Current relevance: \*\*reproduced-current\*\*/);
     assert.equal(plan({ store: root, fingerprint, analysisRun, diagnosis, issues: [], currentSha: 'f'.repeat(40) }).action, 'DEFER_REPLAY');
     // A diagnosis from a different claimed run is rejected before any draft.
@@ -260,6 +290,7 @@ function selfTest() {
     assert.equal(admission.state.status, 'issue_linked');
     assert.equal(admission.state.bug_issue, 9);
     assert.equal(admission.state.publication_triage, undefined);
+    assert.deepEqual(deferredPublicationCandidates({ store: root, currentSha: 'e'.repeat(40) }), []);
     assert.equal(plan({ store: root, fingerprint, analysisRun, diagnosis, issues: [], currentSha }).action, 'SKIP');
     assert.throws(() => record({ store: root, fingerprint, analysisId: created.analysis_id, bugIssue: 10 }),
       /cannot replace durable Bug binding/);
