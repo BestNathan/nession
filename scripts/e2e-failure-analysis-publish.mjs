@@ -36,7 +36,8 @@ export function plan({ store, fingerprint, analysisRun, diagnosis, issues }) {
   const observation = readFailureObservation(store, fingerprint, latest.run_id, latest.run_attempt);
   const request = buildAnalysisRequest({ state, observation });
   const bound = validateDiagnosisForPublication({ diagnosis, request, analysisRun });
-  const existing = findExistingBug({ issues, fingerprint });
+  const existing = findExistingBug({ issues, fingerprint,
+    boundIssue: state.bug_issue ?? state.prior_bug_issue ?? null });
   if (!existing) {
     const draft = bugDraft({ bound });
     return { action: 'CREATE', fingerprint, analysis_id: bound.analysis_id,
