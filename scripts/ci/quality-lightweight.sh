@@ -170,6 +170,11 @@ DOCKERFILE
         ;;
     esac
     case " $REQUIRED_CAPABILITIES " in
+      *' browser '*)
+        mounts+=(--mount "type=bind,source=$RUNNER_TEMP/quality-browsers,target=/opt/browsers,readonly")
+        ;;
+    esac
+    case " $REQUIRED_CAPABILITIES " in
       *' web-deps '*|*' e2e-deps '*|*' browser '*) network=bridge ;;
     esac
 
@@ -184,7 +189,7 @@ DOCKERFILE
     run() {
       docker exec "$container" env -i HOME=/work/home CARGO_HOME=/work/cargo \
         PATH=/opt/bin:/opt/node/bin:/opt/rust/bin:/usr/bin:/bin \
-        CI=true RUSTC_WRAPPER= PLAYWRIGHT_BROWSERS_PATH=/work/browsers /bin/bash -ceuo pipefail "$@"
+        CI=true RUSTC_WRAPPER= PLAYWRIGHT_BROWSERS_PATH=/opt/browsers /bin/bash -ceuo pipefail "$@"
     }
 
     # Repository-controlled output never enters the Actions command channel.
@@ -202,9 +207,9 @@ DOCKERFILE
             "$required" == *" rustfmt "* || "$required" == *" cargo-llvm-cov "* ]]; then
         cargo fetch --locked
       fi
-      if [[ "$required" == *" web-deps "* ]]; then npm ci --ignore-scripts --prefix web; fi
-      if [[ "$required" == *" e2e-deps "* || "$required" == *" browser "* ]]; then npm ci --ignore-scripts --prefix e2e; fi
-      if [[ "$required" == *" browser "* ]]; then (cd e2e && npx --no-install playwright install chromium); fi
+      npm_install() { npm ci --ignore-scripts --no-audit --no-fund --prefix "$1"; }
+      if [[ "$required" == *" web-deps "* ]]; then npm_install web; fi
+      if [[ "$required" == *" e2e-deps "* || "$required" == *" browser "* ]]; then npm_install e2e; fi
     ' bash "$EXERCISE_SOURCE" "$GITHUB_SHA" "$REQUIRED_CAPABILITIES" >"$job/prepare.log" 2>&1 || result=$?
     if [[ "$network" == bridge ]]; then docker network disconnect bridge "$container"; fi
     if ((result == 0)); then

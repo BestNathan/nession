@@ -218,6 +218,13 @@ jobs:
         with:
           tool: cargo-llvm-cov
           fallback: none
+      - name: Install Chromium from the protected lockfile
+        if: contains(matrix.requires, 'browser')
+        working-directory: control/e2e
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/quality-browsers" ./node_modules/.bin/playwright install chromium
       - name: Prepare isolated workload image
         run: control/scripts/ci/quality-lightweight.sh prepare-workload
       - name: Execute planned Gates

@@ -278,8 +278,10 @@ The source must contain the executable Gate runner and shared runtime
 from the protected control revision. The job checks both files again before
 running each Gate.
 Dependency installation has temporary network access when required. The
-runner disconnects it before running Gates. The container receives no
-checkout credentials, CI command files or shared writable caches.
+runner disables npm lifecycle scripts and disconnects networking before
+running Gates. Chromium comes from the protected lockfile and is mounted
+read-only. The container receives no checkout credentials, CI command files
+or shared writable caches.
 
 Set `workloadExecution` to `true` in the review request that includes
 `plannerExerciseDigest`. This requires the precise matrix of authenticated
