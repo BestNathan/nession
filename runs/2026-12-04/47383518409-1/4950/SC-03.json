@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "05e58ef2fb257e8642abd5e4a2b10ef5757a2397da32989833fc005564e058a7",
+  "run_id": 47383518409,
+  "run_attempt": 1,
+  "issue": 4950,
+  "criterion": "SC-03",
+  "criterion_text": "A real Codex TUI holds a Turn busy in an isolated Session. The common Nession submit endpoint returns Conflict while the same Thread is busy, the rejected prompt is absent from native Thread history, and an idle submit is accepted on that Thread after the TUI Turn finishes.",
+  "stage": "staging",
+  "target_sha": "349289be3dbff941822b604be553965397423871",
+  "contract_sha256": "6a476c1108563a5263063b62ff3a14e926a99aad938e7fd1f6b214fe308619bf",
+  "case_revision": "349289be3dbff941822b604be553965397423871",
+  "case_tree_sha": "b3136455718e15c3ac390a49f67c3d95f0535253",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-04T17:13:10.670Z",
+  "finished_at": "2026-12-04T17:15:33.290Z",
+  "duration_ms": 142620,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "The common submit endpoint returned Conflict during the native Codex TUI Turn. The refused prompt was absent from Thread history, and the idle submit succeeded on the same Thread.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA 349289be3dbff941822b604be553965397423871, Codex 0.173.0, archive SHA256 9f2e6e3cc1979d74c262aab702db9c1140d3c7480594e7bc02955544ccd24619: real native Remote TUI and RPC used one private App Server and one Thread. The common Agent endpoint proved discovery, both prompt directions, observed busy refusal, stale Session and Thread refusal, explicit turn cancellation, and bounded inactive history readback. Exit retained the Session and exact resume restored the same runtime and Thread. Model responses came from a credential-free loopback fixture. Native Sandbox and atomic TUI/RPC arbitration are outside this proof."
+        }
+      ],
+      "duration_ms": 142574,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 47383518409,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "349289be3dbff941822b604be553965397423871",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/47383518409",
+    "record_path": "runs/2026-12-04/47383518409-1/4950/SC-03.json",
+    "source_result_sha256": "f2e85033c613b31eaefcecfbef54a1e668ba614cbe82690945d906f42bb1b941"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-47383518409-1",
+    "sha256": "f2e85033c613b31eaefcecfbef54a1e668ba614cbe82690945d906f42bb1b941",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/47383518409",
+    "durability": "time-limited; object archival not configured"
+  }
+}
