@@ -11,3 +11,14 @@ Before every submit, verify the Session incarnation, managed runtime, exact Thre
 A native TUI submission can arrive between the state read and RPC submission. The direct socket design leaves that race open. Interrupt-then-submit and a user-facing busy behavior parameter are deferred. Existing public version 1 contracts remain compatible. They expose Conflict when the preflight observes a busy Thread.
 
 Pin the execution and schema compatibility in focused tests, then validate real native TUI and RPC interaction with the same App Server and Thread in isolated staging. Use a deterministic loopback Responses endpoint to exercise the actual binary without deployment credentials. Record observations independently of upstream version claims. Full concurrency guarantees and unproven Sandbox support remain pending.
+
+## Verification matrix
+
+| Configuration | Verified contract |
+| --- | --- |
+| Codex CLI 0.173.0 in an Agent-owned native tmux Session | A private Unix socket serves the native Remote TUI and the common RPC client. The Session supplies the effective working directory and Codex configuration. Exit preserves the Session and its managed App Server so an explicit resume can restore the same Thread. |
+| Unknown version, prerelease suffix, missing binary or failed version probe | The exact-version probe rejects the executable before launching a provider runtime. |
+| Managed native runtime after TUI exit | The common history APIs can read the bound Thread in its authorized runtime scope. The common service paginates the messages. A foreign Agent, previous Session incarnation or different Thread is refused. |
+| Managed Sandbox or manually launched Codex without a verified binding | Managed launch or control is unavailable through this provider. |
+
+The [native version and state tests](../../../crates/nession-codex/tests/native_status.rs) exercise the preflight on the PR source. The [isolated staging verifier](../../../e2e/acceptance/cases/4950/SC-05/verify.cjs) pins Linux release archive digests and runs the real native Session fixture. That fixture uses the shared Agent endpoint for submission, explicit turn cancellation and inactive history pagination. The shared [Claude and AGY regression proof](../../../e2e/acceptance/cases/4949/SC-09/verify.cjs) checks the existing providers on the same contract baseline.

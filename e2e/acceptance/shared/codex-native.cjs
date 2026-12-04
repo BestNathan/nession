@@ -42,7 +42,7 @@ function verifyNativeRoundtrip(evidence, prefix) {
     evidence.push({
       type: 'runtime',
       value: 'exact SHA ' + sha + ', Codex ' + version + ', archive SHA256 ' + digest +
-        ': real native Remote TUI and RPC used one private App Server and one Thread; observed busy submit was refused before writing; both directions were observed; exit retained the Session and exact resume restored the same runtime and Thread. Model responses came from a credential-free loopback fixture. Native Sandbox and atomic TUI/RPC arbitration are outside this proof.',
+        ': real native Remote TUI and RPC used one private App Server and one Thread. The common Agent endpoint proved discovery, both prompt directions, observed busy refusal, stale Session and Thread refusal, explicit turn cancellation, and bounded inactive history readback. Exit retained the Session and exact resume restored the same runtime and Thread. Model responses came from a credential-free loopback fixture. Native Sandbox and atomic TUI/RPC arbitration are outside this proof.',
     });
   } finally {
     fs.rmSync(directory, { recursive: true, force: true });
