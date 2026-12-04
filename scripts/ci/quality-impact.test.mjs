@@ -26,6 +26,21 @@ test('the hosted Quality planning shell parses with YAML block indentation remov
   execFileSync('bash',['-n'],{input:shell,stdio:['pipe','pipe','pipe']});
 });
 
+test('hosted qualification sends all requested Rust tools as components of the protected toolchain',t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'quality-rust-toolchain-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const preflight = fs.readFileSync(path.join(root,'.github/workflows/ci-quality-policy-preflight.yml'),'utf8');
+  const step = preflight.split('      - name: Install the protected Rust toolchain\n')[1].split('      - name:')[0];
+  const shell = step.split('        run: |\n')[1].replace(/^ {10}/gm,'');
+  fs.writeFileSync(path.join(dir,'rust-toolchain.toml'),'[toolchain]\nchannel = "1.96.0"\n');
+  fs.writeFileSync(path.join(dir,'rustup'),'#!/bin/sh\nprintf "%s\\n" "$@"\n',{mode:0o755});
+  for (const [coverage,components] of [['false','rustfmt,clippy'],['true','rustfmt,clippy,llvm-tools-preview']]) {
+    const args=execFileSync('bash',['-c',shell],{cwd:dir,encoding:'utf8',
+      env:{...process.env,PATH:dir+':'+process.env.PATH,COVERAGE:coverage}}).trim().split('\n');
+    assert.deepEqual(args,['toolchain','install','1.96.0','--profile','minimal','--component',components]);
+  }
+});
+
 test('a skipped matrix ancestor does not suppress required Quality lanes or Web dist',() => {
   for (const [job,flag] of Object.entries({'instruction-check':'instruction','workflow-check':'workflow','tooling-check':'tooling','web-tests':'web'})) {
     const header=yaml.split('  '+job+':\n')[1].split('    runs-on:')[0];

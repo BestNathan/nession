@@ -3,7 +3,7 @@ import test from 'node:test';
 import { digest } from '../../gates/lib/impact.mjs';
 import { readAttemptJobs } from '../evidence/reader.mjs';
 import { authenticatePolicy, observedAtomicGateJobs, readQualityAttemptJobs } from '../evidence/quality-attempt.mjs';
-import { readLiveAttempt, readQualityJobInventory, verifyCompletedAttempt, verifyLiveMatrix, verifyMatrix } from './quality-atomic-receipts.mjs';
+import { readLiveAttempt, readQualityJobInventory, verifyCompletedAttempt, verifyInlineEvidence, verifyLiveMatrix, verifyMatrix } from './quality-atomic-receipts.mjs';
 
 const id = text => text.repeat(40);
 const identity = {
@@ -117,6 +117,29 @@ test('completed evidence includes stable aggregate, attempt-bound artifacts and 
   assert.throws(() => verifyCompletedAttempt({...f,artifacts}));
 });
 
+test('inline qualification requires exact-source positive steps even if an unrelated ordinary Gate failed', () => {
+  const f = fixture();
+  Object.assign(f.run,{status:'completed',conclusion:'failure'});
+  f.jobs[1].conclusion='failure';
+  f.jobs[0].steps.unshift({...f.jobs[0].steps[0],name:'Bind protected Quality policy ['+f.expected.policySha+']'});
+  const artifact = {id:45,name:'quality-impact-100-2',expired:false,size_in_bytes:12,
+    created_at:'2026-12-01T12:01:00Z',digest:'sha256:'+'b'.repeat(64),
+    workflow_run:{id:100,head_sha:f.run.head_sha}};
+  const input = {...f,artifacts:{total_count:1,artifacts:[artifact]}};
+  const required = f.report.inline;
+  assert.throws(()=>verifyCompletedAttempt(input),/did not succeed/);
+  assert.deepEqual(verifyInlineEvidence(input,required).obligations,
+    [{id:'web-aggregate',job:1000,steps:['Enforce results']}]);
+  assert.throws(()=>verifyInlineEvidence(input,[{...required[0],steps:['Other check']}]),/does not match/);
+  assert.throws(()=>verifyInlineEvidence({...input,expected:{...f.expected,head:id('c')}},required),/trusted head/);
+  assert.throws(()=>verifyInlineEvidence({...input,run:{...f.run,conclusion:'cancelled'}},required),/completed execution/);
+  f.jobs.at(-1).steps[0].conclusion='skipped';
+  assert.throws(()=>verifyInlineEvidence(input,required),/unsuccessful step/);
+  f.jobs.at(-1).steps[0].conclusion='success';
+  f.jobs.at(-1).run_attempt=1;
+  assert.throws(()=>verifyInlineEvidence(input,required),/foreign attempt/);
+});
+
 function sourceReads(f) {
   const tree = entries => ({truncated:false,tree:entries.map(([path,type,sha])=>(
     {path,type,sha,mode:type==='tree' ? '040000' : '100755'}))});
@@ -142,6 +165,46 @@ test('an unreviewed producer or symlink cannot authenticate planned execution', 
   candidate.sha = id('7');
   candidate.mode='120000';
   assert.throws(()=>authenticatePolicy(f.expected,f.expected.head,read),/special producer/);
+});
+
+test('an ancestor PR base may have an older workflow when its exact merged tree uses the protected producer', () => {
+  const f=fixture();
+  const {roots,read}=sourceReads(f);
+  const base=id('5');
+  const olderRoot=id('0'), olderDirectory=id('1');
+  const table = item => ({truncated:false,tree:[item]});
+  roots.set(base,table({path:'.github',type:'tree',mode:'040000',sha:olderRoot}));
+  roots.set(olderRoot,table({path:'workflows',type:'tree',mode:'040000',sha:olderDirectory}));
+  roots.set(olderDirectory,table({path:'ci-quality.yml',type:'blob',mode:'100644',sha:id('2')}));
+  const compare='compare/'+base+'...'+f.expected.head+'?per_page=1&page=2';
+  const withLineage=(ancestor=base)=>(repo,resource)=>resource===compare ?
+    {merge_base_commit:{sha:ancestor}} : read(repo,resource);
+  const sources=[f.expected.head,base];
+  assert.equal(authenticatePolicy(f.expected,sources,withLineage()),f.expected.policySha);
+  assert.throws(()=>authenticatePolicy(f.expected,sources,withLineage(f.expected.policySha)),/unreviewed Quality producer/);
+  assert.throws(()=>authenticatePolicy(f.expected,base,withLineage()),/unreviewed Quality producer/);
+  roots.get(id('e')).tree[0].sha=id('f');
+  assert.throws(()=>authenticatePolicy(f.expected,sources,withLineage()),/unreviewed Quality producer gates/);
+});
+
+test('exact producer approval is consulted only for the changed workflow', async () => {
+  const f=fixture();
+  const {roots,read}=sourceReads(f);
+  const newFile={path:'ci-quality.yml',type:'blob',mode:'100644',sha:id('2')};
+  const oldFile=roots.get(id('b')).tree[0];
+  oldFile.mode='100644';
+  roots.get(f.expected.head).tree[0].sha=id('0');
+  roots.set(id('0'),{truncated:false,tree:[{path:'workflows',type:'tree',mode:'040000',sha:id('1')}]});
+  roots.set(id('1'),{truncated:false,tree:[newFile]});
+  const authorize=async ({head,policySha,approved,actual})=>{
+    assert.equal(head,f.expected.head);
+    assert.equal(policySha,f.expected.policySha);
+    return approved==='100644 '+oldFile.sha && actual==='100644 '+newFile.sha;
+  };
+  assert.equal(await authenticatePolicy(f.expected,f.expected.head,read,authorize),f.expected.policySha);
+  await assert.rejects(authenticatePolicy(f.expected,f.expected.head,read,async()=>false),/unreviewed Quality producer/);
+  roots.get(id('e')).tree[0].sha=id('f');
+  assert.throws(()=>authenticatePolicy(f.expected,f.expected.head,read,authorize),/unreviewed Quality producer gates/);
 });
 
 test('Acceptance observes Gate execution only after independent producer verification', async () => {

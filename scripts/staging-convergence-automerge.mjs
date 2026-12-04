@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {execFileSync,spawnSync} from 'node:child_process';
+import {reviewQualityWorkflowPr} from './ci/quality-workflow-admission.mjs';
 
 export const QUALIFICATION_CONTEXT = 'nession/convergence-qualification';
 const SHA = /^[0-9a-f]{40}$/;
@@ -81,7 +82,7 @@ export function classifyPrQualification(pr,otherOpenPrs=[],stagingHeadSha=null) 
   return {state:'success',reason:'Not a native Convergence PR; ordinary Quality checks apply'};
 }
 
-function qualifyPullRequestEvent() {
+async function qualifyPullRequestEvent() {
   if(process.env.GITHUB_REPOSITORY!==REPO)throw Error('untrusted GitHub repository');
   const event=JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));
   if(!['opened','reopened','synchronize','ready_for_review'].includes(event.action) ||
@@ -100,7 +101,19 @@ function qualifyPullRequestEvent() {
   if(!Array.isArray(open)||open.length>=100)
     throw Error('unbounded open PR inventory cannot authorize not-applicable status');
   const stage=api(process.env.READ_GITHUB_TOKEN,['repos/'+REPO+'/branches/staging']);
-  const {state,reason}=classifyPrQualification(pr,open,stage?.commit?.sha);
+  let {state,reason}=classifyPrQualification(pr,open,stage?.commit?.sha);
+  if (state==='success') {
+    const read=path=>api(process.env.READ_GITHUB_TOKEN,[path]);
+    const sameHead=open.filter(other=>other.number!==pr.number && other.head?.sha===pr.head.sha);
+    try {
+      const reviews=await Promise.all([pr,...sameHead].map(candidate=>reviewQualityWorkflowPr(candidate,read)));
+      if (reviews.some(Boolean)) reason='Exact Quality workflow producer review authenticated';
+    } catch (error) {
+      state='failure';
+      reason='Quality workflow producer requires a matching independent owner review';
+      console.error('Quality workflow admission:',error.message);
+    }
+  }
   publishQualificationStatus(REPO,pr.head.sha,state,reason);
   console.log(JSON.stringify({pr:pr.number,head_sha:pr.head.sha,state,reason}));
 }
@@ -354,6 +367,6 @@ function selfTest(){
 
 if(process.argv[1]?.endsWith('/staging-convergence-automerge.mjs')){
   if(process.argv[2]==='self-test')selfTest();
-  else if(process.argv[2]==='classify')qualifyPullRequestEvent();
+  else if(process.argv[2]==='classify')await qualifyPullRequestEvent();
   else throw Error('usage: self-test | classify');
 }
