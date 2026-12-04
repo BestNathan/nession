@@ -10,6 +10,7 @@ use super::{
 };
 use futures_util::{SinkExt, StreamExt};
 use nession_agent::config::AttachMode;
+use nession_agent::execution::{mutation_scheduler, ResourceKey};
 use nession_agent::p2p_auth::P2pAuth;
 use nession_agent::server::websocket::{
     msg_types, new_message, AgentServer, AgentServerContext, ClientAttachPayload,
@@ -24,6 +25,7 @@ use nession_protocol::contracts::env::v1::{EnvFileRef, EnvSnapshot, EnvSource, S
 use nession_protocol::contracts::session::v1::{
     SessionInitialMetadata, SessionMetadataPatch, SessionMetadataPatchPayload,
 };
+use nession_runtime::lane::KeyedLane;
 use serde::Serialize;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -3196,6 +3198,17 @@ async fn start_server_with_file_root() -> anyhow::Result<(
     tempfile::TempDir,
     Arc<P2pAuth>,
 )> {
+    start_server_with_file_root_using(mutation_scheduler()).await
+}
+
+async fn start_server_with_file_root_using(
+    mutations: Arc<KeyedLane<ResourceKey>>,
+) -> anyhow::Result<(
+    SocketAddr,
+    nession_agent::server::ServerHandle,
+    tempfile::TempDir,
+    Arc<P2pAuth>,
+)> {
     let root = tempfile::tempdir()?;
     let (resize, _resize_updates) = nession_agent::server::ResizeReporter::new();
     let auth = Arc::new(P2pAuth::new(TEST_AGENT_TOKEN));
@@ -3209,7 +3222,7 @@ async fn start_server_with_file_root() -> anyhow::Result<(
         AgentServerContext {
             resize,
             auth: Arc::clone(&auth),
-            mutations: nession_agent::execution::mutation_scheduler(),
+            mutations,
             tmux: Arc::new(SessionManager::new()),
             session_metadata: Arc::new(SessionMetadataStore::with_root(
                 Arc::new(SessionManager::new()),
@@ -3764,18 +3777,6 @@ async fn answer_for(
     }
 }
 
-/// How many entries the delete park's tree holds.
-///
-/// The park is the delete's own duration, so its size is the test's clock.
-/// Measured when this was written: removing 20 000 small files takes ~1.1 s on
-/// the machine it was written on, so 30 000 is comfortably over a second — an
-/// order of magnitude past the window above, and a slower machine moves the
-/// margin the safe way.
-///
-const PARK_ENTRIES: usize = 30_000;
-
-/// The same, for the test whose witness needs no window.
-///
 /// [`a_file_mutation_is_ordered_against_every_other_file_mutation`] asserts the
 /// *order* of two replies on one stream rather than the absence of one within a
 /// window, so its park only has to outlast a rename's own work — microseconds.
@@ -3798,31 +3799,6 @@ fn make_big_tree(
         std::fs::write(dir.join(format!("entry-{i}")), b"x")?;
     }
     Ok(dir)
-}
-
-/// Wait until the recursive delete has begun: entries have started to disappear.
-///
-/// The same handshake as the env park, for the same reason — the fact is about
-/// the agent, and polling for it is what keeps the window below from being a race
-/// between two connections.
-async fn wait_for_delete_to_start(dir: &std::path::Path, entries: usize) -> anyhow::Result<()> {
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
-    loop {
-        anyhow::ensure!(
-            tokio::time::Instant::now() < deadline,
-            "the recursive delete never started: {} still has every entry",
-            dir.display()
-        );
-        let remaining = std::fs::read_dir(dir).map(Iterator::count);
-        match remaining {
-            Ok(n) if n < entries => return Ok(()),
-            // Gone entirely is the delete having *finished*, which is past the
-            // point this can be observed from.
-            Ok(_) => {}
-            Err(e) => anyhow::bail!("the tree being deleted became unreadable: {e}"),
-        }
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-    }
 }
 
 /// Two peers mutating one session are ordered against each other.
@@ -4033,25 +4009,32 @@ fn write_content(text: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(text.as_bytes())
 }
 
-/// Two peers mutating one file are ordered against each other.
-///
-/// Finding 1 again, for the filesystem: two connections, one resource, and a
-/// *descendant* of the path the first peer is removing — the case finding 2
-/// names, where an exact-path key cannot express that the second mutation is
-/// inside the first one's scope.
-///
-/// The handshake is the tree starting to shrink, and it is what makes this a
-/// statement about the shared key rather than about which connection's reader
-/// happened to run first.
+/// A recursive delete and a descendant write from separate peers share one lane.
 #[tokio::test]
 async fn two_peers_mutating_one_file_are_ordered() {
-    use std::time::Duration;
-
-    let (addr, handle, root, auth) = start_server_with_file_root().await.unwrap();
+    let mutations = mutation_scheduler();
+    let (addr, handle, root, auth) = start_server_with_file_root_using(Arc::clone(&mutations))
+        .await
+        .unwrap();
     let (mut sink_a, mut stream_a) = connect(&auth, addr).await.unwrap();
     let (mut sink_b, mut stream_b) = connect(&auth, addr).await.unwrap();
+    make_big_tree(root.path(), "big", 1).unwrap();
 
-    let big = make_big_tree(root.path(), "big", PARK_ENTRIES).unwrap();
+    let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    mutations
+        .enqueue(
+            ResourceKey::Filesystem,
+            Box::pin(async move {
+                let _ = started_tx.send(());
+                let _ = release_rx.await;
+            }),
+        )
+        .await;
+    tokio::time::timeout(Duration::from_secs(10), started_rx)
+        .await
+        .expect("filesystem lane started")
+        .expect("filesystem blocker acquired the lane");
 
     let delete = new_message(
         msg_types::FILE_DELETE,
@@ -4062,44 +4045,32 @@ async fn two_peers_mutating_one_file_are_ordered() {
         serde_json::json!({ "path": "big/inside.txt", "content": write_content("written") }),
     );
 
-    let sent = std::time::Instant::now();
-    sink_a
-        .send(WsMessage::Text(
-            serde_json::to_value(&delete).unwrap().to_string(),
-        ))
+    // Each connection admits frames in order. Its query can answer while the
+    // shared lane is held, so the snapshot measures an admitted mutation.
+    for (sink, stream, request, queued) in [
+        (&mut sink_a, &mut stream_a, &delete, 1),
+        (&mut sink_b, &mut stream_b, &write, 2),
+    ] {
+        sink.send(WsMessage::Text(serde_json::to_string(request).unwrap()))
+            .await
+            .expect("send mutation");
+        let probe = new_message(msg_types::FILE_LIST, serde_json::json!({ "path": "big" }));
+        let reply = tokio::time::timeout(
+            Duration::from_secs(10),
+            round_trip::<_, serde_json::Value>(sink, stream, &probe),
+        )
         .await
-        .expect("send the delete");
-    wait_for_delete_to_start(&big, PARK_ENTRIES)
-        .await
-        .expect("the delete never started");
-
-    sink_b
-        .send(WsMessage::Text(
-            serde_json::to_value(&write).unwrap().to_string(),
-        ))
-        .await
-        .expect("send the write");
-
-    // A write into a tree that is being removed: with one key for the sandbox it
-    // is queued behind the delete, and with a key per path it is a different
-    // resource and runs straight into the removal.
-    no_answer_within(&mut stream_b, &write.id, WINDOW)
-        .await
-        .unwrap();
+        .expect("the peer's query was answered")
+        .expect("the peer's query succeeded");
+        assert_eq!(reply.msg_type, msg_types::OK);
+        let pending = mutations.snapshot().await;
+        assert_eq!((pending.keys, pending.queued), (1, queued), "{pending:?}");
+    }
+    release_tx.send(()).expect("release filesystem blocker");
 
     let answered_delete = answer_for(&mut stream_a, &delete.id, Duration::from_secs(60))
         .await
         .expect("the delete was never answered");
-    // The window above is only an assertion if the park outlasts it, so the park
-    // is measured rather than assumed: the second peer's frame was written once
-    // the handshake showed the delete had begun, and this is the park that frame
-    // was queued behind.
-    let parked = sent.elapsed();
-    assert!(
-        parked > WINDOW,
-        "the delete held its key for {parked:?}, which is not longer than the {WINDOW:?} \
-         window the ordering above was asserted over"
-    );
     assert_eq!(
         answered_delete["msg_type"],
         serde_json::json!(msg_types::OK)
