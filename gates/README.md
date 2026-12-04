@@ -348,7 +348,19 @@ node scripts/ci/quality-plan-review.mjs read-registry-publication-receipt \
 
 The reader verifies the protected writer attempt and artifact against the
 immutable Git registry entry and its owner review. A separate Quality health
-observation is still required after publication.
+observation is still required after publication. Wait for the first attempt
+of an ordinary protected main Quality run created after the publication.
+Read the exact transition and its observed health together.
+
+```sh
+node scripts/ci/quality-plan-review.mjs read-registry-health \
+  "$PUBLICATION_RUN" "$ATTEMPT" "$OWNER_REVIEW_RUN" "$PUBLISHED_SHA" "$EXACT_REQUEST" \
+  "$MAIN_SHA" "$QUALITY_RUN"
+```
+
+The health reader ties the ordinary execution plan to the archived registry
+pin for that run. The pin must match the published commit and policy
+manifest. Preserve both receipts with the acceptance evidence.
 
 Set `QUALITY_POLICY_REGISTRY_BOOTSTRAP` to the reviewed bootstrap commit and
 enable `QUALITY_POLICY_REGISTRY_PUBLISH_ENABLED` after ordinary CI admission

@@ -384,7 +384,8 @@ export async function readRegistryPublication({runId,attempt,reviewRun,commit,ex
   assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),entry.sha);
   const record = JSON.parse(bytes.toString('utf8'));
   const receipt = verifyRegistryPublicationRecord({gitCommit,record,publication,request,approval,proof});
-  return {...receipt,job:job.id,artifact:artifact.id,artifactDigest:artifact.digest,registryTip:branch.commit.sha};
+  return {...receipt,job:job.id,artifact:artifact.id,artifactDigest:artifact.digest,
+    publishedAt:artifact.created_at,registryTip:branch.commit.sha};
 }
 
 // The current main-merge activation must carry the reviewed tree, even if
@@ -413,14 +414,37 @@ export function verifyActivationSource({request, pr, review, merge, candidate, r
   return merge.sha;
 }
 
-async function verifyMainQualityExecution(expected, run, api, readArtifact) {
+export function verifyRegistryHealthPin({pin,scope,run,publication}) {
+  const {pinDigest,...payload} = pin;
+  assert.equal(pinDigest,digest(payload),'registry pin digest mismatch');
+  assert.match(pin.bootstrap,sha,'invalid registry bootstrap');
+  assert.equal(pin.registryCommit,publication.commit,'health run pinned a different registry commit');
+  assert.deepEqual(pin.policy,publication.active,'health run pinned a different policy');
+  assert.deepEqual(payload,{schemaVersion:1,kind:'quality-registry-pin',
+    identity:{repository:repo,event:'push',source:run.head_sha,runId:String(run.id)},
+    bootstrap:pin.bootstrap,registryCommit:publication.commit,policy:publication.active});
+  assert.ok(Date.parse(run.created_at) >= Date.parse(publication.publishedAt),
+    'health run began before registry publication');
+  completedStep(scope,'Bind protected registry pin ['+pinDigest+']');
+  return pinDigest;
+}
+
+async function verifyMainQualityExecution(expected, run, api, readArtifact, publication) {
   const {head,runId,attempt} = expected;
   const route = 'actions/runs/' + runId + '/attempts/' + attempt;
   const [{jobs}, artifacts] = await Promise.all([
     readAttemptJobs(api, route + '/jobs?per_page=100'), api('actions/runs/' + runId + '/artifacts?per_page=100'),
   ]);
   const scope = only(jobs.filter(job => job.name === 'scope'), 'main Quality scope job');
-  completedStep(scope, 'Bind protected Quality policy [' + head + ']');
+  completedStep(scope, 'Bind protected Quality policy [' + expected.policySha + ']');
+  let registry;
+  if (publication) {
+    completedStep(scope,'Preserve the protected policy pin for reruns');
+    const pinArtifact = verifyJobArtifact(artifacts,'quality-policy-'+runId,scope,run,expected);
+    const pin = await readArtifact(pinArtifact,'registry.json');
+    const pinDigest = verifyRegistryHealthPin({pin,scope,run,publication});
+    registry = {commit:publication.commit,pinDigest,artifact:pinArtifact.id,artifactDigest:pinArtifact.digest};
+  }
   const artifact = verifyJobArtifact(artifacts, 'quality-impact-' + runId + '-' + attempt, scope, run, expected);
   const report = await readArtifact(artifact, 'quality-impact.json');
   const bound = {...expected,reportDigest:report.reportDigest};
@@ -428,12 +452,12 @@ async function verifyMainQualityExecution(expected, run, api, readArtifact) {
   const receipt = verifyCompletedAttempt({report,expected:bound,run,jobs,artifacts});
   return {run:run.id,attempt:run.run_attempt,job:receipt.verifierId,artifact:artifact.id,
     artifactDigest:artifact.digest,planDigest:receipt.reportDigest,
-    selected:receipt.selectedCount,executed:receipt.executedCount};
+    selected:receipt.selectedCount,executed:receipt.executedCount,...(registry && {registry})};
 }
 
 // Bootstrap evidence comes from real execution of the previously active main
 // policy. This readback grants no authority to move the registry.
-export async function readMainPolicyHealth({head,runId,attempt}, get, readArtifact = readQualityArtifact) {
+async function readProtectedMainAttempt({head,runId,attempt}, get) {
   assert.match(head,sha);
   for (const identifier of [runId,attempt]) assert.match(identifier,id);
   const api = resource => get('/repos/' + repo + '/' + resource);
@@ -448,8 +472,27 @@ export async function readMainPolicyHealth({head,runId,attempt}, get, readArtifa
   assert.equal(commit.sha,head);
   const base = commit.parents?.[0]?.sha;
   assert.match(base,sha,'health source has no main parent');
+  return {base,run,api};
+}
+
+export async function readMainPolicyHealth({head,runId,attempt}, get, readArtifact = readQualityArtifact) {
+  const {base,run,api} = await readProtectedMainAttempt({head,runId,attempt},get);
   const expected = {repo,event:'push',head,base,policySha:head,runId,attempt};
   return {head,base,policy:head,health:await verifyMainQualityExecution(expected,run,api,readArtifact)};
+}
+
+export async function readRegistryPolicyHealth({publication,head,runId}, get, readArtifact = readQualityArtifact) {
+  // The first attempt owns the archived run pin. A fresh main observation keeps
+  // the publication, pin and Gate execution in authenticated chronological order.
+  const attempt = '1';
+  const [published,{base,run,api}] = await Promise.all([
+    readRegistryPublication(publication,get,readArtifact),
+    readProtectedMainAttempt({head,runId,attempt},get),
+  ]);
+  assert.equal(run.conclusion,'success','ordinary main Quality did not pass');
+  const expected = {repo,event:'push',head,base,policySha:published.active.revision,runId,attempt};
+  const health = await verifyMainQualityExecution(expected,run,api,readArtifact,published);
+  return {head,base,policy:published.active,publication:published,health};
 }
 
 export async function prepareRegistryBootstrap(root, locator, get) {
@@ -503,6 +546,13 @@ if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta
     const [, , , runId, attempt, reviewRun, commit, file] = process.argv;
     const expected=JSON.parse(fs.readFileSync(file,'utf8'));
     console.log(JSON.stringify(await readRegistryPublication({runId,attempt,reviewRun,commit,expected},get)));
+  } else if (process.argv[2]==='read-registry-health') {
+    assert.equal(process.argv.length,10,
+      'usage: read-registry-health PUBLICATION_RUN ATTEMPT OWNER_REVIEW_RUN COMMIT EXPECTED_REQUEST.json MAIN_SHA QUALITY_RUN');
+    const [, , , publicationRun, attempt, reviewRun, commit, file, head, runId] = process.argv;
+    const expected=JSON.parse(fs.readFileSync(file,'utf8'));
+    const publication={runId:publicationRun,attempt,reviewRun,commit,expected};
+    console.log(JSON.stringify(await readRegistryPolicyHealth({publication,head,runId},get)));
   } else if (process.argv[2]==='read-workload') {
     assert.equal(process.argv.length,4,'usage: read-workload EXPECTED_REQUEST.json');
     const request = reviewRequest(JSON.parse(fs.readFileSync(process.argv[3],'utf8')));

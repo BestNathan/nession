@@ -527,6 +527,31 @@ test('a published transition receipt must match the registry parent and authenti
     /post-transition health/);
 });
 
+test('post-publication health binds the ordinary main Quality pin to the published policy', async () => {
+  const {verifyRegistryHealthPin}=await import('./quality-plan-review.mjs');
+  const source='1'.repeat(40), commit='2'.repeat(40), bootstrap='3'.repeat(40), revision='4'.repeat(40);
+  const policy={revision,manifest:'a'.repeat(64)};
+  const publication={commit,active:policy,publishedAt:'2026-12-04T00:00:00Z'};
+  const run={id:62,event:'push',head_sha:source,created_at:'2026-12-04T00:01:00Z'};
+  const payload={schemaVersion:1,kind:'quality-registry-pin',
+    identity:{repository:'BestNathan/nession',event:'push',source,runId:'62'},
+    bootstrap,registryCommit:commit,policy};
+  const pin={...payload,pinDigest:digest(payload)};
+  const scope={steps:[{name:'Bind protected registry pin ['+pin.pinDigest+']',
+    status:'completed',conclusion:'success'}]};
+  const input={pin,scope,run,publication};
+  assert.equal(verifyRegistryHealthPin(input),pin.pinDigest);
+  const other={...payload,registryCommit:bootstrap};
+  assert.throws(()=>verifyRegistryHealthPin({...input,pin:{...other,pinDigest:digest(other)}}),/registry commit/);
+  assert.throws(()=>verifyRegistryHealthPin({...input,pin:{...pin,pinDigest:'b'.repeat(64)}}),/pin digest/);
+  const foreignPolicy={...payload,policy:{...policy,manifest:'b'.repeat(64)}};
+  assert.throws(()=>verifyRegistryHealthPin({...input,pin:{...foreignPolicy,pinDigest:digest(foreignPolicy)}}),
+    /different policy/);
+  assert.throws(()=>verifyRegistryHealthPin({...input,run:{...run,created_at:'2026-12-03T23:59:00Z'}}),
+    /before registry publication/);
+  assert.throws(()=>verifyRegistryHealthPin({...input,scope:{steps:[]}}),/protected registry pin/);
+});
+
 test('independent planner exercise recomputes the plan and rejects missing outputs or dropped obligations', async t => {
   const {verifyPlannerExercise} = await import('./quality-plan-qualification.mjs');
   const {plan,commit,write,source} = fixture(t);
