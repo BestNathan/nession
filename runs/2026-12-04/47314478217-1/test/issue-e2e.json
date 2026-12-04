@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "596caf8415ac0d3595c2c7abac9ed9fbdbc87399",
+  "run_id": 47314478217,
+  "run_attempt": 1,
+  "plan_digest": "20d3c7e2251a89cf95b9b6821c9e0cf11ae94b12c36e5534bfe1a285079ff106",
+  "artifact_digest": "sha256:2b26fc42e19b837c6e77043b77db1e1c9e5efaaed655a9dc3f85ae2b84a370a0",
+  "results": [
+    {
+      "id": "pages-repository-analytics",
+      "result": "Pass",
+      "discovered": 2,
+      "passed": 2,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 22
+    },
+    {
+      "id": "terminal-io",
+      "result": "Pass",
+      "discovered": 41,
+      "passed": 41,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 1421
+    }
+  ]
+}
