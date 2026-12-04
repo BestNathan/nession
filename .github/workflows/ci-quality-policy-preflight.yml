@@ -7,6 +7,10 @@ on:
         description: Protected baseline policy commit (defaults to the dispatch revision)
         type: string
         required: false
+      registry_bootstrap:
+        description: Exact bootstrap commit of the protected policy registry, when qualifying against its active policy
+        type: string
+        required: false
       candidate:
         description: Exact repository commit to inspect against the protected baseline
         type: string
@@ -23,9 +27,11 @@ jobs:
       - name: Validate immutable revisions
         env:
           BASELINE: ${{ inputs.baseline || github.sha }}
+          REGISTRY_BOOTSTRAP: ${{ inputs.registry_bootstrap }}
           CANDIDATE: ${{ inputs.candidate }}
         run: |
           [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ && "$BASELINE" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+          [[ -z "$REGISTRY_BOOTSTRAP" || "$REGISTRY_BOOTSTRAP" =~ ^[0-9a-f]{40}$ ]]
       - name: Checkout protected inspection code
         uses: actions/checkout@v4
         with:
@@ -42,16 +48,43 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Read the protected policy registry
+        if: inputs.registry_bootstrap != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY_BOOTSTRAP: ${{ inputs.registry_bootstrap }}
+          EXPLICIT_BASELINE: ${{ inputs.baseline }}
+        run: |
+          set -euo pipefail
+          test -z "$EXPLICIT_BASELINE"
+          branch="$(gh api "repos/$GITHUB_REPOSITORY/branches/quality-policy-state")"
+          registry="$(jq -er 'select(.protected == true) | .commit.sha' <<< "$branch")"
+          [[ "$registry" =~ ^[0-9a-f]{40}$ ]]
+          git -C objects fetch --no-tags origin refs/heads/quality-policy-state:refs/heads/quality-policy-state
+          test "$(git -C objects rev-parse refs/heads/quality-policy-state)" = "$registry"
+          node control/scripts/ci/quality-policy-registry.mjs objects "$REGISTRY_BOOTSTRAP" "$registry" > "$RUNNER_TEMP/quality-registry.json"
       - name: Inspect policy components and obligations
         env:
           BASELINE: ${{ inputs.baseline || github.sha }}
+          REGISTRY_BOOTSTRAP: ${{ inputs.registry_bootstrap }}
           CANDIDATE: ${{ inputs.candidate }}
         run: |
           set -euo pipefail
           test "$(git -C control rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git -C objects rev-parse HEAD)" = "$CANDIDATE"
+          if [[ -n "$REGISTRY_BOOTSTRAP" ]]; then
+            BASELINE="$(jq -er '.active.revision' "$RUNNER_TEMP/quality-registry.json")"
+          fi
           git -C objects merge-base --is-ancestor "$BASELINE" "$GITHUB_SHA"
           node control/scripts/ci/quality-plan-bundle.mjs objects "$BASELINE" "$CANDIDATE" > "$RUNNER_TEMP/quality-preflight.json"
+          if [[ -n "$REGISTRY_BOOTSTRAP" ]]; then
+            jq --slurpfile registry "$RUNNER_TEMP/quality-registry.json" '
+              select(.baseline.manifestDigest == $registry[0].active.manifest)
+              | . + {registryCommit: $registry[0].registryCommit}
+            ' "$RUNNER_TEMP/quality-preflight.json" > "$RUNNER_TEMP/quality-preflight-with-registry.json"
+            test -s "$RUNNER_TEMP/quality-preflight-with-registry.json"
+            mv "$RUNNER_TEMP/quality-preflight-with-registry.json" "$RUNNER_TEMP/quality-preflight.json"
+          fi
       - name: Validate workflow expressions with protected contract fixtures
         env:
           CANDIDATE: ${{ inputs.candidate }}
