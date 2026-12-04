@@ -362,6 +362,17 @@ The health reader ties the ordinary execution plan to the archived registry
 pin for that run. The pin must match the published commit and policy
 manifest. Preserve both receipts with the acceptance evidence.
 
+Use the same locators to prepare the append-only health record after the
+observation succeeds. The registry must still point to the observed
+publication. This operation updates only the separate local bare repository.
+
+```sh
+node scripts/ci/quality-plan-review.mjs prepare-registry-health \
+  "$BARE_REPO" "$REGISTRY_BOOTSTRAP" \
+  "$PUBLICATION_RUN" "$ATTEMPT" "$OWNER_REVIEW_RUN" "$PUBLISHED_SHA" "$EXACT_REQUEST" \
+  "$MAIN_SHA" "$QUALITY_RUN"
+```
+
 Set `QUALITY_POLICY_REGISTRY_BOOTSTRAP` to the reviewed bootstrap commit and
 enable `QUALITY_POLICY_REGISTRY_PUBLISH_ENABLED` after ordinary CI admission
 and repository-side writer enforcement are verified.

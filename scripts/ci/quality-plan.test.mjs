@@ -383,10 +383,18 @@ test('policy registry retains the last healthy policy and rejects stale, raced a
   assert.throws(()=>appendPolicyHealth(root,bootstrap,restored.commit,{
     policy:candidate, source, digest:'9'.repeat(64),
   }),/health does not match/);
-  const healthy = appendPolicyHealth(root,bootstrap,restored.commit,{
-    policy:initial, source, digest:'9'.repeat(64),
-  });
+  const receipt={publicationCommit:restored.commit,policy:initial,source,health:{run:42}};
+  const observation={policy:initial,source,digest:digest(receipt),receipt};
+  assert.throws(()=>appendPolicyHealth(root,bootstrap,restored.commit,{
+    ...observation,receipt:{...receipt,publicationCommit:activated.commit},
+  }),/health receipt does not bind registry parent/);
+  assert.throws(()=>appendPolicyHealth(root,bootstrap,restored.commit,{
+    ...observation,receipt:{...receipt,health:{run:43}},
+  }),/health receipt digest mismatch/);
+  const healthy = appendPolicyHealth(root,bootstrap,restored.commit,observation);
   assert.equal(healthy.healthy,true);
+  assert.equal(loadRegistry(root,bootstrap).healthy,true);
+  assert.deepEqual(JSON.parse(git(root,'show',healthy.commit+':quality-policy.json')).receipt,receipt);
 
   const registry = new URL('./quality-policy-registry.mjs',import.meta.url).href;
   const runner = "import {appendPolicyTransition} from " + JSON.stringify(registry) +
@@ -550,6 +558,26 @@ test('post-publication health binds the ordinary main Quality pin to the publish
   assert.throws(()=>verifyRegistryHealthPin({...input,run:{...run,created_at:'2026-12-03T23:59:00Z'}}),
     /before registry publication/);
   assert.throws(()=>verifyRegistryHealthPin({...input,scope:{steps:[]}}),/protected registry pin/);
+});
+
+test('a registry health record advances only the observed active transition', async () => {
+  const {registryHealthRecord}=await import('./quality-plan-review.mjs');
+  const head='1'.repeat(40), commit='2'.repeat(40), revision='3'.repeat(40), newer='4'.repeat(40);
+  const policy={revision,manifest:'a'.repeat(64)};
+  const registry={registryCommit:commit,active:policy,healthy:false};
+  const health={run:42,attempt:1,job:43,artifact:44,selected:27,executed:27,
+    artifactDigest:'sha256:'+'b'.repeat(64),planDigest:'c'.repeat(64),
+    registry:{commit,artifact:45,artifactDigest:'sha256:'+'d'.repeat(64),pinDigest:'e'.repeat(64)}};
+  const proof={head,policy,publication:{commit,registryTip:commit},health};
+  const recorded=registryHealthRecord(registry,proof);
+  assert.equal(recorded.source,head);
+  assert.deepEqual(recorded.policy,policy);
+  assert.match(recorded.digest,/^[a-f0-9]{64}$/);
+  assert.equal(recorded.digest,registryHealthRecord(registry,{
+    ...proof,publication:{...proof.publication,registryTip:newer}}).digest);
+  assert.throws(()=>registryHealthRecord({...registry,registryCommit:newer},proof),/registry moved/);
+  assert.throws(()=>registryHealthRecord({...registry,healthy:true},proof),/already recorded/);
+  assert.throws(()=>registryHealthRecord(registry,{...proof,health:{...health,executed:26}}),/incomplete/);
 });
 
 test('independent planner exercise recomputes the plan and rejects missing outputs or dropped obligations', async t => {

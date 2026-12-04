@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { repositoryGit } from '../../gates/lib/impact.mjs';
+import { digest as sealPayload, repositoryGit } from '../../gates/lib/impact.mjs';
 import { inspectBundle } from './quality-plan-bundle.mjs';
 
 const registryBranch = 'quality-policy-state';
@@ -48,6 +48,12 @@ function nextState(state, record, parent) {
     assert.equal(state.healthy,false,'active policy already has a health observation');
     assert.match(record.source,sha,'invalid health source');
     assert.match(record.digest,digest,'invalid health digest');
+    if (record.receipt) {
+      assert.equal(record.receipt.publicationCommit,parent,'health receipt does not bind registry parent');
+      assert.equal(record.receipt.source,record.source,'health receipt does not bind source');
+      assert.deepEqual(record.receipt.policy,record.policy,'health receipt does not bind policy');
+      assert.equal(sealPayload(record.receipt),record.digest,'health receipt digest mismatch');
+    }
     return {...state,healthy:true};
   }
 
@@ -153,8 +159,9 @@ export function appendPolicyTransition(root, bootstrap, expectedCommit, evidence
 }
 
 export function appendPolicyHealth(root, bootstrap, expectedCommit, health) {
-  const {policy, source, digest} = health;
-  return appendRecord(root,bootstrap,expectedCommit,{schemaVersion:1,operation:'health',policy,source,digest});
+  const {policy,source,digest,receipt} = health;
+  return appendRecord(root,bootstrap,expectedCommit,
+    {schemaVersion:1,operation:'health',policy,source,digest,...(receipt && {receipt})});
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

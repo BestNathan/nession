@@ -7,7 +7,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {digest,repositoryGit} from '../../gates/lib/impact.mjs';
 import {inspectBundle} from './quality-plan-bundle.mjs';
-import {appendPolicyTransition,bootstrapRegistry,readProtectedRegistry,registryRef} from './quality-policy-registry.mjs';
+import {appendPolicyHealth,appendPolicyTransition,bootstrapRegistry,readProtectedRegistry,registryRef} from './quality-policy-registry.mjs';
 import {createTrustedReadContext,readAttemptJobs} from '../evidence/reader.mjs';
 import {authenticatePolicy,completedStep,only,successfulJob,workflowSources} from '../evidence/quality-attempt.mjs';
 import {readQualityArtifact,verifyHistoricalSource} from '../evidence/quality-history.mjs';
@@ -495,6 +495,28 @@ export async function readRegistryPolicyHealth({publication,head,runId}, get, re
   return {head,base,policy:published.active,publication:published,health};
 }
 
+export function registryHealthRecord(registry, {head,policy,publication,health}) {
+  assert.match(head,sha,'invalid health source');
+  assert.equal(registry.registryCommit,publication.commit,'protected registry moved since the health observation');
+  assert.equal(health.registry.commit,publication.commit,'health pin does not bind the published commit');
+  assert.deepEqual(registry.active,policy,'health policy is no longer active');
+  assert.equal(registry.healthy,false,'active policy health already recorded');
+  assert.equal(health.executed,health.selected,'incomplete ordinary Gate execution');
+  const receipt = {publicationCommit:publication.commit,policy,source:head,health};
+  return {policy,source:head,digest:digest(receipt),receipt};
+}
+
+export async function prepareRegistryHealth(root,bootstrap,locator,get,readArtifact=readQualityArtifact) {
+  const bare = repositoryGit(root,['rev-parse','--is-bare-repository']).toString('utf8').trim();
+  assert.equal(bare,'true','prepare the registry health record in a separate bare repository');
+  const proof = await readRegistryPolicyHealth(locator,get,readArtifact);
+  const branch = await get('/repos/'+repo+'/branches/quality-policy-state');
+  const registry = readProtectedRegistry(root,bootstrap,branch);
+  const observation = registryHealthRecord(registry,proof);
+  const {commit,active,healthy} = appendPolicyHealth(root,bootstrap,registry.registryCommit,observation);
+  return {previous:registry.registryCommit,commit,active,healthy,observation};
+}
+
 export async function prepareRegistryBootstrap(root, locator, get) {
   const bare = repositoryGit(root,['rev-parse','--is-bare-repository']).toString('utf8').trim();
   assert.equal(bare,'true','prepare the registry bootstrap in a separate bare repository');
@@ -546,6 +568,13 @@ if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta
     const [, , , runId, attempt, reviewRun, commit, file] = process.argv;
     const expected=JSON.parse(fs.readFileSync(file,'utf8'));
     console.log(JSON.stringify(await readRegistryPublication({runId,attempt,reviewRun,commit,expected},get)));
+  } else if (process.argv[2]==='prepare-registry-health') {
+    assert.equal(process.argv.length,12,
+      'usage: prepare-registry-health BARE_ROOT BOOTSTRAP_SHA PUBLICATION_RUN ATTEMPT OWNER_REVIEW_RUN COMMIT EXPECTED_REQUEST.json MAIN_SHA QUALITY_RUN');
+    const [, , , root, bootstrap, publicationRun, attempt, reviewRun, commit, file, head, runId] = process.argv;
+    const expected=JSON.parse(fs.readFileSync(file,'utf8'));
+    const publication={runId:publicationRun,attempt,reviewRun,commit,expected};
+    console.log(JSON.stringify(await prepareRegistryHealth(root,bootstrap,{publication,head,runId},get)));
   } else if (process.argv[2]==='read-registry-health') {
     assert.equal(process.argv.length,10,
       'usage: read-registry-health PUBLICATION_RUN ATTEMPT OWNER_REVIEW_RUN COMMIT EXPECTED_REQUEST.json MAIN_SHA QUALITY_RUN');
