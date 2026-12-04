@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "f660a87ce88430146d688267df7b215a7731e173b418cf6122dc13b7815a4923",
+  "run_id": 47367512813,
+  "run_attempt": 1,
+  "issue": 4950,
+  "criterion": "SC-05",
+  "criterion_text": "Exact PR-SHA tests plus staging integration with real pinned Codex binary in isolated Session; evidence includes both directions of TUI/RPC interaction and documented limitations. Unsupported combinations must not be advertised.",
+  "stage": "staging",
+  "target_sha": "460547e084072713704c3f29fe2a856f4fbb490b",
+  "contract_sha256": "aad7ffbc30d8088c91409696e5eec9c951b7a487ce879dd0506a87b5f9a6bbe4",
+  "case_revision": "460547e084072713704c3f29fe2a856f4fbb490b",
+  "case_tree_sha": "223abb6ba99f3fea7c1f0cf9b0054cff2a7f8a24",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-04T15:44:20.252Z",
+  "finished_at": "2026-12-04T15:46:43.098Z",
+  "duration_ms": 142846,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Pinned Codex native TUI/RPC staging roundtrip verified.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA 460547e084072713704c3f29fe2a856f4fbb490b, Codex 0.173.0, archive SHA256 9f2e6e3cc1979d74c262aab702db9c1140d3c7480594e7bc02955544ccd24619: real native Remote TUI and RPC used one private App Server and one Thread. The common Agent endpoint proved discovery, both prompt directions, observed busy refusal, stale Session and Thread refusal, explicit turn cancellation, and bounded inactive history readback. Exit retained the Session and exact resume restored the same runtime and Thread. Model responses came from a credential-free loopback fixture. Native Sandbox and atomic TUI/RPC arbitration are outside this proof."
+        }
+      ],
+      "duration_ms": 136172,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 47367512813,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "6542c7ba7aa154d8eabf5ccc04c397e6e2c595c8",
+      "head_branch": "main",
+      "workflow_id": 378275235,
+      "dispatch_binding": {
+        "target_sha": "460547e084072713704c3f29fe2a856f4fbb490b",
+        "stage": "staging",
+        "issue": 4950,
+        "criterion": "SC-05",
+        "job_id": 145161230089,
+        "step_number": 4
+      }
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/47367512813",
+    "record_path": "runs/2026-12-04/47367512813-1/4950/SC-05.json",
+    "source_result_sha256": "e688d29cc6fefe76df07fbf0f05a27eb2dd98d5270e107865db01213cab64ce1"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-47367512813-1",
+    "sha256": "e688d29cc6fefe76df07fbf0f05a27eb2dd98d5270e107865db01213cab64ce1",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/47367512813",
+    "durability": "time-limited; object archival not configured"
+  }
+}
