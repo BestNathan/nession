@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "d8a81b0023409b582d28acac2d40c72e2306df88",
+  "run_id": 47347613382,
+  "run_attempt": 1,
+  "plan_digest": "0ea0e351e310c9ed6265a60c92a68d673ae4a1f6b3186a1776a5b6fe779a24b6",
+  "artifact_digest": "sha256:52ded155b8911ac7bc0be770b5cb8887fa5ebfbe6091e6dcbfbe41ff064d8550",
+  "results": [
+    {
+      "id": "images-workspace-capability",
+      "result": "Pass",
+      "discovered": 7,
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 61
+    },
+    {
+      "id": "project-location-directory-picker",
+      "result": "Pass",
+      "discovered": 7,
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 64
+    }
+  ]
+}
