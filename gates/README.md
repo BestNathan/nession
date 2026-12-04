@@ -203,3 +203,14 @@ re-reads the archived comparison, authenticates the dispatch owner and
 publishes the sealed review for consumption. Applying the transaction
 requires a separate execution qualification and comparison of the expected
 active revision with the live registry.
+
+To verify an owner review, prepare the expected request from the proposed
+transaction and run the reader from the trusted control checkout:
+
+```sh
+node scripts/ci/quality-plan-review.mjs read-review "$REVIEW_RUN_ID" expected-request.json
+```
+
+The reader checks the repository owner, protected control revision, original
+review attempt, preflight receipts, artifacts and sealed review step against
+the supplied request. Its output identifies the GitHub review evidence.

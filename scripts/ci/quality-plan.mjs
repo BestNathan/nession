@@ -10,6 +10,9 @@ import {approvedGroupSteps,scheduleGateJobs} from './quality-execution.mjs';
 import {qualityProfiles} from './quality-scope.mjs';
 import {producerScope,qualityFlags} from './quality-producers.mjs';
 
+import {failedQualityPlan,qualityJobOutputs} from './quality-plan-outputs.mjs';
+export {qualityJobOutputs};
+
 const sorted = values => [...new Set(values)].sort();
 const git = (root,...args) => repositoryGit(root,args).toString('utf8').trim();
 
@@ -54,26 +57,23 @@ export function atomicQualityPlan({policyRoot,sourceRoot,policySha,base,head,rep
   return {...report,reportDigest:digest(report)};
 }
 
-// Actions evaluates step env expressions even for skipped legacy steps.
-export function qualityJobOutputs(report) {
-  return {...report.flags,atomic:true,has_gates:report.selectedIds.length>0,
-    matrix:JSON.stringify(report.matrix),receipt_digest:report.reportDigest,bootstrap:'{}'};
-}
-
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const [sourceRoot,output] = process.argv.slice(2);
-  const {policy:policySha,base,head}=JSON.parse(process.env.QUALITY_SCOPE);
   const {GITHUB_REPOSITORY:repo,GITHUB_EVENT_NAME:event,GITHUB_RUN_ID:runId,GITHUB_RUN_ATTEMPT:attempt}=process.env;
-  const identity = {policySha,base,head,repo,event,runId,attempt};
+  const identity = {repo,event,runId,attempt};
+  let report, outputs;
   try {
-    const report = atomicQualityPlan({...identity,policyRoot:fileURLToPath(new URL('../../',import.meta.url)),sourceRoot});
-    fs.writeFileSync(output,JSON.stringify(report)+'\n');
-    const outputs = qualityJobOutputs(report);
-    fs.appendFileSync(process.env.GITHUB_OUTPUT,Object.entries(outputs).map(([k,v])=>k+'='+v+'\n').join(''));
+    const {policy:policySha,base,head}=JSON.parse(process.env.QUALITY_SCOPE);
+    Object.assign(identity,{policySha,base,head});
+    report = atomicQualityPlan({...identity,policyRoot:fileURLToPath(new URL('../../',import.meta.url)),sourceRoot});
+    outputs = qualityJobOutputs(report);
     console.log('Quality atomic plan: '+JSON.stringify({...identity,selected:report.selectedIds.length,digest:report.reportDigest}));
   } catch (error) {
-    fs.writeFileSync(output,JSON.stringify({...identity,enforcement:'planning-error',error:String(error.message).slice(0,2048)}));
+    report = failedQualityPlan(identity,error);
+    outputs = qualityJobOutputs(report);
     console.error('Quality planning failed:',error.message);
     process.exitCode=2;
   }
+  fs.writeFileSync(output,JSON.stringify(report)+'\n');
+  fs.appendFileSync(process.env.GITHUB_OUTPUT,Object.entries(outputs).map(([k,v])=>k+'='+v+'\n').join(''));
 }

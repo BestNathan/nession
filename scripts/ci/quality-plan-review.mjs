@@ -77,15 +77,61 @@ export async function reviewedPreflight(request,get,readArtifact) {
   return {run:run.id,attempt:run.run_attempt,job:job.id,artifact:artifact.id,artifactDigest:artifact.digest};
 }
 
+// Read a review from GitHub using the caller's independently selected request.
+// A review can be evidence for a later transaction only in this exact scope.
+export async function readOwnerReview(runId,expected,get,readArtifact=readQualityArtifact) {
+  assert.match(runId,id,'expected review run ID');
+  const request=reviewRequest(expected);
+  const prefix='/repos/'+repo;
+  const route=prefix+'/actions/runs/'+runId+'/attempts/1';
+  const [repository,run,{jobs},artifacts,lineage]=await Promise.all([
+    get(prefix),get(route),readAttemptJobs(get,route+'/jobs?per_page=100'),
+    get(prefix+'/actions/runs/'+runId+'/artifacts?per_page=100'),
+    get(prefix+'/compare/'+request.control+'...main?per_page=1'),
+  ]);
+  assert.equal(repository.full_name,repo);
+  assert.equal(lineage.merge_base_commit?.sha,request.control,'unprotected review control');
+  assert.equal(String(run.id),runId);
+  assert.equal(run.run_attempt,1);
+  assert.equal(run.repository.id,repository.id);
+  assert.equal(run.head_repository.id,repository.id);
+  assert.equal(run.event,'workflow_dispatch');
+  assert.equal(run.path,'.github/workflows/ci-quality-policy-review.yml');
+  assert.equal(run.head_branch,'main');
+  assert.equal(run.head_sha,request.control);
+  assert.equal(run.status,'completed');
+  assert.equal(run.conclusion,'success');
+  assert.equal(run.actor.id,repository.owner.id);
+  assert.equal(run.triggering_actor.id,repository.owner.id);
+  const job=only(jobs.filter(j=>j.name==='review'),'owner review job');
+  successfulJob(job,run);
+  completedStep(job,'Authenticate owner, revisions and independent preflight');
+  const artifact=verifyJobArtifact(artifacts,'quality-review-'+runId+'-1',job,run,{head:request.control});
+  const record=await readArtifact(artifact,'quality-review.json');
+  const proof=await reviewedPreflight(request,get,readArtifact);
+  const payload={schemaVersion:1,repository:repo,ownerId:repository.owner.id,request,proof};
+  const reviewDigest=digest(payload);
+  assert.deepEqual(record,{...payload,reviewDigest},'owner review does not bind the expected transaction');
+  completedStep(job,'Record owner review ['+reviewDigest+']');
+  return {run:run.id,attempt:1,job:job.id,artifact:artifact.id,artifactDigest:artifact.digest,reviewDigest};
+}
+
 if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
-  const event=JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));
   const get=createTrustedReadContext({}).getJson;
-  const ownerId=ownerDispatch(process.env,event,await get('/repos/'+repo));
-  const request=reviewRequest(JSON.parse(event.inputs.request));
-  assert.equal(request.control,process.env.GITHUB_SHA,'review control SHA moved');
-  const proof=await reviewedPreflight(request,get,readQualityArtifact);
-  const review={schemaVersion:1,repository:repo,ownerId,request,proof};
-  const reviewDigest=digest(review);
-  fs.writeFileSync(process.argv[2],JSON.stringify({...review,reviewDigest})+'\n');
-  fs.appendFileSync(process.env.GITHUB_OUTPUT,'digest='+reviewDigest+'\n');
+  if (process.argv[2]==='read-review') {
+    assert.equal(process.argv.length,5,'usage: read-review RUN_ID EXPECTED_REQUEST.json');
+    const expected=JSON.parse(fs.readFileSync(process.argv[4],'utf8'));
+    console.log(JSON.stringify(await readOwnerReview(process.argv[3],expected,get)));
+  } else {
+    assert.equal(process.argv.length,3,'usage: quality-plan-review.mjs OUTPUT.json');
+    const event=JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));
+    const ownerId=ownerDispatch(process.env,event,await get('/repos/'+repo));
+    const request=reviewRequest(JSON.parse(event.inputs.request));
+    assert.equal(request.control,process.env.GITHUB_SHA,'review control SHA moved');
+    const proof=await reviewedPreflight(request,get,readQualityArtifact);
+    const review={schemaVersion:1,repository:repo,ownerId,request,proof};
+    const reviewDigest=digest(review);
+    fs.writeFileSync(process.argv[2],JSON.stringify({...review,reviewDigest})+'\n');
+    fs.appendFileSync(process.env.GITHUB_OUTPUT,'digest='+reviewDigest+'\n');
+  }
 }

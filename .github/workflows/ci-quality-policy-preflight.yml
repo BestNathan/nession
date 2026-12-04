@@ -52,6 +52,14 @@ jobs:
           test "$(git -C objects rev-parse HEAD)" = "$CANDIDATE"
           git -C objects merge-base --is-ancestor "$BASELINE" "$GITHUB_SHA"
           node control/scripts/ci/quality-plan-bundle.mjs objects "$BASELINE" "$CANDIDATE" > "$RUNNER_TEMP/quality-preflight.json"
+      - name: Validate workflow expressions with protected contract fixtures
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          set -euo pipefail
+          npm ci --prefix control/scripts/ci/quality-policy-fixtures --ignore-scripts --no-audit --no-fund
+          git -C objects show "$CANDIDATE:.github/workflows/ci-quality.yml" > "$RUNNER_TEMP/candidate-quality.yml"
+          node control/scripts/ci/quality-policy-fixtures/check.mjs "$RUNNER_TEMP/candidate-quality.yml"
       - name: Preserve exact revision comparison
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {digest} from '../../gates/lib/impact.mjs';
 import {readAttemptJobs} from '../evidence/reader.mjs';
@@ -140,7 +141,60 @@ function api(repo, resource) {
   }));
 }
 
-function main([command, file, ...rest]) {
+// Retry the same read-only inventory page when the GitHub gateway is
+// unavailable. Pagination and validation still belong to readAttemptJobs.
+export function readQualityJobInventory(read, firstUrl, pause = delay) {
+  return readAttemptJobs(async resource => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await read(resource);
+      } catch (error) {
+        const stderr = String(error?.stderr ?? '').trimEnd();
+        if (attempt >= 3 || !/^gh: [^\r\n]+ \(HTTP 50[234]\)$/m.test(stderr)) throw error;
+        await pause(1000 * attempt);
+      }
+    }
+  }, firstUrl);
+}
+
+// GitHub can keep an attempt queued briefly after its verifier job starts.
+// Only the running verifier waits. Historical readback and verdicts retain
+// the original lifecycle checks, including the required final conclusion.
+export async function readLiveAttempt(expected,read,pause=delay) {
+  for (let poll=0; ; poll++) {
+    const run=read();
+    assert.equal(String(run.id),expected.runId,'foreign live run');
+    assert.equal(String(run.run_attempt),expected.attempt,'foreign live attempt');
+    assert.equal(run.head_sha,expected.head,'foreign live source');
+    assert.equal(run.repository?.full_name,expected.repo,'foreign live repository');
+    assert.equal(run.event,expected.event,'foreign live event');
+    assert.equal(run.path,workflow,'foreign live workflow');
+    if (run.status!=='queued' || poll===24) return run;
+    await pause(5000);
+  }
+}
+
+// A successful job can briefly expose empty or nonterminal steps in the
+// attempt inventory. Retry only these observations of the same attempt.
+export async function verifyLiveMatrix(input, readJobs, pause = delay) {
+  for (let poll = 0; ; poll++) {
+    const jobs = await readJobs();
+    try {
+      return verifyMatrix({...input, jobs});
+    } catch (error) {
+      const stepError = /^(?:missing or duplicate (?:Plan exact-source Quality Gates and producers|Preserve exact-source Quality plan)|missing steps for |unfinished (?:step |Gate ))/.test(error.message);
+      const provisional = jobs.some(job =>
+        (job.name === 'scope' || job.name.startsWith('Gate ')) &&
+        job.status === 'completed' && job.conclusion === 'success' &&
+        (job.steps?.length === 0 || job.steps?.some(step =>
+          ['pending', 'queued', 'in_progress'].includes(step.status))));
+      if (poll === 12 || !stepError || !provisional) throw error;
+      await pause(5000);
+    }
+  }
+}
+
+async function main([command, file, ...rest]) {
   assert.ok(['verify-matrix','readback'].includes(command) && file && !rest.length,
     'usage: quality-atomic-receipts.mjs verify-matrix|readback REPORT.json');
   const report = JSON.parse(fs.readFileSync(file,'utf8'));
@@ -162,22 +216,25 @@ function main([command, file, ...rest]) {
   assert.match(expected.attempt,gitHubId);
   assert.match(expected.repo,/^[a-zA-Z0-9-]+\/(?!\.{1,2}$)[a-zA-Z0-9_.-]+$/);
   const attempt = 'actions/runs/' + expected.runId + '/attempts/' + expected.attempt;
-  const run = api(expected.repo,attempt);
-  const {jobs} = readAttemptJobs(resource => api(expected.repo,resource), attempt+'/jobs?per_page=100');
+  const read = () => api(expected.repo,attempt);
+  const run = command === 'verify-matrix' ? await readLiveAttempt(expected,read) : read();
+  const readJobs = async () => (await readQualityJobInventory(
+    resource => api(expected.repo,resource), attempt+'/jobs?per_page=100')).jobs;
   if (command === 'readback') {
     // PR workflows use a synthetic merge tree. With identical workflow blobs
     // on both authenticated sides, GitHub's merge cannot introduce other YAML.
     authenticatePolicy(expected,workflowSources(run),api);
     const artifacts = api(expected.repo,'actions/runs/'+expected.runId+'/artifacts?per_page=100');
+    const jobs = await readJobs();
     console.log(JSON.stringify(verifyCompletedAttempt({report,expected,run,jobs,artifacts})));
   } else {
     authenticatePolicy(expected,workflowSha,api);
-    const receipt = verifyMatrix({report,expected,run,jobs});
+    const receipt = await verifyLiveMatrix({report,expected,run}, readJobs);
     console.log(`Authenticated ${receipt.executedCount} of ${receipt.selectedCount} planned Gate jobs for ${report.head} (${receipt.decision})`);
   }
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  try { main(process.argv.slice(2)); }
+  try { await main(process.argv.slice(2)); }
   catch (error) { console.error('Quality Gate receipts: ' + error.message); process.exitCode = 2; }
 }

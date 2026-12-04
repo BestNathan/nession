@@ -6,6 +6,8 @@ import {fileURLToPath} from 'node:url';
 import {digest,repositoryGit} from '../../gates/lib/impact.mjs';
 import {comparePolicies,loadQualityPolicy,workflow} from './quality-impact.mjs';
 
+import {planOutputs} from './quality-plan-outputs.mjs';
+
 const components = {
   planner: ['scripts/ci/quality-plan.mjs','scripts/ci/quality-scope.mjs'],
   selector: ['scripts/ci/quality-impact.mjs','gates/lib/catalog.mjs','gates/lib/impact.mjs'],
@@ -17,8 +19,6 @@ const components = {
   obligations: ['gates/checks','gates/suites'],
 };
 
-const flags = ['actionlint','analytics','controller','instruction','native','rust','tooling','web','workflow','ws_baseline'];
-const planOutputs = ['atomic','bootstrap','has_gates','matrix','receipt_digest',...flags].sort();
 const git = (root,...args) => repositoryGit(root,args).toString('utf8').trimEnd();
 
 function inspectRouting(dispatch) {
@@ -59,6 +59,17 @@ export function inspectBundle(root, revision) {
       assert.equal(mode,isTree?'040000':executable?'100755':'100644','unexpected mode for '+file);
       return {file,mode,oid};
     });
+  }
+  const schemaFile='scripts/ci/quality-plan-outputs.mjs';
+  const schemaEntry=git(root,'ls-tree',revision,'--',schemaFile);
+  if (schemaEntry) {
+    const schema=/^100644 blob ([a-f0-9]{40})\t/.exec(schemaEntry);
+    assert.ok(schema,'invalid output contract component');
+    objects.outputSchema=[{file:schemaFile,mode:'100644',oid:schema[1]}];
+  } else {
+    assert.ok(!git(root,'show',revision+':scripts/ci/quality-plan.mjs').includes('./quality-plan-outputs.mjs'),
+      'missing output contract module');
+    objects.outputSchema=objects.planner.filter(entry=>entry.file==='scripts/ci/quality-plan.mjs');
   }
   const outputs=inspectRouting(git(root,'show',revision+':'+workflow));
   const manifest={schemaVersion:1,revision,tree:git(root,'rev-parse',revision+'^{tree}'),objects,outputs};

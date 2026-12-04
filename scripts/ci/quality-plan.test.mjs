@@ -8,6 +8,7 @@ import test from 'node:test';
 import {atomicQualityPlan,qualityJobOutputs} from './quality-plan.mjs';
 import {compareBundles,inspectBundle} from './quality-plan-bundle.mjs';
 import {qualityProfiles} from './quality-scope.mjs';
+import {digest} from '../../gates/lib/impact.mjs';
 import {producerScope} from './quality-producers.mjs';
 
 const root = fileURLToPath(new URL('../../',import.meta.url));
@@ -56,6 +57,13 @@ test('exact tooling impact drives capability setup and independent artifact obli
   assert.deepEqual(JSON.parse(outputs.bootstrap),{});
   assert.deepEqual(JSON.parse(outputs.matrix),report.matrix);
   assert.equal(outputs.receipt_digest,report.reportDigest);
+  const seal=({reportDigest:unused,...payload})=>({...payload,reportDigest:digest(payload)});
+  const {web,...missingWeb}=report.flags;
+  assert.throws(()=>qualityJobOutputs(seal({...report,flags:missingWeb})),/incomplete Quality applicability/);
+  assert.throws(()=>qualityJobOutputs(seal({...report,flags:{...report.flags,web:String(web)}})),/invalid web applicability/);
+  assert.throws(()=>qualityJobOutputs({...report,reportDigest:'0'.repeat(64)}),/invalid Quality plan digest/);
+  assert.throws(()=>qualityJobOutputs(seal({...report,matrix:{include:[]}})),/matrix and selected Gates differ/);
+
   assert.ok(report.selectedIds.includes('evidence-architecture'));
   assert.ok(report.selectedIds.includes('tmux-socket-isolation'));
   assert.equal(new Set(report.selectedIds).size,report.selectedIds.length);
@@ -161,8 +169,27 @@ test('independent preflight binds component modes, output producers and obligati
   assert.throws(()=>inspectBundle(source,commit()),/unexpected mode/);
 });
 
+test('failed scope exits nonzero and emits complete parseable outputs for skipped steps',t=>{
+  const tmp=fs.mkdtempSync(path.join(os.tmpdir(),'quality-plan-error-'));
+  t.after(()=>fs.rmSync(tmp,{recursive:true,force:true}));
+  const out=path.join(tmp,'outputs'),artifact=path.join(tmp,'plan.json');
+  assert.throws(()=>execFileSync(process.execPath,[path.join(root,'scripts/ci/quality-plan.mjs'),tmp,artifact],{
+    env:{...env,QUALITY_SCOPE:'{invalid',GITHUB_OUTPUT:out},stdio:'pipe',
+  }),error=>error.status===2);
+  const report=JSON.parse(fs.readFileSync(artifact,'utf8'));
+  assert.equal(report.enforcement,'planning-error');
+  const lines=Object.fromEntries(fs.readFileSync(out,'utf8').trim().split('\n').map(line=>line.split('=')));
+  assert.equal(lines.receipt_digest,report.reportDigest);
+  assert.equal(lines.atomic,'true');
+  assert.equal(lines.has_gates,'false');
+  assert.equal(lines.rust,'true');
+  assert.equal(lines.web,'true');
+  assert.deepEqual(JSON.parse(lines.bootstrap),{});
+  assert.deepEqual(JSON.parse(lines.matrix),{include:[]});
+});
+
 test('owner review needs a first-attempt protected dispatch and binds the sealed proposal to an independent job',async()=>{
-  const {ownerDispatch,reviewRequest,reviewedPreflight}=await import('./quality-plan-review.mjs');
+  const {ownerDispatch,reviewRequest,reviewedPreflight,readOwnerReview}=await import('./quality-plan-review.mjs');
   const {digest}=await import('../../gates/lib/impact.mjs');
   const name='BestNathan/nession',control='1'.repeat(40),policy='2'.repeat(40),active='3'.repeat(40);
   const owner={id:42,login:'BestNathan'};
@@ -201,6 +228,40 @@ test('owner review needs a first-attempt protected dispatch and binds the sealed
   assert.equal((await reviewedPreflight(request,get,()=>report)).artifact,5);
   await assert.rejects(reviewedPreflight({...request,manifest:'f'.repeat(64)},get,()=>report));
   await assert.rejects(reviewedPreflight(request,get,()=>({...report,blockers:[{reason:'removed-gate'}]})));
+  const proof=await reviewedPreflight(request,get,()=>report);
+  const payload={schemaVersion:1,repository:name,ownerId:owner.id,request,proof};
+  const record={...payload,reviewDigest:digest(payload)};
+  const reviewRun={...run,id:456,path:'.github/workflows/ci-quality-policy-review.yml',actor:owner,triggering_actor:owner};
+  const reviewJob={...job,id:46,run_id:456,name:'review',
+    steps:['Authenticate owner, revisions and independent preflight','Record owner review ['+record.reviewDigest+']']
+      .map(name=>({name,status:'completed',conclusion:'success'}))};
+  const reviewArtifact={...artifact,id:6,name:'quality-review-456-1',workflow_run:{id:456,head_sha:control}};
+  const fetchReview=async route=>{
+    if (route==='/repos/'+name) return repo;
+    if (route.endsWith('/compare/'+control+'...main?per_page=1')) return {merge_base_commit:{sha:control}};
+    if (route.endsWith('/456/attempts/1')) return reviewRun;
+    if (route.endsWith('/456/attempts/1/jobs?per_page=100')) return {total_count:1,jobs:[reviewJob]};
+    if (route.endsWith('/456/artifacts?per_page=100')) return {total_count:1,artifacts:[reviewArtifact]};
+    return get(route);
+  };
+  const read=(artifact,file)=>{
+    if (file==='quality-review.json' && artifact.id===6) return record;
+    if (file==='quality-preflight.json' && artifact.id===5) return report;
+    throw Error('incorrect artifact');
+  };
+  assert.equal((await readOwnerReview('456',request,fetchReview,read)).reviewDigest,record.reviewDigest);
+  await assert.rejects(readOwnerReview('456',{...request,operation:'rollback'},fetchReview,read),/does not bind/);
+  // Both source commits exist. The same successful preflight cannot transfer
+  // an owner's review to a different source using the identical policy.
+  const otherSource='4'.repeat(40);
+  const fetchOther=route=>route.endsWith('/git/commits/'+otherSource)?{sha:otherSource}:fetchReview(route);
+  await assert.rejects(readOwnerReview('456',{...request,source:otherSource},fetchOther,read),/does not bind/);
+
+  reviewRun.triggering_actor={id:41};
+  await assert.rejects(readOwnerReview('456',request,fetchReview,read));
+  reviewRun.triggering_actor=owner;
+  reviewJob.steps.pop();
+  await assert.rejects(readOwnerReview('456',request,fetchReview,read),/Record owner review/);
   await assert.rejects(reviewedPreflight(request,get,()=>({...report,baseline:manifest(control)})),/policy comparison revision/);
   const unrelated=async route=>route.includes('/compare/')?{merge_base_commit:{sha:policy}}:get(route);
   await assert.rejects(reviewedPreflight(request,unrelated,()=>report),/unprotected expected active policy/);

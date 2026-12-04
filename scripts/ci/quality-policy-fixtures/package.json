@@ -1,0 +1,9 @@
+{
+  "name": "nession-quality-policy-fixtures",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@actions/expressions": "0.3.62",
+    "js-yaml": "4.3.0"
+  }
+}
