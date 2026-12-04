@@ -423,6 +423,13 @@ Set `QUALITY_POLICY_REGISTRY_BOOTSTRAP` to the reviewed bootstrap commit and
 enable `QUALITY_POLICY_REGISTRY_PUBLISH_ENABLED` after ordinary CI admission
 and repository-side writer enforcement are verified.
 
+Ordinary Quality can select the protected registry with
+`QUALITY_POLICY_REGISTRY_ADMISSION_ENABLED`. Its first attempt records the
+exact source, registry commit and manifest in the policy pin artifact.
+Retries use that same pin, including after a new activation or a change to
+the admission setting. The selected policy must remain in protected main's
+history.
+
 ### Completing Quality lifecycle acceptance
 
 Record the verified hosted locators in

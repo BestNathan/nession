@@ -521,7 +521,7 @@ test('registry bootstrap health must come from a protected main Quality push at 
 });
 
 test('protected registry admission authenticates the fetched tip and preserves the selected policy on replay', async t => {
-  const {bootstrapRegistry, appendPolicyTransition, readProtectedRegistry} =
+  const {bootstrapRegistry, appendPolicyTransition, readProtectedRegistry, pinQualityRun} =
     await import('./quality-policy-registry.mjs');
   const repository = fs.mkdtempSync(path.join(os.tmpdir(), 'quality-registry-admission-'));
   t.after(() => fs.rmSync(repository,{recursive:true,force:true}));
@@ -546,6 +546,8 @@ test('protected registry admission authenticates the fetched tip and preserves t
   const bootstrap = bootstrapRegistry(repository,baseline,health);
   assert.equal(readProtectedRegistry(repository,bootstrap,branchAt(bootstrap)).registryCommit,bootstrap);
   assert.deepEqual(readProtectedRegistry(repository,bootstrap,branchAt(bootstrap)).bootstrapHealth,health);
+  const identity = {repository:'BestNathan/nession',event:'pull_request',source:candidate.revision,runId:'37'};
+  const originalPin = pinQualityRun(repository,{bootstrap,branch:branchAt(bootstrap),identity,attempt:'1'});
   const {registryTransitionRecord}=await import('./quality-plan-review.mjs');
   const request = {operation:'activate',active:baseline.revision,policy:candidate.revision,manifest:candidate.manifest,
     source:candidate.revision,registryCommit:bootstrap,plannerExerciseDigest:'a'.repeat(64),
@@ -563,6 +565,14 @@ test('protected registry admission authenticates the fetched tip and preserves t
   assert.deepEqual(stored.qualification.receipt,proof);
   const branch = branchAt(activated.commit);
   assert.deepEqual(readProtectedRegistry(repository,bootstrap,branch).active,candidate);
+  const replay = {branch,identity,attempt:'2',previous:originalPin};
+  assert.deepEqual(pinQualityRun(repository,replay),originalPin);
+  const currentPin=pinQualityRun(repository,{bootstrap,branch,identity:{...identity,runId:'38'},attempt:'1'});
+  assert.deepEqual(currentPin.policy,candidate);
+  assert.equal(currentPin.registryCommit,activated.commit);
+  assert.throws(()=>pinQualityRun(repository,{...replay,previous:undefined}),/missing original registry pin/);
+  assert.throws(()=>pinQualityRun(repository,{...replay,identity:{...identity,source:baseline.revision}}),/different run source/);
+  assert.throws(()=>pinQualityRun(repository,{...replay,previous:{...originalPin,registryCommit:activated.commit}}),/seals differ/);
   assert.deepEqual(readProtectedRegistry(repository,bootstrap,branch).bootstrapHealth,health);
   assert.deepEqual(readProtectedRegistry(repository,bootstrap,branch,bootstrap).active,baseline);
   assert.throws(()=>readProtectedRegistry(repository,bootstrap,branchAt(bootstrap)),/registry ref changed/);
