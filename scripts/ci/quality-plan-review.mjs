@@ -48,6 +48,12 @@ export function reviewRequest(raw) {
     assert.match(raw.inlineQuality.attempt,id,'invalid inline Quality attempt');
     fields.push('inlineQuality');
   }
+  if (Object.hasOwn(raw,'publishRegistry')) {
+    assert.equal(raw.publishRegistry,true,'publishRegistry must be true');
+    assert.match(raw.registryCommit,sha,'publication needs a registry commit');
+    assert.ok(raw.inlineQuality,'publication needs inline Quality evidence');
+    fields.push('publishRegistry');
+  }
   assert.deepEqual(Object.keys(raw).sort(),[...fields].sort(),'incomplete review request');
   assert.ok(['activate','recover','rollback'].includes(raw.operation),'unknown transaction');
   for (const key of ['control','active','policy','source']) assert.match(raw[key],sha,key);
@@ -190,20 +196,15 @@ export async function reviewedPreflight(request,get,readArtifact) {
   return proof;
 }
 
-// Read a review from GitHub using the caller's independently selected request.
-// A review can be evidence for a later transaction only in this exact scope.
-async function readOwnerReviewEvidence(runId,expected,get,readArtifact) {
+async function readOwnerReviewRecord(runId,get,readArtifact) {
   assert.match(runId,id,'expected review run ID');
-  const request=reviewRequest(expected);
   const prefix='/repos/'+repo;
   const route=prefix+'/actions/runs/'+runId+'/attempts/1';
-  const [repository,run,{jobs},artifacts,lineage]=await Promise.all([
+  const [repository,run,{jobs},artifacts]=await Promise.all([
     get(prefix),get(route),readAttemptJobs(get,route+'/jobs?per_page=100'),
     get(prefix+'/actions/runs/'+runId+'/artifacts?per_page=100'),
-    get(prefix+'/compare/'+request.control+'...main?per_page=1'),
   ]);
   assert.equal(repository.full_name,repo);
-  assert.equal(lineage.merge_base_commit?.sha,request.control,'unprotected review control');
   assert.equal(String(run.id),runId);
   assert.equal(run.run_attempt,1);
   assert.equal(run.repository.id,repository.id);
@@ -211,7 +212,7 @@ async function readOwnerReviewEvidence(runId,expected,get,readArtifact) {
   assert.equal(run.event,'workflow_dispatch');
   assert.equal(run.path,'.github/workflows/ci-quality-policy-review.yml');
   assert.equal(run.head_branch,'main');
-  assert.equal(run.head_sha,request.control);
+  assert.match(run.head_sha,sha);
   assert.equal(run.status,'completed');
   assert.equal(run.conclusion,'success');
   assert.equal(run.actor.id,repository.owner.id);
@@ -219,15 +220,36 @@ async function readOwnerReviewEvidence(runId,expected,get,readArtifact) {
   const job=only(jobs.filter(j=>j.name==='review'),'owner review job');
   successfulJob(job,run);
   completedStep(job,'Authenticate owner, revisions and independent preflight');
-  const artifact=verifyJobArtifact(artifacts,'quality-review-'+runId+'-1',job,run,{head:request.control});
+  const artifact=verifyJobArtifact(artifacts,'quality-review-'+runId+'-1',job,run,{head:run.head_sha});
   const record=await readArtifact(artifact,'quality-review.json');
-  const proof=await reviewedPreflight(request,get,readArtifact);
-  const payload={schemaVersion:1,repository:repo,ownerId:repository.owner.id,request,proof};
-  const reviewDigest=digest(payload);
-  assert.deepEqual(record,{...payload,reviewDigest},'owner review does not bind the expected transaction');
+  const {reviewDigest,...payload}=record;
+  assert.equal(digest(payload),reviewDigest,'unsealed owner review');
+  assert.equal(payload.ownerId,repository.owner.id);
+  assert.equal(payload.schemaVersion,1);
+  assert.equal(payload.repository,repo);
+  const request=reviewRequest(payload.request);
+  assert.equal(request.control,run.head_sha);
+  const lineage=await get(prefix+'/compare/'+request.control+'...main?per_page=1');
+  assert.equal(lineage.merge_base_commit?.sha,request.control,'unprotected review control');
   completedStep(job,'Record owner review ['+reviewDigest+']');
-  return {proof,review:{run:run.id,attempt:1,job:job.id,artifact:artifact.id,
+  return {record,request,review:{run:run.id,attempt:1,job:job.id,artifact:artifact.id,
     artifactDigest:artifact.digest,reviewDigest,completedAt:job.completed_at}};
+}
+
+// The writer discovers intent from the owner's sealed review, then independently
+// recomputes its execution proof again before it prepares a transition.
+export async function readRegistryPublicationRequest(runId,get,readArtifact=readQualityArtifact) {
+  const {request} = await readOwnerReviewRecord(runId,get,readArtifact);
+  return request.publishRegistry===true ? request : null;
+}
+
+async function readOwnerReviewEvidence(runId,expected,get,readArtifact) {
+  const request=reviewRequest(expected);
+  const {record,review}=await readOwnerReviewRecord(runId,get,readArtifact);
+  assert.deepEqual(record.request,request,'owner review does not bind the expected transaction');
+  const proof=await reviewedPreflight(request,get,readArtifact);
+  assert.deepEqual(record.proof,proof,'owner review does not bind the independently verified execution');
+  return {proof,review};
 }
 
 export async function readOwnerReview(runId,expected,get,readArtifact=readQualityArtifact) {
@@ -386,6 +408,9 @@ if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta
     assert.equal(process.argv.length,5,'usage: read-review RUN_ID EXPECTED_REQUEST.json');
     const expected=JSON.parse(fs.readFileSync(process.argv[4],'utf8'));
     console.log(JSON.stringify(await readOwnerReview(process.argv[3],expected,get)));
+  } else if (process.argv[2]==='read-registry-publication') {
+    assert.equal(process.argv.length,4,'usage: read-registry-publication OWNER_REVIEW_RUN');
+    console.log(JSON.stringify(await readRegistryPublicationRequest(process.argv[3],get)));
   } else if (process.argv[2]==='read-workload') {
     assert.equal(process.argv.length,4,'usage: read-workload EXPECTED_REQUEST.json');
     const request = reviewRequest(JSON.parse(fs.readFileSync(process.argv[3],'utf8')));
