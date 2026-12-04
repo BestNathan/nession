@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "a29eb71a3727f522b49ac407283aa6a96eda24d5624c8952f8849b8781934e15",
+  "run_id": 47309607253,
+  "run_attempt": 1,
+  "issue": 4949,
+  "criterion": "SC-05",
+  "criterion_text": "Codex integration can implement standard without consumer changes or Claude-specific assumptions; separate tracked Codex native runtime acceptance.",
+  "stage": "staging",
+  "target_sha": "c6454cc9785840830e1ad74f832973a5fc1dc59c",
+  "contract_sha256": "781c412953397576812e922032319076e97f6db3c89e57b26e5e26e31f723565",
+  "case_revision": "c6454cc9785840830e1ad74f832973a5fc1dc59c",
+  "case_tree_sha": "5cef7670196893b3b96a7f600c06ddaed8de60a0",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-04T09:52:35.426Z",
+  "finished_at": "2026-12-04T09:54:08.263Z",
+  "duration_ms": 92837,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Codex uses the unchanged common runtime without a Claude or AGY dependency.",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "exact SHA c6454cc9785840830e1ad74f832973a5fc1dc59c: Cargo compiled the real Codex provider in the Agent and the native-state contract test passed. The shared runtime, generated wire bindings and Web consumer matched their original #4949 merge trees. Codex depends on the common provider crate and has no Claude or AGY dependency. Real staging native execution is tracked in #4950."
+        }
+      ],
+      "duration_ms": 92789,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 47309607253,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "c6454cc9785840830e1ad74f832973a5fc1dc59c",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/47309607253",
+    "record_path": "runs/2026-12-04/47309607253-1/4949/SC-05.json",
+    "source_result_sha256": "33aef1596be273846ef85121260b9996fef94d7c944fd3acfba28658007362f4"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-47309607253-1",
+    "sha256": "33aef1596be273846ef85121260b9996fef94d7c944fd3acfba28658007362f4",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/47309607253",
+    "durability": "time-limited; object archival not configured"
+  }
+}
