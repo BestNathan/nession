@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "5b6b959d48210719fc155d293f5e39765713d0ac",
+  "run_id": 47396699087,
+  "run_attempt": 1,
+  "plan_digest": "a832dda1b8c04599c469682ceba4d46748f0242e2a211b150d682261013c6fcb",
+  "artifact_digest": "sha256:73b96ebe029bb67730c2c78b1742efb7a3ceec33b18a91e7485dab0b8df99f44",
+  "results": [
+    {
+      "id": "attach-critical-path",
+      "result": "Pass",
+      "discovered": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 27
+    },
+    {
+      "id": "login",
+      "result": "Pass",
+      "discovered": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 2
+    },
+    {
+      "id": "terminal-consistency-faults",
+      "result": "Pass",
+      "discovered": 17,
+      "passed": 17,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 700
+    }
+  ]
+}
