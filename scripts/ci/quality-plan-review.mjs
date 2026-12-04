@@ -548,6 +548,22 @@ export function registryHealthRecord(registry, {head,policy,publication,health})
   return {policy,source:head,digest:digest(receipt),receipt};
 }
 
+export function registryHealthLocator(input) {
+  assert.deepEqual(Object.keys(input ?? {}).sort(),['head','publication','runId'],'invalid health request fields');
+  const {head,runId,publication}=input;
+  assert.match(head,sha,'invalid health Quality source');
+  assert.match(runId,id,'invalid health Quality run');
+  assert.deepEqual(Object.keys(publication ?? {}).sort(),['attempt','commit','expected','reviewRun','runId'],
+    'invalid health publication locator fields');
+  assert.match(publication.runId,id,'invalid publication run');
+  assert.match(publication.attempt,id,'invalid publication attempt');
+  assert.match(publication.reviewRun,id,'invalid publication review run');
+  assert.match(publication.commit,sha,'invalid publication commit');
+  const expected=reviewRequest(publication.expected);
+  assert.equal(expected.publishRegistry,true,'health requires a reviewed registry publication');
+  return {head,runId,publication:{...publication,expected}};
+}
+
 export async function prepareRegistryHealth(root,bootstrap,locator,get,readArtifact=readQualityArtifact) {
   const bare = repositoryGit(root,['rev-parse','--is-bare-repository']).toString('utf8').trim();
   assert.equal(bare,'true','prepare the registry health record in a separate bare repository');
@@ -689,6 +705,11 @@ if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta
     const [, , , runId, attempt, reviewRun, commit, file] = process.argv;
     const expected=JSON.parse(fs.readFileSync(file,'utf8'));
     console.log(JSON.stringify(await readRegistryPublication({runId,attempt,reviewRun,commit,expected},get)));
+  } else if (process.argv[2]==='prepare-hosted-registry-health') {
+    assert.equal(process.argv.length,6,'usage: prepare-hosted-registry-health BARE_ROOT BOOTSTRAP_SHA REQUEST.json');
+    const [, , , root, bootstrap, file] = process.argv;
+    const locator=registryHealthLocator(JSON.parse(fs.readFileSync(file,'utf8')));
+    console.log(JSON.stringify(await prepareRegistryHealth(root,bootstrap,locator,get)));
   } else if (process.argv[2]==='prepare-registry-health') {
     assert.equal(process.argv.length,12,
       'usage: prepare-registry-health BARE_ROOT BOOTSTRAP_SHA PUBLICATION_RUN ATTEMPT OWNER_REVIEW_RUN COMMIT EXPECTED_REQUEST.json MAIN_SHA QUALITY_RUN');

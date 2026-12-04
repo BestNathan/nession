@@ -266,8 +266,8 @@ receipt. The command rereads main before preparing the commit. Reprepare it
 against the new main SHA if main has moved.
 
 After the registry rules and independently reviewed environment are in place,
-the repository owner can create the registry through **CI / Quality Policy
-Registry** from protected main. Enable
+the repository owner can create the registry with `operation=bootstrap` in
+**CI / Quality Policy Registry** from protected main. Enable
 `QUALITY_POLICY_REGISTRY_BOOTSTRAP_ENABLED` for this bootstrap. Pass the same
 Quality run and attempt and use the Git blob SHA of `quality-policy.json`
 from the approved local commit for `approved_record_blob`. The protected job
@@ -410,6 +410,14 @@ node scripts/ci/quality-plan-review.mjs prepare-registry-health \
   "$PUBLICATION_RUN" "$ATTEMPT" "$OWNER_REVIEW_RUN" "$PUBLISHED_SHA" "$EXACT_REQUEST" \
   "$MAIN_SHA" "$QUALITY_RUN"
 ```
+
+The repository owner can publish the verified observation with
+`operation=record-health` in **CI / Quality Policy Registry**. Set
+`health_request` to the same `publication`, `head` and `runId` locator used
+for the lifecycle acceptance observations below. The workflow rereads
+the hosted evidence before minting the writer token, checks the current
+registry parent before publishing and preserves the resulting health
+publication artifact.
 
 Set `QUALITY_POLICY_REGISTRY_BOOTSTRAP` to the reviewed bootstrap commit and
 enable `QUALITY_POLICY_REGISTRY_PUBLISH_ENABLED` after ordinary CI admission
