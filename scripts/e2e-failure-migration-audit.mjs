@@ -40,6 +40,7 @@ export function audit({ issues, labels, bindings, sourceSha, storeSha, consumers
       !Array.isArray(consumers)) fail('invalid audit inventory');
   const errors = [], candidates = [], byNumber = new Map(), owners = new Map();
   const legacyNames = labels.map(l => l.name).filter(n => typeof n === 'string' && n.startsWith('e2e-fp-'));
+  const legacyMembership = new Map(legacyNames.map(name => [name, []]));
   for (const label of legacyNames) if (!LEGACY.test(label)) errors.push('malformed legacy label: ' + label);
   for (const issue of issues) {
     if (!POS(issue?.number) || byNumber.has(issue.number)) fail('invalid or duplicate Issue number');
@@ -69,6 +70,7 @@ export function audit({ issues, labels, bindings, sourceSha, storeSha, consumers
       }
     }
     for (const label of legacy) {
+      if (legacyMembership.has(label)) legacyMembership.get(label).push(issue.number);
       if (!legacyNames.includes(label) || !markers.some(fp => 'e2e-fp-' + fp.slice(5,21) === label)) {
         errors.push('unmatched legacy label on #' + issue.number + ': ' + label);
       }
@@ -78,7 +80,11 @@ export function audit({ issues, labels, bindings, sourceSha, storeSha, consumers
     if (!FP.test(fp) || state.fingerprint !== fp) fail('invalid Store key');
     if (state.bug_issue != null && owners.get(fp) !== state.bug_issue) errors.push('bound Store fingerprint missing Issue marker: ' + fp);
   }
-  const unknownConsumers = consumers.filter(p => ![
+  // Inspect the entire tracked tree, not just the two known readers.
+  // Prose references are reported separately; executable/unclassified paths
+  // require explicit review before retirement can be authorized.
+  const documentaryReferences = consumers.filter(p => /\.(?:md|mdx)$/i.test(p));
+  const unknownConsumers = consumers.filter(p => !documentaryReferences.includes(p) && ![
     '.github/workflows/acceptance-e2e-failure-bug.yml',
     'scripts/e2e-failure-analysis-outbox.mjs',
     'scripts/e2e-failure-analysis-publish.mjs',
@@ -97,7 +103,9 @@ export function audit({ issues, labels, bindings, sourceSha, storeSha, consumers
   const manifest = { schema_version:1,kind:'e2e_fingerprint_migration_readback',
     source_sha:sourceSha,store_sha:storeSha,inventory_issue_count:issues.length,
     store_fingerprint_count:bindings.size,legacy_labels:legacyNames.sort(),
-    consumers:[...consumers].sort(),candidate_count:candidates.length,
+    consumers:[...consumers].sort(),documentary_references:documentaryReferences.sort(),candidate_count:candidates.length,
+    rollback_labels:labels.filter(l=>legacyMembership.has(l.name)).map(l=>({name:l.name,
+      color:l.color??null,description:l.description??null,issue_numbers:legacyMembership.get(l.name).sort((a,b)=>a-b)})).sort((a,b)=>a.name.localeCompare(b.name)),
     errors, identity_ready:errors.length===0, label_retirement_authorized:false,
     projection,
     note:'Read-only inventory and identity proof; not proof of current replay, causal association, or label retirement.' };
@@ -125,7 +133,7 @@ function main(store,out) {
       bindings.set(fp,state);
     }
   }
-  const consumers=git('.','grep','-l','-F','e2e-fp-','HEAD','--','scripts','.github/workflows')
+  const consumers=git('.','grep','-l','-F','e2e-fp-','HEAD','--','.')
     .split('\n').filter(Boolean).map(s=>s.replace(/^HEAD:/,''));
   const report=audit({issues,labels,bindings,sourceSha,storeSha,consumers,dryRun:publisher.migrationDryRun});
   if(gh('repos/'+REPO+'/branches/main').commit.sha!==sourceSha) fail('main advanced during audit');
@@ -146,6 +154,8 @@ function selfTest() {
     sourceSha:'b'.repeat(40),storeSha:'c'.repeat(40),consumers:[],dryRun:()=>({identity_ready:true})};
   assert.equal(audit(input).identity_ready,true);
   assert.equal(audit(input).label_retirement_authorized,false);
+  assert.deepEqual(audit(input).rollback_labels,[{name:label,color:null,description:null,issue_numbers:[1]}]);
+  assert.equal(audit({...input,consumers:['docs/architecture/e2e.md']}).identity_ready,true);
   assert.equal(audit({...input,dryRun:null}).identity_ready,false);
   assert.equal(audit({...input,issues:[]}).identity_ready,false);
   assert.equal(audit({...input,issues:[issue,{...issue,number:2}]}).identity_ready,false);
