@@ -13,7 +13,8 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
     test('SC-04: recovery keeps the mounted terminal, and deep-link restore uses Auto', async ({ page, context }) => {
       const { runtime, sha } = verifiedRuntime('SC-04');
       const routes = await installRouteFixture(context, runtime);
-      await createAndAttach(page, expect, runtime, 'route-browser', 'Auto', null);
+      const experience = viewport.width < 500 ? 'app' : 'web';
+      await createAndAttach(page, expect, runtime, 'route-browser', 'Auto', null, experience);
       await printMarker(page, expect, 'route-before');
       const terminal = page.locator('.xterm');
       const route = page.url();
@@ -37,7 +38,7 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 
       await expect(page.getByTestId('terminal-connecting')).toBeHidden({ timeout: 15000 });
       await printMarker(page, expect, 'route-deep-link');
       console.log('CASE_EVIDENCE ' + JSON.stringify({
-        target_sha: sha, viewport: viewport.width, same_renderer_after_loss: true,
+        target_sha: sha, viewport: viewport.width, experience, same_renderer_after_loss: true,
         transport_commits: routes.routeCommits, rendered_new_input_after_restore: true,
       }));
     });
