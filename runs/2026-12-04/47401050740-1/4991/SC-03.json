@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "503f70bea1cfbee4857abdc8b89cf32a2afeefab3fdc2044d98eb50db182f121",
+  "run_id": 47401050740,
+  "run_attempt": 1,
+  "issue": 4991,
+  "criterion": "SC-03",
+  "criterion_text": "Isolated merged-staging real Server+Agent+tmux protocol/runtime Case exercises multiple candidate auth attempts, early Relay and P2P outcomes, auth/attach timeout including late success/ambiguous commit, loser close, same client identity and competing external controller; one authoritative attach/subscription/lease per browser+session, never simultaneous mutating attach/begin, no stale end/resize/ACK/input, confirmed remote retirement before new commit, existing controller respected, stream replay/bootstrap correct; all resources settle. No production credentials.",
+  "stage": "staging",
+  "target_sha": "82d0df8a0ebd5c06a742c50720e5076dbe05796f",
+  "contract_sha256": "22bff88a2dcad02d1070df471c077b714d41bfe11750359025e28a4d76db67e6",
+  "case_revision": "82d0df8a0ebd5c06a742c50720e5076dbe05796f",
+  "case_tree_sha": "4457c1ea90f49df4a32bd6608396081f931606a2",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-04T18:48:50.999Z",
+  "finished_at": "2026-12-04T18:49:18.815Z",
+  "duration_ms": 27816,
+  "verifiers": [
+    {
+      "type": "browser",
+      "entry": "verify.spec.js",
+      "result": "Pass",
+      "summary": "Playwright JSON confirms executed passing tests and assertions with no skips (21 recovered assertion retries)",
+      "evidence": [
+        {
+          "type": "browser",
+          "value": "Playwright discovered=4 passed=4 skipped=0 assertions=104"
+        }
+      ],
+      "execution": {
+        "discovered": 4,
+        "passed": 4,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "assertions": 104
+      },
+      "duration_ms": 16872,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 47401050740,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "82d0df8a0ebd5c06a742c50720e5076dbe05796f",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/47401050740",
+    "record_path": "runs/2026-12-04/47401050740-1/4991/SC-03.json",
+    "source_result_sha256": "f657b550ba2d20503c08c23a1014f7ccb4ae3a62540cc91b97fabc4caf2e94ee"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-47401050740-1",
+    "sha256": "f657b550ba2d20503c08c23a1014f7ccb4ae3a62540cc91b97fabc4caf2e94ee",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/47401050740",
+    "durability": "time-limited; object archival not configured"
+  }
+}
