@@ -4,31 +4,14 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
-import {readCatalog,readSuite} from '../../gates/lib/catalog.mjs';
-import {changedPaths,digest,planFromTree,repositoryGit,withPolicyTree} from '../../gates/lib/impact.mjs';
-import {comparePolicies,inlineObligations,qualifyPlans,workflow} from './quality-impact.mjs';
+import {changedPaths,digest,planFromTree,repositoryGit} from '../../gates/lib/impact.mjs';
+import {comparePolicies,loadQualityPolicy,inlineObligations,qualifyPlans,workflow} from './quality-impact.mjs';
 import {approvedGroupSteps,scheduleGateJobs} from './quality-execution.mjs';
 import {qualityProfiles} from './quality-scope.mjs';
 import {producerScope,qualityFlags} from './quality-producers.mjs';
 
 const sorted = values => [...new Set(values)].sort();
 const git = (root,...args) => repositoryGit(root,args).toString('utf8').trim();
-
-export function loadQualityPolicy(root,sha) {
-  return withPolicyTree(root,sha,tree => {
-    const {gates} = readCatalog(tree);
-    const ids = new Set(gates.map(g=>g.id));
-    const suites = Object.create(null);
-    for (const file of fs.readdirSync(path.join(tree,'gates/suites')).sort()) {
-      const name = file.slice(0,-6);
-      const suite = readSuite(tree,name);
-      assert.ok(suite.every(id=>ids.has(id)),'unregistered Gate in suite '+name);
-      suites[name] = suite;
-    }
-    for (const name of qualityProfiles) assert.ok(suites[name], 'missing protected Quality profile '+name);
-    return {gates,suites,consumers:[{suites:qualityProfiles,ids:[]}]};
-  });
-}
 
 export function atomicQualityPlan({policyRoot,sourceRoot,policySha,base,head,repo,event,runId,attempt}) {
   assert.match(repo,/^[\w.-]+\/[\w.-]+$/);

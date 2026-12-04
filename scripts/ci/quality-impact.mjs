@@ -7,6 +7,8 @@ import {fileURLToPath} from 'node:url';
 import {capabilities, readCatalog, readSuite} from '../../gates/lib/catalog.mjs';
 import {changedPaths, digest, planFromTree, repositoryGit, withPolicyTree} from '../../gates/lib/impact.mjs';
 
+import {qualityProfiles} from './quality-scope.mjs';
+
 export const workflow = '.github/workflows/ci-quality.yml';
 export const producerFiles = [workflow,'gates/run','gates/lib/common.sh'];
 const families = {
@@ -37,6 +39,22 @@ export function gateConsumers(yaml) {
     assert.ok(consumers.some(call => call.job === job), 'missing Quality consumer ' + job);
   }
   return consumers;
+}
+
+export function loadQualityPolicy(root,sha) {
+  return withPolicyTree(root,sha,tree => {
+    const {gates} = readCatalog(tree);
+    const ids = new Set(gates.map(g=>g.id));
+    const suites = Object.create(null);
+    for (const file of fs.readdirSync(path.join(tree,'gates/suites')).sort()) {
+      const name = file.slice(0,-6);
+      const suite = readSuite(tree,name);
+      assert.ok(suite.every(id=>ids.has(id)),'unregistered Gate in suite '+name);
+      suites[name] = suite;
+    }
+    for (const name of qualityProfiles) assert.ok(suites[name], 'missing protected Quality profile '+name);
+    return {gates,suites,consumers:[{suites:qualityProfiles,ids:[]}]};
+  });
 }
 
 function readPolicy(root, sha) {

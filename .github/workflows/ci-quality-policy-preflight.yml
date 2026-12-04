@@ -1,0 +1,61 @@
+name: CI / Quality Policy Preflight
+
+on:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Protected baseline policy commit (defaults to the dispatch revision)
+        type: string
+        required: false
+      candidate:
+        description: Exact repository commit to inspect against the protected baseline
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    if: github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Validate immutable revisions
+        env:
+          BASELINE: ${{ inputs.baseline || github.sha }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ && "$BASELINE" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
+      - name: Checkout protected inspection code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+      - name: Fetch candidate Git objects
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.candidate }}
+          fetch-depth: 0
+          path: objects
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Inspect policy components and obligations
+        env:
+          BASELINE: ${{ inputs.baseline || github.sha }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          set -euo pipefail
+          test "$(git -C control rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C objects rev-parse HEAD)" = "$CANDIDATE"
+          git -C objects merge-base --is-ancestor "$BASELINE" "$GITHUB_SHA"
+          node control/scripts/ci/quality-plan-bundle.mjs objects "$BASELINE" "$CANDIDATE" > "$RUNNER_TEMP/quality-preflight.json"
+      - name: Preserve exact revision comparison
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-preflight-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality-preflight.json
+          if-no-files-found: error
