@@ -3,7 +3,7 @@ import test from 'node:test';
 import { digest } from '../../gates/lib/impact.mjs';
 import { readAttemptJobs } from '../evidence/reader.mjs';
 import { authenticatePolicy, observedAtomicGateJobs, readQualityAttemptJobs } from '../evidence/quality-attempt.mjs';
-import { readLiveAttempt, verifyCompletedAttempt, verifyMatrix } from './quality-atomic-receipts.mjs';
+import { readLiveAttempt, readQualityJobInventory, verifyCompletedAttempt, verifyMatrix } from './quality-atomic-receipts.mjs';
 
 const id = text => text.repeat(40);
 const identity = {
@@ -239,4 +239,33 @@ test('running verifier waits for the same queued attempt and never promotes a qu
   assert.equal(waits,24);
   await assert.rejects(readLiveAttempt(identity,()=>({...queued,run_attempt:3}),pause),/foreign live attempt/);
   assert.equal(waits,24);
+});
+
+test('read the identical attempt page after a gateway error and retain inventory validation', async () => {
+  const first = 'actions/runs/17/attempts/2/jobs?per_page=100';
+  const second = first + '&page=2';
+  const page = Array.from({length: 100}, (_, index) => ({id: index + 1}));
+  const gateway = Object.assign(new Error('gh api failed'), {stderr: 'gh: Server Error (HTTP 502)\n'});
+  const requests = [];
+  const waits = [];
+  const result = await readQualityJobInventory(resource => {
+    requests.push(resource);
+    if (resource === first) return {total_count: 101, jobs: page};
+    if (requests.length === 2) throw gateway;
+    return {total_count: 101, jobs: [{id: 101}]};
+  }, first, async ms => { waits.push(ms); });
+  assert.deepEqual(requests, [first, second, second]);
+  assert.deepEqual(waits, [1000]);
+  assert.equal(result.jobs.length, 101);
+
+  let reads = 0;
+  const noWait = async () => {};
+  await assert.rejects(readQualityJobInventory(() => { reads++; throw gateway; }, first, noWait), gateway);
+  assert.equal(reads, 3);
+  for (const error of [new SyntaxError('invalid JSON'),
+    Object.assign(new Error('permission denied'), {stderr: 'gh: Forbidden (HTTP 403)'})]) {
+    await assert.rejects(readQualityJobInventory(() => { throw error; }, first, assert.fail), error);
+  }
+  await assert.rejects(readQualityJobInventory(() => ({total_count: 2, jobs: [{id: 1}]}), first, assert.fail),
+    /incomplete GitHub job inventory/);
 });

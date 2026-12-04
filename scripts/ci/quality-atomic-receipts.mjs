@@ -141,6 +141,22 @@ function api(repo, resource) {
   }));
 }
 
+// Retry the same read-only inventory page when the GitHub gateway is
+// unavailable. Pagination and validation still belong to readAttemptJobs.
+export function readQualityJobInventory(read, firstUrl, pause = delay) {
+  return readAttemptJobs(async resource => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await read(resource);
+      } catch (error) {
+        const stderr = String(error?.stderr ?? '').trimEnd();
+        if (attempt >= 3 || !/^gh: [^\r\n]+ \(HTTP 50[234]\)$/m.test(stderr)) throw error;
+        await pause(1000 * attempt);
+      }
+    }
+  }, firstUrl);
+}
+
 // GitHub can keep an attempt queued briefly after its verifier job starts.
 // Only the running verifier waits. Historical readback and verdicts retain
 // the original lifecycle checks, including the required final conclusion.
@@ -182,7 +198,7 @@ async function main([command, file, ...rest]) {
   const attempt = 'actions/runs/' + expected.runId + '/attempts/' + expected.attempt;
   const read = () => api(expected.repo,attempt);
   const run = command === 'verify-matrix' ? await readLiveAttempt(expected,read) : read();
-  const {jobs} = readAttemptJobs(resource => api(expected.repo,resource), attempt+'/jobs?per_page=100');
+  const {jobs} = await readQualityJobInventory(resource => api(expected.repo,resource), attempt+'/jobs?per_page=100');
   if (command === 'readback') {
     // PR workflows use a synthetic merge tree. With identical workflow blobs
     // on both authenticated sides, GitHub's merge cannot introduce other YAML.
