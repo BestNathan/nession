@@ -1,6 +1,20 @@
 name: CI / Quality Policy Registry
 
 on:
+  workflow_dispatch:
+    inputs:
+      quality_run:
+        description: Completed ordinary Quality run for the current main revision
+        required: true
+        type: string
+      quality_attempt:
+        description: Exact ordinary Quality attempt
+        required: true
+        type: string
+      approved_record_blob:
+        description: Git blob SHA of the independently reviewed bootstrap record
+        required: true
+        type: string
   workflow_run:
     workflows: ["CI / Quality Policy Review"]
     types: [completed]
@@ -10,13 +24,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: quality-policy-review-${{ github.event.workflow_run.id }}
+  group: quality-policy-review-${{ github.event.workflow_run.id || 'bootstrap' }}
   cancel-in-progress: false
 
 jobs:
   inspect:
     if: >-
-      github.repository == 'BestNathan/nession' &&
+      github.event_name == 'workflow_run' && github.repository == 'BestNathan/nession' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
       vars.QUALITY_POLICY_REGISTRY_PUBLISH_ENABLED == 'true' &&
       github.event.workflow_run.event == 'workflow_dispatch' &&
@@ -78,10 +92,7 @@ jobs:
           test "$(jq -er .control "$request")" = "$GITHUB_SHA"
           policy="$(jq -er .policy "$request")"
           [[ "$policy" =~ ^[a-f0-9]{40}$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/rules/branches/quality-policy-state" |
-            jq -e 'map(.type) as $types |
-              ["creation", "update", "deletion", "non_fast_forward", "required_linear_history"] |
-              all(. as $type | $types | index($type) != null)' > /dev/null
+          bash scripts/ci/quality-registry-branch-rules.sh
           objects="$RUNNER_TEMP/quality-registry.git"
           git init --bare "$objects"
           git -C "$objects" config user.name 'Nession Quality Registry'
@@ -127,4 +138,85 @@ jobs:
         with:
           name: quality-registry-publication-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/quality-publication.json
+          if-no-files-found: error
+
+  bootstrap:
+    if: >-
+      github.event_name == 'workflow_dispatch' && github.repository == 'BestNathan/nession' &&
+      github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == 1 &&
+      github.actor == github.repository_owner &&
+      vars.QUALITY_POLICY_REGISTRY_BOOTSTRAP_ENABLED == 'true' &&
+      vars.QUALITY_POLICY_REGISTRY_BOOTSTRAP == ''
+    environment: quality-policy-registry
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Rebuild the approved registry record from main Quality
+        env:
+          GH_TOKEN: ${{ github.token }}
+          QUALITY_RUN: ${{ inputs.quality_run }}
+          QUALITY_ATTEMPT: ${{ inputs.quality_attempt }}
+          APPROVED_BLOB: ${{ inputs.approved_record_blob }}
+        run: |
+          set -euo pipefail
+          [[ "$APPROVED_BLOB" =~ ^[a-f0-9]{40}$ ]]
+          bash scripts/ci/quality-registry-branch-rules.sh
+          objects="$RUNNER_TEMP/quality-registry.git"
+          git init --bare "$objects"
+          git -C "$objects" config user.name 'Nession Quality Registry'
+          git -C "$objects" config user.email 'github-actions[bot]@users.noreply.github.com'
+          git -C "$objects" remote add origin https://github.com/BestNathan/nession.git
+          ref=refs/heads/quality-policy-state
+          if git -C "$objects" ls-remote --exit-code --heads origin "$ref"; then
+            echo "::error::The registry already exists"
+            exit 1
+          else
+            test "$?" = 2
+          fi
+          git -C "$objects" fetch --no-tags origin refs/heads/main
+          node scripts/ci/quality-plan-review.mjs prepare-registry-bootstrap \
+            "$objects" "$GITHUB_SHA" "$QUALITY_RUN" "$QUALITY_ATTEMPT" "$APPROVED_BLOB" \
+            > "$RUNNER_TEMP/quality-bootstrap.json"
+      - name: Mint the scoped registry writer token
+        id: bootstrap_app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.QUALITY_POLICY_WRITER_APP_ID }}
+          private-key: ${{ secrets.QUALITY_POLICY_WRITER_APP_PRIVATE_KEY }}
+          repositories: nession
+          permission-contents: write
+      - name: Create and read back the protected registry
+        env:
+          GH_TOKEN: ${{ steps.bootstrap_app.outputs.token }}
+          GIT_TERMINAL_PROMPT: '0'
+          APPROVED_BLOB: ${{ inputs.approved_record_blob }}
+        run: |
+          set -euo pipefail
+          objects="$RUNNER_TEMP/quality-registry.git"
+          proof="$RUNNER_TEMP/quality-bootstrap.json"
+          ref=refs/heads/quality-policy-state
+          commit="$(jq -er .bootstrap "$proof")"
+          [[ "$commit" =~ ^[a-f0-9]{40}$ ]]
+          test "$(git -C "$objects" rev-parse "$ref")" = "$commit"
+          test "$(git -C "$objects" rev-parse "$commit:quality-policy.json")" = "$APPROVED_BLOB"
+          test "$(git -C "$objects" show -s --format=%P "$commit")" = ''
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
+          git -C "$objects" -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
+            push origin "$commit:$ref"
+          gh api "repos/$GITHUB_REPOSITORY/branches/quality-policy-state" |
+            jq -e --arg commit "$commit" '.protected == true and .commit.sha == $commit' > /dev/null
+          jq --arg record "$APPROVED_BLOB" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            '. + {record:$record,run:$run,attempt:$attempt}' "$proof" > "$RUNNER_TEMP/quality-bootstrap-publication.json"
+      - name: Preserve the registry bootstrap publication
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-registry-bootstrap-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality-bootstrap-publication.json
           if-no-files-found: error

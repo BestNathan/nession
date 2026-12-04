@@ -248,6 +248,27 @@ The local commit records the policy manifest and the verified main Quality
 receipt. The command rereads main before preparing the commit. Reprepare it
 against the new main SHA if main has moved.
 
+After the registry rules and independently reviewed environment are in place,
+the repository owner can create the registry through **CI / Quality Policy
+Registry** from protected main. Enable
+`QUALITY_POLICY_REGISTRY_BOOTSTRAP_ENABLED` for this bootstrap. Pass the same
+Quality run and attempt and use the Git blob SHA of `quality-policy.json`
+from the approved local commit for `approved_record_blob`. The protected job
+rebuilds the exact record before requesting a writer token and creates only
+the absent registry ref. After verifying the publication artifact, set
+`QUALITY_POLICY_REGISTRY_BOOTSTRAP` to the published commit and disable
+the bootstrap switch.
+
+Verify the archived bootstrap publication before using it as the registry
+anchor. Supply the publication run, published commit, approved record blob
+and original main Quality locators.
+
+```sh
+node scripts/ci/quality-plan-review.mjs read-registry-bootstrap \
+  "$PUBLICATION_RUN" "$PUBLISHED_SHA" "$APPROVED_RECORD_BLOB" \
+  "$MAIN_SHA" "$QUALITY_RUN" "$QUALITY_ATTEMPT"
+```
+
 The preflight accepts an exact `registry_bootstrap` commit for the protected
 `quality-policy-state` branch. In that mode it reads the active revision
 and manifest from a single registry commit and rejects an explicit baseline

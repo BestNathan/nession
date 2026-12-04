@@ -14,7 +14,8 @@ import {verifyJobArtifact} from '../ci/quality-impact-receipts.mjs';
 
 export function readQualityArtifact(artifact,filename) {
   assert.ok(['quality-impact.json','quality-preflight.json','quality-review.json','quality-planner-qualification.json',
-    'quality-publication.json','registry.json'].includes(filename),'unsupported Quality artifact');
+    'quality-publication.json','quality-bootstrap-publication.json','registry.json'].includes(filename),
+    'unsupported Quality artifact');
   const zip = execFileSync('gh',['api','repos/BestNathan/nession/actions/artifacts/'+artifact.id+'/zip'],
     {maxBuffer:1024*1024,timeout:30000,stdio:['ignore','pipe','pipe']});
   assert.equal('sha256:' + createHash('sha256').update(zip).digest('hex'), artifact.digest);

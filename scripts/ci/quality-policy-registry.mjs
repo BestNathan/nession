@@ -104,6 +104,18 @@ export function bootstrapRegistry(root, policy, health) {
 
 // Reconstruct state from a pinned registry commit. A caller that is admitting
 // new work may use the current ref and persist the returned commit with its run.
+export function verifyBootstrapForPublication(root, commit, expectedBlob) {
+  assert.match(commit,sha,'invalid bootstrap commit');
+  assert.match(expectedBlob,sha,'invalid approved bootstrap record');
+  assert.equal(readGit(root,['rev-parse','--verify',registryRef]),commit,'local registry ref differs from bootstrap');
+  assert.equal(readGit(root,['show','-s','--format=%P',commit]),'','bootstrap must have no Git parent');
+  assert.equal(readGit(root,['ls-tree',commit]),'100644 blob '+expectedBlob+'\t'+recordFile,
+    'bootstrap does not match the approved bootstrap record');
+  const {bootstrapHealth}=loadRegistry(root,commit);
+  assert.ok(bootstrapHealth,'missing authenticated bootstrap health receipt');
+  return expectedBlob;
+}
+
 export function loadRegistry(root, bootstrap, pinned, expectedTip) {
   const tip = readGit(root,['rev-parse','--verify',registryRef]);
   if (expectedTip) assert.equal(tip,expectedTip,'registry ref changed during fetch');
