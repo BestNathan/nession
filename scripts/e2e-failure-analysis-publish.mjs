@@ -9,7 +9,7 @@ import path from 'node:path';
 
 import {
   readFailureAdmission, readFailureObservation, recordE2EFailureObservation,
-  recordFailureAnalysisLinked, recordFailureDispatchCommitted,
+  recordFailureAnalysisLinked, recordFailureDispatchCommitted, recordFailurePublicationDeferred,
 } from './lib/agent/orchestration/e2e-failure-ledger.mjs';
 import { buildAnalysisRequest } from './lib/agent/orchestration/e2e-failure-dispatch.mjs';
 import {
@@ -212,6 +212,14 @@ function selfTest() {
     const historical = plan({ store: root, fingerprint, analysisRun, diagnosis, issues: [], currentSha: 'e'.repeat(40) });
     assert.equal(historical.action, 'DEFER_REPLAY');
     assert.equal(historical.source_sha, currentSha);
+    const deferred = recordFailurePublicationDeferred(root, fingerprint, {
+      analysisId: historical.analysis_id, sourceSha: historical.source_sha, currentSha: historical.current_sha, now });
+    assert.equal(deferred.state.publication_triage.status, 'replay_pending');
+    assert.equal(deferred.state.status, 'in_flight');
+    assert.equal(recordFailurePublicationDeferred(root, fingerprint, {
+      analysisId: historical.analysis_id, sourceSha: historical.source_sha, currentSha: historical.current_sha, now }).replayed, true);
+    assert.throws(() => recordFailurePublicationDeferred(root, fingerprint, {
+      analysisId: historical.analysis_id, sourceSha: 'f'.repeat(40), currentSha: historical.current_sha, now }), /does not bind/);
     assert.throws(() => plan({ store: root, fingerprint, analysisRun, diagnosis, issues: [] }), /current protected main SHA/);
     assert.ok(created.draft.body.includes('fingerprint: ' + fingerprint));
     const marker = '<!-- nession-e2e-failure-fingerprint: ' + fingerprint + ' -->';
@@ -235,6 +243,7 @@ function selfTest() {
     const admission = readFailureAdmission(root, fingerprint);
     assert.equal(admission.state.status, 'issue_linked');
     assert.equal(admission.state.bug_issue, 9);
+    assert.equal(admission.state.publication_triage, undefined);
     assert.equal(plan({ store: root, fingerprint, analysisRun, diagnosis, issues: [], currentSha }).action, 'SKIP');
     assert.throws(() => record({ store: root, fingerprint, analysisId: created.analysis_id, bugIssue: 10 }),
       /cannot replace durable Bug binding/);
@@ -321,6 +330,13 @@ function main() {
       candidateCohorts: cohortsFile ? JSON.parse(fs.readFileSync(cohortsFile, 'utf8')) : [],
       readBinding: fp => readFailureAdmission(store, fp).state });
     fs.writeFileSync(out, JSON.stringify(result, null, 2) + '\n');
+    return;
+  }
+  if (command === 'defer') {
+    const [store, fingerprint, analysisId, sourceSha, currentSha] = args;
+    if (!store || !fingerprint || !analysisId || !sourceSha || !currentSha) fail('usage: defer STORE FINGERPRINT ANALYSIS_ID SOURCE_SHA CURRENT_SHA');
+    const receipt = recordFailurePublicationDeferred(store, fingerprint, { analysisId, sourceSha, currentSha });
+    process.stdout.write(JSON.stringify({ action: 'DEFER_REPLAY', fingerprint, state_version: receipt.version, replayed: receipt.replayed === true }) + '\n');
     return;
   }
   if (command === 'record') {
