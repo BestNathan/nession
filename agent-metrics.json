@@ -1,31 +1,31 @@
 {
   "schema_version": 1,
   "kind": "agent_metrics_aggregate",
-  "generated_at": "2026-12-04T01:31:04.708Z",
+  "generated_at": "2026-12-04T01:45:47.427Z",
   "windows": {
     "7d": {
       "runs": {
-        "total": 318,
+        "total": 319,
         "by_workflow": {
           "agent-e2e-failure-analysis": 9,
           "agent-provider-smoke": 21,
-          "issue-audit": 54,
+          "issue-audit": 55,
           "requirement-acceptance": 234
         },
         "by_provider": {
-          "claude-code": 308,
+          "claude-code": 309,
           "cursor": 2,
           "deepseek": 8
         },
         "by_role": {
           "acceptor": 241,
           "analyst": 9,
-          "auditor": 54,
+          "auditor": 55,
           "developer": 7,
           "reviewer": 7
         },
         "by_agent_id": {
-          "audit-qwen-01": 54,
+          "audit-qwen-01": 55,
           "dev-qwen-01": 7,
           "e2e-failure-analysis-claude-code": 9,
           "legacy-acceptance-claude-code": 231,
@@ -106,7 +106,8 @@
           "4892": 7,
           "4904": 1,
           "4918": 7,
-          "4921": 15
+          "4921": 15,
+          "4950": 1
         },
         "by_pr": {
           "2176": 7
@@ -117,7 +118,7 @@
           "canary-pass": 14,
           "completed": 228,
           "needs-review": 5,
-          "repaired": 48
+          "repaired": 49
         }
       },
       "per_agent": {
@@ -221,13 +222,23 @@
           {
             "id": "audit-qwen-01",
             "role": "auditor",
-            "total": 54,
-            "success": 48,
+            "total": 55,
+            "success": 49,
             "failure": 1,
             "cancelled": 0,
             "timed_out": 0,
             "unknown": 5,
             "recent": [
+              {
+                "run_id": 47245659221,
+                "attempt": 1,
+                "workflow": "issue-audit",
+                "issue": 4950,
+                "outcome": "success",
+                "provider": "claude-code",
+                "observed_at": "2026-12-04T01:45:13.368Z",
+                "duration_ms": 137509
+              },
               {
                 "run_id": 47145054594,
                 "attempt": 1,
@@ -297,16 +308,6 @@
                 "provider": "claude-code",
                 "observed_at": "2026-12-03T03:22:22.873Z",
                 "duration_ms": 26849
-              },
-              {
-                "run_id": 47011839194,
-                "attempt": 1,
-                "workflow": "issue-audit",
-                "issue": 4887,
-                "outcome": "success",
-                "provider": "claude-code",
-                "observed_at": "2026-12-03T01:29:44.522Z",
-                "duration_ms": 32097
               }
             ]
           },
@@ -601,16 +602,16 @@
         ]
       },
       "turns": {
-        "observed_runs": 312,
-        "total": 3066,
-        "avg": 9.826923076923077,
+        "observed_runs": 313,
+        "total": 3074,
+        "avg": 9.821086261980831,
         "p50": 3,
         "p95": 36
       },
       "model_requests": {
-        "observed_runs": 54,
-        "total": 65,
-        "avg": 1.2037037037037037,
+        "observed_runs": 55,
+        "total": 66,
+        "avg": 1.2,
         "p50": 1,
         "p95": 2
       },
@@ -627,35 +628,35 @@
       },
       "tokens": {
         "input": {
-          "observed_runs": 312,
-          "total": 747439
+          "observed_runs": 313,
+          "total": 747475
         },
         "output": {
-          "observed_runs": 312,
-          "total": 1313904
+          "observed_runs": 313,
+          "total": 1321606
         },
         "cache_read": {
-          "observed_runs": 312,
-          "total": 87757005
+          "observed_runs": 313,
+          "total": 87829574
         },
         "cache_write": {
-          "observed_runs": 312,
-          "total": 8307946
+          "observed_runs": 313,
+          "total": 8327862
         },
         "reasoning": {
           "observed_runs": 0,
           "total": null
         },
         "total": {
-          "observed_runs": 312,
-          "total": 98126294
+          "observed_runs": 313,
+          "total": 98226517
         }
       },
       "duration_ms": {
-        "observed_runs": 312,
-        "total": 28432326,
-        "avg": 91129.25,
-        "p50": 52731,
+        "observed_runs": 313,
+        "total": 28569835,
+        "avg": 91277.42811501598,
+        "p50": 52912,
         "p95": 266374
       },
       "cost_usd": {
@@ -675,7 +676,7 @@
     },
     "30d": {
       "runs": {
-        "total": 2571,
+        "total": 2572,
         "by_workflow": {
           "agent-claude-resume-seed": 3,
           "agent-claude-resume-verify": 3,
@@ -684,23 +685,23 @@
           "agent-provider-smoke": 244,
           "agent-review": 21,
           "agent-staging-convergence-review": 71,
-          "issue-audit": 424,
+          "issue-audit": 425,
           "requirement-acceptance": 1757
         },
         "by_provider": {
-          "claude-code": 2559,
+          "claude-code": 2560,
           "cursor": 3,
           "deepseek": 9
         },
         "by_role": {
           "acceptor": 1841,
           "analyst": 76,
-          "auditor": 420,
+          "auditor": 421,
           "developer": 121,
           "reviewer": 103
         },
         "by_agent_id": {
-          "audit-qwen-01": 414,
+          "audit-qwen-01": 415,
           "claude-resume-fixture": 6,
           "dev-qwen-01": 117,
           "e2e-failure-analysis-claude-code": 9,
@@ -1236,7 +1237,8 @@
           "4892": 7,
           "4904": 1,
           "4918": 7,
-          "4921": 15
+          "4921": 15,
+          "4950": 1
         },
         "by_pr": {
           "2176": 83,
@@ -1271,7 +1273,7 @@
           "native-snapshot-sealed": 3,
           "needs-review": 13,
           "proposed_not_published": 23,
-          "repaired": 192,
+          "repaired": 193,
           "review-approved": 9,
           "review-changes-requested": 12,
           "verified-resume": 3
@@ -1378,13 +1380,23 @@
           {
             "id": "audit-qwen-01",
             "role": "auditor",
-            "total": 414,
-            "success": 189,
+            "total": 415,
+            "success": 190,
             "failure": 212,
             "cancelled": 0,
             "timed_out": 0,
             "unknown": 13,
             "recent": [
+              {
+                "run_id": 47245659221,
+                "attempt": 1,
+                "workflow": "issue-audit",
+                "issue": 4950,
+                "outcome": "success",
+                "provider": "claude-code",
+                "observed_at": "2026-12-04T01:45:13.368Z",
+                "duration_ms": 137509
+              },
               {
                 "run_id": 47145054594,
                 "attempt": 1,
@@ -1454,16 +1466,6 @@
                 "provider": "claude-code",
                 "observed_at": "2026-12-03T03:22:22.873Z",
                 "duration_ms": 26849
-              },
-              {
-                "run_id": 47011839194,
-                "attempt": 1,
-                "workflow": "issue-audit",
-                "issue": 4887,
-                "outcome": "success",
-                "provider": "claude-code",
-                "observed_at": "2026-12-03T01:29:44.522Z",
-                "duration_ms": 32097
               }
             ]
           },
@@ -1912,16 +1914,16 @@
         ]
       },
       "turns": {
-        "observed_runs": 2559,
-        "total": 23632,
-        "avg": 9.234857366158655,
+        "observed_runs": 2560,
+        "total": 23640,
+        "avg": 9.234375,
         "p50": 4,
         "p95": 31
       },
       "model_requests": {
-        "observed_runs": 425,
-        "total": 510,
-        "avg": 1.2,
+        "observed_runs": 426,
+        "total": 511,
+        "avg": 1.199530516431925,
         "p50": 1,
         "p95": 2
       },
@@ -1942,35 +1944,35 @@
       },
       "tokens": {
         "input": {
-          "observed_runs": 2558,
-          "total": 1552478
+          "observed_runs": 2559,
+          "total": 1552514
         },
         "output": {
-          "observed_runs": 2558,
-          "total": 9837067
+          "observed_runs": 2559,
+          "total": 9844769
         },
         "cache_read": {
-          "observed_runs": 2558,
-          "total": 466997874
+          "observed_runs": 2559,
+          "total": 467070443
         },
         "cache_write": {
-          "observed_runs": 2558,
-          "total": 65751210
+          "observed_runs": 2559,
+          "total": 65771126
         },
         "reasoning": {
           "observed_runs": 0,
           "total": null
         },
         "total": {
-          "observed_runs": 2558,
-          "total": 544138629
+          "observed_runs": 2559,
+          "total": 544238852
         }
       },
       "duration_ms": {
-        "observed_runs": 2544,
-        "total": 229763888,
-        "avg": 90315.99371069182,
-        "p50": 67567,
+        "observed_runs": 2545,
+        "total": 229901397,
+        "avg": 90334.53713163066,
+        "p50": 67661,
         "p95": 245005
       },
       "cost_usd": {
@@ -1990,7 +1992,7 @@
     },
     "all_time": {
       "runs": {
-        "total": 5030,
+        "total": 5031,
         "by_workflow": {
           "agent-claude-resume-seed": 12,
           "agent-claude-resume-verify": 12,
@@ -2002,23 +2004,23 @@
           "agent-review": 22,
           "agent-staging-convergence-review": 71,
           "agent-staging-developer-canary": 14,
-          "issue-audit": 1072,
+          "issue-audit": 1073,
           "requirement-acceptance": 3056
         },
         "by_provider": {
-          "claude-code": 3286,
+          "claude-code": 3287,
           "cursor": 1544,
           "deepseek": 200
         },
         "by_role": {
           "acceptor": 3295,
           "analyst": 76,
-          "auditor": 440,
+          "auditor": 441,
           "developer": 240,
           "reviewer": 163
         },
         "by_agent_id": {
-          "audit-qwen-01": 414,
+          "audit-qwen-01": 415,
           "claude-resume-fixture": 24,
           "cursor-resume-fixture": 2,
           "dev-cursor-01": 3,
@@ -2850,7 +2852,8 @@
           "4892": 7,
           "4904": 1,
           "4918": 7,
-          "4921": 15
+          "4921": 15,
+          "4950": 1
         },
         "by_pr": {
           "2176": 143,
@@ -2889,7 +2892,7 @@
           "native-snapshot-sealed": 13,
           "needs-review": 13,
           "proposed_not_published": 23,
-          "repaired": 348,
+          "repaired": 349,
           "review-approved": 10,
           "review-changes-requested": 12,
           "staging-canary-pass": 13,
@@ -3090,13 +3093,23 @@
           {
             "id": "audit-qwen-01",
             "role": "auditor",
-            "total": 414,
-            "success": 189,
+            "total": 415,
+            "success": 190,
             "failure": 212,
             "cancelled": 0,
             "timed_out": 0,
             "unknown": 13,
             "recent": [
+              {
+                "run_id": 47245659221,
+                "attempt": 1,
+                "workflow": "issue-audit",
+                "issue": 4950,
+                "outcome": "success",
+                "provider": "claude-code",
+                "observed_at": "2026-12-04T01:45:13.368Z",
+                "duration_ms": 137509
+              },
               {
                 "run_id": 47145054594,
                 "attempt": 1,
@@ -3166,16 +3179,6 @@
                 "provider": "claude-code",
                 "observed_at": "2026-12-03T03:22:22.873Z",
                 "duration_ms": 26849
-              },
-              {
-                "run_id": 47011839194,
-                "attempt": 1,
-                "workflow": "issue-audit",
-                "issue": 4887,
-                "outcome": "success",
-                "provider": "claude-code",
-                "observed_at": "2026-12-03T01:29:44.522Z",
-                "duration_ms": 32097
               }
             ]
           },
@@ -3676,16 +3679,16 @@
         ]
       },
       "turns": {
-        "observed_runs": 4998,
-        "total": 32621,
-        "avg": 6.5268107242897155,
+        "observed_runs": 4999,
+        "total": 32629,
+        "avg": 6.527105421084217,
         "p50": 1,
         "p95": 29
       },
       "model_requests": {
-        "observed_runs": 1970,
-        "total": 1562,
-        "avg": 0.7928934010152284,
+        "observed_runs": 1971,
+        "total": 1563,
+        "avg": 0.7929984779299848,
         "p50": 1,
         "p95": 1
       },
@@ -3711,35 +3714,35 @@
       },
       "tokens": {
         "input": {
-          "observed_runs": 4502,
-          "total": 451214686
+          "observed_runs": 4503,
+          "total": 451214722
         },
         "output": {
-          "observed_runs": 4502,
-          "total": 17533002
+          "observed_runs": 4503,
+          "total": 17540704
         },
         "cache_read": {
-          "observed_runs": 4502,
-          "total": 1049478374
+          "observed_runs": 4503,
+          "total": 1049550943
         },
         "cache_write": {
-          "observed_runs": 4502,
-          "total": 79437616
+          "observed_runs": 4503,
+          "total": 79457532
         },
         "reasoning": {
           "observed_runs": 0,
           "total": null
         },
         "total": {
-          "observed_runs": 4969,
-          "total": 1597663678
+          "observed_runs": 4970,
+          "total": 1597763901
         }
       },
       "duration_ms": {
-        "observed_runs": 4990,
-        "total": 326404934,
-        "avg": 65411.810420841684,
-        "p50": 35942,
+        "observed_runs": 4991,
+        "total": 326542443,
+        "avg": 65426.25586054899,
+        "p50": 35969,
         "p95": 204437
       },
       "cost_usd": {
