@@ -5,6 +5,7 @@ import subprocess
 import tempfile
 import unittest
 import zipfile
+from unittest.mock import patch
 from pathlib import Path
 
 SCRIPT = Path(__file__).with_name("packages.py")
@@ -116,24 +117,110 @@ class ProductPackages(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "unverified bypass"):
             check(listing, details, app_id)
 
+    def test_release_retry_completes_the_exact_draft_and_refuses_changed_assets(self):
+        import release
+        from packages import build, digest, verify
+
+        source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        with tempfile.TemporaryDirectory() as temp:
+            directory = Path(temp) / "assets"
+            checksums = Path(temp) / "checksums"
+            checksums.mkdir()
+            build(source, directory, False)
+            version = json.loads((directory / "plugin-release.json").read_text())["version"]
+            receipt, _ = verify(directory, source, version)
+            names, plugins = release.expected_names(version, receipt)
+            native = {}
+            for name in sorted(names - plugins):
+                data = name.encode()
+                (directory / name).write_bytes(data)
+                if name.endswith(".tar.gz"):
+                    native[name] = digest(data)
+            (checksums / "checksums-fixture.txt").write_bytes(release.checksum_bytes(native))
+            first = sorted(plugins)[0]
+            remote = {"tag_name": f"v{version}", "draft": True, "prerelease": False, "assets": []}
+
+            def uploaded(name):
+                path = directory / name
+                return {"name": name, "state": "uploaded", "size": path.stat().st_size,
+                        "digest": f"sha256:{release.file_digest(path)}"}
+
+            def gh_fixture(token, *command, **kwargs):
+                self.assertEqual(token, "writer")
+                if command[:2] == ("release", "view"):
+                    return subprocess.CompletedProcess(command, 0, '{"databaseId":1}', "")
+                if command[:2] == ("release", "upload"):
+                    paths = command[5:]
+                    self.assertNotIn(first, {Path(path).name for path in paths})
+                    remote["assets"].extend(uploaded(Path(path).name) for path in paths)
+                elif command[:2] == ("release", "edit"):
+                    self.assertEqual({asset["name"] for asset in remote["assets"]},
+                                     names | {"checksums.txt"})
+                    remote["draft"] = False
+                else:
+                    self.fail(f"unexpected GitHub write: {command}")
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            def api_fixture(token, path):
+                self.assertIn(token, {"writer", "reader"})
+                if path == "releases/1" or (path == f"releases/tags/v{version}" and not remote["draft"]):
+                    return remote
+                return None
+
+            remote["assets"].append(uploaded(first))
+            with patch.object(release, "api", side_effect=api_fixture), \
+                 patch.object(release, "gh", side_effect=gh_fixture), \
+                 patch.object(release, "source_tag") as tag:
+                release.create_release(directory, checksums, source, version, "writer", "reader")
+                self.assertFalse(remote["draft"])
+                tag.assert_any_call("reader", source, version)
+                (directory / "checksums.txt").unlink()
+                release.create_release(directory, checksums, source, version, "writer", "reader")
+                (directory / "checksums.txt").unlink()
+                remote["assets"][0]["digest"] = "sha256:" + "0" * 64
+                with self.assertRaisesRegex(ValueError, "remote release asset differs"):
+                    release.create_release(directory, checksums, source, version, "writer", "reader")
+
     def test_projection_is_append_only_and_idempotent(self):
         from distribution import publish, project
+        from packages import build, verify
 
+        source = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp)
             remote = temp / "remote.git"
             subprocess.run(["git", "init", "--bare", "-q", remote], check=True)
-            old = publish(str(remote), str(remote), project({"version": "1.2.0"}, {}))
-            self.assertEqual(publish(str(remote), str(remote), project({"version": "1.2.0"}, {})), old)
-            current_files = project({"version": "1.3.0"}, {})
+            build(source, temp / "release", False)
+            receipt = json.loads((temp / "release" / "plugin-release.json").read_text())
+            receipt, targets = verify(temp / "release", source, receipt["version"])
+            version = tuple(map(int, receipt["version"].split(".")))
+            following = f"{version[0]}.{version[1]}.{version[2] + 1}"
+            old_files = project(receipt, targets)
+            hook = remote / "hooks/pre-receive"
+            hook.write_text("#!/bin/sh\nexit 1\n")
+            hook.chmod(0o755)
+            with self.assertRaises(subprocess.CalledProcessError):
+                publish(str(remote), str(remote), old_files)
+            self.assertEqual(subprocess.check_output(["git", "ls-remote", str(remote)]), b"")
+            hook.unlink()
+            old = publish(str(remote), str(remote), old_files)
+            for target, tree in targets.items():
+                for path, data in tree.items():
+                    obtained = subprocess.check_output([
+                        "git", "-C", remote, "show",
+                        f"plugins/v{receipt['version']}:packages/{target}/nession/{path}",
+                    ])
+                    self.assertEqual(obtained, data)
+            self.assertEqual(publish(str(remote), str(remote), old_files), old)
+            current_files = project({**receipt, "version": following}, targets)
             current = publish(str(remote), str(remote), current_files)
             self.assertNotEqual(old, current)
             self.assertEqual(
                 subprocess.check_output(["git", "-C", remote, "rev-parse", "plugins^"], text=True).strip(), old,
             )
-            self.assertEqual(publish(str(remote), str(remote), project({"version": "1.2.0"}, {})), old)
+            self.assertEqual(publish(str(remote), str(remote), old_files), old)
             with self.assertRaisesRegex(ValueError, "backwards"):
-                publish(str(remote), str(remote), project({"version": "1.1.0"}, {}))
+                publish(str(remote), str(remote), project({**receipt, "version": "0.0.0"}, targets))
             with self.assertRaisesRegex(ValueError, "conflict"):
                 publish(str(remote), str(remote), {**current_files, "README.md": b"wrong"})
 

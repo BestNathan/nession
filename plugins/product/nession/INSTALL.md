@@ -17,10 +17,10 @@ Where ChatGPT supports ZIP import, use the standard archive. Configure MCP separ
 
 ## Claude Code
 
-Run `claude plugin marketplace add /path/to/nession-plugins` and `claude plugin install nession@nession-plugins`. Provide your instance's complete HTTPS MCP URL and its Bearer token through Claude's plugin configuration. Use `claude plugin list` for installation status and `claude plugin details nession@nession-plugins` to inspect the components. To update, check out the new tag, refresh the marketplace, then run `claude plugin update nession@nession-plugins`. Restart Claude after updating. Use `claude plugin uninstall nession@nession-plugins` to remove the plugin.
+Run `claude plugin marketplace add /path/to/nession-plugins` and `claude plugin install nession@nession-plugins`. Provide your instance's complete HTTPS MCP URL and its Bearer token through Claude's plugin configuration. Use `claude plugin list` for installation status and `claude plugin details nession@nession-plugins` to inspect the components. To update, check out the new tag, run `claude plugin marketplace update nession-plugins`, then run `claude plugin update nession@nession-plugins`. Restart Claude after updating. Use `claude plugin uninstall nession@nession-plugins` to remove the plugin.
 
 ## Antigravity CLI
 
 Extract the AGY ZIP or open the `packages/agy/nession` directory from the selected checkout. Run `agy plugin install /path/to/nession` and inspect the installation with `agy plugin list`. The plugin starts disabled until you set the complete HTTPS MCP URL and Bearer token in `/plugin`. To update, uninstall with `agy plugin uninstall nession` and install the new version's directory, then complete setup again.
 
-Installing a plugin makes its Skills available according to the client's activation rules. Confirm MCP access separately from installation in the native client. Supply credentials through the client and use a credential scoped to the target Nession instance.
+Installing a plugin makes its Skills available according to the client's activation rules. Confirm MCP access separately from installation in the native client. Supply credentials through the client and use a credential scoped to the target Nession instance. Native installation and Skill discovery were exercised in disposable profiles. The installation checks do not verify authenticated MCP access or whether a client preserves credentials across replacement.
