@@ -267,6 +267,45 @@ export function readFailureObservation(root, fingerprintValue, runId, runAttempt
   return record;
 }
 
+// Current relevance may reuse an independently ingested failure for the same
+// full fingerprint and exact current SHA. Do not replace the source of the
+// existing analysis request. Old/expired artifacts never become a Pass.
+export function findCurrentFailureObservation(root, fingerprintValue, currentSha) {
+  const digest = keyFor(fingerprintValue);
+  if (!HEX40.test(currentSha ?? '')) fail('invalid current target');
+  const dir = path.join(root, 'e2e-failure-observations');
+  if (!fs.existsSync(dir)) return null;
+  const stat = fs.lstatSync(dir);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) fail('unsafe observation directory');
+  const candidates = fs.readdirSync(dir).filter(name => name.endsWith('-' + digest + '.json'));
+  if (candidates.length > 10000) fail('current evidence inventory exceeds bounded scan');
+  const matches = [];
+  for (const name of candidates) {
+    const parts = /^([1-9][0-9]*)-([1-9][0-9]*)-[a-f0-9]{64}\.json$/.exec(name);
+    if (!parts) fail('invalid observation filename');
+    const runId = Number(parts[1]), attempt = Number(parts[2]);
+    const record = readFailureObservation(root, fingerprintValue, runId, attempt);
+    const source = record.source;
+    if (source?.target_sha !== currentSha) continue;
+    if (source.repository !== REPO || source.branch !== 'main' ||
+        source.workflow_path !== '.github/workflows/e2e-full-regression.yml' ||
+        !isTrustedMainFullEvent(source.event) || source.conclusion !== 'failure' ||
+        source.run_id !== runId || source.run_attempt !== attempt ||
+        !Number.isFinite(Date.parse(source.completed_at ?? '')) ||
+        !POSITIVE(record.artifact?.id) || !/^sha256:[a-f0-9]{64}$/.test(record.artifact?.digest ?? '')) fail('invalid current observation provenance');
+    const item = record.failure_signatures?.find(row => row.actionable === true);
+    // V1 does not preserve an environment-specific ID in this projection;
+    // do not infer cross-environment equivalence.
+    if (!item?.signature || item.signature.environment_specific === true) continue;
+    const calculated = fingerprint({ test_id: item.test_id, kind: item.kind, ...item.signature });
+    if (calculated.status !== 'FINGERPRINTED' || calculated.fingerprint !== fingerprintValue) fail('current observation fingerprint mismatch');
+    matches.push({ run_id: runId, run_attempt: attempt, target_sha: currentSha,
+      completed_at: source.completed_at, artifact_digest: record.artifact.digest });
+  }
+  return matches.sort((a,b) => Date.parse(b.completed_at)-Date.parse(a.completed_at) ||
+    b.run_id-a.run_id || b.run_attempt-a.run_attempt)[0] ?? null;
+}
+
 function checkedReason(reason, label) {
   const text = typeof reason === 'string' ? reason.trim() : '';
   if (!text || text.length > 512 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) {
