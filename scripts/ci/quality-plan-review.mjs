@@ -6,9 +6,10 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {digest} from '../../gates/lib/impact.mjs';
 import {createTrustedReadContext,readAttemptJobs} from '../evidence/reader.mjs';
-import {completedStep,only,successfulJob} from '../evidence/quality-attempt.mjs';
+import {authenticatePolicy,completedStep,only,successfulJob} from '../evidence/quality-attempt.mjs';
 import {readQualityArtifact} from '../evidence/quality-history.mjs';
 import {verifyJobArtifact} from './quality-impact-receipts.mjs';
+import {verifyCompletedAttempt} from './quality-atomic-receipts.mjs';
 
 const repo='BestNathan/nession';
 const sha=/^[a-f0-9]{40}$/;
@@ -113,7 +114,67 @@ export async function readOwnerReview(runId,expected,get,readArtifact=readQualit
   const reviewDigest=digest(payload);
   assert.deepEqual(record,{...payload,reviewDigest},'owner review does not bind the expected transaction');
   completedStep(job,'Record owner review ['+reviewDigest+']');
-  return {run:run.id,attempt:1,job:job.id,artifact:artifact.id,artifactDigest:artifact.digest,reviewDigest};
+  return {run:run.id,attempt:1,job:job.id,artifact:artifact.id,artifactDigest:artifact.digest,reviewDigest,completedAt:job.completed_at};
+}
+
+// The current main-merge activation must carry the reviewed tree, even if
+// GitHub generated a different commit SHA for the two-parent merge.
+export function verifyActivationSource({request, pr, review, merge, candidate, run}) {
+  assert.equal(request.operation, 'activate', 'expected merge activation review');
+  assert.equal(request.control, request.active, 'review must match the active main base');
+  assert.equal(request.source, request.policy, 'review must bind the policy source tree');
+  assert.equal(pr.merged, true, 'activation PR is not merged');
+  assert.equal(pr.base.ref, 'main');
+  assert.equal(pr.base.repo.full_name, repo);
+  assert.equal(pr.head.repo.full_name, repo);
+  assert.equal(pr.base.sha, request.active, 'stale activation base');
+  assert.equal(pr.head.sha, request.source, 'unreviewed activation source');
+  assert.equal(merge.sha, pr.merge_commit_sha);
+  assert.deepEqual(merge.parents.map(parent => parent.sha), [request.active, request.source],
+    'activation merge has unexpected parents');
+  assert.equal(candidate.sha, request.source);
+  assert.match(candidate.tree.sha, sha);
+  assert.equal(merge.tree.sha, candidate.tree.sha, 'activation must retain the reviewed tree');
+  assert.ok(Date.parse(review.completedAt) <= Date.parse(pr.merged_at), 'review must complete before activation');
+  assert.ok(run.event === 'push' && run.head_branch === 'main', 'expected protected main push');
+  assert.equal(run.head_repository?.full_name, repo);
+  assert.equal(run.head_sha, merge.sha, 'health run belongs to another source');
+  assert.ok(Date.parse(run.created_at) >= Date.parse(pr.merged_at), 'health run must start after activation');
+  return merge.sha;
+}
+
+export async function readActivationHealth({reviewRunId, request, prNumber, runId, attempt}, get,
+  readArtifact = readQualityArtifact) {
+  for (const identifier of [prNumber, runId, attempt]) assert.match(identifier, id);
+  request = reviewRequest(request);
+  const api = resource => get('/repos/' + repo + '/' + resource);
+  const route = 'actions/runs/' + runId + '/attempts/' + attempt;
+  const [review, pr, candidate, run] = await Promise.all([
+    readOwnerReview(reviewRunId, request, get, readArtifact),
+    api('pulls/' + prNumber), api('git/commits/' + request.source), api(route),
+  ]);
+  assert.equal(String(pr.number), prNumber);
+  assert.match(pr.merge_commit_sha, sha);
+  const merge = await api('git/commits/' + pr.merge_commit_sha);
+  const head = verifyActivationSource({request, pr, review, merge, candidate, run});
+  const expected = {repo, event:'push', head, base:request.active, policySha:head, runId, attempt};
+  const [{jobs}, artifacts] = await Promise.all([
+    readAttemptJobs(api, route + '/jobs?per_page=100'), api('actions/runs/' + runId + '/artifacts?per_page=100'),
+  ]);
+  const scope = only(jobs.filter(job => job.name === 'scope'), 'activation scope job');
+  completedStep(scope, 'Bind protected Quality policy [' + head + ']');
+  const artifact = verifyJobArtifact(artifacts, 'quality-impact-' + runId + '-' + attempt, scope, run, expected);
+  const report = await readArtifact(artifact, 'quality-impact.json');
+  expected.reportDigest = report.reportDigest;
+  await authenticatePolicy(expected, head, (_, resource) => api(resource));
+  const receipt = verifyCompletedAttempt({report, expected, run, jobs, artifacts});
+  return {
+    schemaVersion:1, operation:request.operation, pr:pr.number, previousPolicy:request.active,
+    approvedPolicy:request.policy, activePolicy:head, manifest:request.manifest, review,
+    health:{run:run.id, attempt:run.run_attempt, job:receipt.verifierId, artifact:artifact.id,
+      artifactDigest:artifact.digest, planDigest:receipt.reportDigest,
+      selected:receipt.selectedCount, executed:receipt.executedCount},
+  };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
@@ -122,6 +183,11 @@ if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta
     assert.equal(process.argv.length,5,'usage: read-review RUN_ID EXPECTED_REQUEST.json');
     const expected=JSON.parse(fs.readFileSync(process.argv[4],'utf8'));
     console.log(JSON.stringify(await readOwnerReview(process.argv[3],expected,get)));
+  } else if (process.argv[2]==='read-activation') {
+    assert.equal(process.argv.length,8,'usage: read-activation REVIEW_RUN_ID EXPECTED_REQUEST.json PR_NUMBER QUALITY_RUN_ID ATTEMPT');
+    const [, , , reviewRunId, file, prNumber, runId, attempt] = process.argv;
+    const request = JSON.parse(fs.readFileSync(file,'utf8'));
+    console.log(JSON.stringify(await readActivationHealth({reviewRunId, request, prNumber, runId, attempt}, get)));
   } else {
     assert.equal(process.argv.length,3,'usage: quality-plan-review.mjs OUTPUT.json');
     const event=JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));

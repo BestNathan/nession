@@ -214,3 +214,21 @@ node scripts/ci/quality-plan-review.mjs read-review "$REVIEW_RUN_ID" expected-re
 The reader checks the repository owner, protected control revision, original
 review attempt, preflight receipts, artifacts and sealed review step against
 the supplied request. Its output identifies the GitHub review evidence.
+
+### Verifying health after a reviewed main merge
+
+After the main Quality push completes, confirm that it ran the reviewed
+policy tree. Use the review request that the owner submitted and the
+successful protected main Quality push for the merge commit.
+
+```sh
+node scripts/ci/quality-plan-review.mjs read-activation \
+  "$REVIEW_RUN_ID" expected-request.json "$PR_NUMBER" "$QUALITY_RUN_ID" "$QUALITY_ATTEMPT"
+```
+
+The reader verifies the owner's review, the two merge parents, the unchanged
+reviewed tree and the successful action run on the resulting main commit. It
+replays the exact Quality plan and execution receipts and prints their commit,
+run, attempt, job and artifact digests. Preserve this output with the
+activation audit. This command diagnoses the health of the merge-based
+activation. Rollback and recovery use their own reviewed transactions.
