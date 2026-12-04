@@ -97,6 +97,10 @@ jobs:
             run_id="$(jq -r .id <<< "$run")"
             run_attempt="$(jq -r .run_attempt <<< "$run")"
             analysis_id="$(jq -r '.display_title | sub("^E2E Failure Analysis "; "")' <<< "$run")"
+            if [[ ! "$analysis_id" =~ ^[a-f0-9]{64}:[1-9][0-9]*$ ]]; then
+              echo "Invalid analysis identity; refusing publication" >&2
+              exit 1
+            fi
             fingerprint="e2e1:$(cut -d: -f1 <<< "$analysis_id")"
             label="e2e-fp-$(cut -c1-16 <<< "${fingerprint#e2e1:}")"
             echo "Candidate analysis ${analysis_id} (run ${run_id}/${run_attempt})"
@@ -116,9 +120,14 @@ jobs:
               echo "No diagnosis artifact for ${analysis_id}; skipping"
               continue
             fi
-            gh issue list --repo "$GITHUB_REPOSITORY" --state all --limit 20 \
-              --label "$label" --json number,state,body \
-              > "$RUNNER_TEMP/issues.json" 2>/dev/null || echo '[]' > "$RUNNER_TEMP/issues.json"
+            # A failed/truncated lookup cannot prove a Bug does not exist.
+            # Preserve legacy label discovery until the durable migration (#4995).
+            gh api "repos/$GITHUB_REPOSITORY/issues?state=all&labels=$label&per_page=100" \
+              --paginate --slurp > "$RUNNER_TEMP/issue-pages.json"
+            jq -e 'if type == "array" and length > 0 and all(.[]; type == "array")
+              then flatten(1) | map(select(has("pull_request") | not) | {number,state,body})
+              else error("incomplete existing Bug inventory") end' \
+              "$RUNNER_TEMP/issue-pages.json" > "$RUNNER_TEMP/issues.json"
             node scripts/e2e-failure-analysis-publish.mjs plan \
               "$store" "$fingerprint" "$RUNNER_TEMP/analysis-run.json" \
               "$RUNNER_TEMP/diagnosis/diagnosis.json" "$RUNNER_TEMP/issues.json" \
