@@ -1,5 +1,6 @@
 import {readActivationHealth} from '../ci/quality-plan-review.mjs';
 import {collectQualityHistory} from './quality-history.mjs';
+import {readWorkflowJob} from './workflow-job.mjs';
 // Typed historical source codecs (#4892).
 //
 // A codec re-authenticates one historical receipt from its immutable source
@@ -138,6 +139,7 @@ function requireWorkspace(context) {
 }
 
 const CODECS = new Map([
+  ['workflow-job', readWorkflowJob],
   ['quality-attempt', ctx => collectQualityHistory(ctx)],
   ['quality-activation', async ctx => {
     const {activation, ...locator} = ctx.binding.observation;

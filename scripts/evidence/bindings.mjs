@@ -30,6 +30,56 @@ function issueBinding(spec) {
 
 export const SOURCE_BINDINGS = Object.freeze([
   issueBinding({
+    id: 'cloudflare-staging-plan-4868', family: 'ci.actions', provider: 'ci.actions',
+    owner: 'scripts/evidence/workflow-job.mjs', stages: POST, issues: [4868],
+    codec: 'workflow-job', field: 'verified_cloudflare_staging_plan_job',
+    anchor_sha: 'fd82cc9e57fd5a31175d89afa3e9b49ef651a277',
+    observation: {
+      repository: 'BestNathan/nession', runId: 46888784925, attempt: 1, jobId: 143487093984,
+      event: 'push', workflowPath: '.github/workflows/deploy-configure-site.yml',
+      headSha: 'fd82cc9e57fd5a31175d89afa3e9b49ef651a277', jobName: 'public-plan',
+      requiredSteps: [
+        'Install verified cf toolchain from immutable public OCI digest',
+        'Read-only Cloudflare plan for approved public MCP sites only',
+        'Read-only Cloudflare SSL and ruleset readback (protected public site)',
+      ],
+    },
+  }),
+  issueBinding({
+    id: 'cloudflare-production-plan-4868', family: 'ci.actions', provider: 'ci.actions',
+    owner: 'scripts/evidence/workflow-job.mjs', stages: POST, issues: [4868],
+    codec: 'workflow-job', field: 'verified_cloudflare_production_plan_job',
+    anchor_sha: 'fd82cc9e57fd5a31175d89afa3e9b49ef651a277',
+    observation: {
+      repository: 'BestNathan/nession', runId: 46890643845, attempt: 1, jobId: 143493721638,
+      event: 'workflow_dispatch', workflowPath: '.github/workflows/deploy-configure-site.yml',
+      headSha: 'fd82cc9e57fd5a31175d89afa3e9b49ef651a277', jobName: 'public-plan',
+      requiredSteps: [
+        'Install verified cf toolchain from immutable public OCI digest',
+        'Read-only Cloudflare plan for approved public MCP sites only',
+        'Read-only Cloudflare SSL and ruleset readback (protected public site)',
+      ],
+    },
+  }),
+  issueBinding({
+    id: 'cloudflare-bootstrap-inventory-4868', family: 'ci.actions', provider: 'ci.actions',
+    owner: 'scripts/evidence/workflow-job.mjs', stages: POST, issues: [4868],
+    codec: 'workflow-job', field: 'verified_cloudflare_bootstrap_inventory_job',
+    anchor_sha: 'fd82cc9e57fd5a31175d89afa3e9b49ef651a277',
+    observation: {
+      repository: 'BestNathan/nitops', runId: 46890698666, attempt: 1, jobId: 143493704186,
+      event: 'workflow_dispatch', workflowPath: '.github/workflows/seal-cert-manager-cloudflare.yml',
+      headSha: '512dadedad9745b5e439ab54bd6f79e0eac0806d',
+      jobName: 'Offline seal and sanitized DNS inventory',
+      requiredSteps: [
+        'Install verified public immutable cf toolchain (no secrets)',
+        'Verify native cf inventory commands offline',
+        'Write sanitized DNS inventory and validate artifacts',
+      ],
+    },
+  }),
+
+  issueBinding({
     id: 'quality-attempt-4927', family: 'artifact.provenance', provider: 'artifact.provenance',
     owner: 'scripts/evidence/quality-history.mjs', stages: POST, issues: [4921],
     codec: 'quality-attempt', field: 'verified_tooling_quality_attempt',
