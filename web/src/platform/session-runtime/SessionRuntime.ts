@@ -43,7 +43,7 @@ import { TERMINAL_PROGRESS_NOTIFICATIONS_V1 } from '@/platform/terminal-runtime/
 
 export interface SessionRouteDiagnostic {
   phase: 'discovery' | 'dial' | 'auth' | 'commit' | 'relay-ready' | 'attached'
-    | 'timeout' | 'refused' | 'cancelled' | 'first-output';
+    | 'timeout' | 'refused' | 'cancelled' | 'first-output' | 'usable';
   durationMs: number;
   recovering: boolean;
 }
@@ -340,6 +340,7 @@ export class SessionRuntime {
   private routeDeadline: number | null = null;
   private routeStartedAt: number | null = null;
   private routeOutputPending = false;
+  private routeUsablePending = false;
   private routeRecovering = false;
   private initialRouteSelectedAt: number | null;
   private routeDeadlineTimer: ReturnType<typeof setTimeout> | undefined;
@@ -1658,6 +1659,10 @@ export class SessionRuntime {
       return;
     }
     const next = this.buildSnapshot();
+    if (this.routeUsablePending && next.transportReady && next.streamState === 'synchronized') {
+      this.routeUsablePending = false;
+      this.recordRouteDiagnostic('usable');
+    }
     if (this.snapshot && isSameSnapshot(this.snapshot, next)) {
       return;
     }
@@ -2342,6 +2347,7 @@ export class SessionRuntime {
     this.routeDeadline = deadline;
     this.routeStartedAt = started;
     this.routeOutputPending = true;
+    this.routeUsablePending = true;
     this.routeRecovering = this.everAttached;
     this.recordRouteDiagnostic('discovery');
     this.routeDeadlineTimer = setTimeout(() => this.expireRouteEpisode(), deadline - now);
@@ -2480,6 +2486,7 @@ export class SessionRuntime {
   private expireRouteEpisode(): void {
     this.recordRouteDiagnostic('timeout');
     this.routeOutputPending = false;
+    this.routeUsablePending = false;
     if (this.routeTokenRefreshed && this.agentTokenRejected) { this.routeAuthorizationRefused = true; }
     if (this.routeCommitPending) {
       this.failUnconfirmedRoute();

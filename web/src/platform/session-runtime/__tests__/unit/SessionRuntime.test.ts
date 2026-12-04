@@ -2168,7 +2168,7 @@ describe('SessionRuntime', () => {
             expect(rt.terminalAppliedSnapshot?.appliedSeq).toBe(1);
             const routeEvents = diagnostics.filter((event) => event.recovering === recovering);
             expect(routeEvents.map((event) => event.phase)).toEqual([
-              'discovery', 'dial', 'auth', 'commit', 'attached', 'first-output',
+              'discovery', 'dial', 'auth', 'commit', 'attached', 'usable', 'first-output',
             ]);
             for (const event of routeEvents) {
               expect(Object.keys(event).sort()).toEqual(['durationMs', 'phase', 'recovering']);
@@ -2192,19 +2192,54 @@ describe('SessionRuntime', () => {
       });
     });
 
-    it('exits the foreground at eight seconds and retries in the background', async () => {
+    it('fences a refused Auto route after one authoritative credential refresh', async () => {
+      const server = {
+        ...makeRelayServerConnection('connected'),
+        beginRelayTracked: vi.fn(),
+        onRelayReady: () => () => {},
+      };
+      const requestFreshAttach = vi.fn().mockResolvedValue({ ...raceInfo, agent_token: 'refreshed' });
+      const rt = new SessionRuntime(makeConfig({
+        attachInfo: raceInfo, serverConnection: server, requestFreshAttach,
+      }));
+      try {
+        rt.setTransportReady(true);
+        for (const expected of ['tok', 'refreshed']) {
+          await openWs({ answerAuth: false });
+          expect(sentFrames().slice(-1)[0]?.payload).toMatchObject({ auth_token: expected });
+          expect(answerPending('client.auth', 'ok', { status: 'failed', message: 'bad token' })).toBe(1);
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(requestFreshAttach).toHaveBeenCalledTimes(1);
+        expect(rt.attachState.phase).toBe('failed');
+        rt.resumeOnForeground();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(countClientAttach()).toBe(0);
+        expect(server.beginRelayTracked).not.toHaveBeenCalled();
+        expect(requestFreshAttach).toHaveBeenCalledTimes(1);
+      } finally {
+        rt.dispose();
+      }
+    });
+
+    it('counts discovery in the eight-second foreground budget and waits before a background retry', async () => {
+      const selectedAt = performance.now();
+      await vi.advanceTimersByTimeAsync(1500);
       const rt = new SessionRuntime(makeConfig({
         attachInfo: raceInfo,
+        routeSelectedAt: selectedAt,
         addressUrls: ['ws://a/ws', 'ws://b/ws', 'ws://c/ws', 'ws://d/ws'],
       }));
       try {
         rt.setTransportReady(true);
-        await vi.advanceTimersByTimeAsync(7999);
+        await vi.advanceTimersByTimeAsync(6499);
         expect(rt.attachState.phase).toBe('connecting');
         await vi.advanceTimersByTimeAsync(1);
         expect(rt.attachState.phase).toBe('failed');
         expect(countClientAttach()).toBe(0);
-        await vi.advanceTimersByTimeAsync(16_000);
+        await vi.advanceTimersByTimeAsync(14_999);
+        expect(rt.attachState.phase).toBe('failed');
+        await vi.advanceTimersByTimeAsync(1001);
         expect(rt.attachState.phase).toBe('connecting');
       } finally {
         rt.dispose();
