@@ -173,7 +173,18 @@ function existingBug(repo, fingerprint, analysisId, boundIssue = null) {
       if (direct?.number !== boundIssue || direct.pull_request) fail('invalid bound Issue readback');
       collections.push([direct]);
     }
-    const issues = mergeBugInventories(collections);
+    let issues = mergeBugInventories(collections);
+    // Labels are only discovery hints. In the absence of a match or durable
+    // binding, enumerate the complete REST collection before concluding that
+    // no prior issue exists (including an unlabelled historical issue).
+    if (boundIssue == null && !issues.some(issue => issue.body.includes(fingerprintMarker(fingerprint)))) {
+      const pages = ghJson(['api', `repos/${repo}/issues?state=all&per_page=100`, '--paginate', '--slurp']);
+      if (!Array.isArray(pages) || pages.length === 0 || pages.length > 200 ||
+          !pages.every(Array.isArray)) fail('incomplete full Bug inventory');
+      const matching = pages.flat().filter(issue => !issue?.pull_request &&
+        typeof issue?.body === 'string' && issue.body.includes(fingerprintMarker(fingerprint)));
+      issues = mergeBugInventories([issues, matching]);
+    }
     return existingBugDecision({ issues, fingerprint, analysisId, boundIssue });
   } catch (error) {
     return { action: 'BLOCKED', reason: 'existing Bug lookup failed: ' +
