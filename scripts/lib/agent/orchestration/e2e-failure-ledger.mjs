@@ -466,6 +466,8 @@ export function recordFailureExistingBugLink(root, fingerprintValue, {
   const current = readCurrent(root, p, digest);
   const state = current.state;
   if (!state) fail('unknown fingerprint admission');
+  const boundIssue = state.bug_issue ?? state.prior_bug_issue ?? null;
+  if (boundIssue != null && boundIssue !== bugIssue) fail('cannot replace durable Bug binding');
   if (!['claimed', 'in_flight', 'retryable_failure'].includes(state.status)) {
     fail('admission is not linkable: ' + state.status);
   }
@@ -532,6 +534,8 @@ export function recordFailureAnalysisLinked(root, fingerprintValue, {
   const current = readCurrent(root, p, digest);
   const state = current.state;
   if (!state) fail('unknown fingerprint admission');
+  const boundIssue = state.bug_issue ?? state.prior_bug_issue ?? null;
+  if (boundIssue != null && boundIssue !== bugIssue) fail('cannot replace durable Bug binding');
   if (state.analysis_id !== analysisId) fail('analysis id does not match the claim');
   if (state.dispatch_intent?.status !== 'committed' && state.dispatch_intent?.status !== 'acknowledged') {
     fail('analysis was never dispatched for this claim');
