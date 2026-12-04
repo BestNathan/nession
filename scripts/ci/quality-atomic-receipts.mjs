@@ -11,6 +11,9 @@ import {readAttemptJobs} from '../evidence/reader.mjs';
 import {authenticatePolicy,completedStep,duration,executedSteps,only,successfulJob,workflowSources} from '../evidence/quality-attempt.mjs';
 import {qualityArtifactNames,verifyJobArtifact} from './quality-impact-receipts.mjs';
 import {workflow} from './quality-impact.mjs';
+// The owner review reader consumes these receipt exports. Load the dependency
+// before the CLI starts awaiting validation to avoid a re-entrant module load.
+import {reviewQualityWorkflowPr} from './quality-workflow-admission.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
 const gitHubId = /^[1-9]\d*$/;
@@ -176,7 +179,8 @@ export function verifyCompletedAttempt({report, expected, run, jobs, artifacts})
 }
 
 function api(repo, resource) {
-  return JSON.parse(execFileSync('gh',['api',`repos/${repo}/${resource}`],{
+  const endpoint = resource ? `repos/${repo}/${resource}` : `repos/${repo}`;
+  return JSON.parse(execFileSync('gh',['api',endpoint],{
     encoding:'utf8', maxBuffer:32*1024*1024, timeout:60000, stdio:['ignore','pipe','pipe'],
   }));
 }
@@ -249,11 +253,10 @@ function reviewedWorkflowForRun(expected,run,mode,read) {
         assert.equal(pr.base.sha,matching.base.sha,'workflow producer PR base differs');
         assert.equal(pr.base.sha,expected.base,'workflow producer approval requires the exact current base');
         assert.equal(pr.base.sha,policySha,'workflow producer approval requires the protected policy base');
-        const {reviewQualityWorkflowPr}=await import('./quality-workflow-admission.mjs');
-        const prefix='/repos/'+expected.repo+'/';
+        const prefix='/repos/'+expected.repo;
         return reviewQualityWorkflowPr(pr,path=>{
-          assert.ok(path.startsWith(prefix),'foreign workflow producer review repository');
-          return read(path.slice(prefix.length));
+          assert.ok(path===prefix || path.startsWith(prefix+'/'),'foreign workflow producer review repository');
+          return read(path.slice(prefix.length+1));
         });
       })();
     }
