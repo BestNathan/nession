@@ -120,14 +120,39 @@ jobs:
               echo "No diagnosis artifact for ${analysis_id}; skipping"
               continue
             fi
-            # A failed/truncated lookup cannot prove a Bug does not exist.
-            # Preserve legacy label discovery until the durable migration (#4995).
-            gh api "repos/$GITHUB_REPOSITORY/issues?state=all&labels=$label&per_page=100" \
-              --paginate --slurp > "$RUNNER_TEMP/issue-pages.json"
-            jq -e 'if type == "array" and length > 0 and all(.[]; type == "array")
-              then flatten(1) | map(select(has("pull_request") | not) | {number,state,body})
-              else error("incomplete existing Bug inventory") end' \
-              "$RUNNER_TEMP/issue-pages.json" > "$RUNNER_TEMP/issues.json"
+            # Migration dual-read: the fixed source label and the legacy hint
+            # are discovery surfaces, never substitutes for the full marker.
+            # Any incomplete read or conflicting copy blocks publication.
+            for lookup in source%3Ae2e "$label"; do
+              gh api "repos/$GITHUB_REPOSITORY/issues?state=all&labels=$lookup&per_page=100" \
+                --paginate --slurp > "$RUNNER_TEMP/issue-pages-$lookup.json"
+              jq -e 'if type == "array" and length > 0 and all(.[]; type == "array")
+                then flatten(1) | map(select(has("pull_request") | not) | {number,state,body})
+                else error("incomplete existing Bug inventory") end' \
+                "$RUNNER_TEMP/issue-pages-$lookup.json" > "$RUNNER_TEMP/issues-$lookup.json"
+            done
+            bound_issue="$(node --input-type=module -e '
+              import { readFailureAdmission } from "./scripts/lib/agent/orchestration/e2e-failure-ledger.mjs";
+              const state = readFailureAdmission(process.argv[1], process.argv[2]).state;
+              const n = state?.bug_issue ?? state?.prior_bug_issue ?? null;
+              if (n !== null && (!Number.isSafeInteger(n) || n < 1)) throw new Error("invalid durable Bug binding");
+              console.log(n ?? "");
+            ' "$store" "$fingerprint")"
+            echo '[]' > "$RUNNER_TEMP/issues-bound.json"
+            if [[ -n "$bound_issue" ]]; then
+              gh api "repos/$GITHUB_REPOSITORY/issues/$bound_issue" > "$RUNNER_TEMP/issue-bound.json"
+              jq -e --argjson n "$bound_issue" --arg marker "<!-- nession-e2e-failure-fingerprint: $fingerprint -->" \
+                'if .number == $n and (has("pull_request") | not) and ((.body // "") | contains($marker))
+                then [{number,state,body}] else error("durable Bug binding missing or mismatched") end' \
+                "$RUNNER_TEMP/issue-bound.json" > "$RUNNER_TEMP/issues-bound.json"
+            fi
+            jq -es 'add | group_by(.number) | map(
+                if (unique | length) == 1 then .[0] else error("Issue changed during lookup") end
+              )' "$RUNNER_TEMP/issues-source%3Ae2e.json" "$RUNNER_TEMP/issues-$label.json" \
+              "$RUNNER_TEMP/issues-bound.json" > "$RUNNER_TEMP/issues.json"
+            jq -e --arg marker "<!-- nession-e2e-failure-fingerprint: $fingerprint -->" \
+              '[.[] | select((.body // "") | contains($marker))] | length <= 1' \
+              "$RUNNER_TEMP/issues.json" >/dev/null
             node scripts/e2e-failure-analysis-publish.mjs plan \
               "$store" "$fingerprint" "$RUNNER_TEMP/analysis-run.json" \
               "$RUNNER_TEMP/diagnosis/diagnosis.json" "$RUNNER_TEMP/issues.json" \
