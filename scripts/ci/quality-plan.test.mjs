@@ -190,7 +190,7 @@ test('failed scope exits nonzero and emits complete parseable outputs for skippe
 });
 
 test('owner review needs a first-attempt protected dispatch and binds the sealed proposal to an independent job',async()=>{
-  const {ownerDispatch,reviewRequest,reviewedPreflight,readOwnerReview,readRegistryPublicationRequest}=
+  const {ownerDispatch,reviewRequest,reviewedPreflight,readOwnerReview,readRegistryPublicationRequest,readReviewedWorkflowAdmission}=
     await import('./quality-plan-review.mjs');
   const {digest}=await import('../../gates/lib/impact.mjs');
   const name='BestNathan/nession',control='1'.repeat(40),policy='2'.repeat(40),active='3'.repeat(40);
@@ -292,6 +292,8 @@ test('owner review needs a first-attempt protected dispatch and binds the sealed
   };
   assert.equal((await readOwnerReview('456',request,fetchReview,read)).reviewDigest,record.reviewDigest);
   assert.equal(await readRegistryPublicationRequest('456',fetchReview,read),null);
+  await assert.rejects(readReviewedWorkflowAdmission('456',{base:active,source:policy},fetchReview,read),
+    /does not authorize workflow producer admission/);
   const publicationRequest=reviewRequest({...publish,inlineQuality:locator});
   const publicationPayload={...payload,request:publicationRequest};
   const publication={...publicationPayload,reviewDigest:digest(publicationPayload)};
@@ -344,6 +346,30 @@ test('activation health requires the same reviewed tree, parents and protected p
   assert.throws(()=>verifyActivationSource({...input,run:{...run,event:'pull_request'}}),/main push/);
   assert.throws(()=>verifyActivationSource({...input,run:{...run,created_at:'2026-12-01T12:00:01Z'}}),/after activation/);
   assert.throws(()=>verifyActivationSource({...input,request:{...request,operation:'rollback'}}),/merge activation/);
+});
+
+test('reviewed producer admission binds the changed workflow and the exact independent exercise', async () => {
+  const {reviewRequest,verifyReviewedWorkflowChange}=await import('./quality-plan-review.mjs');
+  const base='1'.repeat(40), head='2'.repeat(40), oldBlob='3'.repeat(40), newBlob='4'.repeat(40);
+  const request={operation:'activate',control:base,active:base,policy:head,source:head,manifest:'a'.repeat(64),
+    preflightRun:'61',preflightAttempt:'1',plannerExerciseDigest:'b'.repeat(64),workloadExecution:true,
+    workflowProducerAdmission:true};
+  assert.deepEqual(reviewRequest(request),request);
+  assert.throws(()=>reviewRequest({...request,source:'5'.repeat(40)}),/exact policy source/);
+  assert.throws(()=>reviewRequest({...request,control:'5'.repeat(40)}),/protected active base/);
+  assert.throws(()=>reviewRequest({...request,workloadExecution:undefined}),/hosted Gate execution|workloadExecution/);
+  assert.throws(()=>reviewRequest({...request,registryCommit:'5'.repeat(40)}),/cannot activate the registry/);
+  const workflow='.github/workflows/ci-quality.yml';
+  const runner=[{file:'gates/run',mode:'100755',oid:oldBlob}];
+  const baseline={revision:base,objects:{dispatch:[{file:workflow,mode:'100644',oid:oldBlob}],runner}};
+  const candidate={revision:head,objects:{dispatch:[{file:workflow,mode:'100644',oid:newBlob}],runner}};
+  const exercise={base,source:head};
+  const observed=verifyReviewedWorkflowChange({request,baseline,candidate,exercise});
+  assert.deepEqual(observed,{base,source:head,previousWorkflow:oldBlob,workflow:newBlob});
+  assert.throws(()=>verifyReviewedWorkflowChange({request,baseline,candidate,exercise:{...exercise,base:head}}),
+    /different exercise base/);
+  assert.throws(()=>verifyReviewedWorkflowChange({request,baseline,candidate:{...candidate,objects:{...candidate.objects,runner:[]}},exercise}),
+    /changed shared runner/);
 });
 
 test('policy registry retains the last healthy policy and rejects stale, raced and replayed transactions', async t => {

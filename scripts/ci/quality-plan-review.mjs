@@ -54,6 +54,16 @@ export function reviewRequest(raw) {
     assert.ok(raw.inlineQuality,'publication needs inline Quality evidence');
     fields.push('publishRegistry');
   }
+  if (Object.hasOwn(raw,'workflowProducerAdmission')) {
+    assert.equal(raw.workflowProducerAdmission,true,'workflowProducerAdmission must be true');
+    assert.equal(raw.operation,'activate','workflow producer admission requires an activation proposal');
+    assert.equal(raw.active,raw.control,'workflow producer admission must bind the protected active base');
+    assert.equal(raw.source,raw.policy,'workflow producer admission must qualify the exact policy source');
+    assert.equal(raw.workloadExecution,true,'workflow producer admission needs hosted Gate execution');
+    assert.ok(!raw.registryCommit && !raw.publishRegistry,'workflow producer admission cannot activate the registry');
+    assert.ok(!raw.inlineQuality,'workflow producer admission cannot use candidate ordinary Quality to authorize itself');
+    fields.push('workflowProducerAdmission');
+  }
   assert.deepEqual(Object.keys(raw).sort(),[...fields].sort(),'incomplete review request');
   assert.ok(['activate','recover','rollback'].includes(raw.operation),'unknown transaction');
   for (const key of ['control','active','policy','source']) assert.match(raw[key],sha,key);
@@ -133,6 +143,23 @@ export async function readInlineQuality(qualification,locator,get,readArtifact=r
   return verifyInlineEvidence({report,expected,run,jobs,artifacts},required);
 }
 
+export function verifyReviewedWorkflowChange({request,baseline,candidate,exercise}) {
+  assert.equal(exercise.base,request.active,'workflow producer admission uses a different exercise base');
+  assert.equal(exercise.source,request.source,'workflow producer admission uses a different exercise source');
+  assert.equal(baseline.revision,request.active,'workflow producer admission baseline differs');
+  assert.equal(candidate.revision,request.policy,'workflow producer admission candidate differs');
+  assert.deepEqual(candidate.objects.runner,baseline.objects.runner,'workflow producer admission changed shared runner');
+  const blob = manifest => {
+    const entry=only(manifest.objects.dispatch.filter(item=>item.file===workflow),'workflow producer');
+    assert.equal(entry.mode,'100644','workflow producer is not a regular file');
+    assert.match(entry.oid,sha,'invalid workflow producer blob');
+    return entry.oid;
+  };
+  const previousWorkflow=blob(baseline), nextWorkflow=blob(candidate);
+  assert.notEqual(nextWorkflow,previousWorkflow,'workflow producer did not change');
+  return {base:request.active,source:request.source,previousWorkflow,workflow:nextWorkflow};
+}
+
 export async function reviewedPreflight(request,get,readArtifact) {
   const api=resource=>get('/repos/'+repo+'/'+resource);
   const route='actions/runs/'+request.preflightRun+'/attempts/'+request.preflightAttempt;
@@ -192,6 +219,9 @@ export async function reviewedPreflight(request,get,readArtifact) {
     proof.plannerExercise = {artifact:exercise.id,artifactDigest:exercise.digest,qualificationDigest};
     if (request.workloadExecution) proof.workload = verifyQualificationJobs(observed,run,jobs);
     if (request.inlineQuality) proof.inline = await readInlineQuality(payload,request.inlineQuality,get,readArtifact);
+    if (request.workflowProducerAdmission) proof.producerAdmission=verifyReviewedWorkflowChange({
+      request,baseline:report.baseline,candidate:report.candidate,exercise:payload,
+    });
   }
   return proof;
 }
@@ -254,6 +284,18 @@ async function readOwnerReviewEvidence(runId,expected,get,readArtifact) {
 
 export async function readOwnerReview(runId,expected,get,readArtifact=readQualityArtifact) {
   return (await readOwnerReviewEvidence(runId,expected,get,readArtifact)).review;
+}
+
+export async function readReviewedWorkflowAdmission(runId,expected,get,readArtifact=readQualityArtifact) {
+  const {request}=await readOwnerReviewRecord(runId,get,readArtifact);
+  assert.equal(request.workflowProducerAdmission,true,'owner review does not authorize workflow producer admission');
+  assert.equal(request.active,expected.base,'owner review belongs to a different protected base');
+  assert.equal(request.source,expected.source,'owner review belongs to a different PR head');
+  const {review,proof}=await readOwnerReviewEvidence(runId,request,get,readArtifact);
+  const admission=proof.producerAdmission;
+  assert.equal(admission.previousWorkflow,expected.previousWorkflow,'owner review binds a different baseline workflow blob');
+  assert.equal(admission.workflow,expected.workflow,'owner review binds a different proposed workflow blob');
+  return {review,admission};
 }
 
 export function registryTransitionRecord(registry,request,approval,qualification) {
@@ -408,6 +450,11 @@ if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta
     assert.equal(process.argv.length,5,'usage: read-review RUN_ID EXPECTED_REQUEST.json');
     const expected=JSON.parse(fs.readFileSync(process.argv[4],'utf8'));
     console.log(JSON.stringify(await readOwnerReview(process.argv[3],expected,get)));
+  } else if (process.argv[2]==='read-reviewed-workflow-admission') {
+    assert.equal(process.argv.length,8,
+      'usage: read-reviewed-workflow-admission REVIEW_RUN BASE_SHA SOURCE_SHA PREVIOUS_WORKFLOW_BLOB WORKFLOW_BLOB');
+    const [, , , runId, base, source, previousWorkflow, workflow] = process.argv;
+    console.log(JSON.stringify(await readReviewedWorkflowAdmission(runId,{base,source,previousWorkflow,workflow},get)));
   } else if (process.argv[2]==='read-registry-publication') {
     assert.equal(process.argv.length,4,'usage: read-registry-publication OWNER_REVIEW_RUN');
     console.log(JSON.stringify(await readRegistryPublicationRequest(process.argv[3],get)));
