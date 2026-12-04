@@ -34,7 +34,7 @@ function validateBootstrapHealth(health, policy) {
   assert.equal(health.executed,health.selected,'incomplete bootstrap Gate execution');
 }
 
-function nextState(state, record) {
+function nextState(state, record, parent) {
   assert.equal(record.schemaVersion, 1, 'unsupported registry schema');
   if (!state) {
     assert.equal(record.operation, 'bootstrap', 'registry requires explicit bootstrap');
@@ -58,6 +58,9 @@ function nextState(state, record) {
   assert.match(review.digest,digest,'invalid review digest');
   assert.match(qualification.digest,digest,'invalid qualification digest');
   assert.deepEqual(qualification.request, request, 'qualification request does not match review');
+  if (Object.hasOwn(request,'registryCommit')) {
+    assert.equal(request.registryCommit,parent,'transition review does not bind registry parent');
+  }
   assert.ok(!state.reviews.has(review.digest),'replayed review');
   validatePolicy(request.expectedActive);
   validatePolicy(request.policy);
@@ -116,7 +119,7 @@ export function loadRegistry(root, bootstrap, pinned, expectedTip) {
     assert.deepEqual(parents,previous?[previous]:[],'registry history is not append-only');
     const entry = readGit(root,['ls-tree',revision]);
     assert.match(entry,/^100644 blob [a-f0-9]{40}\tquality-policy\.json$/,'invalid registry tree');
-    state = nextState(state, JSON.parse(readGit(root,['show',revision+':'+recordFile])));
+    state = nextState(state, JSON.parse(readGit(root,['show',revision+':'+recordFile])),previous);
     previous = revision;
   }
   return {...state,commit};
@@ -138,7 +141,7 @@ export function readProtectedRegistry(root, bootstrap, branch, pinned) {
 function appendRecord(root, bootstrap, expectedCommit, record) {
   const state = loadRegistry(root,bootstrap);
   assert.equal(state.commit,expectedCommit,'stale registry revision');
-  const next = nextState(state,record);
+  const next = nextState(state,record,state.commit);
   return {...next,commit:moveRef(root,state.commit,state.commit,record)};
 }
 

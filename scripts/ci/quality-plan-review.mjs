@@ -6,7 +6,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {digest,repositoryGit} from '../../gates/lib/impact.mjs';
 import {inspectBundle} from './quality-plan-bundle.mjs';
-import {bootstrapRegistry} from './quality-policy-registry.mjs';
+import {appendPolicyTransition,bootstrapRegistry,readProtectedRegistry} from './quality-policy-registry.mjs';
 import {createTrustedReadContext,readAttemptJobs} from '../evidence/reader.mjs';
 import {authenticatePolicy,completedStep,only,successfulJob,workflowSources} from '../evidence/quality-attempt.mjs';
 import {readQualityArtifact,verifyHistoricalSource} from '../evidence/quality-history.mjs';
@@ -192,7 +192,7 @@ export async function reviewedPreflight(request,get,readArtifact) {
 
 // Read a review from GitHub using the caller's independently selected request.
 // A review can be evidence for a later transaction only in this exact scope.
-export async function readOwnerReview(runId,expected,get,readArtifact=readQualityArtifact) {
+async function readOwnerReviewEvidence(runId,expected,get,readArtifact) {
   assert.match(runId,id,'expected review run ID');
   const request=reviewRequest(expected);
   const prefix='/repos/'+repo;
@@ -226,7 +226,57 @@ export async function readOwnerReview(runId,expected,get,readArtifact=readQualit
   const reviewDigest=digest(payload);
   assert.deepEqual(record,{...payload,reviewDigest},'owner review does not bind the expected transaction');
   completedStep(job,'Record owner review ['+reviewDigest+']');
-  return {run:run.id,attempt:1,job:job.id,artifact:artifact.id,artifactDigest:artifact.digest,reviewDigest,completedAt:job.completed_at};
+  return {proof,review:{run:run.id,attempt:1,job:job.id,artifact:artifact.id,
+    artifactDigest:artifact.digest,reviewDigest,completedAt:job.completed_at}};
+}
+
+export async function readOwnerReview(runId,expected,get,readArtifact=readQualityArtifact) {
+  return (await readOwnerReviewEvidence(runId,expected,get,readArtifact)).review;
+}
+
+export function registryTransitionRecord(registry,request,approval,qualification) {
+  assert.equal(registry.registryCommit,request.registryCommit,'stale registry revision');
+  assert.equal(registry.active.revision,request.active,'stale active policy');
+  const {workload,inline} = qualification;
+  assert.ok(workload && request.workloadExecution,'missing hosted Gate execution');
+  assert.ok(inline && request.inlineQuality,'missing inline Quality evidence');
+  assert.equal(workload.qualificationDigest,request.plannerExerciseDigest,'different qualification digest');
+  assert.equal(workload.source,request.source,'workload evidence belongs to a different source');
+  assert.equal(inline.source,request.source,'inline Quality evidence belongs to a different source');
+  assert.equal(String(inline.run),request.inlineQuality.run);
+  assert.equal(String(inline.attempt),request.inlineQuality.attempt);
+  assert.deepEqual(inline.obligations.map(item=>item.id).sort(),[...workload.inlineRequired].sort(),
+    'incomplete inline obligations');
+  const scoped = {operation:request.operation,expectedActive:registry.active,
+    policy:{revision:request.policy,manifest:request.manifest},source:request.source,
+    control:request.control,registryCommit:request.registryCommit};
+  return {
+    review:{request:scoped,digest:approval.reviewDigest,receipt:approval},
+    qualification:{request:scoped,digest:digest(qualification),receipt:qualification},
+  };
+}
+
+// Prepare an append-only transition locally so a separate authorized writer
+// can publish the exact commit with a normal fast-forward update.
+export async function prepareRegistryTransition(root,bootstrap,reviewRunId,expected,get,readArtifact=readQualityArtifact) {
+  const request = reviewRequest(expected);
+  assert.match(request.registryCommit,sha,'missing registry commit');
+  assert.equal(request.workloadExecution,true,'missing hosted Gate execution');
+  assert.ok(request.inlineQuality,'missing inline Quality evidence');
+  const bare = repositoryGit(root,['rev-parse','--is-bare-repository']).toString('utf8').trim();
+  assert.equal(bare,'true','prepare the registry transition in a separate bare repository');
+  const api = resource=>get('/repos/'+repo+'/'+resource);
+  const {proof,review} = await readOwnerReviewEvidence(reviewRunId,request,get,readArtifact);
+  const [branch,main] = await Promise.all([
+    api('branches/quality-policy-state'),api('git/ref/heads/main'),
+  ]);
+  assert.equal(main.object?.sha,request.control,'protected main moved since the owner review');
+  const registry = readProtectedRegistry(root,bootstrap,branch);
+  const evidence = registryTransitionRecord(registry,request,review,proof);
+  assert.equal(inspectBundle(root,request.policy).manifestDigest,request.manifest,'proposed policy manifest mismatch');
+  const {commit,active,lastKnownGood,healthy} = appendPolicyTransition(root,bootstrap,registry.registryCommit,evidence);
+  return {operation:request.operation,previous:registry.registryCommit,commit,active,lastKnownGood,healthy,
+    reviewDigest:evidence.review.digest,qualificationDigest:evidence.qualification.digest};
 }
 
 // The current main-merge activation must carry the reviewed tree, even if
@@ -349,6 +399,12 @@ if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta
     assert.equal(process.argv.length,7,'usage: prepare-registry-bootstrap BARE_ROOT MAIN_SHA QUALITY_RUN_ID ATTEMPT');
     const [, , , root, head, runId, attempt] = process.argv;
     console.log(JSON.stringify(await prepareRegistryBootstrap(root,{head,runId,attempt},get)));
+  } else if (process.argv[2]==='prepare-registry-transition') {
+    assert.equal(process.argv.length,7,
+      'usage: prepare-registry-transition BARE_ROOT BOOTSTRAP_SHA OWNER_REVIEW_RUN EXPECTED_REQUEST.json');
+    const [, , , root, bootstrap, reviewRun, file] = process.argv;
+    const expected=JSON.parse(fs.readFileSync(file,'utf8'));
+    console.log(JSON.stringify(await prepareRegistryTransition(root,bootstrap,reviewRun,expected,get)));
   } else if (process.argv[2]==='read-activation') {
     assert.equal(process.argv.length,8,'usage: read-activation REVIEW_RUN_ID EXPECTED_REQUEST.json PR_NUMBER QUALITY_RUN_ID ATTEMPT');
     const [, , , reviewRunId, file, prNumber, runId, attempt] = process.argv;
