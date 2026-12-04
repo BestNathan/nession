@@ -222,6 +222,62 @@ test('Acceptance observes Gate execution only after independent producer verific
   }
 });
 
+test('historical PR readback authenticates only the reviewed exact attempt and merged source', async () => {
+  const f = fixture();
+  const finalHead = id('4'), finalBase = id('5'), merge = id('6');
+  const repository = {full_name:f.expected.repo};
+  Object.assign(f.run,{
+    pull_requests:[], head_repository:repository, head_branch:'feature',
+    status:'completed', conclusion:'success', created_at:'2026-12-01T12:00:00Z',
+  });
+  f.jobs[0].steps.unshift({...f.jobs[0].steps[0],name:'Bind protected Quality policy ['+f.expected.policySha+']'});
+  const review = {repo:f.expected.repo, target:'staging', prNumber:42, runId:100, attempt:2,
+    head:f.expected.head, base:f.expected.base, policySha:f.expected.policySha,
+    digest:f.expected.reportDigest};
+  const pr = {number:42, merged_at:'2026-12-01T12:03:00Z', created_at:'2026-12-01T11:00:00Z',
+    merge_commit_sha:merge, head:{sha:finalHead,ref:'feature',repo:repository},
+    base:{sha:finalBase,ref:'staging',repo:repository}};
+  const {roots,read}=sourceReads(f);
+  roots.set(f.expected.base,roots.get(f.expected.policySha));
+  const compare=(ancestor,head)=>'compare/'+ancestor+'...'+head+'?per_page=1&page=2';
+  const replies=new Map([
+    ['pulls/42',pr],
+    ['git/commits/'+merge,{sha:merge,parents:[{sha:finalBase},{sha:finalHead}]}],
+    ['commits/'+review.head+'/pulls?per_page=100',[pr]],
+    [compare(review.head,finalHead),{merge_base_commit:{sha:review.head}}],
+    [compare(review.base,finalBase),{merge_base_commit:{sha:review.base}}],
+    [compare(merge,id('b')),{merge_base_commit:{sha:merge}}],
+    ['branches/staging',{name:'staging',protected:true,commit:{sha:id('b')}}],
+  ]);
+  const prefix='/repos/'+review.repo+'/';
+  const route=prefix+'actions/runs/100/attempts/2/jobs?per_page=100';
+  const get=url=>{
+    if (url===route) return {total_count:f.jobs.length,jobs:f.jobs};
+    const path=url.slice(prefix.length);
+    return replies.has(path) ? replies.get(path) : read(review.repo,path);
+  };
+  for (const request of [get,async path=>get(path)]) {
+    const payload=await readQualityAttemptJobs(request,f.run,route,[review]);
+    assert.deepEqual(observedAtomicGateJobs(f.run,payload.jobs).gates.map(g=>g.id),['alpha','beta']);
+  }
+  for (const entry of [[],[{...review,attempt:3}],[{...review,digest:'a'.repeat(64)}]]) {
+    assert.throws(()=>readQualityAttemptJobs(get,f.run,route,entry),/historical Quality|plan digest/);
+  }
+  assert.throws(()=>readQualityAttemptJobs(get,{...f.run,pull_requests:[{head:{sha:review.base}}]},
+    route,[review]),/PR source mapping/);
+  replies.set('commits/'+review.head+'/pulls?per_page=100',[]);
+  assert.throws(()=>readQualityAttemptJobs(get,f.run,route,[review]),/historical PR association/);
+  replies.set('commits/'+review.head+'/pulls?per_page=100',[pr]);
+  replies.set('git/commits/'+merge,{sha:merge,parents:[{sha:finalBase},{sha:review.head}]});
+  assert.throws(()=>readQualityAttemptJobs(get,f.run,route,[review]),/historical PR merge parents/);
+  replies.set('git/commits/'+merge,{sha:merge,parents:[{sha:finalBase},{sha:finalHead}]});
+  replies.set('branches/staging',{name:'staging',protected:false,commit:{sha:id('b')}});
+  assert.throws(()=>readQualityAttemptJobs(get,f.run,route,[review]),/unprotected/);
+  replies.set('branches/staging',{name:'staging',protected:true,commit:{sha:id('b')}});
+  replies.set(compare(review.base,finalBase),{merge_base_commit:{sha:finalBase}});
+  assert.throws(()=>readQualityAttemptJobs(get,f.run,route,[review]),/historical event base/);
+});
+
 test('a grouped receipt proves its exact positive steps; unplanned conditional steps stay skipped', () => {
   const f = fixture();
   const ids = ['alpha','beta'];
