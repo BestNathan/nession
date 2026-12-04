@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "503a21cc975dc531f7f949c2bdfa680efad57a64363fc71732a0bb394cb3717f",
+  "run_id": 47406192425,
+  "run_attempt": 1,
+  "issue": 4991,
+  "criterion": "SC-04",
+  "criterion_text": "Merged-staging Chromium Playwright browser Case with real local stack and deterministic fault proxy: saved-profile click/deep link, cold/no-cache and changed network, slow first candidates with fast later candidate, healthy relay preserved, all routes down then online/manual Retry, rapid A->B->A and explicit disconnect. Same Session/Workspace/terminal remains usable without reload; existing status exits spinner by deadline, new input/output only from authoritative route, no hidden attempts after explicit stop. Desktop/mobile emulated viewport; no physical device claim.",
+  "stage": "staging",
+  "target_sha": "7d90a586d718426f72ef6687ac7243c8e1192b42",
+  "contract_sha256": "22bff88a2dcad02d1070df471c077b714d41bfe11750359025e28a4d76db67e6",
+  "case_revision": "7d90a586d718426f72ef6687ac7243c8e1192b42",
+  "case_tree_sha": "5e71c26d870c1c7fc58250fa5e050633a4e121a0",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-04T19:18:24.925Z",
+  "finished_at": "2026-12-04T19:19:03.042Z",
+  "duration_ms": 38117,
+  "verifiers": [
+    {
+      "type": "browser",
+      "entry": "verify.spec.js",
+      "result": "Pass",
+      "summary": "Playwright JSON confirms executed passing tests and assertions with no skips (29 recovered assertion retries)",
+      "evidence": [
+        {
+          "type": "browser",
+          "value": "Playwright discovered=4 passed=4 skipped=0 assertions=145"
+        }
+      ],
+      "execution": {
+        "discovered": 4,
+        "passed": 4,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "assertions": 145
+      },
+      "duration_ms": 27216,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 47406192425,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "7d90a586d718426f72ef6687ac7243c8e1192b42",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/47406192425",
+    "record_path": "runs/2026-12-04/47406192425-1/4991/SC-04.json",
+    "source_result_sha256": "df415b4bce11e5ede6bb598657dcc24d90a5d3acd6d4ab28377e15b9bd5ead6c"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-47406192425-1",
+    "sha256": "df415b4bce11e5ede6bb598657dcc24d90a5d3acd6d4ab28377e15b9bd5ead6c",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/47406192425",
+    "durability": "time-limited; object archival not configured"
+  }
+}
