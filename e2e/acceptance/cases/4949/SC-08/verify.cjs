@@ -17,6 +17,7 @@ run(({ evidence }) => {
     'fences_stale_targets_and_replays_the_original_delivery_without_a_second_write',
     'message_paging_preserves_native_order_and_partial_completeness',
     'routes_by_provider_and_pages_inactive_history_in_stable_reverse_order',
+    'startup_stays_unknown_and_refuses_submission_before_the_first_write',
     'terminal_emulation_preserves_literal_input_and_refuses_a_dirty_composer',
     'terminal_lifecycle_requires_evidence_of_shell_retention',
   ]);

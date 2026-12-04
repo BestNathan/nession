@@ -169,12 +169,15 @@ impl Provider for RuntimeProvider {
             } else {
                 Availability::Unavailable
             },
-            capabilities: vec![ProviderCapability {
-                operation: Operation::Submit,
-                mode: CapabilityMode::TerminalEmulated,
-                availability: Availability::Available,
-                reason: None,
-            }],
+            capabilities: [Operation::Status, Operation::Submit]
+                .into_iter()
+                .map(|operation| ProviderCapability {
+                    operation,
+                    mode: CapabilityMode::TerminalEmulated,
+                    availability: Availability::Available,
+                    reason: None,
+                })
+                .collect(),
         }
     }
 
@@ -711,4 +714,58 @@ fn published_mcp_inventory_is_derived_from_the_common_argument_types() {
             .is_none());
         assert!(tool.input_schema["properties"].get("agent_id").is_some());
     }
+}
+
+#[tokio::test]
+async fn startup_stays_unknown_and_refuses_submission_before_the_first_write() {
+    use nession_coding_agent::{
+        Binding, Discovery, Freshness, GuardedRuntime, MutationAuthority, ObservationSource,
+        ProcessPresence, RuntimeActivity, RuntimeObservation, RuntimeRef,
+    };
+
+    let session = SessionRef {
+        agent_id: "owner".into(),
+        session: "startup".into(),
+    };
+    let runtime_ref = RuntimeRef {
+        target: session.clone(),
+        session_instance_id: "instance".into(),
+        runtime_instance_id: "starting".into(),
+        provider_id: "runtime".into(),
+    };
+    let fixture = Arc::new(RuntimeProvider {
+        available: true.into(),
+        submits: 0.into(),
+        observation: RuntimeObservation {
+            runtime_ref: runtime_ref.clone(),
+            process: ProcessPresence::Running,
+            activity: RuntimeActivity::Unknown,
+            waiting_reason: None,
+            native_turn_ref: None,
+            binding: Binding::Unbound,
+            observed_at: Utc::now(),
+            source: ObservationSource::TerminalFixture,
+            freshness: Freshness::Current,
+        },
+    });
+    let service = CodingAgentService::new("owner", [fixture.clone() as Arc<dyn Provider>]).unwrap();
+    let observations = service.status(&session, Some("runtime")).await.unwrap();
+    assert!(observations.iter().any(|(_, discovery)| matches!(
+        discovery,
+        Discovery::Present { observation } if observation.activity == RuntimeActivity::Unknown
+    )));
+    let authority = MutationAuthority {
+        caller: "principal",
+        session: &session,
+        instance: "instance",
+    };
+    let target = GuardedRuntime {
+        runtime_ref,
+        expected_conversation_ref: None,
+    };
+    assert_eq!(
+        service.submit(&authority, &target, "startup", "test").await,
+        Err(Refusal::Conflict)
+    );
+    assert_eq!(fixture.submits.load(std::sync::atomic::Ordering::SeqCst), 0);
 }
