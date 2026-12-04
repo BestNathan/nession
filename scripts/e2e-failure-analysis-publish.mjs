@@ -19,7 +19,8 @@ import { e2eFailureAnalysisResult } from './lib/agent/tasks/e2e-failure-analysis
 
 function fail(message) { throw new Error('e2e failure analysis publish: ' + message); }
 
-export function plan({ store, fingerprint, analysisRun, diagnosis, issues }) {
+export function plan({ store, fingerprint, analysisRun, diagnosis, issues, currentSha }) {
+  if (!/^[a-f0-9]{40}$/.test(currentSha ?? '')) fail('current protected main SHA is required');
   const admission = readFailureAdmission(store, fingerprint);
   const state = admission.state;
   if (!state) return { action: 'SKIP', reason: 'unknown fingerprint admission', fingerprint };
@@ -38,17 +39,25 @@ export function plan({ store, fingerprint, analysisRun, diagnosis, issues }) {
   const bound = validateDiagnosisForPublication({ diagnosis, request, analysisRun });
   const existing = findExistingBug({ issues, fingerprint,
     boundIssue: state.bug_issue ?? state.prior_bug_issue ?? null });
+  const sourceSha = request.source.target_sha;
+  const existingState = existing ? existingBugState(existing) : null;
+  if (existing && !['open', 'closed'].includes(existingState)) fail('existing Bug state is unknown');
+  // Historical observations may be attached to an open Bug as history, but
+  // cannot create or reopen a repair obligation without current E2E evidence.
+  if ((!existing || existingState === 'closed') && sourceSha !== currentSha) {
+    return { action: 'DEFER_REPLAY', reason: 'historical observation needs comparable current E2E evidence',
+      fingerprint, analysis_id: bound.analysis_id, state_version: admission.version,
+      source_sha: sourceSha, current_sha: currentSha, issue_number: existing?.number ?? null };
+  }
   if (!existing) {
     const draft = bugDraft({ bound });
     return { action: 'CREATE', fingerprint, analysis_id: bound.analysis_id,
-      state_version: admission.version, draft };
+      state_version: admission.version, current_sha: currentSha, source_sha: sourceSha, draft };
   }
   if (!Number.isSafeInteger(existing.number) || existing.number < 1) fail('invalid existing Bug');
-  const existingState = existingBugState(existing);
-  if (!['open', 'closed'].includes(existingState)) fail('existing Bug state is unknown');
   return { action: existingState === 'open' ? 'COMMENT' : 'REOPEN',
     fingerprint, analysis_id: bound.analysis_id, state_version: admission.version,
-    issue_number: existing.number, comment: recurrenceComment({ bound }) };
+    issue_number: existing.number, current_sha: currentSha, source_sha: sourceSha, comment: recurrenceComment({ bound }) };
 }
 
 // Read-only migration inventory. A full marker plus the exact Store binding
@@ -197,27 +206,36 @@ function selfTest() {
       head_branch: 'main', repository: { full_name: 'BestNathan/nession' },
       conclusion: 'success', display_title: 'E2E Failure Analysis ' + fingerprint.slice(5) + ':1',
       html_url: 'https://github.com/BestNathan/nession/actions/runs/77' };
-    const created = plan({ store: root, fingerprint, analysisRun, diagnosis, issues: [] });
+    const currentSha = request.source.target_sha;
+    const created = plan({ store: root, fingerprint, analysisRun, diagnosis, issues: [], currentSha });
     assert.equal(created.action, 'CREATE');
+    const historical = plan({ store: root, fingerprint, analysisRun, diagnosis, issues: [], currentSha: 'e'.repeat(40) });
+    assert.equal(historical.action, 'DEFER_REPLAY');
+    assert.equal(historical.source_sha, currentSha);
+    assert.throws(() => plan({ store: root, fingerprint, analysisRun, diagnosis, issues: [] }), /current protected main SHA/);
     assert.ok(created.draft.body.includes('fingerprint: ' + fingerprint));
     const marker = '<!-- nession-e2e-failure-fingerprint: ' + fingerprint + ' -->';
-    const commented = plan({ store: root, fingerprint, analysisRun, diagnosis,
+    const commented = plan({ store: root, fingerprint, analysisRun, diagnosis, currentSha,
       issues: [{ number: 9, state: 'OPEN', body: marker }] });
     assert.equal(commented.action, 'COMMENT');
     assert.equal(commented.issue_number, 9);
     assert.match(commented.comment, /no additional analysis Agent was invoked/);
-    const reopened = plan({ store: root, fingerprint, analysisRun, diagnosis,
+    const reopened = plan({ store: root, fingerprint, analysisRun, diagnosis, currentSha,
       issues: [{ number: 9, state: 'CLOSED', body: marker }] });
     assert.equal(reopened.action, 'REOPEN');
+    assert.equal(plan({ store: root, fingerprint, analysisRun, diagnosis, currentSha: 'e'.repeat(40),
+      issues: [{ number: 9, state: 'CLOSED', body: marker }] }).action, 'DEFER_REPLAY');
+    assert.equal(plan({ store: root, fingerprint, analysisRun, diagnosis, currentSha: 'e'.repeat(40),
+      issues: [{ number: 9, state: 'OPEN', body: marker }] }).action, 'COMMENT');
     // A diagnosis from a different claimed run is rejected before any draft.
     assert.throws(() => plan({ store: root, fingerprint,
-      analysisRun: { ...analysisRun, id: 78 }, diagnosis, issues: [] }), /not the committed dispatch/);
+      analysisRun: { ...analysisRun, id: 78 }, diagnosis, issues: [], currentSha }), /not the committed dispatch/);
     const linked = record({ store: root, fingerprint, analysisId: created.analysis_id, bugIssue: 9 });
     assert.equal(linked.action, 'LINKED');
     const admission = readFailureAdmission(root, fingerprint);
     assert.equal(admission.state.status, 'issue_linked');
     assert.equal(admission.state.bug_issue, 9);
-    assert.equal(plan({ store: root, fingerprint, analysisRun, diagnosis, issues: [] }).action, 'SKIP');
+    assert.equal(plan({ store: root, fingerprint, analysisRun, diagnosis, issues: [], currentSha }).action, 'SKIP');
     assert.throws(() => record({ store: root, fingerprint, analysisId: created.analysis_id, bugIssue: 10 }),
       /cannot replace durable Bug binding/);
     // The publisher never emits a close action; a trusted closer must satisfy
@@ -283,12 +301,12 @@ function main() {
   const [command, ...args] = process.argv.slice(2);
   if (command === 'self-test') return selfTest();
   if (command === 'plan') {
-    const [store, fingerprint, analysisRunFile, diagnosisFile, issuesFile, out] = args;
+    const [store, fingerprint, analysisRunFile, diagnosisFile, issuesFile, out, currentSha] = args;
     if (!store || !fingerprint || !analysisRunFile || !diagnosisFile || !issuesFile || !out) {
-      fail('usage: plan STORE FINGERPRINT ANALYSIS_RUN_JSON DIAGNOSIS_JSON ISSUES_JSON OUT');
+      fail('usage: plan STORE FINGERPRINT ANALYSIS_RUN_JSON DIAGNOSIS_JSON ISSUES_JSON OUT CURRENT_MAIN_SHA');
     }
     const result = plan({
-      store, fingerprint,
+      store, fingerprint, currentSha,
       analysisRun: JSON.parse(fs.readFileSync(analysisRunFile, 'utf8')),
       diagnosis: JSON.parse(fs.readFileSync(diagnosisFile, 'utf8')),
       issues: JSON.parse(fs.readFileSync(issuesFile, 'utf8')),
@@ -313,7 +331,7 @@ function main() {
     })) + '\n');
     return;
   }
-  fail('usage: self-test | plan STORE FINGERPRINT ANALYSIS_RUN_JSON DIAGNOSIS_JSON ISSUES_JSON OUT | record STORE FINGERPRINT ANALYSIS_ID BUG_ISSUE');
+  fail('usage: self-test | plan STORE FINGERPRINT ANALYSIS_RUN_JSON DIAGNOSIS_JSON ISSUES_JSON OUT CURRENT_MAIN_SHA | record STORE FINGERPRINT ANALYSIS_ID BUG_ISSUE');
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === new URL(import.meta.url).pathname) {
