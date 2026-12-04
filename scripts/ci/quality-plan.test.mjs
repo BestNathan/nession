@@ -189,7 +189,7 @@ test('failed scope exits nonzero and emits complete parseable outputs for skippe
 });
 
 test('owner review needs a first-attempt protected dispatch and binds the sealed proposal to an independent job',async()=>{
-  const {ownerDispatch,reviewRequest,reviewedPreflight}=await import('./quality-plan-review.mjs');
+  const {ownerDispatch,reviewRequest,reviewedPreflight,readOwnerReview}=await import('./quality-plan-review.mjs');
   const {digest}=await import('../../gates/lib/impact.mjs');
   const name='BestNathan/nession',control='1'.repeat(40),policy='2'.repeat(40);
   const owner={id:42,login:'BestNathan'};
@@ -228,6 +228,34 @@ test('owner review needs a first-attempt protected dispatch and binds the sealed
   assert.equal((await reviewedPreflight(request,get,()=>report)).artifact,5);
   await assert.rejects(reviewedPreflight({...request,manifest:'f'.repeat(64)},get,()=>report));
   await assert.rejects(reviewedPreflight(request,get,()=>({...report,blockers:[{reason:'removed-gate'}]})));
+  const proof=await reviewedPreflight(request,get,()=>report);
+  const payload={schemaVersion:1,repository:name,ownerId:owner.id,request,proof};
+  const record={...payload,reviewDigest:digest(payload)};
+  const reviewRun={...run,id:456,path:'.github/workflows/ci-quality-policy-review.yml',actor:owner,triggering_actor:owner};
+  const reviewJob={...job,id:46,run_id:456,name:'review',
+    steps:['Authenticate owner, revisions and independent preflight','Record owner review ['+record.reviewDigest+']']
+      .map(name=>({name,status:'completed',conclusion:'success'}))};
+  const reviewArtifact={...artifact,id:6,name:'quality-review-456-1',workflow_run:{id:456,head_sha:control}};
+  const fetchReview=async route=>{
+    if (route==='/repos/'+name) return repo;
+    if (route.endsWith('/compare/'+control+'...main?per_page=1')) return {merge_base_commit:{sha:control}};
+    if (route.endsWith('/456/attempts/1')) return reviewRun;
+    if (route.endsWith('/456/attempts/1/jobs?per_page=100')) return {total_count:1,jobs:[reviewJob]};
+    if (route.endsWith('/456/artifacts?per_page=100')) return {total_count:1,artifacts:[reviewArtifact]};
+    return get(route);
+  };
+  const read=(artifact,file)=>{
+    if (file==='quality-review.json' && artifact.id===6) return record;
+    if (file==='quality-preflight.json' && artifact.id===5) return report;
+    throw Error('incorrect artifact');
+  };
+  assert.equal((await readOwnerReview('456',request,fetchReview,read)).reviewDigest,record.reviewDigest);
+  await assert.rejects(readOwnerReview('456',{...request,operation:'rollback'},fetchReview,read),/does not bind/);
+  reviewRun.triggering_actor={id:41};
+  await assert.rejects(readOwnerReview('456',request,fetchReview,read));
+  reviewRun.triggering_actor=owner;
+  reviewJob.steps.pop();
+  await assert.rejects(readOwnerReview('456',request,fetchReview,read),/Record owner review/);
   job.steps.pop();
   await assert.rejects(reviewedPreflight(request,get,()=>report),/Preserve exact revision comparison/);
 });
