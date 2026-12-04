@@ -1415,3 +1415,10 @@
 - Categories: architecture, protocol, agent, integration, ownership
 - Reason: Link the approved Coding Agent Runtime design to its existing MCP routing and Tool ownership model
 - Source: https://github.com/BestNathan/nession/issues/4949
+
+## 2026-12-04T08:41:24Z | update | Nession site registry and split-DNS exposure contract
+- Path: topics/engineering/nession-site-registry-and-split-dns-exposure-contract.md
+- Topic: engineering
+- Categories: architecture, security, delivery, registry, workflows
+- Reason: Record the official cf migration, protected readback evidence, and reviewed production MCP activation
+- Source: https://github.com/BestNathan/nession/issues/4868

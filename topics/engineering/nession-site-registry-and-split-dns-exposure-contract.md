@@ -5,8 +5,8 @@ topic: engineering
 categories: ["architecture", "security", "delivery", "registry", "workflows"]
 status: verified
 created_at: 2026-11-27T09:24:21Z
-updated_at: 2026-11-28T11:02:45Z
-sources: ["https://github.com/BestNathan/nession/blob/7f4d5fd5d55720627c98ff3b2934ea646b0280f5/docs/engineering/cloudflare-site-provisioning.md", "https://github.com/BestNathan/nession/blob/7f4d5fd5d55720627c98ff3b2934ea646b0280f5/scripts/ci/site-registry/registry.json", "https://github.com/BestNathan/nession/blob/7f4d5fd5d55720627c98ff3b2934ea646b0280f5/.github/workflows/deploy-configure-site.yml", "https://github.com/BestNathan/nession/issues/4589", "https://github.com/BestNathan/nession/pull/4678", "https://github.com/BestNathan/nession/issues/4588", "https://github.com/BestNathan/nession/issues/4719", "https://github.com/BestNathan/nession/blob/51b6d18a8d850384bda88e703aa466178cbc2537/docs/engineering/parallel-gateway-contract.md", "https://github.com/BestNathan/nession/blob/51b6d18a8d850384bda88e703aa466178cbc2537/scripts/ci/site-registry/gateway-policy.mjs", "https://github.com/BestNathan/nession/blob/51b6d18a8d850384bda88e703aa466178cbc2537/scripts/ci/site-registry/gateway-rollout.mjs"]
+updated_at: 2026-12-04T08:41:24Z
+sources: ["https://github.com/BestNathan/nession/blob/7f4d5fd5d55720627c98ff3b2934ea646b0280f5/docs/engineering/cloudflare-site-provisioning.md", "https://github.com/BestNathan/nession/blob/7f4d5fd5d55720627c98ff3b2934ea646b0280f5/scripts/ci/site-registry/registry.json", "https://github.com/BestNathan/nession/blob/7f4d5fd5d55720627c98ff3b2934ea646b0280f5/.github/workflows/deploy-configure-site.yml", "https://github.com/BestNathan/nession/issues/4589", "https://github.com/BestNathan/nession/pull/4678", "https://github.com/BestNathan/nession/issues/4588", "https://github.com/BestNathan/nession/issues/4719", "https://github.com/BestNathan/nession/blob/51b6d18a8d850384bda88e703aa466178cbc2537/docs/engineering/parallel-gateway-contract.md", "https://github.com/BestNathan/nession/blob/51b6d18a8d850384bda88e703aa466178cbc2537/scripts/ci/site-registry/gateway-policy.mjs", "https://github.com/BestNathan/nession/blob/51b6d18a8d850384bda88e703aa466178cbc2537/scripts/ci/site-registry/gateway-rollout.mjs", "https://github.com/BestNathan/nession/blob/fd82cc9e57fd5a31175d89afa3e9b49ef651a277/docs/engineering/cloudflare-site-provisioning.md", "https://github.com/BestNathan/nession/blob/9288b83bbdcd8892e559153c3a9c2ab449bbfdfd/scripts/ci/site-registry/registry.json", "https://github.com/BestNathan/nession/issues/4868"]
 ---
 
 # Nession site registry and split-DNS exposure contract
@@ -95,8 +95,27 @@ a second desired state.
   readiness, zero remaining consumers **and** the independently attested
   cross-repository receipt; a missing, stale or mismatched receipt blocks
   retirement. Public DNS and the generic SealedSecret mechanism are preserved
-  and retirement never republishes private DNS. `production-mcp` stays
-  declared-but-disabled until #4529 prerequisites and a reviewed activation.
+  and retirement never republishes private DNS. The reviewed #4751
+  activation enables the existing `production-mcp` registry entry.
+- **Native Cloudflare operations (#4868).** Existing DNS and SSL scripts
+  invoke the official `cf` CLI with explicit zone scope. The workflow verifies
+  the pinned `1.0.0-rc.2` toolchain against the published immutable GHCR OCI
+  index. DNS operations retain complete all-type pagination, reviewed record
+  ownership and post-write readback. SSL changes are scoped to the exact MCP
+  host and preserve unrelated rules. The nitops bootstrap uses the same binary
+  for read-only zone and DNS inventory. The bootstrap is owned by
+  [nitops PR #24](https://github.com/BestNathan/nitops/pull/24).
+- **Native CLI operational evidence.** Protected public plans observed
+  `dns=noop` for both MCP sites with the pinned CLI. Both readbacks could
+  inspect SSL, Universal SSL, configuration/origin phases and DNS, and both
+  reported the existing Page Rules read error.
+  [Staging public-plan](https://github.com/BestNathan/nession/actions/runs/46888784925/job/143487093984)
+  and [production public-plan](https://github.com/BestNathan/nession/actions/runs/46890643845/job/143493721638)
+  ran at Nession merge `fd82cc9e57fd5a31175d89afa3e9b49ef651a277`.
+  The protected [nitops inventory](https://github.com/BestNathan/nitops/actions/runs/46890698666/job/143493704186)
+  succeeded at nitops merge `512dadedad9745b5e439ab54bd6f79e0eac0806d`.
+  The #4868 acceptance contract also requires independently authorized real
+  mutation evidence on a disposable Cloudflare resource.
 - **Proof boundary.** The `cloudflare-site-dns-selftest` Gate owns the
   deterministic registry/provider/edge/retirement/workflow suite (plus the
   Linux tunnel self-test); the `parallel-gateway-contract` Gate owns the
@@ -133,6 +152,5 @@ a second desired state.
   when nsible#1 and nitops#17 produce authenticated path/TLS/protocol receipts,
   when #4588 retires the legacy path, or when the Origin CA retirement readiness
   is recorded.
-- Revisit when #4588 completes the host migration (legacy aliases can then be
-  pruned in a reviewed registry change) or when production MCP activation is
-  approved.
+- Revisit when #4588 completes the host migration so legacy aliases can be
+  pruned in a reviewed registry change.
