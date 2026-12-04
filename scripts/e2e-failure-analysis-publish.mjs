@@ -8,7 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import {
-  readFailureAdmission, readFailureObservation, recordE2EFailureObservation,
+  readFailureAdmission, readFailureObservation, findCurrentFailureObservation, recordE2EFailureObservation,
   recordFailureAnalysisLinked, recordFailureDispatchCommitted, recordFailurePublicationDeferred,
 } from './lib/agent/orchestration/e2e-failure-ledger.mjs';
 import { buildAnalysisRequest } from './lib/agent/orchestration/e2e-failure-dispatch.mjs';
@@ -44,20 +44,25 @@ export function plan({ store, fingerprint, analysisRun, diagnosis, issues, curre
   if (existing && !['open', 'closed'].includes(existingState)) fail('existing Bug state is unknown');
   // Historical observations may be attached to an open Bug as history, but
   // cannot create or reopen a repair obligation without current E2E evidence.
-  if ((!existing || existingState === 'closed') && sourceSha !== currentSha) {
+  const currentFailure = sourceSha === currentSha ? {
+    run_id: request.source.run_id, run_attempt: request.source.run_attempt, target_sha: currentSha,
+    completed_at: request.source.completed_at, artifact_digest: observation.artifact.digest,
+  } : findCurrentFailureObservation(store, fingerprint, currentSha);
+  if ((!existing || existingState === 'closed') && !currentFailure) {
     return { action: 'DEFER_REPLAY', reason: 'historical observation needs comparable current E2E evidence',
       fingerprint, analysis_id: bound.analysis_id, state_version: admission.version,
       source_sha: sourceSha, current_sha: currentSha, issue_number: existing?.number ?? null };
   }
   if (!existing) {
-    const draft = bugDraft({ bound });
+    const draft = bugDraft({ bound, currentFailure });
     return { action: 'CREATE', fingerprint, analysis_id: bound.analysis_id,
-      state_version: admission.version, current_sha: currentSha, source_sha: sourceSha, draft };
+      state_version: admission.version, current_sha: currentSha, source_sha: sourceSha, current_failure: currentFailure, draft };
   }
   if (!Number.isSafeInteger(existing.number) || existing.number < 1) fail('invalid existing Bug');
   return { action: existingState === 'open' ? 'COMMENT' : 'REOPEN',
     fingerprint, analysis_id: bound.analysis_id, state_version: admission.version,
-    issue_number: existing.number, current_sha: currentSha, source_sha: sourceSha, comment: recurrenceComment({ bound }) };
+    issue_number: existing.number, current_sha: currentSha, source_sha: sourceSha, current_failure: currentFailure,
+    comment: recurrenceComment({ bound, currentFailure }) };
 }
 
 // Read-only migration inventory. A full marker plus the exact Store binding
@@ -235,6 +240,17 @@ function selfTest() {
       issues: [{ number: 9, state: 'CLOSED', body: marker }] }).action, 'DEFER_REPLAY');
     assert.equal(plan({ store: root, fingerprint, analysisRun, diagnosis, currentSha: 'e'.repeat(40),
       issues: [{ number: 9, state: 'OPEN', body: marker }] }).action, 'COMMENT');
+    // A later independently authenticated failure at the exact current SHA
+    // can qualify the same fingerprint without another model invocation.
+    const newer = recordE2EFailureObservation(root, { ...observation, source: {
+      ...observation.source, run_id: 40170599832, target_sha: 'e'.repeat(40),
+      completed_at: '2026-10-25T10:15:00Z' } }, { now: '2026-10-25T10:16:00Z' });
+    assert.equal(newer.analysis_id, created.analysis_id);
+    const current = plan({ store: root, fingerprint, analysisRun, diagnosis, issues: [], currentSha: 'e'.repeat(40) });
+    assert.equal(current.action, 'CREATE');
+    assert.equal(current.current_failure.run_id, 40170599832);
+    assert.match(current.draft.body, /Current relevance: \*\*reproduced-current\*\*/);
+    assert.equal(plan({ store: root, fingerprint, analysisRun, diagnosis, issues: [], currentSha: 'f'.repeat(40) }).action, 'DEFER_REPLAY');
     // A diagnosis from a different claimed run is rejected before any draft.
     assert.throws(() => plan({ store: root, fingerprint,
       analysisRun: { ...analysisRun, id: 78 }, diagnosis, issues: [], currentSha }), /not the committed dispatch/);
