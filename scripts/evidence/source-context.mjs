@@ -62,6 +62,7 @@ function workspaceFrom(reader) {
 export function sourceAccess(reader) {
   return {
     get: (apiPath) => reader.getJson(apiPath),
+    getPublic: (apiPath) => reader.getPublicActionsJson(apiPath),
     getText: reader.getText ? (apiPath, max) => reader.getText(apiPath, max) : undefined,
     workspace: workspaceFrom(reader),
   };
@@ -112,7 +113,7 @@ async function buildSourceContext(query, reader) {
   const issueNumber = Number.isSafeInteger(query.issue_number) && query.issue_number > 0
     ? query.issue_number
     : null;
-  const { get, getText, workspace } = sourceAccess(reader);
+  const { get, getPublic, getText, workspace } = sourceAccess(reader);
   // Prefer the complete Issue object (labels drive Full Regression policy).
   // A body-only reader (older callers) still works, but must not silently
   // erase labels from the issue the executor already fetched.
@@ -315,6 +316,7 @@ async function buildSourceContext(query, reader) {
     relatedAcceptance,
     laneEvidence,
     get,
+    getPublic,
     getText,
     checkAncestor: (target, source) => checkAncestor(workspace, target, source),
   };
