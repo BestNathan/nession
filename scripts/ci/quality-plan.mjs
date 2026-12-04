@@ -35,7 +35,10 @@ export function planFromRevisions({policyRoot,sourceRoot,policySha,base,head,rep
   const target = loadQualityPolicy(sourceRoot,head);
   const comparison = comparePolicies(original,target);
   assert.deepEqual(comparison.blockers,[],'incompatible policy migration: '+JSON.stringify(comparison.blockers));
-  const definitions = changedPolicyDefinitions(paths,{policyRoot,policySha,sourceRoot,head});
+  // An exact candidate exercise runs the candidate policy against its own
+  // commit. Classify changed definitions against the exercise base in that case.
+  const definitionPolicy = event === 'pull_request' && policySha === head ? base : policySha;
+  const definitions = changedPolicyDefinitions(paths,{policyRoot,policySha:definitionPolicy,sourceRoot,head});
   const planFor = (root,sha,policy) => {
     const ids = policy.gates.filter(g=>definitions.has('gates/checks/'+g.id+'.sh')).map(g=>g.id);
     return planFromTree({policyRoot:root,policySha:sha,sourceRoot,repo,context:event,
