@@ -22,6 +22,10 @@ export function reviewRequest(raw) {
     assert.match(raw.registryCommit,sha,'registryCommit');
     fields.push('registryCommit');
   }
+  if (Object.hasOwn(raw,'plannerExerciseDigest')) {
+    assert.match(raw.plannerExerciseDigest,seal,'plannerExerciseDigest');
+    fields.push('plannerExerciseDigest');
+  }
   assert.deepEqual(Object.keys(raw).sort(),[...fields].sort(),'incomplete review request');
   assert.ok(['activate','recover','rollback'].includes(raw.operation),'unknown transaction');
   for (const key of ['control','active','policy','source']) assert.match(raw[key],sha,key);
@@ -80,7 +84,31 @@ export async function reviewedPreflight(request,get,readArtifact) {
     assert.equal(digest(payload),manifestDigest,'unsealed policy manifest');
   }
   assert.equal(report.candidate.manifestDigest,request.manifest);
-  return {run:run.id,attempt:run.run_attempt,job:job.id,artifact:artifact.id,artifactDigest:artifact.digest};
+  const proof = {run:run.id,attempt:run.run_attempt,job:job.id,artifact:artifact.id,artifactDigest:artifact.digest};
+  if (request.plannerExerciseDigest) {
+    for (const step of ['Fetch immutable planner exercise source','Prepare isolated planner environment',
+      'Exercise candidate planner without credentials','Authenticate observed planner outputs',
+      'Preserve authenticated planner exercise']) completedStep(job,step);
+    const exercise = verifyJobArtifact(artifacts,'quality-planner-qualification-'+run.id+'-'+run.run_attempt,
+      job,run,{head:request.control});
+    const observed = await readArtifact(exercise,'quality-planner-qualification.json');
+    const {qualificationDigest,...payload} = observed;
+    assert.equal(qualificationDigest,digest(payload),'unsealed planner exercise');
+    assert.equal(qualificationDigest,request.plannerExerciseDigest,'review planner exercise mismatch');
+    assert.equal(payload.schemaVersion,1);
+    assert.equal(payload.kind,'quality-planner-qualification');
+    assert.equal(payload.repository,repo);
+    assert.equal(payload.runId,request.preflightRun);
+    assert.equal(payload.attempt,request.preflightAttempt);
+    assert.equal(payload.control,request.control);
+    assert.equal(payload.active,request.active);
+    assert.equal(payload.candidate,request.policy);
+    assert.equal(payload.manifest,request.manifest);
+    assert.equal(payload.source,request.source,'planner exercise source mismatch');
+    assert.equal(payload.registryCommit,request.registryCommit ?? null);
+    proof.plannerExercise = {artifact:exercise.id,artifactDigest:exercise.digest,qualificationDigest};
+  }
+  return proof;
 }
 
 // Read a review from GitHub using the caller's independently selected request.

@@ -249,3 +249,21 @@ health result is recorded. Rollback must select the recorded last known
 good policy. The repository currently uses merge-based admission. The
 registry branch needs a scoped protected writer before it can serve
 ordinary CI admission.
+
+### Exercising the candidate planner independently
+
+Pass both `exercise_base` and `exercise_source` as exact commit SHAs to
+**CI / Quality Policy Preflight**. The two revisions describe a PR diff that
+the candidate must plan. The candidate executes in the lightweight CI
+container with networking disabled and only the Git object database and
+Node mounted read-only. The protected control recomputes the decisions from
+Git objects and checks the candidate's output contract, including the baseline
+Gate IDs, capabilities and inline obligations. This path can inspect a
+baseline's catalog without executing its planner.
+
+The `quality-planner-qualification-<run>-<attempt>` artifact records the
+exercise and its digest. To bind it to an owner review, use the same exercise
+source as the review's `source` and set `plannerExerciseDigest` to the
+qualification digest. The review verifies the hosted exercise steps and
+artifact. This proves planning behavior. Activation also requires a separate
+execution receipt for the required checks.

@@ -15,6 +15,14 @@ on:
         description: Exact repository commit to inspect against the protected baseline
         type: string
         required: true
+      exercise_base:
+        description: Exact Git base of the optional planner exercise
+        type: string
+        required: false
+      exercise_source:
+        description: Exact Git source on which to exercise the isolated candidate planner
+        type: string
+        required: false
 
 permissions:
   contents: read
@@ -29,9 +37,15 @@ jobs:
           BASELINE: ${{ inputs.baseline || github.sha }}
           REGISTRY_BOOTSTRAP: ${{ inputs.registry_bootstrap }}
           CANDIDATE: ${{ inputs.candidate }}
+          EXERCISE_BASE: ${{ inputs.exercise_base }}
+          EXERCISE_SOURCE: ${{ inputs.exercise_source }}
         run: |
+          set -euo pipefail
           [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ && "$BASELINE" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ -z "$REGISTRY_BOOTSTRAP" || "$REGISTRY_BOOTSTRAP" =~ ^[0-9a-f]{40}$ ]]
+          if [[ -n "${EXERCISE_BASE}${EXERCISE_SOURCE}" ]]; then
+            [[ "$EXERCISE_BASE" =~ ^[0-9a-f]{40}$ && "$EXERCISE_SOURCE" =~ ^[0-9a-f]{40}$ ]]
+          fi
       - name: Checkout protected inspection code
         uses: actions/checkout@v4
         with:
@@ -99,4 +113,42 @@ jobs:
         with:
           name: quality-preflight-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/quality-preflight.json
+          if-no-files-found: error
+      - name: Fetch immutable planner exercise source
+        if: inputs.exercise_source != ''
+        env:
+          EXERCISE_BASE: ${{ inputs.exercise_base }}
+          EXERCISE_SOURCE: ${{ inputs.exercise_source }}
+        run: |
+          set -euo pipefail
+          git -C objects fetch --no-tags origin "$EXERCISE_SOURCE"
+          test "$(git -C objects rev-parse FETCH_HEAD)" = "$EXERCISE_SOURCE"
+          git -C objects merge-base --is-ancestor "$EXERCISE_BASE" "$EXERCISE_SOURCE"
+      - name: Prepare isolated planner environment
+        if: inputs.exercise_source != ''
+        env:
+          REQUIRED_CAPABILITIES: bash git node
+        run: control/scripts/ci/quality-lightweight.sh prepare
+      - name: Exercise candidate planner without credentials
+        if: inputs.exercise_source != ''
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+          EXERCISE_BASE: ${{ inputs.exercise_base }}
+          EXERCISE_SOURCE: ${{ inputs.exercise_source }}
+        run: control/scripts/ci/quality-lightweight.sh qualify-plan "$RUNNER_TEMP/candidate-planner.json"
+      - name: Authenticate observed planner outputs
+        if: inputs.exercise_source != ''
+        env:
+          CANDIDATE: ${{ inputs.candidate }}
+          EXERCISE_BASE: ${{ inputs.exercise_base }}
+          EXERCISE_SOURCE: ${{ inputs.exercise_source }}
+        run: |
+          node control/scripts/ci/quality-plan-qualification.mjs objects "$RUNNER_TEMP/quality-preflight.json" \
+            "$RUNNER_TEMP/candidate-planner.json" "$RUNNER_TEMP/quality-planner-qualification.json"
+      - name: Preserve authenticated planner exercise
+        if: inputs.exercise_source != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-planner-qualification-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality-planner-qualification.json
           if-no-files-found: error

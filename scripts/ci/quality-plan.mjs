@@ -16,13 +16,20 @@ export {qualityJobOutputs};
 const sorted = values => [...new Set(values)].sort();
 const git = (root,...args) => repositoryGit(root,args).toString('utf8').trim();
 
-export function atomicQualityPlan({policyRoot,sourceRoot,policySha,base,head,repo,event,runId,attempt}) {
+export function atomicQualityPlan(input) {
+  const {policyRoot,sourceRoot,policySha,head} = input;
+  assert.equal(git(policyRoot,'rev-parse','HEAD'),policySha,'policy checkout moved');
+  assert.equal(git(sourceRoot,'rev-parse','HEAD'),head,'source checkout moved');
+  return planFromRevisions(input);
+}
+
+// Independent qualification uses trusted planner code and reads both policy
+// and source revisions as Git objects, without running the baseline planner.
+export function planFromRevisions({policyRoot,sourceRoot,policySha,base,head,repo,event,runId,attempt}) {
   assert.match(repo,/^[\w.-]+\/[\w.-]+$/);
   assert.ok(['push','pull_request'].includes(event),'unsupported source event');
   for (const id of [runId,attempt]) assert.match(id,/^[1-9]\d*$/);
   for (const sha of [policySha,base,head]) assert.match(sha,/^[a-f0-9]{40}$/);
-  assert.equal(git(policyRoot,'rev-parse','HEAD'),policySha,'policy checkout moved');
-  assert.equal(git(sourceRoot,'rev-parse','HEAD'),head,'source checkout moved');
   const paths = changedPaths(sourceRoot,base,head);
   const original = loadQualityPolicy(policyRoot,policySha);
   const target = loadQualityPolicy(sourceRoot,head);

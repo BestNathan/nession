@@ -232,6 +232,26 @@ test('owner review needs a first-attempt protected dispatch and binds the sealed
   assert.equal((await reviewedPreflight(registryRequest,get,()=>({...report,registryCommit}))).artifact,5);
   await assert.rejects(reviewedPreflight(request,get,()=>({...report,registryCommit})),/bind the preflight registry/);
   await assert.rejects(reviewedPreflight(registryRequest,get,()=>({...report,registryCommit:active})),/bind the preflight registry/);
+  const exercisePayload = {schemaVersion:1,kind:'quality-planner-qualification',repository:name,
+    runId:'123',attempt:'1',control,active,candidate:policy,manifest:request.manifest,
+    source:policy,registryCommit:null};
+  const exercise = {...exercisePayload,qualificationDigest:digest(exercisePayload)};
+  const exerciseRequest = reviewRequest({...request,plannerExerciseDigest:exercise.qualificationDigest});
+  await assert.rejects(reviewedPreflight(exerciseRequest,get,()=>report),/Fetch immutable/);
+  job.steps.push(...['Fetch immutable planner exercise source','Prepare isolated planner environment',
+    'Exercise candidate planner without credentials','Authenticate observed planner outputs',
+    'Preserve authenticated planner exercise'].map(name=>({name,status:'completed',conclusion:'success'})));
+  const exerciseArtifact = {...artifact,id:67,name:'quality-planner-qualification-123-1'};
+  const exerciseGet = route=>route.includes('/artifacts?')
+    ? {total_count:2,artifacts:[artifact,exerciseArtifact]} : get(route);
+  const readExercise = (_,filename)=>filename==='quality-preflight.json'?report:exercise;
+  assert.equal((await reviewedPreflight(exerciseRequest,exerciseGet,readExercise)).plannerExercise.artifact,67);
+  const wrongExercise = {...exercisePayload,source:active};
+  const wrongDigest = digest(wrongExercise);
+  await assert.rejects(reviewedPreflight({...exerciseRequest,plannerExerciseDigest:wrongDigest},
+    exerciseGet,(_,filename)=>filename==='quality-preflight.json'?report:{...wrongExercise,qualificationDigest:wrongDigest}),
+    /exercise source mismatch/);
+  job.steps.splice(3);
   await assert.rejects(reviewedPreflight({...request,manifest:'f'.repeat(64)},get,()=>report));
   await assert.rejects(reviewedPreflight(request,get,()=>({...report,blockers:[{reason:'removed-gate'}]})));
   const proof=await reviewedPreflight(request,get,()=>report);
@@ -350,4 +370,26 @@ test('policy registry retains the last healthy policy and rejects stale, raced a
   assert.equal(result.filter(item=>item.status==='fulfilled').length,1);
   assert.match(result.find(item=>item.status==='rejected').reason.stderr,/stale registry|compare and swap/);
   assert.ok([candidate.revision,different.revision].includes(loadRegistry(root,bootstrap).active.revision));
+});
+
+test('independent planner exercise recomputes the plan and rejects missing outputs or dropped obligations', async t => {
+  const {verifyPlannerExercise} = await import('./quality-plan-qualification.mjs');
+  const {plan,commit,write,source} = fixture(t);
+  write('crates/nession-runtime/src/lib.rs','// Rust positive');
+  commit();
+  const reference = plan();
+  const wire = report => Object.fromEntries(Object.entries(qualityJobOutputs(report))
+    .map(([key,value])=>[key,String(value)]));
+  assert.equal(verifyPlannerExercise(reference, reference, wire(reference), reference).selected,
+    reference.selectedIds.length);
+
+  const {bootstrap, ...withoutBootstrap} = wire(reference);
+  assert.throws(()=>verifyPlannerExercise(reference,reference,withoutBootstrap,reference),/bootstrap/);
+  const {reportDigest, ...payload} = reference;
+  const wrongSource = {...payload,head:'e'.repeat(40)};
+  assert.throws(()=>verifyPlannerExercise({...wrongSource,reportDigest:digest(wrongSource)},reference,
+    wire({...wrongSource,reportDigest:digest(wrongSource)}),reference),/trusted reference/);
+  assert.throws(()=>verifyPlannerExercise(reference,reference,wire(reference),{
+    ...reference, selectedIds:[...reference.selectedIds,'required-legacy-gate'],
+  }),/required-legacy-gate/);
 });

@@ -4,6 +4,10 @@
 # command files, token, socket, writable cache or network.
 set -euo pipefail
 image_file="${RUNNER_TEMP:?}/quality-lightweight-image"
+sandbox() {
+  docker run --entrypoint /bin/bash --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges \
+    --user 65534:65534 --pids-limit 1024 --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=3g "$@"
+}
 case "${1:-}" in
   prepare)
     packages='git ca-certificates diffutils findutils grep sed gawk tar gzip'
@@ -40,8 +44,7 @@ DOCKERFILE
     log="$(mktemp "$RUNNER_TEMP/quality-gate.XXXXXX")"
     trap 'rm -f "$log"' EXIT
     result=0
-    docker run --entrypoint /bin/bash --rm --read-only --network none --cap-drop ALL --security-opt no-new-privileges \
-      --user 65534:65534 --pids-limit 1024 --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=3g \
+    sandbox \
       --mount "type=bind,source=$GITHUB_WORKSPACE/source,target=/source,readonly" \
       "${node_mount[@]}" --env HOME=/tmp/home --env PATH=/opt/node/bin:/usr/bin:/bin \
       "$image" -ceuo pipefail '
@@ -67,5 +70,45 @@ DOCKERFILE
     printf '\n::%s::\n' "$marker"
     exit "$result"
     ;;
-  *) echo 'usage: quality-lightweight.sh prepare | execute GATE_ID' >&2; exit 2 ;;
+  qualify-plan)
+    for sha in "${CANDIDATE:?}" "${EXERCISE_BASE:?}" "${EXERCISE_SOURCE:?}"; do
+      [[ "$sha" =~ ^[a-f0-9]{40}$ ]]
+    done
+    image="$(cat "$image_file")"
+    [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
+    node_prefix="$(cd "$(dirname "$(command -v node)")/.." && pwd -P)"
+    capture="$(mktemp -d "$RUNNER_TEMP/quality-planner.XXXXXX")"
+    container="${capture##*/}"
+    trap 'docker rm -f "$container" >/dev/null 2>&1 || true; rm -rf "$capture"' EXIT
+    export -f sandbox
+    # Treat the bounded stdout as data, outside the Actions command channel.
+    timeout 120 bash -c 'sandbox "$@"' bash --name "$container" --memory 1g --log-driver none \
+      --mount "type=bind,source=$GITHUB_WORKSPACE/objects/.git/objects,target=/objects,readonly" \
+      --mount "type=bind,source=$node_prefix,target=/opt/node,readonly" \
+      --env HOME=/tmp/home --env PATH=/opt/node/bin:/usr/bin:/bin "$image" -ceuo pipefail '
+        mkdir -p "$HOME"
+        policy="$1" base="$2" source="$3"
+        for role in policy source; do
+          git init -q "/tmp/$role"
+          printf "/objects\n" > "/tmp/$role/.git/objects/info/alternates"
+          git -C "/tmp/$role" -c core.hooksPath=/dev/null checkout -q --detach "${!role}"
+        done
+        cd /tmp/policy
+        export QUALITY_SCOPE="{\"policy\":\"$policy\",\"base\":\"$base\",\"head\":\"$source\"}"
+        export GITHUB_REPOSITORY="$4" GITHUB_EVENT_NAME=pull_request
+        export GITHUB_RUN_ID="$5" GITHUB_RUN_ATTEMPT="$6" GITHUB_OUTPUT=/tmp/scope-outputs
+        node scripts/ci/quality-plan.mjs /tmp/source /tmp/candidate-plan.json >/tmp/planner-log 2>&1
+        node --input-type=module -e "import fs from \"node:fs\"; console.log(JSON.stringify({
+          plan: JSON.parse(fs.readFileSync(\"/tmp/candidate-plan.json\",\"utf8\")),
+          outputs:fs.readFileSync(\"/tmp/scope-outputs\",\"utf8\")
+        }))"
+      ' bash "$CANDIDATE" "$EXERCISE_BASE" "$EXERCISE_SOURCE" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" \
+      2>/dev/null | head -c 4194305 > "$capture/observation.json" || {
+        echo 'isolated candidate planner failed' >&2
+        exit 1
+      }
+    test "$(wc -c < "$capture/observation.json")" -le 4194304
+    mv "$capture/observation.json" "${2:?observation output required}"
+    ;;
+  *) echo 'usage: quality-lightweight.sh prepare | execute GATE_ID | qualify-plan OUTPUT' >&2; exit 2 ;;
 esac
