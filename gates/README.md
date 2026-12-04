@@ -222,6 +222,10 @@ PR source and the independent preflight must execute its complete Gate
 workload. Review the workflow change and both Git blob IDs before submitting
 the request. The review binds the workflow change without publishing a
 registry transition or using the proposed ordinary workflow to attest itself.
+Open the protected-main PR with a single `Quality producer review: RUN_ID`
+line in its description. The trusted qualification workflow and ordinary
+Quality verifier reread that review for the exact base and head. The normal
+Quality plan, jobs and required checks still execute.
 
 ```sh
 node scripts/ci/quality-plan-review.mjs read-reviewed-workflow-admission \

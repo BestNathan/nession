@@ -372,6 +372,35 @@ test('reviewed producer admission binds the changed workflow and the exact indep
     /changed shared runner/);
 });
 
+test('trusted PR admission checks workflow Git objects before honoring an owner review locator', async () => {
+  const {reviewQualityWorkflowPr}=await import('./quality-workflow-admission.mjs');
+  const repo={full_name:'BestNathan/nession'};
+  const base='1'.repeat(40), head='2'.repeat(40), previousWorkflow='3'.repeat(40), workflow='4'.repeat(40);
+  const oldRoot='5'.repeat(40), newRoot='6'.repeat(40), oldDir='7'.repeat(40), newDir='8'.repeat(40);
+  const pr={state:'open',base:{ref:'main',sha:base,repo},head:{sha:head,repo},body:'Quality producer review: 61'};
+  const entry=(path,sha,type='tree',mode='040000')=>({path,sha,type,mode});
+  const trees=new Map([
+    [base,[entry('.github',oldRoot)]],[head,[entry('.github',newRoot)]],
+    [oldRoot,[entry('workflows',oldDir)]],[newRoot,[entry('workflows',newDir)]],
+    [oldDir,[entry('ci-quality.yml',previousWorkflow,'blob','100644')]],
+    [newDir,[entry('ci-quality.yml',workflow,'blob','100644')]],
+  ]);
+  const get=async route=>({truncated:false,tree:trees.get(route.split('/').at(-1))});
+  const read=async (run,expected)=>{
+    assert.equal(run,'61');
+    assert.deepEqual(expected,{base,source:head,previousWorkflow,workflow});
+    return {admission:expected};
+  };
+  assert.equal(await reviewQualityWorkflowPr({...pr,head:{sha:base,repo}},get,
+    ()=>assert.fail('identical workflows must use normal admission')),null);
+  assert.deepEqual((await reviewQualityWorkflowPr(pr,get,read)).admission.workflow,workflow);
+  await assert.rejects(reviewQualityWorkflowPr({...pr,body:'ordinary description'},get,read),/exact owner review/);
+  await assert.rejects(reviewQualityWorkflowPr({...pr,base:{...pr.base,ref:'staging'}},get,read),/must target main/);
+  await assert.rejects(reviewQualityWorkflowPr({...pr,body:pr.body+'\n'+pr.body},get,read),/exact owner review/);
+  trees.set(newDir,[entry('ci-quality.yml',workflow,'blob','120000')]);
+  await assert.rejects(reviewQualityWorkflowPr(pr,get,read),/special producer file/);
+});
+
 test('policy registry retains the last healthy policy and rejects stale, raced and replayed transactions', async t => {
   const {bootstrapRegistry, loadRegistry, appendPolicyTransition, appendPolicyHealth} = await import('./quality-policy-registry.mjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'quality-registry-'));
