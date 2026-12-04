@@ -15,8 +15,19 @@ function defaultGithubJsonSync(apiPath, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) 
   }));
 }
 
+async function defaultPublicActionsJson(apiPath, timeoutMs) {
+  const response = await fetch('https://api.github.com' + apiPath, {
+    headers: { Accept: 'application/vnd.github+json' },
+    redirect: 'error',
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response.ok) throw Error('Public GitHub Actions readback failed with HTTP ' + response.status);
+  return response.json();
+}
+
 export function createTrustedReadContext({
   requestJson = defaultGithubJsonSync,
+  requestPublicActionsJson = defaultPublicActionsJson,
   requestText = null,
   sourceManifest = null,
   acceptanceSources = null,
@@ -37,11 +48,12 @@ export function createTrustedReadContext({
     paths_read: [],
   };
 
-  async function getJson(apiPath) {
-    const key = String(apiPath ?? '').trim();
-    if (!key.startsWith('/')) {
-      throw new Error('trusted API path must start with "/": ' + key);
+  async function readJson(apiPath, request, scope = '') {
+    const path = String(apiPath ?? '').trim();
+    if (!path.startsWith('/')) {
+      throw new Error('trusted API path must start with "/": ' + path);
     }
+    const key = scope + path;
     if (jsonCache.has(key)) {
       stats.cache_hits += 1;
       return jsonCache.get(key);
@@ -54,7 +66,7 @@ export function createTrustedReadContext({
       stats.api_calls += 1;
       stats.paths_read.push(key);
       try {
-        const result = await requestJson(key, timeoutMs);
+        const result = await request(path, timeoutMs);
         if (jsonCache.size < maxCacheEntries) {
           jsonCache.set(key, result);
         }
@@ -68,6 +80,16 @@ export function createTrustedReadContext({
     });
     inFlight.set(key, promise);
     return promise;
+  }
+
+  function getJson(apiPath) {
+    return readJson(apiPath, requestJson);
+  }
+
+  function getPublicActionsJson(apiPath) {
+    const endpoint = /^\/repos\/[\w.-]+\/[\w.-]+\/actions\/(?:jobs\/[1-9]\d*|runs\/[1-9]\d*\/attempts\/[1-9]\d*)$/;
+    if (!endpoint.test(apiPath)) throw Error('Invalid public GitHub Actions metadata path');
+    return readJson(apiPath, requestPublicActionsJson, 'public:');
   }
 
   async function getText(apiPath, maxBytes) {
@@ -85,6 +107,7 @@ export function createTrustedReadContext({
 
   return Object.freeze({
     getJson,
+    getPublicActionsJson,
     getText,
     sourceManifest,
     acceptanceSources,
