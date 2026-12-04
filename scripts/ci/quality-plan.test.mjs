@@ -251,6 +251,12 @@ test('owner review needs a first-attempt protected dispatch and binds the sealed
   };
   assert.equal((await readOwnerReview('456',request,fetchReview,read)).reviewDigest,record.reviewDigest);
   await assert.rejects(readOwnerReview('456',{...request,operation:'rollback'},fetchReview,read),/does not bind/);
+  // Both source commits exist. The same successful preflight cannot transfer
+  // an owner's review to a different source using the identical policy.
+  const otherSource='4'.repeat(40);
+  const fetchOther=route=>route.endsWith('/git/commits/'+otherSource)?{sha:otherSource}:fetchReview(route);
+  await assert.rejects(readOwnerReview('456',{...request,source:otherSource},fetchOther,read),/does not bind/);
+
   reviewRun.triggering_actor={id:41};
   await assert.rejects(readOwnerReview('456',request,fetchReview,read));
   reviewRun.triggering_actor=owner;
