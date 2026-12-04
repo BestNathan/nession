@@ -376,3 +376,18 @@ node scripts/ci/quality-plan-review.mjs prepare-registry-health \
 Set `QUALITY_POLICY_REGISTRY_BOOTSTRAP` to the reviewed bootstrap commit and
 enable `QUALITY_POLICY_REGISTRY_PUBLISH_ENABLED` after ordinary CI admission
 and repository-side writer enforcement are verified.
+
+### Completing Quality lifecycle acceptance
+
+Record the verified hosted locators in
+`gates/quality-policy-lifecycle-evidence.json` on protected main. Use
+`schemaVersion: 1`, `issue: 4921` and an `observations` array in recovery and
+rollback order. Each entry has a `publication` object with
+`runId`, `attempt`, `reviewRun`, `commit` and the exact owner request as
+`expected`. Include `head` and `runId` alongside `publication` for the
+ordinary main Quality observation. Use full commit SHAs and decimal strings
+for GitHub IDs.
+
+Acceptance rereads the reviewed merge activation, the registry publications,
+the exact ordinary Quality attempts and the required main contexts. The Issue
+close guard uses the same readback.

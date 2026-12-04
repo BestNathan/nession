@@ -580,6 +580,67 @@ test('a registry health record advances only the observed active transition', as
   assert.throws(()=>registryHealthRecord(registry,{...proof,health:{...health,executed:26}}),/incomplete/);
 });
 
+test('SC-08 stays Pending when the hosted lifecycle has no authenticated readback', async () => {
+  const {qualifyQualityLifecycleResult}=await import('../acceptance-quality-lifecycle.mjs');
+  const raw={issue:4921,stage:'post-merge',target_ref:'1'.repeat(40),criteria:[
+    {criterion:'SC-05',result:'Pass'}, {criterion:'SC-08',result:'Pass',evidence:[{type:'file',value:'README'}]},
+  ]};
+  const missing=await qualifyQualityLifecycleResult(raw,async()=>{throw Error('no hosted recovery');});
+  assert.equal(missing.criteria[0],raw.criteria[0]);
+  assert.equal(missing.criteria[1].result,'Pending');
+  assert.match(missing.criteria[1].summary,/no hosted recovery/);
+  const proof=['activate','recover','rollback'].map((operation,index)=>({
+    operation,publication:{run:String(index+1),attempt:'1',commit:String(index+1).repeat(40)},
+    health:{run:index+10,attempt:1},
+  }));
+  const pass=await qualifyQualityLifecycleResult(raw,async()=>proof);
+  assert.equal(pass.criteria[1].result,'Pass');
+  assert.match(pass.criteria[1].evidence[2].value,/rollback.*run 3/);
+  const pending={...raw,criteria:[{criterion:'SC-08',result:'Pending'}]};
+  assert.equal((await qualifyQualityLifecycleResult(pending,async()=>proof)).criteria[0].result,'Pass');
+  const fail={...raw,criteria:[{criterion:'SC-08',result:'Fail'}]};
+  assert.equal(await qualifyQualityLifecycleResult(fail,()=>assert.fail('must not override failure')),fail);
+});
+
+test('SC-08 requires each transition and health source in the accepted histories', async () => {
+  const {readQualityLifecycle}=await import('../acceptance-quality-lifecycle.mjs');
+  const target='a'.repeat(40);
+  const operations=['recover','rollback'];
+  const observations=operations.map(operation=>({publication:{expected:{operation}}}));
+  const file={type:'file',encoding:'base64'};
+  const encode=manifest=>{
+    const bytes=Buffer.from(JSON.stringify({issue:4921,schemaVersion:1,observations,...manifest}));
+    return {...file,size:bytes.length,content:bytes.toString('base64')};
+  };
+  const read=async path=>{
+    if (path.endsWith('/branches/main')) return {protected:true,protection:{required_status_checks:{checks:
+      ['rust-check','web-check','nession/convergence-qualification'].map(context=>({context,app_id:15368}))}}};
+    if (path.includes('/contents/')) {
+      assert.ok(path.endsWith('?ref='+target));
+      return encode({});
+    }
+    const from=path.split('/compare/')[1].split('...')[0];
+    return {merge_base_commit:{sha:from}};
+  };
+  const observe=async ({publication})=>{
+    const operation=publication.expected.operation;
+    const index=operations.indexOf(operation);
+    return {head:String(index+4).repeat(40),
+      publication:{operation,commit:String(index+1).repeat(40),publishedAt:'2026-12-04T00:0'+index+':00Z'},
+      health:{selected:21,executed:21}};
+  };
+  const activate=({activation})=>({activePolicy:activation,review:{run:17,attempt:1},
+    health:{run:18,attempt:1}});
+  const result=await readQualityLifecycle(target,read,observe,activate);
+  assert.deepEqual(result.map(({operation})=>operation),['activate',...operations]);
+  const incomplete=path=>path.includes('/contents/') ? encode({observations:observations.slice(0,1)}) : read(path);
+  await assert.rejects(readQualityLifecycle(target,incomplete,()=>assert.fail('invalid manifest'),activate),/rollback/);
+  const foreign=path=>path.includes('/compare/'+ '1'.repeat(40)+'...') ? {merge_base_commit:{sha:target}} : read(path);
+  await assert.rejects(readQualityLifecycle(target,foreign,observe,activate),/different registry histories/);
+  const unprotected=path=>path.endsWith('/branches/main') ? {protected:false} : read(path);
+  await assert.rejects(readQualityLifecycle(target,unprotected,observe,activate),/unprotected/);
+});
+
 test('independent planner exercise recomputes the plan and rejects missing outputs or dropped obligations', async t => {
   const {verifyPlannerExercise} = await import('./quality-plan-qualification.mjs');
   const {plan,commit,write,source} = fixture(t);

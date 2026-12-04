@@ -13,6 +13,7 @@ import {
   parseSuccessCriteria,
 } from './requirement-acceptance.mjs';
 import { planStage, validateAcceptancePlan, canonicalAcceptanceStage } from './acceptance-plan.mjs';
+import {verifyQualityLifecycleClosure} from './acceptance-quality-lifecycle.mjs';
 import {collectPrRequiredQualityAsync, validPrRequiredQualityReceipt}
   from './acceptance-pr-web-quality-receipt.mjs';
 import { parseCommand } from './github-comment-command.mjs';
@@ -1059,6 +1060,11 @@ export async function assessNativeCompletedIssueSource(repository, number, token
   const decision = decideIssueClosure({...issue,state:'open'},prs);
   if (decision.action !== 'close')
     return {qualified:false,reason:'canonical Issue lifecycle: '+decision.reason};
+  try {
+    await verifyQualityLifecycleClosure(issue,path=>request(path,{token}));
+  } catch (error) {
+    return {qualified:false,reason:'Quality policy lifecycle: '+error.message};
+  }
   const qualified = await qualifyIssuePrSourceForClosure(issue,prs,
     qualityReader ?? (sha => collectPrRequiredQualityAsync(sha,
       path => request(path, {token}))),
@@ -1118,6 +1124,11 @@ async function reconcileIssue(repository, number, token, { includePr = null,
   const manualReopened = await humanReopened(repository, number, token, request);
   const decision = decideIssueClosure(issue, prs, { manualReopened });
   if (decision.action !== 'close') return { ...decision, prs: prs.map(pr => pr.number) };
+  try {
+    await verifyQualityLifecycleClosure(issue,path=>request(path,{token}));
+  } catch (error) {
+    return {action:'pending',reason:'Quality policy lifecycle: '+error.message,prs:prs.map(pr=>pr.number)};
+  }
   const qualified = await qualifyIssuePrSourceForClosure(issue, prs,
     qualityReader ?? (head => collectPrRequiredQualityAsync(head,
       path => request(path, {token}))),
