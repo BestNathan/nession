@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {changedPaths,digest,planFromTree,repositoryGit} from '../../gates/lib/impact.mjs';
-import {comparePolicies,loadQualityPolicy,inlineObligations,qualifyPlans,workflow} from './quality-impact.mjs';
+import {changedPolicyDefinitions,comparePolicies,loadQualityPolicy,inlineObligations,qualifyPlans,workflow} from './quality-impact.mjs';
 import {approvedGroupSteps,scheduleGateJobs} from './quality-execution.mjs';
 import {qualityProfiles} from './quality-scope.mjs';
 import {producerScope,qualityFlags} from './quality-producers.mjs';
@@ -35,8 +35,12 @@ export function planFromRevisions({policyRoot,sourceRoot,policySha,base,head,rep
   const target = loadQualityPolicy(sourceRoot,head);
   const comparison = comparePolicies(original,target);
   assert.deepEqual(comparison.blockers,[],'incompatible policy migration: '+JSON.stringify(comparison.blockers));
+  // An exact candidate exercise runs the candidate policy against its own
+  // commit. Classify changed definitions against the exercise base in that case.
+  const definitionPolicy = event === 'pull_request' && policySha === head ? base : policySha;
+  const definitions = changedPolicyDefinitions(paths,{policyRoot,policySha:definitionPolicy,sourceRoot,head});
   const planFor = (root,sha,policy) => {
-    const ids = policy.gates.filter(g=>paths.includes('gates/checks/'+g.id+'.sh')).map(g=>g.id);
+    const ids = policy.gates.filter(g=>definitions.has('gates/checks/'+g.id+'.sh')).map(g=>g.id);
     return planFromTree({policyRoot:root,policySha:sha,sourceRoot,repo,context:event,
       base,head,suites:qualityProfiles,ids});
   };
@@ -45,7 +49,7 @@ export function planFromRevisions({policyRoot,sourceRoot,policySha,base,head,rep
   const allIds = sorted([...baseline.decisions,...candidate.decisions].map(d=>d.id));
   // A change to the dispatch implementation qualifies every candidate. It
   // cannot make a narrower catalog authoritative before protected activation.
-  if (paths.includes(workflow)) {
+  if (definitions.has(workflow)) {
     comparison.changes.push(...allIds.map(id=>({id,reason:'quality-dispatch-change'})));
   }
   const {selectedIds,groups} = qualifyPlans(baseline,candidate,comparison,target);

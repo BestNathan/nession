@@ -23,6 +23,10 @@ on:
         description: Exact Git source on which to exercise the isolated candidate planner
         type: string
         required: false
+      execute_gates:
+        description: Execute all selected Gates for the optional planner exercise
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -31,6 +35,10 @@ jobs:
   inspect:
     if: github.ref == 'refs/heads/main' && github.ref_protected
     runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.exercise.outputs.matrix }}
+      has_gates: ${{ steps.exercise.outputs.has_gates }}
+      digest: ${{ steps.exercise.outputs.digest }}
     steps:
       - name: Validate immutable revisions
         env:
@@ -39,11 +47,12 @@ jobs:
           CANDIDATE: ${{ inputs.candidate }}
           EXERCISE_BASE: ${{ inputs.exercise_base }}
           EXERCISE_SOURCE: ${{ inputs.exercise_source }}
+          EXECUTE_GATES: ${{ inputs.execute_gates }}
         run: |
           set -euo pipefail
           [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ && "$BASELINE" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ -z "$REGISTRY_BOOTSTRAP" || "$REGISTRY_BOOTSTRAP" =~ ^[0-9a-f]{40}$ ]]
-          if [[ -n "${EXERCISE_BASE}${EXERCISE_SOURCE}" ]]; then
+          if [[ -n "${EXERCISE_BASE}${EXERCISE_SOURCE}" || "$EXECUTE_GATES" == true ]]; then
             [[ "$EXERCISE_BASE" =~ ^[0-9a-f]{40}$ && "$EXERCISE_SOURCE" =~ ^[0-9a-f]{40}$ ]]
           fi
       - name: Checkout protected inspection code
@@ -71,12 +80,9 @@ jobs:
         run: |
           set -euo pipefail
           test -z "$EXPLICIT_BASELINE"
-          branch="$(gh api "repos/$GITHUB_REPOSITORY/branches/quality-policy-state")"
-          registry="$(jq -er 'select(.protected == true) | .commit.sha' <<< "$branch")"
-          [[ "$registry" =~ ^[0-9a-f]{40}$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/branches/quality-policy-state" > "$RUNNER_TEMP/quality-registry-branch.json"
           git -C objects fetch --no-tags origin refs/heads/quality-policy-state:refs/heads/quality-policy-state
-          test "$(git -C objects rev-parse refs/heads/quality-policy-state)" = "$registry"
-          node control/scripts/ci/quality-policy-registry.mjs objects "$REGISTRY_BOOTSTRAP" "$registry" > "$RUNNER_TEMP/quality-registry.json"
+          node control/scripts/ci/quality-policy-registry.mjs read-protected objects "$REGISTRY_BOOTSTRAP" "$RUNNER_TEMP/quality-registry-branch.json" > "$RUNNER_TEMP/quality-registry.json"
       - name: Inspect policy components and obligations
         env:
           BASELINE: ${{ inputs.baseline || github.sha }}
@@ -137,11 +143,13 @@ jobs:
           EXERCISE_SOURCE: ${{ inputs.exercise_source }}
         run: control/scripts/ci/quality-lightweight.sh qualify-plan "$RUNNER_TEMP/candidate-planner.json"
       - name: Authenticate observed planner outputs
+        id: exercise
         if: inputs.exercise_source != ''
         env:
           CANDIDATE: ${{ inputs.candidate }}
           EXERCISE_BASE: ${{ inputs.exercise_base }}
           EXERCISE_SOURCE: ${{ inputs.exercise_source }}
+          EXECUTE_GATES: ${{ inputs.execute_gates }}
         run: |
           node control/scripts/ci/quality-plan-qualification.mjs objects "$RUNNER_TEMP/quality-preflight.json" \
             "$RUNNER_TEMP/candidate-planner.json" "$RUNNER_TEMP/quality-planner-qualification.json"
@@ -152,3 +160,69 @@ jobs:
           name: quality-planner-qualification-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/quality-planner-qualification.json
           if-no-files-found: error
+
+  workload:
+    needs: inspect
+    if: inputs.execute_gates && needs.inspect.outputs.has_gates == 'true'
+    name: ${{ format('Qualify Gate {0}{1} [{2}]', matrix.kind == 'group' && 'group ' || '', matrix.id, needs.inspect.outputs.digest) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    env:
+      REQUIRED_CAPABILITIES: ${{ join(matrix.requires, ' ') }}
+      PLANNED_GATES: ${{ join(matrix.ids, ' ') }}
+      EXERCISE_SOURCE: ${{ inputs.exercise_source }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.inspect.outputs.matrix || '{"include":[]}') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.exercise_source }}
+          path: objects
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify source and protected runner
+        run: |
+          set -euo pipefail
+          test "$(git -C control rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git -C objects rev-parse HEAD)" = "$EXERCISE_SOURCE"
+      - uses: actions/setup-node@v4
+        if: contains(matrix.requires, 'node') || contains(matrix.requires, 'npm') || contains(matrix.requires, 'web-deps') || contains(matrix.requires, 'e2e-deps') || contains(matrix.requires, 'browser')
+        with:
+          node-version: '24'
+      - name: Install the protected Rust toolchain
+        if: contains(matrix.requires, 'cargo') || contains(matrix.requires, 'clippy') || contains(matrix.requires, 'rustfmt') || contains(matrix.requires, 'cargo-llvm-cov')
+        working-directory: control
+        env:
+          COVERAGE: ${{ contains(matrix.requires, 'cargo-llvm-cov') }}
+        run: |
+          set -euo pipefail
+          version="$(sed -n 's/^channel = "\([0-9.]*\)"$/\1/p' rust-toolchain.toml)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          components=rustfmt,clippy
+          if [[ "$COVERAGE" == true ]]; then components+=,llvm-tools-preview; fi
+          rustup toolchain install "$version" --profile minimal --component "$components"
+      - name: Install Cargo coverage tool
+        if: contains(matrix.requires, 'cargo-llvm-cov')
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+          fallback: none
+      - name: Install Chromium from the protected lockfile
+        if: contains(matrix.requires, 'browser')
+        working-directory: control/e2e
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts --no-audit --no-fund
+          PLAYWRIGHT_BROWSERS_PATH="$RUNNER_TEMP/quality-browsers" ./node_modules/.bin/playwright install chromium
+      - name: Prepare isolated workload image
+        run: control/scripts/ci/quality-lightweight.sh prepare-workload
+      - name: Execute planned Gates
+        run: control/scripts/ci/quality-lightweight.sh qualify-workload

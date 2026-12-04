@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The host runs only this protected script. Each Gate gets a new unprivileged
-# container, a private writable checkout of the pinned source, and no host
-# command files, token, socket, writable cache or network.
+# The host runs only this protected script. Each invocation creates an
+# unprivileged container and a private checkout of the pinned source.
+# Candidate code does not receive host command files, tokens or sockets.
 set -euo pipefail
 image_file="${RUNNER_TEMP:?}/quality-lightweight-image"
 sandbox() {
@@ -9,12 +9,29 @@ sandbox() {
     --user 65534:65534 --pids-limit 1024 --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=3g "$@"
 }
 case "${1:-}" in
-  prepare)
+  prepare|prepare-workload)
     packages='git ca-certificates diffutils findutils grep sed gawk tar gzip'
+    tmux_workload=false
     for cap in ${REQUIRED_CAPABILITIES:?}; do
       case "$cap" in
         curl|jq|python3) packages+=" $cap" ;;
         bash|git|linux|node|npm) ;;
+        cargo|clippy|rustfmt|cargo-llvm-cov)
+          [[ "$1" == prepare-workload ]] || exit 2
+          packages+=' build-essential pkg-config libssl-dev clang cmake'
+          ;;
+        tmux)
+          [[ "$1" == prepare-workload ]] || exit 2
+          packages+=' tmux'
+          tmux_workload=true
+          ;;
+        web-deps|e2e-deps)
+          [[ "$1" == prepare-workload ]] || exit 2
+          ;;
+        browser)
+          [[ "$1" == prepare-workload ]] || exit 2
+          packages+=' libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libnspr4 libnss3 libx11-6 libx11-xcb1 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2 fonts-liberation'
+          ;;
         *) echo "unsupported lightweight capability: $cap" >&2; exit 2 ;;
       esac
     done
@@ -22,10 +39,16 @@ case "${1:-}" in
     # The builder has an empty context and sees no candidate files.
     context="$(mktemp -d "$RUNNER_TEMP/quality-image.XXXXXX")"
     trap 'rmdir "$context"' EXIT
-    docker build --quiet --iidfile "$image_file" --build-arg "PACKAGES=$packages" -f - "$context" <<'DOCKERFILE'
+    docker build --quiet --iidfile "$image_file" --build-arg "PACKAGES=$packages" \
+      --build-arg "TMUX_WORKLOAD=$tmux_workload" -f - "$context" <<'DOCKERFILE'
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 ARG PACKAGES
+ARG TMUX_WORKLOAD
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $PACKAGES && rm -rf /var/lib/apt/lists/*
+# tmux and the Agent both resolve the account shell with SHELL absent.
+RUN if [ "$TMUX_WORKLOAD" = true ]; then usermod --home /work/home --shell /bin/bash nobody; fi
+# Seed anonymous workload volumes with the unprivileged user's ownership.
+RUN install -d -o 65534 -g 65534 -m 0700 /work && install -o 65534 -g 65534 -m 0600 /dev/null /work/.volume-owner
 DOCKERFILE
     ;;
   execute)
@@ -110,5 +133,139 @@ DOCKERFILE
     test "$(wc -c < "$capture/observation.json")" -le 4194304
     mv "$capture/observation.json" "${2:?observation output required}"
     ;;
-  *) echo 'usage: quality-lightweight.sh prepare | execute GATE_ID | qualify-plan OUTPUT' >&2; exit 2 ;;
+  qualify-workload)
+    [[ "${EXERCISE_SOURCE:?}" =~ ^[a-f0-9]{40}$ && "${GITHUB_SHA:?}" =~ ^[a-f0-9]{40}$ ]]
+    read -r -a gates <<< "${PLANNED_GATES:?}"
+    for gate in "${gates[@]}"; do [[ "$gate" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]; done
+    for file in gates/run gates/lib/common.sh; do
+      trusted="$(git -C control ls-tree "$GITHUB_SHA" -- "$file")"
+      source="$(git -C objects ls-tree "$EXERCISE_SOURCE" -- "$file")"
+      if [[ "$trusted" != '100755 blob '* || "$trusted" != "$source" ]]; then
+        echo "untrusted Gate runner file: $file" >&2
+        exit 2
+      fi
+    done
+    runner_blob="$(git -C control rev-parse "$GITHUB_SHA:gates/run")"
+    common_blob="$(git -C control rev-parse "$GITHUB_SHA:gates/lib/common.sh")"
+    image="$(cat "${RUNNER_TEMP:?}/quality-lightweight-image")"
+    [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
+
+    job="$(mktemp -d "$RUNNER_TEMP/quality-workload.XXXXXX")"
+    container=''
+    trap 'if [[ -n "$container" ]]; then docker rm -fv "$container" >/dev/null; fi; rm -rf "$job"' EXIT
+    # Preserve the fetched upstream Git state for offline readers such as the
+    # GitOps Gates. Import only ref names and object IDs, never Git config.
+    git -C objects for-each-ref --format='update %(refname) %(objectname)' refs/remotes/origin/ > "$job/source-refs"
+    chmod 0444 "$job/source-refs"
+
+    mounts=()
+    network=none
+    case " ${REQUIRED_CAPABILITIES:?} " in
+      *' node '*|*' npm '*|*' web-deps '*|*' e2e-deps '*|*' browser '*)
+        node_prefix="$(cd "$(dirname "$(command -v node)")/.." && pwd -P)"
+        mounts+=(--mount "type=bind,source=$node_prefix,target=/opt/node,readonly")
+        ;;
+    esac
+    case " $REQUIRED_CAPABILITIES " in
+      *' cargo '*|*' clippy '*|*' rustfmt '*|*' cargo-llvm-cov '*)
+        rust_prefix="$(cd "$(dirname "$(cd control && rustup which cargo)")/.." && pwd -P)"
+        mounts+=(--mount "type=bind,source=$rust_prefix,target=/opt/rust,readonly")
+        network=bridge
+        ;;
+    esac
+    case " $REQUIRED_CAPABILITIES " in
+      *' cargo-llvm-cov '*)
+        coverage_tool="$(command -v cargo-llvm-cov)"
+        mounts+=(--mount "type=bind,source=$coverage_tool,target=/opt/bin/cargo-llvm-cov,readonly")
+        ;;
+    esac
+    case " $REQUIRED_CAPABILITIES " in
+      *' browser '*)
+        mounts+=(--mount "type=bind,source=$RUNNER_TEMP/quality-browsers,target=/opt/browsers,readonly")
+        ;;
+    esac
+    case " $REQUIRED_CAPABILITIES " in
+      *' web-deps '*|*' e2e-deps '*|*' browser '*) network=bridge ;;
+    esac
+
+    # Lifecycle tests leave orphaned children for PID 1 to reap.
+    container="$(docker create --init --name "${job##*/}" --entrypoint /bin/bash --read-only --network "$network" \
+      --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 --pids-limit 2048 \
+      --tmpfs /tmp:rw,exec,nosuid,nodev,mode=1777,size=2g \
+      --mount "type=bind,source=$GITHUB_WORKSPACE/objects/.git/objects,target=/objects,readonly" \
+      --mount "type=bind,source=$job/source-refs,target=/source-refs,readonly" \
+      --mount type=volume,target=/work "${mounts[@]}" \
+      "$image" -c 'exec sleep infinity')"
+    docker start "$container" >/dev/null
+
+    # Every Docker command runs without the runner's token, command files or home.
+    run() {
+      docker exec "$container" env -i HOME=/work/home CARGO_HOME=/work/cargo \
+        PATH=/opt/bin:/opt/node/bin:/opt/rust/bin:/usr/bin:/bin \
+        CI=true RUSTC_WRAPPER= PLAYWRIGHT_BROWSERS_PATH=/opt/browsers /bin/bash -ceuo pipefail "$@"
+    }
+
+    # Repository-controlled output never enters the Actions command channel.
+    result=0
+    run '
+      mkdir -p "$HOME"
+      git init -q /work/source
+      printf "/objects\n" > /work/source/.git/objects/info/alternates
+      cd /work/source
+      git -c core.hooksPath=/dev/null checkout -q --detach "$1"
+      test "$(git rev-parse HEAD)" = "$1"
+      git update-ref --stdin < /source-refs
+      git update-ref refs/remotes/origin/main "$2"
+      required=" $3 "
+      if [[ "$required" == *" cargo "* || "$required" == *" clippy "* ||
+            "$required" == *" rustfmt "* || "$required" == *" cargo-llvm-cov "* ]]; then
+        cargo fetch --locked
+      fi
+      npm_install() { npm ci --ignore-scripts --no-audit --no-fund --prefix "$1"; }
+      if [[ "$required" == *" web-deps "* ]]; then npm_install web; fi
+      if [[ "$required" == *" e2e-deps "* || "$required" == *" browser "* ]]; then npm_install e2e; fi
+    ' bash "$EXERCISE_SOURCE" "$GITHUB_SHA" "$REQUIRED_CAPABILITIES" >"$job/prepare.log" 2>&1 || result=$?
+    if [[ "$network" == bridge ]]; then docker network disconnect bridge "$container"; fi
+    if ((result == 0)); then
+      run '
+        cd /work/source
+        test "$(git rev-parse HEAD)" = "$1"
+        required="$2"
+        runner_blob="$3"
+        common_blob="$4"
+        shift 4
+        export CARGO_NET_OFFLINE=true
+        for cap in $required; do
+          case "$cap" in
+            bash|cargo|cargo-llvm-cov|curl|git|jq|node|npm|python3|rustfmt) command -v "$cap" >/dev/null ;;
+            tmux)
+              command -v tmux >/dev/null
+              test "$(getent passwd "$(id -u)" | cut -d: -f7)" = /bin/bash
+              ;;
+            clippy) cargo clippy --version ;;
+            web-deps) test -d web/node_modules ;;
+            e2e-deps) test -d e2e/node_modules ;;
+            browser) (cd e2e && node -e "require(\"node:fs\").accessSync(require(\"playwright\").chromium.executablePath(),1)") ;;
+            linux) test "$(uname -s)" = Linux ;;
+            *) exit 2 ;;
+          esac
+        done
+        for gate in "$@"; do
+          git -c core.fsmonitor=false diff --quiet HEAD --
+          test ! -L gates/run && test ! -L gates/lib/common.sh
+          test "$(git hash-object --no-filters gates/run)" = "$runner_blob"
+          test "$(git hash-object --no-filters gates/lib/common.sh)" = "$common_blob"
+          ./gates/run "$gate"
+        done
+      ' bash "$EXERCISE_SOURCE" "$REQUIRED_CAPABILITIES" "$runner_blob" "$common_blob" "${gates[@]}" >"$job/execute.log" 2>&1 || result=$?
+    fi
+    marker="$(openssl rand -hex 24)"
+    printf '::stop-commands::%s\n' "$marker"
+    for log in "$job/prepare.log" "$job/execute.log"; do
+      if [[ -f "$log" ]]; then tail -c 65536 "$log"; fi
+    done
+    printf '\n::%s::\n' "$marker"
+    exit "$result"
+    ;;
+  *) echo 'usage: quality-lightweight.sh prepare | prepare-workload | execute GATE_ID | qualify-plan OUTPUT | qualify-workload' >&2; exit 2 ;;
 esac

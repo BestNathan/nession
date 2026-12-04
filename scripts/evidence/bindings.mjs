@@ -14,6 +14,31 @@ const POST = Object.freeze(['post-merge']);
 const PR = Object.freeze(['pr']);
 const STAGING_OR_POST = Object.freeze(['staging', 'post-merge']);
 
+// Exact event sources reviewed for historical atomic Quality attempts. GitHub
+// stops returning their live pull_requests associations after a head advance or
+// merge. The reader still authenticates the merge lineage and the original
+// producer, policy, plan and attempt before accepting these locators.
+export const HISTORICAL_QUALITY_PR_SOURCES = Object.freeze([
+  Object.freeze({
+    repo:'BestNathan/nession', target:'staging', prNumber:4966, runId:47314478462, attempt:1,
+    head:'596caf8415ac0d3595c2c7abac9ed9fbdbc87399', base:'887d47f09052742b44b16de6fa8f748988ca7718',
+    policySha:'cbe5ba988325a6f2d1a4e3ba6166f0b422f313b8',
+    digest:'f6c4b1e5bf15c07302eafbd8ae010416e5a4934b93ae4f4737ecea1623a46f1e',
+  }),
+  Object.freeze({
+    repo:'BestNathan/nession', target:'staging', prNumber:4980, runId:47319949273, attempt:1,
+    head:'82cd194522ee4141ff1c1a3bf0393aa34b22592c', base:'b64201ae2c35d727e0b1746717595ab217bbe80d',
+    policySha:'d0faa51499c7119fd20351e1e0f5bdfde25d40ba',
+    digest:'4b7bff0dd15f26d2cb567dd1ddf1d778919a588f2e0edabcf7fed9e8405452aa',
+  }),
+  Object.freeze({
+    repo:'BestNathan/nession', target:'staging', prNumber:4980, runId:47327743750, attempt:1,
+    head:'767ede0cfb59d6381d22a0ac6796d817690054e4', base:'85efab5fb93de2ccd47777924eb49d11a9771f0a',
+    policySha:'799fe91e16d938e766e31353eb0133ac3cc6e149',
+    digest:'f71203813c30f7d9012e3f941dfd8b81c15d0debb17be0b928ac661e89a45c51',
+  }),
+]);
+
 function binding(spec) {
   return Object.freeze({
     ...spec,
@@ -29,6 +54,56 @@ function issueBinding(spec) {
 }
 
 export const SOURCE_BINDINGS = Object.freeze([
+  issueBinding({
+    id: 'cloudflare-staging-plan-4868', family: 'ci.actions', provider: 'ci.actions',
+    owner: 'scripts/evidence/workflow-job.mjs', stages: POST, issues: [4868],
+    codec: 'workflow-job', field: 'verified_cloudflare_staging_plan_job',
+    anchor_sha: 'fd82cc9e57fd5a31175d89afa3e9b49ef651a277',
+    observation: {
+      repository: 'BestNathan/nession', runId: 46888784925, attempt: 1, jobId: 143487093984,
+      event: 'push', workflowPath: '.github/workflows/deploy-configure-site.yml',
+      headSha: 'fd82cc9e57fd5a31175d89afa3e9b49ef651a277', jobName: 'public-plan',
+      requiredSteps: [
+        'Install verified cf toolchain from immutable public OCI digest',
+        'Read-only Cloudflare plan for approved public MCP sites only',
+        'Read-only Cloudflare SSL and ruleset readback (protected public site)',
+      ],
+    },
+  }),
+  issueBinding({
+    id: 'cloudflare-production-plan-4868', family: 'ci.actions', provider: 'ci.actions',
+    owner: 'scripts/evidence/workflow-job.mjs', stages: POST, issues: [4868],
+    codec: 'workflow-job', field: 'verified_cloudflare_production_plan_job',
+    anchor_sha: 'fd82cc9e57fd5a31175d89afa3e9b49ef651a277',
+    observation: {
+      repository: 'BestNathan/nession', runId: 46890643845, attempt: 1, jobId: 143493721638,
+      event: 'workflow_dispatch', workflowPath: '.github/workflows/deploy-configure-site.yml',
+      headSha: 'fd82cc9e57fd5a31175d89afa3e9b49ef651a277', jobName: 'public-plan',
+      requiredSteps: [
+        'Install verified cf toolchain from immutable public OCI digest',
+        'Read-only Cloudflare plan for approved public MCP sites only',
+        'Read-only Cloudflare SSL and ruleset readback (protected public site)',
+      ],
+    },
+  }),
+  issueBinding({
+    id: 'cloudflare-bootstrap-inventory-4868', family: 'ci.actions', provider: 'ci.actions',
+    owner: 'scripts/evidence/workflow-job.mjs', stages: POST, issues: [4868],
+    codec: 'workflow-job', field: 'verified_cloudflare_bootstrap_inventory_job',
+    anchor_sha: 'fd82cc9e57fd5a31175d89afa3e9b49ef651a277',
+    observation: {
+      repository: 'BestNathan/nitops', runId: 46890698666, attempt: 1, jobId: 143493704186,
+      event: 'workflow_dispatch', workflowPath: '.github/workflows/seal-cert-manager-cloudflare.yml',
+      headSha: '512dadedad9745b5e439ab54bd6f79e0eac0806d',
+      jobName: 'Offline seal and sanitized DNS inventory',
+      requiredSteps: [
+        'Install verified public immutable cf toolchain (no secrets)',
+        'Verify native cf inventory commands offline',
+        'Write sanitized DNS inventory and validate artifacts',
+      ],
+    },
+  }),
+
   issueBinding({
     id: 'quality-attempt-4927', family: 'artifact.provenance', provider: 'artifact.provenance',
     owner: 'scripts/evidence/quality-history.mjs', stages: POST, issues: [4921],

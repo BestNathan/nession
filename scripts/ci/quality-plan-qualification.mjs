@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { digest, repositoryGit } from '../../gates/lib/impact.mjs';
 import { planFromRevisions } from './quality-plan.mjs';
 import { qualityJobOutputs } from './quality-plan-outputs.mjs';
+import { completedStep,only,successfulJob } from '../evidence/quality-attempt.mjs';
 
 export function verifyPlannerExercise(observed, reference, outputs, baseline) {
   const expectedOutputs = qualityJobOutputs(observed);
@@ -62,6 +63,63 @@ function readOutputs(contents) {
   return output;
 }
 
+const qualificationWorkflow = '.github/workflows/ci-quality-policy-preflight.yml';
+const jobPrefix = 'Qualify Gate ';
+const gateName = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+
+export function verifyQualificationJobs(record, run, jobs) {
+  const {qualificationDigest,...payload} = record;
+  assert.equal(qualificationDigest,digest(payload),'unsealed planner qualification');
+  assert.equal(payload.schemaVersion,1);
+  assert.equal(payload.kind,'quality-planner-qualification');
+  assert.equal(payload.workloadRequested,true,'no hosted Gate operation was requested');
+  assert.equal(payload.repository,'BestNathan/nession');
+  assert.equal(run.repository?.full_name,payload.repository);
+  assert.equal(run.head_repository?.full_name,payload.repository);
+  assert.equal(run.path,qualificationWorkflow);
+  assert.equal(run.head_branch,'main');
+  assert.equal(run.event,'workflow_dispatch');
+  assert.equal(run.status,'completed');
+  assert.equal(run.conclusion,'success');
+  assert.equal(run.head_sha,payload.control,'foreign control revision');
+  assert.equal(String(run.id),payload.runId);
+  assert.equal(String(run.run_attempt),payload.attempt);
+
+  const inspect = only(jobs.filter(job=>job.name==='inspect'),'qualification inspection job');
+  successfulJob(inspect,run);
+  completedStep(inspect,'Authenticate observed planner outputs');
+  completedStep(inspect,'Preserve authenticated planner exercise');
+
+  const matrix = payload.matrix.include;
+  const selected = matrix.flatMap(entry=>entry.ids).sort();
+  assert.equal(selected.length,payload.selected);
+  assert.equal(new Set(selected).size,selected.length,'duplicate planned Gate');
+  assert.deepEqual(selected,[...payload.selectedIds].sort(),'execution matrix differs from selected Gates');
+  const expected = new Map();
+  for (const entry of matrix) {
+    assert.match(entry.id,gateName);
+    assert.ok(['gate','group'].includes(entry.kind),'unknown qualification job kind');
+    assert.ok(entry.ids.length && entry.ids.every(id=>gateName.test(id)));
+    assert.equal(entry.runsOn,'ubuntu-24.04','unsupported isolated workload runner');
+    if (entry.kind==='gate') assert.deepEqual(entry.ids,[entry.id]);
+    const name = jobPrefix+(entry.kind==='group'?'group ':'')+entry.id+' ['+qualificationDigest+']';
+    assert.ok(!expected.has(name),'duplicate expected job');
+    expected.set(name,entry);
+  }
+  const observed = jobs.filter(job=>job.name.startsWith(jobPrefix));
+  assert.deepEqual(observed.map(job=>job.name).sort(),[...expected.keys()].sort(),'qualification Gate jobs differ from plan');
+  assert.equal(new Set(jobs.map(job=>job.id)).size,jobs.length,'duplicate qualification job ID');
+  for (const job of observed) {
+    successfulJob(job,run);
+    assert.ok(job.labels?.includes(expected.get(job.name).runsOn),'wrong qualification runner');
+    completedStep(job,'Verify source and protected runner');
+    completedStep(job,'Execute planned Gates');
+  }
+  const inlineRequired = payload.inline.filter(item=>item.decision==='required').map(item=>item.id);
+  return {run:run.id,attempt:run.run_attempt,control:payload.control,source:payload.source,
+    qualificationDigest,executedIds:selected,jobs:observed.map(job=>job.id).sort((a,b)=>a-b),inlineRequired};
+}
+
 function qualify([root, preflightPath, observationPath, outputPath]) {
   const env = process.env;
   const report = JSON.parse(fs.readFileSync(preflightPath,'utf8'));
@@ -80,8 +138,19 @@ function qualify([root, preflightPath, observationPath, outputPath]) {
   const record = {schemaVersion:1,kind:'quality-planner-qualification',repository:inputs.repo,
     runId:inputs.runId,attempt:inputs.attempt,control:env.GITHUB_SHA,active:report.baseline.revision,
     candidate:report.candidate.revision,manifest:report.candidate.manifestDigest,base:inputs.base,
-    source:inputs.head,registryCommit:report.registryCommit ?? null,...integrity};
-  fs.writeFileSync(outputPath,JSON.stringify({...record,qualificationDigest:digest(record)})+'\n');
+    source:inputs.head,registryCommit:report.registryCommit ?? null,...integrity,
+    workloadRequested:env.EXECUTE_GATES==='true',selectedIds:reference.selectedIds,matrix:reference.matrix,
+    inline:reference.inline};
+  if (record.workloadRequested) {
+    assert.ok(reference.matrix.include.every(entry=>entry.runsOn==='ubuntu-24.04'),
+      'unsupported isolated workload runner');
+  }
+  const qualificationDigest = digest(record);
+  fs.writeFileSync(outputPath,JSON.stringify({...record,qualificationDigest})+'\n');
+  if (env.GITHUB_OUTPUT && record.workloadRequested) {
+    fs.appendFileSync(env.GITHUB_OUTPUT,'matrix='+JSON.stringify(record.matrix)+'\n'+
+      'has_gates='+String(record.selected>0)+'\ndigest='+qualificationDigest+'\n');
+  }
   console.log('Authenticated candidate planner contract for '+integrity.selected+' planned Gates');
 }
 

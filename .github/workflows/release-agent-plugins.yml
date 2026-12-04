@@ -41,6 +41,14 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$SOURCE" == "$GITHUB_SHA" ]]
+          if [[ ! -f gates/checks/agent-plugin-package.sh ]]; then
+            if [[ -e scripts/agent-plugins || -e plugins/product/nession ]]; then
+              printf '%s\n' 'Product plugin source requires the package Gate' >&2
+              exit 1
+            fi
+            echo 'required=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [[ -z "$BASE" || "$BASE" == 0000000000000000000000000000000000000000 ]]; then
             echo 'required=true' >> "$GITHUB_OUTPUT"
           else

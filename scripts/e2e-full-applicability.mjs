@@ -151,7 +151,8 @@ function isTooling(file) {
 export function categorizeChangedPath(file) {
   if (typeof file !== 'string' || !file || /[\r\n]/.test(file)) return 'unknown';
   // Documentation is tooling wherever it lives (web/AGENTS.md, e2e/README.md).
-  if (file.endsWith('.md')) return 'tooling';
+  if (file.endsWith('.md') || file.startsWith('plugins/product/nession/') ||
+      file === 'crates/nession-claude-code/examples/export_product_skills.rs') return 'tooling';
   if (isE2ERunner(file)) return 'e2e-runner';
   if (isE2EFixtureCatalog(file)) return 'e2e-fixture-catalog';
   if (isRuntime(file)) return 'app-runtime';
@@ -251,6 +252,8 @@ export function notRequiredLogReceipt({ runId, runAttempt, classification }) {
 
 function selfTest() {
   const tooling = [
+    'plugins/product/nession/metadata.json',
+    'crates/nession-claude-code/examples/export_product_skills.rs',
     'docs/design/notes.md',
     'README.md',
     '.github/workflows/acceptance-orchestrator.yml',

@@ -1,6 +1,7 @@
 // Authenticated GitHub source, job and step observations for atomic Quality attempts.
 import assert from 'node:assert/strict';
 import {producerFiles,workflow} from '../ci/quality-impact.mjs';
+import {HISTORICAL_QUALITY_PR_SOURCES} from './bindings.mjs';
 import {readAttemptJobs} from './reader.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
@@ -59,17 +60,10 @@ function all(values, use) {
   return values.some(value => typeof value?.then === 'function') ? Promise.all(values).then(use) : use(values);
 }
 
-// Compare the regular blob AND Git mode. The Contents API dereferences some
-// symlinks. Walk only the specific directories needed by the producer files.
-export function authenticatePolicy(expected, workflowShas, read) {
-  const {repo, head, policySha} = expected;
-  assert.match(repo, /^[A-Za-z0-9-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/);
-  const sources = Array.isArray(workflowShas) ? workflowShas : [workflowShas];
-  assert.ok(sources.length);
-  for (const revision of [head,policySha,...sources]) assert.match(revision,sha);
+export function qualityProducerObjectLookup(read) {
   const trees = new Map();
   function lookup(revision, parts) {
-    if (!trees.has(revision)) trees.set(revision,read(repo,'git/trees/'+revision));
+    if (!trees.has(revision)) trees.set(revision,read('git/trees/'+revision));
     return then(trees.get(revision), tree => {
       assert.equal(tree.truncated,false,'incomplete producer tree');
       const [name,...remaining] = parts;
@@ -84,13 +78,52 @@ export function authenticatePolicy(expected, workflowShas, read) {
       return entry.mode + ' ' + entry.sha;
     });
   }
+  return lookup;
+}
+
+export function hasExactMergeBase(read, base, head) {
+  for (const revision of [base,head]) assert.match(revision,sha);
+  // GitHub includes file patches only on the first compare page.
+  return then(read('compare/'+base+'...'+head+'?per_page=1&page=2'), comparison =>
+    comparison.merge_base_commit?.sha===base);
+}
+
+// Compare the regular blob AND Git mode. The Contents API dereferences some
+// symlinks. Walk only the specific directories needed by the producer files.
+export function authenticatePolicy(expected, workflowShas, read, approveWorkflow) {
+  const {repo, head, policySha} = expected;
+  assert.match(repo, /^[A-Za-z0-9-]+\/(?!\.{1,2}$)[A-Za-z0-9_.-]+$/);
+  const sources = Array.isArray(workflowShas) ? workflowShas : [workflowShas];
+  assert.ok(sources.length);
+  for (const revision of [head,policySha,...sources]) assert.match(revision,sha);
+  const lookup = qualityProducerObjectLookup(resource=>read(repo,resource));
   return then(read(repo,'compare/'+policySha+'...main?per_page=1'), comparison => {
     assert.equal(comparison.merge_base_commit?.sha,policySha,'unprotected policy revision');
     const checks = producerFiles.flatMap(file => {
       const parts = file.split('/');
       return (file === workflow ? sources : [head]).map(source =>
         all([lookup(policySha,parts),lookup(source,parts)], ([approved,actual]) => {
-          assert.equal(actual,approved,'unreviewed Quality producer '+file);
+          if (actual===approved) return;
+          const requireReview = () => {
+            if (file===workflow && approveWorkflow) {
+              return then(approveWorkflow({head,policySha,approved,actual}), allowed => {
+                assert.equal(allowed,true,'unreviewed Quality producer '+file);
+              });
+            }
+            assert.equal(actual,approved,'unreviewed Quality producer '+file);
+          };
+          // GitHub's PR mapping supplies [head, base]. An ancestor base has
+          // no independent changes to the merge tree, so its historical YAML
+          // cannot be the producer when head has the protected object.
+          if (file!==workflow || sources.length!==2 || sources[0]!==head || source!==sources[1] || source===head) {
+            return requireReview();
+          }
+          return then(lookup(head,parts), candidate => {
+            if (candidate!==approved) return requireReview();
+            return then(hasExactMergeBase(resource=>read(repo,resource),source,head), exact => {
+              if (!exact) return requireReview();
+            });
+          });
         }));
     });
     return all(checks, () => policySha);
@@ -109,6 +142,57 @@ export function workflowSources(run) {
   const pr = only((run.pull_requests ?? []).filter(pr => pr.head?.sha === run.head_sha),'PR source mapping');
   assert.match(pr.base.sha,sha);
   return [run.head_sha,pr.base.sha];
+}
+
+function readHistoricalPrSources(run, identity, get, reviewed) {
+  const repo = run.repository.full_name;
+  const source = only(reviewed.filter(entry=>entry.repo===repo && entry.runId===run.id &&
+    entry.attempt===run.run_attempt && entry.head===run.head_sha),'reviewed historical Quality source');
+  assert.equal(identity.policySha,source.policySha,'historical Quality policy pin differs');
+  assert.equal(identity.digest,source.digest,'historical Quality plan digest differs');
+  assert.equal(run.head_repository?.full_name,repo,'foreign historical Quality run');
+  assert.equal(run.status,'completed');
+  assert.equal(run.conclusion,'success');
+  assert.ok(positive(source.prNumber));
+  assert.ok(['main','staging'].includes(source.target));
+  assert.match(source.base,sha);
+
+  return then(get('pulls/'+source.prNumber), pr=>{
+    assert.equal(pr.number,source.prNumber);
+    assert.equal(pr.head?.repo?.full_name,repo);
+    assert.equal(pr.base?.repo?.full_name,repo);
+    assert.equal(pr.head.ref,run.head_branch,'historical PR branch differs');
+    assert.equal(pr.base.ref,source.target,'historical PR target differs');
+    const started = Date.parse(run.created_at);
+    assert.ok(Date.parse(pr.created_at)<=started && started<=Date.parse(pr.merged_at),
+      'historical Quality run is outside the PR lifetime');
+    for (const revision of [pr.head.sha,pr.base.sha,pr.merge_commit_sha]) assert.match(revision,sha);
+    const ancestor = (base,head)=>base===head || hasExactMergeBase(get,base,head);
+    return all([
+      get('git/commits/'+pr.merge_commit_sha),
+      get('commits/'+source.head+'/pulls?per_page=100'),
+      get('branches/'+source.target),
+      ancestor(source.head,pr.head.sha),
+      ancestor(source.base,pr.base.sha),
+    ], ([merge,associated,branch,headOnPr,baseOnTarget])=>{
+      assert.equal(merge.sha,pr.merge_commit_sha);
+      assert.deepEqual(merge.parents.map(parent=>parent.sha),[pr.base.sha,pr.head.sha],
+        'historical PR merge parents differ');
+      assert.ok(Array.isArray(associated) && associated.length<100 && associated.some(p=>
+        p.number===pr.number && p.merged_at===pr.merged_at && p.merge_commit_sha===merge.sha &&
+        p.head?.sha===pr.head.sha && p.base?.sha===pr.base.sha && p.base.ref===source.target &&
+        p.head.repo?.full_name===repo && p.base.repo?.full_name===repo),
+      'missing verified historical PR association');
+      assert.ok(headOnPr,'historical Quality head is outside the merged PR');
+      assert.ok(baseOnTarget,'historical event base is outside the merged target');
+      assert.equal(branch.name,source.target);
+      assert.equal(branch.protected,true,'historical PR target is unprotected');
+      return then(ancestor(merge.sha,branch.commit.sha), merged=>{
+        assert.ok(merged,'historical PR merge is outside the protected target');
+        return [source.head,source.base];
+      });
+    });
+  });
 }
 
 const verifiedJobLists = new WeakMap();
@@ -173,7 +257,7 @@ function requireLegacyPolicy(request,run) {
   return then(base, revision => inspect(revision,['scripts','ci','quality-plan.mjs']));
 }
 
-export function readQualityAttemptJobs(request,run,firstUrl) {
+export function readQualityAttemptJobs(request,run,firstUrl,reviewed=HISTORICAL_QUALITY_PR_SOURCES) {
   return then(readAttemptJobs(request,firstUrl), payload => {
     const identity = scopeIdentity(payload.jobs);
     if (!identity) return then(requireLegacyPolicy(request,run), () => payload);
@@ -181,8 +265,11 @@ export function readQualityAttemptJobs(request,run,firstUrl) {
     assert.equal(run.path,workflow);
     successfulJob(identity.scope,run);
     const expected = {repo,head:run.head_sha,policySha:identity.policySha};
-    return then(authenticatePolicy(expected, workflowSources(run), (repository,resource) =>
-      request('/repos/'+repository+'/'+resource)), () => {
+    const sources = run.event==='pull_request' && Array.isArray(run.pull_requests) && !run.pull_requests.length
+      ? readHistoricalPrSources(run,identity,resource=>request('/repos/'+repo+'/'+resource),reviewed)
+      : workflowSources(run);
+    return then(then(sources, revisions=>authenticatePolicy(expected,revisions,(repository,resource)=>
+      request('/repos/'+repository+'/'+resource))), () => {
       verifiedJobLists.set(payload.jobs,{repo,runId:run.id,attempt:run.run_attempt,head:run.head_sha,
         policySha:identity.policySha,digest:identity.digest});
       return payload;

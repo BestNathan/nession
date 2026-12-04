@@ -106,8 +106,8 @@ export const COMPAT_OUTPUT_ALIASES = Object.freeze({
   historicalRegressions: 'historical_workflow_regressions',
 });
 
-// Old collector CLIs wrote these directly into the evidence file; the normalizer
-// never owned them. They remain read-only compatibility data.
+// Typed receipts already in their final shape pass through to the legacy
+// evidence envelope without being reinterpreted by the normalizer.
 const COMPAT_PASSTHROUGH_FIELDS = Object.freeze(new Set([
   'verified_pr_quality_cost_study',
   'verified_secret_routing_quality',
@@ -119,6 +119,9 @@ const COMPAT_PASSTHROUGH_FIELDS = Object.freeze(new Set([
   'verified_4342_audit_metrics',
   'verified_4342_poststore_delivery',
   'verified_4342_historical_metrics',
+  'verified_cloudflare_staging_plan_job',
+  'verified_cloudflare_production_plan_job',
+  'verified_cloudflare_bootstrap_inventory_job',
 ]));
 
 function camelCaseField(field) {
