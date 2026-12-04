@@ -21,7 +21,7 @@ import {
 } from './e2e-failure-analysis-dispatch.mjs';
 import { readFailureAdmission, recordE2EFailureObservation } from './lib/agent/orchestration/e2e-failure-ledger.mjs';
 import { analysisTitle } from './lib/agent/orchestration/e2e-failure-dispatch.mjs';
-import { analysisMarker, existingBugDecision, fingerprintMarker } from './lib/agent/publisher/e2e-failure-bug.mjs';
+import { analysisMarker, existingBugDecision, fingerprintMarker, fingerprintLabel, mergeBugInventories } from './lib/agent/publisher/e2e-failure-bug.mjs';
 
 const REPO = 'BestNathan/nession';
 const REF = 'main';
@@ -155,27 +155,29 @@ function fetchInventory(repo) {
   return inventoryFromPages(pages);
 }
 
-function existingBug(repo, fingerprint, analysisId) {
-  const label = 'e2e-fp-' + fingerprint.slice(5, 21);
-  let issues;
+function existingBug(repo, fingerprint, analysisId, boundIssue = null) {
   try {
-    // A truncated lookup cannot prove absence. Paginate the REST collection
-    // instead of relying on the first 20 GraphQL results (#4995).
-    const pages = ghJson(['api', `repos/${repo}/issues?state=all&labels=${label}&per_page=100`,
-      '--paginate', '--slurp']);
-    if (!Array.isArray(pages) || pages.length === 0 || !pages.every(Array.isArray)) {
-      fail('incomplete existing Bug inventory');
+    // Dual read: fixed source label plus the legacy hint. A durable binding
+    // additionally requires direct exact-marker readback, even without labels.
+    const collections = ['source:e2e', fingerprintLabel(fingerprint)].map(label => {
+      const pages = ghJson(['api', `repos/${repo}/issues?state=all&labels=${encodeURIComponent(label)}&per_page=100`,
+        '--paginate', '--slurp']);
+      if (!Array.isArray(pages) || pages.length === 0 || !pages.every(Array.isArray)) {
+        fail('incomplete existing Bug inventory');
+      }
+      return pages.flat();
+    });
+    if (boundIssue != null) {
+      if (!Number.isSafeInteger(boundIssue) || boundIssue < 1) fail('invalid durable Bug binding');
+      const direct = ghJson(['api', `repos/${repo}/issues/${boundIssue}`]);
+      if (direct?.number !== boundIssue || direct.pull_request) fail('invalid bound Issue readback');
+      collections.push([direct]);
     }
-    issues = pages.flat().filter((item) => !item.pull_request);
+    const issues = mergeBugInventories(collections);
+    return existingBugDecision({ issues, fingerprint, analysisId, boundIssue });
   } catch (error) {
     return { action: 'BLOCKED', reason: 'existing Bug lookup failed: ' +
       redact(error.stderr || error.message) };
-  }
-  try {
-    return existingBugDecision({ issues, fingerprint, analysisId });
-  } catch (error) {
-    return { action: 'BLOCKED', reason: 'existing Bug inventory is invalid: ' +
-      redact(error instanceof Error ? error.message : error) };
   }
 }
 
@@ -361,7 +363,7 @@ function dispatchCandidate(fingerprintValue, decision, context, base, state) {
     // here before any external effect.
     return { ...base, result: 'BLOCKED', reason: 'bounded analysis request does not match the claim' };
   }
-  const bug = existingBug(repo, fingerprintValue, decision.analysis_id);
+  const bug = existingBug(repo, fingerprintValue, decision.analysis_id, state.bug_issue ?? state.prior_bug_issue ?? null);
   if (bug.action === 'BLOCKED') return blockCandidate(fingerprintValue, bug.reason, context, base);
   if (bug.action === 'LINK') {
     const receipt = linkBug({ store, fingerprint: fingerprintValue, wakeRunId, wakeAttempt,
