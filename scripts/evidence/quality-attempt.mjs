@@ -167,6 +167,9 @@ function readHistoricalPrSources(run, identity, get, reviewed) {
     assert.ok(Date.parse(pr.created_at)<=started && started<=Date.parse(pr.merged_at),
       'historical Quality run is outside the PR lifetime');
     for (const revision of [pr.head.sha,pr.base.sha,pr.merge_commit_sha]) assert.match(revision,sha);
+    // GitHub can retain the reviewed PR base after the protected target advances.
+    const mergeParent = source.mergeParent ?? pr.base.sha;
+    assert.match(mergeParent,sha);
     const ancestor = (base,head)=>base===head || hasExactMergeBase(get,base,head);
     return all([
       get('git/commits/'+pr.merge_commit_sha),
@@ -174,9 +177,10 @@ function readHistoricalPrSources(run, identity, get, reviewed) {
       get('branches/'+source.target),
       ancestor(source.head,pr.head.sha),
       ancestor(source.base,pr.base.sha),
-    ], ([merge,associated,branch,headOnPr,baseOnTarget])=>{
+      ancestor(pr.base.sha,mergeParent),
+    ], ([merge,associated,branch,headOnPr,baseOnTarget,baseOnMerge])=>{
       assert.equal(merge.sha,pr.merge_commit_sha);
-      assert.deepEqual(merge.parents.map(parent=>parent.sha),[pr.base.sha,pr.head.sha],
+      assert.deepEqual(merge.parents.map(parent=>parent.sha),[mergeParent,pr.head.sha],
         'historical PR merge parents differ');
       assert.ok(Array.isArray(associated) && associated.length<100 && associated.some(p=>
         p.number===pr.number && p.merged_at===pr.merged_at && p.merge_commit_sha===merge.sha &&
@@ -185,6 +189,7 @@ function readHistoricalPrSources(run, identity, get, reviewed) {
       'missing verified historical PR association');
       assert.ok(headOnPr,'historical Quality head is outside the merged PR');
       assert.ok(baseOnTarget,'historical event base is outside the merged target');
+      assert.ok(baseOnMerge,'historical PR base lineage differs from the protected merge parent');
       assert.equal(branch.name,source.target);
       assert.equal(branch.protected,true,'historical PR target is unprotected');
       return then(ancestor(merge.sha,branch.commit.sha), merged=>{
