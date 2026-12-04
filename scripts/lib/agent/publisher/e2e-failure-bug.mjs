@@ -282,9 +282,10 @@ export function bugDraft({ bound, currentFailure = null }) {
   ].join('\n');
   const issue = {
     title, body,
-    // Keep the legacy lookup label until both trusted consumers migrate (#4995).
+    // Both trusted readers must be deployed before this cutover (#4995).
+    // The complete fingerprint remains in the immutable ledger and full marker.
     labels: ['bug', areaOf(diagnosis), 'source:e2e', observed.failureLabel, 'cause:unknown',
-      'triage:needs-evidence', fingerprintLabel(diagnosis.fingerprint), 'verification:scoped'],
+      'triage:needs-evidence', 'verification:scoped'],
     createdAt: new Date().toISOString(),
   };
   const audit = auditIssue(issue);
@@ -429,7 +430,7 @@ function selfTest() {
   assert.ok(draft.labels.includes('e2e-failure:assertion'));
   assert.equal(observedFailure({ failed_tests: [{ id: 'terminal-attach', kind: 'test_timeout' }] }, ['terminal-attach']).failureLabel, 'e2e-failure:timeout');
   assert.equal(observedFailure({ failed_tests: [{ id: 'terminal-attach', kind: 'constructor' }] }, ['terminal-attach']).failureLabel, 'e2e-failure:unknown');
-  assert.ok(draft.labels.includes(fingerprintLabel(diagnosis.fingerprint)), 'legacy lookup retained');
+  assert.ok(!draft.labels.some(label => label.startsWith('e2e-fp-')), 'new publications must not create fingerprint labels');
   assert.equal(draft.title, 'Bug: E2E terminal-attach — assertion failed at Terminal.spec.ts:42; investigation needed');
   assert.match(draft.body, /Cause: \*\*unknown \/ not verified\*\*/);
   assert.match(draft.body, /Analysis-reported expected: buffer equals 42/);
