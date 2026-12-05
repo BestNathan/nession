@@ -68,6 +68,10 @@ jobs:
   # native Convergence proposals remain pending/failing until qualified.
   # Neither the event payload nor the PR head is executed as workflow code.
   classify_pr:
+    outputs:
+      quality_source: ${{ steps.classify.outputs.quality_source }}
+      quality_base: ${{ steps.classify.outputs.quality_base }}
+      exercise_base: ${{ steps.classify.outputs.exercise_base }}
     if: github.event_name == 'pull_request_target' && github.repository == 'BestNathan/nession'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -80,17 +84,56 @@ jobs:
       - name: Checkout trusted Main classification source
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.repository.default_branch }}
+          ref: ${{ github.event.pull_request.base.ref == 'main' && github.sha || github.event.repository.default_branch }}
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
       - name: Publish SHA-bound required qualification context
+        id: classify
         env:
           GH_TOKEN: ${{ github.token }}
           READ_GITHUB_TOKEN: ${{ github.token }}
           STATUS_GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/staging-convergence-automerge.mjs classify
+
+  quality_preflight:
+    needs: classify_pr
+    if: needs.classify_pr.outputs.quality_source != ''
+    permissions:
+      contents: read
+    uses: ./.github/workflows/ci-quality-policy-preflight.yml
+    with:
+      baseline: ${{ needs.classify_pr.outputs.quality_base }}
+      candidate: ${{ needs.classify_pr.outputs.quality_source }}
+      exercise_base: ${{ needs.classify_pr.outputs.exercise_base }}
+      exercise_source: ${{ needs.classify_pr.outputs.quality_source }}
+      execute_gates: true
+
+  finish_quality_preflight:
+    needs: [classify_pr, quality_preflight]
+    if: always() && needs.classify_pr.result == 'success' && needs.classify_pr.outputs.quality_source != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      statuses: write
+    steps:
+      - name: Checkout the exact protected Main source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Publish the independent Quality preflight verdict
+        env:
+          READ_GITHUB_TOKEN: ${{ github.token }}
+          STATUS_GITHUB_TOKEN: ${{ github.token }}
+          PREFLIGHT_RESULT: ${{ needs.quality_preflight.result }}
+        run: node scripts/staging-convergence-automerge.mjs finish-quality-preflight
 
   converge:
     # Only the mutating controller is serialized; ordinary PR classifiers must

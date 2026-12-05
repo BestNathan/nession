@@ -761,6 +761,7 @@ if (process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta
     const event=JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));
     const ownerId=ownerDispatch(process.env,event,await get('/repos/'+repo));
     const request=reviewRequest(JSON.parse(event.inputs.request));
+    assert.ok(!request.workflowProducerAdmission,'Ordinary Quality workflow changes qualify automatically on their PR');
     assert.equal(request.control,process.env.GITHUB_SHA,'review control SHA moved');
     const proof=await reviewedPreflight(request,get,readQualityArtifact);
     const review={schemaVersion:1,repository:repo,ownerId,request,proof};

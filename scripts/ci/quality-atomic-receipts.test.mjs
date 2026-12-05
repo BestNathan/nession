@@ -3,7 +3,7 @@ import test from 'node:test';
 import { digest } from '../../gates/lib/impact.mjs';
 import { readAttemptJobs } from '../evidence/reader.mjs';
 import { authenticatePolicy, observedAtomicGateJobs, readQualityAttemptJobs } from '../evidence/quality-attempt.mjs';
-import { readLiveAttempt, readQualityJobInventory, verifyCompletedAttempt, verifyInlineEvidence, verifyLiveMatrix, verifyMatrix } from './quality-atomic-receipts.mjs';
+import { automaticWorkflowReceipt, readLiveAttempt, readQualityJobInventory, verifyCompletedAttempt, verifyInlineEvidence, verifyLiveMatrix, verifyMatrix } from './quality-atomic-receipts.mjs';
 
 const id = text => text.repeat(40);
 const identity = {
@@ -33,6 +33,42 @@ function fixture(ids = ['alpha', 'beta']) {
   jobs.push(job('atomic-receipts',999,['Authenticate planned Gate jobs']), job('web-check',1000,['Enforce results']));
   return {report:{...report, reportDigest}, expected:{...identity, reportDigest}, run, jobs};
 }
+
+test('automatic workflow readback requires the sealed exact-source protected preflight and verdict', async () => {
+  const {expected,run,jobs:examples}=fixture();
+  const control=id('4');
+  Object.assign(run,{event:'pull_request_target',path:'.github/workflows/release-staging-convergence.yml',
+    head_repository:run.repository});
+  const status={context:'nession/convergence-qualification',state:'success',
+    description:'Independent Quality workflow preflight passed',
+    target_url:'https://github.com/'+expected.repo+'/actions/runs/100'};
+  function job(name,step,index) {
+    return {...examples[index],name,steps:step?[{...examples[index].steps[0],name:step}]:[]};
+  }
+  const jobs=[
+    job('finish_quality_preflight','Publish the independent Quality preflight verdict',0),
+    job('quality_preflight / automatic_result','Require the complete protected preflight',1),
+    job('quality_preflight / inspect',null,2),
+  ];
+  const artifact={id:2,name:'quality-planner-qualification-100-2',expired:false,size_in_bytes:10,
+    workflow_run:{id:100,head_sha:expected.head},created_at:'2026-12-01T12:01:00Z',digest:'sha256:'+'a'.repeat(64)};
+  const reads={
+    ['commits/'+expected.head+'/statuses?per_page=100']:[status],
+    'actions/runs/100':run,
+    'actions/runs/100/attempts/2/jobs?per_page=100':{total_count:jobs.length,jobs},
+    'actions/runs/100/artifacts?per_page=100':{total_count:1,artifacts:[artifact]},
+    ['compare/'+control+'...main?per_page=1']:{merge_base_commit:{sha:control}},
+  };
+  const proof={schemaVersion:1,kind:'quality-planner-qualification',repository:expected.repo,runId:'100',attempt:'2',
+    control,active:control,base:expected.base,candidate:expected.head,source:expected.head,workloadRequested:true};
+  const pr={base:{sha:control}};
+  const read=route=>{assert.ok(Object.hasOwn(reads,route),route);return reads[route];};
+  const archive=record=>()=>({...record,qualificationDigest:digest(record)});
+  assert.equal(await automaticWorkflowReceipt(expected,pr,read,archive(proof)),true);
+  await assert.rejects(automaticWorkflowReceipt(expected,pr,read,archive({...proof,source:id('5')})));
+  jobs[1].conclusion='skipped';
+  await assert.rejects(automaticWorkflowReceipt(expected,pr,read,archive(proof)),/unsuccessful job/);
+});
 
 test('a live aggregate binds every completed Gate to its trusted plan and attempt', () => {
   const receipt = verifyMatrix(fixture());
