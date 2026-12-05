@@ -827,6 +827,23 @@ test('SC-08 authenticates the direct cutover and rejects unprotected checks, app
   const result=await readQualityLifecycle(target,read,verifyAdmission,verifyBootstrap);
   assert.deepEqual(result.map(({operation})=>operation),['bootstrap','registry-admission']);
   assert.equal(result[1].health.run,13);
+  const findExact=path=>{
+    if (path.includes('/contents/')) return encode({schemaVersion:2,issue:4921,bootstrap});
+    if (path.includes('/actions/workflows/ci-quality.yml/runs?')) {
+      assert.ok(path.includes('head_sha='+target));
+      return {total_count:1,workflow_runs:[{id:14,head_sha:target,event:'push',head_branch:'main'}]};
+    }
+    return read(path);
+  };
+  const current=(locator,published)=>{
+    assert.deepEqual(locator,{head:target,runId:'14'});
+    assert.equal(published,proof);
+    return {...observed,head:target,health:{...observed.health,run:14}};
+  };
+  assert.equal((await readQualityLifecycle(target,findExact,current,verifyBootstrap))[1].health.run,14);
+  const duplicate=path=>path.includes('/actions/workflows/ci-quality.yml/runs?')
+    ? {total_count:2,workflow_runs:[]} : findExact(path);
+  await assert.rejects(readQualityLifecycle(target,duplicate,current,verifyBootstrap),/unique ordinary Quality run/);
   const unprotected=path=>path.endsWith('/branches/main')?{protected:false}:read(path);
   await assert.rejects(readQualityLifecycle(target,unprotected,verifyAdmission,verifyBootstrap),/unprotected/);
   const approval=path=>path.endsWith('/approvals')?[{state:'approved'}]:read(path);
