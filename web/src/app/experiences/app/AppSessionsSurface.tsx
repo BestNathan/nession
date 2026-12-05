@@ -62,7 +62,7 @@ export type AppSessionsSurfaceProps = Omit<
 >;
 
 /**
- * The Session list's floor.
+ * The Session list host's floor.
  *
  * `flex-1` alone cannot keep the list on screen: its flex basis is 0, so when
  * the column is shorter than its chrome the list takes no share of the deficit
@@ -421,10 +421,7 @@ function SessionsListRegion({
   return (
     <div
       data-testid="app-sessions-list"
-      className={cn(
-        'flex flex-1 flex-col overflow-hidden',
-        sessionsListFloorAppClass,
-      )}
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
     >
       <SessionList
         sessions={filteredSessions}
@@ -859,7 +856,11 @@ function SessionsPullRegion({
     <div
       ref={pull.hostRef}
       data-testid="app-sessions-pull-host"
-      className="flex min-h-0 flex-1 flex-col"
+      // #4938: this host, not its nested list, participates in the surface's
+      // flex allocation. Keep the existing 30% floor relative to the surface;
+      // a percentage on the nested list only measures against this host and
+      // lets the chrome squeeze it to ~65px in landscape.
+      className={cn('flex flex-1 flex-col', sessionsListFloorAppClass)}
     >
       <HostPullIndicator distance={pull.distance} phase={pull.phase} />
       <SessionsListRegion {...list} />

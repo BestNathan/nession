@@ -357,7 +357,16 @@ describe('App Sessions surface (#1050 stage 1)', () => {
     // ...and the list cannot follow it down, because `flex-1` alone has a zero
     // basis and takes no share of the deficit.
     const list = screen.getByTestId('app-sessions-list');
-    expect(list.className).toContain(AppSessionsListFloorClass);
+    // #4938: the pull host is the direct flex child of the surface. The
+    // 30% token must be measured against that surface, not the nested list.
+    const host = screen.getByTestId('app-sessions-pull-host');
+    const surface = screen.getByTestId('app-sessions-surface');
+    expect(host.parentElement).toBe(surface);
+    expect(host.className).toContain(AppSessionsListFloorClass);
+    expect(host.className).not.toMatch(/\bmin-h-0\b/);
+    expect(host).toContainElement(list);
+    expect(list.className).not.toContain(AppSessionsListFloorClass);
+    expect(list.className).toMatch(/\bmin-h-0\b/);
     expect(list.className).toMatch(/\bflex-1\b/);
   });
 
