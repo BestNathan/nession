@@ -41,7 +41,8 @@ export function planReplay({ states, readObservation, registry, targetSha, store
     const eligible=ID.test(id??'')&&available.has(id)&&item.signature?.environment_specific!==true&&
       fingerprint({test_id:id,kind:item.kind,...item.signature}).fingerprint===fp;
     let reason=null;
-    if(!eligible) reason='missing comparable canonical test identity';
+    if(state.selected_replay?.epoch===state.epoch && state.selected_replay.target_sha===targetSha && state.selected_replay.source?.run_id===source.run_id && state.selected_replay.source?.run_attempt===source.run_attempt) reason='reuse recorded exact-target replay';
+    else if(!eligible) reason='missing comparable canonical test identity';
     else if(rows.filter(r=>r.selected).length>=MAX_FINGERPRINTS||(!ids.has(id)&&ids.size>=MAX_IDS))reason='batch budget exhausted';
     else ids.add(id);
     rows.push({fingerprint:fp,epoch:state.epoch,issue:state.bug_issue??null,test_id:id??null,
@@ -103,6 +104,7 @@ function selfTest(){
   const args={states:[state],readObservation:()=>obs,registry:[{id}],targetSha:sha,storeSha:store};
   const plan=planReplay(args);
   assert.equal(plan.selected.length,1);
+  assert.equal(planReplay({...args,states:[{...state,selected_replay:{epoch:1,target_sha:sha,source:state.latest_observation}}]}).selected.length,0);
   assert.throws(()=>planReplay({...args,states:[state,state]}),/duplicate/);
   assert.throws(()=>planReplay({...args,readObservation:()=>({...obs,source:{...obs.source,branch:'staging'}})}),/untrusted/);
   assert.equal(planReplay({...args,registry:[]}).rows[0].selected,false);

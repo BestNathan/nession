@@ -88,6 +88,11 @@ jobs:
             fi
           }
 
+          # Independently authenticate recent selected replay receipts using the
+          # existing protected writer; no browser runtime receives write tokens.
+          node scripts/e2e-failure-replay-consume.mjs sweep "$store"
+          persist_store "e2e: ingest authenticated selected replay receipts"
+
           if [[ -n "$SOURCE_RUN_ID" ]]; then
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" > "$RUNNER_TEMP/one-run.json"
             jq '.["workflow_runs"] = [.] | {workflow_runs: .workflow_runs}' "$RUNNER_TEMP/one-run.json" > "$RUNNER_TEMP/analysis-runs.json"
