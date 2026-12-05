@@ -175,16 +175,26 @@ run(({ evidence }) => {
     );
     waitForFileContains(outA3, 'A3:RESTORED');
 
-    // 5. Existing Sandbox runtime mapping & cleanup non-regression tests.
-    const sbxOut = crateTests(
-      'nession-agent',
-      ['--lib', 'sandbox_runtime::tests'],
-      600_000,
-      isolatedTmuxEnv('n4930s5s'),
-    );
-    assertRan(sbxOut, [
-      'sandbox_runtime::tests::a_failed_cleanup_keeps_a_pending_identity_with_bounded_backoff',
+    // 5. Existing Sandbox policy & shared physical mount manager non-regression tests.
+    const sbxPolicyOut = crateTests('nession-sandbox', ['--lib', 'policy::tests'], 600_000);
+    assertRan(sbxPolicyOut, [
+      'policy::tests::relative_or_unnormalized_paths_are_rejected',
+      'policy::tests::egress_rules_are_rejected_outside_restricted_mode',
     ]);
+    if (process.platform === 'linux') {
+      const sharedArcOut = crateTests(
+        'nession-agent',
+        [
+          '--lib',
+          'session_image_mounts::tests::single_shared_mount_manager_arc_is_injected_into_sandbox_and_session_mounts',
+        ],
+        600_000,
+        isolatedTmuxEnv('n4930s5s'),
+      );
+      assertRan(sharedArcOut, [
+        'session_image_mounts::tests::single_shared_mount_manager_arc_is_injected_into_sandbox_and_session_mounts',
+      ]);
+    }
 
     const summary = `SC-05 verified isolated tmux Session Tool ENV activation (${a1.trim()}), mount-only/unbound isolation, atomic replace (1.1->1.2), PATH restoration on unmount, and Sandbox runtime isolation at ${sha.slice(0, 12)}`;
     evidence.push({ type: 'runtime', value: summary });

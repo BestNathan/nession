@@ -18679,7 +18679,7 @@
     },
     {
       "file": "e2e/acceptance/cases/4930/SC-05/verify.cjs",
-      "line": 194,
+      "line": 204,
       "kind": "delete",
       "effect": "delete",
       "disposition": "case-owned-root",
