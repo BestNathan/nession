@@ -1,5 +1,4 @@
-// PR text is an unauthenticated locator. Authorization comes from the protected
-// owner review, paired with the two exact Git workflow objects.
+// Identify the exact Quality workflow transition using immutable Git objects.
 import assert from 'node:assert/strict';
 import {hasExactMergeBase,qualityProducerObjectLookup} from '../evidence/quality-attempt.mjs';
 import {workflow} from './quality-impact.mjs';
@@ -8,7 +7,7 @@ import {readReviewedWorkflowAdmission} from './quality-plan-review.mjs';
 const repo='BestNathan/nession';
 const sha=/^[a-f0-9]{40}$/;
 
-export async function reviewQualityWorkflowPr(pr,get,readAdmission=readReviewedWorkflowAdmission) {
+export async function inspectQualityWorkflowPr(pr,get) {
   assert.equal(pr.base?.repo?.full_name,repo);
   assert.equal(pr.head?.repo?.full_name,repo);
   const base=pr.base.sha, source=pr.head.sha;
@@ -27,9 +26,21 @@ export async function reviewQualityWorkflowPr(pr,get,readAdmission=readReviewedW
     const approved=await lookup(main.commit.sha,parts);
     if (after===approved && await hasExactMergeBase(read,base,source)) return null;
   }
-  assert.equal(pr.base.ref,'main','reviewed workflow producer changes must target main');
+  assert.equal(pr.base.ref,'main','Quality workflow producer changes must target main');
+  const comparison=await read('compare/'+base+'...'+source+'?per_page=1&page=2');
+  const exerciseBase=comparison.merge_base_commit?.sha;
+  assert.match(exerciseBase,sha,'Quality workflow preflight has no common base');
+  if (exerciseBase!==base && await lookup(exerciseBase,parts)===after) return null;
+  return {base,source,previousWorkflow:before.slice(7),workflow:after.slice(7),exerciseBase};
+}
+
+// Historic manual admission is used only when reading old evidence.
+export async function reviewQualityWorkflowPr(pr,get,readAdmission=readReviewedWorkflowAdmission) {
+  const change=await inspectQualityWorkflowPr(pr,get);
+  if (!change) return null;
+  const {exerciseBase,...expected}=change;
+  assert.equal(exerciseBase,expected.base,'historical owner review requires the exact base');
   const matches=[...String(pr.body ?? '').matchAll(/^Quality producer review: ([1-9]\d*)$/gm)];
   assert.equal(matches.length,1,'expected exactly one exact owner review locator');
-  const expected={base,source,previousWorkflow:before.slice(7),workflow:after.slice(7)};
   return readAdmission(matches[0][1],expected,get);
 }
