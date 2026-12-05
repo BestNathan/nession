@@ -97,6 +97,15 @@ function validateState(s, digest) {
       (!Number.isSafeInteger(s.dispatch_intent.attempts) || s.dispatch_intent.attempts < 0)) {
     fail('invalid durable dispatch attempt count');
   }
+  if (s.publication_intent !== undefined) {
+    const t = s.publication_intent;
+    if (!t || t.status !== 'create_pending' || t.analysis_id !== s.analysis_id ||
+        !HEX64.test(t.id ?? '') || !HEX64.test(t.draft_digest ?? '') ||
+        !HEX40.test(t.current_sha ?? '') || !Number.isFinite(Date.parse(t.at ?? '')) ||
+        !['in_flight','analyzed'].includes(s.status) || s.dispatch_intent?.status !== 'committed') {
+      fail('invalid durable publication intent');
+    }
+  }
   if (s.publication_triage !== undefined) {
     const t = s.publication_triage;
     if (!t || t.status !== 'replay_pending' || t.analysis_id !== s.analysis_id ||
@@ -469,6 +478,7 @@ export function markFailureAnalysisRetryable(root, fingerprintValue, {
   const current = readCurrent(root, p, digest);
   const state = current.state;
   if (!state) fail('unknown fingerprint admission');
+  if (state.publication_intent) fail('publication intent requires reconciliation before another analysis');
   if (!['claimed', 'in_flight', 'retryable_failure'].includes(state.status)) {
     fail('analysis is not retryable: ' + state.status);
   }
@@ -514,6 +524,7 @@ export function recordFailureExistingBugLink(root, fingerprintValue, {
   if (!state) fail('unknown fingerprint admission');
   const boundIssue = state.bug_issue ?? state.prior_bug_issue ?? null;
   if (boundIssue != null && boundIssue !== bugIssue) fail('cannot replace durable Bug binding');
+  if (state.publication_intent) fail('publication intent requires exact publisher reconciliation');
   if (!['claimed', 'in_flight', 'retryable_failure'].includes(state.status)) {
     fail('admission is not linkable: ' + state.status);
   }
@@ -595,8 +606,46 @@ export function recordFailurePublicationDeferred(root, fingerprintValue, {
   return { state: next, version: next.version, replayed: false };
 }
 
+// Durable single-attempt CREATE fence. The publisher must commit this CAS
+// transition to remote Store before the external POST.
+export function recordFailurePublicationIntent(root, fingerprintValue, {
+  now = new Date().toISOString(), analysisId, expectedVersion, currentSha, draftDigest,
+} = {}) {
+  if (!Number.isFinite(Date.parse(now)) || !POSITIVE(expectedVersion) ||
+      !HEX40.test(currentSha ?? '') || !HEX64.test(draftDigest ?? '')) fail('invalid publication intent input');
+  const digest = keyFor(fingerprintValue), p = paths(digest,0,0);
+  const current = readCurrent(root,p,digest), state=current.state;
+  if (!state || state.analysis_id !== analysisId ||
+      !['in_flight','analyzed'].includes(state.status) ||
+      state.dispatch_intent?.status !== 'committed' ||
+      (state.bug_issue ?? state.prior_bug_issue ?? null) !== null) fail('CREATE intent requires an unbound committed analysis');
+  if (state.publication_intent) fail('existing CREATE intent requires reconciliation; never repeat POST');
+  if (current.version !== expectedVersion) fail('stale publication CAS version');
+  const intent={status:'create_pending',id:hash(['e2e-create-v1',fingerprintValue,analysisId,expectedVersion,currentSha,draftDigest]),
+    analysis_id:analysisId,current_sha:currentSha,draft_digest:draftDigest,at:now};
+  const next={...state,version:current.version+1,publication_intent:intent};
+  writeState(root,p,current.version,next);
+  return {state:next,version:next.version,intent};
+}
+
+// Only the live trusted publisher's proven pre-POST branch may cancel this
+// exact intent. A process crash or ambiguous HTTP outcome is not cancellation.
+export function cancelFailurePublicationBeforePost(root,fingerprintValue,{
+  analysisId,intentId,now=new Date().toISOString(),
+}={}) {
+  const digest=keyFor(fingerprintValue),p=paths(digest,0,0);
+  const current=readCurrent(root,p,digest),state=current.state;
+  if(!state||state.analysis_id!==analysisId||state.publication_intent?.id!==intentId||
+     !HEX64.test(intentId??'')||!Number.isFinite(Date.parse(now)))fail('pre-POST cancellation intent mismatch');
+  const next={...state,version:current.version+1,
+    last_decision:{action:'PUBLICATION_CANCELLED_BEFORE_POST',reason:'protected target advanced before any Issue POST',at:now,intent_id:intentId}};
+  delete next.publication_intent;
+  writeState(root,p,current.version,next);
+  return {state:next,version:next.version};
+}
+
 export function recordFailureAnalysisLinked(root, fingerprintValue, {
-  now = new Date().toISOString(), analysisId, bugIssue,
+  now = new Date().toISOString(), analysisId, bugIssue, intentId = null,
 } = {}) {
   if (!Number.isFinite(Date.parse(now))) fail('invalid publication clock');
   if (!POSITIVE(bugIssue)) fail('invalid Bug Issue number');
@@ -611,6 +660,9 @@ export function recordFailureAnalysisLinked(root, fingerprintValue, {
   const boundIssue = state.bug_issue ?? state.prior_bug_issue ?? null;
   if (boundIssue != null && boundIssue !== bugIssue) fail('cannot replace durable Bug binding');
   if (state.analysis_id !== analysisId) fail('analysis id does not match the claim');
+  if (state.publication_intent ? state.publication_intent.id !== intentId : intentId !== null) {
+    fail('publication intent mismatch');
+  }
   if (state.dispatch_intent?.status !== 'committed' && state.dispatch_intent?.status !== 'acknowledged') {
     fail('analysis was never dispatched for this claim');
   }
@@ -626,6 +678,7 @@ export function recordFailureAnalysisLinked(root, fingerprintValue, {
     linked_at: now,
   };
   delete next.publication_triage;
+  delete next.publication_intent;
   writeState(root, p, current.version, next);
   return { state: next, version: next.version };
 }

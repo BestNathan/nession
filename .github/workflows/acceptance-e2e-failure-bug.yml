@@ -77,6 +77,16 @@ jobs:
           git -C agent-store-repo fetch --depth=1 origin agent-store
           git -C agent-store-repo checkout -B agent-store FETCH_HEAD
           store="$GITHUB_WORKSPACE/agent-store-repo"
+          persist_store() {
+            git -C "$store" add -A
+            node scripts/run-store-integrity.mjs staged agent-store "$store"
+            if ! git -C "$store" diff --cached --quiet; then
+              git -C "$store" -c user.name=nession-store-writer \
+                -c user.email=nession-store-writer@users.noreply.github.com \
+                commit -m "$1"
+              node scripts/run-store-cas-push.mjs agent-store "$store"
+            fi
+          }
 
           if [[ -n "$SOURCE_RUN_ID" ]]; then
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$SOURCE_RUN_ID" > "$RUNNER_TEMP/one-run.json"
@@ -138,12 +148,6 @@ jobs:
               path: ".github/workflows/agent-e2e-failure-analysis.yml",
               repository: {full_name: env.GITHUB_REPOSITORY}}' <<< "$run" \
               > "$RUNNER_TEMP/analysis-run.json"
-            rm -rf "$RUNNER_TEMP/diagnosis"
-            if ! gh run download "$run_id" -R "$GITHUB_REPOSITORY" \
-              -n "e2e-failure-diagnosis-${run_id}-${run_attempt}" -D "$RUNNER_TEMP/diagnosis" 2>/dev/null; then
-              echo "No diagnosis artifact for ${analysis_id}; skipping"
-              continue
-            fi
             # Migration dual-read: the fixed source label and the legacy hint
             # are discovery surfaces, never substitutes for the full marker.
             # Any incomplete read or conflicting copy blocks publication.
@@ -177,9 +181,7 @@ jobs:
             marker="<!-- nession-e2e-failure-fingerprint: $fingerprint -->"
             # A missing label must not hide an existing marker. Enumerate all
             # Issue pages before concluding absence; never rely on search lag.
-            if [[ -z "$bound_issue" ]] && jq -e --arg marker "$marker" \
-              '[.[] | select((.body // "") | contains($marker))] | length == 0' \
-              "$RUNNER_TEMP/issues.json" >/dev/null; then
+            if [[ -z "$bound_issue" ]]; then
               gh api "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" \
                 --paginate --slurp > "$RUNNER_TEMP/full-issue-pages.json"
               jq -e --arg marker "$marker" \
@@ -196,12 +198,36 @@ jobs:
             jq -e --arg marker "$marker" \
               '[.[] | select((.body // "") | contains($marker))] | length <= 1' \
               "$RUNNER_TEMP/issues.json" >/dev/null
+            # Reconcile a remotely committed CREATE before reading expiring
+            # diagnosis artifacts. A lost response never justifies another POST.
+            node scripts/e2e-failure-analysis-publish.mjs reconcile-create \
+              "$store" "$fingerprint" "$analysis_id" "$RUNNER_TEMP/issues.json" "$RUNNER_TEMP/create-recovery.json"
+            recovery="$(jq -r .action "$RUNNER_TEMP/create-recovery.json")"
+            if [[ "$recovery" == ADOPT_CREATE ]]; then
+              bug_number="$(jq -r .issue_number "$RUNNER_TEMP/create-recovery.json")"
+              intent_id="$(jq -r .intent_id "$RUNNER_TEMP/create-recovery.json")"
+              node scripts/e2e-failure-analysis-publish.mjs record "$store" "$fingerprint" "$analysis_id" "$bug_number" "$intent_id"
+              persist_store "e2e: reconcile prior CREATE $analysis_id"
+              echo "Recovered previously attempted CREATE #$bug_number for $analysis_id" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            elif [[ "$recovery" == BLOCKED_CREATE ]]; then
+              echo "Uncertain CREATE for $analysis_id: $(jq -r .reason "$RUNNER_TEMP/create-recovery.json")" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            elif [[ "$recovery" != NONE ]]; then
+              exit 1
+            fi
+            rm -rf "$RUNNER_TEMP/diagnosis"
+            if ! gh run download "$run_id" -R "$GITHUB_REPOSITORY" \
+              -n "e2e-failure-diagnosis-${run_id}-${run_attempt}" -D "$RUNNER_TEMP/diagnosis" 2>/dev/null; then
+              echo "No diagnosis artifact for ${analysis_id}; skipping"
+              continue
+            fi
             current_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)"
             [[ "$current_sha" =~ ^[a-f0-9]{40}$ ]]
             node scripts/e2e-failure-analysis-publish.mjs plan \
               "$store" "$fingerprint" "$RUNNER_TEMP/analysis-run.json" \
               "$RUNNER_TEMP/diagnosis/diagnosis.json" "$RUNNER_TEMP/issues.json" \
-              "$RUNNER_TEMP/publish-plan.json" "$current_sha"
+              "$RUNNER_TEMP/publish-plan.json" "$current_sha" intent-v1
             action="$(jq -r .action "$RUNNER_TEMP/publish-plan.json")"
             planned_source="$(jq -r '.source_sha // empty' "$RUNNER_TEMP/publish-plan.json")"
             if [[ "$action" == CREATE || "$action" == REOPEN ]]; then
@@ -218,7 +244,7 @@ jobs:
                   node scripts/e2e-failure-analysis-publish.mjs plan \
                     "$store" "$fingerprint" "$RUNNER_TEMP/analysis-run.json" \
                     "$RUNNER_TEMP/diagnosis/diagnosis.json" "$RUNNER_TEMP/issues.json" \
-                    "$RUNNER_TEMP/publish-plan.json" "$current_sha"
+                    "$RUNNER_TEMP/publish-plan.json" "$current_sha" intent-v1
                   action="$(jq -r .action "$RUNNER_TEMP/publish-plan.json")"
                   if [[ "$action" == CREATE || "$action" == REOPEN ]]; then
                     latest_sha="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)"
@@ -227,10 +253,12 @@ jobs:
                 fi
               fi
             fi
+            intent_id=""
             case "$action" in
               DEFER_REPLAY)
                 node scripts/e2e-failure-analysis-publish.mjs defer \
                   "$store" "$fingerprint" "$analysis_id" "$planned_source" "$current_sha"
+                persist_store "e2e: defer historical publication $analysis_id"
                 echo "Replay pending for ${analysis_id}: source ${planned_source}, current main ${current_sha}" >> "$GITHUB_STEP_SUMMARY"
                 continue
                 ;;
@@ -242,10 +270,9 @@ jobs:
                   # The validated trusted publisher draft owns the finite label
                   # vocabulary. Model prose cannot introduce label names.
                   case "$draft_label" in
-                    "$label")
-                      # Bootstrap compatibility for the old planner only.
-                      gh label create "$label" --repo "$GITHUB_REPOSITORY" \
-                        --description "E2E failure fingerprint (legacy)" --color "5319e7" --force >/dev/null
+                    e2e-fp-*)
+                      echo "Refusing retired dynamic label" >&2
+                      exit 1
                       ;;
                     source:e2e|cause:*|triage:*|e2e-failure:*)
                       gh label create "$draft_label" --repo "$GITHUB_REPOSITORY" \
@@ -254,6 +281,19 @@ jobs:
                   esac
                   label_args+=(--label "$draft_label")
                 done < <(jq -r '.draft.labels[]' "$RUNNER_TEMP/publish-plan.json")
+                node scripts/e2e-failure-analysis-publish.mjs prepare-create \
+                  "$store" "$RUNNER_TEMP/publish-plan.json" "$RUNNER_TEMP/create-intent.json"
+                persist_store "e2e: persist CREATE intent before POST $analysis_id"
+                intent_id="$(jq -r .intent_id "$RUNNER_TEMP/create-intent.json")"
+                [[ "$intent_id" =~ ^[a-f0-9]{64}$ ]]
+                printf '\n%s\n' "$(jq -r .marker "$RUNNER_TEMP/create-intent.json")" >> "$RUNNER_TEMP/body.md"
+                # Target advancement after the fence remains explicitly blocked;
+                # never POST stale or retry an ambiguous create.
+                if [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" != "$current_sha" ]]; then
+                  node scripts/e2e-failure-analysis-publish.mjs cancel-before-post "$store" "$fingerprint" "$analysis_id" "$intent_id"
+                  persist_store "e2e: cancel known pre-POST intent $analysis_id"
+                  continue
+                fi
                 issue_url="$(gh issue create --repo "$GITHUB_REPOSITORY" \
                   --title "$(cat "$RUNNER_TEMP/title.txt")" \
                   --body-file "$RUNNER_TEMP/body.md" "${label_args[@]}")"
@@ -278,17 +318,19 @@ jobs:
             jq -e --argjson n "$bug_number" --arg marker "$marker" \
               '.number == $n and (has("pull_request") | not) and .state == "open" and ((.body // "") | contains($marker))' \
               "$RUNNER_TEMP/issue-readback.json" >/dev/null
-            node scripts/e2e-failure-analysis-publish.mjs record \
-              "$store" "$fingerprint" "$analysis_id" "$bug_number"
+            if [[ -n "$intent_id" ]]; then
+              jq -c '[{number,state,body}]' "$RUNNER_TEMP/issue-readback.json" > "$RUNNER_TEMP/created-issue.json"
+              node scripts/e2e-failure-analysis-publish.mjs reconcile-create \
+                "$store" "$fingerprint" "$analysis_id" "$RUNNER_TEMP/created-issue.json" "$RUNNER_TEMP/create-readback.json"
+              jq -e --arg id "$intent_id" --argjson n "$bug_number" \
+                '.action == "ADOPT_CREATE" and .intent_id == $id and .issue_number == $n' "$RUNNER_TEMP/create-readback.json" >/dev/null
+              node scripts/e2e-failure-analysis-publish.mjs record "$store" "$fingerprint" "$analysis_id" "$bug_number" "$intent_id"
+            else
+              node scripts/e2e-failure-analysis-publish.mjs record "$store" "$fingerprint" "$analysis_id" "$bug_number"
+            fi
+            persist_store "e2e: record canonical Bug $bug_number for $analysis_id"
             echo "Published Bug #${bug_number} for ${analysis_id}" >> "$GITHUB_STEP_SUMMARY"
           done
 
-          git -C "$store" add -A
-          node scripts/run-store-integrity.mjs staged agent-store "$store"
-          if ! git -C "$store" diff --cached --quiet; then
-            git -C "$store" -c user.name=nession-store-writer \
-              -c user.email=nession-store-writer@users.noreply.github.com \
-              commit -m "e2e: link failure analyses to canonical Bugs ${SOURCE_RUN_ID:-sweep}"
-            node scripts/run-store-cas-push.mjs agent-store "$store"
-          fi
+          persist_store "e2e: finish publication sweep"
           echo "Publisher drained; no analysis is marked analyzed without a canonical Bug link." >> "$GITHUB_STEP_SUMMARY"
