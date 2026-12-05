@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Read-only main-owned E2E fingerprint migration evidence. No Issue or Store writes.
+// Main-owned E2E fingerprint migration evidence and explicitly scoped retirement.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -146,6 +146,115 @@ function main(store,out) {
     label_retirement_authorized:false,errors:report.errors}));
   if(!report.identity_ready) process.exitCode=1;
 }
+
+// One-time explicitly reviewed cutover scope (#4995). Unknown legacy labels
+// are never silently removed by this migration. Preserve the full markers.
+const APPROVED_RETIREMENT = Object.freeze({"e2e-fp-20e19a3bf62b86a2":4979,"e2e-fp-dd9ef345a0b6e094":4978,"e2e-fp-cc199f5e6e01a728":4977,"e2e-fp-2443a4110a7a66a6":4947,"e2e-fp-f56dca07cc9358f8":4946,"e2e-fp-31cce46f37996fd9":4945,"e2e-fp-3c7cd5fafe528280":4944,"e2e-fp-f4b4db42add71b89":4943,"e2e-fp-78b25f75ae21d64a":4942,"e2e-fp-9411a60de6951274":4941,"e2e-fp-26d734b4b65173bf":4940,"e2e-fp-c3ec08ca2ec5b219":4939,"e2e-fp-52609a0a3c95e3c4":4938,"e2e-fp-2df5298f918d09d4":4937,"e2e-fp-2ab5fff0d36ed8c9":4913});
+function verifiedManifest(manifest) {
+  const {manifest_sha256:hash,...body}=manifest??{};
+  if(hash!==createHash('sha256').update(JSON.stringify(body)).digest('hex') ||
+     body.kind!=='e2e_fingerprint_migration_readback'||body.identity_ready!==true||
+     body.errors?.length!==0||!SHA.test(body.source_sha??'')||!SHA.test(body.store_sha??'')||
+     !Array.isArray(body.rollback_labels)||!Array.isArray(body.legacy_labels))fail('unverified migration manifest');
+  return body;
+}
+export function retirementPlan(before,fresh,approved=APPROVED_RETIREMENT) {
+  const a=verifiedManifest(before),b=verifiedManifest(fresh);
+  if(a.source_sha!==b.source_sha||a.store_sha!==b.store_sha||
+     JSON.stringify(a.rollback_labels)!==JSON.stringify(b.rollback_labels))fail('inventory changed between readbacks');
+  const rows=b.rollback_labels;
+  if(new Set(rows.map(r=>r.name)).size!==rows.length||
+     JSON.stringify(rows.map(r=>r.name).sort())!==JSON.stringify([...b.legacy_labels].sort()))fail('incomplete rollback inventory');
+  for(const row of rows) {
+    if(!LEGACY.test(row.name)||!Object.hasOwn(approved,row.name)||
+       !/^[a-fA-F0-9]{6}$/.test(row.color??'')||typeof row.description!=='string'||
+       !Array.isArray(row.issue_numbers)||row.issue_numbers.length!==1||
+       row.issue_numbers[0]!==approved[row.name])fail('unapproved legacy label or membership: '+row.name);
+  }
+  return rows;
+}
+export function retireLabels({before,fresh,adapter,approved=APPROVED_RETIREMENT}) {
+  const rows=retirementPlan(before,fresh,approved),attempted=[];
+  try {
+    for(const row of rows) {
+      adapter.checkTarget();
+      adapter.verify(row);
+      // Record before the external DELETE: an ambiguous response is recovered
+      // by exact readback/restoration, not treated as an acknowledged delete.
+      attempted.push(row);
+      adapter.remove(row);
+    }
+    adapter.checkTarget();
+    adapter.verifyAbsent(rows);
+    return {removed:rows.map(r=>r.name),restored:[],status:'retired'};
+  } catch(error) {
+    const rollbackErrors=[];
+    for(const row of attempted.slice().reverse()) {
+      try { adapter.restore(row); } catch(e) { rollbackErrors.push(row.name+': '+String(e.message)); }
+    }
+    fail('retirement failed: '+String(error.message)+'; rollback '+(rollbackErrors.length?rollbackErrors.join('; '):'verified for all attempted labels'));
+  }
+}
+function apiWrite(method,endpoint,...fields) {
+  execFileSync('gh',['api','--method',method,endpoint,...fields],
+    {encoding:'utf8',maxBuffer:8*1024*1024,timeout:60000,stdio:['ignore','pipe','pipe']});
+}
+function realRetirement(beforeFile,freshFile,out) {
+  if(process.env.GITHUB_REPOSITORY!==REPO||process.env.GITHUB_REF!=='refs/heads/main'||
+     process.env.GITHUB_EVENT_NAME!=='push')fail('explicit protected-main cutover push required');
+  const before=JSON.parse(fs.readFileSync(beforeFile,'utf8')),fresh=JSON.parse(fs.readFileSync(freshFile,'utf8'));
+  const base='repos/'+REPO;
+  const labels=()=>collectPages(p=>gh(base+'/labels?per_page=100&page='+p),r=>r.name);
+  const members=name=>collectPages(p=>gh(base+'/issues?state=all&labels='+encodeURIComponent(name)+'&per_page=100&page='+p),r=>r.number).map(r=>r.number).sort((a,b)=>a-b);
+  const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
+  function verify(row) {
+    const label=labels().find(l=>l.name===row.name);
+    if(!label||label.color!==row.color||label.description!==row.description||!same(members(row.name),row.issue_numbers))fail('label metadata or membership changed: '+row.name);
+    for(const n of row.issue_numbers){
+      const issue=gh(base+'/issues/'+n),names=issue.labels.map(l=>l.name);
+      if(issue.pull_request||!names.includes('source:e2e')||
+         !String(issue.body??'').includes(MARKER+' e2e1:'+row.name.slice(7)) )fail('canonical Issue changed: '+n);
+      const markers=[...String(issue.body??'').matchAll(/^<!-- nession-e2e-failure-fingerprint: (e2e1:[a-f0-9]{64}) -->\r?$/gm)];
+      const matches=markers.filter(m=>'e2e-fp-'+m[1].slice(5,21)===row.name);
+      const projected=fresh.projection?.rows?.filter(r=>r.issue===n&&r.fingerprint===matches[0]?.[1]&&r.store_binding===n)??[];
+      if(matches.length!==1||projected.length!==1)fail('full canonical marker changed: '+n);
+    }
+  }
+  const adapter={
+    checkTarget(){
+      if(git('.','rev-parse','HEAD')!==fresh.source_sha||process.env.GITHUB_SHA!==fresh.source_sha||
+         gh(base+'/branches/main').commit.sha!==fresh.source_sha||
+         gh(base+'/branches/agent-store').commit.sha!==fresh.store_sha)fail('protected target advanced');
+    },
+    verify,
+    remove(row){apiWrite('DELETE',base+'/labels/'+encodeURIComponent(row.name));},
+    verifyAbsent(rows){
+      const now=labels();
+      if(now.some(l=>l.name.startsWith('e2e-fp-')))fail('legacy labels remain after cutover');
+      for(const row of rows)for(const n of row.issue_numbers){
+        const issue=gh(base+'/issues/'+n);
+        if(issue.labels.some(l=>l.name===row.name)||!issue.labels.some(l=>l.name==='source:e2e'))fail('Issue readback mismatch: '+n);
+      }
+    },
+    restore(row){
+      const existing=labels().find(l=>l.name===row.name);
+      if(!existing)apiWrite('POST',base+'/labels','-f','name='+row.name,'-f','color='+row.color,'-f','description='+row.description);
+      else if(existing.color!==row.color||existing.description!==row.description)fail('conflicting label during rollback: '+row.name);
+      for(const n of row.issue_numbers){
+        const issue=gh(base+'/issues/'+n);
+        if(!issue.labels.some(l=>l.name==='source:e2e')||!String(issue.body??'').includes(MARKER+' e2e1:'+row.name.slice(7)))fail('refusing rollback on changed Issue: '+n);
+        if(!issue.labels.some(l=>l.name===row.name))apiWrite('POST',base+'/issues/'+n+'/labels','-f','labels[]='+row.name);
+      }
+      verify(row);
+    }
+  };
+  const result=retireLabels({before,fresh,adapter});
+  const receipt={schema_version:1,kind:'e2e_fingerprint_label_retirement',source_sha:fresh.source_sha,store_sha:fresh.store_sha,
+    rollback_manifest_sha256:fresh.manifest_sha256,...result};
+  fs.writeFileSync(out,JSON.stringify(receipt,null,2)+'\n',{flag:'wx'});
+  console.log('E2E_FINGERPRINT_LABEL_RETIREMENT_V1 '+JSON.stringify(receipt));
+}
+
 function selfTest() {
   const fp='e2e1:'+'a'.repeat(64), label='e2e-fp-'+'a'.repeat(16);
   const issue={number:1,state:'open',body:MARKER+' '+fp+' -->',labels:[{name:'source:e2e'},{name:label}]};
@@ -167,9 +276,22 @@ function selfTest() {
   assert.equal(collectPages(p=>p===1?batch:[{id:101}],r=>r.id).length,101);
   assert.throws(()=>collectPages(()=>batch,r=>r.id,2),/duplicate/);
   assert.throws(()=>collectPages(()=>batch,r=>r.id,1),/pagination/);
-  console.log('e2e fingerprint migration readback self-test: passed');
+  const pre=audit({...input,labels:[{name:label,color:'5319e7',description:'legacy'}]});
+  const approved={[label]:1};
+  const live=new Set([label]), restored=[];
+  const adapter={checkTarget(){},verify(){},remove(r){live.delete(r.name);},
+    verifyAbsent(){assert.equal(live.size,0);},restore(r){live.add(r.name);restored.push(r.name);}};
+  assert.deepEqual(retirementPlan(pre,pre,approved).map(r=>r.name),[label]);
+  assert.throws(()=>retirementPlan(pre,pre,{}),/unapproved/);
+  assert.throws(()=>retirementPlan(pre,{...pre,store_sha:'f'.repeat(40)},approved),/unverified/);
+  assert.equal(retireLabels({before:pre,fresh:pre,approved,adapter}).status,'retired');
+  live.add(label);
+  assert.throws(()=>retireLabels({before:pre,fresh:pre,approved,adapter:{...adapter,remove(r){live.delete(r.name);throw Error('uncertain DELETE');}}}),/rollback verified/);
+  assert.equal(live.has(label),true);
+  assert.deepEqual(restored,[label]);
+  console.log('e2e fingerprint migration readback and retirement self-test: passed');
 }
 if(process.argv[1] && path.resolve(process.argv[1])===fileURLToPath(import.meta.url)) {
-  try { if(process.argv[2]==='self-test') selfTest(); else main(process.argv[2],process.argv[3]); }
+  try { if(process.argv[2]==='self-test') selfTest(); else if(process.argv[2]==='retire') realRetirement(...process.argv.slice(3)); else main(process.argv[2],process.argv[3]); }
   catch(e) { console.error(String(e.message));process.exitCode=2; }
 }

@@ -64,6 +64,7 @@ export const CATALOG = [
   ['e2e-scenario-ingest', 'e2e-run-ingest.yml', 'E2E Run Ingest', 'e2e-scenario-ingest.yml', 'E2E / Scenario Ingest', 'e2e'],
   ['e2e-test-ingest', 'e2e-test-run-ingest.yml', 'E2E Test Run Ingest', 'e2e-test-ingest.yml', 'E2E / Test Ingest', 'e2e'],
   ['e2e-full-classifier-replay', 'e2e-full-classifier-replay.yml', 'E2E / Full Classifier Replay', 'e2e-full-classifier-replay.yml', 'E2E / Full Classifier Replay', 'e2e'],
+  ['e2e-failure-replay', 'e2e-failure-replay.yml', 'E2E / Failure Replay', 'e2e-failure-replay.yml', 'E2E / Failure Replay', 'e2e'],
   ['e2e-full-failure-ingest', 'e2e-full-failure-ingest.yml', 'E2E Full Failure Intake', 'e2e-full-failure-ingest.yml', 'E2E / Full Failure Intake', 'e2e'],
   ['e2e-failure-dispatch-request', 'e2e-failure-dispatch-request.yml', 'E2E / Failure Dispatch Request', 'e2e-failure-dispatch-request.yml', 'E2E / Failure Dispatch Request', 'e2e'],
   ['ci-quality', 'quality.yml', 'Quality Gate', 'ci-quality.yml', 'CI / Quality Gate', 'ci'],
