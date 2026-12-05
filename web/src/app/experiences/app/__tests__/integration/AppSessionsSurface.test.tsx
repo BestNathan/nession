@@ -317,6 +317,11 @@ describe('App Sessions surface (#1050 stage 1)', () => {
     expect(
       lastRow.compareDocumentPosition(entry) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    // #4938: secondary navigation shares the list's scroll viewport rather
+    // than competing with the list for the surface's short-screen height.
+    const viewport = lastRow.closest('[data-slot="scroll-area-viewport"]');
+    expect(viewport).not.toBeNull();
+    expect(viewport).toBe(entry.closest('[data-slot="scroll-area-viewport"]'));
   });
 
   it('keeps the Agents rows reachable behind the disclosure', async () => {
@@ -457,7 +462,9 @@ describe('App Sessions surface (#1050 stage 1)', () => {
     // requires creation to mean one thing on both screens.
     render(<AppSessionsSurface {...props({ filteredSessions: [] })} />);
 
-    expect(screen.getByTestId('app-sessions-empty')).toBeInTheDocument();
+    const empty = screen.getByTestId('app-sessions-empty');
+    expect(empty).toBeInTheDocument();
+    expect(empty.closest('[data-slot="scroll-area-viewport"]')).toBe(screen.getByTestId('app-agents-disclosure').closest('[data-slot="scroll-area-viewport"]'));
     expect(screen.getByText(APP_START_SESSION_COPY.heading)).toBeInTheDocument();
     expect(screen.getByText(APP_START_SESSION_COPY.supporting)).toBeInTheDocument();
 
