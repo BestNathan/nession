@@ -32,7 +32,8 @@ export function validateProfile(profile,{run,plan}) {
   return expected.profile_digest;
 }
 // Use actual discovered, independently summarized cases. No missing project
-// identity, expected-failure test, skipped/flake or retry can prove comparability.
+// identity, expected-failure test, skipped/flake or mixed retry can prove comparability.
+// Stable failures may have all configured retries fail; a Pass must be first-attempt.
 export function caseSetDigest(report,id,result) {
   if(!result||!['Pass','Fail'].includes(result.result)||result.skipped||result.flaky||
      !positive(result.discovered)||!positive(result.assertions)||
@@ -46,11 +47,28 @@ export function caseSetDigest(report,id,result) {
         if(path.posix.basename(source)!==id+'.spec.ts')continue;
         for(const test of spec.tests??[]){
           const project=test.projectName??test.projectId;
-          if(typeof project!=='string'||!project||typeof spec.title!=='string'||!spec.title||
+          if(typeof project!=='string'||typeof spec.title!=='string'||!spec.title||
              !positive(spec.line)||test.expectedStatus!=='passed'||
-             !['expected','unexpected'].includes(test.status)||test.results?.length!==1||
-             test.results[0].retry!==0||!['passed','failed'].includes(test.results[0].status))
-            return false;
+             !['expected','unexpected'].includes(test.status)||!Array.isArray(test.results)||!test.results.length||
+             test.results.length>11)return false;
+          // Playwright's single default project is explicitly named "" in the
+          // real JSON report. Missing identity remains invalid.
+          const projects=report?.config?.projects;
+          if(project===''){
+            if(test.projectName!==''||test.projectId!==''||!Array.isArray(projects)||projects.length!==1||
+               projects[0].name!==''||projects[0].id!=='')return false;
+          }
+          if(test.status==='expected'){
+            if(test.results.length!==1||test.results[0].retry!==0||test.results[0].status!=='passed')return false;
+          }else{
+            // All attempts must be actual failures, consecutive and complete.
+            // summarize independently validates every assertion receipt.
+            const matching=Array.isArray(projects)?projects.filter(p=>p.name===project||p.id===project):[];
+            const retries=matching.length===1?matching[0].retries:null;
+            if(test.results.some((attempt,i)=>attempt.retry!==i||attempt.status!=='failed')||
+               (test.results.length>1&&(!Number.isInteger(retries)||retries<0||test.results.length!==retries+1))||
+               (Number.isInteger(retries)&&test.results.length!==retries+1))return false;
+          }
           cases.push(JSON.stringify([id,group,spec.title,spec.line,project]));
         }
       }
