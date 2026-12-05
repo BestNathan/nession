@@ -7,6 +7,7 @@ on:
     paths:
       - '.github/workflows/e2e-failure-replay.yml'
       - 'scripts/e2e-failure-replay.mjs'
+      - 'scripts/e2e-failure-replay-profile.mjs'
   workflow_dispatch:
   schedule:
     - cron: '23 2 * * *'
@@ -77,6 +78,19 @@ jobs:
           (cd e2e && npm ci && npx playwright install chromium)
           (cd e2e && node -e 'const { chromium } = require("@playwright/test"); chromium.launch({ timeout: 30000 }).then(browser => browser.close()).catch(error => { console.error(error); process.exitCode = 1; })')
           cargo build -p nession-server -p nession-agent
+      - name: Capture comparable replay execution profile
+        if: steps.plan.outputs.count != '0'
+        env:
+          CI: true
+          E2E_WORKERS: '1'
+        run: |
+          set -euo pipefail
+          # Missing profile never makes a later Pass comparable. Continue
+          # collecting diagnostic red evidence rather than suppressing it.
+          if ! node scripts/e2e-failure-replay-profile.mjs capture "$RUNNER_TEMP/replay-plan.json" "$RUNNER_TEMP/replay-profile.json"; then
+            rm -f "$RUNNER_TEMP/replay-profile.json"
+            echo "::warning::Replay profile unavailable; comparability is unproven"
+          fi
       - name: Execute selected test IDs once in the canonical runtime
         if: steps.plan.outputs.count != '0'
         env:
@@ -107,6 +121,7 @@ jobs:
             ${{ runner.temp }}/replay-result.json
             ${{ runner.temp }}/replay-assertions.json
             ${{ runner.temp }}/replay-report.json
+            ${{ runner.temp }}/replay-profile.json
             e2e/test-results/
           if-no-files-found: error
           retention-days: 14
