@@ -18,6 +18,9 @@ GATE_INPUTS=(
   'e2e/runner/test-catalog.cjs'
   'scripts/ci/reuse-full-selected-evidence.mjs'
   'scripts/e2e-failure-admission.mjs'
+  'scripts/e2e-failure-replay.mjs'
+  'scripts/e2e-full-failure-manifest.mjs'
+  'scripts/lib/agent/orchestration/e2e-failure-ledger.mjs'
   'scripts/e2e-full-applicability.mjs'
   'scripts/e2e-regression-policy.mjs'
   'scripts/issue-e2e-collect.mjs'
@@ -36,6 +39,7 @@ gate_check() {
   gate_run_invariant node scripts/verification-full-regression-evidence.mjs self-test
   #2327 duplicate analysis policy fixture
   gate_run_invariant node scripts/e2e-failure-admission.mjs self-test
+  gate_run_invariant node scripts/e2e-failure-replay.mjs self-test
   # The real E2E collector imports the reporter while argv[2]='collect'.
   # The reporter must be passive as a library, not run its own CLI.
   gate_run_invariant node --input-type=module -e '
