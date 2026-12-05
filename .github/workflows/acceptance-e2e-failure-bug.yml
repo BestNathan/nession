@@ -10,6 +10,12 @@ on:
   workflow_run:
     workflows: ["Agent / E2E Failure Analysis"]
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      incident_decision:
+        description: 'Owner-reviewed incident JSON (exact target, complete membership, evidence; no automatic Issue edits)'
+        required: true
+        type: string
   schedule:
     - cron: '13,43 * * * *'
   push:
@@ -28,6 +34,7 @@ jobs:
   publish:
     if: >-
       github.repository == 'BestNathan/nession' &&
+      (github.event_name != 'workflow_dispatch' || (github.actor == github.repository_owner && github.ref == 'refs/heads/main')) &&
       (github.event_name != 'workflow_run' ||
         (github.event.workflow_run.name == 'Agent / E2E Failure Analysis' &&
          github.event.workflow_run.path == '.github/workflows/agent-e2e-failure-analysis.yml' &&
@@ -67,6 +74,7 @@ jobs:
           STORE_PUSH_TOKEN: ${{ steps.store_app.outputs.token }}
           SOURCE_RUN_ID: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.id || '' }}
           SOURCE_ATTEMPT: ${{ github.event_name == 'workflow_run' && github.event.workflow_run.run_attempt || '' }}
+          INCIDENT_DECISION: ${{ inputs.incident_decision || '' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -88,6 +96,13 @@ jobs:
             fi
           }
 
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            [[ -n "$INCIDENT_DECISION" ]]
+            printf '%s' "$INCIDENT_DECISION" > "$RUNNER_TEMP/incident-decision.json"
+            node scripts/e2e-failure-incident.mjs apply "$store" "$RUNNER_TEMP/incident-decision.json"
+            persist_store "e2e: apply explicit owner-reviewed Incident decision $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"
+            exit 0
+          fi
           # Independently authenticate recent selected replay receipts using the
           # existing protected writer; no browser runtime receives write tokens.
           node scripts/e2e-failure-replay-consume.mjs sweep "$store"
