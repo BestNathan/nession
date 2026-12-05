@@ -1814,9 +1814,9 @@ impl SessionImageMountManager {
             let resolved = match &opts.grant {
                 Some(grant) => erofs_cache::resolve_grant_image(
                     &cache,
+                    grant,
                     &opts.server_url,
                     &opts.auth_token,
-                    grant,
                 )
                 .await
                 .map_err(|e| format!("{e:#}")),
@@ -2637,9 +2637,9 @@ impl SessionImageMountManager {
             let resolved = match &opts.grant {
                 Some(grant) => erofs_cache::resolve_grant_image(
                     &cache,
+                    grant,
                     &opts.server_url,
                     &opts.auth_token,
-                    grant,
                 )
                 .await
                 .map_err(|e| format!("{e:#}")),
@@ -3354,16 +3354,66 @@ fn agent_unmount_err(
 }
 
 #[cfg(target_os = "linux")]
+async fn acquire_resolved_on_blocking(
+    manager: Arc<nession_erofs::mount_manager::MountManager>,
+    resolved: erofs_cache::ResolvedGrantImage,
+    consumer_id: String,
+) -> Result<(String, Vec<String>, String, PathBuf)> {
+    tokio::task::spawn_blocking(move || {
+        if let Some(comp) = resolved.composite {
+            let metadata = nession_erofs::mount_manager::VerifiedImage::new(
+                comp.metadata_digest,
+                comp.metadata_path,
+            )?;
+            let devices: Vec<nession_erofs::mount_manager::VerifiedImage> = comp
+                .device_digests
+                .into_iter()
+                .zip(comp.device_paths)
+                .map(|(d, p)| nession_erofs::mount_manager::VerifiedImage::new(d, p))
+                .collect::<Result<Vec<_>>>()?;
+            let composite = nession_erofs::mount_manager::VerifiedComposite::new(
+                comp.descriptor_digest,
+                metadata,
+                devices,
+            )?;
+            let lease = manager.acquire_composite(&composite, &consumer_id)?;
+            let info = extract_lease_info(&lease);
+            std::mem::forget(lease);
+            Ok(info)
+        } else {
+            let verified = nession_erofs::mount_manager::VerifiedImage::new(
+                resolved.layer_digest,
+                resolved.layer_path,
+            )?;
+            let lease = manager.acquire(&verified, &consumer_id)?;
+            let info = extract_lease_info(&lease);
+            std::mem::forget(lease);
+            Ok(info)
+        }
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("mount worker failed: {e}"))?
+}
+
+#[cfg(target_os = "linux")]
 fn resolve_local_cached_digest(
     cache: &ErofsCache,
     digest: &str,
-) -> std::result::Result<erofs_cache::ResolvedErofsImage, String> {
+) -> std::result::Result<erofs_cache::ResolvedGrantImage, String> {
     let path = cache
-        .verified_blob_path(digest)
-        .ok_or_else(|| format!("image digest '{digest}' is not present in verified local Agent EROFS cache; supply a Server grant or pull/prepare first"))?;
-    Ok(erofs_cache::ResolvedErofsImage::Single {
-        digest: digest.to_string(),
-        path,
+        .blob_path(digest)
+        .map_err(|e| format!("invalid image digest '{digest}': {e:#}"))?;
+    if !path.is_file() {
+        return Err(format!(
+            "image digest '{digest}' is not present in verified local Agent EROFS cache; supply a Server grant or pull/prepare first"
+        ));
+    }
+    Ok(erofs_cache::ResolvedGrantImage {
+        manifest_digest: None,
+        layer_digest: digest.to_string(),
+        layer_path: path,
+        usage: None,
+        composite: None,
     })
 }
 
@@ -3375,15 +3425,6 @@ fn classify_cache_error(msg: &str) -> SessionImageMountErrorKind {
         SessionImageMountErrorKind::NotFound
     } else {
         SessionImageMountErrorKind::Unavailable
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn classify_mount_error(msg: &str) -> SessionImageMountErrorKind {
-    if msg.contains("erofsfuse") || msg.contains("/dev/fuse") || msg.contains("unavailable") {
-        SessionImageMountErrorKind::Unavailable
-    } else {
-        SessionImageMountErrorKind::Failed
     }
 }
 

@@ -268,7 +268,7 @@
       "file": "crates/nession-agent/src/session_image_mounts.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 3390
+      "line": 3431
     },
     {
       "file": "crates/nession-agent/src/session/activity/claude.rs",
@@ -1546,7 +1546,7 @@
       "file": "crates/nession-erofs/src/mount_manager.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 1735
+      "line": 1736
     },
     {
       "file": "crates/nession-erofs/src/mount.rs",

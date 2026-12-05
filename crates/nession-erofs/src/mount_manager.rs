@@ -1661,6 +1661,7 @@ fn acquire_exclusive_writer_lock(path: &Path) -> Result<std::fs::File> {
         .read(true)
         .write(true)
         .create(true)
+        .truncate(false)
         .mode(0o600)
         .open(path)
         .with_context(|| format!("open mount manager writer lock {}", path.display()))?;
