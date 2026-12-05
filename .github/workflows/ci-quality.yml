@@ -56,11 +56,60 @@ jobs:
       controller: ${{ steps.plan.outputs.controller }}
     steps:
       - name: Recover this run's immutable Quality policy pin
-        if: github.event_name == 'pull_request' && github.run_attempt != '1'
+        if: github.run_attempt != '1'
         uses: actions/download-artifact@v4
         with:
           name: quality-policy-${{ github.run_id }}
           path: ${{ runner.temp }}/quality-policy
+      - name: Select the registry admission mode
+        id: registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY_ENABLED: ${{ vars.QUALITY_POLICY_REGISTRY_ADMISSION_ENABLED }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_RUN_ATTEMPT" == 1 && "$REGISTRY_ENABLED" == true ]] ||
+             [[ "$GITHUB_RUN_ATTEMPT" != 1 && -f "$RUNNER_TEMP/quality-policy/registry.json" ]]; then
+            control="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+            [[ "$control" =~ ^[a-f0-9]{40}$ ]]
+            echo "control=$control" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Checkout protected registry admission code
+        if: steps.registry.outputs.control != ''
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.registry.outputs.control }}
+          path: registry
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        if: steps.registry.outputs.control != ''
+        with:
+          node-version: '24'
+      - name: Resolve the protected registry pin
+        id: registry-pin
+        if: steps.registry.outputs.control != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY_CONTROL: ${{ steps.registry.outputs.control }}
+          REGISTRY_BOOTSTRAP: ${{ vars.QUALITY_POLICY_REGISTRY_BOOTSTRAP }}
+          QUALITY_REGISTRY_SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git -C registry rev-parse HEAD)" = "$REGISTRY_CONTROL"
+          gh api "repos/$GITHUB_REPOSITORY/branches/quality-policy-state" > "$RUNNER_TEMP/quality-registry-branch.json"
+          git -C registry fetch --no-tags origin refs/heads/quality-policy-state:refs/heads/quality-policy-state
+          pin="$RUNNER_TEMP/quality-policy/registry.json"
+          mkdir -p "$(dirname "$pin")"
+          previous=()
+          if [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then previous=("$pin"); fi
+          node registry/scripts/ci/quality-policy-registry.mjs pin-run registry \
+            "$RUNNER_TEMP/quality-registry-branch.json" "$REGISTRY_BOOTSTRAP" "${previous[@]}" > "$pin.next"
+          mv "$pin.next" "$pin"
+          echo "seal=$(jq -er .pinDigest "$pin")" >> "$GITHUB_OUTPUT"
+      - name: Bind protected registry pin [${{ steps.registry-pin.outputs.seal }}]
+        if: steps.registry.outputs.control != ''
+        run: test -s "$RUNNER_TEMP/quality-policy/registry.json"
       - name: Pin protected Main policy for the Quality run
         id: policy
         env:
@@ -69,26 +118,35 @@ jobs:
         run: |
           set -euo pipefail
           pin="$RUNNER_TEMP/quality-policy/sha"
-          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+          registry_pin="$RUNNER_TEMP/quality-policy/registry.json"
+          if [[ "$GITHUB_EVENT_NAME" == push && ! -f "$registry_pin" ]]; then
             policy="$GITHUB_SHA"
-          elif [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]; then
-            policy="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
-            mkdir -p "$(dirname "$pin")"
-            printf '%s\n' "$policy" > "$pin"
-          else
+          elif [[ "$GITHUB_RUN_ATTEMPT" != 1 ]]; then
             policy="$(cat "$pin")"
-            [[ "$policy" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          elif [[ -f "$registry_pin" ]]; then
+            policy="$(jq -er .policy.revision "$registry_pin")"
+          else
+            policy="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          fi
+          [[ "$policy" =~ ^[a-f0-9]{40}$ ]] || exit 1
+          if [[ -f "$registry_pin" ]]; then
+            test "$policy" = "$(jq -er .policy.revision "$registry_pin")"
+          fi
+          if [[ -f "$registry_pin" || ( "$GITHUB_EVENT_NAME" == pull_request && "$GITHUB_RUN_ATTEMPT" != 1 ) ]]; then
             ancestor="$(gh api "repos/$GITHUB_REPOSITORY/compare/$policy...main?per_page=1" --jq .merge_base_commit.sha)"
             [[ "$ancestor" == "$policy" ]] || exit 1
           fi
-          [[ "$policy" =~ ^[0-9a-f]{40}$ ]] || exit 1
+          if [[ "$GITHUB_RUN_ATTEMPT" == 1 ]]; then
+            mkdir -p "$(dirname "$pin")"
+            printf '%s\n' "$policy" > "$pin"
+          fi
           printf 'sha=%s\n' "$policy" >> "$GITHUB_OUTPUT"
       - name: Preserve the protected policy pin for reruns
-        if: github.event_name == 'pull_request' && github.run_attempt == '1'
+        if: github.run_attempt == '1'
         uses: actions/upload-artifact@v4
         with:
           name: quality-policy-${{ github.run_id }}
-          path: ${{ runner.temp }}/quality-policy/sha
+          path: ${{ runner.temp }}/quality-policy/
           if-no-files-found: error
           retention-days: 90
       - uses: actions/checkout@v4
