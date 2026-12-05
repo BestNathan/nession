@@ -31,6 +31,11 @@ jobs:
           persist-credentials: false
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
+          path: trusted
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
           ref: agent-store
           path: replay-store
           persist-credentials: false
@@ -78,8 +83,6 @@ jobs:
           NESSION_TARGET_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
-          mkdir -p trusted/scripts
-          cp scripts/issue-e2e-assertion-reporter.cjs trusted/scripts/
           mapfile -t ids < <(jq -r '.selected[].id' "$RUNNER_TEMP/replay-plan.json")
           (( ${#ids[@]} > 0 && ${#ids[@]} <= 16 ))
           args=()
