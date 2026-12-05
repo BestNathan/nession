@@ -97,6 +97,7 @@ function validateState(s, digest) {
       (!Number.isSafeInteger(s.dispatch_intent.attempts) || s.dispatch_intent.attempts < 0)) {
     fail('invalid durable dispatch attempt count');
   }
+  if (s.incident !== undefined) validateIncident(s.incident,s);
   if (s.selected_replay !== undefined) validateSelectedReplay(s.selected_replay,s);
   if (s.publication_intent !== undefined) {
     const t = s.publication_intent;
@@ -237,6 +238,7 @@ export function recordE2EFailureObservation(root, observation, {
       latest_observation: { run_id: observation.source.run_id, run_attempt: observation.source.run_attempt,
         target_sha: observation.source.target_sha },
       prior_bug_issue: decision.prior_bug_issue ?? null,
+      ...(current.state?.incident ? {incident:current.state.incident} : {}),
     };
     writeState(root, p, current.version, state);
   }
@@ -360,6 +362,117 @@ export function currentSelectedFailureReplay(root,fp,sha) {
      state.latest_observation?.target_sha!==r.source.target_sha)return null;
   return {run_id:r.run_id,run_attempt:r.run_attempt,target_sha:r.target_sha,
     completed_at:r.completed_at,artifact_digest:r.artifact_digest,kind:'authenticated-selected-replay'};
+}
+
+
+// The singleton identity is an opaque stable alias, independent of epoch.
+// Explicit association/split changes all affected member heads in ONE Store
+// CAS commit; immutable previous states retain historical membership.
+export function incidentIdentity(state) {
+  return state.incident?.id ?? 'inc-'+hash(['e2e-incident-singleton-v1',state.fingerprint]).slice(0,32);
+}
+function validateIncident(i,s) {
+  if(!i||!/^inc-[a-f0-9]{32}$/.test(i.id??'')||!HEX64.test(i.decision_id??'')||
+     !POSITIVE(i.canonical_issue)||i.canonical_issue!==(s.bug_issue??s.prior_bug_issue)||
+     !POSITIVE(i.decision_epoch)||i.decision_epoch>s.epoch||
+     !['associate','split'].includes(i.action)||!HEX64.test(i.evidence_digest??'')||
+     !Number.isFinite(Date.parse(i.at??'')))fail('invalid incident membership');
+}
+function exactIssueMarker(issue,marker) {
+  return typeof issue?.body==='string'&&issue.body.split(/\r?\n/).filter(x=>x===marker).length===1;
+}
+function markerFor(fp){return '<!-- nession-e2e-failure-fingerprint: '+fp+' -->';}
+function archivedMarkerFor(fp){return '<!-- nession-e2e-historical-fingerprint: '+fp+' -->';}
+export function applyIncidentDecision(root,{decision,issues,now=new Date().toISOString()}={}) {
+  if(!decision||!['associate','split'].includes(decision.action)||
+     !HEX40.test(decision.target_sha??'')||!POSITIVE(decision.review_run_id)||!POSITIVE(decision.review_attempt)||
+     !Array.isArray(decision.groups)||!decision.groups.length||decision.groups.length>16||
+     !Number.isFinite(Date.parse(now))||!Array.isArray(issues))fail('invalid incident decision');
+  if(decision.action==='associate'&&decision.groups.length!==1||
+     decision.action==='split'&&decision.groups.length<2)fail('invalid incident group count');
+  checkedReason(decision.reason,'incident evidence reason');
+  checkedReason(decision.contradictions,'incident contradictory evidence review');
+  if(!['shared-invariant','independent-invariant'].includes(decision.basis)||
+     (decision.action==='associate'&&decision.basis!=='shared-invariant')||
+     (decision.action==='split'&&decision.basis!=='independent-invariant'))fail('explicit evidence-qualified basis required');
+  const issueByNumber=new Map();
+  for(const issue of issues){
+    if(!POSITIVE(issue?.number)||issueByNumber.has(issue.number))fail('incomplete or duplicate Issue inventory');
+    issueByNumber.set(issue.number,issue);
+  }
+  const states=new Map(),dir=path.join(root,ROOT);
+  if(!fs.existsSync(dir)||!fs.lstatSync(dir).isDirectory()||fs.lstatSync(dir).isSymbolicLink())fail('unsafe or missing failure inventory');
+  for(const key of fs.readdirSync(dir).sort()){
+    if(!HEX64.test(key))fail('unexpected failure inventory path');
+    const state=readFailureAdmission(root,'e2e1:'+key).state;
+    if(!state)fail('missing failure state');
+    states.set(state.fingerprint,state);
+  }
+  // Repeating the same approved payload on a later Run/Attempt is idempotent;
+  // the first actual review Run remains in immutable membership history.
+  const {review_run_id,review_attempt,...identity}=decision;
+  const id=hash(identity),selected=new Map(),targets=new Set();
+  for(const [index,group] of decision.groups.entries()){
+    if(!POSITIVE(group.canonical_issue)||targets.has(group.canonical_issue)||
+       !Array.isArray(group.members)||!group.members.length||group.members.length>128)fail('invalid incident group');
+    targets.add(group.canonical_issue);
+    const issue=issueByNumber.get(group.canonical_issue);
+    if(!issue||issue.pull_request||String(issue.state).toLowerCase()!=='open'||
+       !(issue.labels??[]).some(x=>(typeof x==='string'?x:x.name)==='source:e2e'))fail('canonical open Issue readback required');
+    const targetMarkers=[...String(issue.body??'').matchAll(/^<!-- nession-e2e-failure-fingerprint: (e2e1:[a-f0-9]{64}) -->\r?$/gm)].map(m=>m[1]);
+    const plannedMarkers=group.members.map(m=>m.fingerprint).sort();
+    if(JSON.stringify(targetMarkers.sort())!==JSON.stringify(plannedMarkers))fail('canonical Issue has omitted or extra incident members');
+    for(const member of group.members){
+      const fp=member.fingerprint;keyFor(fp);
+      if(selected.has(fp)||!POSITIVE(member.epoch)||!POSITIVE(member.expected_version)||
+         !POSITIVE(member.source?.run_id)||!POSITIVE(member.source?.run_attempt)||
+         !HEX40.test(member.source?.target_sha??'')||
+         !/^sha256:[a-f0-9]{64}$/.test(member.source?.artifact_digest??''))fail('invalid/duplicate incident member');
+      const state=states.get(fp);
+      if(!state||state.epoch!==member.epoch)fail('incident member epoch changed');
+      const obs=readFailureObservation(root,fp,member.source.run_id,member.source.run_attempt);
+      if(obs.source.target_sha!==member.source.target_sha||obs.artifact.digest!==member.source.artifact_digest)fail('incident source evidence mismatch');
+      const marker=markerFor(fp);
+      const matches=issues.filter(x=>!x.pull_request&&typeof x.body==='string'&&x.body.includes(marker));
+      if(matches.length!==1||matches[0].number!==issue.number||!exactIssueMarker(issue,marker))fail('canonical full marker not uniquely present');
+      selected.set(fp,{member,state,issue,index,group});
+    }
+  }
+  if(selected.size<2||selected.size>128)fail('incident decision member budget');
+  const replayed=[...selected.values()].every(x=>x.state.incident?.decision_id===id&&x.state.bug_issue===x.issue.number);
+  if(replayed)return {decision_id:id,replayed:true,member_count:selected.size};
+  const priorIds=new Set([...selected.values()].map(x=>incidentIdentity(x.state)));
+  if(decision.action==='associate'&&priorIds.size<2)fail('association requires separate incidents');
+  if(decision.action==='split'&&priorIds.size!==1)fail('split requires one existing incident');
+  // Whole prior groups must participate; no partial reparenting or hidden alias.
+  for(const state of states.values())if(priorIds.has(incidentIdentity(state))&&!selected.has(state.fingerprint))fail('incomplete prior incident membership');
+  const next=[];
+  for(const [fp,{member,state,issue,index}] of selected){
+    if(state.version!==member.expected_version)fail('stale incident member CAS version');
+    if(state.publication_intent||!['claimed','issue_linked'].includes(state.status)||
+       (state.status==='claimed'&&(state.dispatch_intent?.status!=='pending'||state.dispatch_run))||
+       (state.status==='issue_linked'&&state.dispatch_intent?.status!=='acknowledged'))fail('incident member has active work or publication');
+    const previous=state.bug_issue??state.prior_bug_issue??null;
+    if(previous!==null&&previous!==issue.number){
+      const old=issueByNumber.get(previous);
+      if(!old||old.pull_request||!exactIssueMarker(old,archivedMarkerFor(fp)))fail('prior Issue historical marker/backlink required before rebinding');
+    }
+    const membership={id:'inc-'+hash(['e2e-incident-decision-v1',id,index]).slice(0,32),decision_id:id,
+      action:decision.action,canonical_issue:issue.number,decision_epoch:state.epoch,
+      previous_id:incidentIdentity(state),previous_issue:previous,
+      evidence_digest:hash({basis:decision.basis,source:member.source,reason:decision.reason,contradictions:decision.contradictions}),
+      source:member.source,review_run_id:decision.review_run_id,review_attempt:decision.review_attempt,
+      target_sha:decision.target_sha,basis:decision.basis,reason:decision.reason,contradictions:decision.contradictions,at:now};
+    const updated={...state,version:state.version+1,incident:membership,
+      bug_issue:issue.number,prior_bug_issue:previous,status:'issue_linked',
+      dispatch_intent:{...state.dispatch_intent,status:'acknowledged'},linked_at:now};
+    validateState(updated,keyFor(fp));
+    next.push({state:updated,prior:state.version,p:paths(keyFor(fp),0,0)});
+  }
+  // Validate every member before any write. The caller publishes the whole
+  // transaction via one remote CAS. A remote conflict requires fresh review.
+  for(const n of next)writeState(root,n.p,n.prior,n.state);
+  return {decision_id:id,replayed:false,member_count:next.length,groups:decision.groups.map((x,i)=>({id:'inc-'+hash(['e2e-incident-decision-v1',id,i]).slice(0,32),canonical_issue:x.canonical_issue,member_count:x.members.length}))};
 }
 
 function checkedReason(reason, label) {

@@ -331,7 +331,7 @@
         {
           "workflow": ".github/workflows/acceptance-e2e-failure-bug.yml",
           "mode": "e2e_failure_bug_publish",
-          "event": "main_workflow_run",
+          "event": "main_workflow_run_or_owner_incident_dispatch",
           "source": "scoped GitHub App installation token",
           "credential_boundary": "main-owned privileged job; no model-provided writer token",
           "app_id_variable": "RUN_STORE_WRITER_APP_ID",
