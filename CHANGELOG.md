@@ -1450,3 +1450,10 @@
 - Categories: architecture, protocol, agent, ownership, integration
 - Reason: Link the existing Skill package owner to the public build consumer
 - Source: https://github.com/BestNathan/nession/issues/4957
+
+## 2026-12-05T02:10:32Z | update | Nession product Agent Plugin distribution and runtime ownership
+- Path: topics/engineering/nession-product-agent-plugin-distribution-and-runtime-ownership.md
+- Topic: engineering
+- Categories: architecture, release, runtime, skills
+- Reason: Record reuse of the repository Publisher and verified ruleset revisions
+- Source: https://github.com/BestNathan/nession/issues/4957

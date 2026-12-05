@@ -5,8 +5,8 @@ topic: engineering
 categories: ["architecture", "release", "runtime", "skills"]
 status: verified
 created_at: 2026-12-04T16:32:01Z
-updated_at: 2026-12-04T16:32:01Z
-sources: ["https://github.com/BestNathan/nession/blob/6538a3f4cf9d6b6f27cd97b03c140d80fd24e00e/docs/architecture/agent-plugins.md","https://github.com/BestNathan/nession/issues/4957"]
+updated_at: 2026-12-05T02:10:32Z
+sources: ["https://github.com/BestNathan/nession/blob/0851d894ceba76d9b4cf14ba94105691fb118e8b/docs/architecture/agent-plugins.md","https://github.com/BestNathan/nession/issues/4957"]
 ---
 
 # Nession product Agent Plugin distribution and runtime ownership
@@ -19,7 +19,7 @@ A component that needs a runtime plugin embeds the approved payload and manages 
 
 ## Evidence and limits
 
-Staging release builds produced and verified the standard, Claude Code and Antigravity ZIPs. Native checks exercised installation and Skill discovery for all three clients. The published source also defines Git tree and archive parity, immutable version tags, and a dedicated protected writer. Live Git and GitHub Release readback belongs to the first authorized normal Production release.
+Staging release builds produced and verified the standard, Claude Code and Antigravity ZIPs. Native checks exercised installation and Skill discovery for all three clients. The published source also defines Git tree and archive parity, and immutable version tags. The protected release workflow uses the existing repository Publisher and verifies the owner-approved ruleset revision before requesting Contents write. Live Git and GitHub Release readback belongs to the first authorized normal Production release.
 
 - [Staging verification](https://github.com/BestNathan/nession/actions/runs/47347606430)
 - [Nession MCP capability Skill publication and cross-host distribution](nession-mcp-capability-skill-publication-and-cross-host-distribution.md)
