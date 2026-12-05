@@ -443,6 +443,7 @@ jobs:
     if: needs.execute.result == 'success' && needs.execute.outputs.criteria_count != '0'
     runs-on: ubuntu-24.04
     permissions:
+      actions: read
       contents: read
       issues: write
       pull-requests: read

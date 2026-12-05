@@ -262,11 +262,15 @@ The local commit records the policy manifest and the verified main Quality
 receipt. The command rereads main before preparing the commit. Reprepare it
 against the new main SHA if main has moved.
 
-Configure the dedicated writer and exact registry branch rules before
-dispatching bootstrap. Keep the writer credential in the
-`quality-policy-registry-bootstrap` environment, restricted to protected
-`main`. The environment allows direct bootstrap execution from the repository
-owner's protected-main dispatch.
+Configure the exact registry branch rules before dispatching bootstrap.
+Allow the existing Run Store writer App to create and update only this
+registry ref under the registry writer ruleset. Deletion, non-fast-forward
+updates and merges remain subject to the separate ruleset without bypass
+actors. The workflows use the existing `RUN_STORE_WRITER_APP_ID` and
+`RUN_STORE_WRITER_APP_PRIVATE_KEY` to mint a token for `nession` with
+`contents: write`. Restrict the `quality-policy-registry-bootstrap`
+environment to protected `main` so the repository owner can dispatch the
+verified bootstrap directly.
 
 Enable `QUALITY_POLICY_REGISTRY_BOOTSTRAP_ENABLED` and dispatch
 **CI / Quality Policy Registry** with `operation=bootstrap`. Pass the same
@@ -372,10 +376,9 @@ publish that commit as a fast-forward.
 Hosted publication requires an owner review with `publishRegistry: true`.
 CI / Quality Policy Registry authenticates that review before requesting
 approval in the `quality-policy-registry` environment. Restrict the environment
-to protected main and require an independent reviewer. Store the dedicated
-writer App credential there. Configure the exact `quality-policy-state` ref so
-only that App can create or update it, and enforce deletion, non-fast-forward
-and linear-history rules without a writer bypass. The workflow records the
+to protected main and require an independent reviewer. Use the existing
+Run Store writer App for the exact `quality-policy-state` ref and retain its
+separate writer and history rulesets. The workflow records the
 published commit and its reviewed predecessor in the publication artifact.
 
 Read back that publication from GitHub with the exact expected owner request.
@@ -437,10 +440,12 @@ Record the verified hosted locators in
 `gates/quality-policy-lifecycle-evidence.json` on protected main. Use
 `schemaVersion: 2` and `issue: 4921`. Set `bootstrap` to the publication
 locator with `runId`, `commit`, `record`, `revision`, `qualityRun` and
-`qualityAttempt`. Set `admission` to the `head` and `runId` of a successful
-first-attempt ordinary main Quality run that started after the bootstrap
-and pinned that exact registry commit. Use full commit SHAs and decimal
-strings for GitHub IDs.
+`qualityAttempt`. By default acceptance finds the unique ordinary Quality
+push for the protected main SHA it is assessing. To cite an earlier
+authenticated run explicitly, set `admission` to that run's `head` and
+`runId`. In both cases the successful first attempt must have started
+after bootstrap and pinned the exact published registry commit. Use full
+commit SHAs and decimal strings for GitHub IDs.
 
 Acceptance verifies the protected publication, its GitHub review history,
 the exact registry pin, ordinary Quality execution and required main

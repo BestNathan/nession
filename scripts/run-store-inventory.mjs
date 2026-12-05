@@ -238,7 +238,7 @@ export function checkInventory(manifest,workflows){
         ['.github/workflows/store-agent-development-ingest.yml',['encrypted_checkpoint_ingest','main_workflow_run_or_owner_comment_or_authenticated_bot_dispatch']],
         ['.github/workflows/store-agent-dispatch-reconcile.yml',['failed_dispatch_and_quality_reconcile','main_workflow_run_or_scheduled_owner_quality_reconcile']],
         ['.github/workflows/e2e-full-failure-ingest.yml',['e2e_failure_admission','main_workflow_run']],
-        ['.github/workflows/acceptance-e2e-failure-bug.yml',['e2e_failure_bug_publish','main_workflow_run']],
+        ['.github/workflows/acceptance-e2e-failure-bug.yml',['e2e_failure_bug_publish','main_workflow_run_or_owner_incident_dispatch']],
       ]);
       if(store.writers.length!==approved.size)fail('incomplete live agent-store writer roster');
       for(const writer of store.writers){
@@ -291,10 +291,31 @@ export function checkInventory(manifest,workflows){
             quality.includes('STORE_APP_TOKEN: ${{ steps.writer.outputs.token }}')&&
             !quality.includes('worker-reconcile.mjs reconcile');
         };
+        // #4995: narrowly authorize the owner-reviewed Incident decision path.
+        const incidentProfile=()=>{
+          const guard=body.split(/^  publish:\s*$/m)[1]?.split(/^    runs-on:/m)[0]??'';
+          return /^  workflow_run:\s*\n    workflows: \["Agent \/ E2E Failure Analysis"\]\s*\n    types: \[completed\]/m.test(triggers)&&
+            /^  workflow_dispatch:\s*\n    inputs:\s*\n      incident_decision:/m.test(triggers)&&
+            /^  schedule:\s*\n    - cron: '13,43 \* \* \* \*'/m.test(triggers)&&
+            /^  push:\s*\n    branches: \[main\]/m.test(triggers)&&
+            !/^  (pull_request|pull_request_target|issue_comment|repository_dispatch):/m.test(triggers)&&
+            guard.includes("github.repository == 'BestNathan/nession'")&&
+            guard.includes("(github.event_name != 'workflow_dispatch' || (github.actor == github.repository_owner && github.ref == 'refs/heads/main'))")&&
+            guard.includes("github.event.workflow_run.head_branch == 'main'")&&
+            guard.includes("github.event.workflow_run.repository.full_name == github.repository")&&
+            body.includes('ref: main')&&
+            body.includes('group: acceptance-e2e-failure-bug')&&
+            body.includes('INCIDENT_DECISION:')&&
+            body.includes('printf \'%s\' "$INCIDENT_DECISION" > "$RUNNER_TEMP/incident-decision.json"')&&
+            body.includes('node scripts/e2e-failure-incident.mjs apply "$store" "$RUNNER_TEMP/incident-decision.json"')&&
+            body.includes('persist_store "e2e: apply explicit owner-reviewed Incident decision $GITHUB_RUN_ID/$GITHUB_RUN_ATTEMPT"')&&
+            body.includes('node scripts/run-store-cas-push.mjs agent-store "$store"');
+        };
         if((needs==='main_push_only'&&
               (!/^  push:\s*$/m.test(triggers)||/^  workflow_dispatch:\s*$/m.test(triggers)))||
            (needs==='main_workflow_run'&&
               (!/^  workflow_run:\s*$/m.test(triggers)||/^  workflow_dispatch:\s*$/m.test(triggers)))||
+           (needs==='main_workflow_run_or_owner_incident_dispatch'&&!incidentProfile())||
            (needs==='main_workflow_run_or_scheduled_owner_quality_reconcile'&&!qualityReconcileProfile())||
            (needs==='main_workflow_run_or_authenticated_bot_dispatch'&&
               (!/^  workflow_run:\s*$/m.test(triggers)||
@@ -635,6 +656,19 @@ function selfTest(){
     const changed=new Map(sources);
     changed.set(qualityWriter,changed.get(qualityWriter).replace(from,to));
     assert.notEqual(changed.get(qualityWriter),sources.get(qualityWriter));
+    assert.throws(()=>checkInventory(manifest,changed),/active agent-store Writer trigger/);
+  }
+  const incidentWriter='.github/workflows/acceptance-e2e-failure-bug.yml';
+  for(const [from,to] of [
+    ["github.actor == github.repository_owner","true"],
+    ["github.ref == 'refs/heads/main'","true"],
+    ["node scripts/e2e-failure-incident.mjs apply","echo skipped"],
+    ["branches: [main]","branches: ['*']"],
+    ["ref: main","ref: untrusted"],
+  ]){
+    const changed=new Map(sources);
+    changed.set(incidentWriter,changed.get(incidentWriter).replace(from,to));
+    assert.notEqual(changed.get(incidentWriter),sources.get(incidentWriter));
     assert.throws(()=>checkInventory(manifest,changed),/active agent-store Writer trigger/);
   }
   const directAgentPush=new Map(sources);

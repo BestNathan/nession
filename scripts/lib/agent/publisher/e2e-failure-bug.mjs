@@ -317,10 +317,19 @@ export function mergeBugInventories(collections) {
   return [...byNumber.values()];
 }
 
+// A quoted, inline or duplicated marker is not a canonical identity. Do not
+// treat it as absence either: an ambiguous marker blocks publication.
+function matchingCanonicalMarker(issue,marker) {
+  if(typeof issue?.body!=='string'||!issue.body.includes(marker))return false;
+  if(issue.body.split(/\r?\n/).filter(line=>line===marker).length!==1||
+     issue.body.split(marker).length!==2)fail('malformed or duplicate canonical marker; reconciliation required');
+  return true;
+}
+
 export function findExistingBug({ issues, fingerprint, boundIssue = null }) {
   if (!Array.isArray(issues)) fail('issues must be an array');
   const marker = fingerprintMarker(fingerprint);
-  const matches = issues.filter((issue) => typeof issue?.body === 'string' && issue.body.includes(marker));
+  const matches = issues.filter(issue => matchingCanonicalMarker(issue,marker));
   if (matches.length > 1) fail('multiple existing Bugs share a fingerprint; reconciliation required');
   if (boundIssue != null && (!Number.isSafeInteger(boundIssue) || boundIssue < 1 ||
       matches[0]?.number !== boundIssue)) fail('durable Bug binding missing or mismatched; reconciliation required');
@@ -344,8 +353,7 @@ export function existingBugDecision({ issues, fingerprint, analysisId, boundIssu
   if (!Array.isArray(issues)) fail('issues must be an array');
   const marker = fingerprintMarker(fingerprint);
   const currentMarker = analysisMarker(analysisId);
-  const matches = issues.filter((issue) =>
-    typeof issue?.body === 'string' && issue.body.includes(marker));
+  const matches = issues.filter(issue => matchingCanonicalMarker(issue,marker));
   const states = new Map();
   for (const issue of matches) {
     if (!Number.isSafeInteger(issue.number) || issue.number < 1) fail('invalid existing Bug');
@@ -360,7 +368,7 @@ export function existingBugDecision({ issues, fingerprint, analysisId, boundIssu
   if (matches.length === 0) return { action: 'PROCEED' };
   if (matches.length > 1) return { action: 'BLOCKED', reason: 'multiple existing Bugs share a fingerprint',
     issue_numbers: matches.map((issue) => issue.number).sort((a, b) => a - b) };
-  const current = matches.filter((issue) => issue.body.includes(currentMarker));
+  const current = matches.filter(issue => matchingCanonicalMarker(issue,currentMarker));
   if (current.length === 1) {
     const issue = current[0];
     if (states.get(issue.number) === 'open') return { action: 'LINK', bug_issue: issue.number };
@@ -458,6 +466,8 @@ function selfTest() {
   const marker = fingerprintMarker(diagnosis.fingerprint);
   const existing = { number: 9, state: 'open', body: 'unrelated\n' + marker };
   assert.equal(findExistingBug({ issues: [existing], fingerprint: diagnosis.fingerprint }).number, 9);
+  assert.throws(()=>findExistingBug({issues:[{...existing,body:'> '+marker}],fingerprint:diagnosis.fingerprint}),/malformed or duplicate/);
+  assert.throws(()=>findExistingBug({issues:[{...existing,body:marker+'\n'+marker}],fingerprint:diagnosis.fingerprint}),/malformed or duplicate/);
   assert.deepEqual(mergeBugInventories([[existing], [{ ...existing, state: 'OPEN' }]]), [existing]);
   assert.throws(() => mergeBugInventories([[existing], [{ ...existing, state: 'closed' }]]), /changed during lookup/);
   assert.throws(() => findExistingBug({ issues: [], fingerprint: diagnosis.fingerprint, boundIssue: 9 }), /durable Bug binding/);
