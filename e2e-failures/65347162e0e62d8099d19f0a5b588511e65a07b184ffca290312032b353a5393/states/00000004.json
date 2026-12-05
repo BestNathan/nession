@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_failure_admission_state",
+  "fingerprint": "e2e1:65347162e0e62d8099d19f0a5b588511e65a07b184ffca290312032b353a5393",
+  "version": 4,
+  "epoch": 1,
+  "status": "in_flight",
+  "analysis_id": "65347162e0e62d8099d19f0a5b588511e65a07b184ffca290312032b353a5393:1",
+  "lease_expires_at": "2026-12-05T20:14:15.868Z",
+  "dispatch_intent": {
+    "id": "65347162e0e62d8099d19f0a5b588511e65a07b184ffca290312032b353a5393:1",
+    "status": "committed",
+    "attempts": 1,
+    "last_attempt": {
+      "at": "2026-12-05T19:14:15.868Z",
+      "wake_run_id": 47558347612,
+      "wake_attempt": 1,
+      "mode": "wake",
+      "reason": "intake claim"
+    },
+    "run_id": 47558626772,
+    "run_attempt": 1
+  },
+  "bug_issue": null,
+  "first_source": {
+    "run_id": 47556390705,
+    "run_attempt": 1,
+    "target_sha": "3d4e00134c584dd299a89633fa5f2ba08074bbd2"
+  },
+  "latest_observation": {
+    "run_id": 47556390705,
+    "run_attempt": 1,
+    "target_sha": "3d4e00134c584dd299a89633fa5f2ba08074bbd2"
+  },
+  "prior_bug_issue": null,
+  "dispatch_run": {
+    "run_id": 47558626772,
+    "run_attempt": 1
+  },
+  "last_decision": {
+    "action": "DISPATCH_COMMITTED",
+    "reason": "downstream run identity observed",
+    "at": "2026-12-05T19:14:15.868Z",
+    "by": "wake",
+    "wake_run_id": 47558347612,
+    "wake_attempt": 1,
+    "run_id": 47558626772,
+    "run_attempt": 1
+  },
+  "publication_triage": {
+    "status": "replay_pending",
+    "analysis_id": "65347162e0e62d8099d19f0a5b588511e65a07b184ffca290312032b353a5393:1",
+    "source_sha": "3d4e00134c584dd299a89633fa5f2ba08074bbd2",
+    "current_sha": "f89512c504a60dd757761ff867cf90f8848394e6",
+    "at": "2026-12-05T21:53:51.453Z",
+    "reason": "historical observation needs comparable current E2E evidence"
+  }
+}
