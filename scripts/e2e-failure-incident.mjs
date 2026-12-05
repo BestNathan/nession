@@ -7,7 +7,9 @@ import os from 'node:os';
 import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
-import {applyIncidentDecision,incidentIdentity,readFailureAdmission,recordE2EFailureObservation} from './lib/agent/orchestration/e2e-failure-ledger.mjs';
+import {applyIncidentDecision,incidentIdentity,readFailureAdmission,recordE2EFailureObservation,readIncidentArchiveOwners} from './lib/agent/orchestration/e2e-failure-ledger.mjs';
+import {audit} from './e2e-failure-migration-audit.mjs';
+import {migrationDryRun} from './e2e-failure-analysis-publish.mjs';
 const REPO='BestNathan/nession';
 function fail(m){throw Error('incident decision: '+m);}
 function api(ep){return JSON.parse(execFileSync('gh',['api','repos/'+REPO+'/'+ep],{encoding:'utf8',maxBuffer:32*1024*1024,timeout:60000,stdio:['ignore','pipe','pipe']}));}
@@ -71,7 +73,22 @@ function selfTest(){
     assert.equal(readFailureAdmission(root,b.fingerprint).state.bug_issue,102);
     assert.equal(readFailureAdmission(root,b.fingerprint).state.epoch,1);
     assert.ok(fs.existsSync(path.join(root,'e2e-failures',b.fingerprint.slice(5),'states','00000002.json')));
-    console.log('incident association, manual canonical owner, split, marker history, CAS, idempotence and ambiguity fixtures passed');
+    const mergeAgain={...base,review_run_id:101,action:'associate',basis:'shared-invariant',
+      groups:[{canonical_issue:101,members:[member(a,1),member(b,2)]}]};
+    const archivedOnly=[issue(101,marker(a)+'\n'+marker(b)+'\n'+archived(b)),issue(102,archived(b))];
+    applyIncidentDecision(root,{decision:mergeAgain,issues:archivedOnly,now});
+    const bindings=new Map([a,b].map(x=>[x.fingerprint,readFailureAdmission(root,x.fingerprint).state]));
+    const archiveOwners=new Map([a,b].map(x=>[x.fingerprint,readIncidentArchiveOwners(root,x.fingerprint)]));
+    assert.deepEqual(archiveOwners.get(b.fingerprint),[101,102]);
+    const auditInput={issues:archivedOnly,labels:[],bindings,sourceSha:sha,storeSha:'b'.repeat(40),consumers:[],dryRun:migrationDryRun,archiveOwners};
+    const report=audit(auditInput);
+    assert.equal(report.identity_ready,true,JSON.stringify(report.errors));
+    assert.equal(report.candidate_count,1);
+    assert.equal(report.historical_owners.length,2);
+    assert.equal(audit({...auditInput,issues:[archivedOnly[0]]}).identity_ready,false);
+    assert.equal(audit({...auditInput,issues:[...archivedOnly,issue(103,archived(b))]}).identity_ready,false);
+    assert.equal(audit({...auditInput,issues:[...archivedOnly,issue(103,marker(b))]}).identity_ready,false);
+    console.log('incident association, manual canonical owner, split, historical-only Issue readback, CAS, idempotence and ambiguity fixtures passed');
   }finally{fs.rmSync(root,{recursive:true,force:true});}
 }
 if(process.argv[1]&&path.resolve(process.argv[1])===fileURLToPath(import.meta.url)){
