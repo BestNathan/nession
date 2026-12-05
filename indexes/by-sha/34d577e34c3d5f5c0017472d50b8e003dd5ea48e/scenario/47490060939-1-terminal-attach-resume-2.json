@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 47490060939,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "feat/4930-agent-mount-pool",
+    "target_sha": "34d577e34c3d5f5c0017472d50b8e003dd5ea48e",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/47490060939",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "98befc56303df5c644817f3a840ecd160d30c114365b8c7c0b4b7165aee5d8e1"
+  },
+  "record": "runs/2026-12-05/47490060939-1/scenario/terminal-attach-resume-2.json",
+  "execution_id": "cbcc78ecb0a2243f53de48a92cf21eadf8faf400f363f37d5ca1d1093e828c74"
+}
