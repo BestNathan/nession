@@ -20,7 +20,9 @@ export async function readQualityLifecycle(target,get,readAdmission=readRegistry
   assert.equal(file.encoding,'base64');
   assert.ok(file.size>0 && file.size<=32768,'invalid lifecycle locator manifest size');
   const manifest=JSON.parse(Buffer.from(file.content,'base64').toString('utf8'));
-  assert.deepEqual(Object.keys(manifest).sort(),['admission','bootstrap','issue','schemaVersion']);
+  const fields=['bootstrap','issue','schemaVersion'];
+  if (Object.hasOwn(manifest,'admission')) fields.unshift('admission');
+  assert.deepEqual(Object.keys(manifest).sort(),fields);
   assert.equal(manifest.issue,4921);
   assert.equal(manifest.schemaVersion,2);
   assert.equal(main.protected,true,'main Quality contexts are unprotected');
@@ -34,7 +36,19 @@ export async function readQualityLifecycle(target,get,readAdmission=readRegistry
     api('actions/runs/'+manifest.bootstrap.runId+'/approvals'),
   ]);
   assert.deepEqual(approvals,[],'registry bootstrap required human approval');
-  const {head,health}=await readAdmission(manifest.admission,bootstrap,get);
+  let admission=manifest.admission;
+  if (!Object.hasOwn(manifest,'admission')) {
+    const runs=await api('actions/workflows/ci-quality.yml/runs?branch=main&event=push&head_sha='+target+'&per_page=2');
+    assert.equal(runs.total_count,1,'expected a unique ordinary Quality run for the acceptance source');
+    assert.equal(runs.workflow_runs?.length,1,'incomplete ordinary Quality run inventory');
+    const [run]=runs.workflow_runs;
+    assert.equal(run.head_sha,target,'ordinary Quality run belongs to a different acceptance source');
+    assert.equal(run.event,'push');
+    assert.equal(run.head_branch,'main');
+    assert.ok(Number.isSafeInteger(run.id) && run.id>0,'invalid ordinary Quality run ID');
+    admission={head:target,runId:String(run.id)};
+  }
+  const {head,health}=await readAdmission(admission,bootstrap,get);
   const [bootstrapSource,admissionSource]=await Promise.all([
     api('compare/'+bootstrap.policy.revision+'...'+target+'?per_page=1'),
     api('compare/'+head+'...'+target+'?per_page=1'),
