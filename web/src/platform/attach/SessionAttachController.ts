@@ -23,6 +23,8 @@ export interface StartP2PAttachParams {
    */
   needsBootstrap: boolean;
   transportGeneration: number;
+  timeoutMs?: number;
+  onUnconfirmedAttach?: () => void;
   onAttachOk?: (result: Extract<AttachResult, { ok: true }>) => void;
 }
 
@@ -105,7 +107,7 @@ export class SessionAttachController {
 
     void params.agentApi
       .attach(params.sessionName, params.lastResize ?? undefined, {
-        timeoutMs: ATTACH_TIMEOUT_MS,
+        timeoutMs: params.timeoutMs ?? ATTACH_TIMEOUT_MS,
         needsBootstrap: params.needsBootstrap,
       })
       .then(
@@ -122,12 +124,8 @@ export class SessionAttachController {
             this.cancelActiveAttach();
             return;
           }
-          if (result.error === 'timeout' || TRANSPORT_FAILURE_ERRORS.has(result.error)) {
-            this.dispatch({
-              type: 'ATTACH_TIMEOUT',
-              manualRoute: params.manualRoute,
-              attempt: this.attachState.reconnectCount + 1,
-            });
+          if (params.onUnconfirmedAttach || result.error === 'timeout' || TRANSPORT_FAILURE_ERRORS.has(result.error)) {
+            this.handleUnconfirmedAttach(params);
             return;
           }
           // Genuine agent error ack: the agent owns the session and refused the
@@ -142,14 +140,7 @@ export class SessionAttachController {
             return;
           }
           this.inFlightTransportGen = null;
-          // Contract violation: the feature API converges every failure into
-          // `{ ok: false, error }`, so a rejection is treated as a transport
-          // failure and the reconnect budget owns recovery from here.
-          this.dispatch({
-            type: 'ATTACH_TIMEOUT',
-            manualRoute: params.manualRoute,
-            attempt: this.attachState.reconnectCount + 1,
-          });
+          this.handleUnconfirmedAttach(params);
         },
       );
 
@@ -158,6 +149,18 @@ export class SessionAttachController {
         this.cancelActiveAttach();
       }
     };
+  }
+
+  private handleUnconfirmedAttach(params: StartP2PAttachParams): void {
+    if (params.onUnconfirmedAttach) {
+      params.onUnconfirmedAttach();
+      return;
+    }
+    this.dispatch({
+      type: 'ATTACH_TIMEOUT',
+      manualRoute: params.manualRoute,
+      attempt: this.attachState.reconnectCount + 1,
+    });
   }
 
   cancelActiveAttach(): void {

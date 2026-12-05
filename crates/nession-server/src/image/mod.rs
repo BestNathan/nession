@@ -18,6 +18,7 @@
 
 pub mod builds;
 pub mod http;
+pub mod pull;
 pub mod registry;
 
 #[cfg(test)]
@@ -647,6 +648,8 @@ pub struct ImageManager {
     /// Serializes the idempotency check and creation of a new build record, so
     /// two concurrent submissions with one client key cannot create two.
     submit_lock: tokio::sync::Mutex<()>,
+    /// Bounded OCI Registry Pull manager + origin policy (#4887).
+    pull_manager: Arc<pull::ImagePullManager>,
 }
 
 /// A backend that refuses every build. Used by handler/integration fixtures
@@ -727,7 +730,18 @@ impl ImageManager {
             source_root,
             publication: tokio::sync::Mutex::new(()),
             submit_lock: tokio::sync::Mutex::new(()),
+            pull_manager: pull::ImagePullManager::from_env(),
         }
+    }
+
+    /// Access the Server-owned OCI Registry Pull manager (#4887).
+    pub fn pull_manager(&self) -> &Arc<pull::ImagePullManager> {
+        &self.pull_manager
+    }
+
+    /// Access the underlying Catalog SQLite connection.
+    pub fn catalog_connection(&self) -> &sea_orm::DatabaseConnection {
+        self.db.connection()
     }
 
     /// Install the one push notifier for build state changes.
@@ -2278,6 +2292,8 @@ impl ImageManager {
             aliases_by_digest.entry(digest).or_default().push(alias);
         }
         let mut entries = Vec::with_capacity(rows.len());
+        let mut seen_manifests: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
         for row in &rows {
             let digest_aliases = row
                 .digest
@@ -2285,18 +2301,199 @@ impl ImageManager {
                 .and_then(|digest| aliases_by_digest.get(digest))
                 .cloned()
                 .unwrap_or_default();
-            entries.push(self.library_entry(row, digest_aliases).await?);
+            let entry = self.library_entry(row, digest_aliases).await?;
+            if let Some(ref md) = entry.manifest_digest {
+                seen_manifests.insert(md.clone());
+            }
+            entries.push(entry);
         }
+
+        // Converge catalog-published manifests (e.g. pulled via OCI Registry
+        // Pull or pushed via `/v2/`) that have no legacy `images` DB row so
+        // Library visibility reflects the canonical Catalog (#4887).
+        let catalog_extra = self
+            .catalog_only_library_entries(query, repository, &seen_manifests)
+            .await?;
+        let extra_total = u64::try_from(catalog_extra.len()).unwrap_or(0);
+        let combined_total = total.saturating_add(extra_total);
+        if entries.len() < usize::try_from(limit).unwrap_or(usize::MAX) {
+            let legacy_end = u64::from(offset).saturating_add(entries.len() as u64);
+            let extra_skip = if legacy_end > total {
+                usize::try_from(legacy_end.saturating_sub(total)).unwrap_or(0)
+            } else if u64::from(offset) >= total {
+                usize::try_from(u64::from(offset).saturating_sub(total)).unwrap_or(0)
+            } else {
+                0
+            };
+            let remaining = (limit as usize).saturating_sub(entries.len());
+            for extra in catalog_extra.into_iter().skip(extra_skip).take(remaining) {
+                entries.push(extra);
+            }
+        }
+
         let consumed = u32::try_from(entries.len()).unwrap_or(u32::MAX);
-        let next_offset = if u64::from(offset) + u64::from(consumed) < total {
+        let next_offset = if u64::from(offset) + u64::from(consumed) < combined_total {
             Some(offset.saturating_add(consumed))
         } else {
             None
         };
         Ok(ImageLibraryPage {
             entries,
-            total,
+            total: combined_total,
             next_offset,
+        })
+    }
+
+    async fn catalog_only_library_entries(
+        &self,
+        query: &str,
+        repository: &str,
+        seen_manifests: &std::collections::HashSet<String>,
+    ) -> std::result::Result<Vec<ImageLibraryEntry>, ImageError> {
+        let conn = self.db.connection();
+        let digests = if repository.is_empty() {
+            tag::all_tag_digests(conn)
+                .await
+                .map_err(|e| ImageError::Unavailable(format!("catalog tag scan failed: {e:#}")))?
+        } else {
+            reference::repository_manifest_digests(conn, repository)
+                .await
+                .map_err(|e| {
+                    ImageError::Unavailable(format!("catalog repository scan failed: {e:#}"))
+                })?
+        };
+        let query_lower = query.trim().to_ascii_lowercase();
+        let mut unique = std::collections::BTreeSet::new();
+        for digest in digests {
+            if !seen_manifests.contains(&digest) {
+                unique.insert(digest);
+            }
+        }
+        let mut results = Vec::new();
+        for digest in unique {
+            let Ok(Some(manifest)) = reference::get_object(conn, &digest).await else {
+                continue;
+            };
+            let entry = self.catalog_library_entry(&manifest).await?;
+            if !query_lower.is_empty() {
+                let matches_query = entry.repository.to_ascii_lowercase().contains(&query_lower)
+                    || entry
+                        .tags
+                        .iter()
+                        .any(|t| t.to_ascii_lowercase().contains(&query_lower))
+                    || entry
+                        .manifest_digest
+                        .as_deref()
+                        .is_some_and(|d| d.to_ascii_lowercase().contains(&query_lower))
+                    || entry
+                        .origin_ref
+                        .as_deref()
+                        .is_some_and(|o| o.to_ascii_lowercase().contains(&query_lower));
+                if !matches_query {
+                    continue;
+                }
+            }
+            results.push(entry);
+        }
+        Ok(results)
+    }
+
+    async fn catalog_library_entry(
+        &self,
+        manifest: &StoredObject,
+    ) -> std::result::Result<ImageLibraryEntry, ImageError> {
+        let conn = self.db.connection();
+        let tags = reference::tags_for_manifest(conn, &manifest.digest)
+            .await
+            .map_err(|e| ImageError::Unavailable(format!("catalog tag read failed: {e:#}")))?;
+        let repository = tags
+            .first()
+            .map(|(repo, _)| repo.clone())
+            .unwrap_or_else(|| DEFAULT_CATALOG_REPOSITORY.to_string());
+        let tag_names: Vec<String> = tags.iter().map(|(_, tag)| tag.clone()).collect();
+        let edges = reference::references_of(conn, &manifest.digest)
+            .await
+            .unwrap_or_default();
+        let layers: Vec<ImageLibraryLayer> = edges
+            .into_iter()
+            .map(|(object, role)| ImageLibraryLayer {
+                digest: object.digest,
+                media_type: object.media_type,
+                size_bytes: object.size_bytes,
+                role,
+            })
+            .collect();
+        let closure = reference::reachable_erofs_digests(conn, &manifest.digest)
+            .await
+            .unwrap_or_default();
+        let size_bytes = layers
+            .iter()
+            .find(|l| l.role == "layer")
+            .map(|l| l.size_bytes)
+            .unwrap_or(manifest.size_bytes);
+        let platform = self.manifest_platform(manifest).await.ok().flatten();
+        let (image_kind, mount_default) = if manifest.kind == ObjectKind::Manifest {
+            if let Ok(inspection) =
+                nession_erofs::image::inspect_manifest(&self.blobs, &manifest.digest)
+            {
+                (
+                    inspection.usage.kind.map(|kind| kind.as_str().to_string()),
+                    inspection.usage.mount_default,
+                )
+            } else {
+                (None, None)
+            }
+        } else {
+            (None, None)
+        };
+        let provenance = self.pull_manager.provenance_for(&manifest.digest);
+        let impact = match self.tag_impact_for_manifest(manifest, None).await {
+            Ok(mut impact) => {
+                impact.other_tags.clear();
+                impact
+            }
+            Err(_) => ImageReferenceImpact {
+                manifest_digest: manifest.digest.clone(),
+                unknown: true,
+                ..ImageReferenceImpact::default()
+            },
+        };
+        let now = now_secs();
+        let image = ImageDescriptor {
+            image_id: manifest.digest.clone(),
+            digest: Some(manifest.digest.clone()),
+            status: ImageStatus::Ready,
+            source: ImageSource::LocalDirectory {
+                path: provenance
+                    .as_ref()
+                    .map(|p| p.origin_ref.clone())
+                    .unwrap_or_else(|| format!("oci://{repository}")),
+            },
+            source_sha: None,
+            size_bytes,
+            alias: tag_names.first().cloned(),
+            aliases: tag_names.clone(),
+            created_at: now,
+            updated_at: now,
+            error: None,
+            packaging: ImagePackaging::default(),
+        };
+        Ok(ImageLibraryEntry {
+            image,
+            repository,
+            tags: tag_names,
+            manifest_digest: Some(manifest.digest.clone()),
+            media_type: Some(manifest.media_type.clone()),
+            kind: Some(manifest.kind.as_str().to_string()),
+            image_kind,
+            mount_default,
+            platform,
+            representation: ImageLibraryRepresentation::Unknown,
+            layers,
+            closure,
+            impact: Some(impact),
+            origin_ref: provenance.as_ref().map(|p| p.origin_ref.clone()),
+            source_digest: provenance.map(|p| p.source_digest),
         })
     }
 
@@ -2487,6 +2684,8 @@ impl ImageManager {
             layers: Vec::new(),
             closure: Vec::new(),
             impact: None,
+            origin_ref: None,
+            source_digest: None,
         };
         let Some(digest) = row.digest.as_deref() else {
             return Ok(entry);
@@ -2501,6 +2700,10 @@ impl ImageManager {
         entry.manifest_digest = Some(manifest.digest.clone());
         entry.media_type = Some(manifest.media_type.clone());
         entry.kind = Some(manifest.kind.as_str().to_string());
+        if let Some(prov) = self.pull_manager.provenance_for(&manifest.digest) {
+            entry.origin_ref = Some(prov.origin_ref);
+            entry.source_digest = Some(prov.source_digest);
+        }
         let tags = reference::tags_for_manifest(conn, &manifest.digest)
             .await
             .map_err(|e| ImageError::Unavailable(format!("catalog tag read failed: {e:#}")))?;

@@ -467,6 +467,7 @@ impl ClientConnection {
                 needs_bootstrap: None,
                 size_known,
                 subscription_id: None,
+                confirm_retirement: None,
             },
         );
         let request_id = request.id.clone();

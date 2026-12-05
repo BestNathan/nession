@@ -43,6 +43,8 @@ codegen = ["dep:ts-rs", "nession-protocol/codegen"]
 libc = "0.2"
 
 [dev-dependencies]
+# The release-only Skill exporter links the other approved owner.
+nession-agy = { path = "../nession-agy" }
 tempfile = "3"
 
 [lints]

@@ -10,6 +10,7 @@ interface RegistryEntry {
   runtime: SessionRuntime;
   /** Live lease ids issued against THIS entry generation. */
   leases: Set<number>;
+  routeCommitFence: { pending: boolean };
 }
 
 /** Defer dispose one macrotask so React StrictMode effect replay can re-acquire. */
@@ -17,6 +18,7 @@ const DISPOSE_DEFER_MS = 0;
 
 export class SessionRuntimeRegistry {
   private readonly entries = new Map<string, RegistryEntry>();
+  private readonly unconfirmedCommits = new Map<string, { pending: boolean }>();
   private readonly pendingDispose = new Map<string, ReturnType<typeof setTimeout>>();
   /** Registry-global monotone lease id — stale ids from a replaced entry never collide. */
   private nextLeaseId = 1;
@@ -31,7 +33,13 @@ export class SessionRuntimeRegistry {
 
     let entry = this.entries.get(sessionId);
     if (!entry) {
-      entry = { runtime: new SessionRuntime(config), leases: new Set() };
+      const routeCommitFence = this.unconfirmedCommits.get(sessionId) ?? { pending: false };
+      this.unconfirmedCommits.delete(sessionId);
+      entry = {
+        runtime: new SessionRuntime({ ...config, routeCommitFence }),
+        leases: new Set(),
+        routeCommitFence,
+      };
       this.entries.set(sessionId, entry);
     }
 
@@ -70,6 +78,9 @@ export class SessionRuntimeRegistry {
         return;
       }
       current.runtime.dispose();
+      if (current.routeCommitFence.pending) {
+        this.unconfirmedCommits.set(sessionId, current.routeCommitFence);
+      }
       this.entries.delete(sessionId);
     }, DISPOSE_DEFER_MS);
     this.pendingDispose.set(sessionId, timer);
@@ -95,6 +106,18 @@ export class SessionRuntimeRegistry {
         entry.runtime.resumeAfterServerAuthenticated();
       }
     }
+  }
+
+  disconnectAll(): void {
+    for (const timer of this.pendingDispose.values()) { clearTimeout(timer); }
+    this.pendingDispose.clear();
+    for (const [sessionId, entry] of this.entries) {
+      entry.runtime.dispose();
+      if (entry.routeCommitFence.pending) {
+        this.unconfirmedCommits.set(sessionId, entry.routeCommitFence);
+      }
+    }
+    this.entries.clear();
   }
 
   get(sessionId: string): SessionRuntime | null {

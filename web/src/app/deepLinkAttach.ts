@@ -2,6 +2,7 @@ import type { AddressLatency, AttachInfo, Session } from '@/types';
 import type { AttachChoice } from '@/product/session/components/AttachDialog';
 import { sessionsApi } from '@/product/session';
 import type { AgentProbe } from '@/product/agent/state';
+import { ROUTE_DISCOVERY_MS } from '@/platform/attach/ConnectionRace';
 import { loadAttachPrefs } from '@/platform/attach/attachPrefs';
 import { detectWebGLSupport } from '@/platform/terminal-runtime/webglSupport';
 import {
@@ -28,11 +29,7 @@ async function fetchAttachInfo(
 ): Promise<AttachInfo> {
   const requestedMode = requestedModeOf(choice.mode);
   const relayUrl = relayOverrideOf(choice);
-  // Pass relayUrl only when present: requestAttach defaults it, and callers
-  // observe the exact call arity (no trailing undefined for p2p targets).
-  return relayUrl === undefined
-    ? sessionsApi.requestAttach(session.session_id, requestedMode)
-    : sessionsApi.requestAttach(session.session_id, requestedMode, relayUrl);
+  return sessionsApi.requestAttach(session.session_id, requestedMode, relayUrl, ROUTE_DISCOVERY_MS);
 }
 
 /**
@@ -97,10 +94,11 @@ export async function resolveTargetChoice(
   probeResults: Map<string, AgentProbe>,
   attachInfo?: AttachInfo,
 ): Promise<AttachChoice> {
+  const selectedAt = performance.now();
   const info = attachInfo ?? (await fetchAttachInfo(session, choice));
   const probe = probeResults.get(session.agent_id);
   const { orderedUrls, latencies } = resolveOrdering(info, probe);
-  return buildChoice(choice, info, orderedUrls, latencies);
+  return { ...buildChoice(choice, info, orderedUrls, latencies), selectedAt };
 }
 
 /** Attach resolution for a saved profile on restore / row fast-path. */
@@ -119,12 +117,13 @@ export async function resolveProfileAttach(
   probeResults: Map<string, AgentProbe>,
 ): Promise<ProfileAttachResolution> {
   try {
+    const selectedAt = performance.now();
     const info = await fetchAttachInfo(session, profile.choice);
     if (!validateProfile(profile, info).ok) {
       return { kind: 'dialog' };
     }
     const choice = await resolveTargetChoice(session, profile.choice, probeResults, info);
-    return { kind: 'choice', choice };
+    return { kind: 'choice', choice: { ...choice, selectedAt } };
   } catch (error) {
     return { kind: 'failed', error: attachResolutionError(error) };
   }

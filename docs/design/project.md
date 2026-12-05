@@ -29,6 +29,38 @@ An Existing Location is a **user-owned host directory**: a pair of an Agent iden
 - An Agent does not need to be online or registered for a valid Project to persist. Online/offline is an observation, not a write precondition.
 - An Existing Location is not a managed location. Provisioning, mounting and materialization belong to the separate managed-location work ([#3022](https://github.com/BestNathan/nession/issues/3022)–[#3024](https://github.com/BestNathan/nession/issues/3024)).
 
+#### Directory discovery and validation
+
+The create/settings form offers one shared Agent directory picker for the
+row's selected Agent; it never depends on a selected or current Session, and
+the Project remains a declaration of `{agent_id, path}`.
+
+- Suggestions are the Agent's **immediate child directories** for the typed
+  parent, debounced and bounded. Browse walks one level at a time, starting at
+  the current path when it is readable; confirming the current directory writes
+  the Agent-returned absolute path. Cancelling Browse leaves the declaration
+  untouched. Manual absolute-path entry and paste always remain available.
+- Verification is an observation about one `(agent_id, path)` at that moment,
+  not a persisted property of the Project. A readable directory is
+  **verified**. Missing paths, regular files, refused reads and malformed
+  requests are **invalid** and block submitting a newly added or changed row
+  until corrected. An offline Agent, unsupported Agent, timeout or transport
+  failure leaves the row **unverified** and may still be saved with an explicit
+  warning.
+- An unchanged existing declaration is not re-blocked because its path
+  disappeared; legacy locations remain editable and deletable. Saving never
+  proves future readability: Session creation re-validates the actual working
+  directory.
+- Candidates and verification are scoped to the row's Agent, path and
+  connection. Switching Agent, editing the row, removing it or reconnecting
+  invalidates every in-flight answer instead of reusing another Agent's result.
+
+The picker uses the Agent's existing read-only file service; it adds no
+Project-specific filesystem API, no persisted directory inventory and no wider
+host access. The effective access policy (root as anchor, OS account plus
+authenticated Server session, Agent routing is not filesystem isolation) is
+[architectural](../architecture/agent-file-access.md).
+
 ### Git Source
 
 The optional Git Source declares where the work comes from and which branch or full commit SHA it intends to use. It is a declaration only: credentials, cloning and checkout are capabilities outside this slice. Validation is deterministic; an absent source is valid.

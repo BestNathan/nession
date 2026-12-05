@@ -20,6 +20,10 @@ const FIXTURE_MANIFEST: ProtocolManifest = {
   protocols: {
     // v2 carries the reviewed snapshot; v1 stays advertised so a read-only
     // consumer still resolves, exactly as the agent's manifest does.
+    // #4869: the Agent-side directory read the Server relays for the Project
+    // location picker. Advertised for the same reason as every other unit:
+    // address resolution consults the manifest before the surface.
+    'agent.directory.list': { versions: [1], wire: ['agent.directory.list'] },
     'git.status': { versions: [1, 2], wire: ['git.status'] },
     'git.diff': { versions: [1, 2], wire: ['git.diff'] },
     'git.preview': { versions: [1], wire: ['git.preview'] },

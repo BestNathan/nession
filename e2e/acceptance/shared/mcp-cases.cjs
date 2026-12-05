@@ -54,7 +54,7 @@ function targetSha() {
   return sha;
 }
 
-function checked(command, args, timeout, extraEnv = {}) {
+function checkedProcess(command, args, timeout, extraEnv) {
   const result = spawnSync(command, args, {
     cwd: root,
     encoding: 'utf8',
@@ -67,7 +67,16 @@ function checked(command, args, timeout, extraEnv = {}) {
     throw new Error(command + ' ' + args.join(' ') + ' failed (exit ' + result.status + '): ' +
       String(result.stderr || result.stdout).slice(-4500));
   }
-  return String(result.stdout) + '\n' + String(result.stderr);
+  return result;
+}
+
+function checked(command, args, timeout, extraEnv = {}) {
+  const { stdout, stderr } = checkedProcess(command, args, timeout, extraEnv);
+  return stdout + '\n' + stderr;
+}
+
+function checkedJson(command, args, timeout) {
+  return JSON.parse(checkedProcess(command, args, timeout, {}).stdout);
 }
 
 /** Run one or more filters in one cargo package's test target. */
@@ -107,4 +116,4 @@ function run(fn) {
   }
 }
 
-module.exports = { run, targetSha, checked, crateTests, assertRan, read, isolatedTmuxEnv };
+module.exports = { run, targetSha, checked, checkedJson, crateTests, assertRan, read, isolatedTmuxEnv };

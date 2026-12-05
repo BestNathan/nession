@@ -1,11 +1,20 @@
 use anyhow::{Context, Result};
 use std::path::{Path, PathBuf};
 
-/// Restricts file operations to a root directory.
+/// Anchors relative file operations at a root directory.
 ///
-/// All paths are canonicalized and verified to stay within the sandbox
-/// root. Symlinks are resolved before the bounds check. Attempts to
-/// escape via `..` or symlinks outside root return `permission_denied`.
+/// **This is an anchor, not an access boundary.** Relative paths resolve under
+/// [`Self::root`], and the root is what a caller sees when it supplies an empty
+/// path. Absolute paths and `..` are canonicalized and used as given, and
+/// symlinks are followed. A path outside the root is not refused by this type;
+/// the effective authorization is the Agent process's host account plus the
+/// authenticated WebSocket session that reached it. That is deliberate: the
+/// file browser already follows the terminal's ability to address absolute host
+/// paths, and imposing a root-only rule here would break valid existing
+/// Sessions and Project Locations.
+///
+/// The tests below pin this contract, including the outside-root cases, so a
+/// future change to it is a visible policy change rather than a comment drift.
 #[derive(Debug, Clone)]
 pub struct PathSandbox {
     /// Canonicalized absolute root directory.
@@ -26,8 +35,8 @@ impl PathSandbox {
     /// Resolve a user-supplied path relative to the sandbox root.
     ///
     /// Returns the resolved path; existing components are canonicalized.
-    /// Returns an error with code `permission_denied` if the resolved
-    /// path lies outside the root.
+    /// Absolute paths and paths outside the root are resolved as given — see
+    /// the type-level policy above. There is no synthetic root check.
     pub fn resolve(&self, path: &str) -> Result<PathBuf> {
         // If the path is absolute, canonicalize it directly — don't join with
         // the sandbox root.  For non-existent absolute paths the ancestor walk
@@ -147,7 +156,7 @@ impl PathSandbox {
     ///
     /// If the path is inside the sandbox root, returns a relative path
     /// (empty string for the root itself). Otherwise returns the absolute
-    /// path as-is so `resolve()` can canonicalize it directly.
+    /// path so `resolve()` can canonicalize it directly.
     pub fn relative_path(&self, abs_path: &str) -> Result<String> {
         let canonical = std::fs::canonicalize(abs_path)
             .with_context(|| format!("failed to canonicalize path: {abs_path}"))?;

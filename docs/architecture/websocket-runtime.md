@@ -349,20 +349,55 @@ Reachability observation is separate from transport authority:
   hidden/offline suspend, and foreground/online/network-change/inventory/
   transport-loss/manual triggers. Each address publishes incrementally — never
   behind a `Promise.all` barrier. Inventory/probe/network generations fence
-  obsolete results. The scheduler observes; it never decides routes, clears a
-  WS failure budget, or attaches a Session.
-- **Policy separation.** A successful HTTP probe never clears a WS failure
-  budget. `AddressAttachPolicy` preserves the current selection across
-  latency-only reorders and membership changes while it remains a member, so
-  jitter never migrates a healthy Relay/P2P route; only a real transport failure
-  (or an explicit user switch) retires it. `SessionRuntime` adopts a fresh
-  attach's candidate membership atomically with the credential for the same
-  Session and fences backwards/stale React syncs.
+  obsolete results. The scheduler can reuse a bounded set of recent Agent
+  measurements after the last subscriber releases a target. Released targets
+  stop probing, and observations expire by age or a change in network or
+  authenticated connection scope. The scheduler supplies observations to the
+  route planner without modifying the WebSocket failure budget.
+- **Auto candidate selection.** At initial selection and on candidate
+  exhaustion, `SessionRuntime` reads the attached Agent's fresh browser
+  observations from the scheduler and matches them to the current advertised
+  endpoints. Reachable addresses rank ahead of unmeasured addresses, and
+  recent failures rank last. HTTP and legacy upgrade latencies are compared
+  within their own measurement method. A probe result cannot create a
+  candidate or clear a WebSocket failure budget.
+- **Route continuity.** `AddressAttachPolicy` tracks failed candidates by
+  address identity. A new order can change the next unused candidate without
+  replacing the current P2P socket or invalidating an attached Relay's proof.
+  The credential issuer's fresh reply replaces Auto membership inside
+  `SessionRuntime` before React mirrors it. A stale UI update cannot bring a
+  removed address back. Explicit P2P pins and Relay choices bypass Auto ranking.
 - **Physical dial deadline.** `WebSocketService` arms an independent dial
   deadline (default 5 s): a CONNECTING socket whose browser callbacks never fire
   settles once through the ordinary loss/retry path, waiters reject exactly
   once, and teardown fences any late callback. The post-open handshake keeps its
   own timeout.
+
+### Bounded Session route preparation (#4991)
+
+A Server carrying the registered Agent's `p2p_preparation_safe` opt-in enables
+auth-only candidate preparation. Closing an auth-only socket cannot change a
+terminal subscription or a scoped controller's lease. Older Agents keep serial
+selection. The browser starts the next candidate after 250 ms or a definitive
+failure, with three preparations per Session race and eight across the page.
+Only the selected authenticated socket receives Files or Terminal bindings.
+The route budget starts with Session selection, includes saved-profile/deep-link
+discovery, and ends after at most eight seconds. Measured browser observations
+can change the next launch while the episode stays on its original clock.
+
+The Server's authenticated socket allows Auto to consider Relay after 750 ms.
+The browser commits one route. For a tracked Relay it waits for Agent-origin
+readiness correlated with the original begin and the physical Server socket.
+If a commit times out, the browser fences another commit across runtime
+disposal and reselection until retirement is proven. P2P uses the correlated
+detach reply on its original socket. Scoped `server.session.relay.end` carries
+the Session and original begin ID and replies only after detach on the same
+Relay→Agent socket. A tracked begin signals `confirm_retirement`. If the
+Server refused that begin before dispatch or could not open an Agent socket,
+it can answer the matching end on the same browser connection using its
+record that no Agent attach was sent. Mismatched scope cannot end the current
+relay. If the original peer cannot confirm retirement, the runtime reports
+failure and keeps the fence. Older begins retain their existing recovery path.
 
 ## 8. Observability
 

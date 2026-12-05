@@ -52,6 +52,21 @@ pub struct SharedMountRecord {
     pub digest: String,
     pub mountpoint: String,
     pub generation: String,
+    /// Logical role within the execution (`"rootfs"` | `"toolchain"`).
+    /// Absent on legacy records predating #4887.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// In-Sandbox target path (e.g. `"/"`, `"/opt/tool"`).
+    /// Absent on legacy records predating #4887.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// Requested immutable catalog Manifest digest, if known at launch.
+    /// Never guessed from catalog when absent on legacy records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_digest: Option<String>,
+    /// Resolved platform-specific child Manifest digest, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_manifest_digest: Option<String>,
 }
 
 /// The manager-owned writable Overlay binding of one execution (#3582).
@@ -82,6 +97,13 @@ pub struct OverlayLowerRecord {
     pub digest: String,
     pub mountpoint: String,
     pub generation: String,
+    /// Requested immutable catalog Manifest digest, if known at launch.
+    /// Never guessed from catalog when absent on legacy records.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest_digest: Option<String>,
+    /// Resolved platform-specific child Manifest digest, if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_manifest_digest: Option<String>,
 }
 
 /// The execution-owned transient writable RootFS of one record (#3698).

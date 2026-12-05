@@ -70,7 +70,7 @@ export function useAgentProbe({ agentId, addresses, reprobeKey = 0 }: AgentProbe
     if (!agentId) {
       return;
     }
-    probeScheduler.acquireTarget({ targetId: agentId, kind: 'agent', addresses: [] });
+    probeScheduler.acquireTarget({ targetId: agentId, kind: 'agent', addresses: candidatesRef.current });
     return () => probeScheduler.releaseTarget(agentId);
   }, [agentId]);
 

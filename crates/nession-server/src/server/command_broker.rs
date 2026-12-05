@@ -735,6 +735,15 @@ impl CommandBroker {
         }
     }
 
+    /// Snapshot the active command generation before reading its published
+    /// capability manifest. The eventual send must pin this same generation.
+    pub async fn active_generation(&self, agent_id: &str) -> Option<ConnectionGeneration> {
+        let agents = self.agents.read().await;
+        let control = agents.get(agent_id)?;
+        let active = control.active.as_ref()?;
+        (active.generation == control.high_water_generation).then_some(active.generation)
+    }
+
     /// Send one command only while `generation` still owns the Agent's control
     /// connection (`#4825`).
     ///

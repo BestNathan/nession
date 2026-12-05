@@ -21,13 +21,13 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ClientRelayEndPayload = { session_id: string, };
+export type ClientRelayEndPayload = { session_id: string, relay_request_id?: string | null, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ClientRelayEndCall = { session_id: string, };
+export type ClientRelayEndCall = { session_id: string, relay_request_id?: string | null, };
 
-/**
- * No response alias: the catalog declares no response shape for this unit.
- */
+/** The payload the provider answers with. */
+export type ClientRelayEndReply = { session_id: string, relay_request_id?: string | null, };
+

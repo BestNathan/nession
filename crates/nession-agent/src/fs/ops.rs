@@ -15,6 +15,23 @@ const MAX_READ_SIZE: u64 = 10 * 1024 * 1024;
 const MAX_CHUNKED_READ_SIZE: u64 = 50 * 1024 * 1024;
 /// Default chunk size when the caller supplies a limit of `None` (256 KB).
 const DEFAULT_CHUNK_SIZE: u64 = 256 * 1024;
+/// Ceiling on entries one directories-only read may scan.
+///
+/// A directory can hold arbitrarily many children; reading every name before
+/// applying a result limit would make the limit cosmetic. Exceeding this bound
+/// is reported as `truncated`, so "nothing matched" is never a guessed empty
+/// directory.
+const MAX_DIRECTORY_SCAN_ENTRIES: usize = 10_000;
+
+/// One canonical directory read, as `agent.directory.list` consumes it.
+#[derive(Debug, Clone)]
+pub struct DirectoryListing {
+    /// Canonical absolute directory the Agent read.
+    pub path: String,
+    pub entries: Vec<FileEntry>,
+    /// The scan or the requested limit ended before the directory did.
+    pub truncated: bool,
+}
 
 /// Application MIME subtypes that are actually text-based.
 const TEXT_LIKE_APPLICATION_TYPES: &[&str] = &[
@@ -82,6 +99,32 @@ fn revision_of_path(path: &Path) -> Result<String> {
     Ok(revision_of(&metadata))
 }
 
+/// Map a filesystem read failure onto the shared directory vocabulary.
+///
+/// `FileOps` carries context in its error chain; this is the one place that
+/// turns those strings into the contract enum. It classifies only, never
+/// retries and never changes the path that was requested.
+pub fn directory_error_kind(
+    error: &anyhow::Error,
+) -> nession_protocol::contracts::directory::v1::DirectoryErrorKind {
+    use nession_protocol::contracts::directory::v1::DirectoryErrorKind;
+    let message = format!("{error:#}").to_lowercase();
+    if message.contains("not_found") {
+        DirectoryErrorKind::NotFound
+    } else if message.contains("not_a_directory") {
+        DirectoryErrorKind::NotADirectory
+    } else if message.contains("permission_denied") || message.contains("permission denied") {
+        DirectoryErrorKind::PermissionDenied
+    } else if message.contains("path has no filename")
+        || message.contains("path has no parent")
+        || message.contains("invalid path")
+    {
+        DirectoryErrorKind::InvalidRequest
+    } else {
+        DirectoryErrorKind::Failed
+    }
+}
+
 impl FileOps {
     pub fn new(sandbox: PathSandbox) -> Self {
         Self {
@@ -98,6 +141,32 @@ impl FileOps {
     /// List entries in a directory. Sorted: directories first, then files,
     /// both alphabetically by name.
     pub async fn list_dir(&self, path: &str) -> Result<Vec<FileEntry>> {
+        Ok(self.list_dir_bounded(path, false, None).await?.entries)
+    }
+
+    /// List only immediate child directories, bounded by `limit`.
+    ///
+    /// This is the same filesystem read as [`Self::list_dir`], with the files
+    /// filtered out and the result bounded. The returned `path` is the
+    /// canonical directory the Agent actually read, so a caller never has to
+    /// assume how the requested spelling resolved.
+    pub async fn list_directories(&self, path: &str, limit: usize) -> Result<DirectoryListing> {
+        self.list_dir_bounded(path, true, Some(limit.max(1))).await
+    }
+
+    /// The one directory read both public operations share.
+    ///
+    /// `directories_only` with a `limit` additionally bounds the number of
+    /// directory entries *scanned*, not only returned: a directory with
+    /// millions of children must not become an unbounded host read just
+    /// because the answer is capped. Exceeding either bound is reported as
+    /// `truncated`, never as a silently smaller directory.
+    async fn list_dir_bounded(
+        &self,
+        path: &str,
+        directories_only: bool,
+        limit: Option<usize>,
+    ) -> Result<DirectoryListing> {
         let resolved = self.sandbox.resolve(path)?;
 
         // Deliberately not Path::is_dir(): it returns false for *any* metadata
@@ -118,69 +187,97 @@ impl FileOps {
         }
 
         let root = self.sandbox.root().to_path_buf();
+        let canonical_path = resolved.to_string_lossy().to_string();
+        let scan_cap = if directories_only {
+            // The result limit is applied after sorting, so the scan bound is
+            // independent of it. Scanning only `limit + 1` entries would make
+            // the returned set depend on the filesystem's iteration order.
+            MAX_DIRECTORY_SCAN_ENTRIES
+        } else {
+            usize::MAX
+        };
 
-        let entries = task::spawn_blocking(move || -> Result<Vec<FileEntry>> {
-            let mut result: Vec<FileEntry> = Vec::new();
-            let dir = fs::read_dir(&resolved)
-                .with_context(|| format!("failed to read directory: {}", resolved.display()))?;
+        let (entries, truncated_by_scan) =
+            task::spawn_blocking(move || -> Result<(Vec<FileEntry>, bool)> {
+                let mut result: Vec<FileEntry> = Vec::new();
+                let mut truncated_by_scan = false;
+                let dir = fs::read_dir(&resolved)
+                    .with_context(|| format!("failed to read directory: {}", resolved.display()))?;
 
-            for entry in dir {
-                let entry = entry?;
-                let metadata = entry.metadata()?;
-                let entry_path = entry.path();
-                let name = entry.file_name().to_string_lossy().to_string();
-                let is_dir = metadata.is_dir();
+                for (index, entry) in dir.enumerate() {
+                    if index >= scan_cap {
+                        truncated_by_scan = true;
+                        break;
+                    }
+                    let entry = entry?;
+                    let metadata = entry.metadata()?;
+                    let is_dir = metadata.is_dir();
+                    if directories_only && !is_dir {
+                        continue;
+                    }
+                    let entry_path = entry.path();
+                    let name = entry.file_name().to_string_lossy().to_string();
 
-                // Compute path usable by sandbox.resolve() on the next call.
-                // Prefer a path relative to the sandbox root; when the entry
-                // lives outside the root (absolute path, e.g. after navigating
-                // via a CWD outside the sandbox), return the absolute path so
-                // resolve() can canonicalize it directly.
-                let relative_path = entry_path
-                    .strip_prefix(&root)
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_else(|_| entry_path.to_string_lossy().to_string());
+                    // Compute path usable by sandbox.resolve() on the next call.
+                    // Prefer a path relative to the sandbox root; when the entry
+                    // lives outside the root (absolute path, e.g. after navigating
+                    // via a CWD outside the sandbox), return the absolute path so
+                    // resolve() can canonicalize it directly.
+                    let relative_path = entry_path
+                        .strip_prefix(&root)
+                        .map(|p| p.to_string_lossy().to_string())
+                        .unwrap_or_else(|_| entry_path.to_string_lossy().to_string());
 
-                // Infer MIME type and binary flag from the entry name.
-                let (mime_type, is_binary) = if is_dir {
-                    ("inode/directory".to_string(), false)
-                } else {
-                    let mime = mime_guess::from_path(&entry_path)
-                        .first_or_text_plain()
-                        .to_string();
-                    let binary = is_binary_mime(&mime);
-                    (mime, binary)
-                };
+                    // Infer MIME type and binary flag from the entry name.
+                    let (mime_type, is_binary) = if is_dir {
+                        ("inode/directory".to_string(), false)
+                    } else {
+                        let mime = mime_guess::from_path(&entry_path)
+                            .first_or_text_plain()
+                            .to_string();
+                        let binary = is_binary_mime(&mime);
+                        (mime, binary)
+                    };
 
-                result.push(FileEntry {
-                    name,
-                    path: relative_path,
-                    full_path: entry_path.to_string_lossy().to_string(),
-                    is_dir,
-                    size: metadata.len(),
-                    modified: metadata
-                        .modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs())
-                        .unwrap_or(0),
-                    mime_type,
-                    is_binary,
+                    result.push(FileEntry {
+                        name,
+                        path: relative_path,
+                        full_path: entry_path.to_string_lossy().to_string(),
+                        is_dir,
+                        size: metadata.len(),
+                        modified: metadata
+                            .modified()
+                            .ok()
+                            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                            .map(|d| d.as_secs())
+                            .unwrap_or(0),
+                        mime_type,
+                        is_binary,
+                    });
+                }
+
+                // Sort: directories first (alphabetical), then files (alphabetical).
+                result.sort_by(|a, b| {
+                    b.is_dir
+                        .cmp(&a.is_dir)
+                        .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
                 });
-            }
 
-            // Sort: directories first (alphabetical), then files (alphabetical).
-            result.sort_by(|a, b| {
-                b.is_dir
-                    .cmp(&a.is_dir)
-                    .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-            });
+                Ok((result, truncated_by_scan))
+            })
+            .await??;
 
-            Ok(result)
+        let mut entries = entries;
+        let truncated_by_limit = limit.is_some_and(|limit| entries.len() > limit);
+        if let Some(limit) = limit {
+            entries.truncate(limit);
+        }
+
+        Ok(DirectoryListing {
+            path: canonical_path,
+            entries,
+            truncated: truncated_by_scan || truncated_by_limit,
         })
-        .await??;
-
-        Ok(entries)
     }
 
     /// Read the contents of a file. Returns base64-encoded content.
@@ -1148,6 +1245,175 @@ mod tests {
             .unwrap();
         assert!(!dir.path().join("a.txt").exists());
         assert_eq!(fs::read(dir.path().join("c.txt")).unwrap(), b"a");
+    }
+
+    #[tokio::test]
+    async fn list_directories_returns_only_sorted_immediate_directories() {
+        let (dir, ops) = setup();
+        fs::write(dir.path().join("a-file.txt"), b"a").unwrap();
+        fs::create_dir(dir.path().join("zeta")).unwrap();
+        fs::create_dir(dir.path().join("Alpha")).unwrap();
+
+        let listing = ops.list_directories("", 10).await.unwrap();
+
+        assert_eq!(
+            listing.path,
+            dir.path().canonicalize().unwrap().to_string_lossy()
+        );
+        let names: Vec<&str> = listing
+            .entries
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["Alpha", "zeta"]);
+        assert!(listing.entries.iter().all(|entry| entry.is_dir));
+        assert!(!listing.truncated);
+    }
+
+    #[tokio::test]
+    async fn list_directories_states_when_the_limit_truncated_the_result() {
+        let (dir, ops) = setup();
+        for name in ["a", "b", "c", "d", "e"] {
+            fs::create_dir(dir.path().join(name)).unwrap();
+        }
+
+        let bounded = ops.list_directories("", 3).await.unwrap();
+        assert_eq!(
+            bounded
+                .entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["a", "b", "c"]
+        );
+        assert!(bounded.truncated);
+
+        let complete = ops.list_directories("", 10).await.unwrap();
+        assert_eq!(complete.entries.len(), 5);
+        assert!(!complete.truncated);
+    }
+
+    #[tokio::test]
+    async fn list_directories_distinguishes_missing_and_file_paths() {
+        let (dir, ops) = setup();
+        fs::write(dir.path().join("a-file.txt"), b"a").unwrap();
+
+        let missing = ops
+            .list_directories("does-not-exist", 10)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            directory_error_kind(&missing),
+            nession_protocol::contracts::directory::v1::DirectoryErrorKind::NotFound
+        );
+
+        let file = ops.list_directories("a-file.txt", 10).await.unwrap_err();
+        assert_eq!(
+            directory_error_kind(&file),
+            nession_protocol::contracts::directory::v1::DirectoryErrorKind::NotADirectory
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn list_directories_reads_an_absolute_path_outside_the_file_root() {
+        let (_dir, ops) = setup();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir(outside.path().join("shared")).unwrap();
+
+        // The configured file root is an anchor, not an access boundary: the
+        // Agent's authenticated caller may already address absolute host paths.
+        let listing = ops
+            .list_directories(outside.path().to_string_lossy().as_ref(), 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            listing.path,
+            outside.path().canonicalize().unwrap().to_string_lossy()
+        );
+        assert_eq!(listing.entries.len(), 1);
+        assert_eq!(listing.entries[0].name, "shared");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn list_directories_follows_a_symlink_outside_the_file_root() {
+        let (dir, ops) = setup();
+        let outside = tempfile::tempdir().unwrap();
+        fs::create_dir(outside.path().join("target")).unwrap();
+        let link = dir.path().join("linked");
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+
+        // `DirEntry::metadata` does not follow the final symlink, so the link
+        // itself is not offered as a browsable child. The path is still a valid
+        // directory input: resolving it follows the link, exactly as the file
+        // browser's path navigation does.
+        let target_listing = ops
+            .list_directories(link.to_string_lossy().as_ref(), 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            target_listing
+                .entries
+                .iter()
+                .map(|entry| entry.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["target"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn list_directories_reports_a_host_permission_denial_without_widening_it() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (dir, ops) = setup();
+        let denied = dir.path().join("denied");
+        fs::create_dir(&denied).unwrap();
+        fs::set_permissions(&denied, fs::Permissions::from_mode(0o000)).unwrap();
+
+        // A privileged test runner can read through mode 000; there is no
+        // denial to observe then, and pretending there was would be a lie.
+        if fs::read_dir(&denied).is_ok() {
+            fs::set_permissions(&denied, fs::Permissions::from_mode(0o755)).unwrap();
+            return;
+        }
+
+        let error = ops.list_directories("denied", 10).await.unwrap_err();
+        fs::set_permissions(&denied, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(
+            directory_error_kind(&error),
+            nession_protocol::contracts::directory::v1::DirectoryErrorKind::PermissionDenied
+        );
+    }
+
+    #[test]
+    fn directory_error_kind_classifies_the_read_failures_the_listing_returns() {
+        use anyhow::anyhow;
+        use nession_protocol::contracts::directory::v1::DirectoryErrorKind;
+
+        assert_eq!(
+            directory_error_kind(&anyhow!("not_found: /x")),
+            DirectoryErrorKind::NotFound
+        );
+        assert_eq!(
+            directory_error_kind(&anyhow!("not_a_directory: /x")),
+            DirectoryErrorKind::NotADirectory
+        );
+        assert_eq!(
+            directory_error_kind(&anyhow!(
+                "failed to read directory: Permission denied (os error 13)"
+            )),
+            DirectoryErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            directory_error_kind(&anyhow!("path has no parent")),
+            DirectoryErrorKind::InvalidRequest
+        );
+        assert_eq!(
+            directory_error_kind(&anyhow!("some other io failure")),
+            DirectoryErrorKind::Failed
+        );
     }
 
     #[tokio::test]

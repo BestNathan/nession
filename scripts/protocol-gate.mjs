@@ -900,6 +900,8 @@ const CONTRACT_DIRS = [
   'crates/nession-git/src/protocol',
   'crates/nession-github/src/protocol',
   'crates/nession-claude-code/src/protocol',
+  'crates/nession-coding-agent/src/protocol',
+  'crates/nession-coding-agent/src/tools',
   'crates/nession-mcp/src/tools',
   'crates/nession-agent/src/protocol',
 ];

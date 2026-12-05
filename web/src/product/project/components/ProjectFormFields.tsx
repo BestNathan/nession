@@ -8,7 +8,8 @@ import {
 } from '@/components/ui/configuration-form';
 import { Textarea } from '@/components/ui/textarea';
 import type { Agent, EnvFileInfo } from '@/types';
-import type { ProjectDraft } from '@/product/project/types';
+import type { ProjectDraft, ProjectLocationDraft } from '@/product/project/types';
+import type { LocationVerification } from '@/product/project/model/locationVerification';
 import { ProjectLocationsEditor } from './ProjectLocationsEditor';
 import { ProjectSessionDefaultsEditor } from './ProjectSessionDefaultsEditor';
 
@@ -132,6 +133,8 @@ export function ProjectFormFields({
   disabled,
   idPrefix,
   locationsLayout = 'responsive',
+  locationVerification,
+  onVerifyLocation,
 }: {
   draft: ProjectDraft;
   onChange: (next: ProjectDraft) => void;
@@ -141,6 +144,8 @@ export function ProjectFormFields({
   disabled: boolean;
   idPrefix: string;
   locationsLayout?: 'responsive' | 'stacked';
+  locationVerification: Record<string, LocationVerification>;
+  onVerifyLocation: (location: ProjectLocationDraft) => void;
 }) {
   return (
     <FormSurface>
@@ -163,6 +168,8 @@ export function ProjectFormFields({
         disabled={disabled}
         idPrefix={idPrefix}
         layout={locationsLayout}
+        verification={locationVerification}
+        onVerifyLocation={onVerifyLocation}
       />
       <ProjectSessionDefaultsEditor
         draft={draft}

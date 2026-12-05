@@ -28,6 +28,8 @@ import { useAgentProbe } from '@/product/agent/hooks/useAgentProbe';
 
 /** Result handed back to the flow once the user confirms an attach. */
 export interface AttachChoice {
+  /** Monotonic start of background-free saved-profile or deep-link discovery. */
+  selectedAt?: number;
   /** The mode the user picked ('auto' | 'p2p' | 'relay'). */
   mode: AttachMode;
   attachInfo: AttachInfo;

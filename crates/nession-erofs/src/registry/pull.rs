@@ -115,10 +115,38 @@ pub async fn pull_image(
     )
     .await?;
 
+    publish_verified_image(
+        conn,
+        store,
+        verified,
+        &request.local_repository,
+        &request.local_tag,
+        request.expectation.clone(),
+        now,
+    )
+    .await
+}
+
+/// Publish an already-ingested [`sdk::VerifiedImage`] into the local Catalog
+/// under `local_repository:local_tag` with CAS [`TagExpectation`].
+pub async fn publish_verified_image(
+    conn: &DatabaseConnection,
+    store: &FsBlobStore,
+    verified: sdk::VerifiedImage,
+    local_repository: &str,
+    local_tag: &str,
+    expectation: TagExpectation,
+    now: i64,
+) -> RegistryResult<ImportOutcome> {
+    crate::catalog::validate_repository_name(local_repository)
+        .map_err(|error| RegistryError::InvalidReference(format!("{error:#}")))?;
+    crate::catalog::tag::validate_tag(local_tag)
+        .map_err(|error| RegistryError::InvalidReference(format!("{error:#}")))?;
+
     let publication = ManifestPublication {
-        repository: request.local_repository.clone(),
-        tag: request.local_tag.clone(),
-        expectation: request.expectation.clone(),
+        repository: local_repository.to_string(),
+        tag: local_tag.to_string(),
+        expectation,
         layer: verified.layer.clone(),
         config: verified.config.clone(),
         manifest: verified.manifest.clone(),
