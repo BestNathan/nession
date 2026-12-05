@@ -177,7 +177,7 @@ function existingBug(repo, fingerprint, analysisId, boundIssue = null) {
     // Labels are only discovery hints. In the absence of a match or durable
     // binding, enumerate the complete REST collection before concluding that
     // no prior issue exists (including an unlabelled historical issue).
-    if (boundIssue == null && !issues.some(issue => issue.body.includes(fingerprintMarker(fingerprint)))) {
+    if (boundIssue == null) {
       const pages = ghJson(['api', `repos/${repo}/issues?state=all&per_page=100`, '--paginate', '--slurp']);
       if (!Array.isArray(pages) || pages.length === 0 || pages.length > 200 ||
           !pages.every(Array.isArray)) fail('incomplete full Bug inventory');
@@ -304,6 +304,7 @@ function processFingerprint(fingerprintValue, context) {
   try {
     const admission = readFailureAdmission(store, fingerprintValue);
     if (!admission.state) return { ...base, result: 'NOOP', reason: 'unknown fingerprint admission' };
+    if (admission.state.publication_intent) return {...base,result:'WAIT',reason:'durable CREATE intent requires publisher reconciliation'};
     const planned = plan({ store, fingerprint: fingerprintValue, now, mode: dispatchMode });
     base.analysis_id = admission.state.analysis_id;
     base.state_version = admission.version;

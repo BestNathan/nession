@@ -262,16 +262,20 @@ The local commit records the policy manifest and the verified main Quality
 receipt. The command rereads main before preparing the commit. Reprepare it
 against the new main SHA if main has moved.
 
-After the registry rules and independently reviewed environment are in place,
-the repository owner can create the registry with `operation=bootstrap` in
-**CI / Quality Policy Registry** from protected main. Enable
-`QUALITY_POLICY_REGISTRY_BOOTSTRAP_ENABLED` for this bootstrap. Pass the same
-Quality run and attempt and use the Git blob SHA of `quality-policy.json`
-from the approved local commit for `approved_record_blob`. The protected job
-rebuilds the exact record before requesting a writer token and creates only
-the absent registry ref. After verifying the publication artifact, set
-`QUALITY_POLICY_REGISTRY_BOOTSTRAP` to the published commit and disable
-the bootstrap switch.
+Configure the dedicated writer and exact registry branch rules before
+dispatching bootstrap. Keep the writer credential in the
+`quality-policy-registry-bootstrap` environment, restricted to protected
+`main`. The environment allows direct bootstrap execution from the repository
+owner's protected-main dispatch.
+
+Enable `QUALITY_POLICY_REGISTRY_BOOTSTRAP_ENABLED` and dispatch
+**CI / Quality Policy Registry** with `operation=bootstrap`. Pass the same
+Quality run and attempt and the exact Git blob SHA of `quality-policy.json`
+as `approved_record_blob`. The job independently rebuilds the record before
+minting the App token and creates only the absent protected registry ref.
+After verifying publication, set `QUALITY_POLICY_REGISTRY_BOOTSTRAP` to the
+published commit, disable the bootstrap switch, and enable
+`QUALITY_POLICY_REGISTRY_ADMISSION_ENABLED`.
 
 Verify the archived bootstrap publication before using it as the registry
 anchor. Supply the publication run, published commit, approved record blob
@@ -420,18 +424,24 @@ Set `QUALITY_POLICY_REGISTRY_BOOTSTRAP` to the reviewed bootstrap commit and
 enable `QUALITY_POLICY_REGISTRY_PUBLISH_ENABLED` after ordinary CI admission
 and repository-side writer enforcement are verified.
 
+Ordinary Quality can select the protected registry with
+`QUALITY_POLICY_REGISTRY_ADMISSION_ENABLED`. Its first attempt records the
+exact source, registry commit and manifest in the policy pin artifact.
+Retries use that same pin, including after a new activation or a change to
+the admission setting. The selected policy must remain in protected main's
+history.
+
 ### Completing Quality lifecycle acceptance
 
 Record the verified hosted locators in
 `gates/quality-policy-lifecycle-evidence.json` on protected main. Use
-`schemaVersion: 1` and `issue: 4921`. Set `bootstrap` to the publication
+`schemaVersion: 2` and `issue: 4921`. Set `bootstrap` to the publication
 locator with `runId`, `commit`, `record`, `revision`, `qualityRun` and
-`qualityAttempt`. Use an `observations` array in recovery and rollback order. Each entry has a `publication` object with
-`runId`, `attempt`, `reviewRun`, `commit` and the exact owner request as
-`expected`. Include `head` and `runId` alongside `publication` for the
-ordinary main Quality observation. Use full commit SHAs and decimal strings
-for GitHub IDs.
+`qualityAttempt`. Set `admission` to the `head` and `runId` of a successful
+first-attempt ordinary main Quality run that started after the bootstrap
+and pinned that exact registry commit. Use full commit SHAs and decimal
+strings for GitHub IDs.
 
-Acceptance rereads the reviewed merge activation, the registry publications,
-the exact ordinary Quality attempts and the required main contexts. The Issue
-close guard uses the same readback.
+Acceptance verifies the protected publication, its GitHub review history,
+the exact registry pin, ordinary Quality execution and required main
+check contexts. The Issue close guard uses the same readback.

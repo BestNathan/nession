@@ -1,7 +1,7 @@
 name: Acceptance / E2E Fingerprint Migration Readback
 
-# Read-only, exact protected-main evidence. This workflow cannot delete labels,
-# mutate the Store, close Issues or grant acceptance.
+# Exact protected-main readback; isolated scoped retirement follows a fresh
+# readback under the publisher lock. No Store writes, Issue closure or acceptance.
 on:
   push:
     branches: [main]
@@ -51,4 +51,84 @@ jobs:
         with:
           name: e2e-fingerprint-migration-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/e2e-fingerprint-migration.json
+          if-no-files-found: error
+
+  retire:
+    needs: readback
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'BestNathan/nession'
+    permissions:
+      contents: read
+      issues: write
+    concurrency:
+      group: acceptance-e2e-failure-bug
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: agent-store
+          path: agent-store-readback
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          name: e2e-fingerprint-migration-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/before
+      - name: Repeat full readback under publisher lock
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/e2e-failure-migration-audit.mjs agent-store-readback "$RUNNER_TEMP/fresh.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e2e-fingerprint-rollback-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/fresh.json
+          retention-days: 90
+          if-no-files-found: error
+      - name: Retire explicitly approved historical fingerprint labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/e2e-failure-migration-audit.mjs retire "$RUNNER_TEMP/before/e2e-fingerprint-migration.json" "$RUNNER_TEMP/fresh.json" "$RUNNER_TEMP/retirement.json"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e2e-fingerprint-retirement-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/retirement.json
+          if-no-files-found: error
+  verify-retirement:
+    needs: retire
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: agent-store
+          path: agent-store-readback
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Independently verify no legacy labels and intact bindings
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/e2e-failure-migration-audit.mjs agent-store-readback "$RUNNER_TEMP/after.json"
+          jq -e '.identity_ready == true and (.legacy_labels | length) == 0' "$RUNNER_TEMP/after.json" >/dev/null
+      - uses: actions/upload-artifact@v4
+        with:
+          name: e2e-fingerprint-post-retirement-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/after.json
           if-no-files-found: error

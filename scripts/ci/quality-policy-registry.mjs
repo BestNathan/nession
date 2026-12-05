@@ -156,6 +156,31 @@ export function readProtectedRegistry(root, bootstrap, branch, pinned) {
   return {registryCommit:commit,active,lastKnownGood,healthy,bootstrapHealth};
 }
 
+export function pinQualityRun(root, {bootstrap,branch,identity,attempt,previous}) {
+  const {repository,event,source,runId} = identity;
+  assert.equal(repository,'BestNathan/nession','unexpected Quality registry repository');
+  assert.ok(['pull_request','push'].includes(event),'unexpected Quality registry event');
+  assert.match(source,sha,'invalid Quality registry source');
+  assert.match(runId,/^[1-9]\d*$/,'invalid Quality registry run ID');
+  assert.match(attempt,/^[1-9]\d*$/,'invalid Quality registry attempt');
+  if (attempt==='1') assert.equal(previous,undefined,'first attempt cannot reuse a registry pin');
+  else assert.ok(previous,'missing original registry pin');
+
+  const sourceIdentity = {repository,event,source,runId};
+  if (previous) {
+    const {pinDigest,...payload}=previous;
+    assert.equal(pinDigest,sealPayload(payload),'registry pin seals differ');
+    assert.deepEqual(previous.identity,sourceIdentity,'registry pin belongs to a different run source');
+  }
+  const anchor = previous?.bootstrap ?? bootstrap;
+  const {registryCommit,active} = readProtectedRegistry(root,anchor,branch,previous?.registryCommit);
+  const payload = {schemaVersion:1,kind:'quality-registry-pin',identity:sourceIdentity,
+    bootstrap:anchor,registryCommit,policy:active};
+  const pin = {...payload,pinDigest:sealPayload(payload)};
+  if (previous) assert.deepEqual(pin,previous,'registry policy differs from original pin');
+  return pin;
+}
+
 function appendRecord(root, bootstrap, expectedCommit, record) {
   const state = loadRegistry(root,bootstrap);
   assert.equal(state.commit,expectedCommit,'stale registry revision');
@@ -177,7 +202,16 @@ export function appendPolicyHealth(root, bootstrap, expectedCommit, health) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  if (process.argv[2] === 'read-protected') {
+  if (process.argv[2] === 'pin-run') {
+    const [, root, branchPath, bootstrap, previousPath] = process.argv.slice(2);
+    assert.ok([6,7].includes(process.argv.length),
+      'usage: quality-policy-registry.mjs pin-run ROOT BRANCH_JSON BOOTSTRAP_SHA [PREVIOUS_JSON]');
+    const branch = JSON.parse(fs.readFileSync(branchPath,'utf8'));
+    const previous = previousPath ? JSON.parse(fs.readFileSync(previousPath,'utf8')) : undefined;
+    const {GITHUB_REPOSITORY:repository,GITHUB_EVENT_NAME:event,QUALITY_REGISTRY_SOURCE:source,
+      GITHUB_RUN_ID:runId,GITHUB_RUN_ATTEMPT:attempt} = process.env;
+    console.log(JSON.stringify(pinQualityRun(root,{bootstrap,branch,identity:{repository,event,source,runId},attempt,previous})));
+  } else if (process.argv[2] === 'read-protected') {
     const [, root, bootstrap, branchPath, pinned] = process.argv.slice(2);
     assert.ok([6,7].includes(process.argv.length),
       'usage: quality-policy-registry.mjs read-protected ROOT BOOTSTRAP_SHA BRANCH_JSON [PINNED_REGISTRY_SHA]');
