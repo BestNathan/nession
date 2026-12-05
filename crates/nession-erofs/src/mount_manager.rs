@@ -1325,8 +1325,8 @@ impl MountManager {
             entries.insert(digest.to_string(), Arc::clone(&legacy_entry));
             return Ok((legacy_entry, identity));
         }
-        let identity = read_identity(&canonical_identity_path)?;
         let entry = self.entry_or_create(digest);
+        let identity = read_identity(&entry.identity_path)?;
         Ok((entry, identity))
     }
 
