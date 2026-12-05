@@ -1464,3 +1464,10 @@
 - Categories: e2e, failure-analysis, bugs, orchestration, durability, trust-boundary
 - Reason: Record the verified #4995 fixed label cutover, exact-target replay evidence, durable CREATE intent and audited Incident membership history
 - Source: https://github.com/BestNathan/nession/issues/4995
+
+## 2026-12-05T23:49:05Z | update | Global EROFS Image Manager
+- Path: topics/engineering/global-erofs-image-manager.md
+- Topic: engineering
+- Categories: architecture, erofs, images, server, storage, security, agent, workspace, sandbox, registry
+- Reason: Record #4930 Agent-wide physical image mount pool, Session virtual mount directories, durable bindings, Session Tool ENV, CLI/MCP surface, and verified staging Acceptance receipts (SC-01..SC-07)
+- Source: https://github.com/BestNathan/nession/issues/4930
