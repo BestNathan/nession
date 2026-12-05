@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {execFileSync,spawnSync} from 'node:child_process';
-import {reviewQualityWorkflowPr} from './ci/quality-workflow-admission.mjs';
+import {inspectQualityWorkflowPr} from './ci/quality-workflow-admission.mjs';
 
 export const QUALIFICATION_CONTEXT = 'nession/convergence-qualification';
 const SHA = /^[0-9a-f]{40}$/;
@@ -82,7 +82,7 @@ export function classifyPrQualification(pr,otherOpenPrs=[],stagingHeadSha=null) 
   return {state:'success',reason:'Not a native Convergence PR; ordinary Quality checks apply'};
 }
 
-async function qualifyPullRequestEvent() {
+async function qualifyPullRequestEvent(preflightResult) {
   if(process.env.GITHUB_REPOSITORY!==REPO)throw Error('untrusted GitHub repository');
   const event=JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));
   if(!['opened','reopened','synchronize','ready_for_review'].includes(event.action) ||
@@ -90,7 +90,7 @@ async function qualifyPullRequestEvent() {
     throw Error('invalid pull_request_target qualification wake');
   const pr=api(process.env.READ_GITHUB_TOKEN,
     ['repos/'+REPO+'/pulls/'+event.number]);
-  if(pr.number!==event.number||
+  if(pr.number!==event.number||pr.state!=='open'||
       pr.head?.sha!==event.pull_request?.head?.sha||
       pr.base?.ref!==event.pull_request?.base?.ref)
     throw Error('stale/foreign event HEAD cannot certify qualification');
@@ -106,11 +106,31 @@ async function qualifyPullRequestEvent() {
     const read=path=>api(process.env.READ_GITHUB_TOKEN,[path]);
     const sameHead=open.filter(other=>other.number!==pr.number && other.head?.sha===pr.head.sha);
     try {
-      const reviews=await Promise.all([pr,...sameHead].map(candidate=>reviewQualityWorkflowPr(candidate,read)));
-      if (reviews.some(Boolean)) reason='Exact Quality workflow producer review authenticated';
+      const changes=(await Promise.all([pr,...sameHead].map(candidate=>inspectQualityWorkflowPr(candidate,read)))).filter(Boolean);
+      if (changes.length) {
+        const {base,source,exerciseBase}=changes[0];
+        assert.equal(pr.base.ref,'main','Quality workflow changes qualify on protected Main');
+        assert.equal(base,pr.base.sha,'Quality workflow preflight base differs from PR base');
+        assert.equal(base,process.env.GITHUB_SHA,'Quality workflow preflight control is stale');
+        assert.equal(base,event.pull_request?.base?.sha,'Quality workflow preflight event base differs');
+        assert.equal(source,pr.head.sha,'Quality workflow preflight source differs');
+        assert.ok(changes.every(change=>JSON.stringify(change)===JSON.stringify(changes[0])),
+          'Conflicting workflow transitions on the same source');
+        if (preflightResult===undefined) {
+          fs.appendFileSync(process.env.GITHUB_OUTPUT,'quality_source='+source+'\nquality_base='+base+
+            '\nexercise_base='+exerciseBase+'\n');
+          state='pending';
+          reason='Awaiting independent Quality workflow preflight';
+        } else {
+          state=preflightResult==='success'?'success':'failure';
+          reason='Independent Quality workflow preflight '+(state==='success'?'passed':'failed');
+        }
+      } else if (preflightResult!==undefined) {
+        throw Error('Quality workflow transition no longer matches this preflight');
+      }
     } catch (error) {
       state='failure';
-      reason='Quality workflow producer requires a matching independent owner review';
+      reason='Independent Quality workflow qualification failed';
       console.error('Quality workflow admission:',error.message);
     }
   }
@@ -368,5 +388,9 @@ function selfTest(){
 if(process.argv[1]?.endsWith('/staging-convergence-automerge.mjs')){
   if(process.argv[2]==='self-test')selfTest();
   else if(process.argv[2]==='classify')await qualifyPullRequestEvent();
-  else throw Error('usage: self-test | classify');
+  else if(process.argv[2]==='finish-quality-preflight') {
+    assert.ok(['success','failure','cancelled','skipped'].includes(process.env.PREFLIGHT_RESULT));
+    await qualifyPullRequestEvent(process.env.PREFLIGHT_RESULT);
+  }
+  else throw Error('usage: self-test | classify | finish-quality-preflight');
 }

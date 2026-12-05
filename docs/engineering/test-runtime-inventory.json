@@ -18426,7 +18426,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 387,
+      "line": 394,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -18435,7 +18435,7 @@
     },
     {
       "file": "scripts/acceptance-cases-selftest.mjs",
-      "line": 427,
+      "line": 434,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",

@@ -465,12 +465,34 @@ test('trusted PR admission checks workflow Git objects before honoring an owner 
     [oldDir,[entry('ci-quality.yml',previousWorkflow,'blob','100644')]],
     [newDir,[entry('ci-quality.yml',workflow,'blob','100644')]],
   ]);
-  const get=async route=>({truncated:false,tree:trees.get(route.split('/').at(-1))});
+  const mainRead=ancestor=>async route=>route.includes('/compare/')
+    ? {merge_base_commit:{sha:ancestor}}
+    : {truncated:false,tree:trees.get(route.split('/').at(-1))};
+  const get=mainRead(base);
   const read=async (run,expected)=>{
     assert.equal(run,'61');
     assert.deepEqual(expected,{base,source:head,previousWorkflow,workflow});
     return {admission:expected};
   };
+  const {inspectQualityWorkflowPr}=await import('./quality-workflow-admission.mjs');
+  assert.deepEqual(await inspectQualityWorkflowPr({...pr,body:'Ordinary description'},get),
+    {base,source:head,previousWorkflow,workflow,exerciseBase:base});
+  const common='0'.repeat(40);
+  trees.set(common,[entry('.github',newRoot)]);
+  assert.equal(await inspectQualityWorkflowPr(pr,mainRead(common)),null,'the PR inherited its unchanged workflow');
+
+  const {authenticateLiveWorkflowChange}=await import('./quality-atomic-receipts.mjs');
+  const workflowSha='a'.repeat(40);
+  const expected={repo:repo.full_name,head,base,event:'pull_request'};
+  const run={pull_requests:[{...pr,number:90}]};
+  const input={expected,run,pr:{...pr,number:90,body:''},workflowSha,actual:'100644 '+workflow};
+  const readLive=parents=>resource=>resource==='git/commits/'+workflowSha
+    ? {sha:workflowSha,parents:parents.map(sha=>({sha}))}
+    : get('/repos/'+repo.full_name+'/'+resource);
+  assert.equal(await authenticateLiveWorkflowChange(input,readLive([base,head])),true);
+  assert.equal(await authenticateLiveWorkflowChange({...input,actual:'100644 '+previousWorkflow},
+    readLive([base,head])),false);
+  await assert.rejects(authenticateLiveWorkflowChange(input,readLive([head,base])),/exact PR pair/);
   assert.equal(await reviewQualityWorkflowPr({...pr,head:{sha:base,repo}},get,
     ()=>assert.fail('identical workflows must use normal admission')),null);
   assert.deepEqual((await reviewQualityWorkflowPr(pr,get,read)).admission.workflow,workflow);
@@ -575,7 +597,7 @@ test('registry bootstrap health must come from a protected main Quality push at 
 });
 
 test('protected registry admission authenticates the fetched tip and preserves the selected policy on replay', async t => {
-  const {bootstrapRegistry, appendPolicyTransition, readProtectedRegistry} =
+  const {bootstrapRegistry, appendPolicyTransition, readProtectedRegistry, pinQualityRun} =
     await import('./quality-policy-registry.mjs');
   const repository = fs.mkdtempSync(path.join(os.tmpdir(), 'quality-registry-admission-'));
   t.after(() => fs.rmSync(repository,{recursive:true,force:true}));
@@ -600,6 +622,8 @@ test('protected registry admission authenticates the fetched tip and preserves t
   const bootstrap = bootstrapRegistry(repository,baseline,health);
   assert.equal(readProtectedRegistry(repository,bootstrap,branchAt(bootstrap)).registryCommit,bootstrap);
   assert.deepEqual(readProtectedRegistry(repository,bootstrap,branchAt(bootstrap)).bootstrapHealth,health);
+  const identity = {repository:'BestNathan/nession',event:'pull_request',source:candidate.revision,runId:'37'};
+  const originalPin = pinQualityRun(repository,{bootstrap,branch:branchAt(bootstrap),identity,attempt:'1'});
   const {registryTransitionRecord}=await import('./quality-plan-review.mjs');
   const request = {operation:'activate',active:baseline.revision,policy:candidate.revision,manifest:candidate.manifest,
     source:candidate.revision,registryCommit:bootstrap,plannerExerciseDigest:'a'.repeat(64),
@@ -617,6 +641,14 @@ test('protected registry admission authenticates the fetched tip and preserves t
   assert.deepEqual(stored.qualification.receipt,proof);
   const branch = branchAt(activated.commit);
   assert.deepEqual(readProtectedRegistry(repository,bootstrap,branch).active,candidate);
+  const replay = {branch,identity,attempt:'2',previous:originalPin};
+  assert.deepEqual(pinQualityRun(repository,replay),originalPin);
+  const currentPin=pinQualityRun(repository,{bootstrap,branch,identity:{...identity,runId:'38'},attempt:'1'});
+  assert.deepEqual(currentPin.policy,candidate);
+  assert.equal(currentPin.registryCommit,activated.commit);
+  assert.throws(()=>pinQualityRun(repository,{...replay,previous:undefined}),/missing original registry pin/);
+  assert.throws(()=>pinQualityRun(repository,{...replay,identity:{...identity,source:baseline.revision}}),/different run source/);
+  assert.throws(()=>pinQualityRun(repository,{...replay,previous:{...originalPin,registryCommit:activated.commit}}),/seals differ/);
   assert.deepEqual(readProtectedRegistry(repository,bootstrap,branch).bootstrapHealth,health);
   assert.deepEqual(readProtectedRegistry(repository,bootstrap,branch,bootstrap).active,baseline);
   assert.throws(()=>readProtectedRegistry(repository,bootstrap,branchAt(bootstrap)),/registry ref changed/);

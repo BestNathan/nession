@@ -293,6 +293,7 @@ ok(() => {
   const scopeHead='ref: ${{ needs.scope.outputs.head }}';
   const scopePolicy='ref: ${{ needs.scope.outputs.policy }}';
   const pinnedPolicy='ref: ${{ steps.policy.outputs.sha }}';
+  const registryControl='ref: ${{ steps.registry.outputs.control }}';
   function assertExactSourceCheckouts(source, workflow, minimum) {
     const jobs=source.split(/^jobs:\s*$/m)[1].split(/^  ([a-z][a-z0-9-]*):\s*$/m);
     let sourceCheckouts=0;
@@ -310,10 +311,14 @@ ok(() => {
         const refs=fields.filter(l=>l.startsWith('ref:'));
         const dest=fields.filter(l=>l.startsWith('path:'));
         const policyDir=dest.length===1 && dest[0]==='path: trusted';
+        const registryDir=dest.length===1 && dest[0]==='path: registry';
         const check=workflow+' '+job+' checkout';
         assert.ok(dest.length<=1 && !fields.some(l=>l.startsWith('repository:')),check+' must use the event repository');
         let accepted;
-        if(quality && ((job==='scope' || job==='gate') && policyDir || job==='atomic-receipts')) {
+        if(quality && job==='scope' && registryDir) {
+          accepted=registryControl;
+          assert.match(step,/^        if: steps\.registry\.outputs\.control != ''$/m,check+' must require a resolved protected registry control');
+        } else if(quality && ((job==='scope' || job==='gate') && policyDir || job==='atomic-receipts')) {
           accepted=job==='scope' ? pinnedPolicy : scopePolicy;
         } else if(workflow==='e2e-tests.yml' && job==='e2e' && policyDir && step.startsWith('name: Checkout trusted E2E planning code\n')) {
           accepted='ref: main';
@@ -337,6 +342,8 @@ ok(() => {
       for(const [from,to,reason] of [
         [scopeHead,scopePolicy,/must checkout exact PR head/],
         [pinnedPolicy,'ref: main',/designated protected policy/],
+        [registryControl,expected,/designated protected policy/],
+        ["if: steps.registry.outputs.control != ''","if: always()",/must require a resolved protected registry control/],
         [scopePolicy,scopeHead,/designated protected policy/],
         ['head: ${{ steps.changed.outputs.head }}','head: ${{ github.sha }}',/wrong exact source output/],
         ['policy: ${{ steps.policy.outputs.sha }}','policy: ${{ steps.changed.outputs.head }}',/wrong protected policy output/],
