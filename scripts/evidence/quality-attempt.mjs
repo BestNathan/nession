@@ -106,7 +106,7 @@ export function authenticatePolicy(expected, workflowShas, read, approveWorkflow
           if (actual===approved) return;
           const requireReview = () => {
             if (file===workflow && approveWorkflow) {
-              return then(approveWorkflow({head,policySha,approved,actual}), allowed => {
+              return then(approveWorkflow({head,policySha,approved,actual,source}), allowed => {
                 assert.equal(allowed,true,'unreviewed Quality producer '+file);
               });
             }

@@ -8,12 +8,13 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {digest} from '../../gates/lib/impact.mjs';
 import {readAttemptJobs} from '../evidence/reader.mjs';
+import {readQualityArtifact} from '../evidence/quality-history.mjs';
 import {authenticatePolicy,completedStep,duration,executedSteps,only,successfulJob,workflowSources} from '../evidence/quality-attempt.mjs';
 import {qualityArtifactNames,verifyJobArtifact} from './quality-impact-receipts.mjs';
 import {workflow} from './quality-impact.mjs';
 // The owner review reader consumes these receipt exports. Load the dependency
 // before the CLI starts awaiting validation to avoid a re-entrant module load.
-import {reviewQualityWorkflowPr} from './quality-workflow-admission.mjs';
+import {inspectQualityWorkflowPr,reviewQualityWorkflowPr} from './quality-workflow-admission.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
 const gitHubId = /^[1-9]\d*$/;
@@ -238,31 +239,107 @@ export async function verifyLiveMatrix(input, readJobs, pause = delay) {
   }
 }
 
-function reviewedWorkflowForRun(expected,run,mode,read) {
-  let approval;
-  return async ({head,policySha,approved,actual}) => {
+// Live aggregation can authenticate the synthetic producer without waiting on
+// an owner review. The separate protected check owns admission for the change.
+export async function authenticateLiveWorkflowChange({expected,run,pr,workflowSha,actual},read) {
+  if (expected.event!=='pull_request' || pr?.base?.ref!=='main') return false;
+  const matching=only(run.pull_requests.filter(item=>item.head?.sha===expected.head),'workflow producer PR identity');
+  assert.equal(pr.number,matching.number,'workflow producer PR number differs');
+  assert.equal(pr.head.sha,expected.head,'workflow producer PR head differs');
+  assert.equal(pr.base.sha,matching.base.sha,'workflow producer PR base differs');
+  const prefix='/repos/'+expected.repo+'/';
+  const change=await inspectQualityWorkflowPr(pr,path=>{
+    assert.ok(path.startsWith(prefix),'foreign workflow producer repository');
+    return read(path.slice(prefix.length));
+  });
+  if (!change || actual!=='100644 '+change.workflow) return false;
+  const commit=await read('git/commits/'+workflowSha);
+  assert.equal(commit.sha,workflowSha,'foreign synthetic workflow commit');
+  assert.deepEqual(commit.parents.map(parent=>parent.sha),[change.base,change.source],
+    'synthetic workflow is not from the exact PR pair');
+  assert.equal(change.exerciseBase,expected.base,'wrong Quality plan merge base');
+  return true;
+}
+
+export async function automaticWorkflowReceipt(expected,pr,read,readArtifact=readQualityArtifact) {
+  const statuses=await read('commits/'+expected.head+'/statuses?per_page=100');
+  const status=statuses.find(item=>item.context==='nession/convergence-qualification');
+  if (status?.description!=='Independent Quality workflow preflight passed') return false;
+  assert.equal(status.state,'success','Quality preflight status is not successful');
+  const path='https://github.com/'+expected.repo+'/actions/runs/';
+  assert.ok(status.target_url?.startsWith(path),'foreign preflight status target');
+  const id=status.target_url.slice(path.length);
+  assert.match(id,gitHubId,'invalid preflight run ID');
+  const run=await read('actions/runs/'+id);
+  assert.equal(String(run.id),id);
+  assert.equal(run.path,'.github/workflows/release-staging-convergence.yml');
+  assert.equal(run.event,'pull_request_target');
+  assert.equal(run.repository?.full_name,expected.repo);
+  assert.equal(run.head_repository?.full_name,expected.repo);
+  assert.equal(run.head_sha,expected.head,'preflight belongs to a different source');
+  const attempt='actions/runs/'+id+'/attempts/'+run.run_attempt;
+  const [{jobs},artifacts,lineage]=await Promise.all([
+    readAttemptJobs(read,attempt+'/jobs?per_page=100'),
+    read('actions/runs/'+id+'/artifacts?per_page=100'),
+    read('compare/'+pr.base.sha+'...main?per_page=1'),
+  ]);
+  assert.equal(lineage.merge_base_commit?.sha,pr.base.sha,'unprotected preflight control revision');
+  const finish=only(jobs.filter(job=>job.name==='finish_quality_preflight'),'Quality qualification verdict');
+  successfulJob(finish,run);
+  completedStep(finish,'Publish the independent Quality preflight verdict');
+  const result=only(jobs.filter(job=>job.name==='quality_preflight / automatic_result'),'automatic Quality preflight result');
+  successfulJob(result,run);
+  completedStep(result,'Require the complete protected preflight');
+  const inspect=only(jobs.filter(job=>job.name==='quality_preflight / inspect'),'automatic Quality preflight inspection');
+  successfulJob(inspect,run);
+  const artifact=verifyJobArtifact(artifacts,'quality-planner-qualification-'+id+'-'+run.run_attempt,
+    inspect,run,{head:expected.head});
+  const {qualificationDigest,...proof}=await readArtifact(artifact,'quality-planner-qualification.json');
+  assert.equal(qualificationDigest,digest(proof),'unsealed automatic Quality preflight');
+  assert.equal(proof.schemaVersion,1);
+  assert.equal(proof.kind,'quality-planner-qualification');
+  assert.equal(proof.repository,expected.repo);
+  assert.equal(proof.runId,id);
+  assert.equal(proof.attempt,String(run.run_attempt));
+  assert.equal(proof.control,pr.base.sha);
+  assert.equal(proof.active,pr.base.sha);
+  assert.equal(proof.base,expected.base);
+  assert.equal(proof.candidate,expected.head);
+  assert.equal(proof.source,expected.head);
+  assert.equal(proof.workloadRequested,true);
+  return true;
+}
+
+function readWorkflowForRun(expected,run,read) {
+  let evidence;
+  return async ({head,policySha,approved,actual,source}) => {
     if (expected.event!=='pull_request') return false;
-    if (!approval) {
-      approval=(async()=>{
-        const matching=only(run.pull_requests.filter(pr=>pr.head?.sha===head),'workflow producer PR identity');
-        const pr=mode==='verify-matrix'
-          ? JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8')).pull_request
-          : read('pulls/'+matching.number);
-        assert.equal(pr.number,matching.number,'workflow producer PR number differs');
-        assert.equal(pr.head.sha,head,'workflow producer PR head differs');
-        assert.equal(pr.base.sha,matching.base.sha,'workflow producer PR base differs');
-        assert.equal(pr.base.sha,expected.base,'workflow producer approval requires the exact current base');
-        assert.equal(pr.base.sha,policySha,'workflow producer approval requires the protected policy base');
-        const prefix='/repos/'+expected.repo;
-        return reviewQualityWorkflowPr(pr,path=>{
-          assert.ok(path===prefix || path.startsWith(prefix+'/'),'foreign workflow producer review repository');
-          return read(path.slice(prefix.length+1));
-        });
-      })();
-    }
-    const receipt=await approval;
-    return receipt?.admission?.base===policySha && receipt.admission.source===head &&
-      approved==='100644 '+receipt.admission.previousWorkflow && actual==='100644 '+receipt.admission.workflow;
+    evidence??=(async()=>{
+      const matching=only(run.pull_requests.filter(pr=>pr.head?.sha===head),'workflow producer PR identity');
+      const pr=await read('pulls/'+matching.number);
+      assert.equal(pr.number,matching.number,'workflow producer PR number differs');
+      assert.equal(pr.head.sha,head,'workflow producer PR head differs');
+      assert.equal(pr.base.sha,matching.base.sha,'workflow producer PR base differs');
+      const prefix='/repos/'+expected.repo+'/';
+      const get=path=>{
+        assert.ok(path.startsWith(prefix),'foreign workflow producer repository');
+        return read(path.slice(prefix.length));
+      };
+      const change=await inspectQualityWorkflowPr(pr,get);
+      if (!change) return null;
+      if (await automaticWorkflowReceipt(expected,pr,read)) return {change};
+      assert.equal(pr.base.sha,expected.base,'historic producer review requires the exact current base');
+      assert.equal(pr.base.sha,policySha,'historic producer review requires the protected policy base');
+      const historic=await reviewQualityWorkflowPr(pr,get);
+      return {change,historic};
+    })();
+    const proof=await evidence;
+    if (!proof) return false;
+    const {change,historic}=proof;
+    if (!historic) return (source===change.base && actual==='100644 '+change.previousWorkflow) ||
+      (source===change.source && actual==='100644 '+change.workflow);
+    return historic.admission.base===policySha && historic.admission.source===head &&
+      approved==='100644 '+historic.admission.previousWorkflow && actual==='100644 '+historic.admission.workflow;
   };
 }
 
@@ -292,17 +369,20 @@ async function main([command, file, ...rest]) {
   const run = command === 'verify-matrix' ? await readLiveAttempt(expected,read) : read();
   const readJobs = async () => (await readQualityJobInventory(
     resource => api(expected.repo,resource), attempt+'/jobs?per_page=100')).jobs;
-  const approval=reviewedWorkflowForRun(expected,run,command,resource=>api(expected.repo,resource));
+  const readResource=resource=>api(expected.repo,resource);
   if (command === 'readback') {
     // PR workflows use a synthetic merge tree. With identical workflow blobs
     // on both authenticated sides GitHub cannot introduce other YAML. A
-    // producer migration needs the independently reviewed before and after.
-    await authenticatePolicy(expected,workflowSources(run),api,approval);
+    // producer migration needs an independent preflight for that exact pair.
+    await authenticatePolicy(expected,workflowSources(run),api,readWorkflowForRun(expected,run,readResource));
     const artifacts = api(expected.repo,'actions/runs/'+expected.runId+'/artifacts?per_page=100');
     const jobs = await readJobs();
     console.log(JSON.stringify(verifyCompletedAttempt({report,expected,run,jobs,artifacts})));
   } else {
-    await authenticatePolicy(expected,workflowSha,api,approval);
+    await authenticatePolicy(expected,workflowSha,api,({actual})=>{
+      const pr=JSON.parse(fs.readFileSync(e.GITHUB_EVENT_PATH,'utf8')).pull_request;
+      return authenticateLiveWorkflowChange({expected,run,pr,workflowSha,actual},readResource);
+    });
     const receipt = await verifyLiveMatrix({report,expected,run}, readJobs);
     console.log(`Authenticated ${receipt.executedCount} of ${receipt.selectedCount} planned Gate jobs for ${report.head} (${receipt.decision})`);
   }

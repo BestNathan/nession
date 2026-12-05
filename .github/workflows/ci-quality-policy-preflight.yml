@@ -28,6 +28,27 @@ on:
         type: boolean
         default: false
 
+  workflow_call:
+    inputs:
+      baseline:
+        type: string
+        required: true
+      registry_bootstrap:
+        type: string
+        required: false
+      candidate:
+        type: string
+        required: true
+      exercise_base:
+        type: string
+        required: true
+      exercise_source:
+        type: string
+        required: true
+      execute_gates:
+        type: boolean
+        required: true
+
 permissions:
   contents: read
 
@@ -52,6 +73,12 @@ jobs:
           set -euo pipefail
           [[ "$CANDIDATE" =~ ^[0-9a-f]{40}$ && "$BASELINE" =~ ^[0-9a-f]{40}$ && "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ ]]
           [[ -z "$REGISTRY_BOOTSTRAP" || "$REGISTRY_BOOTSTRAP" =~ ^[0-9a-f]{40}$ ]]
+          if [[ "$GITHUB_EVENT_NAME" == pull_request_target ]]; then
+            test "$BASELINE" = "$GITHUB_SHA"
+            test "$CANDIDATE" = "$EXERCISE_SOURCE"
+            test "$EXECUTE_GATES" = true
+            test -z "$REGISTRY_BOOTSTRAP"
+          fi
           if [[ -n "${EXERCISE_BASE}${EXERCISE_SOURCE}" || "$EXECUTE_GATES" == true ]]; then
             [[ "$EXERCISE_BASE" =~ ^[0-9a-f]{40}$ && "$EXERCISE_SOURCE" =~ ^[0-9a-f]{40}$ ]]
           fi
@@ -97,6 +124,9 @@ jobs:
           fi
           git -C objects merge-base --is-ancestor "$BASELINE" "$GITHUB_SHA"
           node control/scripts/ci/quality-plan-bundle.mjs objects "$BASELINE" "$CANDIDATE" > "$RUNNER_TEMP/quality-preflight.json"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request_target ]]; then
+            jq -e '.baseline.objects.runner == .candidate.objects.runner' "$RUNNER_TEMP/quality-preflight.json" >/dev/null
+          fi
           if [[ -n "$REGISTRY_BOOTSTRAP" ]]; then
             jq --slurpfile registry "$RUNNER_TEMP/quality-registry.json" '
               select(.baseline.manifestDigest == $registry[0].active.manifest)
@@ -226,3 +256,25 @@ jobs:
         run: control/scripts/ci/quality-lightweight.sh prepare-workload
       - name: Execute planned Gates
         run: control/scripts/ci/quality-lightweight.sh qualify-workload
+
+
+  automatic_result:
+    if: always() && github.event_name == 'pull_request_target'
+    needs: [inspect, workload]
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Require the complete protected preflight
+        env:
+          INSPECT: ${{ needs.inspect.result }}
+          HAS_GATES: ${{ needs.inspect.outputs.has_gates }}
+          WORKLOAD: ${{ needs.workload.result }}
+        run: |
+          set -euo pipefail
+          test "$INSPECT" = success
+          if [[ "$HAS_GATES" == true ]]; then
+            test "$WORKLOAD" = success
+          else
+            test "$HAS_GATES" = false
+            test "$WORKLOAD" = skipped
+          fi
