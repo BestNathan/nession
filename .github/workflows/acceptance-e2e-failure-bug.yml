@@ -181,9 +181,7 @@ jobs:
             marker="<!-- nession-e2e-failure-fingerprint: $fingerprint -->"
             # A missing label must not hide an existing marker. Enumerate all
             # Issue pages before concluding absence; never rely on search lag.
-            if [[ -z "$bound_issue" ]] && jq -e --arg marker "$marker" \
-              '[.[] | select((.body // "") | contains($marker))] | length == 0' \
-              "$RUNNER_TEMP/issues.json" >/dev/null; then
+            if [[ -z "$bound_issue" ]]; then
               gh api "repos/$GITHUB_REPOSITORY/issues?state=all&per_page=100" \
                 --paginate --slurp > "$RUNNER_TEMP/full-issue-pages.json"
               jq -e --arg marker "$marker" \
@@ -291,7 +289,11 @@ jobs:
                 printf '\n%s\n' "$(jq -r .marker "$RUNNER_TEMP/create-intent.json")" >> "$RUNNER_TEMP/body.md"
                 # Target advancement after the fence remains explicitly blocked;
                 # never POST stale or retry an ambiguous create.
-                [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" == "$current_sha" ]] || continue
+                if [[ "$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)" != "$current_sha" ]]; then
+                  node scripts/e2e-failure-analysis-publish.mjs cancel-before-post "$store" "$fingerprint" "$analysis_id" "$intent_id"
+                  persist_store "e2e: cancel known pre-POST intent $analysis_id"
+                  continue
+                fi
                 issue_url="$(gh issue create --repo "$GITHUB_REPOSITORY" \
                   --title "$(cat "$RUNNER_TEMP/title.txt")" \
                   --body-file "$RUNNER_TEMP/body.md" "${label_args[@]}")"

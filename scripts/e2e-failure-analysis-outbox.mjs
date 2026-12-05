@@ -177,7 +177,7 @@ function existingBug(repo, fingerprint, analysisId, boundIssue = null) {
     // Labels are only discovery hints. In the absence of a match or durable
     // binding, enumerate the complete REST collection before concluding that
     // no prior issue exists (including an unlabelled historical issue).
-    if (boundIssue == null && !issues.some(issue => issue.body.includes(fingerprintMarker(fingerprint)))) {
+    if (boundIssue == null) {
       const pages = ghJson(['api', `repos/${repo}/issues?state=all&per_page=100`, '--paginate', '--slurp']);
       if (!Array.isArray(pages) || pages.length === 0 || pages.length > 200 ||
           !pages.every(Array.isArray)) fail('incomplete full Bug inventory');

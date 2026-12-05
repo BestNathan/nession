@@ -628,6 +628,22 @@ export function recordFailurePublicationIntent(root, fingerprintValue, {
   return {state:next,version:next.version,intent};
 }
 
+// Only the live trusted publisher's proven pre-POST branch may cancel this
+// exact intent. A process crash or ambiguous HTTP outcome is not cancellation.
+export function cancelFailurePublicationBeforePost(root,fingerprintValue,{
+  analysisId,intentId,now=new Date().toISOString(),
+}={}) {
+  const digest=keyFor(fingerprintValue),p=paths(digest,0,0);
+  const current=readCurrent(root,p,digest),state=current.state;
+  if(!state||state.analysis_id!==analysisId||state.publication_intent?.id!==intentId||
+     !HEX64.test(intentId??'')||!Number.isFinite(Date.parse(now)))fail('pre-POST cancellation intent mismatch');
+  const next={...state,version:current.version+1,
+    last_decision:{action:'PUBLICATION_CANCELLED_BEFORE_POST',reason:'protected target advanced before any Issue POST',at:now,intent_id:intentId}};
+  delete next.publication_intent;
+  writeState(root,p,current.version,next);
+  return {state:next,version:next.version};
+}
+
 export function recordFailureAnalysisLinked(root, fingerprintValue, {
   now = new Date().toISOString(), analysisId, bugIssue, intentId = null,
 } = {}) {

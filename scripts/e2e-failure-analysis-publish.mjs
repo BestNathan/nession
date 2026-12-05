@@ -10,7 +10,7 @@ import { createHash } from 'node:crypto';
 
 import {
   readFailureAdmission, readFailureObservation, findCurrentFailureObservation, recordE2EFailureObservation,
-  recordFailureAnalysisLinked, recordFailureDispatchCommitted, recordFailurePublicationDeferred, recordFailurePublicationIntent,
+  recordFailureAnalysisLinked, recordFailureDispatchCommitted, recordFailurePublicationDeferred, recordFailurePublicationIntent, cancelFailurePublicationBeforePost,
 } from './lib/agent/orchestration/e2e-failure-ledger.mjs';
 import { buildAnalysisRequest } from './lib/agent/orchestration/e2e-failure-dispatch.mjs';
 import {
@@ -321,7 +321,11 @@ function selfTest() {
     // A diagnosis from a different claimed run is rejected before any draft.
     assert.throws(() => plan({ store: root, fingerprint,
       analysisRun: { ...analysisRun, id: 78 }, diagnosis, issues: [], currentSha }), /not the committed dispatch/);
-    const intent = prepareCreate({store:root,publicationPlan:current,now});
+    const cancelled = prepareCreate({store:root,publicationPlan:current,now});
+    assert.throws(()=>cancelFailurePublicationBeforePost(root,fingerprint,{analysisId:created.analysis_id,intentId:'f'.repeat(64),now}),/mismatch/);
+    cancelFailurePublicationBeforePost(root,fingerprint,{analysisId:created.analysis_id,intentId:cancelled.intent_id,now});
+    const replanned=plan({store:root,fingerprint,analysisRun,diagnosis,issues:[],currentSha:'e'.repeat(40)});
+    const intent = prepareCreate({store:root,publicationPlan:replanned,now});
     assert.throws(()=>prepareCreate({store:root,publicationPlan:current,now}),/existing CREATE intent/);
     assert.equal(reconcileCreate({store:root,fingerprint,analysisId:created.analysis_id,issues:[]}).action,'BLOCKED_CREATE');
     assert.equal(deferredPublicationCandidates({store:root,currentSha:'f'.repeat(40)})[0].run_id,77);
@@ -425,6 +429,11 @@ function main() {
     const [store,planFile,out]=args;
     const result=prepareCreate({store,publicationPlan:JSON.parse(fs.readFileSync(planFile,'utf8'))});
     fs.writeFileSync(out,JSON.stringify(result,null,2)+'\n');
+    return;
+  }
+  if (command === 'cancel-before-post') {
+    const [store,fingerprint,analysisId,intentId]=args;
+    cancelFailurePublicationBeforePost(store,fingerprint,{analysisId,intentId});
     return;
   }
   if (command === 'reconcile-create') {
