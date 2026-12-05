@@ -20,6 +20,18 @@ const STAGING_OR_POST = Object.freeze(['staging', 'post-merge']);
 // producer, policy, plan and attempt before accepting these locators.
 export const HISTORICAL_QUALITY_PR_SOURCES = Object.freeze([
   Object.freeze({
+    repo:'BestNathan/nession', target:'staging', prNumber:4994, runId:47396699166, attempt:1,
+    head:'5b6b959d48210719fc155d293f5e39765713d0ac', base:'871fbac0c269c6b5882bb5ed7716c576c10b8bab',
+    policySha:'e0287fd983894065897d664422ecb179f42de7da',
+    digest:'86beb01a171df1ed8ea1390f0420cb50d06bb06677461d87df36415cd569879f',
+  }),
+  Object.freeze({
+    repo:'BestNathan/nession', target:'staging', prNumber:4994, runId:47361779512, attempt:1,
+    head:'ce35dfb43d16773e5d713a03db9f1de48dad843b', base:'460547e084072713704c3f29fe2a856f4fbb490b',
+    policySha:'6542c7ba7aa154d8eabf5ccc04c397e6e2c595c8',
+    digest:'3c440791f35160a403e67b5f5ab7bf0df5dbb47d6d0bdc9fd3690cf3772cdcac',
+  }),
+  Object.freeze({
     repo:'BestNathan/nession', target:'staging', prNumber:4992, runId:47344670803, attempt:1,
     head:'a5f880b392c01880480f0100dd345ceba219c747', base:'0a041c30090b68679bebc37c86ca3b1641f33903',
     policySha:'038b06626c5e1a54f6bb63241a0be82592e80339',
@@ -30,6 +42,13 @@ export const HISTORICAL_QUALITY_PR_SOURCES = Object.freeze([
     head:'07c382bb1aaf930eb6e0a7d2d08b9f291ee2d222', base:'d8a81b0023409b582d28acac2d40c72e2306df88',
     policySha:'310f7db9c05bf4c92278e42c07271f9ce5c0286e',
     digest:'3168fc1825be3348a5e7b05fee5e1b9c93e02b4f0a839ade8e17bc70082c9d0f',
+  }),
+  Object.freeze({
+    repo:'BestNathan/nession', target:'staging', prNumber:4981, runId:47330092484, attempt:1,
+    head:'d723b43abbdd9dbd1aabab05757e80d5a7d1e6d6', base:'78c9454a4de5eeff1698b4f87cbce71292658639',
+    mergeParent:'f7427d5daa5cf058f393f005fe3d5c0b9e0d6222',
+    policySha:'799fe91e16d938e766e31353eb0133ac3cc6e149',
+    digest:'8f3a974604dbf171f3cceda0da81a22253c3ac01835aa4e1d9e4c662d832f543',
   }),
   Object.freeze({
     repo:'BestNathan/nession', target:'staging', prNumber:4966, runId:47314478462, attempt:1,

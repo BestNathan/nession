@@ -276,6 +276,17 @@ test('historical PR readback authenticates only the reviewed exact attempt and m
   replies.set('branches/staging',{name:'staging',protected:true,commit:{sha:id('b')}});
   replies.set(compare(review.base,finalBase),{merge_base_commit:{sha:finalBase}});
   assert.throws(()=>readQualityAttemptJobs(get,f.run,route,[review]),/historical event base/);
+  replies.set(compare(review.base,finalBase),{merge_base_commit:{sha:review.base}});
+
+  const advancedBase = id('7');
+  replies.set('git/commits/'+merge,{sha:merge,parents:[{sha:advancedBase},{sha:finalHead}]});
+  replies.set(compare(finalBase,advancedBase),{merge_base_commit:{sha:finalBase}});
+  assert.throws(()=>readQualityAttemptJobs(get,f.run,route,[review]),/historical PR merge parents/);
+  const advancedReview = {...review,mergeParent:advancedBase};
+  const payload=await readQualityAttemptJobs(async path=>get(path),f.run,route,[advancedReview]);
+  assert.deepEqual(observedAtomicGateJobs(f.run,payload.jobs).gates.map(g=>g.id),['alpha','beta']);
+  replies.set(compare(finalBase,advancedBase),{merge_base_commit:{sha:advancedBase}});
+  assert.throws(()=>readQualityAttemptJobs(get,f.run,route,[advancedReview]),/historical PR base lineage/);
 });
 
 test('a grouped receipt proves its exact positive steps; unplanned conditional steps stay skipped', () => {
