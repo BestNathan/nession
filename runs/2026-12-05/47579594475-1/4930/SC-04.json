@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "9aca55674e0de4ef805f17e59b56cdbb2ccfb2eaa048cc72cf18172a46def74e",
+  "run_id": 47579594475,
+  "run_attempt": 1,
+  "issue": 4930,
+  "criterion": "SC-04",
+  "criterion_text": "Isolated Server/Agent runtime/protocol Case exercises actual CLI and raw MCP initialize/tools/list/tools/call using approved local integration credentials (not ChatGPT cached manifest), plus existing Web protocol readback; import/list/inspect/prepare/mount/status/release exact same binding from different clients, native direct and routed supported paths, repeated requests, auth denial, no session required for Agent owner, disconnect does not release, unsupported/missing/offline differentiated; legacy Session mount/list/release remains compatible.",
+  "stage": "staging",
+  "target_sha": "83a2fcac90e484a573b0ac2730e51eb438bd3bac",
+  "contract_sha256": "b212eef351e159bf87f114be1d7316de13990ae13b1dcef91139c35e46d97c13",
+  "case_revision": "83a2fcac90e484a573b0ac2730e51eb438bd3bac",
+  "case_tree_sha": "62281df891c831468f1eda95110a6d307874b087",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-05T23:02:06.464Z",
+  "finished_at": "2026-12-05T23:06:47.692Z",
+  "duration_ms": 281228,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "SC-04 verified CLI command matrix, MCP baseline mount/image tools, and Protocol codegen catalog at 83a2fcac90e4",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "SC-04 verified CLI command matrix, MCP baseline mount/image tools, and Protocol codegen catalog at 83a2fcac90e4"
+        }
+      ],
+      "duration_ms": 274523,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 47579594475,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "83a2fcac90e484a573b0ac2730e51eb438bd3bac",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/47579594475",
+    "record_path": "runs/2026-12-05/47579594475-1/4930/SC-04.json",
+    "source_result_sha256": "07613e5ecd6e63de085144db7eac57014adff33e57569727f677c66d3f1e996b"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-47579594475-1",
+    "sha256": "07613e5ecd6e63de085144db7eac57014adff33e57569727f677c66d3f1e996b",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/47579594475",
+    "durability": "time-limited; object archival not configured"
+  }
+}
