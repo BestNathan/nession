@@ -2063,6 +2063,9 @@ mod tests {
         write_identity(
             &entry.identity_path,
             &MountIdentity {
+                schema_version: default_mount_identity_schema_version(),
+                agent_id: None,
+                namespace_id: None,
                 digest: "../../../escape".to_string(),
                 mountpoint: entry.mountpoint.clone(),
                 generation: "generation-1".to_string(),
@@ -2091,6 +2094,9 @@ mod tests {
         write_identity(
             &entry.identity_path,
             &MountIdentity {
+                schema_version: default_mount_identity_schema_version(),
+                agent_id: None,
+                namespace_id: None,
                 digest: digest.clone(),
                 mountpoint: entry.mountpoint.clone(),
                 generation: "generation-1".to_string(),
