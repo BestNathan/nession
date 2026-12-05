@@ -215,22 +215,19 @@ The reader checks the repository owner, protected control revision, original
 review attempt, preflight receipts, artifacts and sealed review step against
 the supplied request. Its output identifies the GitHub review evidence.
 
-For a proposed ordinary Quality workflow change, use
-`workflowProducerAdmission: true` on the owner review. The protected
-control must be the active base, the candidate must be the exact exercised
-PR source and the independent preflight must execute its complete Gate
-workload. Review the workflow change and both Git blob IDs before submitting
-the request. The review binds the workflow change without publishing a
-registry transition or using the proposed ordinary workflow to attest itself.
-Open the protected-main PR with a single `Quality producer review: RUN_ID`
-line in its description. The trusted qualification workflow and ordinary
-Quality verifier reread that review for the exact base and head. The normal
-Quality plan, jobs and required checks still execute.
+A PR that updates the ordinary Quality workflow triggers an independent
+preflight when it targets protected Main. The protected Convergence
+classifier binds the current PR base, head, and workflow blobs, then places
+the required qualification status in Pending. Preflight uses the protected
+revision to check the candidate workflow contract, exercise the isolated
+candidate planner, and run its required Gate workload. After checking the PR
+identity again, the classifier publishes the result. The candidate workflow
+runs its usual required Quality checks in parallel.
 
-```sh
-node scripts/ci/quality-plan-review.mjs read-reviewed-workflow-admission \
-  "$REVIEW_RUN_ID" "$BASE_SHA" "$SOURCE_SHA" "$PREVIOUS_WORKFLOW_BLOB" "$WORKFLOW_BLOB"
-```
+This path runs on PR open, reopen, synchronization, or ready-for-review. It
+requires no owner review dispatch or PR description field. The owner review
+workflow documents and authorizes registry transactions. Historical signed
+workflow receipts remain readable.
 
 ### Verifying health after a reviewed main merge
 
