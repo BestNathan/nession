@@ -5,7 +5,7 @@
   "summary": {
     "crates": 19,
     "entries": 2088,
-    "references": 1205,
+    "references": 1207,
     "unresolved": 0
   },
   "crates": [
@@ -18662,6 +18662,24 @@
     {
       "file": "e2e/acceptance/cases/4930/SC-02/verify.cjs",
       "line": 161,
+      "kind": "delete",
+      "effect": "delete",
+      "disposition": "case-owned-root",
+      "reference": "fs.rmSync(work, { recursive: true, force: true });",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4930/SC-05/verify.cjs",
+      "line": 35,
+      "kind": "temp-dir",
+      "effect": "resolve/read",
+      "disposition": "case-owned-root",
+      "reference": "const work = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-4930-sc05-'));",
+      "replacement": "Case-owned root from makeRoot/createRunRoot"
+    },
+    {
+      "file": "e2e/acceptance/cases/4930/SC-05/verify.cjs",
+      "line": 194,
       "kind": "delete",
       "effect": "delete",
       "disposition": "case-owned-root",
