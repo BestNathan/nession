@@ -91,6 +91,15 @@ function consume(store,runId,attempt){
       const s=state.state;
       if(!s||s.epoch!==r.epoch||s.latest_observation?.run_id!==r.source.run_id||
          s.latest_observation?.run_attempt!==r.source.run_attempt||s.latest_observation?.target_sha!==r.source.target_sha)continue;
+      // A previously consumed exact attempt is immutable. A newer classifier
+      // may recognize more evidence, but must never replace its old receipt.
+      // Only skip the exact same authenticated target/plan/artifact binding;
+      // other same-run conflicts remain ledger errors.
+      const prior=s.selected_replay;
+      if(prior?.run_id===r.run_id&&prior.run_attempt===r.run_attempt&&
+         prior.target_sha===r.target_sha&&prior.plan_digest===r.plan_digest&&
+         prior.artifact_id===r.artifact_id&&prior.artifact_digest===r.artifact_digest&&
+         prior.relevance===r.relevance&&!prior.execution_profile&&r.execution_profile)continue;
       if(!recordSelectedFailureReplay(store,r,{expectedVersion:state.version}).replayed)changed++;
     }
     return {run_id:runId,attempt,received:receipts.length,changed};
@@ -164,6 +173,29 @@ function selfTest(){
     assert.equal(currentSelectedReplayRelevance(root,fp,'f'.repeat(40)),'unverified');
     assert.equal(currentSelectedFailureReplay(root,fp,'e'.repeat(40)),null);
     assert.equal(recordSelectedFailureReplay(root,good,{expectedVersion:ver}).replayed,true);
+    // Actual GitHub run 47531202346 uses the unnamed default project and
+    // two configured retries. Three stable red attempts are not a flake.
+    const defaultRed=structuredClone(profiledReport),defaultPass=structuredClone(profiledPassed);
+    for(const raw of [defaultRed,defaultPass]){
+      raw.config={projects:[{name:'',id:'',retries:2}]};
+      Object.assign(raw.suites[0].specs[0].tests[0],{projectName:'',projectId:''});
+    }
+    const redTest=defaultRed.suites[0].specs[0].tests[0];
+    redTest.results=[0,1,2].map(retry=>({...redTest.results[0],retry}));
+    const redReceipt={...assertions,tests:[0,1,2].map(retry=>({...assertions.tests[0],retry}))};
+    const defaultRedProfile=nextReceipt(5,'d'.repeat(40),defaultRed,redReceipt);
+    const defaultPassProfile=nextReceipt(6,'e'.repeat(40),defaultPass,passAssertions);
+    assert.ok(defaultRedProfile.execution_profile);
+    assert.equal(defaultRedProfile.execution_profile.case_set_digest,defaultPassProfile.execution_profile.case_set_digest);
+    const fixtureResult={result:'Fail',discovered:1,passed:0,failed:1,skipped:0,flaky:0,assertions:3};
+    const incomplete=structuredClone(defaultRed);incomplete.suites[0].specs[0].tests[0].results.pop();
+    assert.equal(caseSetDigest(incomplete,'fixture-visual-app',fixtureResult),null);
+    const mixed=structuredClone(defaultRed);mixed.suites[0].specs[0].tests[0].results[2].status='passed';
+    assert.equal(caseSetDigest(mixed,'fixture-visual-app',fixtureResult),null);
+    const ambiguous=structuredClone(defaultRed);ambiguous.config.projects.push({name:'',id:'',retries:2});
+    assert.equal(caseSetDigest(ambiguous,'fixture-visual-app',fixtureResult),null);
+    const missing=structuredClone(defaultRed);delete missing.suites[0].specs[0].tests[0].projectName;delete missing.suites[0].specs[0].tests[0].projectId;
+    assert.equal(caseSetDigest(missing,'fixture-visual-app',fixtureResult),null);
     const changed=nextReceipt(4,'f'.repeat(40),profiledPassed,passAssertions,true);
     assert.equal(recordSelectedFailureReplay(root,changed,{expectedVersion:readFailureAdmission(root,fp).version}).state.selected_replay.relevance,'not-comparable');
     const altered=structuredClone(profiledPassed);
