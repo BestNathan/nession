@@ -100,6 +100,17 @@ test('a rerun reuses the first protected policy SHA and rejects missing or non-a
   assert.equal(activate('2',first),'sha='+first);
   assert.throws(()=>activate('2',other));
   assert.equal(activate('2',other,'push'),'sha='+'3'.repeat(40));
+  fs.writeFileSync(path.join(dir,'jq'),`#!${process.execPath}\n${[
+    "const fs=require('node:fs');",
+    "if(process.argv[3]!=='.policy.revision')process.exit(2);",
+    "console.log(JSON.parse(fs.readFileSync(process.argv[4],'utf8')).policy.revision);",
+  ].join('\n')}\n`,{mode:0o755});
+  const registryPin = path.join(dir,'quality-policy','registry.json');
+  fs.writeFileSync(registryPin,JSON.stringify({policy:{revision:other}}));
+  assert.equal(activate('1',other,'push'),'sha='+other);
+  assert.equal(activate('2',other,'push'),'sha='+other);
+  fs.writeFileSync(registryPin,JSON.stringify({policy:{revision:first}}));
+  assert.throws(()=>activate('2',first,'push'));
 });
 
 test('narrowing, removal, capability changes and new gates never subtract trusted work',() => {
