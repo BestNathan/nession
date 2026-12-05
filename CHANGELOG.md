@@ -1457,3 +1457,10 @@
 - Categories: architecture, release, runtime, skills
 - Reason: Record reuse of the repository Publisher and verified ruleset revisions
 - Source: https://github.com/BestNathan/nession/issues/4957
+
+## 2026-12-05T14:19:00Z | update | E2E failure intake and deduplicated Bug orchestration
+- Path: topics/workflows/e2e-failure-intake-and-deduplicated-bug-orchestration.md
+- Topic: workflows
+- Categories: e2e, failure-analysis, bugs, orchestration, durability, trust-boundary
+- Reason: Record the verified #4995 fixed label cutover, exact-target replay evidence, durable CREATE intent and audited Incident membership history
+- Source: https://github.com/BestNathan/nession/issues/4995

@@ -1,12 +1,12 @@
 ---
 title: "E2E failure intake and deduplicated Bug orchestration"
-description: "Durable per-fingerprint failure claims in agent-store, a single bounded outbox for pending and reconcile-needed intents, complete-inventory absence proof, and trusted-main-only manual recovery before the publisher writes one canonical Bug"
+description: "Durable fingerprint claims, bounded analysis outbox and selected replay, fixed Bug taxonomy, evidence-reviewed Incident ownership, fenced publication and historical ownership audit"
 topic: workflows
 categories: ["e2e","failure-analysis","bugs","orchestration","durability","trust-boundary"]
 status: verified
 created_at: 2026-12-02T16:34:00Z
-updated_at: 2026-12-02T20:03:00Z
-sources: ["https://github.com/BestNathan/nession/blob/2e6e3540f31e785f237fa9cc9ca8395e6f41178c/scripts/e2e-failure-analysis-outbox.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/scripts/e2e-failure-analysis-run-inventory.mjs","https://github.com/BestNathan/nession/blob/2e6e3540f31e785f237fa9cc9ca8395e6f41178c/scripts/lib/agent/orchestration/e2e-failure-ledger.mjs","https://github.com/BestNathan/nession/blob/2e6e3540f31e785f237fa9cc9ca8395e6f41178c/scripts/lib/agent/orchestration/e2e-failure-dispatch.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/scripts/lib/agent/telemetry/execution-trace.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/.github/workflows/e2e-full-failure-ingest.yml","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/.github/workflows/e2e-failure-dispatch-request.yml","https://github.com/BestNathan/nession/blob/17e19301d637433aec2896d80ada7b1a4c663027/.github/workflows/acceptance-e2e-failure-bug.yml","https://github.com/BestNathan/nession/issues/2327","https://github.com/BestNathan/nession/pull/4895","https://github.com/BestNathan/nession/pull/4903","https://github.com/BestNathan/nession/pull/4905","https://github.com/BestNathan/nession/pull/4908","https://github.com/BestNathan/nession/pull/4911"]
+updated_at: 2026-12-05T14:19:00Z
+sources: ["https://github.com/BestNathan/nession/blob/2e6e3540f31e785f237fa9cc9ca8395e6f41178c/scripts/e2e-failure-analysis-outbox.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/scripts/e2e-failure-analysis-run-inventory.mjs","https://github.com/BestNathan/nession/blob/2e6e3540f31e785f237fa9cc9ca8395e6f41178c/scripts/lib/agent/orchestration/e2e-failure-ledger.mjs","https://github.com/BestNathan/nession/blob/2e6e3540f31e785f237fa9cc9ca8395e6f41178c/scripts/lib/agent/orchestration/e2e-failure-dispatch.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/scripts/lib/agent/telemetry/execution-trace.mjs","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/.github/workflows/e2e-full-failure-ingest.yml","https://github.com/BestNathan/nession/blob/5d2e28a60b52a86577133c706b75b9b77756c537/.github/workflows/e2e-failure-dispatch-request.yml","https://github.com/BestNathan/nession/blob/17e19301d637433aec2896d80ada7b1a4c663027/.github/workflows/acceptance-e2e-failure-bug.yml","https://github.com/BestNathan/nession/issues/2327","https://github.com/BestNathan/nession/pull/4895","https://github.com/BestNathan/nession/pull/4903","https://github.com/BestNathan/nession/pull/4905","https://github.com/BestNathan/nession/pull/4908","https://github.com/BestNathan/nession/pull/4911","https://github.com/BestNathan/nession/blob/7f87a0ddba9ab87b9bf72dfa4663fdb378be1c2d/docs/architecture/e2e-run-store.md","https://github.com/BestNathan/nession/blob/7f87a0ddba9ab87b9bf72dfa4663fdb378be1c2d/scripts/e2e-failure-replay-consume.mjs","https://github.com/BestNathan/nession/blob/7f87a0ddba9ab87b9bf72dfa4663fdb378be1c2d/scripts/e2e-failure-migration-audit.mjs","https://github.com/BestNathan/nession/blob/7f87a0ddba9ab87b9bf72dfa4663fdb378be1c2d/scripts/e2e-failure-incident.mjs","https://github.com/BestNathan/nession/blob/7f87a0ddba9ab87b9bf72dfa4663fdb378be1c2d/scripts/e2e-failure-analysis-publish.mjs","https://github.com/BestNathan/nession/issues/4995"]
 ---
 
 # E2E failure intake and deduplicated Bug orchestration
@@ -61,8 +61,7 @@ fingerprint, a limit and a short reason. Its completion wakes the trusted-main `
 its path, event, head branch, repository, conclusion, actor and bounded display title. Only then does it
 mint the scoped Store App token. `inventory` never mutates the Store; `redrive` acts only on the
 attested fingerprint/limit and never re-runs Full. The existing publisher remains the sole Bug writer,
-creating or reusing one canonical Bug per fingerprint epoch; a prior closed Bug is reopened, not
-duplicated. Its run projection must preserve the planner's exact identity fields — REST `run_attempt`
+creating or reusing one canonical Bug for each fingerprint or explicitly reviewed Incident; a closed Bug may be reopened only for a qualifying current recurrence, not a late historical failure. Its run projection must preserve the planner's exact identity fields — REST `run_attempt`
 mapped to the planner's `attempt`, plus the observed `conclusion` — because the planner independently
 re-validates them before drafting; a projection that drops them fails closed instead of publishing.
 
@@ -124,6 +123,43 @@ therefore failed closed with `analysis run is not the committed dispatch for thi
 canonical Bug `#4913` for the original Full failure `46934630195/1`, recorded Store version 12
 `issue_linked`/`bug_issue: 4913` at `18f308d5`, and skipped the superseded successful run
 `46928434501/1` without a comment or duplicate Bug. The original E2E failure remains red.
+
+## Incident ownership and human-readable failure triage (2026-12-05)
+
+#4995 separates exact fingerprints from evidence-reviewed Incidents. A fingerprint is a normalized
+signature, not a root cause. A candidate cohort may share a run, Spec or failed snapshot count without
+proving a shared invariant. The owner-only main Publisher accepts an explicit reviewed Incident decision
+over complete membership groups, expected state versions, epochs and immutable source evidence; a
+single remote CAS commits all affected heads. Active work, missing evidence, stale versions and ambiguous
+markers block. Moving or splitting members retains immutable prior states and historical Issue markers.
+The migration audit checks historical-only owners against those state transitions, and rejects missing
+or forged archives and multiple active canonical owners. The command itself does not edit or close Issues.
+
+Human-facing Bug summaries describe observed failures and keep hypotheses separate from confirmed causes.
+New publications use fixed source, observed-failure, cause and triage labels, not per-fingerprint
+labels. Full standalone markers remain machine identity. Before GitHub CREATE, the trusted publisher
+persists a remote write-ahead publication intent; uncertain POSTs require exact fingerprint, analysis and
+intent marker reconciliation rather than another blind POST.
+
+Bounded selected replay uses the canonical E2E runner without a Store write credential. The main
+Publisher authenticates the Run/Attempt/Job and archive digest, recomputes the selected report and
+assertions, and persists epoch-bound replay receipts. Reuse is restricted to the exact target SHA and
+original source identity. A later Pass with unavailable historical v1 environment/fixture evidence is
+not-comparable, not a verified resolution. Replay alone never authorizes Issue closure or a release
+verdict.
+
+The protected cutover [47473620523/1](https://github.com/BestNathan/nession/actions/runs/47473620523/attempts/1)
+retired all 15 legacy labels after verified readback, preserving all 15 canonical bindings. Two
+selected replays [47473181460/1](https://github.com/BestNathan/nession/actions/runs/47473181460/attempts/1) and
+[47478510482/1](https://github.com/BestNathan/nession/actions/runs/47478510482/attempts/1) each executed five Specs,
+44 tests (27 passed, 17 failed); 15 exact fingerprints reproduced at each tested target and were
+persisted in the Store. The current target is not inferred from those earlier SHAs.
+Main [47521936902/1](https://github.com/BestNathan/nession/actions/runs/47521936902/attempts/1) at
+`7f87a0ddba9ab87b9bf72dfa4663fdb378be1c2d` read 1228 Issues/PRs with 15 candidates, zero legacy labels and zero errors;
+[Publisher 47521936782/1](https://github.com/BestNathan/nession/actions/runs/47521936782/attempts/1) received
+15 receipts from each replay with zero additional state changes. No common root cause or product fix
+has been established. The historical Bugs remain open. Server-side Ruleset enforcement is a separate
+#1690 claim, not established by the application CAS.
 
 ## Limits and review triggers
 

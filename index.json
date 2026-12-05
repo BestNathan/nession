@@ -635,7 +635,7 @@
     "workflows": [
       {
         "title": "E2E failure intake and deduplicated Bug orchestration",
-        "description": "Durable per-fingerprint failure claims in agent-store, a single bounded outbox for pending and reconcile-needed intents, complete-inventory absence proof, and trusted-main-only manual recovery before the publisher writes one canonical Bug",
+        "description": "Durable fingerprint claims, bounded analysis outbox and selected replay, fixed Bug taxonomy, evidence-reviewed Incident ownership, fenced publication and historical ownership audit",
         "path": "topics/workflows/e2e-failure-intake-and-deduplicated-bug-orchestration.md",
         "status": "verified",
         "categories": [
@@ -646,7 +646,7 @@
           "durability",
           "trust-boundary"
         ],
-        "updated_at": "2026-12-02T20:03:00Z"
+        "updated_at": "2026-12-05T14:19:00Z"
       },
       {
         "title": "Nession CI, E2E and acceptance qualification timing",
