@@ -1,0 +1,131 @@
+//! Host-side tmux implementation of [`AgySessionContext`] (#4873 P0/P1).
+//!
+//! Observes each Nession Session's own immutable `instance_id`, `cwd`, `HOME`,
+//! `PATH`, `USER`, foreground command, and optional Session-scoped hook log
+//! without ever falling back to the Agent daemon's `PATH` or `HOME`.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use async_trait::async_trait;
+use nession_agy::binding::{parse_hook_payload, AgyHookEvidence};
+use nession_agy::compat::{EnvProvenance, SessionExecutionContext};
+use nession_agy::process::{is_agy_command, ObservedAgyProcess};
+use nession_agy::session_context::{AgySessionContext, AgySessionSnapshot};
+
+use crate::server::websocket::extract_session_name;
+use crate::tmux::manager::SessionManager;
+
+/// Maximum hook history lines loaded from a Session-scoped hook log file.
+const MAX_HOOK_HISTORY_LINES: usize = 128;
+
+/// Answers `nession-agy` queries from the Agent's own tmux Session state.
+pub struct TmuxAgySessionContext {
+    tmux: Arc<SessionManager>,
+}
+
+impl TmuxAgySessionContext {
+    pub fn new(tmux: Arc<SessionManager>) -> Self {
+        Self { tmux }
+    }
+
+    async fn read_session_var(&self, session: &str, name: &str) -> Option<String> {
+        match self.tmux.get_session_env(session, name).await {
+            Ok(Some(v)) if !v.trim().is_empty() => Some(v),
+            _ => None,
+        }
+    }
+
+    fn read_hook_events(path: &PathBuf, instance_id: &str) -> Vec<AgyHookEvidence> {
+        let Ok(content) = std::fs::read_to_string(path) else {
+            return Vec::new();
+        };
+        let now_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+
+        let lines: Vec<&str> = content.lines().filter(|l| !l.trim().is_empty()).collect();
+        let start = lines.len().saturating_sub(MAX_HOOK_HISTORY_LINES);
+
+        lines
+            .get(start..)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|line| parse_hook_payload(line.as_bytes(), instance_id, now_ms).ok())
+            .collect()
+    }
+}
+
+#[async_trait]
+impl AgySessionContext for TmuxAgySessionContext {
+    async fn session_snapshot(&self, session_id: &str) -> Option<AgySessionSnapshot> {
+        let name = extract_session_name(session_id);
+        if name.is_empty() {
+            return None;
+        }
+
+        let instance_id = self.tmux.session_instance_id(&name).await.ok()?;
+        let cwd = self
+            .tmux
+            .get_session_cwd(&name)
+            .await
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .map(PathBuf::from);
+
+        let effective_home = self
+            .read_session_var(&name, "HOME")
+            .await
+            .map(PathBuf::from);
+        let effective_path = self.read_session_var(&name, "PATH").await;
+        let effective_os_user = self.read_session_var(&name, "USER").await;
+        let hook_log_path = self
+            .read_session_var(&name, "NESSION_AGY_BINDING_HISTORY")
+            .await
+            .map(PathBuf::from);
+
+        let env_provenance = if effective_home.is_some() || effective_path.is_some() {
+            Some(EnvProvenance::SessionObserved)
+        } else {
+            Some(EnvProvenance::Unobservable)
+        };
+
+        let mut observed_processes = Vec::new();
+        if let Ok(command) = self.tmux.get_session_command(&name).await {
+            let trimmed = command.trim();
+            if is_agy_command(trimmed) {
+                observed_processes.push(ObservedAgyProcess {
+                    pid: 0,
+                    ppid: None,
+                    start_time_ms: None,
+                    command_name: trimmed.to_string(),
+                    os_user: effective_os_user.clone(),
+                    cwd: cwd.as_ref().map(|p| p.to_string_lossy().to_string()),
+                    is_foreground: true,
+                });
+            }
+        }
+
+        let hook_events = hook_log_path
+            .as_ref()
+            .map(|p| Self::read_hook_events(p, &instance_id))
+            .unwrap_or_default();
+
+        Some(AgySessionSnapshot {
+            session_id: name,
+            instance_id,
+            execution: SessionExecutionContext {
+                effective_home,
+                effective_path,
+                effective_cwd: cwd,
+                effective_os_user,
+                sandbox_contained: None,
+                env_provenance,
+            },
+            observed_processes,
+            hook_events,
+        })
+    }
+}

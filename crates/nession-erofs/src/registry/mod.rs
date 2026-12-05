@@ -53,11 +53,16 @@ pub use auth::{
 #[cfg(feature = "registry")]
 pub use client::{FetchedManifest, RegistryClient, RegistryConfig};
 #[cfg(feature = "registry")]
-pub use pull::{pull_image, ImportOutcome, ImportRequest, RegistryDigestGrant};
+pub use pull::{
+    publish_verified_image, pull_image, ImportOutcome, ImportRequest, RegistryDigestGrant,
+};
 #[cfg(feature = "registry")]
 pub use push::{export_layout, push_image, push_tag, LayoutExport, PushOutcome};
 #[cfg(feature = "registry")]
-pub use sdk::{ingest_image, ingest_pinned, ImageReference, VerifiedImage};
+pub use sdk::{
+    ingest_image, ingest_pinned, ingest_resolved, resolve_image_metadata, ImageReference,
+    ResolvedRegistryImage, VerifiedImage,
+};
 #[cfg(feature = "registry-service")]
 pub use service::{
     AllowAllAuthorizer, Authorization, DenyAllAuthorizer, NoPublisher, RegistryAction,

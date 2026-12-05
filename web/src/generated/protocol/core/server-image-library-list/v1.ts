@@ -74,7 +74,15 @@ closure: Array<string>,
 /**
  * Known reference impact; absent when the caller may not observe it.
  */
-impact?: ImageReferenceImpact | null, };
+impact?: ImageReferenceImpact | null, 
+/**
+ * Original OCI registry reference when imported via `server.image.pull.*` (#4887).
+ */
+origin_ref?: string | null, 
+/**
+ * Immutable remote Index or Manifest digest resolved at import time (#4887).
+ */
+source_digest?: string | null, };
 export type ImageLibraryRepresentation = "single_layer" | "flattened" | "referenced" | "unknown";
 export type ImageLibraryLayer = { digest: string, media_type: string, size_bytes: number, 
 /**

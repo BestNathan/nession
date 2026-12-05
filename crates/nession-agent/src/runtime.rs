@@ -20,6 +20,8 @@
 //! theirs to apply — but they do not re-specify the graph.
 
 use anyhow::{Context, Result};
+use nession_agy::agent::AgyAgentExtension;
+use nession_agy::tools::AgyToolProvider;
 use nession_claude_code::agent::ClaudeCodeAgentExtension;
 use nession_claude_code::session_context::{McpHostContext, McpHostEndpoint};
 use nession_claude_code::tools::ClaudeCodeToolProvider;
@@ -248,15 +250,63 @@ pub async fn run(
         // the operator named that exact key here (#4711).
         mgr = mgr.with_env_value_allowlist(config.session_env.value_allowlist.clone());
         mgr.with_memory_threshold(Some(config.memory_threshold_percent));
-        // Sandbox host configuration and the execution reaper (#2681). The
-        // runtime is always present; `sandbox.enabled = false` makes every
-        // explicit policy fail closed with a backend-unavailable reason.
+        // Sandbox host configuration and the execution reaper (#2681), plus
+        // ONE shared Agent-owned EROFS MountManager injected into both
+        // SandboxRuntime (and its OverlayMountManager) and the temporary
+        // Session Image Mount manager (#4887).
+        let sandbox_state_dir = config
+            .sandbox
+            .state_dir
+            .clone()
+            .or_else(|| {
+                nession_common::paths::agent_dir()
+                    .ok()
+                    .map(|d| d.join("sandbox"))
+            })
+            .unwrap_or_else(|| std::path::PathBuf::from(".nession/agent/sandbox"));
+        #[cfg(target_os = "linux")]
+        let shared_mount_manager = {
+            let image_root = config
+                .effective_erofs_storage_dir()
+                .ok()
+                .and_then(|resolved| {
+                    crate::erofs_cache::identity_root(&resolved.path, &agent_id).ok()
+                });
+            crate::session_image_mounts::open_shared_mount_manager(
+                &sandbox_state_dir,
+                image_root.as_deref(),
+                std::path::Path::new("erofsfuse"),
+                std::path::Path::new("fusermount3"),
+                erofs_cache.clone(),
+            )
+        };
+        #[cfg(target_os = "linux")]
+        let sandbox = crate::sandbox_runtime::SandboxRuntime::from_config_with_mount_manager(
+            &config,
+            &agent_id,
+            erofs_cache.clone(),
+            shared_mount_manager.clone(),
+        );
+        #[cfg(not(target_os = "linux"))]
         let sandbox = crate::sandbox_runtime::SandboxRuntime::from_config(
             &config,
             &agent_id,
             erofs_cache.clone(),
         );
-        mgr = mgr.with_sandbox(Arc::clone(&sandbox));
+        #[cfg(target_os = "linux")]
+        let image_mounts = crate::session_image_mounts::SessionImageMountManager::new(
+            sandbox_state_dir,
+            erofs_cache.clone(),
+            shared_mount_manager,
+        );
+        #[cfg(not(target_os = "linux"))]
+        let image_mounts = crate::session_image_mounts::SessionImageMountManager::new(
+            sandbox_state_dir,
+            erofs_cache.clone(),
+        );
+        mgr = mgr
+            .with_sandbox(Arc::clone(&sandbox))
+            .with_image_mounts(Arc::clone(&image_mounts));
         // Agent-owned reusable Workspaces (#3407). The registry lives under
         // the Agent's durable data directory; if that directory is
         // unavailable, the API reports unavailable rather than falling back
@@ -289,6 +339,20 @@ pub async fn run(
         }
         Arc::new(mgr)
     };
+
+    // Reconcile Session Image Mount receipts BEFORE Sandbox orphan reclamation
+    // so live manual/capability consumers are adopted and protected (#4887).
+    if let Some(image_mounts) = tmux_for_client.image_mounts() {
+        if let Ok(sessions) = tmux_for_client.list_sessions().await {
+            let mut live_map = std::collections::HashMap::new();
+            for s in sessions {
+                if let Ok(inst) = tmux_for_client.session_instance_id(&s.name).await {
+                    live_map.insert(s.name, inst);
+                }
+            }
+            let _protected = image_mounts.reconcile_live_sessions(&live_map);
+        }
+    }
 
     // Reconcile Sandbox records left by a previous Agent process against the
     // tmux Sessions that actually exist. A failed listing is not "no
@@ -349,6 +413,17 @@ pub async fn run(
         None
     };
 
+    #[cfg(unix)]
+    let coding_agent_providers =
+        vec![crate::codex_session_host::provider(Arc::clone(&tmux_for_client)).await];
+    #[cfg(not(unix))]
+    let coding_agent_providers = Vec::new();
+    let coding_agent = Arc::new(crate::coding_agent::CodingAgentEndpoint::new(
+        &agent_id,
+        Arc::clone(&tmux_for_client),
+        Arc::clone(&mutation_lane),
+        coding_agent_providers,
+    )?);
     let mut agent_server = AgentServer::new(
         &config.listen_address,
         &agent_id,
@@ -376,7 +451,8 @@ pub async fn run(
             discovery: discovery_registry.clone(),
         },
     )
-    .context("failed to create agent server")?;
+    .context("failed to create agent server")?
+    .with_coding_agent(Arc::clone(&coding_agent));
     // #4073: one post-create preparation hook, shared by the P2P listener and
     // the central connection so a direct and a relayed create prepare the
     // Session identically. It reads the Session's own live environment; the
@@ -389,19 +465,19 @@ pub async fn run(
     agent_server = agent_server.with_session_created_hook(Arc::clone(&session_created));
     // Mount MCP on the P2P listener when `[mcp] enabled = true` (#565). A
     // fail-closed configuration error stops the start here, before `ready`.
+    let mut tool_providers = compose_mcp_tool_providers(
+        &agent_id,
+        Arc::clone(&tmux_for_client),
+        Arc::new(ClaudeActivityProvider::new(
+            &agent_id,
+            Arc::clone(&tmux_for_client),
+        )),
+    );
+    tool_providers.push(Arc::new(nession_coding_agent::tools::CodingAgentTools(
+        coding_agent.clone(),
+    )));
     agent_server
-        .mount_mcp(
-            &config,
-            agent_token.as_str(),
-            compose_mcp_tool_providers(
-                &agent_id,
-                Arc::clone(&tmux_for_client),
-                Arc::new(ClaudeActivityProvider::new(
-                    &agent_id,
-                    Arc::clone(&tmux_for_client),
-                )),
-            ),
-        )
+        .mount_mcp(&config, agent_token.as_str(), tool_providers)
         .context("failed to mount the MCP endpoint")?;
     // Mount the opt-in read-only OCI Registry on the P2P listener when
     // `[registry] enabled = true` (#4090). It is backed by the same verified
@@ -438,6 +514,9 @@ pub async fn run(
     // ControlLease as a direct peer. `start` consumes the listener, so take the
     // handles before it.
     let (session_registry, session_service) = agent_server.session_runtime();
+    // #4869: the central connection shares the listener's one filesystem view;
+    // `start` consumes the listener, so take the handle first.
+    let shared_file_ops = agent_server.file_ops();
     let (server_handle, listen_addr) = agent_server
         .start()
         .await
@@ -514,6 +593,7 @@ pub async fn run(
             claude_mcp_host(&config, listen_addr),
             Arc::clone(&claude_activity),
             &config.git,
+            Some(coding_agent),
         )?;
         // Activity providers come from the same composition that serves
         // the protocol routes (#3800), so a capability cannot contribute
@@ -549,7 +629,10 @@ pub async fn run(
         )
         .with_session_metadata(session_metadata)
         .with_session_runtime(session_registry, session_service)
-        .with_session_created_hook(session_created);
+        .with_session_created_hook(session_created)
+        // #4869: one filesystem view, shared with the P2P listener, so the
+        // Server can relay bounded directory navigation to this Agent.
+        .with_file_ops(shared_file_ops);
         #[cfg(unix)]
         let server_client = match &discovery_registry {
             Some(registry) => server_client.with_discovery(Arc::clone(registry)),
@@ -789,12 +872,13 @@ pub async fn run(
 /// Composition is a boundary, so it is allowed to fail, and this is where the
 /// process says so rather than starting with a registry that silently dropped a
 /// provider.
-pub fn compose_providers(
+fn compose_providers(
     agent_id: &str,
     tmux: Arc<SessionManager>,
     claude_mcp_host: McpHostContext,
     claude_activity: Arc<ClaudeActivityProvider>,
     git_config: &crate::config::GitConfig,
+    coding_agent: Option<Arc<crate::coding_agent::CodingAgentEndpoint>>,
 ) -> Result<Arc<ExtensionRegistry>> {
     // #750/#1290/#4457. The resolver is what keeps Git and GitHub inside the
     // Session's own authorized execution: the client names a session, never a
@@ -826,11 +910,14 @@ pub fn compose_providers(
         git_config.execution_limits(),
         Arc::clone(&git_for_github),
     );
-    let extensions: Vec<Box<dyn AgentExtension>> = vec![
+    let mut extensions: Vec<Box<dyn AgentExtension>> = vec![
         // #1005. The context is what lets this provider resolve a Session's cwd
         // and whether Claude is running in it — the agent owns session
         // lifecycle, so it is the only thing that can answer, and the provider
         // must not depend back on it to ask.
+        Box::new(AgyAgentExtension::new(Arc::new(
+            crate::agy_session_context::TmuxAgySessionContext::new(Arc::clone(&tmux)),
+        ))),
         Box::new(ClaudeCodeAgentExtension::new(Arc::new(
             TmuxSessionContext::new(Arc::clone(&tmux))
                 .with_mcp_host(claude_mcp_host)
@@ -866,6 +953,11 @@ pub fn compose_providers(
             .with_telemetry(git_for_github, github_telemetry),
         ),
     ];
+    if let Some(endpoint) = coding_agent {
+        extensions.push(Box::new(crate::coding_agent::CodingAgentExtension(
+            endpoint,
+        )));
+    }
     // The third argument is the other half of what this runtime serves: the
     // Protocol Units whose handlers are the agent's own methods rather than an
     // extension. They come from the two invocations that dispatch them
@@ -926,12 +1018,18 @@ pub fn compose_mcp_tool_providers(
     // read Tools use — one transcript authority, not a second parser.
     let submit_reader: Arc<dyn nession_claude_code::conversation_reader::ClaudeConversationReader> =
         reader.clone();
-    vec![Arc::new(ClaudeCodeToolProvider::new(
-        agent_id,
-        Arc::new(AgentClaudeControl::new(agent_id, tmux, submit_reader)),
-        reader,
-        trust,
-    ))]
+    let agy_extension = Arc::new(AgyAgentExtension::new(Arc::new(
+        crate::agy_session_context::TmuxAgySessionContext::new(Arc::clone(&tmux)),
+    )));
+    vec![
+        Arc::new(ClaudeCodeToolProvider::new(
+            agent_id,
+            Arc::new(AgentClaudeControl::new(agent_id, tmux, submit_reader)),
+            reader,
+            trust,
+        )),
+        Arc::new(AgyToolProvider::new(agent_id, agy_extension)),
+    ]
 }
 
 /// What this Agent can tell the Claude MCP view about its own hosting (#3600).
@@ -1134,6 +1232,7 @@ mod tests {
                 Arc::new(SessionManager::new()),
             )),
             &crate::config::GitConfig::default(),
+            None,
         )
         .expect("the runtime's own providers must compose");
         let manifest = registry.manifest();
@@ -1163,6 +1262,7 @@ mod tests {
                 Arc::new(SessionManager::new()),
             )),
             &crate::config::GitConfig::default(),
+            None,
         )
         .expect("the runtime's own providers must compose");
         let providers = compose_activity_providers(
@@ -1215,9 +1315,12 @@ mod tests {
                 "nession_claude_enter",
                 "nession_claude_submit",
                 "nession_claude_list_conversations",
-                "nession_claude_get_conversation"
+                "nession_claude_get_conversation",
+                "nession_agy_status",
+                "nession_agy_list_conversations",
+                "nession_agy_get_conversation",
             ],
-            "the exposed conversation surface is five Tools; raw transcript access is internal"
+            "the exposed MCP surface composes Claude (5 Tools) and AGY (3 read-only Tools); raw transcript access stays internal"
         );
     }
 }

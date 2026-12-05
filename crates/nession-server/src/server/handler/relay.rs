@@ -1,6 +1,10 @@
 //! Generic agent relay is runtime mechanism.
 //! Route identity, version and execution policy are owned by routes.rs.
 
+use std::time::Duration;
+
+use crate::server::command_broker::GenerationSendError;
+
 use super::{
     current_timestamp, json, warn, ConnectionHandler, HandlerAction, ProtocolMessage, Value,
     WsFrame,
@@ -15,8 +19,8 @@ impl ConnectionHandler {
     /// lookup key and echoing it back. Whether the far side implements it with
     /// a plugin is not visible from here and does not need to be.
     ///
-    /// Uses agent_command() which injects request_id into the payload so the agent
-    /// can correlate its response via server.agent.command-response.
+    /// The Server's reply correlation is inserted only on the Agent hop. It
+    /// is independent of the caller's operation identity.
     pub(super) async fn handle_relayed_message(
         &mut self,
         msg: ProtocolMessage<serde_json::Value>,
@@ -106,6 +110,7 @@ impl ConnectionHandler {
         // unit and does not take the connection with it. The client gets a
         // response correlated to its own request id and everything else on the
         // socket is untouched.
+        let generation = self.command_broker.active_generation(agent_id).await;
         let Some(manifest) = self
             .agent_registry
             .get(agent_id)
@@ -237,15 +242,29 @@ impl ConnectionHandler {
             }
         }
 
-        match self
-            // not-protocol: the relay forwards the wire the client named, so the
-            // id arrives as data. `agent_command` takes it as a parameter.
-            .agent_command(agent_id, &msg.msg_type, msg.payload.clone())
+        let Some(generation) = generation else {
+            return Ok(relay_error(&msg, "agent_disconnected"));
+        };
+        let request_id = uuid::Uuid::new_v4().to_string();
+        let mut payload = msg.payload.clone();
+        if let Some(fields) = payload.as_object_mut() {
+            fields.insert("request_id".to_string(), json!(request_id));
+        }
+        let response = match self
+            .command_broker
+            .send_command_for_generation(agent_id, generation, reply_wire, &request_id, payload)
             .await
         {
-            Ok(response) => {
-                // agent_command returns { request_id, command, result }.
-                // Extract just the result for the client response.
+            Ok(response) => response,
+            Err(GenerationSendError::Superseded) => {
+                return Ok(relay_error(&msg, "target_generation_changed"));
+            }
+            Err(GenerationSendError::NoConnection) => {
+                return Ok(relay_error(&msg, "agent_disconnected"));
+            }
+        };
+        match tokio::time::timeout(Duration::from_secs(10), response).await {
+            Ok(Ok(response)) => {
                 let result = response.get("result").cloned().unwrap_or(response);
                 Ok(HandlerAction::Reply(Some(WsFrame::Text(
                     json!({
@@ -257,18 +276,25 @@ impl ConnectionHandler {
                     .to_string(),
                 ))))
             }
-            Err(e) => {
-                warn!("Extension command failed for agent {}: {}", agent_id, e);
-                Ok(HandlerAction::Reply(Some(WsFrame::Text(
-                    json!({
-                        "msg_type": reply_wire,
-                        "id": msg.id,
-                        "timestamp": current_timestamp(),
-                        "payload": { "error": "agent_disconnected", "available": false },
-                    })
-                    .to_string(),
-                ))))
+            Ok(Err(_)) => Ok(relay_error(&msg, "agent_disconnected")),
+            Err(_) => {
+                self.command_broker
+                    .expire_pending(agent_id, &request_id)
+                    .await;
+                Ok(relay_error(&msg, "timeout"))
             }
         }
     }
+}
+
+fn relay_error(msg: &ProtocolMessage<Value>, error: &str) -> HandlerAction {
+    HandlerAction::Reply(Some(WsFrame::Text(
+        json!({
+            "msg_type": msg.msg_type,
+            "id": msg.id,
+            "timestamp": current_timestamp(),
+            "payload": { "error": error, "available": false },
+        })
+        .to_string(),
+    )))
 }

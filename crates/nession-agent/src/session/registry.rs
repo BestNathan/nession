@@ -573,7 +573,7 @@ impl SessionRegistry {
     ///
     /// Pointer identity, not `client_id`: an old socket must not delete its
     /// successor when both carry the same stable browser id. The lease is
-    /// released only when the holder has no remaining peer, and a session that
+    /// released only when the holder has no remaining peer or scoped participant. A session that
     /// loses its last peer is returned so the caller can close its attachment
     /// **outside** this lock. Control-change notifications are sent here, after
     /// the lock is released: the registry owns the transition and its
@@ -587,12 +587,18 @@ impl SessionRegistry {
             let mut changes = Vec::new();
             let mut empty = Vec::new();
             for (name, session) in guard.iter_mut() {
-                let before = session.control.holder_identity().map(str::to_string);
+                let peer_count = session.peers.len();
                 session
                     .peers
                     .retain(|peer| !Arc::ptr_eq(&peer.peer_token, peer_token));
+                if session.peers.len() == peer_count {
+                    continue;
+                }
+                let before = session.control.holder_identity().map(str::to_string);
                 if let Some(holder) = before.as_ref() {
-                    if !session.peers.iter().any(|peer| peer.identity() == holder) {
+                    if !session.peers.iter().any(|peer| peer.identity() == holder)
+                        && !session.scoped_participants.contains(holder)
+                    {
                         session.control.release_if_holder(holder);
                     }
                 }
@@ -1402,6 +1408,27 @@ mod tests {
                 .store(true, std::sync::atomic::Ordering::Release);
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn closing_a_socket_without_a_subscription_preserves_scoped_control() {
+        let registry = SessionRegistry::default();
+        let lease = registry
+            .insert_scoped(
+                "idle",
+                Box::new(Idle {
+                    closed: Arc::new(AtomicBool::new(false)),
+                }),
+                80,
+                "scoped",
+            )
+            .ok()
+            .expect("scoped controller");
+        assert!(registry.retire_connection(&Arc::new(())).await.is_empty());
+        let registry_state = registry.lock();
+        let control = &registry_state.get("idle").expect("scoped session").control;
+        assert_eq!(control.holder_identity(), Some("scoped"));
+        assert_eq!(control.generation, lease.generation);
     }
 
     /// #4435: a stalled observer must not throttle the controller's input.

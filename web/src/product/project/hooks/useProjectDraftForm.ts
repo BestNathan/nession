@@ -1,5 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
-import { envApi } from '@/capabilities/env';
+import { useCallback, useRef, useState } from 'react';
 import { projectsApi } from '@/product/project';
 import {
   createSessionDefaults,
@@ -11,15 +10,17 @@ import {
   validateProjectDraft,
 } from '@/product/project/model/projectDraft';
 import { useDialogReset } from '@/shared/hooks/useDialogReset';
-import type { EnvFileInfo } from '@/types';
+import { useEnvFilesCatalog } from './useEnvFilesCatalog';
+import { useLocationVerification } from './useLocationVerification';
 import type { Project, ProjectDraft } from '@/product/project/types';
 
 /**
  * The Project create/settings form owner (#3089).
  *
  * The Web dialog and the App operation page render different compositions of
- * the same declaration edit; validation, payload shape and persistence stay
- * here so the two experiences cannot submit different Projects.
+ * the same declaration edit; validation, payload shape, persistence and the
+ * transient Agent-directory verification (#4869) stay here so the two
+ * experiences cannot submit different Projects.
  */
 export function useProjectDraftForm({
   kind,
@@ -36,49 +37,40 @@ export function useProjectDraftForm({
   onSaved: (project: Project) => void;
   onClose: () => void;
 }) {
-  const [draft, setDraft] = useState<ProjectDraft>(emptyProjectDraft);
+  const [draft, setDraftState] = useState<ProjectDraft>(emptyProjectDraft);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [envFiles, setEnvFiles] = useState<EnvFileInfo[]>([]);
-  const [envFilesState, setEnvFilesState] = useState<'loading' | 'ready' | 'error'>(
-    'loading',
+  // The latest committed draft, readable synchronously by async verification.
+  // React state alone is one render behind the event handler that starts a
+  // suggestion's verification.
+  const draftRef = useRef<ProjectDraft>(draft);
+  const {
+    locationVerification,
+    noteDraftChange,
+    verifyLocation,
+    resetVerification,
+    validateLocationsForSubmit,
+  } = useLocationVerification();
+  const { envFiles, envFilesState } = useEnvFilesCatalog(isOpen);
+
+  const setDraft = useCallback(
+    (next: ProjectDraft) => {
+      draftRef.current = next;
+      setDraftState(next);
+      noteDraftChange(next);
+    },
+    [noteDraftChange],
   );
 
-  // The Project form names Server ENV files, so it needs the same global
-  // catalog the create-time chooser uses. Read on open so a file created in
-  // the Environment capability is visible without remounting the shell. A
-  // failed read is `error`, not an empty catalog: refs must not be reported
-  // missing when the catalog simply could not be read.
-  useEffect(() => {
-    if (!isOpen) {
-      return;
-    }
-    let active = true;
-    setEnvFilesState('loading');
-    envApi
-      .listEnvFiles()
-      .then((response) => {
-        if (active) {
-          setEnvFiles(response.files);
-          setEnvFilesState('ready');
-        }
-      })
-      .catch(() => {
-        if (active) {
-          setEnvFiles([]);
-          setEnvFilesState('error');
-        }
-      });
-    return () => {
-      active = false;
-    };
-  }, [isOpen]);
-
   const reset = useCallback(() => {
-    setDraft(kind === 'settings' && project ? draftOf(project) : emptyProjectDraft());
+    const next =
+      kind === 'settings' && project ? draftOf(project) : emptyProjectDraft();
+    draftRef.current = next;
+    setDraftState(next);
+    resetVerification(next.locations, kind);
     setBusy(false);
     setError(null);
-  }, [kind, project]);
+  }, [kind, project, resetVerification]);
   useDialogReset(isOpen, reset);
 
   const submit = useCallback(async () => {
@@ -89,6 +81,12 @@ export function useProjectDraftForm({
     }
     setBusy(true);
     setError(null);
+    const locationError = await validateLocationsForSubmit(draft.locations);
+    if (locationError) {
+      setBusy(false);
+      setError(locationError);
+      return;
+    }
     try {
       const saved =
         kind === 'create'
@@ -114,7 +112,25 @@ export function useProjectDraftForm({
     } finally {
       setBusy(false);
     }
-  }, [draft, kind, project, onChanged, onSaved, onClose]);
+  }, [
+    draft,
+    kind,
+    project,
+    onChanged,
+    onSaved,
+    onClose,
+    validateLocationsForSubmit,
+  ]);
 
-  return { draft, setDraft, busy, error, submit, envFiles, envFilesState };
+  return {
+    draft,
+    setDraft,
+    busy,
+    error,
+    submit,
+    envFiles,
+    envFilesState,
+    locationVerification,
+    verifyLocation,
+  };
 }

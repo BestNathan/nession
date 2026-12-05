@@ -51,6 +51,7 @@ export function TerminalRegion({
     inputDisabled,
     viewportReady,
     terminalState,
+    onRetry,
     historyDegraded,
     streamState,
     terminalControl,
@@ -113,6 +114,7 @@ export function TerminalRegion({
             controller={controller}
             terminalState={terminalState}
             viewportReady={viewportReady}
+            onRetry={onRetry}
             onOpenWorkspaceFile={onOpenWorkspaceFile}
             inputDisabled={inputDisabled}
             touchEdgeReservation={appEdgeBandReservation}

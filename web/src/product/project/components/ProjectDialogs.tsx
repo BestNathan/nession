@@ -73,7 +73,7 @@ export function CreateProjectDialog({
             void form.submit();
           }}
         >
-          <DialogBody className="flex flex-col gap-4">
+          <DialogBody className="flex flex-col gap-[var(--nession-shell-space-4)]">
             <ProjectFormFields
               draft={form.draft}
               onChange={form.setDraft}
@@ -82,6 +82,8 @@ export function CreateProjectDialog({
               envFilesState={form.envFilesState}
               disabled={form.busy}
               idPrefix="project-create"
+              locationVerification={form.locationVerification}
+              onVerifyLocation={(location) => void form.verifyLocation(location)}
             />
             <ErrorText error={form.error} />
           </DialogBody>
@@ -157,8 +159,8 @@ export function RenameProjectDialog({
             void submit();
           }}
         >
-          <DialogBody className="flex flex-col gap-4">
-            <div className="flex flex-col gap-2">
+          <DialogBody className="flex flex-col gap-[var(--nession-shell-space-4)]">
+            <div className="flex flex-col gap-[var(--nession-shell-space-2)]">
               <Label htmlFor="project-rename-name">Name</Label>
               <Input
                 id="project-rename-name"
@@ -223,7 +225,7 @@ export function ProjectSettingsDialog({
             void form.submit();
           }}
         >
-          <DialogBody className="flex flex-col gap-4">
+          <DialogBody className="flex flex-col gap-[var(--nession-shell-space-4)]">
             <ProjectFormFields
               draft={form.draft}
               onChange={form.setDraft}
@@ -232,6 +234,8 @@ export function ProjectSettingsDialog({
               envFilesState={form.envFilesState}
               disabled={form.busy}
               idPrefix="project-settings"
+              locationVerification={form.locationVerification}
+              onVerifyLocation={(location) => void form.verifyLocation(location)}
             />
             <ErrorText error={form.error} />
           </DialogBody>

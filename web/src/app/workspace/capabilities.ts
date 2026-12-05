@@ -7,6 +7,12 @@ import {
   type CapabilityScope,
 } from '@/product/capability';
 import {
+  AGY_ID,
+  AGY_SHORT_TITLE,
+  AGY_TITLE,
+  resolveAgyState,
+} from '@/capabilities/agy';
+import {
   CLAUDE_CODE_ID,
   CLAUDE_CODE_SHORT_TITLE,
   CLAUDE_CODE_TITLE,
@@ -115,6 +121,18 @@ function providerFor(
  * state derived from observed session facts, which is why it takes a different
  * shape rather than going through `providerFor`.
  */
+function agyProvider(workspaceContext: WorkspaceContext): CapabilityDefinition {
+  return {
+    id: AGY_ID,
+    title: AGY_TITLE,
+    shortTitle: AGY_SHORT_TITLE,
+    resolve: (context) => ({
+      scope: resolveScope(context, workspaceContext),
+      state: resolveAgyState(context.facts, context.sessionId),
+    }),
+  };
+}
+
 function claudeCodeProvider(workspaceContext: WorkspaceContext): CapabilityDefinition {
   return {
     id: CLAUDE_CODE_ID,
@@ -218,6 +236,7 @@ export function createWorkspaceCapabilityRegistry(
   for (const provider of WORKSPACE_CAPABILITY_PROVIDERS) {
     registry.register(providerFor(provider, workspaceContext));
   }
+  registry.register(agyProvider(workspaceContext));
   registry.register(claudeCodeProvider(workspaceContext));
   registry.register(gitProvider(workspaceContext));
   registry.register(terminalKeysProvider(workspaceContext));

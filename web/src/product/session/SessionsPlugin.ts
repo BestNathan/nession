@@ -213,6 +213,7 @@ export class SessionsPlugin implements TransportPlugin {
     sessionId: string,
     mode: 'p2p' | 'relay' = 'p2p',
     relayUrl?: string,
+    timeoutMs?: number,
   ): Promise<AttachInfo> {
     const payload: Record<string, unknown> = {
       session_id: sessionId,
@@ -221,7 +222,10 @@ export class SessionsPlugin implements TransportPlugin {
     if (relayUrl) {
       payload.relay_url = relayUrl;
     }
-    return this.requireConnection().request<AttachInfo>(SESSION_ATTACH_WIRE, payload);
+    const connection = this.requireConnection();
+    return timeoutMs === undefined
+      ? connection.request<AttachInfo>(SESSION_ATTACH_WIRE, payload)
+      : connection.request<AttachInfo>(SESSION_ATTACH_WIRE, payload, { timeoutMs });
   }
 
   /** Create a tmux session on an agent, optionally sourcing env files. */
