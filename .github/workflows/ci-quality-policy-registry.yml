@@ -115,8 +115,8 @@ jobs:
         id: registry_app
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         with:
-          app-id: ${{ vars.QUALITY_POLICY_WRITER_APP_ID }}
-          private-key: ${{ secrets.QUALITY_POLICY_WRITER_APP_PRIVATE_KEY }}
+          app-id: ${{ vars.RUN_STORE_WRITER_APP_ID }}
+          private-key: ${{ secrets.RUN_STORE_WRITER_APP_PRIVATE_KEY }}
           repositories: nession
           permission-contents: write
       - name: Publish and verify the exact registry transition
@@ -186,8 +186,8 @@ jobs:
         id: bootstrap_app
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         with:
-          app-id: ${{ vars.QUALITY_POLICY_WRITER_APP_ID }}
-          private-key: ${{ secrets.QUALITY_POLICY_WRITER_APP_PRIVATE_KEY }}
+          app-id: ${{ vars.RUN_STORE_WRITER_APP_ID }}
+          private-key: ${{ secrets.RUN_STORE_WRITER_APP_PRIVATE_KEY }}
           repositories: nession
           permission-contents: write
       - name: Create and read back the protected registry
@@ -260,8 +260,8 @@ jobs:
         id: health_app
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         with:
-          app-id: ${{ vars.QUALITY_POLICY_WRITER_APP_ID }}
-          private-key: ${{ secrets.QUALITY_POLICY_WRITER_APP_PRIVATE_KEY }}
+          app-id: ${{ vars.RUN_STORE_WRITER_APP_ID }}
+          private-key: ${{ secrets.RUN_STORE_WRITER_APP_PRIVATE_KEY }}
           repositories: nession
           permission-contents: write
       - name: Publish and read back the exact registry health record
