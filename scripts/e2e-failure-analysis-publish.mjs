@@ -6,14 +6,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 
 import {
-  readFailureAdmission, readFailureObservation, findCurrentFailureObservation, recordE2EFailureObservation,
-  recordFailureAnalysisLinked, recordFailureDispatchCommitted, recordFailurePublicationDeferred,
+  readFailureAdmission, readFailureObservation, findCurrentFailureObservation, currentSelectedFailureReplay, recordE2EFailureObservation,
+  recordFailureAnalysisLinked, recordFailureDispatchCommitted, recordFailurePublicationDeferred, recordFailurePublicationIntent, cancelFailurePublicationBeforePost,
 } from './lib/agent/orchestration/e2e-failure-ledger.mjs';
 import { buildAnalysisRequest } from './lib/agent/orchestration/e2e-failure-dispatch.mjs';
 import {
-  bugDraft, existingBugState, findExistingBug, fingerprintLabel, fingerprintMarker, recurrenceComment, validateDiagnosisForPublication,
+  analysisMarker, bugDraft, existingBugState, findExistingBug, fingerprintLabel, fingerprintMarker, recurrenceComment, validateDiagnosisForPublication,
 } from './lib/agent/publisher/e2e-failure-bug.mjs';
 import { e2eFailureAnalysisResult } from './lib/agent/tasks/e2e-failure-analysis.mjs';
 
@@ -28,6 +29,7 @@ export function plan({ store, fingerprint, analysisRun, diagnosis, issues, curre
     return { action: 'SKIP', reason: 'claim is not awaiting a diagnosis: ' + state.status,
       fingerprint, state_version: admission.version };
   }
+  if (state.publication_intent) return {action:'BLOCKED_CREATE',fingerprint,reason:'durable CREATE intent requires reconciliation'};
   const dispatched = state.dispatch_run;
   if (!dispatched || dispatched.run_id !== analysisRun?.id || dispatched.run_attempt !== analysisRun?.attempt) {
     fail('analysis run is not the committed dispatch for this claim');
@@ -47,7 +49,7 @@ export function plan({ store, fingerprint, analysisRun, diagnosis, issues, curre
   const currentFailure = sourceSha === currentSha ? {
     run_id: request.source.run_id, run_attempt: request.source.run_attempt, target_sha: currentSha,
     completed_at: request.source.completed_at, artifact_digest: observation.artifact.digest,
-  } : findCurrentFailureObservation(store, fingerprint, currentSha);
+  } : (currentSelectedFailureReplay(store, fingerprint, currentSha) ?? findCurrentFailureObservation(store, fingerprint, currentSha));
   if ((!existing || existingState === 'closed') && !currentFailure) {
     return { action: 'DEFER_REPLAY', reason: 'historical observation needs comparable current E2E evidence',
       fingerprint, analysis_id: bound.analysis_id, state_version: admission.version,
@@ -63,6 +65,41 @@ export function plan({ store, fingerprint, analysisRun, diagnosis, issues, curre
     fingerprint, analysis_id: bound.analysis_id, state_version: admission.version,
     issue_number: existing.number, current_sha: currentSha, source_sha: sourceSha, current_failure: currentFailure,
     comment: recurrenceComment({ bound, currentFailure }) };
+}
+
+// Intent marker is independent of issue prose and never model-authored.
+function intentMarker(id) {
+  if (!/^[a-f0-9]{64}$/.test(id??'')) fail('invalid publication intent identity');
+  return '<!-- nession-e2e-publication-intent: '+id+' -->';
+}
+function exactMarker(body,marker) {
+  return typeof body==='string' && body.split(/\r?\n/).filter(line=>line===marker).length===1;
+}
+export function prepareCreate({store,publicationPlan,now}) {
+  const p=publicationPlan;
+  if(p?.action!=='CREATE'||!p.draft||!exactMarker(p.draft.body,fingerprintMarker(p.fingerprint))||
+     !exactMarker(p.draft.body,analysisMarker(p.analysis_id))||
+     p.draft.body.includes('nession-e2e-publication-intent:')||
+     !p.current_failure||p.current_failure.target_sha!==p.current_sha)fail('invalid CREATE plan');
+  const draftDigest=createHash('sha256').update(JSON.stringify(p.draft)).digest('hex');
+  const result=recordFailurePublicationIntent(store,p.fingerprint,{analysisId:p.analysis_id,
+    expectedVersion:p.state_version,currentSha:p.current_sha,draftDigest,now});
+  return {intent_id:result.intent.id,marker:intentMarker(result.intent.id),state_version:result.version};
+}
+export function reconcileCreate({store,fingerprint,analysisId,issues}) {
+  const state=readFailureAdmission(store,fingerprint).state;
+  if(!state?.publication_intent)return {action:'NONE'};
+  const intent=state.publication_intent;
+  if(state.analysis_id!==analysisId)return {action:'BLOCKED_CREATE',reason:'analysis epoch mismatch'};
+  const marker=intentMarker(intent.id);
+  const matches=issues.filter(i=>typeof i.body==='string'&&
+    (i.body.includes(fingerprintMarker(fingerprint))||i.body.includes(marker)));
+  if(matches.length!==1)return {action:'BLOCKED_CREATE',reason:'uncertain CREATE: no unique Issue; do not repeat POST',intent_id:intent.id};
+  const issue=matches[0];
+  if(existingBugState(issue)!=='open'||!Number.isSafeInteger(issue.number)||issue.number<1||
+     !exactMarker(issue.body,marker)||!exactMarker(issue.body,fingerprintMarker(fingerprint))||
+     !exactMarker(issue.body,analysisMarker(analysisId)))return {action:'BLOCKED_CREATE',reason:'uncertain CREATE marker or state mismatch',intent_id:intent.id};
+  return {action:'ADOPT_CREATE',issue_number:issue.number,intent_id:intent.id};
 }
 
 // Read-only migration inventory. A full marker plus the exact Store binding
@@ -137,23 +174,23 @@ export function deferredPublicationCandidates({ store, currentSha, limit = 20 })
   for (const key of fs.readdirSync(dir).filter(name => /^[a-f0-9]{64}$/.test(name)).sort()) {
     const fp = 'e2e1:' + key;
     const state = readFailureAdmission(store, fp).state;
-    if (!state || state.publication_triage?.status !== 'replay_pending' ||
+    if (!state || (!state.publication_intent && state.publication_triage?.status !== 'replay_pending') ||
         !['in_flight','analyzed'].includes(state.status) || state.dispatch_intent?.status !== 'committed') continue;
-    const current = findCurrentFailureObservation(store, fp, currentSha);
-    if (!current) continue;
+    const current = state.publication_intent ? null : (currentSelectedFailureReplay(store,fp,currentSha) ?? findCurrentFailureObservation(store, fp, currentSha));
+    if (!state.publication_intent && !current) continue;
     const run = state.dispatch_run;
     if (!Number.isSafeInteger(run?.run_id) || run.run_id < 1 ||
         !Number.isSafeInteger(run?.run_attempt) || run.run_attempt < 1) fail('invalid deferred analysis run identity');
     result.push({ fingerprint: fp, run_id: run.run_id, run_attempt: run.run_attempt,
-      source_sha: currentSha, evidence_run_id: current.run_id,
-      deferred_at: state.publication_triage.at });
+      source_sha: currentSha, evidence_run_id: current?.run_id ?? null,
+      deferred_at: state.publication_intent?.at ?? state.publication_triage.at });
   }
   return result.sort((a,b) => Date.parse(a.deferred_at)-Date.parse(b.deferred_at) ||
     a.run_id-b.run_id).slice(0,limit);
 }
 
-export function record({ store, fingerprint, analysisId, bugIssue }) {
-  const receipt = recordFailureAnalysisLinked(store, fingerprint, { analysisId, bugIssue });
+export function record({ store, fingerprint, analysisId, bugIssue, intentId = null }) {
+  const receipt = recordFailureAnalysisLinked(store, fingerprint, { analysisId, bugIssue, intentId });
   return { action: 'LINKED', fingerprint, analysis_id: analysisId,
     bug_issue: bugIssue, state_version: receipt.version };
 }
@@ -284,7 +321,20 @@ function selfTest() {
     // A diagnosis from a different claimed run is rejected before any draft.
     assert.throws(() => plan({ store: root, fingerprint,
       analysisRun: { ...analysisRun, id: 78 }, diagnosis, issues: [], currentSha }), /not the committed dispatch/);
-    const linked = record({ store: root, fingerprint, analysisId: created.analysis_id, bugIssue: 9 });
+    const cancelled = prepareCreate({store:root,publicationPlan:current,now});
+    assert.throws(()=>cancelFailurePublicationBeforePost(root,fingerprint,{analysisId:created.analysis_id,intentId:'f'.repeat(64),now}),/mismatch/);
+    cancelFailurePublicationBeforePost(root,fingerprint,{analysisId:created.analysis_id,intentId:cancelled.intent_id,now});
+    const replanned=plan({store:root,fingerprint,analysisRun,diagnosis,issues:[],currentSha:'e'.repeat(40)});
+    const intent = prepareCreate({store:root,publicationPlan:replanned,now});
+    assert.throws(()=>prepareCreate({store:root,publicationPlan:current,now}),/existing CREATE intent/);
+    assert.equal(reconcileCreate({store:root,fingerprint,analysisId:created.analysis_id,issues:[]}).action,'BLOCKED_CREATE');
+    assert.equal(deferredPublicationCandidates({store:root,currentSha:'f'.repeat(40)})[0].run_id,77);
+    const actual={number:9,state:'open',body:current.draft.body+'\n'+intent.marker};
+    assert.equal(reconcileCreate({store:root,fingerprint,analysisId:created.analysis_id,issues:[actual]}).action,'ADOPT_CREATE');
+    assert.equal(reconcileCreate({store:root,fingerprint,analysisId:created.analysis_id,issues:[actual,{...actual,number:10}]}).action,'BLOCKED_CREATE');
+    assert.equal(reconcileCreate({store:root,fingerprint,analysisId:created.analysis_id,issues:[{...actual,body:marker}]}).action,'BLOCKED_CREATE');
+    assert.throws(()=>record({store:root,fingerprint,analysisId:created.analysis_id,bugIssue:9}),/intent mismatch/);
+    const linked = record({ store: root, fingerprint, analysisId: created.analysis_id, bugIssue: 9, intentId:intent.intent_id });
     assert.equal(linked.action, 'LINKED');
     const admission = readFailureAdmission(root, fingerprint);
     assert.equal(admission.state.status, 'issue_linked');
@@ -357,7 +407,7 @@ function main() {
   const [command, ...args] = process.argv.slice(2);
   if (command === 'self-test') return selfTest();
   if (command === 'plan') {
-    const [store, fingerprint, analysisRunFile, diagnosisFile, issuesFile, out, currentSha] = args;
+    const [store, fingerprint, analysisRunFile, diagnosisFile, issuesFile, out, currentSha, protocol] = args;
     if (!store || !fingerprint || !analysisRunFile || !diagnosisFile || !issuesFile || !out) {
       fail('usage: plan STORE FINGERPRINT ANALYSIS_RUN_JSON DIAGNOSIS_JSON ISSUES_JSON OUT CURRENT_MAIN_SHA');
     }
@@ -367,7 +417,29 @@ function main() {
       diagnosis: JSON.parse(fs.readFileSync(diagnosisFile, 'utf8')),
       issues: JSON.parse(fs.readFileSync(issuesFile, 'utf8')),
     });
+    if(result.action==='CREATE'&&protocol!=='intent-v1'){
+      result.action='BLOCKED_CREATE';
+      result.reason='publisher workflow has not activated the durable intent protocol';
+      delete result.draft;
+    }
     fs.writeFileSync(out, JSON.stringify(result, null, 2) + '\n');
+    return;
+  }
+  if (command === 'prepare-create') {
+    const [store,planFile,out]=args;
+    const result=prepareCreate({store,publicationPlan:JSON.parse(fs.readFileSync(planFile,'utf8'))});
+    fs.writeFileSync(out,JSON.stringify(result,null,2)+'\n');
+    return;
+  }
+  if (command === 'cancel-before-post') {
+    const [store,fingerprint,analysisId,intentId]=args;
+    cancelFailurePublicationBeforePost(store,fingerprint,{analysisId,intentId});
+    return;
+  }
+  if (command === 'reconcile-create') {
+    const [store,fingerprint,analysisId,issuesFile,out]=args;
+    const result=reconcileCreate({store,fingerprint,analysisId,issues:JSON.parse(fs.readFileSync(issuesFile,'utf8'))});
+    fs.writeFileSync(out,JSON.stringify(result,null,2)+'\n');
     return;
   }
   if (command === 'migration-dry-run') {
@@ -387,10 +459,10 @@ function main() {
     return;
   }
   if (command === 'record') {
-    const [store, fingerprint, analysisId, bugIssue] = args;
+    const [store, fingerprint, analysisId, bugIssue, intentId = null] = args;
     if (!store || !fingerprint || !analysisId) fail('usage: record STORE FINGERPRINT ANALYSIS_ID BUG_ISSUE');
     process.stdout.write(JSON.stringify(record({
-      store, fingerprint, analysisId, bugIssue: Number(bugIssue),
+      store, fingerprint, analysisId, bugIssue: Number(bugIssue), intentId,
     })) + '\n');
     return;
   }

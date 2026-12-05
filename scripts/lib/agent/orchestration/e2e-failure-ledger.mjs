@@ -97,6 +97,16 @@ function validateState(s, digest) {
       (!Number.isSafeInteger(s.dispatch_intent.attempts) || s.dispatch_intent.attempts < 0)) {
     fail('invalid durable dispatch attempt count');
   }
+  if (s.selected_replay !== undefined) validateSelectedReplay(s.selected_replay,s);
+  if (s.publication_intent !== undefined) {
+    const t = s.publication_intent;
+    if (!t || t.status !== 'create_pending' || t.analysis_id !== s.analysis_id ||
+        !HEX64.test(t.id ?? '') || !HEX64.test(t.draft_digest ?? '') ||
+        !HEX40.test(t.current_sha ?? '') || !Number.isFinite(Date.parse(t.at ?? '')) ||
+        !['in_flight','analyzed'].includes(s.status) || s.dispatch_intent?.status !== 'committed') {
+      fail('invalid durable publication intent');
+    }
+  }
   if (s.publication_triage !== undefined) {
     const t = s.publication_triage;
     if (!t || t.status !== 'replay_pending' || t.analysis_id !== s.analysis_id ||
@@ -306,6 +316,52 @@ export function findCurrentFailureObservation(root, fingerprintValue, currentSha
     b.run_id-a.run_id || b.run_attempt-a.run_attempt)[0] ?? null;
 }
 
+
+// A replay receipt is an epoch-bound projection, not a Full observation,
+// release verdict or closure. The trusted publisher authenticates the run,
+// artifact and recomputes the selected result before calling this transition.
+function validateSelectedReplay(r,s) {
+  if(!r||r.fingerprint!==s.fingerprint||r.epoch!==s.epoch||
+    !HEX40.test(r.target_sha??'')||!HEX64.test(r.plan_digest??'')||
+    !POSITIVE(r.run_id)||!POSITIVE(r.run_attempt)||!POSITIVE(r.artifact_id)||
+    !/^sha256:[a-f0-9]{64}$/.test(r.artifact_digest??'')||
+    !Number.isFinite(Date.parse(r.completed_at??''))||
+    !['reproduced-at-target','not-comparable','unverified'].includes(r.relevance)||
+    !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(r.test_id??'')||
+    !POSITIVE(r.source?.run_id)||!POSITIVE(r.source?.run_attempt)||
+    !HEX40.test(r.source?.target_sha??'')||
+    !/^sha256:[a-f0-9]{64}$/.test(r.source?.artifact_digest??''))fail('invalid selected replay receipt');
+}
+export function recordSelectedFailureReplay(root,receipt,{expectedVersion}={}) {
+  const fp=receipt?.fingerprint,digest=keyFor(fp),p=paths(digest,0,0);
+  const current=readCurrent(root,p,digest),state=current.state;
+  if(!state||state.epoch!==receipt.epoch)fail('selected replay epoch changed');
+  validateSelectedReplay(receipt,state);
+  if(state.selected_replay&&JSON.stringify(state.selected_replay)===JSON.stringify(receipt))return {replayed:true,version:current.version,state};
+  if(current.version!==expectedVersion)fail('stale selected replay CAS version');
+  const source=state.latest_observation;
+  if(source?.run_id!==receipt.source.run_id||source?.run_attempt!==receipt.source.run_attempt||
+     source?.target_sha!==receipt.source.target_sha)fail('selected replay historical source changed');
+  const original=readFailureObservation(root,fp,source.run_id,source.run_attempt);
+  if(original.artifact.digest!==receipt.source.artifact_digest||
+     !original.result_ids.includes(receipt.test_id))fail('selected replay source artifact or test mismatch');
+  const prior=state.selected_replay;
+  if(prior&&Date.parse(prior.completed_at)>Date.parse(receipt.completed_at))return {replayed:true,version:current.version,state};
+  if(prior&&prior.run_id===receipt.run_id&&prior.run_attempt===receipt.run_attempt)fail('conflicting selected replay receipt');
+  const next={...state,version:current.version+1,selected_replay:receipt};
+  writeState(root,p,current.version,next);
+  return {replayed:false,version:next.version,state:next};
+}
+export function currentSelectedFailureReplay(root,fp,sha) {
+  const state=readFailureAdmission(root,fp).state,r=state?.selected_replay;
+  if(!r||r.epoch!==state.epoch||r.target_sha!==sha||r.relevance!=='reproduced-at-target')return null;
+  if(state.latest_observation?.run_id!==r.source.run_id||
+     state.latest_observation?.run_attempt!==r.source.run_attempt||
+     state.latest_observation?.target_sha!==r.source.target_sha)return null;
+  return {run_id:r.run_id,run_attempt:r.run_attempt,target_sha:r.target_sha,
+    completed_at:r.completed_at,artifact_digest:r.artifact_digest,kind:'authenticated-selected-replay'};
+}
+
 function checkedReason(reason, label) {
   const text = typeof reason === 'string' ? reason.trim() : '';
   if (!text || text.length > 512 || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) {
@@ -469,6 +525,7 @@ export function markFailureAnalysisRetryable(root, fingerprintValue, {
   const current = readCurrent(root, p, digest);
   const state = current.state;
   if (!state) fail('unknown fingerprint admission');
+  if (state.publication_intent) fail('publication intent requires reconciliation before another analysis');
   if (!['claimed', 'in_flight', 'retryable_failure'].includes(state.status)) {
     fail('analysis is not retryable: ' + state.status);
   }
@@ -514,6 +571,7 @@ export function recordFailureExistingBugLink(root, fingerprintValue, {
   if (!state) fail('unknown fingerprint admission');
   const boundIssue = state.bug_issue ?? state.prior_bug_issue ?? null;
   if (boundIssue != null && boundIssue !== bugIssue) fail('cannot replace durable Bug binding');
+  if (state.publication_intent) fail('publication intent requires exact publisher reconciliation');
   if (!['claimed', 'in_flight', 'retryable_failure'].includes(state.status)) {
     fail('admission is not linkable: ' + state.status);
   }
@@ -595,8 +653,46 @@ export function recordFailurePublicationDeferred(root, fingerprintValue, {
   return { state: next, version: next.version, replayed: false };
 }
 
+// Durable single-attempt CREATE fence. The publisher must commit this CAS
+// transition to remote Store before the external POST.
+export function recordFailurePublicationIntent(root, fingerprintValue, {
+  now = new Date().toISOString(), analysisId, expectedVersion, currentSha, draftDigest,
+} = {}) {
+  if (!Number.isFinite(Date.parse(now)) || !POSITIVE(expectedVersion) ||
+      !HEX40.test(currentSha ?? '') || !HEX64.test(draftDigest ?? '')) fail('invalid publication intent input');
+  const digest = keyFor(fingerprintValue), p = paths(digest,0,0);
+  const current = readCurrent(root,p,digest), state=current.state;
+  if (!state || state.analysis_id !== analysisId ||
+      !['in_flight','analyzed'].includes(state.status) ||
+      state.dispatch_intent?.status !== 'committed' ||
+      (state.bug_issue ?? state.prior_bug_issue ?? null) !== null) fail('CREATE intent requires an unbound committed analysis');
+  if (state.publication_intent) fail('existing CREATE intent requires reconciliation; never repeat POST');
+  if (current.version !== expectedVersion) fail('stale publication CAS version');
+  const intent={status:'create_pending',id:hash(['e2e-create-v1',fingerprintValue,analysisId,expectedVersion,currentSha,draftDigest]),
+    analysis_id:analysisId,current_sha:currentSha,draft_digest:draftDigest,at:now};
+  const next={...state,version:current.version+1,publication_intent:intent};
+  writeState(root,p,current.version,next);
+  return {state:next,version:next.version,intent};
+}
+
+// Only the live trusted publisher's proven pre-POST branch may cancel this
+// exact intent. A process crash or ambiguous HTTP outcome is not cancellation.
+export function cancelFailurePublicationBeforePost(root,fingerprintValue,{
+  analysisId,intentId,now=new Date().toISOString(),
+}={}) {
+  const digest=keyFor(fingerprintValue),p=paths(digest,0,0);
+  const current=readCurrent(root,p,digest),state=current.state;
+  if(!state||state.analysis_id!==analysisId||state.publication_intent?.id!==intentId||
+     !HEX64.test(intentId??'')||!Number.isFinite(Date.parse(now)))fail('pre-POST cancellation intent mismatch');
+  const next={...state,version:current.version+1,
+    last_decision:{action:'PUBLICATION_CANCELLED_BEFORE_POST',reason:'protected target advanced before any Issue POST',at:now,intent_id:intentId}};
+  delete next.publication_intent;
+  writeState(root,p,current.version,next);
+  return {state:next,version:next.version};
+}
+
 export function recordFailureAnalysisLinked(root, fingerprintValue, {
-  now = new Date().toISOString(), analysisId, bugIssue,
+  now = new Date().toISOString(), analysisId, bugIssue, intentId = null,
 } = {}) {
   if (!Number.isFinite(Date.parse(now))) fail('invalid publication clock');
   if (!POSITIVE(bugIssue)) fail('invalid Bug Issue number');
@@ -611,6 +707,9 @@ export function recordFailureAnalysisLinked(root, fingerprintValue, {
   const boundIssue = state.bug_issue ?? state.prior_bug_issue ?? null;
   if (boundIssue != null && boundIssue !== bugIssue) fail('cannot replace durable Bug binding');
   if (state.analysis_id !== analysisId) fail('analysis id does not match the claim');
+  if (state.publication_intent ? state.publication_intent.id !== intentId : intentId !== null) {
+    fail('publication intent mismatch');
+  }
   if (state.dispatch_intent?.status !== 'committed' && state.dispatch_intent?.status !== 'acknowledged') {
     fail('analysis was never dispatched for this claim');
   }
@@ -626,6 +725,7 @@ export function recordFailureAnalysisLinked(root, fingerprintValue, {
     linked_at: now,
   };
   delete next.publication_triage;
+  delete next.publication_intent;
   writeState(root, p, current.version, next);
   return { state: next, version: next.version };
 }
