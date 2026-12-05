@@ -6,7 +6,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { readFailureAdmission } from './lib/agent/orchestration/e2e-failure-ledger.mjs';
+import { readFailureAdmission, readIncidentArchiveOwners, incidentIdentity } from './lib/agent/orchestration/e2e-failure-ledger.mjs';
 import * as publisher from './e2e-failure-analysis-publish.mjs';
 
 const REPO = 'BestNathan/nession';
@@ -34,11 +34,13 @@ export function collectPages(fetchPage, key, pageLimit = MAX_PAGES) {
   fail('inventory exceeds complete pagination bound');
 }
 
-export function audit({ issues, labels, bindings, sourceSha, storeSha, consumers, dryRun }) {
+export function audit({ issues, labels, bindings, sourceSha, storeSha, consumers, dryRun, archiveOwners = new Map() }) {
   if (!SHA.test(sourceSha) || !SHA.test(storeSha)) fail('invalid pinned provenance');
   if (!Array.isArray(issues) || !Array.isArray(labels) || !(bindings instanceof Map) ||
       !Array.isArray(consumers)) fail('invalid audit inventory');
-  const errors = [], candidates = [], byNumber = new Map(), owners = new Map();
+  const errors = [], candidates = [], byNumber = new Map(), owners = new Map(), archives = new Map();
+  if(!(archiveOwners instanceof Map))fail('invalid historical owner inventory');
+  const archiveMarker='<!-- nession-e2e-historical-fingerprint:';
   const legacyNames = labels.map(l => l.name).filter(n => typeof n === 'string' && n.startsWith('e2e-fp-'));
   const legacyMembership = new Map(legacyNames.map(name => [name, []]));
   for (const label of legacyNames) if (!LEGACY.test(label)) errors.push('malformed legacy label: ' + label);
@@ -50,17 +52,29 @@ export function audit({ issues, labels, bindings, sourceSha, storeSha, consumers
     const body = String(issue.body ?? '');
     const legacy = names.filter(n => typeof n === 'string' && n.startsWith('e2e-fp-'));
     const markers = [...body.matchAll(/^<!-- nession-e2e-failure-fingerprint: (e2e1:[a-f0-9]{64}) -->\r?$/gm)].map(m => m[1]);
+    const historical=[...body.matchAll(/^<!-- nession-e2e-historical-fingerprint: (e2e1:[a-f0-9]{64}) -->\r?$/gm)].map(m=>m[1]);
     if (issue.pull_request) {
       if (legacy.length) errors.push('legacy label on PR #' + issue.number);
+      if(markers.length||historical.length)errors.push('fingerprint marker on PR #'+issue.number);
       continue;
     }
-    if (!legacy.length && !body.includes(MARKER) && !names.includes('source:e2e')) continue;
+    if (!legacy.length && !body.includes(MARKER) && !body.includes(archiveMarker) && !names.includes('source:e2e')) continue;
+    if(body.split(archiveMarker).length-1!==historical.length||new Set(historical).size!==historical.length)errors.push('malformed/duplicate historical marker on #'+issue.number);
+    for(const fp of historical){
+      if(!archiveOwners.get(fp)?.includes(issue.number))errors.push('unverified historical owner #'+issue.number+' '+fp);
+      const prior=archives.get(fp)??new Set();prior.add(issue.number);archives.set(fp,prior);
+    }
+    // A previous canonical Issue may retain source:e2e, evidence and history,
+    // but must not be treated as a second active canonical owner.
+    if(!markers.length&&!body.includes(MARKER)&&historical.length&&!legacy.length)continue;
     candidates.push(issue);
     const markerCount = body.split(MARKER).length - 1;
     if (!markers.length || markerCount !== markers.length || new Set(markers).size !== markers.length) {
       errors.push('missing/malformed/duplicate marker on #' + issue.number);
     }
     if (!names.includes('source:e2e')) errors.push('missing fixed source label on #' + issue.number);
+    const incidents=new Set(markers.map(fp=>bindings.get(fp)).filter(Boolean).map(incidentIdentity));
+    if(markers.length>1&&incidents.size!==1)errors.push('canonical Issue has unrelated Incident memberships: #'+issue.number);
     for (const fp of markers) {
       if (owners.has(fp)) errors.push('duplicate marker across #' + owners.get(fp) + ' and #' + issue.number);
       owners.set(fp, issue.number);
@@ -79,6 +93,17 @@ export function audit({ issues, labels, bindings, sourceSha, storeSha, consumers
   for (const [fp, state] of bindings) {
     if (!FP.test(fp) || state.fingerprint !== fp) fail('invalid Store key');
     if (state.bug_issue != null && owners.get(fp) !== state.bug_issue) errors.push('bound Store fingerprint missing Issue marker: ' + fp);
+  }
+  for(const [fp,prior] of archiveOwners){
+    if(!bindings.has(fp)||!Array.isArray(prior)||new Set(prior).size!==prior.length||prior.some(n=>!POS(n)))fail('invalid historical owner entry');
+    for(const n of prior)if(!archives.get(fp)?.has(n))errors.push('historical owner marker missing #'+n+' '+fp);
+  }
+  const incidentOwners=new Map();
+  for(const [fp,state] of bindings){
+    if(!state.incident)continue;
+    const id=incidentIdentity(state),old=incidentOwners.get(id);
+    if(old!=null&&old!==state.bug_issue)errors.push('Incident bound to multiple canonical Issues: '+id);
+    incidentOwners.set(id,state.bug_issue);
   }
   // Inspect the entire tracked tree, not just the two known readers.
   // Prose references are reported separately; executable/unclassified paths
@@ -108,6 +133,7 @@ export function audit({ issues, labels, bindings, sourceSha, storeSha, consumers
       color:l.color??null,description:l.description??null,issue_numbers:legacyMembership.get(l.name).sort((a,b)=>a-b)})).sort((a,b)=>a.name.localeCompare(b.name)),
     errors, identity_ready:errors.length===0, label_retirement_authorized:false,
     projection,
+    historical_owners:[...archives].flatMap(([fingerprint,nums])=>[...nums].map(issue=>({fingerprint,issue}))).sort((a,b)=>a.issue-b.issue||a.fingerprint.localeCompare(b.fingerprint)),
     note:'Read-only inventory and identity proof; not proof of current replay, causal association, or label retirement.' };
   return {...manifest,manifest_sha256:createHash('sha256').update(JSON.stringify(manifest)).digest('hex')};
 }
@@ -122,7 +148,7 @@ function main(store,out) {
   if (sourceSha!==process.env.GITHUB_SHA || gh('repos/'+REPO+'/branches/main').commit.sha!==sourceSha) fail('main target changed');
   const issues=collectPages(page=>gh('repos/'+REPO+'/issues?state=all&sort=created&direction=asc&per_page=100&page='+page),r=>POS(r?.number)?r.number:null);
   const labels=collectPages(page=>gh('repos/'+REPO+'/labels?per_page=100&page='+page),r=>typeof r?.name==='string'?r.name:null);
-  const dir=path.join(store,'e2e-failures'), bindings=new Map();
+  const dir=path.join(store,'e2e-failures'), bindings=new Map(),archiveOwners=new Map();
   if(fs.existsSync(dir)) {
     const stat=fs.lstatSync(dir);
     if(!stat.isDirectory()||stat.isSymbolicLink()) fail('unsafe Store directory');
@@ -131,11 +157,12 @@ function main(store,out) {
       const fp='e2e1:'+key, state=readFailureAdmission(store,fp).state;
       if(!state) fail('missing Store head');
       bindings.set(fp,state);
+      if(state.incident)archiveOwners.set(fp,readIncidentArchiveOwners(store,fp));
     }
   }
   const consumers=git('.','grep','-l','-F','e2e-fp-','HEAD','--','.')
     .split('\n').filter(Boolean).map(s=>s.replace(/^HEAD:/,''));
-  const report=audit({issues,labels,bindings,sourceSha,storeSha,consumers,dryRun:publisher.migrationDryRun});
+  const report=audit({issues,labels,bindings,sourceSha,storeSha,consumers,dryRun:publisher.migrationDryRun,archiveOwners});
   if(gh('repos/'+REPO+'/branches/main').commit.sha!==sourceSha) fail('main advanced during audit');
   if(gh('repos/'+REPO+'/branches/agent-store').commit.sha!==storeSha) fail('Store advanced during audit');
   fs.writeFileSync(out,JSON.stringify(report,null,2)+'\n');

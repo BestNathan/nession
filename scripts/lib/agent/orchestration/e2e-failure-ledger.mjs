@@ -267,6 +267,30 @@ export function readFailureAdmission(root, fingerprintValue) {
   return { state: current.state, version: current.version };
 }
 
+// Read immutable prior Incident decisions, not mutable Issue prose, to
+// establish which canonical owners have been superseded. No new Store path.
+export function readIncidentArchiveOwners(root,fp) {
+  const digest=keyFor(fp),p=paths(digest,0,0),current=readCurrent(root,p,digest);
+  if(!current.state?.incident)return [];
+  if(current.version>10000)fail('incident history exceeds bounded scan');
+  const owners=new Set(),decisions=new Set();
+  let prev=null;
+  for(let v=1;v<=current.version;v++){
+    const s=validateState(readJson(root,p.state(v)),digest);
+    if(s.version!==v)fail('incident history version mismatch');
+    const d=s.incident;
+    if(d&&!decisions.has(d.decision_id)){
+      if(d.previous_issue!==(prev?.bug_issue??prev?.prior_bug_issue??null)||
+         d.previous_id!==incidentIdentity(prev??s))fail('incident history predecessor mismatch');
+      if(d.previous_issue!==null&&d.previous_issue!==d.canonical_issue)owners.add(d.previous_issue);
+      decisions.add(d.decision_id);
+    }
+    if(prev?.incident&&!d)fail('incident history lost in subsequent state');
+    prev=s;
+  }
+  return [...owners].sort((x,y)=>x-y);
+}
+
 // Read the observation that justified the current claim (sanitized fields
 // only). The dispatcher uses it to build the bounded Agent request.
 export function readFailureObservation(root, fingerprintValue, runId, runAttempt) {
