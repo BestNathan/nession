@@ -94,7 +94,7 @@ class ProductPackages(unittest.TestCase):
         check_content({"skills/nession/SKILL.md": b"approved"})
 
     def test_publisher_requires_independently_visible_branch_and_tag_policies(self):
-        from publisher_policy import RULES, check
+        from publisher_policy import RULES, check, verify_revision
 
         app_id = 100
         listing = []
@@ -102,13 +102,14 @@ class ProductPackages(unittest.TestCase):
         for rule_id, (name, (target, reference, types, writer)) in enumerate(RULES.items(), 1):
             listing.append({"id": rule_id, "name": name})
             details[rule_id] = {
+                "id": rule_id, "name": name, "updated_at": "2026-12-05T01:00:00.000Z",
                 "source_type": "Repository", "target": target, "enforcement": "active",
                 "conditions": {"ref_name": {"include": [reference], "exclude": []}},
                 "rules": [{"type": kind} for kind in types],
                 "bypass_actors": [{"actor_id": app_id, "actor_type": "Integration",
                                   "bypass_mode": "always"}] if writer else [],
             }
-        check(listing, details, app_id)
+        revision = check(listing, details, app_id)
         with self.assertRaisesRegex(ValueError, "expected one active"):
             check(listing[:-1], details, app_id)
         with self.assertRaisesRegex(ValueError, "unverified bypass"):
@@ -116,6 +117,15 @@ class ProductPackages(unittest.TestCase):
         del details[1]["bypass_actors"]
         with self.assertRaisesRegex(ValueError, "unverified bypass"):
             check(listing, details, app_id)
+        for rule in details.values():
+            rule.pop("bypass_actors", None)
+            rule["updated_at"] = "2026-12-05T09:00:00.000+08:00"
+        verify_revision(listing, details, app_id, revision)
+        with self.assertRaisesRegex(ValueError, "approved plugin ruleset revision"):
+            verify_revision(listing, details, app_id + 1, revision)
+        details[1]["updated_at"] = "2026-12-05T01:00:01.000Z"
+        with self.assertRaisesRegex(ValueError, "approved plugin ruleset revision"):
+            verify_revision(listing, details, app_id, revision)
 
     def test_release_retry_completes_the_exact_draft_and_refuses_changed_assets(self):
         import release

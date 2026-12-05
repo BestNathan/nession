@@ -10,7 +10,16 @@ The Production release candidate supplies the source commit and workspace versio
 
 The public Release remains the authority for Git distribution. A protected job verifies the Release assets with a read-only credential, projects the matching ZIP trees into the `plugins` orphan branch and atomically pushes the branch and its immutable `plugins/v<VERSION>` tag. Readback verifies both refs and the tree. Checkout of a prior tag gives that version's package paths without changes to the stable branch. A successful Release can be retried for Git distribution using the Production workflow's `plugin_version` and `plugin_source` inputs. This path reads the public Release and requires its exact source tag on Main history. Core GitOps rollout and ACR replication retain their own job results.
 
-The `agent-plugin-publish` Environment must be configured for Main with an authorized reviewer before the first normal plugin release. It contains a dedicated GitHub App scoped to Nession for Contents write and an independent credential with ruleset read access. The protected workflow verifies the exact branch and version-tag rulesets in `scripts/agent-plugins/publisher_policy.py` before minting the writer token. Review the effective protection and independent Git/Release receipts during first release qualification.
+The `agent-plugin-publish` Environment is restricted to Main and requires an authorized reviewer. The workflow uses the repository's existing Publisher App to mint a short-lived token with Contents write for Nession. Only the branch and tag writer rulesets grant this App an exception. The separate branch history and immutable tag rulesets apply to every writer.
+
+After configuring the rulesets, an administrator runs the policy verifier from trusted source and saves its output as the `PLUGIN_RULESET_POLICY_DIGEST` environment variable.
+
+```bash
+GH_TOKEN="$(gh auth token)" PUBLISHER_APP_ID="$(gh variable get PUBLISHER_APP_ID)" \
+  python3 -B scripts/agent-plugins/publisher_policy.py attest
+```
+
+The command checks the live exception lists with the administrator's credential. Before minting the writer token, Actions uses its own read-only token to verify the live rules and their exact approved revision. Updating a ruleset requires a fresh administrator audit and environment variable. Review the effective protection and independent Git and Release receipts during first release qualification.
 
 ## Component-owned runtime plugins
 
