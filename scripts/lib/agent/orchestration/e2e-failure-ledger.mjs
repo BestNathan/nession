@@ -97,6 +97,13 @@ function validateState(s, digest) {
       (!Number.isSafeInteger(s.dispatch_intent.attempts) || s.dispatch_intent.attempts < 0)) {
     fail('invalid durable dispatch attempt count');
   }
+  if (s.publication_triage !== undefined) {
+    const t = s.publication_triage;
+    if (!t || t.status !== 'replay_pending' || t.analysis_id !== s.analysis_id ||
+        !HEX40.test(t.source_sha ?? '') || !HEX40.test(t.current_sha ?? '') ||
+        t.source_sha === t.current_sha || !Number.isFinite(Date.parse(t.at ?? '')) ||
+        typeof t.reason !== 'string') fail('invalid publication triage projection');
+  }
   if (s.last_decision !== undefined) {
     if (!s.last_decision || typeof s.last_decision !== 'object' || Array.isArray(s.last_decision) ||
         typeof s.last_decision.action !== 'string' || typeof s.last_decision.reason !== 'string' ||
@@ -258,6 +265,45 @@ export function readFailureObservation(root, fingerprintValue, runId, runAttempt
   if (!record || record.kind !== 'e2e_failure_admission_observation' ||
       record.fingerprint !== fingerprintValue) fail('missing or mismatched observation record');
   return record;
+}
+
+// Current relevance may reuse an independently ingested failure for the same
+// full fingerprint and exact current SHA. Do not replace the source of the
+// existing analysis request. Old/expired artifacts never become a Pass.
+export function findCurrentFailureObservation(root, fingerprintValue, currentSha) {
+  const digest = keyFor(fingerprintValue);
+  if (!HEX40.test(currentSha ?? '')) fail('invalid current target');
+  const dir = path.join(root, 'e2e-failure-observations');
+  if (!fs.existsSync(dir)) return null;
+  const stat = fs.lstatSync(dir);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) fail('unsafe observation directory');
+  const candidates = fs.readdirSync(dir).filter(name => name.endsWith('-' + digest + '.json'));
+  if (candidates.length > 10000) fail('current evidence inventory exceeds bounded scan');
+  const matches = [];
+  for (const name of candidates) {
+    const parts = /^([1-9][0-9]*)-([1-9][0-9]*)-[a-f0-9]{64}\.json$/.exec(name);
+    if (!parts) fail('invalid observation filename');
+    const runId = Number(parts[1]), attempt = Number(parts[2]);
+    const record = readFailureObservation(root, fingerprintValue, runId, attempt);
+    const source = record.source;
+    if (source?.target_sha !== currentSha) continue;
+    if (source.repository !== REPO || source.branch !== 'main' ||
+        source.workflow_path !== '.github/workflows/e2e-full-regression.yml' ||
+        !isTrustedMainFullEvent(source.event) || source.conclusion !== 'failure' ||
+        source.run_id !== runId || source.run_attempt !== attempt ||
+        !Number.isFinite(Date.parse(source.completed_at ?? '')) ||
+        !POSITIVE(record.artifact?.id) || !/^sha256:[a-f0-9]{64}$/.test(record.artifact?.digest ?? '')) fail('invalid current observation provenance');
+    const item = record.failure_signatures?.find(row => row.actionable === true);
+    // V1 does not preserve an environment-specific ID in this projection;
+    // do not infer cross-environment equivalence.
+    if (!item?.signature || item.signature.environment_specific === true) continue;
+    const calculated = fingerprint({ test_id: item.test_id, kind: item.kind, ...item.signature });
+    if (calculated.status !== 'FINGERPRINTED' || calculated.fingerprint !== fingerprintValue) fail('current observation fingerprint mismatch');
+    matches.push({ run_id: runId, run_attempt: attempt, target_sha: currentSha,
+      completed_at: source.completed_at, artifact_digest: record.artifact.digest });
+  }
+  return matches.sort((a,b) => Date.parse(b.completed_at)-Date.parse(a.completed_at) ||
+    b.run_id-a.run_id || b.run_attempt-a.run_attempt)[0] ?? null;
 }
 
 function checkedReason(reason, label) {
@@ -466,6 +512,8 @@ export function recordFailureExistingBugLink(root, fingerprintValue, {
   const current = readCurrent(root, p, digest);
   const state = current.state;
   if (!state) fail('unknown fingerprint admission');
+  const boundIssue = state.bug_issue ?? state.prior_bug_issue ?? null;
+  if (boundIssue != null && boundIssue !== bugIssue) fail('cannot replace durable Bug binding');
   if (!['claimed', 'in_flight', 'retryable_failure'].includes(state.status)) {
     fail('admission is not linkable: ' + state.status);
   }
@@ -519,6 +567,34 @@ export function recordFailureDispatchBlocked(root, fingerprintValue, {
 // The trusted publisher records the one canonical Bug bound to this
 // fingerprint epoch. The analysis id must match the dispatch that produced the
 // diagnosis, and the intent must already be committed.
+// Publication relevance is a separate projection, not an E2E verdict or
+// dispatch state. Retain the pending analysis and all immutable observations.
+export function recordFailurePublicationDeferred(root, fingerprintValue, {
+  now = new Date().toISOString(), analysisId, sourceSha, currentSha,
+} = {}) {
+  if (!Number.isFinite(Date.parse(now)) || !HEX40.test(sourceSha ?? '') ||
+      !HEX40.test(currentSha ?? '') || sourceSha === currentSha) fail('invalid historical publication deferral');
+  const digest = keyFor(fingerprintValue);
+  const p = paths(digest, 0, 0);
+  const current = readCurrent(root, p, digest);
+  const state = current.state;
+  if (!state || state.analysis_id !== analysisId || !['in_flight', 'analyzed'].includes(state.status) ||
+      state.dispatch_intent?.status !== 'committed' || state.latest_observation?.target_sha !== sourceSha) {
+    fail('deferral does not bind the active analysis and source');
+  }
+  const prior = state.publication_triage;
+  if (prior?.status === 'replay_pending' && prior.analysis_id === analysisId &&
+      prior.source_sha === sourceSha && prior.current_sha === currentSha) {
+    return { state, version: current.version, replayed: true };
+  }
+  const next = { ...state, version: current.version + 1,
+    publication_triage: { status: 'replay_pending', analysis_id: analysisId,
+      source_sha: sourceSha, current_sha: currentSha, at: now,
+      reason: 'historical observation needs comparable current E2E evidence' } };
+  writeState(root, p, current.version, next);
+  return { state: next, version: next.version, replayed: false };
+}
+
 export function recordFailureAnalysisLinked(root, fingerprintValue, {
   now = new Date().toISOString(), analysisId, bugIssue,
 } = {}) {
@@ -532,6 +608,8 @@ export function recordFailureAnalysisLinked(root, fingerprintValue, {
   const current = readCurrent(root, p, digest);
   const state = current.state;
   if (!state) fail('unknown fingerprint admission');
+  const boundIssue = state.bug_issue ?? state.prior_bug_issue ?? null;
+  if (boundIssue != null && boundIssue !== bugIssue) fail('cannot replace durable Bug binding');
   if (state.analysis_id !== analysisId) fail('analysis id does not match the claim');
   if (state.dispatch_intent?.status !== 'committed' && state.dispatch_intent?.status !== 'acknowledged') {
     fail('analysis was never dispatched for this claim');
@@ -547,6 +625,7 @@ export function recordFailureAnalysisLinked(root, fingerprintValue, {
     dispatch_intent: { ...state.dispatch_intent, status: 'acknowledged' },
     linked_at: now,
   };
+  delete next.publication_triage;
   writeState(root, p, current.version, next);
   return { state: next, version: next.version };
 }

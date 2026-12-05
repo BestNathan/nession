@@ -51,6 +51,7 @@ export const CATALOG = [
   ['acceptance-pr-quality-waker', 'acceptance-pr-quality-waker.yml', 'Acceptance / PR Quality Waker', 'acceptance-pr-quality-waker.yml', 'Acceptance / PR Quality Waker', 'acceptance'],
   ['acceptance-event-consumer', 'acceptance-event-consumer.yml', 'Acceptance / Event Consumer', 'acceptance-event-consumer.yml', 'Acceptance / Event Consumer', 'acceptance'],
   ['acceptance-e2e-failure-bug', 'acceptance-e2e-failure-bug.yml', 'Acceptance / E2E Failure Bug', 'acceptance-e2e-failure-bug.yml', 'Acceptance / E2E Failure Bug', 'acceptance'],
+  ['acceptance-e2e-fingerprint-migration-readback', 'acceptance-e2e-fingerprint-migration-readback.yml', 'Acceptance / E2E Fingerprint Migration Readback', 'acceptance-e2e-fingerprint-migration-readback.yml', 'Acceptance / E2E Fingerprint Migration Readback', 'acceptance'],
   ['acceptance-verified-stage', 'acceptance-verified-stage.yml', 'Acceptance / Verified Issue Stage', 'acceptance-verified-stage.yml', 'Acceptance / Verified Issue Stage', 'acceptance'],
   ['acceptance-quota-recovery', 'acceptance-quota-recovery.yml', 'Acceptance / Quota Recovery', 'acceptance-quota-recovery.yml', 'Acceptance / Quota Recovery', 'acceptance'],
   ['acceptance-cases', 'acceptance-cases.yml', 'Acceptance Cases', 'acceptance-cases.yml', 'Acceptance / Cases', 'acceptance'],
