@@ -21,6 +21,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   readback:
+    outputs:
+      legacy_count: ${{ steps.audit.outputs.legacy_count }}
     if: >-
       github.repository == 'BestNathan/nession' &&
       github.ref == 'refs/heads/main' &&
@@ -43,9 +45,27 @@ jobs:
       - name: Verify readback contract
         run: node scripts/e2e-failure-migration-audit.mjs self-test
       - name: Read actual Issue and Store inventory
+        id: audit
         env:
           GH_TOKEN: ${{ github.token }}
-        run: node scripts/e2e-failure-migration-audit.mjs agent-store-readback "${RUNNER_TEMP}/e2e-fingerprint-migration.json"
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            # Read the newest Store snapshot on each retry. Only a moving
+            # Store (not a validation failure or moving main) is retryable.
+            git -C agent-store-readback fetch --depth=1 "https://github.com/$GITHUB_REPOSITORY.git" agent-store
+            git -C agent-store-readback checkout --detach FETCH_HEAD
+            if node scripts/e2e-failure-migration-audit.mjs agent-store-readback "$RUNNER_TEMP/e2e-fingerprint-migration.json" 2>"$RUNNER_TEMP/audit-error.log"; then
+              echo "legacy_count=$(jq -er '.legacy_labels | length' "$RUNNER_TEMP/e2e-fingerprint-migration.json")" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            cat "$RUNNER_TEMP/audit-error.log" >&2
+            if [[ "$attempt" == 3 ]] || ! grep -Fxq 'e2e migration audit: Store advanced during audit' "$RUNNER_TEMP/audit-error.log"; then
+              exit 1
+            fi
+            sleep "$attempt"
+          done
+          exit 1
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -55,7 +75,7 @@ jobs:
 
   retire:
     needs: readback
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'BestNathan/nession'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'BestNathan/nession' && needs.readback.outputs.legacy_count != '0'
     permissions:
       contents: read
       issues: write
