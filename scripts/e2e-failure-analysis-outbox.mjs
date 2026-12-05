@@ -21,7 +21,7 @@ import {
 } from './e2e-failure-analysis-dispatch.mjs';
 import { readFailureAdmission, recordE2EFailureObservation } from './lib/agent/orchestration/e2e-failure-ledger.mjs';
 import { analysisTitle } from './lib/agent/orchestration/e2e-failure-dispatch.mjs';
-import { analysisMarker, existingBugDecision, fingerprintMarker } from './lib/agent/publisher/e2e-failure-bug.mjs';
+import { analysisMarker, existingBugDecision, fingerprintMarker, fingerprintLabel, mergeBugInventories } from './lib/agent/publisher/e2e-failure-bug.mjs';
 
 const REPO = 'BestNathan/nession';
 const REF = 'main';
@@ -155,21 +155,40 @@ function fetchInventory(repo) {
   return inventoryFromPages(pages);
 }
 
-function existingBug(repo, fingerprint, analysisId) {
-  const label = 'e2e-fp-' + fingerprint.slice(5, 21);
-  let issues;
+function existingBug(repo, fingerprint, analysisId, boundIssue = null) {
   try {
-    issues = ghJson(['issue', 'list', '--repo', repo, '--state', 'all', '--limit', '20',
-      '--label', label, '--json', 'number,state,body']);
+    // Dual read: fixed source label plus the legacy hint. A durable binding
+    // additionally requires direct exact-marker readback, even without labels.
+    const collections = ['source:e2e', fingerprintLabel(fingerprint)].map(label => {
+      const pages = ghJson(['api', `repos/${repo}/issues?state=all&labels=${encodeURIComponent(label)}&per_page=100`,
+        '--paginate', '--slurp']);
+      if (!Array.isArray(pages) || pages.length === 0 || !pages.every(Array.isArray)) {
+        fail('incomplete existing Bug inventory');
+      }
+      return pages.flat();
+    });
+    if (boundIssue != null) {
+      if (!Number.isSafeInteger(boundIssue) || boundIssue < 1) fail('invalid durable Bug binding');
+      const direct = ghJson(['api', `repos/${repo}/issues/${boundIssue}`]);
+      if (direct?.number !== boundIssue || direct.pull_request) fail('invalid bound Issue readback');
+      collections.push([direct]);
+    }
+    let issues = mergeBugInventories(collections);
+    // Labels are only discovery hints. In the absence of a match or durable
+    // binding, enumerate the complete REST collection before concluding that
+    // no prior issue exists (including an unlabelled historical issue).
+    if (boundIssue == null && !issues.some(issue => issue.body.includes(fingerprintMarker(fingerprint)))) {
+      const pages = ghJson(['api', `repos/${repo}/issues?state=all&per_page=100`, '--paginate', '--slurp']);
+      if (!Array.isArray(pages) || pages.length === 0 || pages.length > 200 ||
+          !pages.every(Array.isArray)) fail('incomplete full Bug inventory');
+      const matching = pages.flat().filter(issue => !issue?.pull_request &&
+        typeof issue?.body === 'string' && issue.body.includes(fingerprintMarker(fingerprint)));
+      issues = mergeBugInventories([issues, matching]);
+    }
+    return existingBugDecision({ issues, fingerprint, analysisId, boundIssue });
   } catch (error) {
     return { action: 'BLOCKED', reason: 'existing Bug lookup failed: ' +
       redact(error.stderr || error.message) };
-  }
-  try {
-    return existingBugDecision({ issues, fingerprint, analysisId });
-  } catch (error) {
-    return { action: 'BLOCKED', reason: 'existing Bug inventory is invalid: ' +
-      redact(error instanceof Error ? error.message : error) };
   }
 }
 
@@ -355,7 +374,7 @@ function dispatchCandidate(fingerprintValue, decision, context, base, state) {
     // here before any external effect.
     return { ...base, result: 'BLOCKED', reason: 'bounded analysis request does not match the claim' };
   }
-  const bug = existingBug(repo, fingerprintValue, decision.analysis_id);
+  const bug = existingBug(repo, fingerprintValue, decision.analysis_id, state.bug_issue ?? state.prior_bug_issue ?? null);
   if (bug.action === 'BLOCKED') return blockCandidate(fingerprintValue, bug.reason, context, base);
   if (bug.action === 'LINK') {
     const receipt = linkBug({ store, fingerprint: fingerprintValue, wakeRunId, wakeAttempt,
@@ -522,14 +541,18 @@ function selfTest() {
       "const fs=require('fs'),path=require('path'),cp=require('child_process');",
       "const dir=process.env.MOCK_GH_DIR,args=process.argv.slice(2);",
       "fs.appendFileSync(path.join(dir,'calls.log'),JSON.stringify(args)+'\\n');",
+      "if(args[0]==='api'&&args[1].includes('/issues?')){",
+      " const hook=path.join(dir,'concurrent.json');",
+      " if(fs.existsSync(hook)){cp.execFileSync(process.execPath,[path.join(dir,'concurrent.mjs')],{stdio:'ignore'});}",
+      " if(!args.includes('--paginate')||!args.includes('--slurp'))process.exit(2);",
+      " const issues=JSON.parse(fs.readFileSync(path.join(dir,'issues.json'),'utf8'));",
+      " const matching=args[1].includes('labels=')?issues.filter(issue=>!issue.unlabelled):issues;",
+      " process.stdout.write(JSON.stringify([[],matching]));process.exit(0);}",
       "if(args[0]==='api'){const m=(args[1]||'').match(/[?&]page=(\\d+)/);const p=m?Number(m[1]):1;",
       " const pages=JSON.parse(fs.readFileSync(path.join(dir,'pages.json'),'utf8'));",
       " const data=pages[p-1]||{total_count:pages.reduce((n,x)=>n+(x.workflow_runs||[]).length,0),workflow_runs:[]};",
       " process.stdout.write(JSON.stringify(data));process.exit(0);}",
-      "if(args[0]==='issue'&&args[1]==='list'){",
-      " const hook=path.join(dir,'concurrent.json');",
-      " if(fs.existsSync(hook)){cp.execFileSync(process.execPath,[path.join(dir,'concurrent.mjs')],{stdio:'ignore'});}",
-      " process.stdout.write(fs.readFileSync(path.join(dir,'issues.json'),'utf8'));process.exit(0);}",
+
       "if(args[0]==='workflow'&&args[1]==='run'){",
       " const failures=fs.existsSync(path.join(dir,'workflow-failures.json'))?JSON.parse(fs.readFileSync(path.join(dir,'workflow-failures.json'),'utf8')):[];",
       " const next=failures.shift();fs.writeFileSync(path.join(dir,'workflow-failures.json'),JSON.stringify(failures));",
@@ -706,7 +729,7 @@ function selfTest() {
       'expected websocket reconnect after drop', 'web/src/terminal/Reconnect.spec.ts:27'),
     '2026-12-01T08:00:00Z');
     baseline();
-    writeIssues([{ number: 5151, state: 'OPEN',
+    writeIssues([{ number: 5151, state: 'OPEN', unlabelled: true,
       body: 'existing\n<!-- nession-e2e-failure-fingerprint: ' + fourth.fingerprint + ' -->\n' +
         analysisMarker(fourth.analysis_id) }]);
     writePages([{ total_count: 0, workflow_runs: [] }]);
@@ -720,6 +743,8 @@ function selfTest() {
     assert.equal(workflowCalls().length, 1);
     assert.equal(state(fourth.fingerprint).status, 'issue_linked');
     assert.equal(state(fourth.fingerprint).bug_issue, 5151);
+    assert.ok(calls().some(args => args[0] === 'api' && args[1] === `repos/${REPO}/issues?state=all&per_page=100`),
+      'unlabelled Issue must be discovered by the complete inventory fallback');
     writeIssues([]);
 
     // A proven-local failure is retryable and never classified as an uncertain
