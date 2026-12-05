@@ -97,6 +97,7 @@ function validateState(s, digest) {
       (!Number.isSafeInteger(s.dispatch_intent.attempts) || s.dispatch_intent.attempts < 0)) {
     fail('invalid durable dispatch attempt count');
   }
+  if (s.selected_replay !== undefined) validateSelectedReplay(s.selected_replay,s);
   if (s.publication_intent !== undefined) {
     const t = s.publication_intent;
     if (!t || t.status !== 'create_pending' || t.analysis_id !== s.analysis_id ||
@@ -313,6 +314,52 @@ export function findCurrentFailureObservation(root, fingerprintValue, currentSha
   }
   return matches.sort((a,b) => Date.parse(b.completed_at)-Date.parse(a.completed_at) ||
     b.run_id-a.run_id || b.run_attempt-a.run_attempt)[0] ?? null;
+}
+
+
+// A replay receipt is an epoch-bound projection, not a Full observation,
+// release verdict or closure. The trusted publisher authenticates the run,
+// artifact and recomputes the selected result before calling this transition.
+function validateSelectedReplay(r,s) {
+  if(!r||r.fingerprint!==s.fingerprint||r.epoch!==s.epoch||
+    !HEX40.test(r.target_sha??'')||!HEX64.test(r.plan_digest??'')||
+    !POSITIVE(r.run_id)||!POSITIVE(r.run_attempt)||!POSITIVE(r.artifact_id)||
+    !/^sha256:[a-f0-9]{64}$/.test(r.artifact_digest??'')||
+    !Number.isFinite(Date.parse(r.completed_at??''))||
+    !['reproduced-at-target','not-comparable','unverified'].includes(r.relevance)||
+    !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(r.test_id??'')||
+    !POSITIVE(r.source?.run_id)||!POSITIVE(r.source?.run_attempt)||
+    !HEX40.test(r.source?.target_sha??'')||
+    !/^sha256:[a-f0-9]{64}$/.test(r.source?.artifact_digest??''))fail('invalid selected replay receipt');
+}
+export function recordSelectedFailureReplay(root,receipt,{expectedVersion}={}) {
+  const fp=receipt?.fingerprint,digest=keyFor(fp),p=paths(digest,0,0);
+  const current=readCurrent(root,p,digest),state=current.state;
+  if(!state||state.epoch!==receipt.epoch)fail('selected replay epoch changed');
+  validateSelectedReplay(receipt,state);
+  if(state.selected_replay&&JSON.stringify(state.selected_replay)===JSON.stringify(receipt))return {replayed:true,version:current.version,state};
+  if(current.version!==expectedVersion)fail('stale selected replay CAS version');
+  const source=state.latest_observation;
+  if(source?.run_id!==receipt.source.run_id||source?.run_attempt!==receipt.source.run_attempt||
+     source?.target_sha!==receipt.source.target_sha)fail('selected replay historical source changed');
+  const original=readFailureObservation(root,fp,source.run_id,source.run_attempt);
+  if(original.artifact.digest!==receipt.source.artifact_digest||
+     !original.result_ids.includes(receipt.test_id))fail('selected replay source artifact or test mismatch');
+  const prior=state.selected_replay;
+  if(prior&&Date.parse(prior.completed_at)>Date.parse(receipt.completed_at))return {replayed:true,version:current.version,state};
+  if(prior&&prior.run_id===receipt.run_id&&prior.run_attempt===receipt.run_attempt)fail('conflicting selected replay receipt');
+  const next={...state,version:current.version+1,selected_replay:receipt};
+  writeState(root,p,current.version,next);
+  return {replayed:false,version:next.version,state:next};
+}
+export function currentSelectedFailureReplay(root,fp,sha) {
+  const state=readFailureAdmission(root,fp).state,r=state?.selected_replay;
+  if(!r||r.epoch!==state.epoch||r.target_sha!==sha||r.relevance!=='reproduced-at-target')return null;
+  if(state.latest_observation?.run_id!==r.source.run_id||
+     state.latest_observation?.run_attempt!==r.source.run_attempt||
+     state.latest_observation?.target_sha!==r.source.target_sha)return null;
+  return {run_id:r.run_id,run_attempt:r.run_attempt,target_sha:r.target_sha,
+    completed_at:r.completed_at,artifact_digest:r.artifact_digest,kind:'authenticated-selected-replay'};
 }
 
 function checkedReason(reason, label) {
