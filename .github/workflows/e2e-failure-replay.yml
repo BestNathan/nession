@@ -8,6 +8,8 @@ on:
       - '.github/workflows/e2e-failure-replay.yml'
       - 'scripts/e2e-failure-replay.mjs'
   workflow_dispatch:
+  schedule:
+    - cron: '23 2 * * *'
 permissions:
   contents: read
 concurrency:
@@ -18,7 +20,7 @@ jobs:
     if: >-
       github.repository == 'BestNathan/nession' &&
       github.ref == 'refs/heads/main' &&
-      (github.event_name == 'push' || github.actor == github.repository_owner)
+      (github.event_name == 'push' || github.event_name == 'schedule' || github.actor == github.repository_owner)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:

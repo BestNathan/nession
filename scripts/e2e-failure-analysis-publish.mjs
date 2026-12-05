@@ -9,7 +9,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 
 import {
-  readFailureAdmission, readFailureObservation, findCurrentFailureObservation, recordE2EFailureObservation,
+  readFailureAdmission, readFailureObservation, findCurrentFailureObservation, currentSelectedFailureReplay, recordE2EFailureObservation,
   recordFailureAnalysisLinked, recordFailureDispatchCommitted, recordFailurePublicationDeferred, recordFailurePublicationIntent, cancelFailurePublicationBeforePost,
 } from './lib/agent/orchestration/e2e-failure-ledger.mjs';
 import { buildAnalysisRequest } from './lib/agent/orchestration/e2e-failure-dispatch.mjs';
@@ -49,7 +49,7 @@ export function plan({ store, fingerprint, analysisRun, diagnosis, issues, curre
   const currentFailure = sourceSha === currentSha ? {
     run_id: request.source.run_id, run_attempt: request.source.run_attempt, target_sha: currentSha,
     completed_at: request.source.completed_at, artifact_digest: observation.artifact.digest,
-  } : findCurrentFailureObservation(store, fingerprint, currentSha);
+  } : (currentSelectedFailureReplay(store, fingerprint, currentSha) ?? findCurrentFailureObservation(store, fingerprint, currentSha));
   if ((!existing || existingState === 'closed') && !currentFailure) {
     return { action: 'DEFER_REPLAY', reason: 'historical observation needs comparable current E2E evidence',
       fingerprint, analysis_id: bound.analysis_id, state_version: admission.version,
@@ -176,7 +176,7 @@ export function deferredPublicationCandidates({ store, currentSha, limit = 20 })
     const state = readFailureAdmission(store, fp).state;
     if (!state || (!state.publication_intent && state.publication_triage?.status !== 'replay_pending') ||
         !['in_flight','analyzed'].includes(state.status) || state.dispatch_intent?.status !== 'committed') continue;
-    const current = state.publication_intent ? null : findCurrentFailureObservation(store, fp, currentSha);
+    const current = state.publication_intent ? null : (currentSelectedFailureReplay(store,fp,currentSha) ?? findCurrentFailureObservation(store, fp, currentSha));
     if (!state.publication_intent && !current) continue;
     const run = state.dispatch_run;
     if (!Number.isSafeInteger(run?.run_id) || run.run_id < 1 ||
