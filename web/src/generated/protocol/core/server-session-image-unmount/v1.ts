@@ -21,14 +21,14 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ClientSessionImageUnmountPayload = { session_id: string, expected_instance_id: string, mount_id: string, };
+export type ClientSessionImageUnmountPayload = { session_id: string, expected_instance_id: string, mount_id: string, request_id?: string | null, expected_revision?: number | null, };
 export type SessionImageUnmountResponse = { success: boolean, mount_id: string, released: boolean, physical_unmounted?: boolean | null, remaining_consumers?: number | null, error?: string | null, error_kind?: SessionImageMountErrorKind | null, };
 export type SessionImageMountErrorKind = "unsupported" | "unauthorized" | "stale_instance" | "conflict" | "not_found" | "busy" | "unavailable" | "failed";
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type SessionImageUnmountCall = { session_id: string, expected_instance_id: string, mount_id: string, };
+export type SessionImageUnmountCall = { session_id: string, expected_instance_id: string, mount_id: string, request_id?: string | null, expected_revision?: number | null, };
 
 /** The payload the provider answers with. */
 export type SessionImageUnmountReply = { success: boolean, mount_id: string, released: boolean, physical_unmounted?: boolean | null, remaining_consumers?: number | null, error?: string | null, error_kind?: SessionImageMountErrorKind | null, };

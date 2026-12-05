@@ -295,6 +295,74 @@ impl ClusterBackend for RemoteClusterBackend {
         Self::close(connection).await;
         Ok(reply)
     }
+
+    async fn image_list(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ImageListPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImageListResponsePayload, ToolError> {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .list_images(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn image_get(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ImageGetPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImageGetResponsePayload, ToolError> {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .get_image(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn image_pull_resolve(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ImagePullResolvePayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImagePullResolveResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .resolve_image_pull(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn image_pull_submit(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ImagePullSubmitPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImagePullSubmitResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .submit_image_pull(payload)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn image_pull_get(
+        &self,
+        operation_id: &str,
+    ) -> Result<nession_protocol::contracts::image::v1::ImagePullGetResponsePayload, ToolError>
+    {
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .get_image_pull(operation_id)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
 }
 
 async fn connect_server(
@@ -412,6 +480,105 @@ impl ServerRoutedNodeBackend {
 
 #[async_trait]
 impl NodeBackend for ServerRoutedNodeBackend {
+    async fn agent_image_mount(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ClientAgentImageMountPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageMountResponse, ToolError> {
+        let mut connection = self.connect_to_agent(&payload.agent_id).await?;
+        let reply = connection
+            .agent_image_mount(payload)
+            .await
+            .map_err(map_client_error)?;
+        close_server(connection).await;
+        Ok(reply)
+    }
+
+    async fn agent_image_unmount(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ClientAgentImageUnmountPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageUnmountResponse, ToolError> {
+        let mut connection = self.connect_to_agent(&payload.agent_id).await?;
+        let reply = connection
+            .agent_image_unmount(payload)
+            .await
+            .map_err(map_client_error)?;
+        close_server(connection).await;
+        Ok(reply)
+    }
+
+    async fn agent_image_mounts(
+        &self,
+        agent_id: &str,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageMountsResponse, ToolError> {
+        let mut connection = self.connect_to_agent(agent_id).await?;
+        let reply = connection
+            .agent_image_mounts(agent_id)
+            .await
+            .map_err(map_client_error)?;
+        close_server(connection).await;
+        Ok(reply)
+    }
+
+    async fn agent_image_operation(
+        &self,
+        agent_id: &str,
+        operation_id: &str,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageOperationResponse, ToolError>
+    {
+        let mut connection = self.connect_to_agent(agent_id).await?;
+        let reply = connection
+            .agent_image_operation(agent_id, operation_id)
+            .await
+            .map_err(map_client_error)?;
+        close_server(connection).await;
+        Ok(reply)
+    }
+
+    async fn session_image_mount(
+        &self,
+        agent_id: &str,
+        payload: nession_protocol::contracts::session::v1::ClientSessionImageMountPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageMountResponse, ToolError>
+    {
+        let mut connection = self.connect_to_agent(agent_id).await?;
+        let reply = connection
+            .session_image_mount(payload)
+            .await
+            .map_err(map_client_error)?;
+        close_server(connection).await;
+        Ok(reply)
+    }
+
+    async fn session_image_unmount(
+        &self,
+        agent_id: &str,
+        payload: nession_protocol::contracts::session::v1::ClientSessionImageUnmountPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageUnmountResponse, ToolError>
+    {
+        let mut connection = self.connect_to_agent(agent_id).await?;
+        let reply = connection
+            .session_image_unmount(payload)
+            .await
+            .map_err(map_client_error)?;
+        close_server(connection).await;
+        Ok(reply)
+    }
+
+    async fn session_image_mounts(
+        &self,
+        agent_id: &str,
+        payload: nession_protocol::contracts::session::v1::ClientSessionImageMountsPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageMountsResponse, ToolError>
+    {
+        let mut connection = self.connect_to_agent(agent_id).await?;
+        let reply = connection
+            .session_image_mounts(payload)
+            .await
+            .map_err(map_client_error)?;
+        close_server(connection).await;
+        Ok(reply)
+    }
+
     async fn list_sessions(&self, agent_id: &str) -> Result<SessionListOutput, ToolError> {
         let mut connection = self.connect_to_agent(agent_id).await?;
         // `force: true` asks the target Agent for its live tmux state; the
@@ -667,6 +834,142 @@ impl RemoteNodeBackend {
 
 #[async_trait]
 impl NodeBackend for RemoteNodeBackend {
+    async fn agent_image_mount(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ClientAgentImageMountPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageMountResponse, ToolError> {
+        self.ensure_target(&payload.agent_id)?;
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .agent_image_mount(
+                nession_protocol::contracts::image::v1::ServerAgentImageMountPayload {
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                    client_request_id: payload.request_id,
+                    image_digest: payload.image_digest,
+                    image_ref: payload.image_ref,
+                    resolved_manifest_digest: None,
+                    grant: None,
+                    alias: payload.alias,
+                    replace: payload.replace,
+                    expected_revision: payload.expected_revision,
+                    lifecycle: payload.lifecycle,
+                    created_via: payload.created_via,
+                },
+            )
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn agent_image_unmount(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ClientAgentImageUnmountPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageUnmountResponse, ToolError> {
+        self.ensure_target(&payload.agent_id)?;
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .agent_image_unmount(
+                nession_protocol::contracts::image::v1::ServerAgentImageUnmountPayload {
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                    binding_id: payload.binding_id,
+                    client_request_id: payload.request_id,
+                    expected_revision: payload.expected_revision,
+                },
+            )
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn agent_image_mounts(
+        &self,
+        agent_id: &str,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageMountsResponse, ToolError> {
+        self.ensure_target(agent_id)?;
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .agent_image_mounts()
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn agent_image_operation(
+        &self,
+        agent_id: &str,
+        operation_id: &str,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageOperationResponse, ToolError>
+    {
+        self.ensure_target(agent_id)?;
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .agent_image_operation(operation_id)
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn session_image_mounts(
+        &self,
+        agent_id: &str,
+        payload: nession_protocol::contracts::session::v1::ClientSessionImageMountsPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageMountsResponse, ToolError>
+    {
+        self.ensure_target(agent_id)?;
+        let session_name = payload
+            .session_id
+            .strip_prefix(&format!("{agent_id}:"))
+            .unwrap_or(&payload.session_id)
+            .to_string();
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .session_image_mounts(
+                nession_protocol::contracts::session::v1::ServerSessionImageMountsPayload {
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                    session_name,
+                    expected_instance_id: payload.expected_instance_id,
+                },
+            )
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
+    async fn session_image_unmount(
+        &self,
+        agent_id: &str,
+        payload: nession_protocol::contracts::session::v1::ClientSessionImageUnmountPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageUnmountResponse, ToolError>
+    {
+        self.ensure_target(agent_id)?;
+        let session_name = payload
+            .session_id
+            .strip_prefix(&format!("{agent_id}:"))
+            .unwrap_or(&payload.session_id)
+            .to_string();
+        let mut connection = self.connect().await?;
+        let reply = connection
+            .session_image_unmount(
+                nession_protocol::contracts::session::v1::ServerSessionImageUnmountPayload {
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                    session_name,
+                    expected_instance_id: payload.expected_instance_id,
+                    mount_id: payload.mount_id,
+                    client_request_id: payload.request_id,
+                    expected_revision: payload.expected_revision,
+                },
+            )
+            .await
+            .map_err(map_client_error)?;
+        Self::close(connection).await;
+        Ok(reply)
+    }
+
     async fn list_sessions(&self, agent_id: &str) -> Result<SessionListOutput, ToolError> {
         self.ensure_target(agent_id)?;
         let mut connection = self.connect().await?;

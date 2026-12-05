@@ -11,13 +11,18 @@ pub mod nession_agent_create_session;
 pub mod nession_agent_get_session_metadata;
 pub mod nession_agent_kill_session;
 pub mod nession_agent_list_sessions;
+pub mod nession_agent_mount;
+pub mod nession_agent_mounts;
 pub mod nession_agent_session_capture;
 pub mod nession_agent_session_input;
+pub mod nession_agent_unmount;
 pub mod nession_agent_update_session_metadata;
 pub mod nession_server_env_delete;
 pub mod nession_server_env_get;
 pub mod nession_server_env_list;
 pub mod nession_server_env_write;
+pub mod nession_server_image_list;
+pub mod nession_server_image_pull;
 pub mod nession_server_list_agents;
 pub mod nession_server_project_get;
 pub mod nession_server_project_list;
@@ -52,6 +57,8 @@ pub fn baseline_handlers() -> Vec<Arc<dyn ToolHandler>> {
         Arc::new(nession_server_session_env_binding_get::NessionServerSessionEnvBindingGet),
         Arc::new(nession_server_session_env_binding_set::NessionServerSessionEnvBindingSet),
         Arc::new(nession_server_session_env_binding_reapply::NessionServerSessionEnvBindingReapply),
+        Arc::new(nession_server_image_list::NessionServerImageList),
+        Arc::new(nession_server_image_pull::NessionServerImagePull),
         Arc::new(nession_agent_list_sessions::NessionAgentListSessions),
         Arc::new(nession_agent_create_session::NessionAgentCreateSession),
         Arc::new(nession_agent_kill_session::NessionAgentKillSession),
@@ -59,6 +66,9 @@ pub fn baseline_handlers() -> Vec<Arc<dyn ToolHandler>> {
         Arc::new(nession_agent_session_input::NessionAgentSessionInput),
         Arc::new(nession_agent_get_session_metadata::NessionAgentGetSessionMetadata),
         Arc::new(nession_agent_update_session_metadata::NessionAgentUpdateSessionMetadata),
+        Arc::new(nession_agent_mount::NessionAgentMount),
+        Arc::new(nession_agent_mounts::NessionAgentMounts),
+        Arc::new(nession_agent_unmount::NessionAgentUnmount),
     ]
 }
 
@@ -85,6 +95,8 @@ pub const TOOL_NAMES: &[&str] = &[
     "nession_server_session_env_binding_get",
     "nession_server_session_env_binding_set",
     "nession_server_session_env_binding_reapply",
+    "nession_server_image_list",
+    "nession_server_image_pull",
     "nession_agent_list_sessions",
     "nession_agent_create_session",
     "nession_agent_kill_session",
@@ -92,6 +104,9 @@ pub const TOOL_NAMES: &[&str] = &[
     "nession_agent_session_input",
     "nession_agent_get_session_metadata",
     "nession_agent_update_session_metadata",
+    "nession_agent_mount",
+    "nession_agent_mounts",
+    "nession_agent_unmount",
 ];
 
 #[cfg(test)]
@@ -681,7 +696,11 @@ mod tests {
     fn every_registered_tool_advertises_a_documented_output_contract() {
         let catalog = registry().expect("registry");
         let tools = catalog.list();
-        assert_eq!(tools.len(), 19, "the catalog is exactly 19 Tools");
+        assert_eq!(
+            tools.len(),
+            24,
+            "the catalog is exactly 24 baseline Tools (19 session/project/env + 5 image/mount)"
+        );
         for tool in tools {
             let schema = tool
                 .output_schema

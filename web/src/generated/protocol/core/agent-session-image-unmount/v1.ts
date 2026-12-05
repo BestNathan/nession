@@ -21,14 +21,14 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ServerSessionImageUnmountPayload = { request_id: string, session_name: string, expected_instance_id: string, mount_id: string, };
+export type ServerSessionImageUnmountPayload = { request_id: string, session_name: string, expected_instance_id: string, mount_id: string, client_request_id?: string | null, expected_revision?: number | null, };
 export type SessionImageUnmountResponse = { success: boolean, mount_id: string, released: boolean, physical_unmounted?: boolean | null, remaining_consumers?: number | null, error?: string | null, error_kind?: SessionImageMountErrorKind | null, };
 export type SessionImageMountErrorKind = "unsupported" | "unauthorized" | "stale_instance" | "conflict" | "not_found" | "busy" | "unavailable" | "failed";
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ServerSessionImageUnmountCall = { request_id: string, session_name: string, expected_instance_id: string, mount_id: string, };
+export type ServerSessionImageUnmountCall = { request_id: string, session_name: string, expected_instance_id: string, mount_id: string, client_request_id?: string | null, expected_revision?: number | null, };
 
 /**
  * No response alias: the catalog declares no response shape for this unit.

@@ -252,6 +252,85 @@ impl ClusterBackend for Recorder {
         ));
         typed(json!({ "success": true, "binding": null, "warnings": [] }))
     }
+
+    async fn image_list(
+        &self,
+        _payload: nession_protocol::contracts::image::v1::ImageListPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImageListResponsePayload, ToolError> {
+        self.push("cluster.image_list".to_string());
+        typed(json!({ "images": [], "total": 0, "has_more": false }))
+    }
+
+    async fn image_pull_resolve(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ImagePullResolvePayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImagePullResolveResponsePayload, ToolError>
+    {
+        self.push(format!("cluster.image_pull_resolve:{}", payload.reference));
+        let digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        typed(json!({
+            "success": true,
+            "resolution": {
+                "resolution_id": "res-1",
+                "reference": payload.reference,
+                "source_registry": "ghcr.io",
+                "source_repository": "bestnathan/nession-toolchain",
+                "source_digest": digest,
+                "source_media_type": "application/vnd.oci.image.manifest.v1+json",
+                "selected_manifest_digest": digest,
+                "config_digest": digest,
+                "layer_digest": digest,
+                "image_kind": "toolchain",
+                "platform": payload.platform,
+                "layer_size": 1024,
+                "already_present": false,
+                "suggested_repository": "bestnathan/nession-toolchain",
+                "suggested_tag": "latest",
+                "existing_tag_digest": null
+            },
+            "error": null,
+            "error_kind": null
+        }))
+    }
+
+    async fn image_pull_submit(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ImagePullSubmitPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImagePullSubmitResponsePayload, ToolError>
+    {
+        self.push(format!(
+            "cluster.image_pull_submit:{}",
+            payload.resolution_id
+        ));
+        let digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        typed(json!({
+            "success": true,
+            "operation_id": "op-image-pull-1",
+            "operation": {
+                "operation_id": "op-image-pull-1",
+                "request_id": payload.request_id,
+                "resolution_id": payload.resolution_id,
+                "reference": "ghcr.io/bestnathan/nession-toolchain:latest",
+                "local_repository": payload.local_repository,
+                "local_tag": payload.local_tag,
+                "phase": "downloading",
+                "bytes_downloaded": 0,
+                "total_bytes": 1024,
+                "source_digest": digest,
+                "manifest_digest": digest,
+                "config_digest": digest,
+                "layer_digest": digest,
+                "platform": "linux/amd64",
+                "already_present": false,
+                "updated_at": 1700000000,
+                "error": null,
+                "error_kind": null
+            },
+            "current_tag_digest": null,
+            "error": null,
+            "error_kind": null
+        }))
+    }
 }
 
 #[async_trait]
@@ -367,6 +446,90 @@ impl NodeBackend for Recorder {
             "success": true,
             "metadata": { "revision": request.expected_revision + 1, "tags": [] },
             "instance_id": request.expected_instance_id
+        }))
+    }
+
+    async fn agent_image_mount(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ClientAgentImageMountPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageMountResponse, ToolError> {
+        self.push(format!(
+            "node.agent_image_mount:{}:{}",
+            payload.agent_id, payload.image_digest
+        ));
+        typed(json!({
+            "success": true,
+            "binding": {
+                "binding_id": "binding-1",
+                "owner_type": "agent",
+                "agent_id": payload.agent_id,
+                "session_name": null,
+                "session_instance_id": null,
+                "image_digest": payload.image_digest,
+                "resolved_manifest_digest": null,
+                "mount_digest": payload.image_digest,
+                "component_digests": [],
+                "alias": payload.alias,
+                "physical_path": "/tmp/physical/demo",
+                "alias_path": "/tmp/virtual/demo",
+                "lifecycle": "temporary",
+                "desired_state": "mounted",
+                "observed_state": "ready",
+                "source": "manual",
+                "mount_options": [],
+                "tool_env_enabled": false,
+                "bin_paths": [],
+                "env_applied_future_panes": false,
+                "env_applied_live_panes": false,
+                "env_conflict_summary": null,
+                "created_at": 1700000000,
+                "updated_at": 1700000000,
+                "revision": 1,
+                "consumer_count": 1,
+                "mounted": true,
+                "error": null
+            },
+            "operation_id": "op-mount-1",
+            "error": null,
+            "error_kind": null
+        }))
+    }
+
+    async fn agent_image_mounts(
+        &self,
+        agent_id: &str,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageMountsResponse, ToolError> {
+        self.push(format!("node.agent_image_mounts:{agent_id}"));
+        typed(json!({
+            "success": true,
+            "agent_id": agent_id,
+            "observed_at": 1700000000,
+            "mount_manager_available": true,
+            "completeness": "complete",
+            "physical_mounts": [],
+            "bindings": [],
+            "corrupted_state_count": 0,
+            "error": null
+        }))
+    }
+
+    async fn agent_image_unmount(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ClientAgentImageUnmountPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageUnmountResponse, ToolError> {
+        self.push(format!(
+            "node.agent_image_unmount:{}:{}",
+            payload.agent_id, payload.binding_id
+        ));
+        typed(json!({
+            "success": true,
+            "binding_id": payload.binding_id,
+            "released": true,
+            "physical_unmounted": true,
+            "remaining_consumers": 0,
+            "operation_id": "op-unmount-1",
+            "error": null,
+            "error_kind": null
         }))
     }
 }
@@ -747,6 +910,8 @@ async fn modern_stateless_requests_need_no_initialize_and_advertise_tools() {
             "nession_server_session_env_binding_get",
             "nession_server_session_env_binding_set",
             "nession_server_session_env_binding_reapply",
+            "nession_server_image_list",
+            "nession_server_image_pull",
             "nession_agent_list_sessions",
             "nession_agent_create_session",
             "nession_agent_kill_session",
@@ -754,6 +919,9 @@ async fn modern_stateless_requests_need_no_initialize_and_advertise_tools() {
             "nession_agent_session_input",
             "nession_agent_get_session_metadata",
             "nession_agent_update_session_metadata",
+            "nession_agent_mount",
+            "nession_agent_mounts",
+            "nession_agent_unmount",
         ]
     );
     // Modern cache semantics are part of the advertised result, not optional
@@ -910,7 +1078,7 @@ async fn every_successful_tool_call_returns_declared_structured_content() {
         .as_array()
         .expect("tools")
         .clone();
-    assert_eq!(tools.len(), 19);
+    assert_eq!(tools.len(), 24);
     let calls = [
         ("nession_server_list_agents", json!({})),
         ("nession_server_project_list", json!({})),
@@ -999,6 +1167,36 @@ async fn every_successful_tool_call_returns_declared_structured_content() {
                 "expected_instance_id": "instance-a",
                 "expected_revision": 0,
                 "patch": { "description": "Next step" }
+            }),
+        ),
+        ("nession_server_image_list", json!({})),
+        (
+            "nession_server_image_pull",
+            json!({ "oci_ref": "ghcr.io/bestnathan/nession-toolchain:latest" }),
+        ),
+        (
+            "nession_agent_mount",
+            json!({
+                "owner_type": "agent",
+                "agent_id": "agent-1",
+                "image_digest": "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                "alias": "demo",
+                "request_id": "req-mount-1"
+            }),
+        ),
+        (
+            "nession_agent_mounts",
+            json!({
+                "owner_type": "agent",
+                "agent_id": "agent-1"
+            }),
+        ),
+        (
+            "nession_agent_unmount",
+            json!({
+                "owner_type": "agent",
+                "agent_id": "agent-1",
+                "binding_id": "binding-1"
             }),
         ),
     ];
@@ -1257,7 +1455,7 @@ async fn the_legacy_initialize_lifecycle_still_works() {
             .as_array()
             .expect("tools")
             .len(),
-        19
+        24
     );
 
     let call = request(
@@ -1739,7 +1937,7 @@ async fn the_official_client_negotiates_modern_protocol_without_initialize() {
     assert_eq!(info.protocol_version, ProtocolVersion::V_2026_07_28);
 
     let tools = running.list_tools(None).await.expect("tools/list");
-    assert_eq!(tools.tools.len(), 19);
+    assert_eq!(tools.tools.len(), 24);
 
     let result = running
         .call_tool(CallToolRequestParams::new("nession_server_list_agents"))
@@ -1774,7 +1972,7 @@ async fn the_official_client_keeps_the_legacy_lifecycle() {
     );
 
     let tools = running.list_tools(None).await.expect("tools/list");
-    assert_eq!(tools.tools.len(), 19);
+    assert_eq!(tools.tools.len(), 24);
     let result = running
         .call_tool(
             CallToolRequestParams::new("nession_agent_create_session").with_arguments(

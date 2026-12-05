@@ -253,3 +253,76 @@ against one current Session Agent and one Image identity:
   is **Pending**: its staging Case binds the exact SHA and records that no
   trusted K8s Case lane exists and that ephemeral cluster/PVC provisioning does
   not fit the standard verifier budget. It is not claimed as live proof.
+
+## Agent-wide Physical Image Mount Pool & Session Virtual Mounts (#4930)
+
+Building on `#3023`, `#3449`, and `#4887`, the Agent owns a single shared
+physical EROFS mount pool decoupled from `sandbox.state_dir`, while each
+Session incarnation owns its own virtual mount directory:
+
+```text
+$NESSION_HOME/
+  erofs/agents/<agent_id>/sha256/<hex>         # Existing CAS cache (unchanged)
+  agent/
+    mounts/
+      physical/<hex>/                          # Single Agent-wide physical mount pool
+      virtual/<alias>                          # Agent-owned virtual aliases
+    state/mounts/
+      physical/<digest>.json                   # MountManager sidecars (agent_id + namespace_id fenced)
+      bindings/<binding_id>.json               # Durable/temporary owner bindings
+      operations/<operation_id>.json           # Bounded idempotency & status records (max 512)
+      journal/<operation_id>.json              # Crash-recovery intent journal
+      .writer.lock                             # OS flock exclusive writer fence
+    sessions/<instance_id>/mounts/<alias>      # Per-Session-incarnation virtual aliases
+```
+
+### Ownership & fencing
+
+- **Business owners**: strictly `Agent` (`owner_type = agent`, no Session
+  required) or an exact `Session` incarnation (`owner_type = session`, fenced
+  by `@nession_instance_id`). CLI, MCP, and Web are operational entry points
+  only and never own leases; client exit or MCP disconnect never releases a
+  binding.
+- **Physical sharing**: one read-only physical EROFS mount per verified content
+  digest (`MountManager`), shared across Agent bindings, Session bindings,
+  Capability leases, and Sandbox executions. Reference counts are derived from
+  `MountManager` consumer identities; no second mutable refcount is stored.
+- **Durability & exclusivity**: mutations require the OS advisory exclusive
+  writer lock (`flock`) and atomic `0o600` temp-write + `fsync` + `rename` +
+  parent-dir `fsync`. Foreign `agent_id` / `namespace_id` and corrupted JSON
+  records are fenced and retained untouched (reported as `Partial` on read).
+- **Legacy migration**: active `#4887` physical mounts under
+  `<sandbox.state_dir>/erofs-mounts` are adopted in-place at their original
+  absolute paths into the same `MountManager` index without creating a second
+  physical mount; legacy temporary receipts stay `temporary` and are never
+  silently promoted to `durable`.
+- **Explicit version replacement**: prepare and acquire the new physical mount
+  first, verify readability, atomically swap the virtual alias symlink, bump
+  `revision` (guarded by `expected_revision`), commit the binding, and release
+  the old consumer. Failures roll back only the new attempt.
+
+### Session Tool ENV activation & Native vs Sandbox limits
+
+- Optional `activate_env` discovers verified relative `bin` / `usr/bin` paths
+  strictly inside the mounted root (rejecting symlink escapes) and composes a
+  deterministic, deduplicated `PATH` through the canonical Session ENV owner
+  (`EnvManager::sync_session_mount_path`), reporting `future_pane_applied`
+  separately from `current_shell_state` (`in_sync` / `pending_shell` /
+  `unsupported_shell`). Unmounting restores only the released binding's
+  contribution and never mutates `/usr/local/bin`, shell rc files, or other
+  Sessions.
+- Native mounts provide environment isolation, not cross-Session security
+  isolation. Sandbox executions continue to consume immutable mounts through
+  launch-time `MountPlan` mappings without unsafe live hot-injection.
+
+### CLI & MCP entry points
+
+- CLI: `nession image {list,inspect,pull,pull-status}`,
+  `nession agent {mount,mounts,unmount,mount-status}`, and
+  `nession session[s] {mount,mounts,unmount}` (routed through `server.image.*`,
+  `server.agent.image.*`, and `server.session.image.*`).
+- MCP: `nession_server_image_list`, `nession_server_image_pull`,
+  `nession_agent_mount`, `nession_agent_mounts`, and `nession_agent_unmount`
+  (explicit `owner_type`, `agent_id`, `request_id`, `expected_instance_id`,
+  `expected_revision`, and `binding_id`; works over both Server-routed and
+  direct-Agent transports).

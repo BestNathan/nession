@@ -6514,19 +6514,43 @@ core_routes!(agent, msg, responses;
                                 error_kind: Some(SessionImageMountErrorKind::Unavailable),
                             };
                         };
-                        image_mounts
-                            .mount_manual(
-                                &payload.session_name,
-                                &current_instance,
-                                &payload.client_request_id,
-                                &payload.image_digest,
-                                payload.resolved_manifest_digest.clone(),
-                                &payload.grant,
-                                payload.alias.as_deref(),
-                                &agent.server_url,
-                                &agent.auth_token,
-                            )
-                            .await
+                        let mut reply = image_mounts
+                            .mount_session_binding(crate::session_image_mounts::SessionMountOptions {
+                                session_name: payload.session_name.clone(),
+                                session_instance_id: current_instance.clone(),
+                                request_id: payload.client_request_id.clone(),
+                                image_digest: payload.image_digest.clone(),
+                                image_ref: payload.image_ref.clone(),
+                                resolved_manifest_digest: payload.resolved_manifest_digest.clone(),
+                                grant: Some(payload.grant.clone()),
+                                alias: payload.alias.clone(),
+                                replace: payload.replace,
+                                expected_revision: payload.expected_revision,
+                                lifecycle: payload
+                                    .lifecycle
+                                    .unwrap_or(nession_protocol::contracts::session::v1::MountLifecycle::Temporary),
+                                activate_env: payload.activate_env,
+                                created_via: payload.created_via.clone(),
+                                server_url: agent.server_url.clone(),
+                                auth_token: agent.auth_token.clone(),
+                            })
+                            .await;
+                        if reply.success && payload.activate_env {
+                            let active_bins = image_mounts.active_session_env_bin_paths(&current_instance);
+                            if !active_bins.is_empty() {
+                                if let Ok(env_res) = agent
+                                    .tmux
+                                    .env()
+                                    .sync_session_mount_path(&payload.session_name, &active_bins)
+                                    .await
+                                {
+                                    if let Some(ref mut m) = reply.mount {
+                                        m.env_activation = Some(env_res);
+                                    }
+                                }
+                            }
+                        }
+                        reply
                     }
                     .await;
                     let response = serde_json::json!({
@@ -6611,9 +6635,27 @@ core_routes!(agent, msg, responses;
                                 error_kind: Some(SessionImageMountErrorKind::Unavailable),
                             };
                         };
-                        image_mounts
-                            .unmount_manual(&current_instance, &payload.mount_id)
-                            .await
+                        let had_env_bins = !image_mounts
+                            .active_session_env_bin_paths(&current_instance)
+                            .is_empty();
+                        let reply = image_mounts
+                            .unmount_session_binding(
+                                &current_instance,
+                                &payload.mount_id,
+                                payload.client_request_id.as_deref(),
+                                payload.expected_revision,
+                            )
+                            .await;
+                        if reply.success && had_env_bins {
+                            let remaining_bins =
+                                image_mounts.active_session_env_bin_paths(&current_instance);
+                            let _ = agent
+                                .tmux
+                                .env()
+                                .sync_session_mount_path(&payload.session_name, &remaining_bins)
+                                .await;
+                        }
+                        reply
                     }
                     .await;
                     let response = serde_json::json!({
@@ -6720,6 +6762,250 @@ core_routes!(agent, msg, responses;
                             "observed_at": reply.observed_at,
                             "completeness": reply.completeness,
                             "uses": reply.uses,
+                            "error": reply.error,
+                            "error_kind": reply.error_kind,
+                        }
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    "agent.image.mount" => "agent.image.mount" => 1 => Inline => {
+                    let payload: nession_protocol::contracts::image::v1::ServerAgentImageMountPayload =
+                        match serde_json::from_value(msg.payload.clone()) {
+                            Ok(payload) => payload,
+                            Err(e) => {
+                                warn!("Invalid agent.image.mount payload: {e}");
+                                let response = serde_json::json!({
+                                    "msg_type": "server.agent.command-response",
+                                    "id": uuid::Uuid::new_v4().to_string(),
+                                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                                    "payload": {
+                                        "request_id": "",
+                                        "command": "agent.image.mount",
+                                        "success": false,
+                                        "error": format!("invalid payload: {e}"),
+                                        "error_kind": SessionImageMountErrorKind::Failed,
+                                    }
+                                });
+                                responses.send(WsMessage::Text(response.to_string())).await?;
+                                return Ok(());
+                            }
+                        };
+                    let request_id = payload.request_id.clone();
+                    let reply = async {
+                        let Some(image_mounts) = agent.tmux.image_mounts() else {
+                            return nession_protocol::contracts::image::v1::AgentImageMountResponse {
+                                success: false,
+                                mount: None,
+                                pending: None,
+                                operation_id: None,
+                                error: Some("Agent Image Mount manager is unavailable".to_string()),
+                                error_kind: Some(SessionImageMountErrorKind::Unavailable),
+                            };
+                        };
+                        image_mounts
+                            .mount_agent_binding(crate::session_image_mounts::AgentMountOptions {
+                                request_id: payload.client_request_id.clone(),
+                                image_digest: payload.image_digest.clone(),
+                                image_ref: payload.image_ref.clone(),
+                                resolved_manifest_digest: payload.resolved_manifest_digest.clone(),
+                                grant: payload.grant.clone(),
+                                alias: payload.alias.clone(),
+                                replace: payload.replace,
+                                expected_revision: payload.expected_revision,
+                                lifecycle: payload
+                                    .lifecycle
+                                    .unwrap_or(nession_protocol::contracts::session::v1::MountLifecycle::Durable),
+                                created_via: payload.created_via.clone(),
+                                server_url: agent.server_url.clone(),
+                                auth_token: agent.auth_token.clone(),
+                            })
+                            .await
+                    }
+                    .await;
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": {
+                            "request_id": request_id,
+                            "command": "agent.image.mount",
+                            "success": reply.success,
+                            "mount": reply.mount,
+                            "pending": reply.pending,
+                            "operation_id": reply.operation_id,
+                            "error": reply.error,
+                            "error_kind": reply.error_kind,
+                        }
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    "agent.image.unmount" => "agent.image.unmount" => 1 => Inline => {
+                    let payload: nession_protocol::contracts::image::v1::ServerAgentImageUnmountPayload =
+                        match serde_json::from_value(msg.payload.clone()) {
+                            Ok(payload) => payload,
+                            Err(e) => {
+                                warn!("Invalid agent.image.unmount payload: {e}");
+                                let response = serde_json::json!({
+                                    "msg_type": "server.agent.command-response",
+                                    "id": uuid::Uuid::new_v4().to_string(),
+                                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                                    "payload": {
+                                        "request_id": "",
+                                        "command": "agent.image.unmount",
+                                        "success": false,
+                                        "binding_id": "",
+                                        "released": false,
+                                        "error": format!("invalid payload: {e}"),
+                                        "error_kind": SessionImageMountErrorKind::Failed,
+                                    }
+                                });
+                                responses.send(WsMessage::Text(response.to_string())).await?;
+                                return Ok(());
+                            }
+                        };
+                    let request_id = payload.request_id.clone();
+                    let reply = async {
+                        let Some(image_mounts) = agent.tmux.image_mounts() else {
+                            return nession_protocol::contracts::image::v1::AgentImageUnmountResponse {
+                                success: false,
+                                binding_id: payload.binding_id.clone(),
+                                released: false,
+                                physical_unmounted: None,
+                                remaining_consumers: None,
+                                operation_id: None,
+                                error: Some("Agent Image Mount manager is unavailable".to_string()),
+                                error_kind: Some(SessionImageMountErrorKind::Unavailable),
+                            };
+                        };
+                        image_mounts
+                            .unmount_agent_binding(
+                                &payload.binding_id,
+                                payload.client_request_id.as_deref(),
+                                payload.expected_revision,
+                            )
+                            .await
+                    }
+                    .await;
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": {
+                            "request_id": request_id,
+                            "command": "agent.image.unmount",
+                            "success": reply.success,
+                            "binding_id": reply.binding_id,
+                            "released": reply.released,
+                            "physical_unmounted": reply.physical_unmounted,
+                            "remaining_consumers": reply.remaining_consumers,
+                            "operation_id": reply.operation_id,
+                            "error": reply.error,
+                            "error_kind": reply.error_kind,
+                        }
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    "agent.image.mounts" => "agent.image.mounts" => 1 => Query => {
+                    let payload: nession_protocol::contracts::image::v1::ServerAgentImageMountsPayload =
+                        match serde_json::from_value(msg.payload.clone()) {
+                            Ok(payload) => payload,
+                            Err(e) => {
+                                warn!("Invalid agent.image.mounts payload: {e}");
+                                let response = serde_json::json!({
+                                    "msg_type": "server.agent.command-response",
+                                    "id": uuid::Uuid::new_v4().to_string(),
+                                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                                    "payload": {
+                                        "request_id": "",
+                                        "command": "agent.image.mounts",
+                                        "success": false,
+                                        "agent_id": agent.agent_id,
+                                        "observed_at": chrono::Utc::now().timestamp(),
+                                        "completeness": SessionImageObservationCompleteness::Unavailable,
+                                        "bindings": [],
+                                        "physical_mounts": [],
+                                        "error": format!("invalid payload: {e}"),
+                                        "error_kind": SessionImageMountErrorKind::Failed,
+                                    }
+                                });
+                                responses.send(WsMessage::Text(response.to_string())).await?;
+                                return Ok(());
+                            }
+                        };
+                    let request_id = payload.request_id.clone();
+                    let reply = match agent.tmux.image_mounts() {
+                        Some(image_mounts) => image_mounts.observe_agent_mounts(),
+                        None => nession_protocol::contracts::image::v1::AgentImageMountsResponse {
+                            success: false,
+                            agent_id: agent.agent_id.clone(),
+                            observed_at: chrono::Utc::now().timestamp(),
+                            completeness: SessionImageObservationCompleteness::Unavailable,
+                            bindings: Vec::new(),
+                            physical_mounts: Vec::new(),
+                            error: Some("Agent Image Mount manager is unavailable".to_string()),
+                            error_kind: Some(SessionImageMountErrorKind::Unavailable),
+                        },
+                    };
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": {
+                            "request_id": request_id,
+                            "command": "agent.image.mounts",
+                            "success": reply.success,
+                            "agent_id": reply.agent_id,
+                            "observed_at": reply.observed_at,
+                            "completeness": reply.completeness,
+                            "bindings": reply.bindings,
+                            "physical_mounts": reply.physical_mounts,
+                            "error": reply.error,
+                            "error_kind": reply.error_kind,
+                        }
+                    });
+                    responses.send(WsMessage::Text(response.to_string())).await?;
+    }
+    "agent.image.operation" => "agent.image.operation" => 1 => Query => {
+                    let payload: nession_protocol::contracts::image::v1::ServerAgentImageOperationPayload =
+                        match serde_json::from_value(msg.payload.clone()) {
+                            Ok(payload) => payload,
+                            Err(e) => {
+                                warn!("Invalid agent.image.operation payload: {e}");
+                                let response = serde_json::json!({
+                                    "msg_type": "server.agent.command-response",
+                                    "id": uuid::Uuid::new_v4().to_string(),
+                                    "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                                    "payload": {
+                                        "request_id": "",
+                                        "command": "agent.image.operation",
+                                        "success": false,
+                                        "error": format!("invalid payload: {e}"),
+                                        "error_kind": SessionImageMountErrorKind::Failed,
+                                    }
+                                });
+                                responses.send(WsMessage::Text(response.to_string())).await?;
+                                return Ok(());
+                            }
+                        };
+                    let request_id = payload.request_id.clone();
+                    let reply = match agent.tmux.image_mounts() {
+                        Some(image_mounts) => image_mounts.get_operation(&payload.operation_id),
+                        None => nession_protocol::contracts::image::v1::AgentImageOperationResponse {
+                            success: false,
+                            operation: None,
+                            error: Some("Agent Image Mount manager is unavailable".to_string()),
+                            error_kind: Some(SessionImageMountErrorKind::Unavailable),
+                        },
+                    };
+                    let response = serde_json::json!({
+                        "msg_type": "server.agent.command-response",
+                        "id": uuid::Uuid::new_v4().to_string(),
+                        "timestamp": chrono::Utc::now().timestamp().unsigned_abs(),
+                        "payload": {
+                            "request_id": request_id,
+                            "command": "agent.image.operation",
+                            "success": reply.success,
+                            "operation": reply.operation,
                             "error": reply.error,
                             "error_kind": reply.error_kind,
                         }
