@@ -27,6 +27,7 @@ import { envApi } from '@/capabilities/env';
 import { gitApi, githubApi } from '@/capabilities/git';
 import { fixtureAgents } from './fixtureAgents';
 import { fixtureCommandsSurface } from './fixtureCommands';
+import { useFixtureAgentDirectory } from './fixtureAgentDirectory';
 import { fixtureConnection } from './fixtureConnection';
 import { fixtureTranscriptsSurface } from './fixtureTranscripts';
 import { fixtureEnvSurface } from './fixtureEnv';
@@ -382,9 +383,7 @@ export function FixtureApp() {
   // #2789: rows and the Workspace Session view read the Agent-owned store.
   const projectLayer = useFixtureProjectShell(search);
   const projectBinding = useSessionProjectBinding();
-  const { createOpen, setCreateOpen, attachIntent, setAttachIntent, ready: operationsReady } =
-    useFixtureAppOperations(search);
-
+  const { createOpen, setCreateOpen, attachIntent, setAttachIntent, ready: operationsReady } = useFixtureAppOperations(search);
   // A capability projection has to be reachable from a fixture to be captured,
   // and until #838 the capsule did not render here at all. This stub is what
   // lets a Peek draw real content offline; installed for the route's lifetime
@@ -394,7 +393,6 @@ export function FixtureApp() {
   // the route and therefore the surface the Git capability actually talks to
   // (#2787's controlled overlap needs it).
   useFixtureGitSurfaces(search);
-
   // The conversation stub, one layer down and for the same reason (#1128).
   // Claude Code's Workspace draws a conversation, and the fixture advertised no
   // wire that could serve one — so no conversation surface was reachable from
@@ -413,7 +411,10 @@ export function FixtureApp() {
   // The saved-command stub (#2710): the Commands view reads the same
   // `server.commands.list` owner the product does, so the fixture answers that
   // wire rather than injecting a list into the component.
-  useEffect(() => commandsApi.install(fixtureCommandsSurface(search)), [search]);
+  useEffect(() => commandsApi.install(fixtureCommandsSurface(search)), [search]);  // The directory answer stub (#4869): Project Existing Locations verify and
+  // browse through the same `server.agent.directory.list` owner the product
+  // uses, so the fixture answers that wire rather than injecting candidates.
+  useFixtureAgentDirectory(search);
 
   // The Sandbox and Agent Workspace Agent stubs (#3124, #3407): the App
   // reaches both capabilities through the tool strip after mount.

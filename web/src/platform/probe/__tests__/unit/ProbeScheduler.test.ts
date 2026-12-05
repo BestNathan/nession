@@ -91,6 +91,59 @@ describe('ProbeScheduler (#4618)', () => {
     vi.clearAllMocks();
   });
 
+  it('reuses a released Agent observation for a later selection without probing in the background', async () => {
+    const target = httpTarget('agent-a', ['ws://a/ws']);
+    scheduler.setIntervalMs(60_000);
+    scheduler.acquireTarget(target);
+    await fireDebounce();
+    await settle('http://a/probe', true);
+    scheduler.releaseTarget(target.targetId);
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(control.httpCalls).toHaveLength(1);
+    expect(scheduler.targetStates(target.targetId)).toEqual([]);
+    expect(scheduler.freshTargetStates(target.targetId)).toHaveLength(1);
+    scheduler.acquireTarget(target);
+    expect(scheduler.freshTargetStates(target.targetId)).toHaveLength(1);
+    scheduler.releaseTarget(target.targetId);
+    scheduler.handleNetworkChange();
+    expect(scheduler.freshTargetStates(target.targetId)).toEqual([]);
+  });
+
+  it('ignores a legacy flight that settles after the target is registered again', async () => {
+    const target = httpTarget('agent-a', ['ws://a/ws']);
+    scheduler.registerTarget({
+      ...target,
+      addresses: target.addresses.map((address) => ({ ...address, probeUrl: null })),
+    });
+    await fireDebounce();
+    scheduler.unregisterTarget(target.targetId);
+    scheduler.registerTarget(target);
+    await fireDebounce();
+
+    await settle('ws://a/ws', true, 1);
+    expect(scheduler.freshTargetStates(target.targetId)).toEqual([]);
+    await settle('http://a/probe', true, 10);
+    expect(scheduler.freshTargetStates(target.targetId)[0]?.latencyMs).toBe(10);
+  });
+
+  it('excludes observations immediately after a network change and during the new probe', async () => {
+    scheduler.registerTarget(httpTarget('agent-a', ['ws://a/ws']));
+    await fireDebounce();
+    await settle('http://a/probe', true);
+    expect(scheduler.freshTargetStates('agent-a')).toHaveLength(1);
+
+    scheduler.handleNetworkChange();
+    expect(scheduler.freshTargetStates('agent-a')).toEqual([]);
+    await fireDebounce();
+    expect(scheduler.freshTargetStates('agent-a')).toEqual([]);
+    await settle('http://a/probe', true);
+    expect(scheduler.freshTargetStates('agent-a')).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(300_001);
+    expect(scheduler.freshTargetStates('agent-a')).toEqual([]);
+  });
+
   describe('SC-02 scheduling', () => {
     it('probes a healthy visible target every 300000ms by default', async () => {
       scheduler.setIntervalMs(300_000);

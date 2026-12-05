@@ -5,7 +5,7 @@ import {selectImpact} from '../../gates/lib/impact.mjs';
 const cargoConfig = ['**/Cargo.toml','Cargo.lock','rust-toolchain','rust-toolchain.toml',
   '.cargo/**','scripts/rustc-wrapper.sh'];
 const nativeCrates = ['agent','cli','server','common','runtime','tmux','sandbox','protocol',
-  'erofs','claude-code','git','github','mcp','client'];
+  'erofs','claude-code','agy','coding-agent','codex','git','github','mcp','client'];
 const workflowInputs = ['.github/workflows/**','.github/actions/**'];
 const controllerInputs = ['scripts/lib/agent/orchestration/**','scripts/lib/agent/store/**'];
 const definitions = [

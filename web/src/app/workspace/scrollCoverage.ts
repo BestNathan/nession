@@ -91,6 +91,12 @@ export const APP_WORKSPACE_SCROLL_COVERAGE: readonly WorkspaceScrollCoverageEntr
     ],
   },
   {
+    capability: 'agy',
+    routes: [
+      { route: 'workspace', mode: 'document', scrollers: PAGE, scenario: 'fixture-app/agy' },
+    ],
+  },
+  {
     capability: 'env',
     routes: [
       {

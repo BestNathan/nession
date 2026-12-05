@@ -250,27 +250,44 @@ impl MountedComposition {
     pub fn shared_mounts(&self) -> Vec<SharedMountRecord> {
         self.views
             .iter()
-            .filter_map(|view| match &view.recovery().source {
-                MountRecoverySource::Erofs {
-                    digest,
-                    mountpoint,
-                    generation,
-                } => Some(SharedMountRecord {
-                    digest: digest.clone(),
-                    mountpoint: mountpoint.display().to_string(),
-                    generation: generation.clone(),
-                }),
-                MountRecoverySource::TransientRootfs {
-                    lower_digest,
-                    lower_mountpoint,
-                    lower_generation,
-                    ..
-                } => Some(SharedMountRecord {
-                    digest: lower_digest.clone(),
-                    mountpoint: lower_mountpoint.display().to_string(),
-                    generation: lower_generation.clone(),
-                }),
-                _ => None,
+            .filter_map(|view| {
+                let recovery = view.recovery();
+                let role = match recovery.role {
+                    MountRole::Base => Some("rootfs".to_string()),
+                    MountRole::Toolchain => Some("toolchain".to_string()),
+                    MountRole::Workspace => Some("overlay_lower".to_string()),
+                };
+                let target = Some(recovery.target.display().to_string());
+                match &recovery.source {
+                    MountRecoverySource::Erofs {
+                        digest,
+                        mountpoint,
+                        generation,
+                    } => Some(SharedMountRecord {
+                        digest: digest.clone(),
+                        mountpoint: mountpoint.display().to_string(),
+                        generation: generation.clone(),
+                        role,
+                        target,
+                        manifest_digest: None,
+                        resolved_manifest_digest: None,
+                    }),
+                    MountRecoverySource::TransientRootfs {
+                        lower_digest,
+                        lower_mountpoint,
+                        lower_generation,
+                        ..
+                    } => Some(SharedMountRecord {
+                        digest: lower_digest.clone(),
+                        mountpoint: lower_mountpoint.display().to_string(),
+                        generation: lower_generation.clone(),
+                        role,
+                        target,
+                        manifest_digest: None,
+                        resolved_manifest_digest: None,
+                    }),
+                    _ => None,
+                }
             })
             .collect()
     }

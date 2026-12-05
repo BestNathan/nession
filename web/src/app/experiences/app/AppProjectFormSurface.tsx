@@ -60,7 +60,7 @@ export function AppProjectFormSurface({
           type="button"
           data-testid={creating ? 'project-create-submit' : 'project-settings-submit'}
           disabled={form.busy}
-          className="min-h-11 w-full"
+          className="min-h-[length:var(--nession-control-md)] w-full"
           onClick={() => void form.submit()}
         >
           {form.busy
@@ -90,6 +90,8 @@ export function AppProjectFormSurface({
           disabled={form.busy}
           idPrefix={creating ? 'project-create' : 'project-settings'}
           locationsLayout="stacked"
+          locationVerification={form.locationVerification}
+          onVerifyLocation={(location) => void form.verifyLocation(location)}
         />
         {form.error ? (
           <p

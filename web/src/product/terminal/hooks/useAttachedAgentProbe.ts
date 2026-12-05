@@ -16,6 +16,7 @@ export interface AttachedAgentProbeInput {
   snapshot: SessionRuntimeSnapshot | null;
   attachInfo: AttachInfo | null;
   sessionId: string | null;
+  probeAgentId: string | null;
 }
 
 export function useAttachedAgentProbe({
@@ -23,9 +24,10 @@ export function useAttachedAgentProbe({
   snapshot,
   attachInfo,
   sessionId,
+  probeAgentId,
 }: AttachedAgentProbeInput): void {
   const isP2P = attachInfo?.mode === 'p2p';
-  const agentId = isP2P && attachInfo ? attachInfo.session_id.split(':')[0] : null;
+  const agentId = isP2P && attachInfo.session_id === sessionId ? probeAgentId : null;
   const addresses = isP2P && attachInfo ? (attachInfo.addresses ?? []) : [];
   const fingerprint = addresses.map((a) => `${a.url}|${a.probe_url ?? ''}`).join(',');
   const candidates: ProbeCandidate[] = addresses.map((a) => ({
@@ -42,7 +44,7 @@ export function useAttachedAgentProbe({
     if (!agentId) {
       return;
     }
-    probeScheduler.acquireTarget({ targetId: agentId, kind: 'agent', addresses: [] });
+    probeScheduler.acquireTarget({ targetId: agentId, kind: 'agent', addresses: candidatesRef.current });
     return () => probeScheduler.releaseTarget(agentId);
   }, [agentId]);
 
@@ -75,9 +77,7 @@ export function useAttachedAgentProbe({
     }
     if (reachableKey.length > 0) {
       // Existing recovery: connected → liveness question; otherwise reconnect.
-      // Generation-safe and single-owner; rotation still walks the plan.
       runtime.resumeOnForeground();
-      probeScheduler.noteTransportLoss(agentId);
     }
   }, [reachableKey, runtime, sessionId, agentId, snapshot]);
 }

@@ -1,7 +1,6 @@
 import { Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
-import { Textarea } from '@/components/ui/textarea';
 import {
   Select,
   SelectContent,
@@ -14,7 +13,10 @@ import { agentDisplayName } from '@/shared/lib/format';
 import { chromeSansRole } from '@/shared/typography/chromeRoles';
 import { cn } from '@/shared/lib/utils';
 import type { Agent } from '@/types';
-import type { ProjectDraft } from '@/product/project/types';
+import type { ProjectDraft, ProjectLocationDraft } from '@/product/project/types';
+import { newProjectLocation } from '@/product/project/model/projectDraft';
+import type { LocationVerification } from '@/product/project/model/locationVerification';
+import { AgentDirectoryPicker } from './AgentDirectoryPicker';
 
 type Location = ProjectDraft['locations'][number];
 
@@ -34,7 +36,7 @@ function AgentField({
   onChange: (patch: Partial<Location>) => void;
 }) {
   return (
-    <div className="flex min-w-0 flex-1 flex-col gap-2">
+    <div className="flex min-w-0 flex-1 flex-col gap-[var(--nession-shell-space-2)]">
       <Label htmlFor={`${idPrefix}-location-agent-${index}`}>Agent</Label>
       <Select
         value={location.agent_id}
@@ -82,37 +84,6 @@ function AgentField({
   );
 }
 
-function PathField({
-  location,
-  index,
-  disabled,
-  idPrefix,
-  onChange,
-}: {
-  location: Location;
-  index: number;
-  disabled: boolean;
-  idPrefix: string;
-  onChange: (patch: Partial<Location>) => void;
-}) {
-  return (
-    <div className="flex min-w-0 flex-[2] flex-col gap-2">
-      <Label htmlFor={`${idPrefix}-location-path-${index}`}>Directory</Label>
-      <Textarea
-        id={`${idPrefix}-location-path-${index}`}
-        value={location.path}
-        onChange={(event) => onChange({ path: event.target.value })}
-        placeholder="/Users/you/code/project"
-        disabled={disabled}
-        autoComplete="off"
-        rows={1}
-        variant="field"
-        className="break-all"
-      />
-    </div>
-  );
-}
-
 function RemoveButton({
   index,
   disabled,
@@ -134,19 +105,19 @@ function RemoveButton({
         data-testid={`project-location-remove-${index}`}
         onClick={onRemove}
         disabled={disabled}
-        className="min-h-11"
+        className="min-h-[length:var(--nession-control-md)]"
       >
-        <Trash2 className="size-4" aria-hidden />
+        <Trash2 className="size-[var(--nession-shell-space-4)]" aria-hidden />
         Remove
       </Button>
     );
   }
   return (
-    <div className="flex flex-col gap-2 self-start">
+    <div className="flex flex-col gap-[var(--nession-shell-space-2)] self-start">
       {/* The action sits in the same label slot as the field labels, so it
           aligns with the control band rather than the bottom of a grown
           Directory field. */}
-      <span aria-hidden className="hidden h-3.5 sm:block" />
+      <span aria-hidden className="hidden h-[var(--nession-shell-space-3)] sm:block" />
       <Button
         type="button"
         variant="ghost"
@@ -157,10 +128,17 @@ function RemoveButton({
         disabled={disabled}
         className="self-start"
       >
-        <Trash2 className="size-4" aria-hidden />
+        <Trash2 className="size-[var(--nession-shell-space-4)]" aria-hidden />
       </Button>
     </div>
   );
+}
+
+function agentLabelFor(agents: Agent[], agentId: string): string {
+  const agent = agents.find((candidate) => candidate.agent_id === agentId);
+  return agent
+    ? agentDisplayName(agent)
+    : agentId || 'the selected Agent';
 }
 
 function LocationRows({
@@ -169,7 +147,9 @@ function LocationRows({
   disabled,
   idPrefix,
   stacked,
+  verification,
   onChange,
+  onVerify,
   onRemove,
 }: {
   locations: Location[];
@@ -177,7 +157,9 @@ function LocationRows({
   disabled: boolean;
   idPrefix: string;
   stacked: boolean;
+  verification: Record<string, LocationVerification>;
   onChange: (index: number, patch: Partial<Location>) => void;
+  onVerify: (location: ProjectLocationDraft) => void;
   onRemove: (index: number) => void;
 }) {
   return (
@@ -185,8 +167,8 @@ function LocationRows({
       {locations.map((location, index) =>
         stacked ? (
           <FormRow
-            key={index}
-            className="gap-3"
+            key={location.client_id}
+            className="gap-[var(--nession-shell-space-3)]"
             data-testid="project-location-editor"
           >
             <div className="flex items-center justify-between">
@@ -208,18 +190,22 @@ function LocationRows({
               idPrefix={idPrefix}
               onChange={(patch) => onChange(index, patch)}
             />
-            <PathField
+            <AgentDirectoryPicker
               location={location}
               index={index}
+              agentLabel={agentLabelFor(agents, location.agent_id)}
+              verification={verification[location.client_id]}
               disabled={disabled}
               idPrefix={idPrefix}
+              stacked
               onChange={(patch) => onChange(index, patch)}
+              onVerify={onVerify}
             />
           </FormRow>
         ) : (
           <div
-            key={index}
-            className="flex flex-col items-stretch gap-2 sm:flex-row sm:items-start"
+            key={location.client_id}
+            className="flex flex-col items-stretch gap-[var(--nession-shell-space-2)] sm:flex-row sm:items-start"
             data-testid="project-location-editor"
           >
             <AgentField
@@ -230,12 +216,16 @@ function LocationRows({
               idPrefix={idPrefix}
               onChange={(patch) => onChange(index, patch)}
             />
-            <PathField
+            <AgentDirectoryPicker
               location={location}
               index={index}
+              agentLabel={agentLabelFor(agents, location.agent_id)}
+              verification={verification[location.client_id]}
               disabled={disabled}
               idPrefix={idPrefix}
+              stacked={false}
               onChange={(patch) => onChange(index, patch)}
+              onVerify={onVerify}
             />
             <RemoveButton
               index={index}
@@ -269,6 +259,8 @@ export function ProjectLocationsEditor({
   disabled,
   idPrefix,
   layout = 'responsive',
+  verification,
+  onVerifyLocation,
 }: {
   draft: ProjectDraft;
   onChange: (next: ProjectDraft) => void;
@@ -276,6 +268,8 @@ export function ProjectLocationsEditor({
   disabled: boolean;
   idPrefix: string;
   layout?: 'responsive' | 'stacked';
+  verification: Record<string, LocationVerification>;
+  onVerifyLocation: (location: ProjectLocationDraft) => void;
 }) {
   const setLocation = (index: number, patch: Partial<Location>) => {
     onChange({
@@ -310,14 +304,14 @@ export function ProjectLocationsEditor({
               ...draft,
               locations: [
                 ...draft.locations,
-                { agent_id: agents[0]?.agent_id ?? '', path: '' },
+                newProjectLocation(agents[0]?.agent_id ?? '', ''),
               ],
             })
           }
           disabled={disabled || agents.length === 0}
-          className={stacked ? 'min-h-11' : undefined}
+          className={stacked ? 'min-h-[length:var(--nession-control-md)]' : undefined}
         >
-          <Plus className="size-4" aria-hidden />
+          <Plus className="size-[var(--nession-shell-space-4)]" aria-hidden />
           Add Location
         </Button>
       }
@@ -337,7 +331,9 @@ export function ProjectLocationsEditor({
           disabled={disabled}
           idPrefix={idPrefix}
           stacked={stacked}
+          verification={verification}
           onChange={setLocation}
+          onVerify={onVerifyLocation}
           onRemove={removeLocation}
         />
       )}

@@ -15,6 +15,18 @@ import {
   type SandboxImagePrepareResponse,
 } from '@/generated/protocol/core/server-session-sandbox-image-prepare/v1';
 import { WIRE as RETURN_WIRE } from '@/generated/protocol/core/server-session-sandbox-return-to-native/v1';
+import {
+  WIRE as IMAGE_MOUNT_WIRE,
+  type SessionImageMountResponse,
+} from '@/generated/protocol/core/server-session-image-mount/v1';
+import {
+  WIRE as IMAGE_UNMOUNT_WIRE,
+  type SessionImageUnmountResponse,
+} from '@/generated/protocol/core/server-session-image-unmount/v1';
+import {
+  WIRE as IMAGE_MOUNTS_WIRE,
+  type SessionImageMountsResponse,
+} from '@/generated/protocol/core/server-session-image-mounts/v1';
 
 import type { PluginSurface, TransportPlugin } from '@/platform/socket/types';
 
@@ -162,6 +174,56 @@ export class SandboxPlugin implements TransportPlugin {
     return this.requireConnection().request<SandboxActionResult>(FOCUS_WIRE, {
       session_id: sessionId,
       pane_id: paneId,
+    });
+  }
+
+  /**
+   * Read-only Session-scoped observation of actual Image usages across manual
+   * mounts, Sandbox executions, and Image-backed capabilities (#4887).
+   */
+  async sessionImageMounts(
+    sessionId: string,
+    expectedInstanceId?: string,
+  ): Promise<SessionImageMountsResponse> {
+    return this.requireConnection().request<SessionImageMountsResponse>(IMAGE_MOUNTS_WIRE, {
+      session_id: sessionId,
+      ...(expectedInstanceId ? { expected_instance_id: expectedInstanceId } : {}),
+    });
+  }
+
+  /**
+   * Temporarily expose an authorized EROFS Image as a read-only local
+   * directory for the exact Session incarnation (#4887).
+   */
+  async sessionImageMount(request: {
+    sessionId: string;
+    expectedInstanceId: string;
+    requestId: string;
+    imageDigest: string;
+    alias?: string;
+  }): Promise<SessionImageMountResponse> {
+    return this.requireConnection().request<SessionImageMountResponse>(IMAGE_MOUNT_WIRE, {
+      session_id: request.sessionId,
+      expected_instance_id: request.expectedInstanceId,
+      request_id: request.requestId,
+      image_digest: request.imageDigest,
+      ...(request.alias?.trim() ? { alias: request.alias.trim() } : {}),
+    });
+  }
+
+  /**
+   * Release one manual EROFS Image lease owned by the exact Session
+   * incarnation (#4887).
+   */
+  async sessionImageUnmount(request: {
+    sessionId: string;
+    expectedInstanceId: string;
+    mountId: string;
+  }): Promise<SessionImageUnmountResponse> {
+    return this.requireConnection().request<SessionImageUnmountResponse>(IMAGE_UNMOUNT_WIRE, {
+      session_id: request.sessionId,
+      expected_instance_id: request.expectedInstanceId,
+      mount_id: request.mountId,
     });
   }
 

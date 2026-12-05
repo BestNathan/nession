@@ -90,6 +90,7 @@ rmcp = { version = "3.9.0", default-features = false, features = [
 nession-server = { path = "../nession-server" }
 nession-common = { path = "../nession-common" }
 nession-agent = { path = "../nession-agent" }
+nession-coding-agent = { path = "../nession-coding-agent" }
 
 [lints]
 workspace = true

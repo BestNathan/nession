@@ -46,6 +46,14 @@ Examples:
 - Finite foreground budget (#4618): after a bounded foreground attempt budget the restore spinner yields to the mounted work surface with a manual Retry, while background recovery continues. Do not spin indefinitely over a recoverable outage.
 - Address detail / Re-test (#4618): per-address probe facts (pending marker, last result, measuredAt, method `http` / `legacy-ws`, reason) are published individually by the probe scheduler as each probe settles — not a single batched verdict. The detail surface presents them per row; a Re-test refreshes unchanged addresses without a remount.
 
+### Session route readiness
+
+Auto updates the order of untried addresses from current network observations while keeping an attached route in use. An explicit P2P choice stays on the pinned address. An explicit Relay choice uses the Server route. Both choices use the same attachment states as Auto.
+
+The foreground attempt has one shared deadline across discovery, transport authentication and Session attachment. Keep the existing Terminal mounted when the attempt reaches its deadline, show the attachment failure, and make Retry available through the connection surface. Background recovery may continue while the Session remains selected.
+
+An authenticated candidate can still be preparing. Present the attachment as ready after the selected route confirms the Session subscription. Stream synchronization and the first rendered output have their own signals. The [WebSocket runtime](../../../architecture/websocket-runtime.md#bounded-session-route-preparation-4991) owns the timing and retirement rules.
+
 ## Canonical states
 
 ### Infrastructure / location connectivity

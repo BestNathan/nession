@@ -1,0 +1,959 @@
+//! Server-owned OCI Distribution Registry Pull (#4887).
+//!
+//! Imports already-built, Nession-compatible OCI/EROFS artifacts from approved
+//! OCI registries (such as GHCR or another approved OCI registry) into the
+//! Server's CAS and Catalog, making them visible in the canonical Image Library
+//! and resolvable via ordinary Session grants.
+//!
+//! Design invariants:
+//! - Reuses `nession_erofs::registry::{resolve_image_metadata, ingest_resolved, publish_verified_image}`.
+//! - No `mkfs.erofs`, no Docker tar-layer extraction/conversion, no second catalog.
+//! - Tag resolution happens once in `resolve`; `submit` transfers and publishes
+//!   the exact pinned digest (explicit re-resolve required to adopt a moving tag).
+//! - Fail-closed origin/credential policy: no arbitrary URL/SSRF, no userinfo in
+//!   references, no secrets forwarded to browsers or Agents.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use nession_erofs::catalog::tag::TagExpectation;
+use nession_erofs::oci::{Platform, MEDIA_TYPE_INDEX};
+use nession_erofs::registry::{
+    ingest_resolved, publish_verified_image, resolve_image_metadata, ImageReference, ImportScope,
+    NoCredentials, RegistryAuthority, RegistryClient, RegistryConfig, RegistryCredential,
+    RegistryCredentialProvider, RegistryError, RegistryImportAuthorizer, RegistryResult,
+    ResolvedRegistryImage,
+};
+use nession_protocol::contracts::image::v1::{
+    ImagePullErrorKind, ImagePullGetResponsePayload, ImagePullOperation, ImagePullPhase,
+    ImagePullResolution, ImagePullResolvePayload, ImagePullResolveResponsePayload,
+    ImagePullSubmitPayload, ImagePullSubmitResponsePayload,
+};
+
+use super::ImageManager;
+
+const MAX_RESOLUTIONS: usize = 128;
+const MAX_OPERATIONS: usize = 128;
+const RESOLUTION_TTL_SECS: i64 = 900;
+
+/// One Server-approved external OCI registry origin.
+#[derive(Debug, Clone)]
+pub struct ApprovedRegistryOrigin {
+    /// Registry authority host (with optional `:port`), e.g. `"ghcr.io"`.
+    pub authority: String,
+    /// Optional repository prefix allowlist (e.g. `"bestnathan/"`). Empty allows
+    /// any repository on this approved authority.
+    pub repository_prefix: Option<String>,
+    /// Whether plaintext HTTP is allowed (only for explicit local/staging test fixtures).
+    pub allow_http: bool,
+    /// Optional server-managed credential ref name -> credential.
+    pub credential_ref: Option<String>,
+    /// Optional bearer token or basic auth credential (never exposed to clients).
+    pub credential: Option<RegistryCredential>,
+}
+
+/// Server-owned origin & credential policy for external OCI pulls.
+#[derive(Debug, Clone, Default)]
+pub struct RegistryOriginPolicy {
+    origins: Vec<ApprovedRegistryOrigin>,
+}
+
+impl RegistryOriginPolicy {
+    /// Empty policy: fails closed with an actionable denial until approved
+    /// origins are configured on the Server.
+    pub fn empty() -> Self {
+        Self {
+            origins: Vec::new(),
+        }
+    }
+
+    pub fn with_origins(origins: Vec<ApprovedRegistryOrigin>) -> Self {
+        Self { origins }
+    }
+
+    /// Parse approved origins from `NESSION_IMAGE_PULL_ORIGINS` (comma-separated
+    /// entries like `ghcr.io/bestnathan/` or `http://127.0.0.1:5000/`).
+    pub fn from_env() -> Self {
+        let Ok(raw) = std::env::var("NESSION_IMAGE_PULL_ORIGINS") else {
+            return Self::empty();
+        };
+        let mut origins = Vec::new();
+        for item in raw.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+            let (allow_http, rest) = if let Some(stripped) = item.strip_prefix("http://") {
+                (true, stripped)
+            } else if let Some(stripped) = item.strip_prefix("https://") {
+                (false, stripped)
+            } else {
+                (false, item)
+            };
+            let (authority, prefix) = match rest.split_once('/') {
+                Some((host, p)) if !p.is_empty() => (host.to_string(), Some(p.to_string())),
+                Some((host, _)) => (host.to_string(), None),
+                None => (rest.to_string(), None),
+            };
+            if !authority.is_empty() {
+                origins.push(ApprovedRegistryOrigin {
+                    authority,
+                    repository_prefix: prefix,
+                    allow_http,
+                    credential_ref: None,
+                    credential: None,
+                });
+            }
+        }
+        Self { origins }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.origins.is_empty()
+    }
+
+    fn match_origin(
+        &self,
+        authority: &RegistryAuthority,
+        repository: &str,
+        credential_ref: Option<&str>,
+    ) -> Result<&ApprovedRegistryOrigin, (ImagePullErrorKind, String)> {
+        if self.origins.is_empty() {
+            return Err((
+                ImagePullErrorKind::OriginDenied,
+                "no authorized OCI pull origins are configured on this Server; configure approved registry origins before pulling".to_string(),
+            ));
+        }
+        let host_key = authority.to_string();
+        for origin in &self.origins {
+            if !origin.authority.eq_ignore_ascii_case(&host_key) {
+                continue;
+            }
+            if let Some(prefix) = &origin.repository_prefix {
+                if !repository.starts_with(prefix.as_str()) {
+                    continue;
+                }
+            }
+            if let Some(req_cred) = credential_ref.map(str::trim).filter(|s| !s.is_empty()) {
+                if origin.credential_ref.as_deref() != Some(req_cred) {
+                    continue;
+                }
+            }
+            return Ok(origin);
+        }
+        Err((
+            ImagePullErrorKind::OriginDenied,
+            format!("registry origin '{host_key}/{repository}' is not authorized by Server policy"),
+        ))
+    }
+}
+
+struct PolicyAuthorizer {
+    policy: RegistryOriginPolicy,
+    credential_ref: Option<String>,
+}
+
+impl RegistryImportAuthorizer for PolicyAuthorizer {
+    fn authorize_import(&self, scope: &ImportScope<'_>) -> RegistryResult<()> {
+        self.policy
+            .match_origin(
+                scope.authority,
+                scope.repository,
+                self.credential_ref.as_deref(),
+            )
+            .map(|_| ())
+            .map_err(|(_, msg)| RegistryError::ImportDenied(msg))
+    }
+}
+
+struct StaticCredentialProvider {
+    credential: Option<RegistryCredential>,
+}
+
+impl RegistryCredentialProvider for StaticCredentialProvider {
+    fn credential_for(
+        &self,
+        _authority: &RegistryAuthority,
+        _repository: &str,
+    ) -> Option<RegistryCredential> {
+        self.credential.clone()
+    }
+}
+
+/// Immutable origin provenance recorded when an image is imported via Pull.
+#[derive(Debug, Clone)]
+pub struct PullProvenance {
+    pub origin_ref: String,
+    pub source_digest: String,
+}
+
+#[derive(Clone)]
+struct StoredResolution {
+    resolution: ImagePullResolution,
+    resolved: ResolvedRegistryImage,
+    remote_repository: String,
+    client_config: RegistryConfig,
+    credential: Option<RegistryCredential>,
+    created_at: i64,
+}
+
+#[derive(Default)]
+struct PullState {
+    resolutions: HashMap<String, StoredResolution>,
+    resolution_order: VecDeque<String>,
+    operations: HashMap<String, ImagePullOperation>,
+    operation_order: VecDeque<String>,
+    request_index: HashMap<String, String>,
+    provenance: HashMap<String, PullProvenance>,
+}
+
+/// Bounded in-memory manager for OCI Registry Pull resolve/submit/get.
+pub struct ImagePullManager {
+    policy: Mutex<RegistryOriginPolicy>,
+    state: Mutex<PullState>,
+}
+
+impl ImagePullManager {
+    pub fn new(policy: RegistryOriginPolicy) -> Arc<Self> {
+        Arc::new(Self {
+            policy: Mutex::new(policy),
+            state: Mutex::new(PullState::default()),
+        })
+    }
+
+    pub fn from_env() -> Arc<Self> {
+        Self::new(RegistryOriginPolicy::from_env())
+    }
+
+    /// Replace the origin policy (used by tests or runtime reconfiguration).
+    pub fn set_policy(&self, policy: RegistryOriginPolicy) {
+        *lock(&self.policy) = policy;
+    }
+
+    /// Look up recorded origin provenance for a catalog manifest digest.
+    pub fn provenance_for(&self, manifest_digest: &str) -> Option<PullProvenance> {
+        lock(&self.state).provenance.get(manifest_digest).cloned()
+    }
+
+    /// `server.image.pull.resolve`: validate reference, platform, and origin
+    /// policy, fetch & validate OCI/EROFS metadata without downloading the
+    /// layer, and return a pinned `resolution_id`.
+    pub async fn resolve(
+        &self,
+        manager: &ImageManager,
+        payload: &ImagePullResolvePayload,
+    ) -> ImagePullResolveResponsePayload {
+        let raw_ref = payload.reference.trim();
+        if raw_ref.is_empty() {
+            return resolve_err(
+                ImagePullErrorKind::InvalidReference,
+                "OCI image reference is required",
+            );
+        }
+        // Reject userinfo or scheme injection (no arbitrary URLs / SSRF).
+        if raw_ref.contains("://") || raw_ref.contains('@') && !raw_ref.contains("@sha256:") {
+            return resolve_err(
+                ImagePullErrorKind::InvalidReference,
+                "reference must be `<registry>/<repository>:<tag>` or `<registry>/<repository>@sha256:<hex>` without URL scheme or userinfo",
+            );
+        }
+        if let Some((before_at, _)) = raw_ref.split_once('@') {
+            if before_at.contains('@') || before_at.contains(':') && !before_at.contains('/') {
+                return resolve_err(
+                    ImagePullErrorKind::InvalidReference,
+                    "userinfo is not permitted in OCI image references",
+                );
+            }
+        }
+
+        let parsed = match ImageReference::parse(raw_ref) {
+            Ok(r) => r,
+            Err(error) => {
+                return resolve_err(
+                    ImagePullErrorKind::InvalidReference,
+                    format!("invalid OCI reference: {error}"),
+                );
+            }
+        };
+
+        let platform = match parse_platform(&payload.platform) {
+            Ok(p) => p,
+            Err(msg) => return resolve_err(ImagePullErrorKind::UnsupportedPlatform, msg),
+        };
+        if !platform.supports_erofs() {
+            return resolve_err(
+                ImagePullErrorKind::UnsupportedPlatform,
+                format!(
+                    "platform '{}/{}' is not supported for EROFS images (linux required)",
+                    platform.os, platform.architecture
+                ),
+            );
+        }
+
+        let client_config = match RegistryConfig::new(&parsed.registry) {
+            Ok(c) => c,
+            Err(error) => {
+                let (kind, msg) = classify_registry_error(&error);
+                return resolve_err(kind, msg);
+            }
+        };
+        let probe_client = match RegistryClient::new(client_config.clone(), Arc::new(NoCredentials))
+        {
+            Ok(c) => c,
+            Err(error) => {
+                let (kind, msg) = classify_registry_error(&error);
+                return resolve_err(kind, msg);
+            }
+        };
+        let authority = probe_client.authority().clone();
+
+        let policy = lock(&self.policy).clone();
+        let origin = match policy.match_origin(
+            &authority,
+            &parsed.repository,
+            payload.credential_ref.as_deref(),
+        ) {
+            Ok(o) => o.clone(),
+            Err((kind, msg)) => return resolve_err(kind, msg),
+        };
+        if client_config.base_url.scheme() == "http" && !origin.allow_http {
+            return resolve_err(
+                ImagePullErrorKind::OriginDenied,
+                format!("plaintext HTTP is not permitted for registry origin '{authority}'"),
+            );
+        }
+
+        let suggested_repository = payload
+            .local_repository
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| parsed.repository.clone());
+        let suggested_tag = payload
+            .local_tag
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| match &parsed.reference {
+                nession_erofs::registry::RemoteReference::Tag(t) => t.clone(),
+                nession_erofs::registry::RemoteReference::Digest(d) => {
+                    let short = d.strip_prefix("sha256:").unwrap_or(d);
+                    format!("sha256-{}", &short[..short.len().min(12)])
+                }
+            });
+
+        let cred_provider: Arc<dyn RegistryCredentialProvider> = match origin.credential.clone() {
+            Some(cred) => Arc::new(StaticCredentialProvider {
+                credential: Some(cred),
+            }),
+            None => Arc::new(NoCredentials),
+        };
+        let client = match RegistryClient::new(client_config.clone(), cred_provider) {
+            Ok(c) => c,
+            Err(error) => {
+                let (kind, msg) = classify_registry_error(&error);
+                return resolve_err(kind, msg);
+            }
+        };
+
+        let authorizer = PolicyAuthorizer {
+            policy,
+            credential_ref: payload.credential_ref.clone(),
+        };
+
+        let resolved = match resolve_image_metadata(
+            &client,
+            Some(manager.blob_store()),
+            &parsed.repository,
+            &parsed.reference,
+            &platform,
+            &authorizer,
+            &suggested_repository,
+            &suggested_tag,
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(error) => {
+                let (kind, msg) = classify_registry_error(&error);
+                return resolve_err(kind, msg);
+            }
+        };
+
+        let already_present = manager
+            .blob_store()
+            .contains(resolved.manifest_digest())
+            .unwrap_or(false)
+            && manager
+                .blob_store()
+                .contains(resolved.layer_digest())
+                .unwrap_or(false);
+
+        let existing_tag_digest = manager
+            .tag_current(&suggested_repository, &suggested_tag)
+            .await;
+
+        let image_kind = if resolved.source_media_type == MEDIA_TYPE_INDEX {
+            "oci-index-child-erofs".to_string()
+        } else {
+            "oci-manifest-erofs".to_string()
+        };
+
+        let resolution_id = format!("res-{}", uuid::Uuid::new_v4());
+        let resolution = ImagePullResolution {
+            resolution_id: resolution_id.clone(),
+            reference: raw_ref.to_string(),
+            source_registry: authority.to_string(),
+            source_repository: parsed.repository.clone(),
+            source_digest: resolved.source_digest.clone(),
+            source_media_type: resolved.source_media_type.clone(),
+            selected_manifest_digest: resolved.manifest_digest().to_string(),
+            config_digest: resolved.config_digest().to_string(),
+            layer_digest: resolved.layer_digest().to_string(),
+            image_kind,
+            platform: format_platform(&resolved.platform),
+            layer_size: resolved.layer_size(),
+            already_present,
+            suggested_repository,
+            suggested_tag,
+            existing_tag_digest,
+        };
+
+        {
+            let mut guard = lock(&self.state);
+            prune_resolutions(&mut guard, now_unix_secs());
+            guard.resolutions.insert(
+                resolution_id.clone(),
+                StoredResolution {
+                    resolution: resolution.clone(),
+                    resolved,
+                    remote_repository: parsed.repository,
+                    client_config,
+                    credential: origin.credential,
+                    created_at: now_unix_secs(),
+                },
+            );
+            guard.resolution_order.push_back(resolution_id);
+        }
+
+        ImagePullResolveResponsePayload {
+            success: true,
+            resolution: Some(resolution),
+            error: None,
+            error_kind: None,
+        }
+    }
+
+    /// `server.image.pull.submit`: submit an idempotent pull for a pinned
+    /// `resolution_id`, verifying CAS `TagExpectation` and downloading/publishing
+    /// into the Server CAS & Catalog.
+    pub async fn submit(
+        self: &Arc<Self>,
+        manager: Arc<ImageManager>,
+        payload: &ImagePullSubmitPayload,
+    ) -> ImagePullSubmitResponsePayload {
+        let request_id = payload.request_id.trim();
+        if request_id.is_empty() {
+            return submit_err(
+                ImagePullErrorKind::InvalidReference,
+                "request_id is required",
+                None,
+            );
+        }
+
+        // 1. Idempotent replay by request_id.
+        {
+            let guard = lock(&self.state);
+            if let Some(op_id) = guard.request_index.get(request_id) {
+                if let Some(op) = guard.operations.get(op_id) {
+                    return ImagePullSubmitResponsePayload {
+                        success: true,
+                        operation_id: Some(op.operation_id.clone()),
+                        operation: Some(op.clone()),
+                        current_tag_digest: None,
+                        error: None,
+                        error_kind: None,
+                    };
+                }
+            }
+        }
+
+        // 2. Validate local repository and tag.
+        let local_repo = payload.local_repository.trim();
+        let local_tag = payload.local_tag.trim();
+        if let Err(e) = nession_erofs::catalog::validate_repository_name(local_repo) {
+            return submit_err(
+                ImagePullErrorKind::InvalidReference,
+                format!("invalid local_repository: {e:#}"),
+                None,
+            );
+        }
+        if let Err(e) = nession_erofs::catalog::tag::validate_tag(local_tag) {
+            return submit_err(
+                ImagePullErrorKind::InvalidReference,
+                format!("invalid local_tag: {e:#}"),
+                None,
+            );
+        }
+
+        // 3. Look up pinned resolution.
+        let stored = {
+            let mut guard = lock(&self.state);
+            prune_resolutions(&mut guard, now_unix_secs());
+            guard.resolutions.get(payload.resolution_id.trim()).cloned()
+        };
+        let Some(stored) = stored else {
+            return submit_err(
+                ImagePullErrorKind::NotFound,
+                "pull resolution not found or expired; resolve the reference again",
+                None,
+            );
+        };
+
+        // 4. Pre-check TagExpectation CAS before starting transfer.
+        let current_tag = manager.tag_current(local_repo, local_tag).await;
+        let expectation = match payload
+            .expected_tag_digest
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(expected) => {
+                if current_tag.as_deref() != Some(expected) {
+                    return submit_err(
+                        ImagePullErrorKind::Conflict,
+                        format!(
+                            "local tag '{local_repo}:{local_tag}' does not match expected digest"
+                        ),
+                        current_tag,
+                    );
+                }
+                TagExpectation::Exact(expected.to_string())
+            }
+            None => {
+                if let Some(existing) = current_tag {
+                    if existing != stored.resolution.selected_manifest_digest {
+                        return submit_err(
+                            ImagePullErrorKind::Conflict,
+                            format!(
+                                "local tag '{local_repo}:{local_tag}' already points to {existing}; confirm replacement with expected_tag_digest"
+                            ),
+                            Some(existing),
+                        );
+                    }
+                    TagExpectation::Exact(existing)
+                } else {
+                    TagExpectation::Absent
+                }
+            }
+        };
+
+        // 5. Create bounded operation record.
+        let operation_id = format!("pull-{}", uuid::Uuid::new_v4());
+        let initial_op = ImagePullOperation {
+            operation_id: operation_id.clone(),
+            request_id: request_id.to_string(),
+            resolution_id: stored.resolution.resolution_id.clone(),
+            reference: stored.resolution.reference.clone(),
+            local_repository: local_repo.to_string(),
+            local_tag: local_tag.to_string(),
+            phase: ImagePullPhase::Downloading,
+            bytes_downloaded: 0,
+            total_bytes: Some(stored.resolution.layer_size),
+            source_digest: stored.resolution.source_digest.clone(),
+            manifest_digest: Some(stored.resolution.selected_manifest_digest.clone()),
+            config_digest: Some(stored.resolution.config_digest.clone()),
+            layer_digest: Some(stored.resolution.layer_digest.clone()),
+            platform: stored.resolution.platform.clone(),
+            already_present: stored.resolution.already_present,
+            updated_at: now_unix_secs(),
+            error: None,
+            error_kind: None,
+        };
+
+        {
+            let mut guard = lock(&self.state);
+            while guard.operation_order.len() >= MAX_OPERATIONS {
+                if let Some(oldest) = guard.operation_order.pop_front() {
+                    if let Some(removed) = guard.operations.remove(&oldest) {
+                        guard.request_index.remove(&removed.request_id);
+                    }
+                }
+            }
+            guard
+                .request_index
+                .insert(request_id.to_string(), operation_id.clone());
+            guard
+                .operations
+                .insert(operation_id.clone(), initial_op.clone());
+            guard.operation_order.push_back(operation_id.clone());
+        }
+
+        // 6. Execute pinned ingest + CAS catalog publication asynchronously.
+        let this = Arc::clone(self);
+        let op_id_task = operation_id.clone();
+        let local_repo_owned = local_repo.to_string();
+        let local_tag_owned = local_tag.to_string();
+        tokio::spawn(async move {
+            this.execute_pull(
+                manager,
+                &op_id_task,
+                stored,
+                local_repo_owned,
+                local_tag_owned,
+                expectation,
+            )
+            .await;
+        });
+
+        ImagePullSubmitResponsePayload {
+            success: true,
+            operation_id: Some(operation_id),
+            operation: Some(initial_op),
+            current_tag_digest: None,
+            error: None,
+            error_kind: None,
+        }
+    }
+
+    /// `server.image.pull.get`: return bounded progress/outcome of an operation.
+    pub fn get(&self, operation_id: &str) -> ImagePullGetResponsePayload {
+        let guard = lock(&self.state);
+        match guard.operations.get(operation_id.trim()) {
+            Some(op) => ImagePullGetResponsePayload {
+                success: true,
+                operation: Some(op.clone()),
+                error: None,
+                error_kind: None,
+            },
+            None => ImagePullGetResponsePayload {
+                success: false,
+                operation: None,
+                error: Some(format!("pull operation '{operation_id}' not found")),
+                error_kind: Some(ImagePullErrorKind::NotFound),
+            },
+        }
+    }
+
+    async fn execute_pull(
+        &self,
+        manager: Arc<ImageManager>,
+        operation_id: &str,
+        stored: StoredResolution,
+        local_repository: String,
+        local_tag: String,
+        expectation: TagExpectation,
+    ) {
+        let cred_provider: Arc<dyn RegistryCredentialProvider> = match stored.credential {
+            Some(cred) => Arc::new(StaticCredentialProvider {
+                credential: Some(cred),
+            }),
+            None => Arc::new(NoCredentials),
+        };
+        let client = match RegistryClient::new(stored.client_config, cred_provider) {
+            Ok(c) => c,
+            Err(error) => {
+                let (kind, msg) = classify_registry_error(&error);
+                self.mark_failed(operation_id, kind, msg);
+                return;
+            }
+        };
+
+        let verified = match ingest_resolved(
+            &client,
+            manager.blob_store(),
+            &stored.remote_repository,
+            &stored.resolved,
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(error) => {
+                let (kind, msg) = classify_registry_error(&error);
+                self.mark_failed(operation_id, kind, msg);
+                return;
+            }
+        };
+
+        self.update_op(operation_id, |op| {
+            op.phase = ImagePullPhase::Publishing;
+            op.bytes_downloaded = stored.resolution.layer_size;
+        });
+
+        let outcome = match publish_verified_image(
+            manager.catalog_connection(),
+            manager.blob_store(),
+            verified,
+            &local_repository,
+            &local_tag,
+            expectation,
+            now_unix_secs(),
+        )
+        .await
+        {
+            Ok(o) => o,
+            Err(error) => {
+                let (kind, msg) = classify_registry_error(&error);
+                self.mark_failed(operation_id, kind, msg);
+                return;
+            }
+        };
+
+        {
+            let mut guard = lock(&self.state);
+            guard.provenance.insert(
+                outcome.manifest_digest.clone(),
+                PullProvenance {
+                    origin_ref: stored.resolution.reference.clone(),
+                    source_digest: outcome.source_digest.clone(),
+                },
+            );
+        }
+
+        self.update_op(operation_id, |op| {
+            op.phase = ImagePullPhase::Ready;
+            op.bytes_downloaded = stored.resolution.layer_size;
+            op.manifest_digest = Some(outcome.manifest_digest);
+            op.config_digest = Some(outcome.config_digest);
+            op.layer_digest = Some(outcome.layer_digest);
+            op.error = None;
+            op.error_kind = None;
+        });
+    }
+
+    fn update_op(&self, operation_id: &str, f: impl FnOnce(&mut ImagePullOperation)) {
+        let mut guard = lock(&self.state);
+        if let Some(op) = guard.operations.get_mut(operation_id) {
+            f(op);
+            op.updated_at = now_unix_secs();
+        }
+    }
+
+    fn mark_failed(&self, operation_id: &str, kind: ImagePullErrorKind, msg: String) {
+        self.update_op(operation_id, |op| {
+            // If publication already committed Ready, never roll back or overwrite Ready.
+            if op.phase == ImagePullPhase::Ready {
+                return;
+            }
+            op.phase = ImagePullPhase::Failed;
+            op.error = Some(msg);
+            op.error_kind = Some(kind);
+        });
+    }
+}
+
+fn parse_platform(raw: &str) -> Result<Platform, String> {
+    let trimmed = raw.trim();
+    let parts: Vec<&str> = trimmed.split('/').collect();
+    let (os, arch, variant) = match parts.as_slice() {
+        [os, arch] if !os.is_empty() && !arch.is_empty() => (*os, *arch, None),
+        [os, arch, variant] if !os.is_empty() && !arch.is_empty() && !variant.is_empty() => {
+            (*os, *arch, Some((*variant).to_string()))
+        }
+        _ => {
+            return Err(format!(
+                "invalid platform '{trimmed}': expected `linux/<arch>` (e.g. `linux/amd64`, `linux/arm64`)"
+            ));
+        }
+    };
+    let os_features = if os == "linux" {
+        Some(vec!["erofs".to_string()])
+    } else {
+        None
+    };
+    Ok(Platform {
+        os: os.to_string(),
+        architecture: arch.to_string(),
+        variant,
+        os_version: None,
+        os_features,
+        features: None,
+        extra: Default::default(),
+    })
+}
+
+fn format_platform(p: &Platform) -> String {
+    match &p.variant {
+        Some(v) => format!("{}/{}/{}", p.os, p.architecture, v),
+        None => format!("{}/{}", p.os, p.architecture),
+    }
+}
+
+fn classify_registry_error(error: &RegistryError) -> (ImagePullErrorKind, String) {
+    let kind = match error {
+        RegistryError::InvalidReference(_) | RegistryError::InvalidEndpoint(_) => {
+            ImagePullErrorKind::InvalidReference
+        }
+        RegistryError::UnsupportedPlatform(_) => ImagePullErrorKind::UnsupportedPlatform,
+        RegistryError::MalformedManifest(_)
+        | RegistryError::MalformedConfig(_)
+        | RegistryError::MalformedIndex(_)
+        | RegistryError::MediaTypeMismatch { .. } => ImagePullErrorKind::UnsupportedFormat,
+        RegistryError::ImportDenied(_) | RegistryError::AuthHostRefused(_) => {
+            ImagePullErrorKind::OriginDenied
+        }
+        RegistryError::Unauthorized(_)
+        | RegistryError::Forbidden(_)
+        | RegistryError::AuthChallenge(_)
+        | RegistryError::AuthDenied(_) => ImagePullErrorKind::Unauthorized,
+        RegistryError::NotFound(_) => ImagePullErrorKind::NotFound,
+        RegistryError::DigestMismatch { .. } | RegistryError::SizeMismatch { .. } => {
+            ImagePullErrorKind::DigestMismatch
+        }
+        RegistryError::Local(msg) if msg.to_ascii_lowercase().contains("conflict") => {
+            ImagePullErrorKind::Conflict
+        }
+        RegistryError::Transport { .. }
+        | RegistryError::TransferInterrupted(_)
+        | RegistryError::RedirectRefused { .. }
+        | RegistryError::TooManyRedirects(_)
+        | RegistryError::ResponseTooLarge { .. }
+        | RegistryError::MalformedResponse(_) => ImagePullErrorKind::Unavailable,
+        _ => ImagePullErrorKind::Failed,
+    };
+    // RegistryError never carries secrets/tokens; surface its safe display.
+    (kind, error.to_string())
+}
+
+fn resolve_err(
+    kind: ImagePullErrorKind,
+    msg: impl Into<String>,
+) -> ImagePullResolveResponsePayload {
+    ImagePullResolveResponsePayload {
+        success: false,
+        resolution: None,
+        error: Some(msg.into()),
+        error_kind: Some(kind),
+    }
+}
+
+fn submit_err(
+    kind: ImagePullErrorKind,
+    msg: impl Into<String>,
+    current_tag_digest: Option<String>,
+) -> ImagePullSubmitResponsePayload {
+    ImagePullSubmitResponsePayload {
+        success: false,
+        operation_id: None,
+        operation: None,
+        current_tag_digest,
+        error: Some(msg.into()),
+        error_kind: Some(kind),
+    }
+}
+
+fn prune_resolutions(state: &mut PullState, now: i64) {
+    while let Some(front) = state.resolution_order.front() {
+        let expired = state
+            .resolutions
+            .get(front)
+            .map(|r| now.saturating_sub(r.created_at) > RESOLUTION_TTL_SECS)
+            .unwrap_or(true);
+        if expired || state.resolution_order.len() >= MAX_RESOLUTIONS {
+            if let Some(id) = state.resolution_order.pop_front() {
+                state.resolutions.remove(&id);
+            }
+        } else {
+            break;
+        }
+    }
+}
+
+fn now_unix_secs() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn empty_origin_policy_fails_closed_before_network() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(
+            crate::db::Database::new(dir.path().join("server.db").to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let manager = ImageManager::unavailable(db, dir.path().join("blobs")).unwrap();
+        let pull = ImagePullManager::new(RegistryOriginPolicy::empty());
+        let res = pull
+            .resolve(
+                &manager,
+                &ImagePullResolvePayload {
+                    reference: "ghcr.io/bestnathan/nession-toolchain:gh-2.105.0".to_string(),
+                    platform: "linux/amd64".to_string(),
+                    credential_ref: None,
+                    local_repository: None,
+                    local_tag: None,
+                },
+            )
+            .await;
+        assert!(!res.success);
+        assert_eq!(res.error_kind, Some(ImagePullErrorKind::OriginDenied));
+    }
+
+    #[tokio::test]
+    async fn resolve_rejects_url_scheme_userinfo_and_non_linux_platform() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Arc::new(
+            crate::db::Database::new(dir.path().join("server.db").to_str().unwrap())
+                .await
+                .unwrap(),
+        );
+        let manager = ImageManager::unavailable(db, dir.path().join("blobs")).unwrap();
+        let pull = ImagePullManager::new(RegistryOriginPolicy::empty());
+
+        let scheme_res = pull
+            .resolve(
+                &manager,
+                &ImagePullResolvePayload {
+                    reference: "https://ghcr.io/bestnathan/tool:v1".to_string(),
+                    platform: "linux/amd64".to_string(),
+                    credential_ref: None,
+                    local_repository: None,
+                    local_tag: None,
+                },
+            )
+            .await;
+        assert!(!scheme_res.success);
+        assert_eq!(
+            scheme_res.error_kind,
+            Some(ImagePullErrorKind::InvalidReference)
+        );
+
+        let darwin_res = pull
+            .resolve(
+                &manager,
+                &ImagePullResolvePayload {
+                    reference: "ghcr.io/bestnathan/tool:v1".to_string(),
+                    platform: "darwin/arm64".to_string(),
+                    credential_ref: None,
+                    local_repository: None,
+                    local_tag: None,
+                },
+            )
+            .await;
+        assert!(!darwin_res.success);
+        assert_eq!(
+            darwin_res.error_kind,
+            Some(ImagePullErrorKind::UnsupportedPlatform)
+        );
+    }
+
+    #[test]
+    fn get_unknown_operation_returns_not_found() {
+        let pull = ImagePullManager::new(RegistryOriginPolicy::empty());
+        let res = pull.get("pull-nonexistent");
+        assert!(!res.success);
+        assert_eq!(res.error_kind, Some(ImagePullErrorKind::NotFound));
+    }
+}

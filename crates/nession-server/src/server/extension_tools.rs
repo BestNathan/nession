@@ -1472,6 +1472,7 @@ mod tests {
                 protocol_manifest: Some(ProtocolManifest {
                     provider: agent_id.to_string(),
                     protocols: BTreeMap::new(),
+                    p2p_preparation_safe: None,
                     software_version: None,
                 }),
                 agent_token: None,

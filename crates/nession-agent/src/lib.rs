@@ -6,10 +6,14 @@
 //! - Sends periodic heartbeats with session metrics
 //! - Watches for tmux session changes and syncs them to the server
 
+pub mod agy_session_context;
 pub mod claude_binding;
 pub mod claude_control;
 pub mod claude_session_context;
 pub mod claude_workspace_trust;
+#[cfg(unix)]
+mod codex_session_host;
+pub mod coding_agent;
 pub mod config;
 pub mod connection;
 pub mod env;
@@ -36,6 +40,7 @@ pub mod server;
 pub mod session;
 pub mod session_created;
 pub mod session_env;
+pub mod session_image_mounts;
 pub mod stream;
 pub mod sync;
 pub mod tmux;

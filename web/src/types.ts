@@ -171,6 +171,7 @@ export interface AttachInfo {
   session_name?: string;
   // For P2P mode:
   agent_address?: string; // Legacy single URL (first/tunnel-preferred address)
+  p2p_preparation_safe?: boolean;
   /**
    * The resolved target Agent's durable token (#3440).
    *
