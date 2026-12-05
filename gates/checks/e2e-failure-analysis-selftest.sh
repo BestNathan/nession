@@ -23,6 +23,7 @@ GATE_INPUTS=(
   'scripts/e2e-failure-replay-consume.mjs'
   'scripts/e2e-failure-incident.mjs'
   'scripts/e2e-failure-replay.mjs'
+  'scripts/e2e-failure-replay-profile.mjs'
   'scripts/e2e-failure-analysis-run-inventory.mjs'
   'scripts/e2e-regression-policy.mjs'
   'scripts/issue-contract.mjs'

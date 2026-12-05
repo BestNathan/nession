@@ -352,18 +352,51 @@ function validateSelectedReplay(r,s) {
     !POSITIVE(r.run_id)||!POSITIVE(r.run_attempt)||!POSITIVE(r.artifact_id)||
     !/^sha256:[a-f0-9]{64}$/.test(r.artifact_digest??'')||
     !Number.isFinite(Date.parse(r.completed_at??''))||
-    !['reproduced-at-target','not-comparable','unverified'].includes(r.relevance)||
+    !['reproduced-at-target','not-reproduced-at-target','not-comparable','unverified'].includes(r.relevance)||
     !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(r.test_id??'')||
     !POSITIVE(r.source?.run_id)||!POSITIVE(r.source?.run_attempt)||
     !HEX40.test(r.source?.target_sha??'')||
     !/^sha256:[a-f0-9]{64}$/.test(r.source?.artifact_digest??''))fail('invalid selected replay receipt');
+  const x=r.execution_profile;
+  if(x&&(!HEX64.test(x.profile_digest??'')||!HEX64.test(x.case_set_digest??'')||!['Pass','Fail'].includes(x.outcome)))fail('invalid comparable execution profile');
+  const proof=r.historical_comparison;
+  if(r.relevance==='not-reproduced-at-target'){
+    if(x?.outcome!=='Pass'||!proof||!POSITIVE(proof.run_id)||!POSITIVE(proof.run_attempt)||
+       !HEX40.test(proof.target_sha??'')||proof.target_sha===r.target_sha||
+       !/^sha256:[a-f0-9]{64}$/.test(proof.artifact_digest??'')||
+       proof.profile_digest!==x.profile_digest||proof.case_set_digest!==x.case_set_digest)fail('invalid comparable Pass evidence');
+  }else if(proof!==undefined)fail('unexpected historical comparison');
 }
+// Only the trusted replay receipt consumer can supply execution profiles.
+// Comparable Pass is a derived Store projection referencing an earlier
+// authenticated matching failure. A v1 or changed-profile Pass stays unknown.
+function projectComparablePass(prior,r) {
+  const x=r.execution_profile,y=prior?.execution_profile;
+  if(r.relevance!=='not-comparable'||x?.outcome!=='Pass'||!y||
+     x.profile_digest!==y.profile_digest||x.case_set_digest!==y.case_set_digest||
+     prior.epoch!==r.epoch||prior.fingerprint!==r.fingerprint||
+     JSON.stringify(prior.source)!==JSON.stringify(r.source)||
+     Date.parse(prior.completed_at)>=Date.parse(r.completed_at))return r;
+  const old=prior.relevance==='reproduced-at-target'&&y.outcome==='Fail'?
+    {run_id:prior.run_id,run_attempt:prior.run_attempt,target_sha:prior.target_sha,
+      artifact_digest:prior.artifact_digest,profile_digest:y.profile_digest,case_set_digest:y.case_set_digest}:
+    prior.relevance==='not-reproduced-at-target'?prior.historical_comparison:null;
+  if(!old||old.target_sha===r.target_sha)return r;
+  return {...r,relevance:'not-reproduced-at-target',historical_comparison:old};
+}
+function rawSelectedReplay(r) {
+  if(r?.relevance!=='not-reproduced-at-target')return r;
+  const {historical_comparison,...raw}=r;
+  return {...raw,relevance:'not-comparable'};
+}
+
 export function recordSelectedFailureReplay(root,receipt,{expectedVersion}={}) {
   const fp=receipt?.fingerprint,digest=keyFor(fp),p=paths(digest,0,0);
   const current=readCurrent(root,p,digest),state=current.state;
   if(!state||state.epoch!==receipt.epoch)fail('selected replay epoch changed');
   validateSelectedReplay(receipt,state);
-  if(state.selected_replay&&JSON.stringify(state.selected_replay)===JSON.stringify(receipt))return {replayed:true,version:current.version,state};
+  if(receipt.relevance==='not-reproduced-at-target'||receipt.historical_comparison!==undefined)fail('comparable Pass must be derived from durable evidence');
+  if(state.selected_replay&&JSON.stringify(rawSelectedReplay(state.selected_replay))===JSON.stringify(receipt))return {replayed:true,version:current.version,state};
   if(current.version!==expectedVersion)fail('stale selected replay CAS version');
   const source=state.latest_observation;
   if(source?.run_id!==receipt.source.run_id||source?.run_attempt!==receipt.source.run_attempt||
@@ -374,9 +407,20 @@ export function recordSelectedFailureReplay(root,receipt,{expectedVersion}={}) {
   const prior=state.selected_replay;
   if(prior&&Date.parse(prior.completed_at)>Date.parse(receipt.completed_at))return {replayed:true,version:current.version,state};
   if(prior&&prior.run_id===receipt.run_id&&prior.run_attempt===receipt.run_attempt)fail('conflicting selected replay receipt');
-  const next={...state,version:current.version+1,selected_replay:receipt};
+  const projected=projectComparablePass(prior,receipt);
+  validateSelectedReplay(projected,state);
+  const next={...state,version:current.version+1,selected_replay:projected};
   writeState(root,p,current.version,next);
   return {replayed:false,version:next.version,state:next};
+}
+export function currentSelectedReplayRelevance(root,fp,sha) {
+  const state=readFailureAdmission(root,fp).state,r=state?.selected_replay;
+  if(!r||r.epoch!==state.epoch||r.target_sha!==sha||
+     state.latest_observation?.run_id!==r.source.run_id||
+     state.latest_observation?.run_attempt!==r.source.run_attempt||
+     state.latest_observation?.target_sha!==r.source.target_sha)return 'unverified';
+  return r.relevance==='reproduced-at-target'?'reproduced-current':
+    r.relevance==='not-reproduced-at-target'?'not-reproduced-current':r.relevance;
 }
 export function currentSelectedFailureReplay(root,fp,sha) {
   const state=readFailureAdmission(root,fp).state,r=state?.selected_replay;

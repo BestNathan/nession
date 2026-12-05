@@ -9,7 +9,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 
 import {
-  readFailureAdmission, readFailureObservation, findCurrentFailureObservation, currentSelectedFailureReplay, recordE2EFailureObservation,
+  readFailureAdmission, readFailureObservation, findCurrentFailureObservation, currentSelectedFailureReplay, currentSelectedReplayRelevance, recordE2EFailureObservation,
   recordFailureAnalysisLinked, recordFailureDispatchCommitted, recordFailurePublicationDeferred, recordFailurePublicationIntent, cancelFailurePublicationBeforePost,
 } from './lib/agent/orchestration/e2e-failure-ledger.mjs';
 import { buildAnalysisRequest } from './lib/agent/orchestration/e2e-failure-dispatch.mjs';
@@ -51,7 +51,10 @@ export function plan({ store, fingerprint, analysisRun, diagnosis, issues, curre
     completed_at: request.source.completed_at, artifact_digest: observation.artifact.digest,
   } : (currentSelectedFailureReplay(store, fingerprint, currentSha) ?? findCurrentFailureObservation(store, fingerprint, currentSha));
   if ((!existing || existingState === 'closed') && !currentFailure) {
-    return { action: 'DEFER_REPLAY', reason: 'historical observation needs comparable current E2E evidence',
+    const relevance=currentSelectedReplayRelevance(store,fingerprint,currentSha);
+    return { action: 'DEFER_REPLAY', reason: relevance==='not-reproduced-current'?
+      'comparable selected replay did not reproduce historical failure; no CREATE or REOPEN':
+      'historical observation needs comparable current E2E evidence',current_relevance:relevance,
       fingerprint, analysis_id: bound.analysis_id, state_version: admission.version,
       source_sha: sourceSha, current_sha: currentSha, issue_number: existing?.number ?? null };
   }

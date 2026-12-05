@@ -9,14 +9,15 @@ import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
 import {planReplay,resultReplay} from './e2e-failure-replay.mjs';
+import {makeProfile,validateProfile,caseSetDigest} from './e2e-failure-replay-profile.mjs';
 import {fingerprint} from './e2e-failure-admission.mjs';
-import {recordE2EFailureObservation,currentSelectedFailureReplay} from './lib/agent/orchestration/e2e-failure-ledger.mjs';
+import {recordE2EFailureObservation,currentSelectedFailureReplay,currentSelectedReplayRelevance} from './lib/agent/orchestration/e2e-failure-ledger.mjs';
 import {readFailureAdmission,recordSelectedFailureReplay} from './lib/agent/orchestration/e2e-failure-ledger.mjs';
 const REPO='BestNathan/nession',WF='.github/workflows/e2e-failure-replay.yml',SHA=/^[a-f0-9]{40}$/,FP=/^e2e1:[a-f0-9]{64}$/;
 const positive=n=>Number.isSafeInteger(n)&&n>0;
 const sha=b=>createHash('sha256').update(b).digest('hex');
 function fail(m){throw Error('selected replay intake: '+m);}
-export function authenticate({run,workflow,jobs,artifact,archiveDigest,plan,report,assertions}) {
+export function authenticate({run,workflow,jobs,artifact,archiveDigest,plan,report,assertions,profile=null}) {
   if(run?.repository?.full_name!==REPO||run?.head_repository?.full_name!==REPO||run?.path!==WF||
      run.head_branch!=='main'||!['push','schedule','workflow_dispatch'].includes(run.event)||
      (run.event==='workflow_dispatch'&&run.actor?.login!=='BestNathan')||
@@ -40,12 +41,22 @@ export function authenticate({run,workflow,jobs,artifact,archiveDigest,plan,repo
      plan.rows.some(x=>!FP.test(x.fingerprint??'')))fail('invalid selected replay plan');
   const result=resultReplay({plan,report,assertions,runId:run.id,attempt:run.run_attempt,observedMainSha:run.head_sha});
   if(result.report_error||!result.rows.some(x=>x.selected&&x.selected_result))fail('missing complete execution evidence');
-  return result.rows.filter(x=>x.selected&&x.selected_result).map(x=>({
+  let profileDigest=null;
+  if(profile!==null){
+    if(step('Capture comparable replay execution profile').length!==1||
+       step('Capture comparable replay execution profile')[0].conclusion!=='success')fail('missing trusted profile capture step');
+    profileDigest=validateProfile(profile,{run,plan});
+  }
+  return result.rows.filter(x=>x.selected&&x.selected_result).map(x=>{
+    const cases=profileDigest?caseSetDigest(report,x.test_id,x.selected_result):null;
+    return {
     fingerprint:x.fingerprint,epoch:x.epoch,test_id:x.test_id,source:x.source,target_sha:run.head_sha,
     plan_digest:plan.plan_digest,run_id:run.id,run_attempt:run.run_attempt,completed_at:run.updated_at,
     artifact_id:artifact.id,artifact_digest:artifact.digest,
     relevance:x.current_relevance==='reproduced-current'?'reproduced-at-target':x.current_relevance,
-  }));
+    ...(cases?{execution_profile:{profile_digest:profileDigest,case_set_digest:cases,outcome:x.selected_result.result}}:{})
+    };
+  });
 }
 function gh(args,maxBuffer=16*1024*1024){return execFileSync('gh',args,{maxBuffer,timeout:120000,stdio:['ignore','pipe','pipe']});}
 function api(ep){return JSON.parse(gh(['api','repos/'+REPO+'/'+ep]));}
@@ -68,11 +79,12 @@ function consume(store,runId,attempt){
     const zip=path.join(dir,'artifact.zip'),bytes=gh(['api','repos/'+REPO+'/actions/artifacts/'+artifact.id+'/zip'],128*1024*1024);
     fs.writeFileSync(zip,bytes,{flag:'wx'});
     const names=execFileSync('unzip',['-Z1',zip],{encoding:'utf8',maxBuffer:4*1024*1024,timeout:30000}).trim().split('\n');
-    const json=name=>{const matches=names.filter(x=>x.split('/').at(-1)===name);
+    const json=(name,optional=false)=>{const matches=names.filter(x=>x.split('/').at(-1)===name);
+      if(optional&&!matches.length)return null;
       if(matches.length!==1||matches[0].startsWith('/')||matches[0].split('/').includes('..')||!/^[a-zA-Z0-9_./-]+$/.test(matches[0]))fail('ambiguous or unsafe evidence entry');
       return boundedJson(zip,matches[0]);};
     const receipts=authenticate({run,workflow,jobs,artifact,archiveDigest:sha(bytes),
-      plan:json('replay-plan.json'),report:json('replay-report.json'),assertions:json('replay-assertions.json')});
+      plan:json('replay-plan.json'),report:json('replay-report.json'),assertions:json('replay-assertions.json'),profile:json('replay-profile.json',true)});
     let changed=0;
     for(const r of receipts){
       const state=readFailureAdmission(store,r.fingerprint);
@@ -119,6 +131,44 @@ function selfTest(){
     const passed=structuredClone(report);passed.suites[0].specs[0].tests[0]={status:'expected',results:[{retry:0,status:'passed'}]};
     const pass=authenticate({...input,plan,report:passed,assertions:{...assertions,tests:[{...assertions.tests[0],status:'passed'}]}})[0];
     assert.equal(pass.relevance,'not-comparable');
+    // Positive and negative fixtures execute the actual authenticated intake
+    // and immutable Store transition; v1 receipts cannot manufacture profiles.
+    const profiledSteps=[...steps,{name:'Capture comparable replay execution profile',status:'completed',conclusion:'success'}];
+    const profiledReport=structuredClone(report);
+    Object.assign(profiledReport.suites[0].specs[0].tests[0],{projectName:'chromium',expectedStatus:'passed'});
+    const profiledPassed=structuredClone(passed);
+    Object.assign(profiledPassed.suites[0].specs[0].tests[0],{projectName:'chromium',expectedStatus:'passed'});
+    const passAssertions={...assertions,tests:[{...assertions.tests[0],status:'passed'}]};
+    function nextReceipt(id,target,report,assertions,changedRuntime=false){
+      const nextPlan=planReplay({states:[state],readObservation:()=>obs,registry:[{id:'fixture-visual-app'}],targetSha:target,storeSha:'e'.repeat(40)});
+      const nextRun={...run,id,head_sha:target,updated_at:'2026-12-05T0'+id+':00:00Z'};
+      const nextProfile=makeProfile({targetSha:target,runId:id,attempt:1,plan:nextPlan,
+        contractDigest:'a'.repeat(64),runtimeDigest:(changedRuntime?'f':'b').repeat(64)});
+      const data={...input,run:nextRun,jobs:{total_count:1,jobs:[{...input.jobs.jobs[0],run_id:id,head_sha:target,steps:profiledSteps}]},
+        artifact:{...input.artifact,id:id+10,name:'selected-failure-replay-'+id+'-1',workflow_run:{id,head_sha:target}},
+        plan:nextPlan,report,assertions,profile:nextProfile};
+      const out=authenticate(data)[0];
+      assert.throws(()=>authenticate({...data,profile:{...nextProfile,runtime_digest:'f'.repeat(64),profile_digest:'0'.repeat(64)}}),/digest/);
+      return out;
+    }
+    const failed=nextReceipt(2,'d'.repeat(40),profiledReport,assertions);
+    assert.equal(failed.relevance,'reproduced-at-target');
+    assert.equal(failed.execution_profile.outcome,'Fail');
+    let ver=readFailureAdmission(root,fp).version;
+    recordSelectedFailureReplay(root,failed,{expectedVersion:ver});
+    const good=nextReceipt(3,'e'.repeat(40),profiledPassed,passAssertions);
+    assert.equal(good.relevance,'not-comparable');
+    ver=readFailureAdmission(root,fp).version;
+    assert.equal(recordSelectedFailureReplay(root,good,{expectedVersion:ver}).state.selected_replay.relevance,'not-reproduced-at-target');
+    assert.equal(currentSelectedReplayRelevance(root,fp,'e'.repeat(40)),'not-reproduced-current');
+    assert.equal(currentSelectedReplayRelevance(root,fp,'f'.repeat(40)),'unverified');
+    assert.equal(currentSelectedFailureReplay(root,fp,'e'.repeat(40)),null);
+    assert.equal(recordSelectedFailureReplay(root,good,{expectedVersion:ver}).replayed,true);
+    const changed=nextReceipt(4,'f'.repeat(40),profiledPassed,passAssertions,true);
+    assert.equal(recordSelectedFailureReplay(root,changed,{expectedVersion:readFailureAdmission(root,fp).version}).state.selected_replay.relevance,'not-comparable');
+    const altered=structuredClone(profiledPassed);
+    altered.suites[0].specs[0].tests[0].projectName='other';
+    assert.notEqual(caseSetDigest(altered,'fixture-visual-app',{result:'Pass',discovered:1,passed:1,failed:0,skipped:0,flaky:0,assertions:1}),good.execution_profile.case_set_digest);
   }finally{fs.rmSync(root,{recursive:true,force:true});}
   console.log('selected replay intake provenance, exact-target reuse, CAS and non-comparable Pass fixtures passed');
 }
