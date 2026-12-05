@@ -1001,15 +1001,15 @@ jobs:
         run: python3 -B scripts/agent-plugins/release.py readback "$SOURCE" "$VERSION"
       - name: Verify current branch and tag protections
         env:
-          PLUGIN_RULESET_READ_TOKEN: ${{ secrets.PLUGIN_RULESET_READ_TOKEN }}
-          PLUGIN_PUBLISHER_APP_ID: ${{ vars.PLUGIN_PUBLISHER_APP_ID }}
-        run: python3 -B scripts/agent-plugins/publisher_policy.py
-      - name: Mint dedicated contents writer
+          PUBLISHER_APP_ID: ${{ vars.PUBLISHER_APP_ID }}
+          PLUGIN_RULESET_POLICY_DIGEST: ${{ vars.PLUGIN_RULESET_POLICY_DIGEST }}
+        run: python3 -B scripts/agent-plugins/publisher_policy.py verify
+      - name: Mint a Contents-only token from the existing Publisher App
         id: writer
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         with:
-          app-id: ${{ vars.PLUGIN_PUBLISHER_APP_ID }}
-          private-key: ${{ secrets.PLUGIN_PUBLISHER_APP_PRIVATE_KEY }}
+          app-id: ${{ vars.PUBLISHER_APP_ID }}
+          private-key: ${{ secrets.PUBLISHER_APP_PRIVATE_KEY }}
           owner: BestNathan
           repositories: nession
           permission-contents: write
