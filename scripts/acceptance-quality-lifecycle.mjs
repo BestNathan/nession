@@ -1,70 +1,66 @@
-// The SC-08 verdict requires actual hosted registry transitions and ordinary
-// Quality readback. The protected-main manifest supplies only GitHub locators.
+// SC-08 verifies the actual protected registry cutover and its ordinary Quality run.
 import assert from 'node:assert/strict';
-import {readActivationHealth,readRegistryBootstrapPublication,readRegistryPolicyHealth} from './ci/quality-plan-review.mjs';
-import {SOURCE_BINDINGS} from './evidence/bindings.mjs';
+import {readRegistryBootstrapPublication,readRegistryBootstrapHealth} from './ci/quality-plan-review.mjs';
 import {extractSection,parseAcceptanceReport} from './requirement-acceptance.mjs';
 
 const repo='BestNathan/nession';
 const sha=/^[a-f0-9]{40}$/;
-const operations=['recover','rollback'];
-const reviewedActivation=SOURCE_BINDINGS.find(binding=>binding.id==='quality-activation-4936').observation;
 
-export async function readQualityLifecycle(target,get,readHealth=readRegistryPolicyHealth,
-  readActivation=readActivationHealth,readBootstrap=readRegistryBootstrapPublication) {
+export async function readQualityLifecycle(target,get,readAdmission=readRegistryBootstrapHealth,
+  readBootstrap=readRegistryBootstrapPublication) {
   assert.match(target,sha,'missing protected main Acceptance source');
   const api=resource=>get('/repos/'+repo+'/'+resource);
-  const lineage=await api('compare/'+target+'...main?per_page=1');
+  const [lineage,file,main]=await Promise.all([
+    api('compare/'+target+'...main?per_page=1'),
+    api('contents/gates/quality-policy-lifecycle-evidence.json?ref='+target),
+    api('branches/main'),
+  ]);
   assert.equal(lineage.merge_base_commit?.sha,target,'Acceptance source is outside protected main');
-  const file=await api('contents/gates/quality-policy-lifecycle-evidence.json?ref='+target);
   assert.equal(file.type,'file');
   assert.equal(file.encoding,'base64');
   assert.ok(file.size>0 && file.size<=32768,'invalid lifecycle locator manifest size');
   const manifest=JSON.parse(Buffer.from(file.content,'base64').toString('utf8'));
+  const fields=['bootstrap','issue','schemaVersion'];
+  if (Object.hasOwn(manifest,'admission')) fields.unshift('admission');
+  assert.deepEqual(Object.keys(manifest).sort(),fields);
   assert.equal(manifest.issue,4921);
-  assert.equal(manifest.schemaVersion,1);
-  assert.deepEqual(manifest.observations.map(({publication})=>publication.expected.operation),operations);
-  assert.ok(manifest.bootstrap,'missing authenticated registry bootstrap locator');
-  const [activation,bootstrap,verified,main]=await Promise.all([
-    readActivation(reviewedActivation,get),
-    readBootstrap(manifest.bootstrap,get),
-    Promise.all(manifest.observations.map(locator=>readHealth(locator,get))),
-    api('branches/main'),
-  ]);
-  assert.equal(activation.activePolicy,reviewedActivation.activation,'activation source differs from reviewed merge');
+  assert.equal(manifest.schemaVersion,2);
   assert.equal(main.protected,true,'main Quality contexts are unprotected');
   for (const context of ['rust-check','web-check','nession/convergence-qualification']) {
     assert.ok(main.protection?.required_status_checks?.checks?.some(check=>check.context===context&&check.app_id===15368),
       'missing required GitHub Actions context '+context);
   }
-  const [activated,bootstrapSource]=await Promise.all([
-    api('compare/'+activation.activePolicy+'...'+target+'?per_page=1'),
+  assert.match(manifest.bootstrap?.runId,/^[1-9]\d*$/,'missing bootstrap publication run');
+  const [bootstrap,approvals]=await Promise.all([
+    readBootstrap(manifest.bootstrap,get),
+    api('actions/runs/'+manifest.bootstrap.runId+'/approvals'),
+  ]);
+  assert.deepEqual(approvals,[],'registry bootstrap required human approval');
+  let admission=manifest.admission;
+  if (!Object.hasOwn(manifest,'admission')) {
+    const runs=await api('actions/workflows/ci-quality.yml/runs?branch=main&event=push&head_sha='+target+'&per_page=2');
+    assert.equal(runs.total_count,1,'expected a unique ordinary Quality run for the acceptance source');
+    assert.equal(runs.workflow_runs?.length,1,'incomplete ordinary Quality run inventory');
+    const [run]=runs.workflow_runs;
+    assert.equal(run.head_sha,target,'ordinary Quality run belongs to a different acceptance source');
+    assert.equal(run.event,'push');
+    assert.equal(run.head_branch,'main');
+    assert.ok(Number.isSafeInteger(run.id) && run.id>0,'invalid ordinary Quality run ID');
+    admission={head:target,runId:String(run.id)};
+  }
+  const {head,health}=await readAdmission(admission,bootstrap,get);
+  const [bootstrapSource,admissionSource]=await Promise.all([
     api('compare/'+bootstrap.policy.revision+'...'+target+'?per_page=1'),
+    api('compare/'+head+'...'+target+'?per_page=1'),
   ]);
   assert.equal(bootstrapSource.merge_base_commit?.sha,bootstrap.policy.revision,
     'registry bootstrap Quality source is outside accepted main history');
-  assert.equal(activated.merge_base_commit?.sha,activation.activePolicy,'reviewed activation is outside accepted main history');
-  for (const [index,{publication,head,health}] of verified.entries()) {
-    assert.equal(publication.operation,operations[index]);
-    const source=await api('compare/'+head+'...'+target+'?per_page=1');
-    assert.equal(source.merge_base_commit?.sha,head,'health observation is outside the accepted main history');
-    assert.equal(health.selected,health.executed,'incomplete ordinary Quality evidence');
-    if (index===0) {
-      const initial=await api('compare/'+bootstrap.bootstrap+'...'+publication.commit+'?per_page=1');
-      assert.equal(initial.merge_base_commit?.sha,bootstrap.bootstrap,
-        'registry recovery is outside the authenticated bootstrap history');
-      continue;
-    }
-    const earlier=verified[index-1].publication;
-    assert.ok(Date.parse(earlier.publishedAt)<Date.parse(publication.publishedAt),
-      'registry transitions are out of chronological order');
-    const registry=await api('compare/'+earlier.commit+'...'+publication.commit+'?per_page=1');
-    assert.equal(registry.merge_base_commit?.sha,earlier.commit,'transitions are from different registry histories');
-  }
+  assert.equal(admissionSource.merge_base_commit?.sha,head,'health observation is outside the accepted main history');
+  assert.equal(health.registry.commit,bootstrap.bootstrap,'ordinary Quality pinned a different registry commit');
+  assert.equal(health.selected,health.executed,'incomplete ordinary Quality evidence');
   return [
-    {operation:'activate',health:activation.health,review:activation.review,commit:activation.activePolicy},
     {operation:'bootstrap',health:bootstrap.health,publication:{...bootstrap,commit:bootstrap.bootstrap}},
-    ...verified.map(({publication,health})=>({operation:publication.operation,publication,health})),
+    {operation:'registry-admission',health,commit:bootstrap.bootstrap},
   ];
 }
 
@@ -74,11 +70,10 @@ export async function qualifyQualityLifecycleResult(result,read) {
   let evaluation;
   try {
     const proof=await read(result.target_ref);
-    evaluation={result:'Pass',summary:'Hosted transitions and ordinary Quality were authenticated.',
-      evidence:proof.map(({operation,publication,review,commit,health})=>({type:'workflow',
+    evaluation={result:'Pass',summary:'Direct registry publication and ordinary Quality admission were authenticated.',
+      evidence:proof.map(({operation,publication,commit,health})=>({type:'workflow',
         value:(publication ? operation+' publication run '+publication.run+'/'+publication.attempt+' at '+publication.commit
-          : 'activation review run '+review.run+'/'+review.attempt+' and protected merge '+commit)+
-          ', ordinary Quality run '+health.run+'/'+health.attempt}))};
+          : operation+' pinned '+commit)+', ordinary Quality run '+health.run+'/'+health.attempt}))};
   } catch (error) {
     const detail=error.message.replace(/\s+/g,' ').slice(0,220);
     evaluation={result:'Pending',summary:'Authenticated hosted lifecycle evidence is incomplete. '+detail,evidence:[]};

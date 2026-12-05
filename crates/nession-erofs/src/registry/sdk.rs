@@ -168,27 +168,62 @@ impl VerifiedImage {
     }
 }
 
-/// Pull one platform-specific image into a caller-provided CAS, with no catalog
-/// publication. This is the host-independent SDK entry point.
+/// Metadata resolved and validated from an OCI Distribution registry before
+/// downloading the EROFS layer blob.
 ///
-/// Ordering: validate the remote repository and requested linux/erofs platform;
-/// ask the source-policy authorizer before any network access; resolve the
-/// tag/digest and select the exact Index child; verify Config against the
-/// Manifest and platform; ingest the verified Manifest/Config/EROFS closure into
-/// the store. A warm cache that already holds a verified object is not copied
-/// again. Any failure leaves at most verified unreachable CAS bytes; no partial
-/// or mismatched object is ever published Ready.
+/// Captures the immutable remote Index/Manifest digest, exact selected child
+/// Manifest and Config bytes, validated raw EROFS layer descriptor, and
+/// platform so a subsequent transfer/retry is pinned by digest without
+/// re-resolving a mutable tag.
+#[derive(Debug, Clone)]
+pub struct ResolvedRegistryImage {
+    /// The digest the remote tag (or digest reference) resolved to.
+    pub source_digest: String,
+    /// The media type of the resolved remote object.
+    pub source_media_type: String,
+    /// Exact source Manifest bytes.
+    pub manifest: RawDocument,
+    /// Exact source Config bytes.
+    pub config: RawDocument,
+    /// The validated raw EROFS layer descriptor.
+    pub layer: Descriptor,
+    /// The exact platform the Config declares.
+    pub platform: Platform,
+}
+
+impl ResolvedRegistryImage {
+    pub fn manifest_digest(&self) -> &str {
+        self.manifest.digest()
+    }
+    pub fn config_digest(&self) -> &str {
+        self.config.digest()
+    }
+    pub fn layer_digest(&self) -> &str {
+        &self.layer.digest
+    }
+    pub fn layer_size(&self) -> u64 {
+        self.layer.size
+    }
+}
+
+/// Resolve and validate remote OCI/EROFS metadata without downloading the
+/// EROFS layer blob.
+///
+/// Applies the exact same platform, source-authorization, Index selection,
+/// Manifest validation, and Config validation rules as [`ingest_image`],
+/// rejecting non-EROFS tar layers, wrong platforms, digest mismatches, and
+/// denied origins fail-closed before any transfer begins.
 #[allow(clippy::too_many_arguments)]
-pub async fn ingest_image<B: BlobStore + ?Sized>(
+pub async fn resolve_image_metadata<B: BlobStore + ?Sized>(
     client: &RegistryClient,
-    store: &B,
+    store: Option<&B>,
     repository: &str,
     reference: &RemoteReference,
     platform: &Platform,
     authorizer: &dyn RegistryImportAuthorizer,
     local_repository: &str,
     local_tag: &str,
-) -> RegistryResult<VerifiedImage> {
+) -> RegistryResult<ResolvedRegistryImage> {
     super::validate_remote_repository(repository)?;
     validate_target_platform(platform)?;
     authorizer.authorize_import(&ImportScope {
@@ -213,16 +248,12 @@ pub async fn ingest_image<B: BlobStore + ?Sized>(
         RegistryError::MalformedManifest(format!("{}: {error:#}", manifest_document.digest()))
     })?;
 
-    // Config: adopt a verified warm-cache object without a second network read,
-    // otherwise fetch and verify it. The bytes are held in memory and only
-    // ingested into the CAS after the EROFS layer verifies below, so a failed or
-    // interrupted layer transfer never leaves a Config (or Manifest) Ready.
     let config_descriptor = &manifest.config;
-    let config_document = if store.contains(&config_descriptor.digest)?
-        && store
-            .verify_named_size(&config_descriptor.digest, config_descriptor.size)
-            .is_ok()
-    {
+    let config_document = if let Some(store) = store.filter(|s| {
+        s.contains(&config_descriptor.digest).unwrap_or(false)
+            && s.verify_named_size(&config_descriptor.digest, config_descriptor.size)
+                .is_ok()
+    }) {
         RawDocument::from_bytes(store.read(&config_descriptor.digest)?)
     } else {
         client.fetch_config(repository, config_descriptor).await?
@@ -274,15 +305,8 @@ pub async fn ingest_image<B: BlobStore + ?Sized>(
         .context("validated Manifest has no EROFS layer")
         .map_err(|error| RegistryError::MalformedManifest(format!("{error:#}")))?
         .clone();
-    // The layer is the last and largest object; only once it is verified Ready
-    // do the Config and Manifest join it in the CAS. Atomic dedupe means a warm
-    // retry re-publishes nothing, and an Agent retains the full pinned closure
-    // without any Catalog publication.
-    client.download_blob(store, repository, &layer).await?;
-    store.put_bytes(config_document.bytes())?;
-    store.put_bytes(manifest_document.bytes())?;
 
-    Ok(VerifiedImage {
+    Ok(ResolvedRegistryImage {
         source_digest,
         source_media_type,
         manifest: manifest_document,
@@ -290,6 +314,69 @@ pub async fn ingest_image<B: BlobStore + ?Sized>(
         layer,
         platform: config_platform,
     })
+}
+
+/// Download and verify the EROFS layer for an already-resolved image into the
+/// CAS, then store its Config and Manifest bytes.
+///
+/// Because every object is addressed by its pinned digest from
+/// [`ResolvedRegistryImage`], a moving remote tag cannot change the transferred
+/// bytes.
+pub async fn ingest_resolved<B: BlobStore + ?Sized>(
+    client: &RegistryClient,
+    store: &B,
+    repository: &str,
+    resolved: &ResolvedRegistryImage,
+) -> RegistryResult<VerifiedImage> {
+    client
+        .download_blob(store, repository, &resolved.layer)
+        .await?;
+    store.put_bytes(resolved.config.bytes())?;
+    store.put_bytes(resolved.manifest.bytes())?;
+
+    Ok(VerifiedImage {
+        source_digest: resolved.source_digest.clone(),
+        source_media_type: resolved.source_media_type.clone(),
+        manifest: resolved.manifest.clone(),
+        config: resolved.config.clone(),
+        layer: resolved.layer.clone(),
+        platform: resolved.platform.clone(),
+    })
+}
+
+/// Pull one platform-specific image into a caller-provided CAS, with no catalog
+/// publication. This is the host-independent SDK entry point.
+///
+/// Ordering: validate the remote repository and requested linux/erofs platform;
+/// ask the source-policy authorizer before any network access; resolve the
+/// tag/digest and select the exact Index child; verify Config against the
+/// Manifest and platform; ingest the verified Manifest/Config/EROFS closure into
+/// the store. A warm cache that already holds a verified object is not copied
+/// again. Any failure leaves at most verified unreachable CAS bytes; no partial
+/// or mismatched object is ever published Ready.
+#[allow(clippy::too_many_arguments)]
+pub async fn ingest_image<B: BlobStore + ?Sized>(
+    client: &RegistryClient,
+    store: &B,
+    repository: &str,
+    reference: &RemoteReference,
+    platform: &Platform,
+    authorizer: &dyn RegistryImportAuthorizer,
+    local_repository: &str,
+    local_tag: &str,
+) -> RegistryResult<VerifiedImage> {
+    let resolved = resolve_image_metadata(
+        client,
+        Some(store),
+        repository,
+        reference,
+        platform,
+        authorizer,
+        local_repository,
+        local_tag,
+    )
+    .await?;
+    ingest_resolved(client, store, repository, &resolved).await
 }
 
 /// Fetch one pinned image digest from any authorized source into a shared CAS.

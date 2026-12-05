@@ -1,7 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { probeScheduler } from '@/platform/probe/ProbeScheduler';
+import type { AddressProbeState } from '@/platform/probe/types';
 import { createFilesApi } from '@/capabilities/files';
 import { createTerminalAgentApi, type RelaySubscriptionProof } from '@/product/terminal';
-import { SessionRuntime } from '@/platform/session-runtime/SessionRuntime';
+import { SessionRuntime, type SessionRouteDiagnostic } from '@/platform/session-runtime/SessionRuntime';
 import { ATTACH_TIMEOUT_MS, P2P_MAX_RECONNECT, type AttachTransitionResult } from '@/platform/attach/AttachStateMachine';
 import { WebSocketService } from '@/platform/socket/WebSocketService';
 import type { RelayServerTransport } from '@/platform/attach/relayServerConnection';
@@ -974,6 +976,7 @@ describe('SessionRuntime', () => {
       const rt = new SessionRuntime(makeConfig({ requestFreshAttach }));
       const events: { type: string; attachInfo?: AttachInfo }[] = [];
       rt.subscribeRuntimeEvents((event) => events.push(event as { type: string; attachInfo?: AttachInfo }));
+      const previousGeneration = rt.getSnapshot().transportGeneration;
       rt.setTransportReady(true);
       rt.attachController.dispatch({ type: 'SESSION_SELECTED' });
 
@@ -989,10 +992,13 @@ describe('SessionRuntime', () => {
       expect(requestFreshAttach).toHaveBeenCalledWith('agent:s1');
       expect(events.some((e) => e.type === 'attach-inventory-adopted'
         && e.attachInfo?.agent_token === 'fresh-token')).toBe(true);
+      expect(rt.activeUrl).toBe('ws://c/ws');
+      expect(rt.getSnapshot().transportGeneration).toBeGreaterThan(previousGeneration);
 
       // A backwards React sync still carrying the superseded credential and the
       // old addresses must not revert the adopted inventory/credential.
       rt.updateContext({ attachInfo: base, addressUrls: ['ws://a/ws', 'ws://b/ws'] });
+      expect(rt.activeUrl).toBe('ws://c/ws');
       rt.updateContext({ routeIntentEpoch: 1 });
       await drainHandshake();
       await openWs();
@@ -1002,6 +1008,25 @@ describe('SessionRuntime', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('ignores a pending Auto credential refresh after the user pins a P2P route', async () => {
+    const pending = deferred<AttachInfo>();
+    const requestFreshAttach = vi.fn().mockReturnValue(pending.promise);
+    const rt = new SessionRuntime(makeConfig({ requestFreshAttach }));
+    const events = vi.fn();
+    rt.subscribeRuntimeEvents(events);
+
+    rejectAuth();
+    await drainHandshake();
+    expect(requestFreshAttach).toHaveBeenCalledTimes(1);
+    rt.updateContext({ routeIntentEpoch: 1, manualOverride: 'ws://b/ws', addressUrls: ['ws://b/ws'] });
+    pending.resolve({ ...makeAttachInfo(), agent_token: 'retired-refresh' });
+    await drainHandshake();
+
+    expect(rt.activeUrl).toBe('ws://b/ws');
+    expect(events.mock.calls.some(([event]) => event.type === 'attach-inventory-adopted')).toBe(false);
+    rt.dispose();
   });
 
   it('fences a superseded token refresh: a stale response never replaces the newer attach token (#4290 SC-01)', async () => {
@@ -1897,6 +1922,331 @@ describe('SessionRuntime', () => {
   });
 
 
+  it('ranks actual initial and standby dials from current browser observations', () => {
+    function observation(url: string, latencyMs: number | null): AddressProbeState {
+      return {
+        targetId: 'rank-test', addressId: url, wsUrl: url, inventoryGeneration: 1,
+        networkEpoch: 0, probeGeneration: 1, probing: false, method: 'http',
+        reachability: latencyMs === null ? 'unreachable' : 'reachable',
+        latencyMs, measuredAt: 1, lastReachableAt: latencyMs === null ? null : 1,
+      };
+    }
+    const a = 'ws://a/ws';
+    const b = 'ws://b/ws';
+    const c = 'ws://c/ws';
+    const observations = vi.spyOn(probeScheduler, 'freshTargetStates')
+      .mockReturnValue([observation(b, 10), observation(a, 20)]);
+    const rt = new SessionRuntime(makeConfig({ probeAgentId: 'rank-test', addressUrls: [a, b, c],
+      attachInfo: { ...makeAttachInfo(), addresses: [a, b, c].map((url) => ({
+        url, label: url, network_type: 'lan', priority: 0, status: 'reachable',
+      })) }, }));
+    try {
+      expect(rt.activeUrl).toBe(b);
+      observations.mockReturnValue([observation(a, null), observation(b, 1)]);
+      expect(rt.onCandidateDisconnected()).toBe('next-candidate');
+      expect(rt.activeUrl).toBe(c);
+    } finally {
+      rt.dispose();
+      observations.mockRestore();
+    }
+  });
+
+  describe('bounded Auto preparation', () => {
+    const raceInfo = { ...makeAttachInfo(), p2p_preparation_safe: true };
+
+    beforeEach(() => vi.useFakeTimers());
+    afterEach(() => vi.useRealTimers());
+
+    it('binds capabilities and commits only on the authenticated winner, then races recovery', async () => {
+      const createFiles = vi.fn(createFilesApi);
+      const rt = new SessionRuntime(makeConfig({
+        attachInfo: raceInfo,
+        addressUrls: ['ws://a/ws', 'ws://b/ws', 'ws://c/ws'],
+        createFilesApi: createFiles,
+      }));
+      try {
+        rt.setTransportReady(true);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(wsInstances.map(({ url }) => url)).toEqual(['ws://a/ws', 'ws://b/ws', 'ws://c/ws']);
+        expect(createFiles).not.toHaveBeenCalled();
+        expect(countClientAttach()).toBe(0);
+        await openWs();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(rt.activeUrl).toBe('ws://c/ws');
+        expect(createFiles).toHaveBeenCalledTimes(1);
+        expect(countClientAttach()).toBe(1);
+        expect(wsInstances[0].send).not.toHaveBeenCalled();
+        expect(wsInstances[1].send).not.toHaveBeenCalled();
+        answerAttach();
+        await drainHandshake();
+        expect(rt.attachState.phase).toBe('attached');
+        lastWs().onclose?.(new Event('close') as CloseEvent);
+        expect(rt.attachState.phase).toBe('reconnecting');
+        expect(lastWs().url).toBe('ws://a/ws');
+        expect(createFiles).toHaveBeenCalledTimes(1);
+      } finally {
+        rt.dispose();
+      }
+    });
+
+    it('keeps a timed-out attach fenced until the same peer confirms detach', async () => {
+      const conn = makeRelayServerConnection('connected');
+      const fence = { pending: false };
+      const rt = new SessionRuntime(makeConfig({
+        attachInfo: raceInfo, serverConnection: conn, routeCommitFence: fence,
+      }));
+      try {
+        rt.setTransportReady(true);
+        await openWs();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fence.pending).toBe(true);
+        expect(countClientAttach()).toBe(1);
+        await vi.advanceTimersByTimeAsync(3001);
+        expect(rt.attachState.phase).toBe('failed');
+        expect(fence.pending).toBe(true);
+        expect(countClientAttach()).toBe(1);
+        expect(conn.beginRelay).not.toHaveBeenCalled();
+        expect(answerPending('agent.detach', 'ok', { session_name: 's1' })).toBe(1);
+        await drainHandshake();
+        expect(fence.pending).toBe(false);
+        rt.resumeOnForeground();
+        expect(lastWs().url).toBe('ws://a/ws');
+        expect(rt.attachState.phase).toBe('connecting');
+      } finally {
+        rt.dispose();
+      }
+    });
+
+    it('retains the original P2P peer long enough to prove retirement on disposal', async () => {
+      const fence = { pending: false };
+      const rt = new SessionRuntime(makeConfig({ attachInfo: raceInfo, routeCommitFence: fence }));
+      rt.setTransportReady(true);
+      await openWs();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(countClientAttach()).toBe(1);
+
+      rt.dispose();
+      expect(fence.pending).toBe(true);
+      const replacement = new SessionRuntime(makeConfig({ attachInfo: raceInfo, routeCommitFence: fence }));
+      try {
+        expect(replacement.attachState.phase).toBe('failed');
+        expect(countClientAttach()).toBe(1);
+        expect(answerPending('agent.detach', 'ok', { session_name: 's1' })).toBe(1);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fence.pending).toBe(false);
+        replacement.resumeOnForeground();
+        expect(replacement.attachState.phase).toBe('connecting');
+      } finally {
+        replacement.dispose();
+      }
+    });
+
+    it('commits Relay once at 750 ms and requires matching Agent readiness', async () => {
+      const fence = { pending: false };
+      const ready = new Set<(proof: RelaySubscriptionProof, generation: number) => void>();
+      const server = {
+        ...makeRelayServerConnection('connected'),
+        beginRelayTracked: vi.fn(() => ({ id: 'route-begin', physicalGeneration: 1 })),
+        onRelayReady: (_: string, callback: (proof: RelaySubscriptionProof, generation: number) => void) => {
+          ready.add(callback);
+          return () => { ready.delete(callback); };
+        },
+      };
+      const rt = new SessionRuntime(makeConfig({
+        attachInfo: raceInfo, serverConnection: server, routeCommitFence: fence,
+      }));
+      const proof = {
+        sessionName: 's1', browserClientId: 'unit-client', relayRequestId: 'route-begin',
+        routeId: 'aabbccdd-1234-4000-8000-aabbccddeeff', subscriberGeneration: 2, streamEpoch: 1,
+      };
+      try {
+        rt.setTransportReady(true);
+        await vi.advanceTimersByTimeAsync(749);
+        expect(server.beginRelayTracked).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1);
+        expect(server.beginRelayTracked).toHaveBeenCalledTimes(1);
+        expect(countClientAttach()).toBe(0);
+        expect(rt.attachState.phase).toBe('connecting');
+        expect(fence.pending).toBe(true);
+        for (const callback of ready) { callback(proof, 0); }
+        expect(rt.attachState.phase).toBe('connecting');
+        for (const callback of ready) { callback(proof, 1); }
+        expect(rt.attachState.phase).toBe('attached');
+        expect(fence.pending).toBe(false);
+      } finally {
+        rt.dispose();
+      }
+    });
+
+    function summarizeRouteSamples(samples: number[]) {
+      const ordered = [...samples].sort((a, b) => a - b);
+      const at = (percentile: number) => ordered[Math.ceil(percentile * ordered.length) - 1];
+      return { count: ordered.length, p50: at(0.5), p95: at(0.95), p99: at(0.99) };
+    }
+
+    it('benchmarks thirty deterministic cold attach samples against serial dialing', async () => {
+      const rows: Record<'serial' | 'race', number[]> = { serial: [], race: [] };
+      const socketHighWater = { serial: 0, race: 0 };
+      for (const mode of ['serial', 'race'] as const) {
+        for (let sample = 0; sample < 30; sample += 1) {
+          wsInstances = [];
+          const started = performance.now();
+          const rt = new SessionRuntime(makeConfig({
+            attachInfo: { ...raceInfo, p2p_preparation_safe: mode === 'race' },
+            addressUrls: ['ws://a/ws', 'ws://b/ws', 'ws://c/ws'],
+          }));
+          try {
+            rt.setTransportReady(true);
+            await vi.advanceTimersByTimeAsync((mode === 'race' ? 500 : 10_000) + 50);
+            expect(lastWs().url).toBe('ws://c/ws');
+            socketHighWater[mode] = Math.max(socketHighWater[mode],
+              wsInstances.filter((ws) => ws.onclose !== null).length);
+            await openWs({ answerAuth: false });
+            await vi.advanceTimersByTimeAsync(100);
+            expect(answerPending('client.auth', 'ok', { status: 'success' })).toBe(1);
+            await vi.advanceTimersByTimeAsync(0);
+            expect(answerAttach()).toBe(1);
+            await drainHandshake();
+            expect(rt.attachState.phase).toBe('attached');
+            rows[mode].push(performance.now() - started);
+          } finally {
+            rt.dispose();
+          }
+          expect(wsInstances.every((ws) => ws.onclose === null)).toBe(true);
+        }
+      }
+      const serial = summarizeRouteSamples(rows.serial);
+      const race = summarizeRouteSamples(rows.race);
+      expect(race.p95).toBeLessThanOrEqual(1000);
+      expect(serial.p50).toBeGreaterThanOrEqual(10_000);
+      expect(socketHighWater).toEqual({ serial: 1, race: 3 });
+      console.log('SESSION_ROUTE_BENCHMARK', {
+        clock: 'Vitest virtual timers',
+        milestone: 'attach-confirmed', dialMs: 50, authMs: 100, serial, race,
+        socketHighWater, activeSocketsAfterDispose: 0,
+      });
+    });
+
+    it('benchmarks verified stream readiness at selection and after detected loss', async () => {
+      const initial: number[] = [];
+      const recovery: number[] = [];
+      let socketHighWater = 0;
+      for (let sample = 0; sample < 30; sample += 1) {
+        wsInstances = [];
+        const diagnostics: SessionRouteDiagnostic[] = [];
+        const rt = new SessionRuntime(makeConfig({
+          attachInfo: raceInfo,
+          onRouteDiagnostic: (event) => {
+            diagnostics.push(event);
+            if (event.phase === 'dial') { throw new Error('diagnostic sink unavailable'); }
+          },
+        }));
+        try {
+          rt.setTransportReady(true);
+          for (const [recovering, results] of [[false, initial], [true, recovery]] as const) {
+            if (recovering) { lastWs().onclose?.(new CloseEvent('close')); }
+            await vi.advanceTimersByTimeAsync(50);
+            socketHighWater = Math.max(socketHighWater, wsInstances.filter(
+              (ws) => ws.onclose !== null,
+            ).length);
+            await openWs({ answerAuth: false });
+            await vi.advanceTimersByTimeAsync(100);
+            expect(answerPending('client.auth', 'ok', { status: 'success' })).toBe(1);
+            await vi.advanceTimersByTimeAsync(0);
+            const streamEpoch = recovering ? 8 : 7;
+            expect(answerPending('agent.attach', 'ok', {
+              stream_epoch: streamEpoch, stream_cursor: 0, subscriber_generation: 1,
+            })).toBe(1);
+            await drainHandshake();
+            expect(rt.attachState.phase).toBe('attached');
+            expect(rt.getSnapshot().streamState).toBe('degraded-live');
+            await vi.advanceTimersByTimeAsync(25);
+            rt.setVerifiedTerminalBaseline({ kind: 'verified', streamEpoch, appliedThrough: 0 });
+            rt.noteBootstrapApplied();
+            rt.noteStreamEventParsed({ streamEpoch, streamSeq: 1 }, 32);
+            expect(rt.getSnapshot().streamState).toBe('synchronized');
+            expect(rt.terminalAppliedSnapshot?.appliedSeq).toBe(1);
+            const routeEvents = diagnostics.filter((event) => event.recovering === recovering);
+            expect(routeEvents.map((event) => event.phase)).toEqual([
+              'discovery', 'dial', 'auth', 'commit', 'attached', 'usable', 'first-output',
+            ]);
+            for (const event of routeEvents) {
+              expect(Object.keys(event).sort()).toEqual(['durationMs', 'phase', 'recovering']);
+            }
+            results.push(routeEvents[routeEvents.length - 1].durationMs);
+          }
+        } finally {
+          rt.dispose();
+        }
+        expect(wsInstances.every((ws) => ws.onclose === null)).toBe(true);
+      }
+      expect(socketHighWater).toBe(1);
+      const selectedToParser = summarizeRouteSamples(initial);
+      const detectedLossToParser = summarizeRouteSamples(recovery);
+      expect(selectedToParser.p95).toBeLessThanOrEqual(2000);
+      expect(detectedLossToParser.p95).toBeLessThanOrEqual(3000);
+      console.log('SESSION_ROUTE_BENCHMARK', {
+        clock: 'Vitest virtual timers', milestone: 'verified-stream-and-parser-output',
+        dialMs: 50, authMs: 100, parserMs: 25, socketHighWater, activeSocketsAfterDispose: 0,
+        selectedToParser, detectedLossToParser,
+      });
+    });
+
+    it('fences a refused Auto route after one authoritative credential refresh', async () => {
+      const server = {
+        ...makeRelayServerConnection('connected'),
+        beginRelayTracked: vi.fn(),
+        onRelayReady: () => () => {},
+      };
+      const requestFreshAttach = vi.fn().mockResolvedValue({ ...raceInfo, agent_token: 'refreshed' });
+      const rt = new SessionRuntime(makeConfig({
+        attachInfo: raceInfo, serverConnection: server, requestFreshAttach,
+      }));
+      try {
+        rt.setTransportReady(true);
+        for (const expected of ['tok', 'refreshed']) {
+          await openWs({ answerAuth: false });
+          expect(sentFrames().slice(-1)[0]?.payload).toMatchObject({ auth_token: expected });
+          expect(answerPending('client.auth', 'ok', { status: 'failed', message: 'bad token' })).toBe(1);
+          await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(requestFreshAttach).toHaveBeenCalledTimes(1);
+        expect(rt.attachState.phase).toBe('failed');
+        rt.resumeOnForeground();
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(countClientAttach()).toBe(0);
+        expect(server.beginRelayTracked).not.toHaveBeenCalled();
+        expect(requestFreshAttach).toHaveBeenCalledTimes(1);
+      } finally {
+        rt.dispose();
+      }
+    });
+
+    it('counts discovery in the eight-second foreground budget and waits before a background retry', async () => {
+      const selectedAt = performance.now();
+      await vi.advanceTimersByTimeAsync(1500);
+      const rt = new SessionRuntime(makeConfig({
+        attachInfo: raceInfo,
+        routeSelectedAt: selectedAt,
+        addressUrls: ['ws://a/ws', 'ws://b/ws', 'ws://c/ws', 'ws://d/ws'],
+      }));
+      try {
+        rt.setTransportReady(true);
+        await vi.advanceTimersByTimeAsync(6499);
+        expect(rt.attachState.phase).toBe('connecting');
+        await vi.advanceTimersByTimeAsync(1);
+        expect(rt.attachState.phase).toBe('failed');
+        expect(countClientAttach()).toBe(0);
+        await vi.advanceTimersByTimeAsync(14_999);
+        expect(rt.attachState.phase).toBe('failed');
+        await vi.advanceTimersByTimeAsync(1001);
+        expect(rt.attachState.phase).toBe('connecting');
+      } finally {
+        rt.dispose();
+      }
+    });
+  });
+
   describe('relay fallback ownership (#1309 SC-02)', () => {
     /** Drive a default (two-candidate) runtime into its relay fallback. */
     function forceRelayNow(rt: InstanceType<typeof SessionRuntime>): void {
@@ -1967,6 +2317,22 @@ describe('SessionRuntime', () => {
       expect(rt.getSnapshot().forcedRelay).toBe(true);
       expect(rt.activeUrl).toBeNull();
       expect(wsInstances).toHaveLength(socketsBefore);
+      rt.dispose();
+    });
+
+    it('keeps a healthy fallback attached when standby addresses reorder', async () => {
+      const serverConnection = makeRelayServerConnection('connected');
+      const rt = new SessionRuntime(makeConfig({ serverConnection }));
+      rt.setTransportReady(true);
+      forceRelayNow(rt);
+      await flushMicrotasks();
+
+      const before = rt.getSnapshot();
+      rt.updateContext({ addressUrls: ['ws://b/ws', 'ws://a/ws'] });
+      expect(rt.getSnapshot()).toBe(before);
+      expect(rt.attachState.phase).toBe('attached');
+      expect(serverConnection.beginRelay).toHaveBeenCalledTimes(1);
+      expect(serverConnection.endRelay).not.toHaveBeenCalled();
       rt.dispose();
     });
 

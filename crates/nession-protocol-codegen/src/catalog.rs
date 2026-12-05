@@ -211,6 +211,18 @@ fn sandbox_capability_decls(cfg: &ts_rs::Config) -> Vec<Decl> {
     ]
 }
 
+/// Directory navigation's shared declarations (`agent.directory.list`).
+///
+/// `FileEntry` is the same host-directory identity the file browser uses;
+/// declaring it here is what makes each generated unit file self-contained.
+fn directory_decls(cfg: &ts_rs::Config) -> Vec<Decl> {
+    use nession_protocol::contracts::directory::v1 as directory;
+    vec![
+        decl_of::<directory::DirectoryErrorKind>(cfg),
+        decl_of::<nession_protocol::contracts::file::v1::FileEntry>(cfg),
+    ]
+}
+
 fn workspace_decls(cfg: &ts_rs::Config) -> Vec<Decl> {
     use nession_protocol::contracts::workspace::v1 as workspace;
     vec![
@@ -220,9 +232,149 @@ fn workspace_decls(cfg: &ts_rs::Config) -> Vec<Decl> {
     ]
 }
 
+fn coding_agent_unit<Request, Reply>(
+    cfg: &ts_rs::Config,
+    wires: &'static [&'static str; 1],
+    request: &'static str,
+    response: &'static str,
+    mut decls: Vec<Decl>,
+) -> Unit
+where
+    Request: TS + schemars::JsonSchema + 'static,
+    Reply: TS + schemars::JsonSchema + 'static,
+{
+    decls.extend([decl_of::<Request>(cfg), decl_of::<Reply>(cfg)]);
+    let [wire] = *wires;
+    Unit {
+        owner: "coding-agent",
+        id: wire,
+        version: 1,
+        wires,
+        decls,
+        request: Some((request, Request::inline, schema_of::<Request>)),
+        response: Some((response, Reply::inline, schema_of::<Reply>)),
+    }
+}
+
 /// Every contract this workspace serves, and the types each one carries.
 pub fn units(cfg: &ts_rs::Config) -> Vec<Unit> {
     vec![
+        coding_agent_unit::<nession_coding_agent::protocol::providers::v1::ProvidersRequestV1, nession_coding_agent::protocol::providers::v1::ProvidersResponseV1>(
+            cfg,
+            &[nession_coding_agent::protocol::providers::v1::WIRE],
+            "ProvidersRequest",
+            "ProvidersResponse",
+            vec![
+                decl_of::<nession_coding_agent::ProviderDescriptor>(cfg),
+                decl_of::<nession_coding_agent::ProviderCapability>(cfg),
+                decl_of::<nession_coding_agent::Operation>(cfg),
+                decl_of::<nession_coding_agent::CapabilityMode>(cfg),
+                decl_of::<nession_coding_agent::Availability>(cfg),
+            ],
+        ),
+        coding_agent_unit::<nession_coding_agent::protocol::status::v1::StatusRequestV1, nession_coding_agent::protocol::status::v1::StatusResponseV1>(
+            cfg,
+            &[nession_coding_agent::protocol::status::v1::WIRE],
+            "StatusRequest",
+            "StatusResponse",
+            vec![
+                decl_of::<nession_coding_agent::protocol::status::v1::ProviderStatus>(cfg),
+                decl_of::<nession_coding_agent::Discovery>(cfg),
+                decl_of::<nession_coding_agent::RuntimeObservation>(cfg),
+                decl_of::<nession_coding_agent::RuntimeRef>(cfg),
+                decl_of::<nession_coding_agent::SessionRef>(cfg),
+                decl_of::<nession_coding_agent::ProcessPresence>(cfg),
+                decl_of::<nession_coding_agent::RuntimeActivity>(cfg),
+                decl_of::<nession_coding_agent::Binding>(cfg),
+                decl_of::<nession_coding_agent::ObservationSource>(cfg),
+                decl_of::<nession_coding_agent::Freshness>(cfg),
+                decl_of::<nession_coding_agent::ConversationRef>(cfg),
+                decl_of::<nession_coding_agent::HistoryScope>(cfg),
+            ],
+        ),
+        coding_agent_unit::<nession_coding_agent::protocol::enter::v1::EnterRequestV1, nession_coding_agent::protocol::enter::v1::EnterResponseV1>(
+            cfg,
+            &[nession_coding_agent::protocol::enter::v1::WIRE],
+            "EnterRequest",
+            "EnterResponse",
+            vec![
+                decl_of::<nession_coding_agent::protocol::enter::v1::EnterAction>(cfg),
+                decl_of::<nession_coding_agent::EnterOutcome>(cfg),
+                decl_of::<nession_coding_agent::RuntimeRef>(cfg),
+                decl_of::<nession_coding_agent::SessionRef>(cfg),
+                decl_of::<nession_coding_agent::ConversationRef>(cfg),
+                decl_of::<nession_coding_agent::HistoryScope>(cfg),
+            ],
+        ),
+        coding_agent_unit::<nession_coding_agent::protocol::submit::v1::SubmitRequestV1, nession_coding_agent::protocol::submit::v1::SubmitResponseV1>(
+            cfg,
+            &[nession_coding_agent::protocol::submit::v1::WIRE],
+            "SubmitRequest",
+            "SubmitResponse",
+            vec![
+                decl_of::<nession_coding_agent::SubmitOutcome>(cfg),
+                decl_of::<nession_coding_agent::Refusal>(cfg),
+                decl_of::<nession_coding_agent::ConversationRef>(cfg),
+                decl_of::<nession_coding_agent::HistoryScope>(cfg),
+            ],
+        ),
+        coding_agent_unit::<nession_coding_agent::protocol::cancel::v1::CancelRequestV1, nession_coding_agent::protocol::cancel::v1::CancelResponseV1>(
+            cfg,
+            &[nession_coding_agent::protocol::cancel::v1::WIRE],
+            "CancelRequest",
+            "CancelResponse",
+            vec![
+                decl_of::<nession_coding_agent::CancelOutcome>(cfg),
+                decl_of::<nession_coding_agent::ConversationRef>(cfg),
+                decl_of::<nession_coding_agent::HistoryScope>(cfg),
+            ],
+        ),
+        coding_agent_unit::<nession_coding_agent::protocol::exit::v1::ExitRequestV1, nession_coding_agent::protocol::exit::v1::ExitResponseV1>(
+            cfg,
+            &[nession_coding_agent::protocol::exit::v1::WIRE],
+            "ExitRequest",
+            "ExitResponse",
+            vec![
+                decl_of::<nession_coding_agent::ExitOutcome>(cfg),
+                decl_of::<nession_coding_agent::ConversationRef>(cfg),
+                decl_of::<nession_coding_agent::HistoryScope>(cfg),
+            ],
+        ),
+        coding_agent_unit::<nession_coding_agent::protocol::conversations::v1::ConversationsRequestV1, nession_coding_agent::protocol::conversations::v1::ConversationsResponseV1>(
+            cfg,
+            &[nession_coding_agent::protocol::conversations::v1::WIRE],
+            "ConversationsRequest",
+            "ConversationsResponse",
+            vec![
+                decl_of::<nession_coding_agent::HistoryPage>(cfg),
+                decl_of::<nession_coding_agent::ConversationSummary>(cfg),
+                decl_of::<nession_coding_agent::ConversationRef>(cfg),
+                decl_of::<nession_coding_agent::HistoryScope>(cfg),
+                decl_of::<nession_coding_agent::Activity>(cfg),
+                decl_of::<nession_coding_agent::Completeness>(cfg),
+            ],
+        ),
+        coding_agent_unit::<nession_coding_agent::protocol::messages::v1::MessagesRequestV1, nession_coding_agent::protocol::messages::v1::MessagesResponseV1>(
+            cfg,
+            &[nession_coding_agent::protocol::messages::v1::WIRE],
+            "MessagesRequest",
+            "MessagesResponse",
+            vec![
+                decl_of::<nession_coding_agent::MessageTarget>(cfg),
+                decl_of::<nession_coding_agent::RuntimeRef>(cfg),
+                decl_of::<nession_coding_agent::SessionRef>(cfg),
+                decl_of::<nession_coding_agent::ConversationRef>(cfg),
+                decl_of::<nession_coding_agent::HistoryScope>(cfg),
+                decl_of::<nession_coding_agent::MessagePage>(cfg),
+                decl_of::<nession_coding_agent::ConversationSummary>(cfg),
+                decl_of::<nession_coding_agent::Activity>(cfg),
+                decl_of::<nession_coding_agent::Completeness>(cfg),
+                decl_of::<nession_coding_agent::MessageRecord>(cfg),
+                decl_of::<nession_coding_agent::MessageKind>(cfg),
+                decl_of::<nession_coding_agent::MessageBlock>(cfg),
+            ],
+        ),
+
         Unit {
             owner: "git",
             id: "git.status",
@@ -971,6 +1123,199 @@ pub fn units(cfg: &ts_rs::Config) -> Vec<Unit> {
                 "McpConnectResponse",
                 nession_claude_code::protocol::mcp_connect::v1::McpConnectResponseV1::inline,
                 schema_of::<nession_claude_code::protocol::mcp_connect::v1::McpConnectResponseV1>,
+            )),
+        },
+        Unit {
+            owner: "agy",
+            id: "agy.status",
+            version: 1,
+            wires: &["agy.status"],
+            decls: vec![
+                decl_of::<nession_agy::protocol::status::v1::AgyStatusRequestV1>(cfg),
+                decl_of::<nession_agy::protocol::status::v1::AgyStatusResponseV1>(cfg),
+                decl_of::<nession_agy::protocol::status::v1::AgyStatusStateV1>(cfg),
+                decl_of::<nession_agy::process::AgyRuntimeSummary>(cfg),
+                decl_of::<nession_agy::process::AgyActivityState>(cfg),
+                decl_of::<nession_agy::compat::CompatibilityReport>(cfg),
+                decl_of::<nession_agy::compat::AvailabilityState>(cfg),
+                decl_of::<nession_agy::compat::EnvProvenance>(cfg),
+                decl_of::<nession_agy::compat::ProbedCapabilities>(cfg),
+                decl_of::<nession_agy::binding::AgyBindingState>(cfg),
+                decl_of::<nession_agy::binding::VerifiedAgyBinding>(cfg),
+            ],
+            request: Some((
+                "AgyStatusRequest",
+                nession_agy::protocol::status::v1::AgyStatusRequestV1::inline,
+                schema_of::<nession_agy::protocol::status::v1::AgyStatusRequestV1>,
+            )),
+            response: Some((
+                "AgyStatusResponse",
+                nession_agy::protocol::status::v1::AgyStatusResponseV1::inline,
+                schema_of::<nession_agy::protocol::status::v1::AgyStatusResponseV1>,
+            )),
+        },
+        Unit {
+            owner: "agy",
+            id: "agy.conversations",
+            version: 1,
+            wires: &["agy.conversations"],
+            decls: vec![
+                decl_of::<nession_agy::protocol::conversations::v1::AgyConversationsRequestV1>(cfg),
+                decl_of::<nession_agy::protocol::conversations::v1::AgyConversationsResponseV1>(cfg),
+                decl_of::<nession_agy::protocol::conversations::v1::AgyConversationsStateV1>(cfg),
+                decl_of::<nession_agy::conversations::AgyConversationSummary>(cfg),
+                decl_of::<nession_agy::conversations::ConversationIndexSource>(cfg),
+                decl_of::<nession_agy::conversations::IndexCompleteness>(cfg),
+                decl_of::<nession_agy::binding::AgyBindingState>(cfg),
+                decl_of::<nession_agy::binding::VerifiedAgyBinding>(cfg),
+            ],
+            request: Some((
+                "AgyConversationsRequest",
+                nession_agy::protocol::conversations::v1::AgyConversationsRequestV1::inline,
+                schema_of::<nession_agy::protocol::conversations::v1::AgyConversationsRequestV1>,
+            )),
+            response: Some((
+                "AgyConversationsResponse",
+                nession_agy::protocol::conversations::v1::AgyConversationsResponseV1::inline,
+                schema_of::<nession_agy::protocol::conversations::v1::AgyConversationsResponseV1>,
+            )),
+        },
+        Unit {
+            owner: "agy",
+            id: "agy.messages",
+            version: 1,
+            wires: &["agy.messages"],
+            decls: vec![
+                decl_of::<nession_agy::protocol::messages::v1::AgyMessagesRequestV1>(cfg),
+                decl_of::<nession_agy::protocol::messages::v1::AgyMessagesResponseV1>(cfg),
+                decl_of::<nession_agy::protocol::messages::v1::AgyMessagesStateV1>(cfg),
+                decl_of::<nession_agy::projection::AgyConversationMessage>(cfg),
+                decl_of::<nession_agy::transcript::AgyTranscriptMeta>(cfg),
+                decl_of::<nession_agy::transcript::AgyTranscriptKind>(cfg),
+                decl_of::<nession_agy::transcript::AgyCompleteness>(cfg),
+            ],
+            request: Some((
+                "AgyMessagesRequest",
+                nession_agy::protocol::messages::v1::AgyMessagesRequestV1::inline,
+                schema_of::<nession_agy::protocol::messages::v1::AgyMessagesRequestV1>,
+            )),
+            response: Some((
+                "AgyMessagesResponse",
+                nession_agy::protocol::messages::v1::AgyMessagesResponseV1::inline,
+                schema_of::<nession_agy::protocol::messages::v1::AgyMessagesResponseV1>,
+            )),
+        },
+        Unit {
+            owner: "agy",
+            id: "agy.transcripts",
+            version: 1,
+            wires: &["agy.transcripts"],
+            decls: vec![
+                decl_of::<nession_agy::protocol::transcripts::v1::AgyTranscriptsRequestV1>(cfg),
+                decl_of::<nession_agy::protocol::transcripts::v1::AgyTranscriptsResponseV1>(cfg),
+                decl_of::<nession_agy::protocol::transcripts::v1::AgyTranscriptsStateV1>(cfg),
+                decl_of::<nession_agy::transcript::AgyTranscriptMeta>(cfg),
+                decl_of::<nession_agy::transcript::AgyTranscriptKind>(cfg),
+                decl_of::<nession_agy::transcript::AgyCompleteness>(cfg),
+            ],
+            request: Some((
+                "AgyTranscriptsRequest",
+                nession_agy::protocol::transcripts::v1::AgyTranscriptsRequestV1::inline,
+                schema_of::<nession_agy::protocol::transcripts::v1::AgyTranscriptsRequestV1>,
+            )),
+            response: Some((
+                "AgyTranscriptsResponse",
+                nession_agy::protocol::transcripts::v1::AgyTranscriptsResponseV1::inline,
+                schema_of::<nession_agy::protocol::transcripts::v1::AgyTranscriptsResponseV1>,
+            )),
+        },
+        Unit {
+            owner: "agy",
+            id: "agy.transcript-records",
+            version: 1,
+            wires: &["agy.transcript-records"],
+            decls: vec![
+                decl_of::<nession_agy::protocol::transcript_records::v1::AgyTranscriptRecordsRequestV1>(cfg),
+                decl_of::<nession_agy::protocol::transcript_records::v1::AgyTranscriptRecordsResponseV1>(cfg),
+                decl_of::<nession_agy::protocol::transcript_records::v1::AgyTranscriptRecordsStateV1>(cfg),
+                decl_of::<nession_agy::transcript::AgyRawTranscriptRecord>(cfg),
+                decl_of::<nession_agy::transcript::AgyTranscriptMeta>(cfg),
+                decl_of::<nession_agy::transcript::AgyTranscriptKind>(cfg),
+                decl_of::<nession_agy::transcript::AgyCompleteness>(cfg),
+            ],
+            request: Some((
+                "AgyTranscriptRecordsRequest",
+                nession_agy::protocol::transcript_records::v1::AgyTranscriptRecordsRequestV1::inline,
+                schema_of::<nession_agy::protocol::transcript_records::v1::AgyTranscriptRecordsRequestV1>,
+            )),
+            response: Some((
+                "AgyTranscriptRecordsResponse",
+                nession_agy::protocol::transcript_records::v1::AgyTranscriptRecordsResponseV1::inline,
+                schema_of::<nession_agy::protocol::transcript_records::v1::AgyTranscriptRecordsResponseV1>,
+            )),
+        },
+        Unit {
+            owner: "agy",
+            id: "agy.transcript-record",
+            version: 1,
+            wires: &["agy.transcript-record"],
+            decls: vec![
+                decl_of::<nession_agy::protocol::transcript_record::v1::AgyTranscriptRecordRequestV1>(cfg),
+                decl_of::<nession_agy::protocol::transcript_record::v1::AgyTranscriptRecordResponseV1>(cfg),
+                decl_of::<nession_agy::protocol::transcript_record::v1::AgyTranscriptRecordStateV1>(cfg),
+            ],
+            request: Some((
+                "AgyTranscriptRecordRequest",
+                nession_agy::protocol::transcript_record::v1::AgyTranscriptRecordRequestV1::inline,
+                schema_of::<nession_agy::protocol::transcript_record::v1::AgyTranscriptRecordRequestV1>,
+            )),
+            response: Some((
+                "AgyTranscriptRecordResponse",
+                nession_agy::protocol::transcript_record::v1::AgyTranscriptRecordResponseV1::inline,
+                schema_of::<nession_agy::protocol::transcript_record::v1::AgyTranscriptRecordResponseV1>,
+            )),
+        },
+        Unit {
+            owner: "agy",
+            id: "agy.artifacts",
+            version: 1,
+            wires: &["agy.artifacts"],
+            decls: vec![
+                decl_of::<nession_agy::protocol::artifacts::v1::AgyArtifactsRequestV1>(cfg),
+                decl_of::<nession_agy::protocol::artifacts::v1::AgyArtifactsResponseV1>(cfg),
+                decl_of::<nession_agy::protocol::artifacts::v1::AgyArtifactsStateV1>(cfg),
+                decl_of::<nession_agy::artifacts::AgyArtifactItem>(cfg),
+            ],
+            request: Some((
+                "AgyArtifactsRequest",
+                nession_agy::protocol::artifacts::v1::AgyArtifactsRequestV1::inline,
+                schema_of::<nession_agy::protocol::artifacts::v1::AgyArtifactsRequestV1>,
+            )),
+            response: Some((
+                "AgyArtifactsResponse",
+                nession_agy::protocol::artifacts::v1::AgyArtifactsResponseV1::inline,
+                schema_of::<nession_agy::protocol::artifacts::v1::AgyArtifactsResponseV1>,
+            )),
+        },
+        Unit {
+            owner: "agy",
+            id: "agy.artifact-read",
+            version: 1,
+            wires: &["agy.artifact-read"],
+            decls: vec![
+                decl_of::<nession_agy::protocol::artifact_read::v1::AgyArtifactReadRequestV1>(cfg),
+                decl_of::<nession_agy::protocol::artifact_read::v1::AgyArtifactReadResponseV1>(cfg),
+                decl_of::<nession_agy::protocol::artifact_read::v1::AgyArtifactReadStateV1>(cfg),
+            ],
+            request: Some((
+                "AgyArtifactReadRequest",
+                nession_agy::protocol::artifact_read::v1::AgyArtifactReadRequestV1::inline,
+                schema_of::<nession_agy::protocol::artifact_read::v1::AgyArtifactReadRequestV1>,
+            )),
+            response: Some((
+                "AgyArtifactReadResponse",
+                nession_agy::protocol::artifact_read::v1::AgyArtifactReadResponseV1::inline,
+                schema_of::<nession_agy::protocol::artifact_read::v1::AgyArtifactReadResponseV1>,
             )),
         },
         Unit {
@@ -2028,12 +2373,8 @@ wires: &["agent.session.capture-preview"],
             id: "server.session.relay.end",
             version: 1,
             wires: &["server.session.relay.end"],
-            // One-way, and routed off the dispatcher: the route table's arm is a
-            // bare `Ok(HandlerAction::Reply(None))` stub, because the real
-            // interception happens inside the relay forwarding loop — by then the
-            // connection is pumped by two `async` blocks and never returns to
-            // `handle_message`. Declared here so the wire has a shape; the
-            // routing lives with the loop that must see it.
+            // The forwarding loop owns both the legacy one-way operation
+            // and the scoped receipt once the original Agent peer retires.
             decls: vec![
                 decl_of::<nession_protocol::contracts::session::v1::ClientRelayEndPayload>(cfg),
             ],
@@ -2042,7 +2383,11 @@ wires: &["agent.session.capture-preview"],
                 nession_protocol::contracts::session::v1::ClientRelayEndPayload::inline,
                 schema_of::<nession_protocol::contracts::session::v1::ClientRelayEndPayload>,
             )),
-            response: None,
+            response: Some((
+                "ClientRelayEndReply",
+                nession_protocol::contracts::session::v1::ClientRelayEndPayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::ClientRelayEndPayload>,
+            )),
         },
         Unit {
             owner: "core",
@@ -3342,6 +3687,79 @@ wires: &["server.commands.update"],
                 schema_of::<nession_protocol::contracts::image::v1::ImageBuildRetryResponsePayload>,
             )),
         },
+        // OCI Distribution Registry Pull (#4887).
+        Unit {
+            owner: "core",
+            id: "server.image.pull.resolve",
+            version: 1,
+            wires: &["server.image.pull.resolve"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullResolvePayload>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullResolveResponsePayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullResolution>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullErrorKind>(cfg),
+            ],
+            request: Some((
+                "ImagePullResolveCall",
+                nession_protocol::contracts::image::v1::ImagePullResolvePayload::inline,
+                schema_of::<nession_protocol::contracts::image::v1::ImagePullResolvePayload>,
+            )),
+            response: Some((
+                "ImagePullResolveReply",
+                nession_protocol::contracts::image::v1::ImagePullResolveResponsePayload::inline,
+                schema_of::<nession_protocol::contracts::image::v1::ImagePullResolveResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.image.pull.submit",
+            version: 1,
+            wires: &["server.image.pull.submit"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullSubmitPayload>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullSubmitResponsePayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullOperation>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullPhase>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullErrorKind>(cfg),
+            ],
+            request: Some((
+                "ImagePullSubmitCall",
+                nession_protocol::contracts::image::v1::ImagePullSubmitPayload::inline,
+                schema_of::<nession_protocol::contracts::image::v1::ImagePullSubmitPayload>,
+            )),
+            response: Some((
+                "ImagePullSubmitReply",
+                nession_protocol::contracts::image::v1::ImagePullSubmitResponsePayload::inline,
+                schema_of::<nession_protocol::contracts::image::v1::ImagePullSubmitResponsePayload>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.image.pull.get",
+            version: 1,
+            wires: &["server.image.pull.get"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullGetPayload>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullGetResponsePayload>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullOperation>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullPhase>(cfg),
+                decl_of::<nession_protocol::contracts::image::v1::ImagePullErrorKind>(cfg),
+            ],
+            request: Some((
+                "ImagePullGetCall",
+                nession_protocol::contracts::image::v1::ImagePullGetPayload::inline,
+                schema_of::<nession_protocol::contracts::image::v1::ImagePullGetPayload>,
+            )),
+            response: Some((
+                "ImagePullGetReply",
+                nession_protocol::contracts::image::v1::ImagePullGetResponsePayload::inline,
+                schema_of::<nession_protocol::contracts::image::v1::ImagePullGetResponsePayload>,
+            )),
+        },
         Unit {
             owner: "core",
             id: "agent.terminal.output.applied",
@@ -3501,6 +3919,50 @@ wires: &["agent.file.list"],
                 nession_protocol::contracts::file::v1::FileListResponse::inline,
                 schema_of::<nession_protocol::contracts::file::v1::FileListResponse>,
             )),
+        },
+        Unit {
+            owner: "core",
+            id: "server.agent.directory.list",
+            version: 1,
+            wires: &["server.agent.directory.list"],
+            decls: {
+                let mut decls = vec![
+                    decl_of::<nession_protocol::contracts::directory::v1::ClientDirectoryListPayload>(cfg),
+                    decl_of::<nession_protocol::contracts::directory::v1::DirectoryListResponse>(cfg),
+                ];
+                decls.extend(directory_decls(cfg));
+                decls
+            },
+            request: Some((
+                "DirectoryListCall",
+                nession_protocol::contracts::directory::v1::ClientDirectoryListPayload::inline,
+                schema_of::<nession_protocol::contracts::directory::v1::ClientDirectoryListPayload>,
+            )),
+            response: Some((
+                "DirectoryListReply",
+                nession_protocol::contracts::directory::v1::DirectoryListResponse::inline,
+                schema_of::<nession_protocol::contracts::directory::v1::DirectoryListResponse>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.directory.list",
+            version: 1,
+            wires: &["agent.directory.list"],
+            decls: {
+                let mut decls = vec![
+                    decl_of::<nession_protocol::contracts::directory::v1::AgentDirectoryListPayload>(cfg),
+                    decl_of::<nession_protocol::contracts::directory::v1::DirectoryListResponse>(cfg),
+                ];
+                decls.extend(directory_decls(cfg));
+                decls
+            },
+            request: Some((
+                "AgentDirectoryListCall",
+                nession_protocol::contracts::directory::v1::AgentDirectoryListPayload::inline,
+                schema_of::<nession_protocol::contracts::directory::v1::AgentDirectoryListPayload>,
+            )),
+            response: None,
         },
         Unit {
             owner: "core",
@@ -3839,6 +4301,174 @@ wires: &["agent.file.cwd"],
                 "ServerSessionSandboxReturnCall",
                 nession_protocol::contracts::session::v1::ServerSessionSandboxReturnPayload::inline,
                 schema_of::<nession_protocol::contracts::session::v1::ServerSessionSandboxReturnPayload>,
+            )),
+            response: None,
+        },
+        // Session-scoped EROFS Image mounts & observation (#4887).
+        Unit {
+            owner: "core",
+            id: "server.session.image.mount",
+            version: 1,
+            wires: &["server.session.image.mount"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::ClientSessionImageMountPayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountResponse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountResult>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountErrorKind>(
+                    cfg,
+                ),
+            ],
+            request: Some((
+                "SessionImageMountCall",
+                nession_protocol::contracts::session::v1::ClientSessionImageMountPayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::ClientSessionImageMountPayload>,
+            )),
+            response: Some((
+                "SessionImageMountReply",
+                nession_protocol::contracts::session::v1::SessionImageMountResponse::inline,
+                schema_of::<nession_protocol::contracts::session::v1::SessionImageMountResponse>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.session.image.mount",
+            version: 1,
+            wires: &["agent.session.image.mount"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::ServerSessionImageMountPayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::ManagedImageGrant>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::ManagedImageRole>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::ManagedImageObjectGrant>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountResponse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountResult>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountErrorKind>(
+                    cfg,
+                ),
+            ],
+            request: Some((
+                "ServerSessionImageMountCall",
+                nession_protocol::contracts::session::v1::ServerSessionImageMountPayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::ServerSessionImageMountPayload>,
+            )),
+            response: None,
+        },
+        Unit {
+            owner: "core",
+            id: "server.session.image.unmount",
+            version: 1,
+            wires: &["server.session.image.unmount"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::ClientSessionImageUnmountPayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageUnmountResponse>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountErrorKind>(
+                    cfg,
+                ),
+            ],
+            request: Some((
+                "SessionImageUnmountCall",
+                nession_protocol::contracts::session::v1::ClientSessionImageUnmountPayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::ClientSessionImageUnmountPayload>,
+            )),
+            response: Some((
+                "SessionImageUnmountReply",
+                nession_protocol::contracts::session::v1::SessionImageUnmountResponse::inline,
+                schema_of::<nession_protocol::contracts::session::v1::SessionImageUnmountResponse>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.session.image.unmount",
+            version: 1,
+            wires: &["agent.session.image.unmount"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::ServerSessionImageUnmountPayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageUnmountResponse>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountErrorKind>(
+                    cfg,
+                ),
+            ],
+            request: Some((
+                "ServerSessionImageUnmountCall",
+                nession_protocol::contracts::session::v1::ServerSessionImageUnmountPayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::ServerSessionImageUnmountPayload>,
+            )),
+            response: None,
+        },
+        Unit {
+            owner: "core",
+            id: "server.session.image.mounts",
+            version: 1,
+            wires: &["server.session.image.mounts"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::ClientSessionImageMountsPayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountsResponse>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageUse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountSource>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountRole>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageAccessScope>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageAccessibility>(cfg),
+                decl_of::<
+                    nession_protocol::contracts::session::v1::SessionImageObservationCompleteness,
+                >(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountErrorKind>(
+                    cfg,
+                ),
+            ],
+            request: Some((
+                "SessionImageMountsCall",
+                nession_protocol::contracts::session::v1::ClientSessionImageMountsPayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::ClientSessionImageMountsPayload>,
+            )),
+            response: Some((
+                "SessionImageMountsReply",
+                nession_protocol::contracts::session::v1::SessionImageMountsResponse::inline,
+                schema_of::<nession_protocol::contracts::session::v1::SessionImageMountsResponse>,
+            )),
+        },
+        Unit {
+            owner: "core",
+            id: "agent.session.image.mounts",
+            version: 1,
+            wires: &["agent.session.image.mounts"],
+            decls: vec![
+                decl_of::<nession_protocol::contracts::session::v1::ServerSessionImageMountsPayload>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountsResponse>(
+                    cfg,
+                ),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageUse>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountSource>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountRole>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageAccessScope>(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageAccessibility>(cfg),
+                decl_of::<
+                    nession_protocol::contracts::session::v1::SessionImageObservationCompleteness,
+                >(cfg),
+                decl_of::<nession_protocol::contracts::session::v1::SessionImageMountErrorKind>(
+                    cfg,
+                ),
+            ],
+            request: Some((
+                "ServerSessionImageMountsCall",
+                nession_protocol::contracts::session::v1::ServerSessionImageMountsPayload::inline,
+                schema_of::<nession_protocol::contracts::session::v1::ServerSessionImageMountsPayload>,
             )),
             response: None,
         },

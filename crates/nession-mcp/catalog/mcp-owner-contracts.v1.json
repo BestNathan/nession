@@ -1500,6 +1500,1789 @@
           "routing": "resource_search"
         }
       ]
+    },
+    {
+      "owner_id": "nession-coding-agent",
+      "retired_tools": [],
+      "tools": [
+        {
+          "description": "List registered Coding Agent providers and their current capabilities.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "agent_id": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "agent_id",
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "nession_coding_agent_list_providers",
+          "output_schema": {
+            "$defs": {
+              "Availability": {
+                "enum": [
+                  "available",
+                  "unavailable",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "CapabilityMode": {
+                "enum": [
+                  "native",
+                  "terminal_emulated",
+                  "unsupported"
+                ],
+                "type": "string"
+              },
+              "Operation": {
+                "enum": [
+                  "providers",
+                  "status",
+                  "enter",
+                  "submit",
+                  "cancel",
+                  "exit",
+                  "conversations",
+                  "messages"
+                ],
+                "type": "string"
+              },
+              "ProviderCapability": {
+                "additionalProperties": false,
+                "properties": {
+                  "availability": {
+                    "$ref": "#/$defs/Availability"
+                  },
+                  "mode": {
+                    "$ref": "#/$defs/CapabilityMode"
+                  },
+                  "operation": {
+                    "$ref": "#/$defs/Operation"
+                  },
+                  "reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "operation",
+                  "mode",
+                  "availability"
+                ],
+                "type": "object"
+              },
+              "ProviderDescriptor": {
+                "additionalProperties": false,
+                "properties": {
+                  "availability": {
+                    "$ref": "#/$defs/Availability"
+                  },
+                  "capabilities": {
+                    "items": {
+                      "$ref": "#/$defs/ProviderCapability"
+                    },
+                    "type": "array"
+                  },
+                  "detected_version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "display_name": {
+                    "type": "string"
+                  },
+                  "provider_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "provider_id",
+                  "display_name",
+                  "availability",
+                  "capabilities"
+                ],
+                "type": "object"
+              }
+            },
+            "properties": {
+              "result": {
+                "items": {
+                  "$ref": "#/$defs/ProviderDescriptor"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object"
+          },
+          "provider": "nession-coding-agent"
+        },
+        {
+          "description": "Observe Coding Agent runtime candidates in a named Session.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "agent_id": {
+                "type": "string"
+              },
+              "provider_id": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "agent_id",
+              "session"
+            ],
+            "type": "object"
+          },
+          "name": "nession_coding_agent_status",
+          "output_schema": {
+            "$defs": {
+              "Binding": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "conversation_ref": {
+                        "$ref": "#/$defs/ConversationRef"
+                      },
+                      "state": {
+                        "const": "verified",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "state",
+                      "conversation_ref"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "state": {
+                        "const": "unbound",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "state"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "state": {
+                        "const": "stale",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "state"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "state": {
+                        "const": "ambiguous",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "state"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "state": {
+                        "const": "unsupported",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "state"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "ConversationRef": {
+                "additionalProperties": false,
+                "properties": {
+                  "provider_conversation_id": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "$ref": "#/$defs/HistoryScope"
+                  }
+                },
+                "required": [
+                  "scope",
+                  "provider_conversation_id"
+                ],
+                "type": "object"
+              },
+              "Discovery": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "state": {
+                        "const": "absent",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "state"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "observation": {
+                        "$ref": "#/$defs/RuntimeObservation"
+                      },
+                      "state": {
+                        "const": "present",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "state",
+                      "observation"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "observations": {
+                        "items": {
+                          "$ref": "#/$defs/RuntimeObservation"
+                        },
+                        "type": "array"
+                      },
+                      "state": {
+                        "const": "ambiguous",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "state",
+                      "observations"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "state": {
+                        "const": "unknown",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "state"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "Freshness": {
+                "enum": [
+                  "current",
+                  "stale",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "HistoryScope": {
+                "additionalProperties": false,
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "storage_scope_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "agent_id",
+                  "provider_id",
+                  "storage_scope_id"
+                ],
+                "type": "object"
+              },
+              "ObservationSource": {
+                "enum": [
+                  "provider",
+                  "process_probe",
+                  "terminal_fixture"
+                ],
+                "type": "string"
+              },
+              "ProcessPresence": {
+                "enum": [
+                  "running",
+                  "not_running",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "ProviderStatus": {
+                "additionalProperties": false,
+                "properties": {
+                  "discovery": {
+                    "$ref": "#/$defs/Discovery"
+                  },
+                  "provider_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "provider_id",
+                  "discovery"
+                ],
+                "type": "object"
+              },
+              "RuntimeActivity": {
+                "enum": [
+                  "busy",
+                  "idle",
+                  "waiting",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "RuntimeObservation": {
+                "additionalProperties": false,
+                "properties": {
+                  "activity": {
+                    "$ref": "#/$defs/RuntimeActivity"
+                  },
+                  "binding": {
+                    "$ref": "#/$defs/Binding"
+                  },
+                  "freshness": {
+                    "$ref": "#/$defs/Freshness"
+                  },
+                  "native_turn_ref": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "observed_at": {
+                    "format": "date-time",
+                    "type": "string"
+                  },
+                  "process": {
+                    "$ref": "#/$defs/ProcessPresence"
+                  },
+                  "runtime_ref": {
+                    "$ref": "#/$defs/RuntimeRef"
+                  },
+                  "source": {
+                    "$ref": "#/$defs/ObservationSource"
+                  },
+                  "waiting_reason": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "runtime_ref",
+                  "process",
+                  "activity",
+                  "binding",
+                  "observed_at",
+                  "source",
+                  "freshness"
+                ],
+                "type": "object"
+              },
+              "RuntimeRef": {
+                "additionalProperties": false,
+                "properties": {
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "runtime_instance_id": {
+                    "type": "string"
+                  },
+                  "session_instance_id": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "$ref": "#/$defs/SessionRef"
+                  }
+                },
+                "required": [
+                  "target",
+                  "session_instance_id",
+                  "runtime_instance_id",
+                  "provider_id"
+                ],
+                "type": "object"
+              },
+              "SessionRef": {
+                "additionalProperties": false,
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "session": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "agent_id",
+                  "session"
+                ],
+                "type": "object"
+              }
+            },
+            "properties": {
+              "result": {
+                "items": {
+                  "$ref": "#/$defs/ProviderStatus"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object"
+          },
+          "provider": "nession-coding-agent"
+        },
+        {
+          "description": "Enter a new or explicitly named Coding Agent conversation in a Session.",
+          "input_schema": {
+            "$defs": {
+              "ConversationRef": {
+                "additionalProperties": false,
+                "properties": {
+                  "provider_conversation_id": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "$ref": "#/$defs/HistoryScope"
+                  }
+                },
+                "required": [
+                  "scope",
+                  "provider_conversation_id"
+                ],
+                "type": "object"
+              },
+              "EnterAction": {
+                "enum": [
+                  "new",
+                  "resume"
+                ],
+                "type": "string"
+              },
+              "HistoryScope": {
+                "additionalProperties": false,
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "storage_scope_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "agent_id",
+                  "provider_id",
+                  "storage_scope_id"
+                ],
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "agent_id": {
+                "type": "string"
+              },
+              "conversation_ref": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ConversationRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "expected_session_instance_id": {
+                "type": "string"
+              },
+              "mode": {
+                "$ref": "#/$defs/EnterAction"
+              },
+              "operation_request_id": {
+                "type": "string"
+              },
+              "provider_id": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "agent_id",
+              "session",
+              "expected_session_instance_id",
+              "provider_id",
+              "operation_request_id",
+              "mode"
+            ],
+            "type": "object"
+          },
+          "name": "nession_coding_agent_enter",
+          "output_schema": {
+            "$defs": {
+              "ConversationRef": {
+                "additionalProperties": false,
+                "properties": {
+                  "provider_conversation_id": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "$ref": "#/$defs/HistoryScope"
+                  }
+                },
+                "required": [
+                  "scope",
+                  "provider_conversation_id"
+                ],
+                "type": "object"
+              },
+              "EnterOutcome": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "conversation_ref": {
+                        "anyOf": [
+                          {
+                            "$ref": "#/$defs/ConversationRef"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "outcome": {
+                        "const": "entered",
+                        "type": "string"
+                      },
+                      "runtime_ref": {
+                        "$ref": "#/$defs/RuntimeRef"
+                      }
+                    },
+                    "required": [
+                      "outcome",
+                      "runtime_ref"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "outcome": {
+                        "const": "pending",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "outcome"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "outcome": {
+                        "const": "indeterminate",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "outcome"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "HistoryScope": {
+                "additionalProperties": false,
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "storage_scope_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "agent_id",
+                  "provider_id",
+                  "storage_scope_id"
+                ],
+                "type": "object"
+              },
+              "RuntimeRef": {
+                "additionalProperties": false,
+                "properties": {
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "runtime_instance_id": {
+                    "type": "string"
+                  },
+                  "session_instance_id": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "$ref": "#/$defs/SessionRef"
+                  }
+                },
+                "required": [
+                  "target",
+                  "session_instance_id",
+                  "runtime_instance_id",
+                  "provider_id"
+                ],
+                "type": "object"
+              },
+              "SessionRef": {
+                "additionalProperties": false,
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "session": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "agent_id",
+                  "session"
+                ],
+                "type": "object"
+              }
+            },
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/EnterOutcome"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object"
+          },
+          "provider": "nession-coding-agent"
+        },
+        {
+          "description": "Submit literal text to a verified Coding Agent runtime.",
+          "input_schema": {
+            "$defs": {
+              "ConversationRef": {
+                "additionalProperties": false,
+                "properties": {
+                  "provider_conversation_id": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "$ref": "#/$defs/HistoryScope"
+                  }
+                },
+                "required": [
+                  "scope",
+                  "provider_conversation_id"
+                ],
+                "type": "object"
+              },
+              "HistoryScope": {
+                "additionalProperties": false,
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "storage_scope_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "agent_id",
+                  "provider_id",
+                  "storage_scope_id"
+                ],
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "agent_id": {
+                "type": "string"
+              },
+              "expected_conversation_ref": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ConversationRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "expected_session_instance_id": {
+                "type": "string"
+              },
+              "operation_request_id": {
+                "type": "string"
+              },
+              "prompt": {
+                "type": "string"
+              },
+              "provider_id": {
+                "type": "string"
+              },
+              "runtime_instance_id": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "agent_id",
+              "session",
+              "expected_session_instance_id",
+              "provider_id",
+              "runtime_instance_id",
+              "operation_request_id",
+              "prompt"
+            ],
+            "type": "object"
+          },
+          "name": "nession_coding_agent_submit",
+          "output_schema": {
+            "$defs": {
+              "ConversationRef": {
+                "additionalProperties": false,
+                "properties": {
+                  "provider_conversation_id": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "$ref": "#/$defs/HistoryScope"
+                  }
+                },
+                "required": [
+                  "scope",
+                  "provider_conversation_id"
+                ],
+                "type": "object"
+              },
+              "HistoryScope": {
+                "additionalProperties": false,
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "storage_scope_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "agent_id",
+                  "provider_id",
+                  "storage_scope_id"
+                ],
+                "type": "object"
+              },
+              "Refusal": {
+                "enum": [
+                  "invalid_argument",
+                  "not_found",
+                  "forbidden",
+                  "unsupported",
+                  "unavailable",
+                  "conflict",
+                  "stale_cursor",
+                  "backend_error"
+                ],
+                "type": "string"
+              },
+              "SubmitOutcome": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "outcome": {
+                        "const": "refused_before_send",
+                        "type": "string"
+                      },
+                      "reason": {
+                        "$ref": "#/$defs/Refusal"
+                      }
+                    },
+                    "required": [
+                      "outcome",
+                      "reason"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "outcome": {
+                        "const": "input_dispatched",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "outcome"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "conversation_ref": {
+                        "$ref": "#/$defs/ConversationRef"
+                      },
+                      "native_turn_ref": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "outcome": {
+                        "const": "accepted",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "outcome",
+                      "conversation_ref"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "outcome": {
+                        "const": "indeterminate",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "outcome"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              }
+            },
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/SubmitOutcome"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object"
+          },
+          "provider": "nession-coding-agent"
+        },
+        {
+          "description": "Request cancellation of the addressed Coding Agent turn.",
+          "input_schema": {
+            "$defs": {
+              "ConversationRef": {
+                "additionalProperties": false,
+                "properties": {
+                  "provider_conversation_id": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "$ref": "#/$defs/HistoryScope"
+                  }
+                },
+                "required": [
+                  "scope",
+                  "provider_conversation_id"
+                ],
+                "type": "object"
+              },
+              "HistoryScope": {
+                "additionalProperties": false,
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "storage_scope_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "agent_id",
+                  "provider_id",
+                  "storage_scope_id"
+                ],
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "agent_id": {
+                "type": "string"
+              },
+              "expected_conversation_ref": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ConversationRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "expected_native_turn_ref": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "expected_session_instance_id": {
+                "type": "string"
+              },
+              "operation_request_id": {
+                "type": "string"
+              },
+              "provider_id": {
+                "type": "string"
+              },
+              "runtime_instance_id": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "agent_id",
+              "session",
+              "expected_session_instance_id",
+              "provider_id",
+              "runtime_instance_id",
+              "operation_request_id"
+            ],
+            "type": "object"
+          },
+          "name": "nession_coding_agent_cancel",
+          "output_schema": {
+            "$defs": {
+              "CancelOutcome": {
+                "enum": [
+                  "requested",
+                  "confirmed",
+                  "indeterminate"
+                ],
+                "type": "string"
+              }
+            },
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/CancelOutcome"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object"
+          },
+          "provider": "nession-coding-agent"
+        },
+        {
+          "description": "Exit the verified Coding Agent runtime while preserving the Session shell.",
+          "input_schema": {
+            "$defs": {
+              "ConversationRef": {
+                "additionalProperties": false,
+                "properties": {
+                  "provider_conversation_id": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "$ref": "#/$defs/HistoryScope"
+                  }
+                },
+                "required": [
+                  "scope",
+                  "provider_conversation_id"
+                ],
+                "type": "object"
+              },
+              "HistoryScope": {
+                "additionalProperties": false,
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "storage_scope_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "agent_id",
+                  "provider_id",
+                  "storage_scope_id"
+                ],
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "agent_id": {
+                "type": "string"
+              },
+              "expected_conversation_ref": {
+                "anyOf": [
+                  {
+                    "$ref": "#/$defs/ConversationRef"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "expected_session_instance_id": {
+                "type": "string"
+              },
+              "operation_request_id": {
+                "type": "string"
+              },
+              "provider_id": {
+                "type": "string"
+              },
+              "runtime_instance_id": {
+                "type": "string"
+              },
+              "session": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "agent_id",
+              "session",
+              "expected_session_instance_id",
+              "provider_id",
+              "runtime_instance_id",
+              "operation_request_id"
+            ],
+            "type": "object"
+          },
+          "name": "nession_coding_agent_exit",
+          "output_schema": {
+            "$defs": {
+              "ExitOutcome": {
+                "enum": [
+                  "exited",
+                  "pending",
+                  "indeterminate"
+                ],
+                "type": "string"
+              }
+            },
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/ExitOutcome"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object"
+          },
+          "provider": "nession-coding-agent"
+        },
+        {
+          "description": "Page through recent conversations in an authorized storage scope.",
+          "input_schema": {
+            "additionalProperties": false,
+            "properties": {
+              "agent_id": {
+                "type": "string"
+              },
+              "cursor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "cwd": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "limit": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "provider_id": {
+                "type": "string"
+              },
+              "storage_scope_id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "agent_id",
+              "provider_id",
+              "storage_scope_id"
+            ],
+            "type": "object"
+          },
+          "name": "nession_coding_agent_list_conversations",
+          "output_schema": {
+            "$defs": {
+              "Activity": {
+                "enum": [
+                  "active",
+                  "inactive",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "Completeness": {
+                "enum": [
+                  "complete",
+                  "partial",
+                  "unknown",
+                  "pending"
+                ],
+                "type": "string"
+              },
+              "ConversationRef": {
+                "additionalProperties": false,
+                "properties": {
+                  "provider_conversation_id": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "$ref": "#/$defs/HistoryScope"
+                  }
+                },
+                "required": [
+                  "scope",
+                  "provider_conversation_id"
+                ],
+                "type": "object"
+              },
+              "ConversationSummary": {
+                "additionalProperties": false,
+                "properties": {
+                  "activity": {
+                    "$ref": "#/$defs/Activity"
+                  },
+                  "conversation_ref": {
+                    "$ref": "#/$defs/ConversationRef"
+                  },
+                  "created_at": {
+                    "format": "date-time",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "cwd": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "last_activity_at": {
+                    "format": "date-time",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "last_message_preview": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "title": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "conversation_ref",
+                  "activity"
+                ],
+                "type": "object"
+              },
+              "HistoryPage": {
+                "additionalProperties": false,
+                "properties": {
+                  "completeness": {
+                    "$ref": "#/$defs/Completeness"
+                  },
+                  "items": {
+                    "items": {
+                      "$ref": "#/$defs/ConversationSummary"
+                    },
+                    "type": "array"
+                  },
+                  "next_cursor": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "items",
+                  "completeness"
+                ],
+                "type": "object"
+              },
+              "HistoryScope": {
+                "additionalProperties": false,
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "storage_scope_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "agent_id",
+                  "provider_id",
+                  "storage_scope_id"
+                ],
+                "type": "object"
+              }
+            },
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/HistoryPage"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object"
+          },
+          "provider": "nession-coding-agent"
+        },
+        {
+          "description": "Read an ordered page from an explicitly selected conversation.",
+          "input_schema": {
+            "$defs": {
+              "ConversationRef": {
+                "additionalProperties": false,
+                "properties": {
+                  "provider_conversation_id": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "$ref": "#/$defs/HistoryScope"
+                  }
+                },
+                "required": [
+                  "scope",
+                  "provider_conversation_id"
+                ],
+                "type": "object"
+              },
+              "HistoryScope": {
+                "additionalProperties": false,
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "storage_scope_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "agent_id",
+                  "provider_id",
+                  "storage_scope_id"
+                ],
+                "type": "object"
+              },
+              "MessageTarget": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "conversation_ref": {
+                        "$ref": "#/$defs/ConversationRef"
+                      },
+                      "target_kind": {
+                        "const": "conversation",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "target_kind",
+                      "conversation_ref"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "runtime_ref": {
+                        "$ref": "#/$defs/RuntimeRef"
+                      },
+                      "target_kind": {
+                        "const": "runtime",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "target_kind",
+                      "runtime_ref"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "RuntimeRef": {
+                "additionalProperties": false,
+                "properties": {
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "runtime_instance_id": {
+                    "type": "string"
+                  },
+                  "session_instance_id": {
+                    "type": "string"
+                  },
+                  "target": {
+                    "$ref": "#/$defs/SessionRef"
+                  }
+                },
+                "required": [
+                  "target",
+                  "session_instance_id",
+                  "runtime_instance_id",
+                  "provider_id"
+                ],
+                "type": "object"
+              },
+              "SessionRef": {
+                "additionalProperties": false,
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "session": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "agent_id",
+                  "session"
+                ],
+                "type": "object"
+              }
+            },
+            "additionalProperties": false,
+            "properties": {
+              "agent_id": {
+                "type": "string"
+              },
+              "cursor": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "limit": {
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "target": {
+                "$ref": "#/$defs/MessageTarget"
+              }
+            },
+            "required": [
+              "agent_id",
+              "target"
+            ],
+            "type": "object"
+          },
+          "name": "nession_coding_agent_get_conversation",
+          "output_schema": {
+            "$defs": {
+              "Activity": {
+                "enum": [
+                  "active",
+                  "inactive",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "Completeness": {
+                "enum": [
+                  "complete",
+                  "partial",
+                  "unknown",
+                  "pending"
+                ],
+                "type": "string"
+              },
+              "ConversationRef": {
+                "additionalProperties": false,
+                "properties": {
+                  "provider_conversation_id": {
+                    "type": "string"
+                  },
+                  "scope": {
+                    "$ref": "#/$defs/HistoryScope"
+                  }
+                },
+                "required": [
+                  "scope",
+                  "provider_conversation_id"
+                ],
+                "type": "object"
+              },
+              "ConversationSummary": {
+                "additionalProperties": false,
+                "properties": {
+                  "activity": {
+                    "$ref": "#/$defs/Activity"
+                  },
+                  "conversation_ref": {
+                    "$ref": "#/$defs/ConversationRef"
+                  },
+                  "created_at": {
+                    "format": "date-time",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "cwd": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "last_activity_at": {
+                    "format": "date-time",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "last_message_preview": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "title": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "conversation_ref",
+                  "activity"
+                ],
+                "type": "object"
+              },
+              "HistoryScope": {
+                "additionalProperties": false,
+                "properties": {
+                  "agent_id": {
+                    "type": "string"
+                  },
+                  "provider_id": {
+                    "type": "string"
+                  },
+                  "storage_scope_id": {
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "agent_id",
+                  "provider_id",
+                  "storage_scope_id"
+                ],
+                "type": "object"
+              },
+              "MessageBlock": {
+                "oneOf": [
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "const": "text",
+                        "type": "string"
+                      },
+                      "text": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "text"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "const": "tool_call",
+                        "type": "string"
+                      },
+                      "name": {
+                        "type": "string"
+                      },
+                      "native_reference": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "name"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "const": "tool_result",
+                        "type": "string"
+                      },
+                      "native_reference": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "text": {
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "kind"
+                    ],
+                    "type": "object"
+                  },
+                  {
+                    "additionalProperties": false,
+                    "properties": {
+                      "kind": {
+                        "const": "unknown",
+                        "type": "string"
+                      },
+                      "native_kind": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "kind",
+                      "native_kind"
+                    ],
+                    "type": "object"
+                  }
+                ]
+              },
+              "MessageKind": {
+                "enum": [
+                  "user",
+                  "assistant",
+                  "system",
+                  "tool",
+                  "unknown"
+                ],
+                "type": "string"
+              },
+              "MessagePage": {
+                "additionalProperties": false,
+                "properties": {
+                  "completeness": {
+                    "$ref": "#/$defs/Completeness"
+                  },
+                  "conversation": {
+                    "$ref": "#/$defs/ConversationSummary"
+                  },
+                  "items": {
+                    "items": {
+                      "$ref": "#/$defs/MessageRecord"
+                    },
+                    "type": "array"
+                  },
+                  "next_cursor": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "conversation",
+                  "items",
+                  "completeness"
+                ],
+                "type": "object"
+              },
+              "MessageRecord": {
+                "additionalProperties": false,
+                "properties": {
+                  "blocks": {
+                    "items": {
+                      "$ref": "#/$defs/MessageBlock"
+                    },
+                    "type": "array"
+                  },
+                  "created_at": {
+                    "format": "date-time",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "kind": {
+                    "$ref": "#/$defs/MessageKind"
+                  },
+                  "message_id": {
+                    "type": "string"
+                  },
+                  "native_item_ref": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "native_turn_ref": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "required": [
+                  "message_id",
+                  "kind",
+                  "blocks"
+                ],
+                "type": "object"
+              }
+            },
+            "properties": {
+              "result": {
+                "$ref": "#/$defs/MessagePage"
+              }
+            },
+            "required": [
+              "result"
+            ],
+            "type": "object"
+          },
+          "provider": "nession-coding-agent"
+        }
+      ]
     }
   ],
   "schema_version": 1

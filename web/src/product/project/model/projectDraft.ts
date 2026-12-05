@@ -1,8 +1,28 @@
 import type { ProjectUpdatePayload } from '@/generated/protocol/core/server-project-update/v1';
-import type { Project, ProjectDraft, ProjectSessionDefaults } from '@/product/project/types';
+import type {
+  Project,
+  ProjectDraft,
+  ProjectLocationDraft,
+  ProjectSessionDefaults,
+} from '@/product/project/types';
 
 export function emptyProjectDraft(): ProjectDraft {
   return { name: '', locations: [], envProfileIds: [] };
+}
+
+let nextLocationClientId = 0;
+
+/** A new editable location row with a session-unique client identity. */
+export function newProjectLocation(
+  agentId = '',
+  path = '',
+): ProjectLocationDraft {
+  nextLocationClientId += 1;
+  return {
+    client_id: `location-${nextLocationClientId}`,
+    agent_id: agentId,
+    path,
+  };
 }
 
 /** Client-side preflight; the Server's canonical validation remains authoritative. */
@@ -42,17 +62,25 @@ export function draftOf(project: Project): ProjectDraft {
     name: project.name,
     description: project.description ?? undefined,
     source: project.source ?? undefined,
-    locations: project.locations,
+    locations: project.locations.map((location) => ({
+      ...newProjectLocation(location.agent_id, location.path),
+    })),
     envProfileIds: project.session_defaults?.env_profile_ids ?? [],
     image_digest: project.image_digest ?? undefined,
   };
 }
 
+/** The Server contract's locations; the client-only row identity is dropped. */
 export function normalizedLocations(draft: ProjectDraft) {
   return draft.locations.map((location) => ({
     agent_id: location.agent_id.trim(),
     path: location.path.trim(),
   }));
+}
+
+/** A stable comparison key for "is this row still the declaration it was?". */
+export function locationDeclarationKey(agentId: string, path: string): string {
+  return `${agentId.trim()}\u0000${path.trim()}`;
 }
 
 export function hasSource(draft: ProjectDraft): boolean {

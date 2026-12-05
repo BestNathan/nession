@@ -17,7 +17,7 @@ on:
         required: false
         type: string
       approved_record_blob:
-        description: Git blob SHA of the independently reviewed bootstrap record
+        description: Git blob SHA of the exact bootstrap record built from verified main Quality
         required: false
         type: string
       health_request:
@@ -115,8 +115,8 @@ jobs:
         id: registry_app
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         with:
-          app-id: ${{ vars.QUALITY_POLICY_WRITER_APP_ID }}
-          private-key: ${{ secrets.QUALITY_POLICY_WRITER_APP_PRIVATE_KEY }}
+          app-id: ${{ vars.RUN_STORE_WRITER_APP_ID }}
+          private-key: ${{ secrets.RUN_STORE_WRITER_APP_PRIVATE_KEY }}
           repositories: nession
           permission-contents: write
       - name: Publish and verify the exact registry transition
@@ -145,7 +145,7 @@ jobs:
       github.actor == github.repository_owner &&
       vars.QUALITY_POLICY_REGISTRY_BOOTSTRAP_ENABLED == 'true' &&
       vars.QUALITY_POLICY_REGISTRY_BOOTSTRAP == ''
-    environment: quality-policy-registry
+    environment: quality-policy-registry-bootstrap
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -186,8 +186,8 @@ jobs:
         id: bootstrap_app
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         with:
-          app-id: ${{ vars.QUALITY_POLICY_WRITER_APP_ID }}
-          private-key: ${{ secrets.QUALITY_POLICY_WRITER_APP_PRIVATE_KEY }}
+          app-id: ${{ vars.RUN_STORE_WRITER_APP_ID }}
+          private-key: ${{ secrets.RUN_STORE_WRITER_APP_PRIVATE_KEY }}
           repositories: nession
           permission-contents: write
       - name: Create and read back the protected registry
@@ -260,8 +260,8 @@ jobs:
         id: health_app
         uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
         with:
-          app-id: ${{ vars.QUALITY_POLICY_WRITER_APP_ID }}
-          private-key: ${{ secrets.QUALITY_POLICY_WRITER_APP_PRIVATE_KEY }}
+          app-id: ${{ vars.RUN_STORE_WRITER_APP_ID }}
+          private-key: ${{ secrets.RUN_STORE_WRITER_APP_PRIVATE_KEY }}
           repositories: nession
           permission-contents: write
       - name: Publish and read back the exact registry health record

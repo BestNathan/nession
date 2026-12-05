@@ -23,6 +23,19 @@ import {
   type SandboxImagePrepareIntent,
   type SandboxImagePrepareResponse,
 } from '@/generated/protocol/core/server-session-sandbox-image-prepare/v1';
+import {
+  WIRE as IMAGE_MOUNT_WIRE,
+  type SessionImageMountResponse,
+} from '@/generated/protocol/core/server-session-image-mount/v1';
+import {
+  WIRE as IMAGE_UNMOUNT_WIRE,
+  type SessionImageUnmountResponse,
+} from '@/generated/protocol/core/server-session-image-unmount/v1';
+import {
+  WIRE as IMAGE_MOUNTS_WIRE,
+  type SessionImageMountsResponse,
+  type SessionImageUse,
+} from '@/generated/protocol/core/server-session-image-mounts/v1';
 import { FIXTURE_AGENTS, FIXTURE_SELECTED_ID } from './fixtureData';
 
 /**
@@ -789,6 +802,8 @@ interface FixtureSandboxState {
   entered: boolean;
   /** The fixture Agent's simulated cache phase overrides, by digest. */
   cache: Map<string, ImageCacheObservation['phase']>;
+  /** Session-scoped image mounts for #4887 fixture flows. */
+  mounts?: SessionImageUse[];
 }
 
 /** One explicit fixture cache action; mirrors the Agent's eligibility rules. */
@@ -947,7 +962,104 @@ function answerSandbox(
   if (type === IMAGE_PREPARE_WIRE) {
     return answerImagePrepare(state, payload);
   }
-  return Promise.reject(new Error(`fixture sandbox surface does not answer ${type}`));
+  return answerSessionImageMounts(state, type, payload)
+    ?? Promise.reject(new Error(`fixture sandbox surface does not answer ${type}`));
+}
+
+function answerSessionImageMounts(
+  state: FixtureSandboxState,
+  type: string,
+  payload: Record<string, unknown>,
+): Promise<unknown> | null {
+  if (type === IMAGE_MOUNTS_WIRE) {
+    if (state.scenario === 'offline') {
+      return Promise.resolve({
+        success: false,
+        session_instance_id: null,
+        observed_at: 1_762_300_000,
+        completeness: 'unavailable',
+        uses: [],
+        error: 'Agent is offline',
+        error_kind: 'unavailable',
+      } satisfies SessionImageMountsResponse);
+    }
+    return Promise.resolve({
+      success: true,
+      session_instance_id: 'inst-fixture-1',
+      observed_at: 1_762_300_000,
+      completeness: 'complete',
+      uses: state.mounts ?? [],
+      error: null,
+      error_kind: null,
+    } satisfies SessionImageMountsResponse);
+  }
+  if (type === IMAGE_MOUNT_WIRE) {
+    const digest = String(payload.image_digest ?? '');
+    const alias = typeof payload.alias === 'string' && payload.alias ? payload.alias : null;
+    const mountId = `mnt-fixture-${(state.mounts?.length ?? 0) + 1}`;
+    const physicalPath = `/var/lib/nession/erofs-mounts/${digest.slice(7, 19)}`;
+    const accessPath = alias
+      ? `/var/lib/nession/session-mounts/inst-fixture-1/${alias}`
+      : physicalPath;
+    const newUse: SessionImageUse = {
+      mount_id: mountId,
+      consumer_id: `manual:inst-fixture-1:${mountId}`,
+      image_digest: digest,
+      resolved_manifest_digest: digest,
+      mount_digest: digest,
+      generation: 'gen-fixture-1',
+      source: 'manual',
+      role: 'directory',
+      execution_id: null,
+      capability_id: null,
+      physical_path: physicalPath,
+      access_path: accessPath,
+      target: alias,
+      access_scope: 'native_host',
+      accessibility: 'verified',
+      state: 'mounted',
+      mounted: true,
+      read_only: true,
+      consumer_count: 1,
+      can_release: true,
+      reason: null,
+    };
+    state.mounts = [...(state.mounts ?? []), newUse];
+    return Promise.resolve({
+      success: true,
+      mount: {
+        mount_id: mountId,
+        session_instance_id: 'inst-fixture-1',
+        image_digest: digest,
+        resolved_manifest_digest: digest,
+        mount_digest: digest,
+        generation: 'gen-fixture-1',
+        physical_path: physicalPath,
+        access_path: accessPath,
+        alias,
+        read_only: true,
+        state: 'mounted',
+      },
+      pending: null,
+      operation_id: null,
+      error: null,
+      error_kind: null,
+    } satisfies SessionImageMountResponse);
+  }
+  if (type === IMAGE_UNMOUNT_WIRE) {
+    const mountId = String(payload.mount_id ?? '');
+    state.mounts = (state.mounts ?? []).filter((m) => m.mount_id !== mountId);
+    return Promise.resolve({
+      success: true,
+      mount_id: mountId,
+      released: true,
+      physical_unmounted: true,
+      remaining_consumers: 0,
+      error: null,
+      error_kind: null,
+    } satisfies SessionImageUnmountResponse);
+  }
+  return null;
 }
 
 export function fixtureSandboxSurface(search: string): PluginSurface {

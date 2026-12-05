@@ -4,10 +4,12 @@ import { WebSocketService } from '../platform/socket';
 import type { ConnectionState, TransportDiagnostic, WebSocketServiceOptions } from '../platform/socket/types';
 import type { AuthResponse } from '../types';
 import { WIRE as AUTH_WIRE } from '@/generated/protocol/core/server-auth/v1';
-import { agentsApi } from '@/product/agent';
+import { agentDirectoryApi, agentsApi } from '@/product/agent';
 import { sessionsApi } from '@/product/session';
 import { serverApi } from '@/platform/server';
 import { envApi } from '@/capabilities/env';
+import { agyApi } from '@/capabilities/agy';
+import { codingAgentApi } from '@/capabilities/coding-agent';
 import { claudeCodeApi } from '@/capabilities/claude-code';
 import { commandsApi } from '@/capabilities/commands';
 import { sandboxApi, workspaceApi } from '@/capabilities/sandbox';
@@ -36,10 +38,13 @@ const DEFAULT_SERVER_URL = deriveServerSocketUrl(window.location.protocol, windo
 // `services/socket/types.ts`.
 const SERVER_PLUGINS = [
   agentsApi,
+  agentDirectoryApi,
   sessionsApi,
   serverApi,
   envApi,
+  agyApi,
   claudeCodeApi,
+  codingAgentApi,
   gitApi,
   githubApi,
   commandsApi,
@@ -58,11 +63,11 @@ class AuthenticationRejectedError extends Error {
 }
 
 function retryCurrentTransport(service: WebSocketService | null): void {
-  sessionRuntimeRegistry.resumeForeground();
   // A manual Retry refreshes the current probe/inventory as well as waking the
   // transport (#4618): recovery re-reads reachability rather than replaying a
   // stale candidate order.
   probeScheduler.refresh(null, 'manual');
+  sessionRuntimeRegistry.resumeForeground();
   void service?.reconnectNow().catch((error) => console.error('[connection] Retry failed:', error));
 }
 
@@ -107,6 +112,11 @@ function serverTransportOptions(
         }
       }),
   };
+}
+
+function invalidateSessionRoutes(disconnect: boolean): void {
+  if (disconnect) { sessionRuntimeRegistry.disconnectAll(); }
+  probeScheduler.invalidateObservations();
 }
 
 export function useAppConnection() {
@@ -155,6 +165,7 @@ export function useAppConnection() {
   }, [wsService]);
 
   const connectInternal = useCallback(async (remember: boolean, auto: boolean) => {
+    invalidateSessionRoutes(serviceRef.current !== null);
     setToken(authToken, remember);
     localStorage.setItem('nession_server_url', serverUrl);
 
@@ -169,6 +180,7 @@ export function useAppConnection() {
         // preserve its auth meaning and exit to Login. A superseded service's
         // late refusal must not dispose its successor.
         if (!service || serviceRef.current !== service) { return; }
+        invalidateSessionRoutes(true);
         serviceRef.current = null;
         service.dispose();
         setWsService(null);
@@ -280,6 +292,7 @@ export function useAppConnection() {
 
   const handleDisconnect = useCallback(() => {
     if (serviceRef.current) {
+      invalidateSessionRoutes(true);
       serviceRef.current.dispose();
       serviceRef.current = null;
       setWsService(null);

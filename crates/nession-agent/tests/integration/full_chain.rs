@@ -184,6 +184,49 @@ async fn start_test_agent_server() -> anyhow::Result<(
     Ok((addr, handle, auth, mutations))
 }
 
+/// Start a real Agent server whose FileOps read `root` (#4869).
+///
+/// The returned `file_ops` is the *same* instance the AgentServer serves over
+/// P2P, so a Server-relayed directory command reads the host the Agent owns.
+async fn start_file_agent_server(
+    root: &std::path::Path,
+) -> anyhow::Result<(
+    std::net::SocketAddr,
+    nession_agent::server::ServerHandle,
+    nession_agent::execution::MutationLane,
+    Arc<nession_agent::fs::ops::FileOps>,
+)> {
+    let mutations = nession_agent::execution::mutation_scheduler();
+    let (resize, _resize_updates) = nession_agent::server::ResizeReporter::new();
+    let auth = Arc::new(P2pAuth::new(TEST_AGENT_TOKEN));
+    let root = root.to_string_lossy().to_string();
+    let server = AgentServer::new(
+        "127.0.0.1:0",
+        TEST_AGENT_ID,
+        None,
+        root.clone(),
+        root.as_str(),
+        AttachMode::Plain,
+        AgentServerContext {
+            resize,
+            auth: Arc::clone(&auth),
+            mutations: Arc::clone(&mutations),
+            tmux: Arc::new(SessionManager::new()),
+            session_metadata: Arc::new(SessionMetadataStore::with_root(
+                Arc::new(SessionManager::new()),
+                std::path::Path::new(&root).join("sessions"),
+            )),
+            terminal_cols: nession_common::config::DEFAULT_TERMINAL_COLS,
+            handshake_policy: Default::default(),
+            #[cfg(unix)]
+            discovery: None,
+        },
+    )?;
+    let file_ops = server.file_ops();
+    let (handle, addr) = server.start().await?;
+    Ok((addr, handle, mutations, file_ops))
+}
+
 /// Connect to central server and register an agent, returning the handle.
 async fn register_agent_with_server(
     server_addr: std::net::SocketAddr,
@@ -191,6 +234,46 @@ async fn register_agent_with_server(
     auth_token: &str,
     agent_port: u16,
     mutations: nession_agent::execution::MutationLane,
+) -> anyhow::Result<nession_agent::connection::ServerClientHandle> {
+    register_agent_with_server_impl(
+        server_addr,
+        agent_id,
+        auth_token,
+        agent_port,
+        mutations,
+        None,
+    )
+    .await
+}
+
+/// Register the same Agent, additionally serving directory commands from the
+/// exact FileOps instance its P2P surface uses (#4869).
+async fn register_agent_with_files(
+    server_addr: std::net::SocketAddr,
+    agent_id: &str,
+    auth_token: &str,
+    agent_port: u16,
+    mutations: nession_agent::execution::MutationLane,
+    file_ops: Arc<nession_agent::fs::ops::FileOps>,
+) -> anyhow::Result<nession_agent::connection::ServerClientHandle> {
+    register_agent_with_server_impl(
+        server_addr,
+        agent_id,
+        auth_token,
+        agent_port,
+        mutations,
+        Some(file_ops),
+    )
+    .await
+}
+
+async fn register_agent_with_server_impl(
+    server_addr: std::net::SocketAddr,
+    agent_id: &str,
+    auth_token: &str,
+    agent_port: u16,
+    mutations: nession_agent::execution::MutationLane,
+    file_ops: Option<Arc<nession_agent::fs::ops::FileOps>>,
 ) -> anyhow::Result<nession_agent::connection::ServerClientHandle> {
     let metadata = AgentMetadata {
         tmux_version: "3.3".to_string(),
@@ -227,6 +310,10 @@ async fn register_agent_with_server(
         nession_common::SecretString::new(TEST_AGENT_TOKEN),
         mutations,
     );
+    let client = match file_ops {
+        Some(file_ops) => client.with_file_ops(file_ops),
+        None => client,
+    };
 
     Ok(client.connect_and_run().await?.0)
 }
@@ -838,4 +925,206 @@ async fn test_graceful_shutdown() {
 
     // Give everything time to shut down cleanly.
     tokio::time::sleep(Duration::from_millis(100)).await;
+}
+
+// ---------------------------------------------------------------------------
+// 9. Explicit-Agent directory routing (#4869)
+// ---------------------------------------------------------------------------
+
+type ServerWs =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+fn server_timestamp() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
+/// A reply field by JSON pointer; missing fields read as `null` so assertions
+/// fail with the full reply instead of panicking.
+fn reply_field<'a>(reply: &'a serde_json::Value, pointer: &str) -> &'a serde_json::Value {
+    reply.pointer(pointer).unwrap_or(&serde_json::Value::Null)
+}
+
+/// Read frames until the correlated reply for `id` arrives; the Server may push
+/// an unrelated snapshot first.
+async fn next_server_reply(ws: &mut ServerWs, id: &str) -> anyhow::Result<serde_json::Value> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        match tokio::time::timeout(Duration::from_millis(500), ws.next()).await {
+            Ok(Some(Ok(WsMessage::Text(text)))) => {
+                let value: serde_json::Value = serde_json::from_str(&text)?;
+                if value.get("id").and_then(serde_json::Value::as_str) == Some(id) {
+                    return Ok(value);
+                }
+            }
+            Ok(Some(Ok(_))) => {}
+            Ok(Some(Err(error))) => anyhow::bail!("server websocket error: {error}"),
+            Ok(None) => anyhow::bail!("server closed before replying to {id}"),
+            Err(_) if tokio::time::Instant::now() >= deadline => {
+                anyhow::bail!("timed out waiting for {id}")
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+async fn connect_server_client(
+    server_addr: std::net::SocketAddr,
+    token: &str,
+) -> anyhow::Result<ServerWs> {
+    let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://{server_addr}")).await?;
+    let auth = serde_json::json!({
+        "msg_type": "server.auth",
+        "id": "auth-1",
+        "timestamp": server_timestamp(),
+        "payload": { "auth_token": token },
+    });
+    ws.send(WsMessage::Text(serde_json::to_string(&auth)?))
+        .await?;
+    let reply = next_server_reply(&mut ws, "auth-1").await?;
+    anyhow::ensure!(
+        reply_field(&reply, "/payload/status") == "success",
+        "client authentication must succeed: {reply}"
+    );
+    Ok(ws)
+}
+
+async fn request_directory(
+    ws: &mut ServerWs,
+    id: &str,
+    agent_id: &str,
+    path: &std::path::Path,
+    limit: Option<u32>,
+) -> anyhow::Result<serde_json::Value> {
+    let path = path.to_string_lossy();
+    let payload = match limit {
+        Some(limit) => serde_json::json!({ "agent_id": agent_id, "path": path, "limit": limit }),
+        None => serde_json::json!({ "agent_id": agent_id, "path": path }),
+    };
+    let request = serde_json::json!({
+        "msg_type": "server.agent.directory.list",
+        "id": id,
+        "timestamp": server_timestamp(),
+        "payload": payload,
+    });
+    ws.send(WsMessage::Text(serde_json::to_string(&request)?))
+        .await?;
+    next_server_reply(ws, id).await
+}
+
+fn entry_names(reply: &serde_json::Value) -> Vec<String> {
+    reply_field(reply, "/payload/entries")
+        .as_array()
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| entry.get("name").and_then(serde_json::Value::as_str))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn test_directory_listing_is_addressed_to_the_named_agent() {
+    let root_a = tempfile::tempdir().unwrap();
+    let root_b = tempfile::tempdir().unwrap();
+    let workspace_a = root_a.path().join("workspace");
+    let workspace_b = root_b.path().join("workspace");
+    for name in ["alpha", "beta", "gamma"] {
+        std::fs::create_dir_all(workspace_a.join(name)).unwrap();
+    }
+    std::fs::write(workspace_a.join("notes.txt"), "not a directory").unwrap();
+    std::fs::create_dir_all(workspace_b.join("only-on-b")).unwrap();
+
+    let (server_addr, server_handle, _db_dir) = start_test_server("test-token").await.unwrap();
+    let (agent_a_addr, agent_a_handle, agent_a_mutations, agent_a_files) =
+        start_file_agent_server(root_a.path()).await.unwrap();
+    let (agent_b_addr, agent_b_handle, agent_b_mutations, agent_b_files) =
+        start_file_agent_server(root_b.path()).await.unwrap();
+    let client_a = register_agent_with_files(
+        server_addr,
+        "agent-a",
+        "test-token",
+        agent_a_addr.port(),
+        agent_a_mutations,
+        agent_a_files,
+    )
+    .await
+    .unwrap();
+    let client_b = register_agent_with_files(
+        server_addr,
+        "agent-b",
+        "test-token",
+        agent_b_addr.port(),
+        agent_b_mutations,
+        agent_b_files,
+    )
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let mut ws = connect_server_client(server_addr, "test-token")
+        .await
+        .unwrap();
+
+    // Agent A answers from A's own filesystem; files and order are the Agent's
+    // contract (directories only, name-sorted).
+    let reply_a = request_directory(&mut ws, "dir-a", "agent-a", &workspace_a, None)
+        .await
+        .unwrap();
+    assert_eq!(reply_a["payload"]["success"], true, "{reply_a}");
+    assert_eq!(entry_names(&reply_a), vec!["alpha", "beta", "gamma"]);
+
+    // Agent B is a different host: the same request names B and returns B's
+    // tree. A cached or "any Agent" answer would return A's names.
+    let reply_b = request_directory(&mut ws, "dir-b", "agent-b", &workspace_b, None)
+        .await
+        .unwrap();
+    assert_eq!(reply_b["payload"]["success"], true, "{reply_b}");
+    assert_eq!(entry_names(&reply_b), vec!["only-on-b"]);
+
+    // A missing directory is the Agent's answer, relayed with its taxonomy
+    // rather than silently becoming an empty listing.
+    let reply_missing = request_directory(
+        &mut ws,
+        "dir-missing",
+        "agent-a",
+        &workspace_a.join("missing"),
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        reply_missing["payload"]["success"], false,
+        "{reply_missing}"
+    );
+    assert_eq!(reply_missing["payload"]["error_kind"], "not_found");
+
+    // The result bound is expressed, not silently applied.
+    let reply_limited = request_directory(&mut ws, "dir-limit", "agent-a", &workspace_a, Some(2))
+        .await
+        .unwrap();
+    assert_eq!(reply_limited["payload"]["success"], true, "{reply_limited}");
+    assert_eq!(entry_names(&reply_limited), vec!["alpha", "beta"]);
+    assert_eq!(reply_limited["payload"]["truncated"], true);
+
+    // An Agent that is not connected is reported, never guessed.
+    let reply_offline =
+        request_directory(&mut ws, "dir-offline", "agent-missing", &workspace_a, None)
+            .await
+            .unwrap();
+    assert_eq!(
+        reply_offline["payload"]["success"], false,
+        "{reply_offline}"
+    );
+    assert_eq!(reply_offline["payload"]["error_kind"], "offline");
+
+    client_a.shutdown().await.ok();
+    client_b.shutdown().await.ok();
+    agent_a_handle.shutdown().await.ok();
+    agent_b_handle.shutdown().await.ok();
+    server_handle.abort();
 }

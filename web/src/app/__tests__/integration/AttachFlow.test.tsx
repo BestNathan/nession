@@ -295,7 +295,7 @@ describe('session attach flow (real shell + real AttachDialog)', () => {
     // Fast path: one attach-info fetch (the resolver's — which calls
     // requestAttach with the mode only, no trailing undefined), never the dialog.
     expect(mockedSessionsApi.requestAttach).toHaveBeenCalledTimes(1);
-    expect(mockedSessionsApi.requestAttach).toHaveBeenCalledWith(sess.session_id, 'p2p');
+    expect(mockedSessionsApi.requestAttach).toHaveBeenCalledWith(sess.session_id, 'p2p', undefined, 2000);
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
   });
 

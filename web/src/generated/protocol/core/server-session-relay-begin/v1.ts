@@ -94,7 +94,11 @@ size_known?: boolean | null,
  * `agent.terminal.control.changed`. Absence of this field is the same
  * legacy identity rule as [`ClientAttachPayload::subscription_id`].
  */
-subscription_id?: string | null, };
+subscription_id?: string | null, 
+/**
+ * Keep the Server connection available for a scoped end receipt if this begin never reaches the Agent.
+ */
+confirm_retirement?: boolean | null, };
 export type SessionRefusal = { 
 /**
  * Always `"error"` today. A string rather than an enum because nothing
@@ -179,7 +183,11 @@ size_known?: boolean | null,
  * `agent.terminal.control.changed`. Absence of this field is the same
  * legacy identity rule as [`ClientAttachPayload::subscription_id`].
  */
-subscription_id?: string | null, };
+subscription_id?: string | null, 
+/**
+ * Keep the Server connection available for a scoped end receipt if this begin never reaches the Agent.
+ */
+confirm_retirement?: boolean | null, };
 
 /** The payload the provider answers with. */
 export type ClientRelayBeginReply = { 
