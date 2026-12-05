@@ -21,7 +21,7 @@ export const VERSION = 1;
 
 // ── Shapes ──
 
-export type ServerSessionImageMountPayload = { request_id: string, session_name: string, expected_instance_id: string, client_request_id: string, image_digest: string, resolved_manifest_digest?: string | null, grant: ManagedImageGrant, alias?: string | null, };
+export type ServerSessionImageMountPayload = { request_id: string, session_name: string, expected_instance_id: string, client_request_id: string, image_digest: string, resolved_manifest_digest?: string | null, grant: ManagedImageGrant, alias?: string | null, replace: boolean, expected_revision?: number | null, lifecycle?: MountLifecycle | null, activate_env: boolean, created_via?: string | null, image_ref?: string | null, };
 export type ManagedImageGrant = { role: ManagedImageRole, 
 /**
  * `sha256:<64 lowercase hex>` of the exact bytes.
@@ -66,13 +66,18 @@ size_bytes: number,
  */
 path: string, };
 export type SessionImageMountResponse = { success: boolean, mount?: SessionImageMountResult | null, pending?: boolean | null, operation_id?: string | null, error?: string | null, error_kind?: SessionImageMountErrorKind | null, };
-export type SessionImageMountResult = { mount_id: string, session_instance_id: string, image_digest: string, resolved_manifest_digest?: string | null, mount_digest: string, generation: string, physical_path: string, access_path: string, alias?: string | null, read_only: boolean, state: string, };
+export type SessionImageMountResult = { mount_id: string, session_instance_id: string, image_digest: string, resolved_manifest_digest?: string | null, mount_digest: string, generation: string, physical_path: string, access_path: string, alias?: string | null, read_only: boolean, state: string, binding_id?: string | null, owner_type?: MountOwnerType | null, lifecycle?: MountLifecycle | null, revision?: number | null, observed_state?: MountObservedState | null, prepared?: boolean | null, applied?: boolean | null, env_activation?: MountEnvActivationResult | null, };
 export type SessionImageMountErrorKind = "unsupported" | "unauthorized" | "stale_instance" | "conflict" | "not_found" | "busy" | "unavailable" | "failed";
+export type MountOwnerType = "agent" | "session";
+export type MountLifecycle = "durable" | "temporary";
+export type MountObservedState = "pending" | "ready" | "degraded" | "releasing" | "released" | "failed" | "unknown" | "stale";
+export type MountEnvApplyState = "not_requested" | "in_sync" | "pending_shell" | "unsupported_shell" | "failed";
+export type MountEnvActivationResult = { requested: boolean, future_pane_applied: boolean, current_shell_state: MountEnvApplyState, bin_paths: Array<string>, conflicts: Array<string>, guidance?: string | null, };
 
 // ── Operations ──
 
 /** The payload a caller sends. */
-export type ServerSessionImageMountCall = { request_id: string, session_name: string, expected_instance_id: string, client_request_id: string, image_digest: string, resolved_manifest_digest?: string | null, grant: ManagedImageGrant, alias?: string | null, };
+export type ServerSessionImageMountCall = { request_id: string, session_name: string, expected_instance_id: string, client_request_id: string, image_digest: string, resolved_manifest_digest?: string | null, grant: ManagedImageGrant, alias?: string | null, replace: boolean, expected_revision?: number | null, lifecycle?: MountLifecycle | null, activate_env: boolean, created_via?: string | null, image_ref?: string | null, };
 
 /**
  * No response alias: the catalog declares no response shape for this unit.

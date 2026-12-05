@@ -1111,8 +1111,8 @@ mod tests {
         // from a unit that was never wired up.
         assert_eq!(
             manifest.protocols.len(),
-            core.len() + p2p.len() - 10,
-            "the union is by id, so the ten shared units are counted once"
+            core.len() + p2p.len() - 17,
+            "the union is by id, so the 17 shared units (10 baseline + 7 #4930 mount units) are counted once"
         );
         // The literal count is unchanged by #565: `session.list` was already in
         // the peer-to-peer list, so adding its control-channel arm grows both
@@ -1192,9 +1192,13 @@ mod tests {
         // bounded immediate-children listing the Server relays for Project
         // Existing Locations. It has no Session scope, so only the core
         // socket serves it.
+        // Up by four for #4930: `agent.image.{mount,unmount,mounts,operation}`
+        // expose the Agent-wide shared physical image mount pool, Agent-owned
+        // virtual aliases, and persisted operation readback on both the core
+        // control channel and direct P2P management socket.
         assert_eq!(
             manifest.protocols.len(),
-            51,
+            55,
             "the surface is {:?}",
             manifest.protocols.keys().collect::<Vec<_>>()
         );

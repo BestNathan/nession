@@ -157,8 +157,9 @@ impl BlobPinGuard for CompositePins {}
 
 /// Manager construction input.
 pub struct MountManagerConfig {
-    /// Manager-owned root. Physical mountpoints live under `<root>/mounts`, and
-    /// durable identity sidecars under `<root>/state`.
+    /// Manager-owned root. When opened via [`MountManager::open`], physical
+    /// mountpoints live under `<root>/mounts` and durable identity sidecars
+    /// under `<root>/state`.
     pub root: PathBuf,
     pub settings: MountSettings,
     /// Canonical source roots a mount may come from. Empty means the caller
@@ -166,6 +167,63 @@ pub struct MountManagerConfig {
     pub authorized_roots: Vec<PathBuf>,
     /// Optional cache pin source held for each physical mount lifetime.
     pub pinner: Option<Arc<dyn BlobPinner>>,
+}
+
+/// Optional layout and fencing overrides for [`MountManager::open_with_layout`] (#4930).
+///
+/// Decouples the physical mount pool (`agent/mounts/physical`) and durable
+/// sidecar state (`agent/state/mounts/physical`) from `sandbox.state_dir`,
+/// enforces Agent/namespace fencing on durable sidecars, and adopts active
+/// legacy physical mounts in-place at their original absolute paths.
+#[derive(Debug, Clone, Default)]
+pub struct MountManagerLayout {
+    /// Override for the physical mount directory (default: `<root>/mounts`).
+    pub physical_dir: Option<PathBuf>,
+    /// Override for the physical identity sidecar directory (default: `<root>/state`).
+    pub state_dir: Option<PathBuf>,
+    /// Agent identity fence recorded in sidecars and verified on adoption/reclaim.
+    pub agent_id: Option<String>,
+    /// Mount-namespace / boot identity fence recorded in sidecars and verified on adoption/reclaim.
+    pub namespace_id: Option<String>,
+    /// Legacy manager roots (e.g. `<sandbox.state_dir>/erofs-mounts`) whose
+    /// still-live physical mounts are adopted in-place at their original paths
+    /// without creating a second physical mount.
+    pub legacy_roots: Vec<PathBuf>,
+    /// When true, acquire an exclusive non-blocking advisory file lock
+    /// (`flock`) on `<state_dir>/.mount-manager.lock` and refuse to open if
+    /// another writer process holds it.
+    pub exclusive_writer_lock: bool,
+}
+
+/// Compute the current host/mount-namespace fencing identifier.
+///
+/// On Linux, combines the process mount namespace inode (`/proc/self/ns/mnt`)
+/// with the kernel boot id (`/proc/sys/kernel/random/boot_id`) so sidecars
+/// from another container, mount namespace, or reboot are never misclassified
+/// as live local mounts.
+pub fn current_mount_namespace_id() -> String {
+    #[cfg(target_os = "linux")]
+    {
+        let mnt_ns = std::fs::read_link("/proc/self/ns/mnt")
+            .ok()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "mnt:unknown".to_string());
+        let boot_id = std::fs::read_to_string("/proc/sys/kernel/random/boot_id")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "boot:unknown".to_string());
+        format!("linux:{boot_id}:{mnt_ns}")
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let uid = unsafe { libc::geteuid() };
+        format!("{}:uid:{uid}", std::env::consts::OS)
+    }
+}
+
+fn default_mount_identity_schema_version() -> u32 {
+    1
 }
 
 /// The physical mount operations the manager performs.
@@ -307,6 +365,12 @@ impl MountRecoveryReport {
 /// created; an unidentified mountpoint is never adopted by digest guess.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct MountIdentity {
+    #[serde(default = "default_mount_identity_schema_version")]
+    schema_version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    namespace_id: Option<String>,
     digest: String,
     mountpoint: PathBuf,
     generation: String,
@@ -353,17 +417,40 @@ struct MountEntry {
     digest: String,
     mountpoint: PathBuf,
     identity_path: PathBuf,
+    /// True when this entry was adopted in-place from a legacy root (#4930).
+    /// After strict unmount succeeds, the entry is evicted so subsequent mounts
+    /// use the new canonical `physical_dir` and `state_dir`.
+    is_legacy: bool,
     state: Mutex<EntryState>,
     transitioned: Condvar,
 }
 
 impl MountEntry {
-    fn new(root: &Path, digest: &str) -> Self {
+    fn new(physical_dir: &Path, state_dir: &Path, digest: &str) -> Self {
         let hex = digest.strip_prefix(DIGEST_PREFIX).unwrap_or(digest);
         Self {
             digest: digest.to_string(),
-            mountpoint: root.join("mounts").join(hex),
-            identity_path: root.join("state").join(format!("{hex}.json")),
+            mountpoint: physical_dir.join(hex),
+            identity_path: state_dir.join(format!("{hex}.json")),
+            is_legacy: false,
+            state: Mutex::new(EntryState {
+                phase: MountState::Unmounted,
+                generation: None,
+                consumers: HashMap::new(),
+                next_token: 0,
+                failure: None,
+                pin: None,
+            }),
+            transitioned: Condvar::new(),
+        }
+    }
+
+    fn new_legacy(digest: &str, mountpoint: PathBuf, identity_path: PathBuf) -> Self {
+        Self {
+            digest: digest.to_string(),
+            mountpoint,
+            identity_path,
+            is_legacy: true,
             state: Mutex::new(EntryState {
                 phase: MountState::Unmounted,
                 generation: None,
@@ -379,6 +466,12 @@ impl MountEntry {
 
 struct ManagerInner {
     root: PathBuf,
+    physical_dir: PathBuf,
+    state_dir: PathBuf,
+    agent_id: Option<String>,
+    namespace_id: Option<String>,
+    legacy_roots: Vec<PathBuf>,
+    _writer_lock: Option<std::fs::File>,
     settings: MountSettings,
     backend: Arc<dyn MountBackend>,
     authorized_roots: Vec<PathBuf>,
@@ -406,7 +499,20 @@ impl MountManager {
     ///
     /// Opening performs no mount and adopts nothing.
     pub fn open(config: MountManagerConfig) -> Result<Arc<Self>> {
-        Self::open_with_backend_inner(config, Arc::new(RealMountBackend))
+        Self::open_with_backend_inner(
+            config,
+            MountManagerLayout::default(),
+            Arc::new(RealMountBackend),
+        )
+    }
+
+    /// Open the manager with decoupled physical/state layout, Agent/namespace
+    /// fencing, legacy adoption roots, and optional cross-process writer lock (#4930).
+    pub fn open_with_layout(
+        config: MountManagerConfig,
+        layout: MountManagerLayout,
+    ) -> Result<Arc<Self>> {
+        Self::open_with_backend_inner(config, layout, Arc::new(RealMountBackend))
     }
 
     /// Test seam: exercise the manager against an injected mount backend.
@@ -415,19 +521,35 @@ impl MountManager {
         config: MountManagerConfig,
         backend: Arc<dyn MountBackend>,
     ) -> Result<Arc<Self>> {
-        Self::open_with_backend_inner(config, backend)
+        Self::open_with_backend_inner(config, MountManagerLayout::default(), backend)
+    }
+
+    /// Test seam: exercise decoupled layout and fencing against an injected mount backend.
+    #[cfg(test)]
+    fn open_with_layout_and_mounts(
+        config: MountManagerConfig,
+        layout: MountManagerLayout,
+        backend: Arc<dyn MountBackend>,
+    ) -> Result<Arc<Self>> {
+        Self::open_with_backend_inner(config, layout, backend)
     }
 
     fn open_with_backend_inner(
         config: MountManagerConfig,
+        layout: MountManagerLayout,
         backend: Arc<dyn MountBackend>,
     ) -> Result<Arc<Self>> {
         let root = config.root;
         if !root.is_absolute() {
             anyhow::bail!("the EROFS mount manager root must be absolute");
         }
-        for directory in [root.join("mounts"), root.join("state")] {
-            std::fs::create_dir_all(&directory).with_context(|| {
+        let physical_dir = layout.physical_dir.unwrap_or_else(|| root.join("mounts"));
+        let state_dir = layout.state_dir.unwrap_or_else(|| root.join("state"));
+        if !physical_dir.is_absolute() || !state_dir.is_absolute() {
+            anyhow::bail!("the EROFS mount manager physical_dir and state_dir must be absolute");
+        }
+        for directory in [&physical_dir, &state_dir] {
+            std::fs::create_dir_all(directory).with_context(|| {
                 format!(
                     "create EROFS mount manager directory {}",
                     directory.display()
@@ -436,10 +558,16 @@ impl MountManager {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                let _ =
-                    std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(0o700));
+                let _ = std::fs::set_permissions(directory, std::fs::Permissions::from_mode(0o700));
             }
         }
+        let writer_lock = if layout.exclusive_writer_lock {
+            Some(acquire_exclusive_writer_lock(
+                &state_dir.join(".mount-manager.lock"),
+            )?)
+        } else {
+            None
+        };
         let authorized_roots = config
             .authorized_roots
             .into_iter()
@@ -448,6 +576,12 @@ impl MountManager {
         Ok(Arc::new(Self {
             inner: Arc::new(ManagerInner {
                 root,
+                physical_dir,
+                state_dir,
+                agent_id: layout.agent_id,
+                namespace_id: layout.namespace_id,
+                legacy_roots: layout.legacy_roots,
+                _writer_lock: writer_lock,
                 settings: config.settings,
                 backend,
                 authorized_roots,
@@ -463,6 +597,16 @@ impl MountManager {
         &self.inner.root
     }
 
+    /// The canonical physical mount pool directory.
+    pub fn physical_dir(&self) -> &Path {
+        &self.inner.physical_dir
+    }
+
+    /// The durable physical sidecar state directory.
+    pub fn state_dir(&self) -> &Path {
+        &self.inner.state_dir
+    }
+
     /// How many durable consumers this manager adopted since it opened.
     pub fn adopted_consumers(&self) -> u64 {
         self.inner.adoptions.load(Ordering::Relaxed)
@@ -473,8 +617,11 @@ impl MountManager {
         if !is_valid_digest(digest) {
             anyhow::bail!("invalid EROFS image digest {digest}");
         }
+        if let Some(entry) = self.entry(digest) {
+            return Ok(entry.mountpoint.clone());
+        }
         let hex = digest.strip_prefix(DIGEST_PREFIX).unwrap_or(digest);
-        Ok(self.inner.root.join("mounts").join(hex))
+        Ok(self.inner.physical_dir.join(hex))
     }
 
     /// Read-only lookup by digest. Never creates a mount or a consumer.
@@ -845,9 +992,8 @@ impl MountManager {
                     .push((consumer.digest.clone(), "invalid digest".to_string()));
                 continue;
             }
-            let entry = self.entry_or_create(&consumer.digest);
-            let identity = match read_identity(&entry.identity_path) {
-                Ok(identity) => identity,
+            let (entry, identity) = match self.resolve_adoption_entry(&consumer.digest) {
+                Ok(found) => found,
                 Err(error) => {
                     report
                         .unavailable
@@ -855,6 +1001,10 @@ impl MountManager {
                     continue;
                 }
             };
+            if let Err(reason) = self.verify_identity_fence(&identity) {
+                report.unavailable.push((consumer.digest.clone(), reason));
+                continue;
+            }
             if identity.digest != consumer.digest {
                 report.unavailable.push((
                     consumer.digest.clone(),
@@ -952,7 +1102,7 @@ impl MountManager {
     pub fn reclaim_orphans(&self, protected_digests: &HashSet<String>) -> MountRecoveryReport {
         let mut report = MountRecoveryReport::default();
         let mut sidecars: Vec<PathBuf> = Vec::new();
-        if let Ok(entries) = std::fs::read_dir(self.inner.root.join("state")) {
+        if let Ok(entries) = std::fs::read_dir(&self.inner.state_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 if path.extension().and_then(|extension| extension.to_str()) == Some("json") {
@@ -973,6 +1123,14 @@ impl MountManager {
                     continue;
                 }
             };
+            if let Err(reason) = self.verify_identity_fence(&identity) {
+                // Foreign Agent or foreign mount-namespace sidecars are never
+                // reclaimed as local orphans (#4930).
+                report
+                    .reclaim_failed
+                    .push((identity_path.display().to_string(), reason));
+                continue;
+            }
             if protected_digests.contains(&identity.digest) {
                 continue;
             }
@@ -1045,7 +1203,7 @@ impl MountManager {
         }
 
         // Crash window: the mount exists but its sidecar was never persisted.
-        if let Ok(entries) = std::fs::read_dir(self.inner.root.join("mounts")) {
+        if let Ok(entries) = std::fs::read_dir(&self.inner.physical_dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
                 let Some(hex) = path.file_name().and_then(|name| name.to_str()) else {
@@ -1102,9 +1260,84 @@ impl MountManager {
         if let Some(entry) = entries.get(digest) {
             return Arc::clone(entry);
         }
-        let entry = Arc::new(MountEntry::new(&self.inner.root, digest));
+        let entry = Arc::new(MountEntry::new(
+            &self.inner.physical_dir,
+            &self.inner.state_dir,
+            digest,
+        ));
         entries.insert(digest.to_string(), Arc::clone(&entry));
         entry
+    }
+
+    fn verify_identity_fence(&self, identity: &MountIdentity) -> std::result::Result<(), String> {
+        if let (Some(expected_agent), Some(recorded_agent)) =
+            (&self.inner.agent_id, &identity.agent_id)
+        {
+            if expected_agent != recorded_agent {
+                return Err(format!(
+                    "foreign agent_id in mount identity: recorded {recorded_agent}, expected {expected_agent}"
+                ));
+            }
+        }
+        if let (Some(expected_ns), Some(recorded_ns)) =
+            (&self.inner.namespace_id, &identity.namespace_id)
+        {
+            if expected_ns != recorded_ns {
+                return Err(format!(
+                    "foreign namespace_id in mount identity: recorded {recorded_ns}, expected {expected_ns}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolve a digest's entry and durable sidecar for startup adoption.
+    ///
+    /// Prefers the current canonical `state_dir`. If absent there, inspects
+    /// configured `legacy_roots` so an active legacy physical mount stays at
+    /// its original absolute path and is incorporated into this manager's
+    /// compatibility index without creating a second physical mount (#4930).
+    fn resolve_adoption_entry(&self, digest: &str) -> Result<(Arc<MountEntry>, MountIdentity)> {
+        if let Some(existing) = self.entry(digest) {
+            let identity = read_identity(&existing.identity_path)?;
+            return Ok((existing, identity));
+        }
+        let hex = digest.strip_prefix(DIGEST_PREFIX).unwrap_or(digest);
+        let canonical_identity_path = self.inner.state_dir.join(format!("{hex}.json"));
+        if canonical_identity_path.exists() {
+            let identity = read_identity(&canonical_identity_path)?;
+            let entry = self.entry_or_create(digest);
+            return Ok((entry, identity));
+        }
+        for legacy_root in &self.inner.legacy_roots {
+            let legacy_identity_path = legacy_root.join("state").join(format!("{hex}.json"));
+            if !legacy_identity_path.exists() {
+                continue;
+            }
+            let identity = read_identity(&legacy_identity_path)?;
+            let expected_legacy_mountpoint = legacy_root.join("mounts").join(hex);
+            if identity.mountpoint != expected_legacy_mountpoint {
+                anyhow::bail!(
+                    "legacy mount identity mountpoint {} does not match {}",
+                    identity.mountpoint.display(),
+                    expected_legacy_mountpoint.display()
+                );
+            }
+            let mut entries = lock(&self.inner.entries);
+            if let Some(existing) = entries.get(digest) {
+                return Ok((Arc::clone(existing), identity));
+            }
+            let legacy_entry = Arc::new(MountEntry::new_legacy(
+                digest,
+                expected_legacy_mountpoint,
+                legacy_identity_path,
+            ));
+            entries.insert(digest.to_string(), Arc::clone(&legacy_entry));
+            return Ok((legacy_entry, identity));
+        }
+        let identity = read_identity(&canonical_identity_path)?;
+        let entry = self.entry_or_create(digest);
+        Ok((entry, identity))
     }
 
     fn verify_source(&self, image: &VerifiedImage) -> Result<PathBuf> {
@@ -1170,6 +1403,9 @@ impl MountManager {
         let pin = pin_all(self.inner.pinner.as_ref(), &pin_digests)?;
         let generation = uuid::Uuid::new_v4().to_string();
         let identity = MountIdentity {
+            schema_version: default_mount_identity_schema_version(),
+            agent_id: self.inner.agent_id.clone(),
+            namespace_id: self.inner.namespace_id.clone(),
             digest: entry.digest.clone(),
             mountpoint: entry.mountpoint.clone(),
             generation: generation.clone(),
@@ -1334,6 +1570,15 @@ fn reclaim_if_unused(
             state.failure = None;
             state.pin = None;
             remove_identity(&entry.identity_path);
+            if entry.is_legacy {
+                let mut entries = lock(&inner.entries);
+                if entries
+                    .get(&entry.digest)
+                    .is_some_and(|current| std::ptr::eq(current.as_ref(), entry))
+                {
+                    entries.remove(&entry.digest);
+                }
+            }
             entry.transitioned.notify_all();
             Ok(())
         }
@@ -1407,6 +1652,27 @@ fn snapshot_of(inner: &ManagerInner, entry: &MountEntry) -> MountSnapshot {
         consumer_count,
         failure: state.failure.clone(),
     }
+}
+
+fn acquire_exclusive_writer_lock(path: &Path) -> Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::io::AsRawFd;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .open(path)
+        .with_context(|| format!("open mount manager writer lock {}", path.display()))?;
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc != 0 {
+        let err = std::io::Error::last_os_error();
+        anyhow::bail!(
+            "mount manager writer lock {} is already held by another process or instance: {err}",
+            path.display()
+        );
+    }
+    Ok(file)
 }
 
 fn read_identity(path: &Path) -> Result<MountIdentity> {

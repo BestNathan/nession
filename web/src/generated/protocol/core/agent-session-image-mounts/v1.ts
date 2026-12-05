@@ -23,13 +23,16 @@ export const VERSION = 1;
 
 export type ServerSessionImageMountsPayload = { request_id: string, session_name: string, expected_instance_id?: string | null, };
 export type SessionImageMountsResponse = { success: boolean, session_instance_id?: string | null, observed_at: number, completeness: SessionImageObservationCompleteness, uses: Array<SessionImageUse>, error?: string | null, error_kind?: SessionImageMountErrorKind | null, };
-export type SessionImageUse = { mount_id: string, consumer_id: string, image_digest?: string | null, resolved_manifest_digest?: string | null, mount_digest: string, generation?: string | null, source: SessionImageMountSource, role: SessionImageMountRole, execution_id?: string | null, capability_id?: string | null, physical_path: string, access_path?: string | null, target?: string | null, access_scope: SessionImageAccessScope, accessibility: SessionImageAccessibility, state: string, mounted: boolean, read_only: boolean, consumer_count: number, can_release: boolean, reason?: string | null, };
+export type SessionImageUse = { mount_id: string, consumer_id: string, image_digest?: string | null, resolved_manifest_digest?: string | null, mount_digest: string, generation?: string | null, source: SessionImageMountSource, role: SessionImageMountRole, execution_id?: string | null, capability_id?: string | null, physical_path: string, access_path?: string | null, target?: string | null, access_scope: SessionImageAccessScope, accessibility: SessionImageAccessibility, state: string, mounted: boolean, read_only: boolean, consumer_count: number, can_release: boolean, reason?: string | null, binding_id?: string | null, owner_type?: MountOwnerType | null, alias?: string | null, image_ref?: string | null, lifecycle?: MountLifecycle | null, revision?: number | null, observed_state?: MountObservedState | null, env_activated?: boolean | null, };
 export type SessionImageMountSource = "manual" | "sandbox" | "capability";
 export type SessionImageMountRole = "directory" | "rootfs" | "overlay_lower" | "toolchain";
 export type SessionImageAccessScope = "native_host" | "sandbox_execution";
 export type SessionImageAccessibility = "verified" | "unknown" | "unavailable";
 export type SessionImageObservationCompleteness = "complete" | "partial" | "unavailable";
 export type SessionImageMountErrorKind = "unsupported" | "unauthorized" | "stale_instance" | "conflict" | "not_found" | "busy" | "unavailable" | "failed";
+export type MountOwnerType = "agent" | "session";
+export type MountLifecycle = "durable" | "temporary";
+export type MountObservedState = "pending" | "ready" | "degraded" | "releasing" | "released" | "failed" | "unknown" | "stale";
 
 // ── Operations ──
 

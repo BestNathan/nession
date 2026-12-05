@@ -27,6 +27,7 @@ pub mod identity;
 pub mod managed_session;
 pub mod mcp_call;
 pub mod memory;
+pub mod mount_store;
 pub mod netdetect;
 pub mod netwatch;
 pub mod p2p_auth;

@@ -156,6 +156,59 @@ pub trait ClusterBackend: Send + Sync {
         &self,
         payload: ClientSessionEnvBindingReapplyPayload,
     ) -> Result<ClientSessionEnvBindingResponsePayload, ToolError>;
+
+    /// `nession_server_image_list` — list images in the Server catalog (#4930).
+    async fn image_list(
+        &self,
+        _payload: nession_protocol::contracts::image::v1::ImageListPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImageListResponsePayload, ToolError> {
+        Err(ToolError::unavailable(
+            "this MCP host cannot query the Server image catalog",
+        ))
+    }
+
+    /// `nession_server_image_list` (inspect mode) — inspect one image by digest (#4930).
+    async fn image_get(
+        &self,
+        _payload: nession_protocol::contracts::image::v1::ImageGetPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImageGetResponsePayload, ToolError> {
+        Err(ToolError::unavailable(
+            "this MCP host cannot inspect images in the Server catalog",
+        ))
+    }
+
+    /// `nession_server_image_pull` (resolve step) — resolve an OCI reference on the Server (#4930).
+    async fn image_pull_resolve(
+        &self,
+        _payload: nession_protocol::contracts::image::v1::ImagePullResolvePayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImagePullResolveResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot resolve OCI image pulls on the Server",
+        ))
+    }
+
+    /// `nession_server_image_pull` (submit mode) — import an OCI image into Server catalog (#4930).
+    async fn image_pull_submit(
+        &self,
+        _payload: nession_protocol::contracts::image::v1::ImagePullSubmitPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImagePullSubmitResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot submit OCI image pulls on the Server",
+        ))
+    }
+
+    /// `nession_server_image_pull` (status mode) — query OCI pull operation status (#4930).
+    async fn image_pull_get(
+        &self,
+        _operation_id: &str,
+    ) -> Result<nession_protocol::contracts::image::v1::ImagePullGetResponsePayload, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot query OCI image pull status on the Server",
+        ))
+    }
 }
 
 /// One explicitly named Agent node's real Session state.
@@ -203,6 +256,84 @@ pub trait NodeBackend: Send + Sync {
         name: &str,
         expected_instance_id: &str,
     ) -> Result<SessionKillResponse, ToolError>;
+
+    /// `nession_agent_mount` (Agent owner, #4930).
+    async fn agent_image_mount(
+        &self,
+        _payload: nession_protocol::contracts::image::v1::ClientAgentImageMountPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageMountResponse, ToolError> {
+        Err(ToolError::unavailable(
+            "this MCP host cannot mount images on the named Agent",
+        ))
+    }
+
+    /// `nession_agent_unmount` (Agent owner, #4930).
+    async fn agent_image_unmount(
+        &self,
+        _payload: nession_protocol::contracts::image::v1::ClientAgentImageUnmountPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageUnmountResponse, ToolError> {
+        Err(ToolError::unavailable(
+            "this MCP host cannot unmount Agent-owned bindings on the named Agent",
+        ))
+    }
+
+    /// `nession_agent_mounts` (Agent owner, read-only, #4930).
+    async fn agent_image_mounts(
+        &self,
+        _agent_id: &str,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageMountsResponse, ToolError> {
+        Err(ToolError::unavailable(
+            "this MCP host cannot list mounts on the named Agent",
+        ))
+    }
+
+    /// `nession_agent_mounts` (operation status mode, read-only, #4930).
+    async fn agent_image_operation(
+        &self,
+        _agent_id: &str,
+        _operation_id: &str,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageOperationResponse, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot query mount operation status on the named Agent",
+        ))
+    }
+
+    /// `nession_agent_mount` (Session owner, #4930).
+    async fn session_image_mount(
+        &self,
+        _agent_id: &str,
+        _payload: nession_protocol::contracts::session::v1::ClientSessionImageMountPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageMountResponse, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot mount images for a Session on the named Agent",
+        ))
+    }
+
+    /// `nession_agent_unmount` (Session owner, #4930).
+    async fn session_image_unmount(
+        &self,
+        _agent_id: &str,
+        _payload: nession_protocol::contracts::session::v1::ClientSessionImageUnmountPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageUnmountResponse, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot unmount Session bindings on the named Agent",
+        ))
+    }
+
+    /// `nession_agent_mounts` (Session owner, read-only, #4930).
+    async fn session_image_mounts(
+        &self,
+        _agent_id: &str,
+        _payload: nession_protocol::contracts::session::v1::ClientSessionImageMountsPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageMountsResponse, ToolError>
+    {
+        Err(ToolError::unavailable(
+            "this MCP host cannot list Session mounts on the named Agent",
+        ))
+    }
 
     /// `nession_agent_session_capture` (#4860).
     ///

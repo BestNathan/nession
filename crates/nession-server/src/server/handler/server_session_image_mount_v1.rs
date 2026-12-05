@@ -150,6 +150,12 @@ impl ConnectionHandler {
                     "resolved_manifest_digest": resolved_manifest_digest,
                     "grant": grant,
                     "alias": payload.alias,
+                    "replace": payload.replace,
+                    "expected_revision": payload.expected_revision,
+                    "lifecycle": payload.lifecycle,
+                    "activate_env": payload.activate_env,
+                    "created_via": payload.created_via,
+                    "image_ref": payload.image_ref,
                 }),
                 SESSION_IMAGE_MOUNT_TIMEOUT,
             )
