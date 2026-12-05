@@ -8,7 +8,9 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {execFileSync} from 'node:child_process';
 import {createHash} from 'node:crypto';
-import {resultReplay} from './e2e-failure-replay.mjs';
+import {planReplay,resultReplay} from './e2e-failure-replay.mjs';
+import {fingerprint} from './e2e-failure-admission.mjs';
+import {recordE2EFailureObservation,currentSelectedFailureReplay} from './lib/agent/orchestration/e2e-failure-ledger.mjs';
 import {readFailureAdmission,recordSelectedFailureReplay} from './lib/agent/orchestration/e2e-failure-ledger.mjs';
 const REPO='BestNathan/nession',WF='.github/workflows/e2e-failure-replay.yml',SHA=/^[a-f0-9]{40}$/,FP=/^e2e1:[a-f0-9]{64}$/;
 const positive=n=>Number.isSafeInteger(n)&&n>0;
@@ -92,7 +94,33 @@ function selfTest(){
   assert.throws(()=>authenticate({...input,jobs:{total_count:2,jobs:input.jobs.jobs}}),/inventory/);
   assert.throws(()=>authenticate({...input,artifact:{...input.artifact,expired:true}}),/artifact/);
   assert.throws(()=>authenticate(input),/plan/);
-  console.log('selected replay intake provenance negative fixtures passed');
+  const id='fixture-visual-app',sig={assertion_code:'playwright_unexpected',stable_frame:id+'.spec.ts:10:2',affected_invariant:id,environment_specific:false};
+  const fp=fingerprint({test_id:id,kind:'assertion_failed',...sig}).fingerprint;
+  const original={authenticated:true,source:{repository:REPO,workflow_path:'.github/workflows/e2e-full-regression.yml',event:'schedule',branch:'main',conclusion:'failure',run_id:9,run_attempt:1,target_sha:'c'.repeat(40),completed_at:'2026-12-04T00:00:00Z',acceptance_record_path:'runs/'+'c'.repeat(40)+'/full-regression/9-1.json'},artifact:{id:9,digest:'sha256:'+d},classification:'candidate_test_failure',results:[{test_id:id,kind:'assertion_failed',actionable:true,...sig}]};
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'replay-receipt-'));
+  try{
+    recordE2EFailureObservation(root,original,{now:'2026-12-04T00:01:00Z'});
+    const admission=readFailureAdmission(root,fp);
+    const state={...admission.state,status:'issue_linked'};
+    const obs={fingerprint:fp,source:original.source,artifact:original.artifact,failure_signatures:[{test_id:id,kind:'assertion_failed',actionable:true,signature:sig}]};
+    const plan=planReplay({states:[state],readObservation:()=>obs,registry:[{id}],targetSha:sha40,storeSha:'e'.repeat(40)});
+    const report={stats:{},suites:[{file:id+'.spec.ts',specs:[{title:'example',line:8,tests:[{status:'unexpected',results:[{retry:0,status:'failed',errors:[{location:{file:id+'.spec.ts',line:10,column:2}}]}]}]}]}]};
+    const assertions={schema_version:1,kind:'playwright_assertion_steps',tests:[{id,title:'example',line:8,retry:0,status:'failed',assertions:1}]};
+    const receipt=authenticate({...input,plan,report,assertions})[0];
+    assert.equal(receipt.relevance,'reproduced-at-target');
+    assert.throws(()=>recordSelectedFailureReplay(root,{...receipt,epoch:2},{expectedVersion:admission.version}),/epoch/);
+    assert.throws(()=>recordSelectedFailureReplay(root,receipt,{expectedVersion:admission.version+1}),/stale/);
+    assert.throws(()=>recordSelectedFailureReplay(root,{...receipt,source:{...receipt.source,artifact_digest:'sha256:'+'f'.repeat(64)}},{expectedVersion:admission.version}),/artifact/);
+    assert.equal(recordSelectedFailureReplay(root,receipt,{expectedVersion:admission.version}).replayed,false);
+    assert.equal(recordSelectedFailureReplay(root,receipt,{expectedVersion:admission.version}).replayed,true);
+    assert.equal(currentSelectedFailureReplay(root,fp,sha40).run_id,1);
+    assert.equal(currentSelectedFailureReplay(root,fp,'f'.repeat(40)),null);
+    assert.throws(()=>authenticate({...input,plan:{...plan,target_sha:'f'.repeat(40)},report,assertions}),/plan/);
+    const passed=structuredClone(report);passed.suites[0].specs[0].tests[0]={status:'expected',results:[{retry:0,status:'passed'}]};
+    const pass=authenticate({...input,plan,report:passed,assertions:{...assertions,tests:[{...assertions.tests[0],status:'passed'}]}})[0];
+    assert.equal(pass.relevance,'not-comparable');
+  }finally{fs.rmSync(root,{recursive:true,force:true});}
+  console.log('selected replay intake provenance, exact-target reuse, CAS and non-comparable Pass fixtures passed');
 }
 function main(){
   if(process.argv[2]==='self-test')return selfTest();
