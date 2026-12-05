@@ -408,7 +408,10 @@ export function applyIncidentDecision(root,{decision,issues,now=new Date().toISO
     if(!state)fail('missing failure state');
     states.set(state.fingerprint,state);
   }
-  const id=hash(decision),selected=new Map(),targets=new Set();
+  // Repeating the same approved payload on a later Run/Attempt is idempotent;
+  // the first actual review Run remains in immutable membership history.
+  const {review_run_id,review_attempt,...identity}=decision;
+  const id=hash(identity),selected=new Map(),targets=new Set();
   for(const [index,group] of decision.groups.entries()){
     if(!POSITIVE(group.canonical_issue)||targets.has(group.canonical_issue)||
        !Array.isArray(group.members)||!group.members.length||group.members.length>128)fail('invalid incident group');
@@ -416,6 +419,9 @@ export function applyIncidentDecision(root,{decision,issues,now=new Date().toISO
     const issue=issueByNumber.get(group.canonical_issue);
     if(!issue||issue.pull_request||String(issue.state).toLowerCase()!=='open'||
        !(issue.labels??[]).some(x=>(typeof x==='string'?x:x.name)==='source:e2e'))fail('canonical open Issue readback required');
+    const targetMarkers=[...String(issue.body??'').matchAll(/^<!-- nession-e2e-failure-fingerprint: (e2e1:[a-f0-9]{64}) -->\r?$/gm)].map(m=>m[1]);
+    const plannedMarkers=group.members.map(m=>m.fingerprint).sort();
+    if(JSON.stringify(targetMarkers.sort())!==JSON.stringify(plannedMarkers))fail('canonical Issue has omitted or extra incident members');
     for(const member of group.members){
       const fp=member.fingerprint;keyFor(fp);
       if(selected.has(fp)||!POSITIVE(member.epoch)||!POSITIVE(member.expected_version)||

@@ -57,6 +57,8 @@ function selfTest(){
     assert.equal(sa.incident.id,sb.incident.id);assert.equal(sa.bug_issue,101);assert.equal(sb.status,'issue_linked');
     assert.equal(sa.epoch,1);assert.equal(sb.epoch,1);
     assert.equal(applyIncidentDecision(root,{decision,issues,now}).replayed,true);
+    assert.equal(applyIncidentDecision(root,{decision:{...decision,review_run_id:111,review_attempt:2},issues,now}).replayed,true);
+    assert.throws(()=>applyIncidentDecision(root,{decision,issues:[issue(101,marker(a)+'\n'+marker(b)+'\n<!-- nession-e2e-failure-fingerprint: e2e1:'+'f'.repeat(64)+' -->')],now}),/omitted or extra/);
     assert.equal(recordE2EFailureObservation(root,make(1,10),{now}).decision.action,'REUSE_ANALYSIS');
     const split={...base,review_run_id:100,action:'split',basis:'independent-invariant',reason:'New evidence disproves shared invariant',groups:[{canonical_issue:101,members:[member(a,1)]},{canonical_issue:102,members:[member(b,2)]}]};
     assert.throws(()=>applyIncidentDecision(root,{decision:split,issues:[issue(101,marker(a)),issue(102,marker(b))],now}),/historical marker/);
