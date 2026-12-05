@@ -1,0 +1,65 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "63376f8f7e8302ea4d69e7f3cc9aaf96bec5d51a37e419229d23e1290205d8aa",
+  "run_id": 47576128688,
+  "run_attempt": 1,
+  "issue": 4930,
+  "criterion": "SC-06",
+  "criterion_text": "Approved #4249/#4887 external OCI registry integration lane: pin actual published AGY compatible artifact and platform digest at execution, import via canonical Server path, verify cache and mount via CLI/MCP, execute agy --version from per-instance path without baking it into Agent image; demonstrate another Session shares same physical digest, release and cache reuse. Use two-version fixtures for SC-02/05 if official second version not published; do not fabricate AGY versions. No AGY login required. Keep Pending if actual artifact/runner unavailable; no source-only proof.",
+  "stage": "staging",
+  "target_sha": "a12d7eaba2203e76620423313408c3a0263928f3",
+  "contract_sha256": "b212eef351e159bf87f114be1d7316de13990ae13b1dcef91139c35e46d97c13",
+  "case_revision": "a12d7eaba2203e76620423313408c3a0263928f3",
+  "case_tree_sha": "40777d912557759d7b518acf4786c8eb5db80925",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-05T22:32:04.234Z",
+  "finished_at": "2026-12-05T22:32:17.624Z",
+  "duration_ms": 13390,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "SC-06 verified pinned ghcr.io/bestnathan/nession-toolchain:agy-1.5.22@sha256:5c78fb713aea0d256ee8c156a9935ee235bfa57f9b10836676fc938710299af3 (linux/amd64, version=1.5.22, output=\"1.5.22\") with 1 physical FUSE mount shared by 2 Sessions, clean release, and intact verified cache at a12d7eaba220",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "SC-06 verified pinned ghcr.io/bestnathan/nession-toolchain:agy-1.5.22@sha256:5c78fb713aea0d256ee8c156a9935ee235bfa57f9b10836676fc938710299af3 (linux/amd64, version=1.5.22, output=\"1.5.22\") with 1 physical FUSE mount shared by 2 Sessions, clean release, and intact verified cache at a12d7eaba220"
+        }
+      ],
+      "duration_ms": 7522,
+      "exit_code": 0
+    }
+  ],
+  "deployment": null,
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 47576128688,
+      "run_attempt": 1,
+      "event": "push",
+      "head_sha": "a12d7eaba2203e76620423313408c3a0263928f3",
+      "head_branch": "staging",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/47576128688",
+    "record_path": "runs/2026-12-05/47576128688-1/4930/SC-06.json",
+    "source_result_sha256": "75ebc9df08b968e02b495de2a3b5799653c6c8fadbefd8d93cb3981547dfa6db"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-47576128688-1",
+    "sha256": "75ebc9df08b968e02b495de2a3b5799653c6c8fadbefd8d93cb3981547dfa6db",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/47576128688",
+    "durability": "time-limited; object archival not configured"
+  }
+}
