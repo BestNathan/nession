@@ -524,16 +524,6 @@ impl MountManager {
         Self::open_with_backend_inner(config, MountManagerLayout::default(), backend)
     }
 
-    /// Test seam: exercise decoupled layout and fencing against an injected mount backend.
-    #[cfg(test)]
-    fn open_with_layout_and_mounts(
-        config: MountManagerConfig,
-        layout: MountManagerLayout,
-        backend: Arc<dyn MountBackend>,
-    ) -> Result<Arc<Self>> {
-        Self::open_with_backend_inner(config, layout, backend)
-    }
-
     fn open_with_backend_inner(
         config: MountManagerConfig,
         layout: MountManagerLayout,
