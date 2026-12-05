@@ -1144,7 +1144,7 @@ export async function authenticatedGithubRead(apiPath,{
   fetcher=fetch,sleep=(ms)=>new Promise(resolve=>setTimeout(resolve,ms)),
 }={}){
   if(!token)throw Error('GITHUB_TOKEN/GH_TOKEN is required');
-  if(!/^\/repos\/BestNathan\/nession\//.test(apiPath))
+  if(!/^\/repos\/BestNathan\/nession(?:\/|$)/.test(apiPath))
     throw Error('GitHub read path outside canonical repository');
   if(!['json','text'].includes(format))
     throw Error('unsupported GitHub read format');
@@ -1239,8 +1239,15 @@ export async function selfTestAuthenticatedGithubRead(){
   await assert.rejects(authenticatedGithubRead(apiPath,{
     ...options,fetcher:async()=>{calls++;return {ok:true,json:async()=>JSON.parse('invalid')};}}),SyntaxError);
   assert.equal(calls,1);
-  await assert.rejects(authenticatedGithubRead('/repos/attacker/fork/issues/1',
-    options),/outside canonical repository/);
+  const repositoryPath='/repos/BestNathan/nession';
+  assert.deepEqual(await authenticatedGithubRead(repositoryPath,{
+    ...options,fetcher:async url=>{
+      assert.equal(url,'https://api.github.com'+repositoryPath);
+      return response;
+    }}),{verified:true});
+  for(const foreign of ['/repos/attacker/fork/issues/1',repositoryPath+'-fork',repositoryPath+'-fork/actions/runs/1']){
+    await assert.rejects(authenticatedGithubRead(foreign,options),/outside canonical repository/);
+  }
 }
 
 // A completed Provider source may be older than MAX_RUNS_PER_SHA and get
