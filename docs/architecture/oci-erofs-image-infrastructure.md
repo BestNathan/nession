@@ -819,3 +819,7 @@ this document instead of spawning a competing explanation.
   [#4089](https://github.com/BestNathan/nession/issues/4089),
   [#4090](https://github.com/BestNathan/nession/issues/4090),
   [#4091](https://github.com/BestNathan/nession/issues/4091)
+- [#4930](https://github.com/BestNathan/nession/issues/4930) — Agent-wide
+  physical image mount pool, Session virtual mount directories, durable
+  bindings, Session tool ENV activation, and CLI/MCP management (see
+  [Agent EROFS cache & mount pool](agent-erofs-cache.md#agent-wide-physical-image-mount-pool--session-virtual-mounts-4930))

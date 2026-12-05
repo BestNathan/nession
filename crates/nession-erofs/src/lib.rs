@@ -123,6 +123,7 @@ pub use git::{GitCommandRunner, GitSnapshot, GitTarget, ProcessGitRunner};
 pub use mount::ErofsMount;
 #[cfg(all(feature = "mount", target_os = "linux"))]
 pub use mount_manager::{
-    BlobPinGuard, BlobPinner, ConsumerRef, MountLease, MountManager, MountManagerConfig,
-    MountRecoveryReport, MountState, MountStatus, VerifiedImage,
+    current_mount_namespace_id, BlobPinGuard, BlobPinner, ConsumerRef, MountLease, MountManager,
+    MountManagerConfig, MountManagerLayout, MountRecoveryReport, MountState, MountStatus,
+    VerifiedImage,
 };

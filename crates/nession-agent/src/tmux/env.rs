@@ -647,6 +647,136 @@ impl EnvManager {
         Ok(BindingApplyOutcome { warnings, observed })
     }
 
+    /// Synchronize Session-scoped mounted toolchain `PATH` entries through the
+    /// canonical Session ENV owner (#4930 §6).
+    ///
+    /// - Never mutates `/usr/local/bin`, user shell rc files, or other Sessions.
+    /// - Captures the pre-mount `PATH` baseline once in `StoredBinding.baseline`
+    ///   so unmounting restores only this binding's contribution.
+    /// - Applies future-pane `PATH` via `tmux set-environment` (Layer B) and
+    ///   updates the Session-local `env-runtime.sh` + `revision` (Layer C) for
+    ///   already-running interactive shells with the Nession adapter.
+    /// - Honestly separates `future_pane_applied` from `current_shell_state`.
+    pub async fn sync_session_mount_path(
+        &self,
+        session_name: &str,
+        prepend_bin_paths: &[String],
+    ) -> Result<nession_protocol::contracts::session::v1::MountEnvActivationResult> {
+        use nession_protocol::contracts::session::v1::{
+            MountEnvActivationResult, MountEnvApplyState,
+        };
+
+        let dir = self.session_dir(session_name);
+        let mut state = match self.load_state(session_name).await? {
+            Some(state) => state,
+            None => StoredBinding {
+                session_name: session_name.to_string(),
+                applied_revision: 0,
+                profiles: Vec::new(),
+                baseline: BTreeMap::new(),
+                provenance: BTreeMap::new(),
+                shell: None,
+                adapter: false,
+                adapter_reason: None,
+                zdotdir_origin: None,
+                zdotdir_origin_kind: None,
+                zdotdir_origin_source: None,
+                status: STATUS_IN_SYNC.to_string(),
+                last_error: None,
+                updated_at: now_secs(),
+            },
+        };
+
+        if !state.baseline.contains_key("PATH") {
+            let current_tmux_path = self
+                .tmux
+                .ops()
+                .show_environment(session_name, "PATH")
+                .await
+                .with_context(|| format!("capturing base PATH for session {session_name}"))?;
+            state.baseline.insert("PATH".to_string(), current_tmux_path);
+        }
+
+        let agent_base_path = self.baseline.agent_variable("PATH");
+        let base_path = state
+            .baseline
+            .get("PATH")
+            .and_then(|v| v.as_deref())
+            .or(agent_base_path.as_deref());
+
+        let (composed_path, conflicts) = compose_mount_tool_path(base_path, prepend_bin_paths);
+
+        let restore_ops: Vec<(String, Option<String>)> = if prepend_bin_paths.is_empty() {
+            match state.baseline.get("PATH").and_then(|v| v.as_ref()) {
+                Some(orig) => {
+                    self.tmux
+                        .ops()
+                        .set_environment(session_name, "PATH", orig)
+                        .await?;
+                    vec![("PATH".to_string(), Some(orig.clone()))]
+                }
+                None => {
+                    let _ = self
+                        .tmux
+                        .ops()
+                        .unset_environment(session_name, "PATH")
+                        .await;
+                    if let Some(agent_path) = agent_base_path {
+                        vec![("PATH".to_string(), Some(agent_path))]
+                    } else {
+                        vec![]
+                    }
+                }
+            }
+        } else {
+            self.tmux
+                .ops()
+                .set_environment(session_name, "PATH", &composed_path)
+                .await?;
+            vec![("PATH".to_string(), Some(composed_path))]
+        };
+
+        let next_revision = state.applied_revision.saturating_add(1);
+        let empty_overlay = EffectiveOverlay {
+            vars: Vec::new(),
+            warnings: Vec::new(),
+            origins: BTreeMap::new(),
+        };
+        self.write_runtime_files(&dir, next_revision, &empty_overlay, &restore_ops)
+            .await?;
+
+        let shell_revision = read_revision(&dir.join(SHELL_REVISION_FILE)).await;
+        state.applied_revision = next_revision;
+        state.status = self.status_for(state.adapter, next_revision, shell_revision, None);
+        state.last_error = None;
+        state.updated_at = now_secs();
+        self.save_state(session_name, &state).await?;
+
+        let (current_shell_state, guidance) = if !state.adapter {
+            let example = prepend_bin_paths
+                .first()
+                .map(|p| format!("Already-running shells have no Nession ENV adapter; invoke executables via '{p}/<tool>' or open a new pane/window."))
+                .unwrap_or_else(|| "Already-running shells have no Nession ENV adapter; open a new pane/window to pick up the restored PATH.".to_string());
+            (MountEnvApplyState::UnsupportedShell, Some(example))
+        } else if shell_revision == Some(next_revision) {
+            (MountEnvApplyState::InSync, None)
+        } else {
+            (
+                MountEnvApplyState::PendingShell,
+                Some("Already-running interactive shells will apply the updated PATH at the next prompt; new panes/windows inherit it immediately.".to_string()),
+            )
+        };
+
+        Ok(MountEnvActivationResult {
+            requested: true,
+            future_pane_applied: true,
+            current_shell_state,
+            bin_paths: prepend_bin_paths.to_vec(),
+            conflicts,
+            guidance,
+        })
+    }
+
     /// Record the binding a just-created Session was born with.
     ///
     /// The initial process already has the effective environment (Layer A), so
@@ -1752,6 +1882,57 @@ fn is_sandbox_image_target_path(path: &Path) -> bool {
     ["/workspace", "/home", "/tmp", "/opt"]
         .iter()
         .any(|prefix| path.starts_with(prefix))
+}
+
+/// Compose a deterministic, deduplicated `PATH` by prepending active Session
+/// mounted toolchain `bin` directories ahead of `base_path` (#4930 §6).
+///
+/// Also reports explicit command-name conflicts when two different mounted
+/// `bin` directories expose an executable with the same basename.
+pub(crate) fn compose_mount_tool_path(
+    base_path: Option<&str>,
+    prepend_bin_paths: &[String],
+) -> (String, Vec<String>) {
+    let mut segments: Vec<String> = Vec::new();
+    for p in prepend_bin_paths {
+        let trimmed = p.trim();
+        if !trimmed.is_empty() && !segments.iter().any(|existing| existing == trimmed) {
+            segments.push(trimmed.to_string());
+        }
+    }
+
+    // Detect duplicate executable basenames across distinct mounted bin dirs.
+    let mut seen_cmds: HashMap<String, String> = HashMap::new();
+    let mut conflicts: Vec<String> = Vec::new();
+    for dir in &segments {
+        if let Ok(entries) = std::fs::read_dir(dir) {
+            let mut names: Vec<String> = entries
+                .flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect();
+            names.sort();
+            for name in names {
+                if let Some(prev_dir) = seen_cmds.get(&name) {
+                    if prev_dir != dir {
+                        conflicts.push(format!(
+                            "command '{name}' provided by both '{prev_dir}' and '{dir}' (precedence: '{prev_dir}')"
+                        ));
+                    }
+                } else {
+                    seen_cmds.insert(name, dir.clone());
+                }
+            }
+        }
+    }
+
+    if let Some(base) = base_path {
+        for seg in base.split(':') {
+            if !seg.is_empty() && !segments.iter().any(|existing| existing == seg) {
+                segments.push(seg.to_string());
+            }
+        }
+    }
+    (segments.join(":"), conflicts)
 }
 
 fn now_secs() -> u64 {

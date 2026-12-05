@@ -167,9 +167,15 @@ pub enum Commands {
         action: AgentsAction,
     },
     /// Sessions listing and management (connects to central server)
+    #[command(visible_alias = "session")]
     Sessions {
         #[command(subcommand)]
         action: SessionsAction,
+    },
+    /// Image catalog and OCI pull management (connects to central server, #4930)
+    Image {
+        #[command(subcommand)]
+        action: ImageAction,
     },
     /// Manage client connection profiles (persistent remote targets, #4682)
     ///
@@ -352,6 +358,113 @@ pub enum AgentAction {
     },
     /// Remove the boot autostart service (does not stop a running agent)
     UninstallService,
+    /// Mount an EROFS image into an Agent's shared physical mount pool (#4930)
+    Mount {
+        /// Target Agent ID
+        #[arg(long = "agent")]
+        agent: String,
+        /// Immutable image digest (sha256:...)
+        #[arg(long = "image")]
+        image: String,
+        /// Virtual alias name under the Agent's virtual mount directory
+        #[arg(long = "name")]
+        name: String,
+        /// Explicitly replace an existing alias with a new image version
+        #[arg(long)]
+        replace: bool,
+        /// Optimistic revision fence for replacement
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        /// Create a temporary binding instead of a durable binding
+        #[arg(long)]
+        temporary: bool,
+        /// Explicit idempotency request ID
+        #[arg(long)]
+        request_id: Option<String>,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// List physical mounts and bindings on an Agent (read-only, #4930)
+    Mounts {
+        /// Target Agent ID
+        #[arg(long = "agent")]
+        agent: String,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Release an Agent-owned mount binding (#4930)
+    Unmount {
+        /// Target Agent ID
+        #[arg(long = "agent")]
+        agent: String,
+        /// Binding ID to release
+        #[arg(long = "binding")]
+        binding: String,
+        /// Optimistic revision fence
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        /// Explicit idempotency request ID
+        #[arg(long)]
+        request_id: Option<String>,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Query status of a persisted Agent mount operation (read-only, #4930)
+    MountStatus {
+        /// Target Agent ID
+        #[arg(long = "agent")]
+        agent: String,
+        /// Operation ID returned by a mount/unmount call
+        #[arg(long = "operation")]
+        operation: String,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+/// `nession image …` (#4930)
+#[derive(Subcommand)]
+pub enum ImageAction {
+    /// List images in the Server catalog
+    List {
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect an image by digest
+    Inspect {
+        /// Image digest or reference
+        image_ref: String,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Pull an OCI image into the Server catalog
+    Pull {
+        /// External OCI reference (e.g. ghcr.io/org/repo:tag or @sha256:...)
+        oci_ref: String,
+        /// Target OCI platform (e.g. linux/amd64)
+        #[arg(long)]
+        platform: Option<String>,
+        /// Optional Server catalog tag to assign
+        #[arg(long)]
+        tag: Option<String>,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Query the status of a Server OCI pull operation
+    PullStatus {
+        /// Pull operation ID
+        operation_id: String,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 /// `nession server …`
@@ -477,6 +590,72 @@ pub enum SessionsAction {
         /// Skip confirmation prompt
         #[arg(short = 'f', long)]
         force: bool,
+    },
+    /// Mount an EROFS image into a Session's virtual mount directory (#4930)
+    Mount {
+        /// Session ID in format "agent_id:session_name"
+        #[arg(long = "session")]
+        session: String,
+        /// Immutable image digest (sha256:...)
+        #[arg(long = "image")]
+        image: String,
+        /// Virtual alias name under the Session's mounts directory
+        #[arg(long = "name")]
+        name: String,
+        /// Explicit expected Session instance ID fence
+        #[arg(long)]
+        expected_instance_id: Option<String>,
+        /// Explicitly replace an existing alias with a new image version
+        #[arg(long)]
+        replace: bool,
+        /// Optimistic revision fence for replacement
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        /// Activate Session-scoped tool PATH ENV for this mount
+        #[arg(long)]
+        activate_env: bool,
+        /// Create a temporary binding instead of a durable binding
+        #[arg(long)]
+        temporary: bool,
+        /// Explicit idempotency request ID
+        #[arg(long)]
+        request_id: Option<String>,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// List active image mounts for a Session (read-only, #4930)
+    Mounts {
+        /// Session ID in format "agent_id:session_name"
+        #[arg(long = "session")]
+        session: String,
+        /// Explicit expected Session instance ID fence
+        #[arg(long)]
+        expected_instance_id: Option<String>,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
+    },
+    /// Release a Session-owned mount binding (#4930)
+    Unmount {
+        /// Session ID in format "agent_id:session_name"
+        #[arg(long = "session")]
+        session: String,
+        /// Binding ID to release
+        #[arg(long = "binding")]
+        binding: String,
+        /// Explicit expected Session instance ID fence
+        #[arg(long)]
+        expected_instance_id: Option<String>,
+        /// Optimistic revision fence
+        #[arg(long)]
+        expected_revision: Option<u64>,
+        /// Explicit idempotency request ID
+        #[arg(long)]
+        request_id: Option<String>,
+        /// Emit machine-readable JSON output
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -724,6 +903,41 @@ mod tests {
             ),
             ("agent uninstall-service".to_string(), strings(&[])),
             (
+                "agent mount".to_string(),
+                strings(&[
+                    "--agent",
+                    "--expected-revision",
+                    "--image",
+                    "--json",
+                    "--name",
+                    "--replace",
+                    "--request-id",
+                    "--temporary",
+                ]),
+            ),
+            ("agent mounts".to_string(), strings(&["--agent", "--json"])),
+            (
+                "agent unmount".to_string(),
+                strings(&[
+                    "--agent",
+                    "--binding",
+                    "--expected-revision",
+                    "--json",
+                    "--request-id",
+                ]),
+            ),
+            (
+                "agent mount-status".to_string(),
+                strings(&["--agent", "--json", "--operation"]),
+            ),
+            ("image list".to_string(), strings(&["--json"])),
+            ("image inspect".to_string(), strings(&["--json"])),
+            (
+                "image pull".to_string(),
+                strings(&["--json", "--platform", "--tag"]),
+            ),
+            ("image pull-status".to_string(), strings(&["--json"])),
+            (
                 "server start".to_string(),
                 strings(&["--config", "--foreground", "--pid-file"]),
             ),
@@ -778,6 +992,36 @@ mod tests {
             (
                 "sessions kill".to_string(),
                 strings(&["--force", "--session-id"]),
+            ),
+            (
+                "sessions mount".to_string(),
+                strings(&[
+                    "--activate-env",
+                    "--expected-instance-id",
+                    "--expected-revision",
+                    "--image",
+                    "--json",
+                    "--name",
+                    "--replace",
+                    "--request-id",
+                    "--session",
+                    "--temporary",
+                ]),
+            ),
+            (
+                "sessions mounts".to_string(),
+                strings(&["--expected-instance-id", "--json", "--session"]),
+            ),
+            (
+                "sessions unmount".to_string(),
+                strings(&[
+                    "--binding",
+                    "--expected-instance-id",
+                    "--expected-revision",
+                    "--json",
+                    "--request-id",
+                    "--session",
+                ]),
             ),
             (
                 "config agent init".to_string(),

@@ -83,6 +83,8 @@ impl ConnectionHandler {
                     "session_name": session_name,
                     "expected_instance_id": payload.expected_instance_id,
                     "mount_id": payload.mount_id,
+                    "client_request_id": payload.request_id,
+                    "expected_revision": payload.expected_revision,
                 }),
                 SESSION_IMAGE_UNMOUNT_TIMEOUT,
             )
