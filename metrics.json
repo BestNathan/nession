@@ -2,56 +2,56 @@
   "schema_version": 2,
   "repository_name": "BestNathan/nession",
   "branch": "main",
-  "commit_sha": "435928e1df2c205a91dc3f255f4606201e1c9397",
-  "generated_at": "2026-12-04T21:05:45.409Z",
+  "commit_sha": "8a8d3aa0024fc731336748e33ef2715a982d3cff",
+  "generated_at": "2026-12-05T08:01:48.371Z",
   "repository": {
     "source": {
-      "loc": 936172,
-      "files": 4146
+      "loc": 967218,
+      "files": 4311
     },
     "tests": {
       "unit": {
-        "total": 6185,
-        "rust": 4101,
-        "web": 2084
+        "total": 6288,
+        "rust": 4161,
+        "web": 2127
       },
       "integration": {
-        "total": 2628,
-        "rust": 511,
-        "web": 2117
+        "total": 2645,
+        "rust": 514,
+        "web": 2131
       },
       "e2e": {
-        "total": 549,
-        "playwright": 549
+        "total": 557,
+        "playwright": 557
       },
-      "total": 9362
+      "total": 9490
     },
     "execution": {
       "unit": {
-        "passed": 6182,
+        "passed": 6284,
         "failed": 0,
-        "skipped": 3,
+        "skipped": 4,
         "pass_rate": 1
       },
       "integration": {
-        "passed": 2626,
+        "passed": 2643,
         "failed": 0,
         "skipped": 2,
         "pass_rate": 1
       },
       "e2e": {
-        "passed": 507,
-        "failed": 42,
+        "passed": 508,
+        "failed": 49,
         "skipped": 0,
-        "pass_rate": 0.9234972677595629
+        "pass_rate": 0.9120287253141831
       }
     },
     "coverage": {
       "rust": {
         "lines": {
-          "covered": 111429,
-          "total": 128876,
-          "rate": 0.8646218070082871
+          "covered": 112906,
+          "total": 132777,
+          "rate": 0.8503430564028408
         },
         "crates": {
           "nession-common": {
@@ -64,17 +64,17 @@
           },
           "nession-agent": {
             "lines": {
-              "covered": 38204,
-              "total": 44656,
-              "rate": 0.8555177355786456
+              "covered": 39074,
+              "total": 46672,
+              "rate": 0.8372043195063421
             },
             "threshold": 0.79
           },
           "nession-server": {
             "lines": {
-              "covered": 22460,
-              "total": 26579,
-              "rate": 0.845028029647466
+              "covered": 23040,
+              "total": 28435,
+              "rate": 0.8102690346404079
             },
             "threshold": 0.8
           },
@@ -104,25 +104,25 @@
           },
           "nession-protocol": {
             "lines": {
-              "covered": 2859,
-              "total": 3238,
-              "rate": 0.8829524397776405
+              "covered": 2887,
+              "total": 3266,
+              "rate": 0.883955909369259
             },
             "threshold": 0.8
           },
           "nession-runtime": {
             "lines": {
-              "covered": 4587,
+              "covered": 4585,
               "total": 5074,
-              "rate": 0.9040204966495862
+              "rate": 0.9036263303113914
             },
             "threshold": 0.8
           },
           "nession-client": {
             "lines": {
-              "covered": 762,
-              "total": 916,
-              "rate": 0.8318777292576419
+              "covered": 763,
+              "total": 917,
+              "rate": 0.8320610687022901
             },
             "threshold": 0.8
           }
@@ -130,24 +130,25 @@
       },
       "web": {
         "lines": {
-          "covered": 22297,
-          "total": 26663,
-          "rate": 0.8362524847166486
+          "covered": 23262,
+          "total": 28334,
+          "rate": 0.8209924472365356
         }
       }
     },
     "protocols": {
       "units": {
-        "total": 152,
-        "server": 73,
-        "agent": 79,
+        "total": 179,
+        "server": 80,
+        "agent": 99,
         "other": 0,
         "by_runtime": {
-          "server": 73,
-          "agent": 79,
+          "server": 80,
+          "agent": 99,
           "other": 0
         },
         "agent_extension_owners": [
+          "agy",
           "claude-code",
           "git",
           "github"
@@ -159,43 +160,43 @@
   },
   "efficiency": {
     "window": "7d",
-    "window_start": "2026-11-27T21:05:45.409Z",
-    "window_30d_start": "2026-11-04T21:05:45.409Z",
+    "window_start": "2026-11-28T08:01:48.371Z",
+    "window_30d_start": "2026-11-05T08:01:48.371Z",
     "source_churn": {
-      "additions": 119367,
-      "deletions": 8241,
-      "baseline": "0e4a65c28a809d7029192b6971851687155370da"
+      "additions": 145350,
+      "deletions": 8933,
+      "baseline": "119bbdfe85f64ea43b8bdb5285a570f1ac07130d"
     },
     "source_churn_30d": {
-      "additions": 592936,
-      "deletions": 30040,
-      "baseline": "42bdc95fcc840b88a92463efe2331f7386107fb5"
+      "additions": 618099,
+      "deletions": 29682,
+      "baseline": "f763a6c99cf1c9f8f7f3aadf8a5d6627b2edbf0b"
     },
     "commits": {
-      "total": 13807,
-      "last_7d": 648,
-      "last_30d": 5921
+      "total": 14044,
+      "last_7d": 862,
+      "last_30d": 6086
     },
     "issues": {
-      "total": 1225,
-      "open": 73,
-      "created_7d": 68,
-      "closed_7d": 67,
-      "created_30d": 596,
+      "total": 1228,
+      "open": 75,
+      "created_7d": 69,
+      "closed_7d": 65,
+      "created_30d": 597,
       "closed_30d": 552
     },
     "pull_requests": {
-      "total": 3788,
-      "open": 6,
-      "created_7d": 246,
-      "merged_7d": 233,
-      "created_30d": 1666,
-      "merged_30d": 1483
+      "total": 3814,
+      "open": 5,
+      "created_7d": 262,
+      "merged_7d": 250,
+      "created_30d": 1679,
+      "merged_30d": 1499
     },
     "workflow_runs": {
-      "total": 206112,
-      "last_7d": 23633,
-      "last_30d": 137630
+      "total": 208077,
+      "last_7d": 24906,
+      "last_30d": 138767
     }
   }
 }
