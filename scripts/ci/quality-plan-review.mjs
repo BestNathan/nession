@@ -523,6 +523,17 @@ export async function readMainPolicyHealth({head,runId,attempt}, get, readArtifa
   return {head,base,policy:head,health:await verifyMainQualityExecution(expected,run,api,readArtifact)};
 }
 
+export async function readRegistryBootstrapHealth(locator,bootstrap,get,readArtifact=readQualityArtifact) {
+  assert.deepEqual(Object.keys(locator).sort(),['head','runId'],'invalid registry admission locator');
+  const {head,runId}=locator;
+  const attempt='1';
+  const {base,run,api}=await readProtectedMainAttempt({head,runId,attempt},get);
+  const expected={repo,event:'push',head,base,policySha:bootstrap.policy.revision,runId,attempt};
+  const publication={commit:bootstrap.bootstrap,active:bootstrap.policy,publishedAt:bootstrap.publishedAt};
+  const health=await verifyMainQualityExecution(expected,run,api,readArtifact,publication);
+  return {head,health};
+}
+
 export async function readRegistryPolicyHealth({publication,head,runId}, get, readArtifact = readQualityArtifact) {
   // The first attempt owns the archived run pin. A fresh main observation keeps
   // the publication, pin and Gate execution in authenticated chronological order.
@@ -659,7 +670,7 @@ export async function readRegistryBootstrapPublication(expected,get,readArtifact
   assert.equal(createHash('sha1').update('blob '+bytes.length+'\0').update(bytes).digest('hex'),record);
   const state=JSON.parse(bytes.toString('utf8'));
   const receipt=verifyPublishedRegistryBootstrap({expected,gitCommit,entry,observation,publication,state});
-  return {...receipt,job:job.id,artifact:artifact.id,artifactDigest:artifact.digest};
+  return {...receipt,publishedAt:job.completed_at,job:job.id,artifact:artifact.id,artifactDigest:artifact.digest};
 }
 
 export async function readActivationHealth({reviewRunId, request, prNumber, runId, attempt}, get,

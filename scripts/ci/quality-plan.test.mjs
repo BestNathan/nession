@@ -801,54 +801,43 @@ test('SC-08 stays Pending when the hosted lifecycle has no authenticated readbac
   assert.equal(await qualifyQualityLifecycleResult(fail,()=>assert.fail('must not override failure')),fail);
 });
 
-test('SC-08 requires each transition and health source in the accepted histories', async () => {
+test('SC-08 authenticates the direct cutover and rejects unprotected checks, approvals and foreign receipts', async () => {
   const {readQualityLifecycle}=await import('../acceptance-quality-lifecycle.mjs');
-  const target='a'.repeat(40);
-  const operations=['recover','rollback'];
-  const bootstrapCommit='9'.repeat(40);
-  const bootstrap={runId:'12',commit:bootstrapCommit};
-  const observations=operations.map(operation=>({publication:{expected:{operation}}}));
-  const file={type:'file',encoding:'base64'};
-  const encode=manifest=>{
-    const bytes=Buffer.from(JSON.stringify({issue:4921,schemaVersion:1,bootstrap,observations,...manifest}));
-    return {...file,size:bytes.length,content:bytes.toString('base64')};
+  const target='a'.repeat(40), head='b'.repeat(40), commit='c'.repeat(40);
+  const bootstrap={runId:'12',commit};
+  const admission={head,runId:'13'};
+  const manifest={schemaVersion:2,issue:4921,bootstrap,admission};
+  const proof={bootstrap:commit,run:'12',attempt:'1',policy:{revision:'d'.repeat(40)},health:{run:11,attempt:1}};
+  const observed={head,health:{run:13,attempt:1,selected:21,executed:21,registry:{commit}}};
+  const encode=value=>{
+    const bytes=Buffer.from(JSON.stringify(value));
+    return {type:'file',encoding:'base64',size:bytes.length,content:bytes.toString('base64')};
   };
   const read=async path=>{
     if (path.endsWith('/branches/main')) return {protected:true,protection:{required_status_checks:{checks:
       ['rust-check','web-check','nession/convergence-qualification'].map(context=>({context,app_id:15368}))}}};
-    if (path.includes('/contents/')) {
-      assert.ok(path.endsWith('?ref='+target));
-      return encode({});
-    }
+    if (path.endsWith('/actions/runs/12/approvals')) return [];
+    if (path.includes('/contents/')) return encode(manifest);
     const from=path.split('/compare/')[1].split('...')[0];
     return {merge_base_commit:{sha:from}};
   };
-  const observe=async ({publication})=>{
-    const operation=publication.expected.operation;
-    const index=operations.indexOf(operation);
-    return {head:String(index+4).repeat(40),
-      publication:{operation,commit:String(index+1).repeat(40),publishedAt:'2026-12-04T00:0'+index+':00Z'},
-      health:{selected:21,executed:21}};
+  const verifyBootstrap=locator=>{assert.deepEqual(locator,bootstrap);return proof;};
+  const verifyAdmission=(locator,published)=>{
+    assert.deepEqual(locator,admission);
+    assert.equal(published,proof);
+    return observed;
   };
-  const activate=({activation})=>({activePolicy:activation,review:{run:17,attempt:1},
-    health:{run:18,attempt:1}});
-  const verifyBootstrap=locator=>{
-    assert.deepEqual(locator,bootstrap);
-    return {bootstrap:bootstrapCommit,run:'12',attempt:'1',policy:{revision:'b'.repeat(40)},
-      health:{run:21,attempt:1,selected:21,executed:21}};
-  };
-  const result=await readQualityLifecycle(target,read,observe,activate,verifyBootstrap);
-  assert.deepEqual(result.map(({operation})=>operation),['activate','bootstrap',...operations]);
-  const incomplete=path=>path.includes('/contents/') ? encode({observations:observations.slice(0,1)}) : read(path);
-  await assert.rejects(readQualityLifecycle(target,incomplete,()=>assert.fail('invalid manifest'),activate,verifyBootstrap),/rollback/);
-  const foreign=path=>path.includes('/compare/'+ '1'.repeat(40)+'...') ? {merge_base_commit:{sha:target}} : read(path);
-  await assert.rejects(readQualityLifecycle(target,foreign,observe,activate,verifyBootstrap),/different registry histories/);
-  const unprotected=path=>path.endsWith('/branches/main') ? {protected:false} : read(path);
-  await assert.rejects(readQualityLifecycle(target,unprotected,observe,activate,verifyBootstrap),/unprotected/);
-  const foreignBootstrap=path=>path.includes('/compare/'+bootstrapCommit+'...')
-    ? {merge_base_commit:{sha:target}} : read(path);
-  await assert.rejects(readQualityLifecycle(target,foreignBootstrap,observe,activate,verifyBootstrap),
-    /outside the authenticated bootstrap history/);
+  const result=await readQualityLifecycle(target,read,verifyAdmission,verifyBootstrap);
+  assert.deepEqual(result.map(({operation})=>operation),['bootstrap','registry-admission']);
+  assert.equal(result[1].health.run,13);
+  const unprotected=path=>path.endsWith('/branches/main')?{protected:false}:read(path);
+  await assert.rejects(readQualityLifecycle(target,unprotected,verifyAdmission,verifyBootstrap),/unprotected/);
+  const approval=path=>path.endsWith('/approvals')?[{state:'approved'}]:read(path);
+  await assert.rejects(readQualityLifecycle(target,approval,verifyAdmission,verifyBootstrap),/human approval/);
+  const foreign=path=>path.includes('/compare/'+head+'...')?{merge_base_commit:{sha:target}}:read(path);
+  await assert.rejects(readQualityLifecycle(target,foreign,verifyAdmission,verifyBootstrap),/outside the accepted main history/);
+  await assert.rejects(readQualityLifecycle(target,read,()=>({...observed,health:{...observed.health,registry:{commit:target}}}),
+    verifyBootstrap),/different registry commit/);
 });
 
 test('independent planner exercise recomputes the plan and rejects missing outputs or dropped obligations', async t => {

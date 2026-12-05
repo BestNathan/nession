@@ -17,7 +17,7 @@ on:
         required: false
         type: string
       approved_record_blob:
-        description: Git blob SHA of the independently reviewed bootstrap record
+        description: Git blob SHA of the exact bootstrap record built from verified main Quality
         required: false
         type: string
       health_request:
@@ -145,7 +145,7 @@ jobs:
       github.actor == github.repository_owner &&
       vars.QUALITY_POLICY_REGISTRY_BOOTSTRAP_ENABLED == 'true' &&
       vars.QUALITY_POLICY_REGISTRY_BOOTSTRAP == ''
-    environment: quality-policy-registry
+    environment: quality-policy-registry-bootstrap
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
