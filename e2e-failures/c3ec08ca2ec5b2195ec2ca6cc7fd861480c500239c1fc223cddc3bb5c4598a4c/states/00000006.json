@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_failure_admission_state",
+  "fingerprint": "e2e1:c3ec08ca2ec5b2195ec2ca6cc7fd861480c500239c1fc223cddc3bb5c4598a4c",
+  "version": 6,
+  "epoch": 1,
+  "status": "issue_linked",
+  "analysis_id": "c3ec08ca2ec5b2195ec2ca6cc7fd861480c500239c1fc223cddc3bb5c4598a4c:1",
+  "lease_expires_at": "2026-12-03T20:46:40.156Z",
+  "dispatch_intent": {
+    "id": "c3ec08ca2ec5b2195ec2ca6cc7fd861480c500239c1fc223cddc3bb5c4598a4c:1",
+    "status": "acknowledged",
+    "attempts": 1,
+    "last_attempt": {
+      "at": "2026-12-02T18:18:09.842Z",
+      "wake_run_id": 46938033665,
+      "wake_attempt": 1,
+      "mode": "wake",
+      "reason": "intake claim"
+    },
+    "run_id": 46938912312,
+    "run_attempt": 1
+  },
+  "bug_issue": 4939,
+  "first_source": {
+    "run_id": 42199932285,
+    "run_attempt": 1,
+    "target_sha": "0f3b2a012a9203a68ca5f38d56dd1393f6cf74b0"
+  },
+  "latest_observation": {
+    "run_id": 42199932285,
+    "run_attempt": 1,
+    "target_sha": "0f3b2a012a9203a68ca5f38d56dd1393f6cf74b0"
+  },
+  "prior_bug_issue": null,
+  "dispatch_run": {
+    "run_id": 46938912312,
+    "run_attempt": 1
+  },
+  "last_decision": {
+    "action": "DISPATCH_COMMITTED",
+    "reason": "downstream run identity observed",
+    "at": "2026-12-03T19:46:40.156Z",
+    "by": "wake",
+    "wake_run_id": 47188552305,
+    "wake_attempt": 1,
+    "run_id": 46938912312,
+    "run_attempt": 1
+  },
+  "linked_at": "2026-12-04T00:39:44.344Z",
+  "selected_replay": {
+    "fingerprint": "e2e1:c3ec08ca2ec5b2195ec2ca6cc7fd861480c500239c1fc223cddc3bb5c4598a4c",
+    "epoch": 1,
+    "test_id": "fixture-visual-app-compact",
+    "source": {
+      "run_id": 42199932285,
+      "run_attempt": 1,
+      "target_sha": "0f3b2a012a9203a68ca5f38d56dd1393f6cf74b0",
+      "artifact_digest": "sha256:284bbfe124d152dc2018afc052c161b944aa254b84cfbc31060699b6c99c2650"
+    },
+    "target_sha": "74f0190fcec84aa64c333af334d8f9c3457215ce",
+    "plan_digest": "a1120d2f137315375cf382c7e1ef760e46e46e29c6d9c4abf50395556d89709d",
+    "run_id": 47473181460,
+    "run_attempt": 1,
+    "completed_at": "2026-12-05T03:31:53Z",
+    "artifact_id": 15913002351,
+    "artifact_digest": "sha256:4906481a07b98767e1ed0fbc3a2b5b9345a2b3d27ee833cfae28910e319d623c",
+    "relevance": "reproduced-at-target"
+  }
+}
