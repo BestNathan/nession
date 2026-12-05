@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "47229478e69be51a9ec94b0637055f854a21eb3d",
+  "run_id": 47574872280,
+  "run_attempt": 1,
+  "plan_digest": "9bfdd45073799a0bed6f9b303be32d2cc1e82e1b7e7cd8d014196ea6b9410dce",
+  "artifact_digest": "sha256:06d867081ef7308dbf1ad46b85303bbed73e9f9f133f53e9671dc3b0e5e73122",
+  "results": [
+    {
+      "id": "fixture-workspace",
+      "result": "Pass",
+      "discovered": 10,
+      "passed": 10,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 110
+    },
+    {
+      "id": "images-workspace-capability",
+      "result": "Pass",
+      "discovered": 7,
+      "passed": 7,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 61
+    },
+    {
+      "id": "sandbox-workspace-capability",
+      "result": "Pass",
+      "discovered": 20,
+      "passed": 20,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 268
+    }
+  ]
+}
