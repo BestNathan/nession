@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 2,
+  "issue": 4921,
+  "bootstrap": {
+    "revision": "595b11a1d01cb05e6591fb343f69f490b1bdb536",
+    "qualityRun": "47491836454",
+    "qualityAttempt": "1",
+    "record": "b79d2931c6e6506a93614af5f3dd4f8f00b23eb8",
+    "commit": "b275c8267cc726aa9e11b86db1abf16eb9d72071",
+    "runId": "47492461535"
+  }
+}
