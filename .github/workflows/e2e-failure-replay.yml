@@ -1,0 +1,107 @@
+name: E2E / Failure Replay
+
+# Observational selected replay only. No release, acceptance or Issue writes.
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/e2e-failure-replay.yml'
+      - 'scripts/e2e-failure-replay.mjs'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: e2e-failure-replay-main
+  cancel-in-progress: false
+jobs:
+  replay:
+    if: >-
+      github.repository == 'BestNathan/nession' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'push' || github.actor == github.repository_owner)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      RUSTC_WRAPPER: ''
+      PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.cache/ms-playwright
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: agent-store
+          path: replay-store
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            e2e/package-lock.json
+      - name: Plan bounded canonical replay
+        id: plan
+        run: |
+          set -euo pipefail
+          node scripts/e2e-failure-replay.mjs self-test
+          node scripts/e2e-failure-replay.mjs plan replay-store "$RUNNER_TEMP/replay-plan.json"
+          echo "count=$(jq '.selected | length' "$RUNNER_TEMP/replay-plan.json")" >> "$GITHUB_OUTPUT"
+      - uses: actions-rust-lang/setup-rust-toolchain@v1
+        if: steps.plan.outputs.count != '0'
+        with:
+          cache-workspaces: "."
+          cache-all-crates: "true"
+      - uses: extractions/setup-just@v2
+        if: steps.plan.outputs.count != '0'
+      - name: Prepare tmux
+        if: steps.plan.outputs.count != '0'
+        run: sudo apt-get update && sudo apt-get install -y tmux
+      - uses: actions/cache@v4
+        if: steps.plan.outputs.count != '0'
+        with:
+          path: ${{ github.workspace }}/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('e2e/package-lock.json') }}
+      - name: Prepare canonical browser runtime
+        if: steps.plan.outputs.count != '0'
+        run: |
+          (cd web && npm ci && npm run build)
+          (cd e2e && npm ci && npx playwright install chromium)
+          (cd e2e && node -e 'const { chromium } = require("@playwright/test"); chromium.launch({ timeout: 30000 }).then(browser => browser.close()).catch(error => { console.error(error); process.exitCode = 1; })')
+          cargo build -p nession-server -p nession-agent
+      - name: Execute selected test IDs once in the canonical runtime
+        if: steps.plan.outputs.count != '0'
+        env:
+          CI: true
+          E2E_WORKERS: '1'
+          NESSION_TARGET_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir -p trusted/scripts
+          cp scripts/issue-e2e-assertion-reporter.cjs trusted/scripts/
+          mapfile -t ids < <(jq -r '.selected[].id' "$RUNNER_TEMP/replay-plan.json")
+          (( ${#ids[@]} > 0 && ${#ids[@]} <= 16 ))
+          args=()
+          for id in "${ids[@]}"; do args+=(--id "$id"); done
+          NESSION_E2E_ASSERTIONS_OUTPUT_FILE="$RUNNER_TEMP/replay-assertions.json" PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/replay-report.json" ./e2e/run test "${args[@]}"
+      - name: Collect diagnostic replay evidence even when a test failed
+        if: always() && !cancelled() && steps.plan.outcome == 'success'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          current="$(gh api "repos/$GITHUB_REPOSITORY/branches/main" --jq .commit.sha)"
+          node scripts/e2e-failure-replay.mjs report "$RUNNER_TEMP/replay-plan.json" "$RUNNER_TEMP/replay-report.json" "$RUNNER_TEMP/replay-assertions.json" "$current" "$RUNNER_TEMP/replay-result.json"
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.plan.outcome == 'success'
+        with:
+          name: selected-failure-replay-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/replay-plan.json
+            ${{ runner.temp }}/replay-result.json
+            ${{ runner.temp }}/replay-assertions.json
+            ${{ runner.temp }}/replay-report.json
+            e2e/test-results/
+          if-no-files-found: error
+          retention-days: 14
