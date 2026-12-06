@@ -62,7 +62,7 @@ export type AppSessionsSurfaceProps = Omit<
 >;
 
 /**
- * The Session list's floor.
+ * The Session list host's floor.
  *
  * `flex-1` alone cannot keep the list on screen: its flex basis is 0, so when
  * the column is shorter than its chrome the list takes no share of the deficit
@@ -394,6 +394,7 @@ function SessionsListRegion({
   relationshipMode,
   expandedSessionIds,
   onToggleSessionExpanded,
+  footer,
 }: {
   buckets: SessionBucket[];
   grouped: boolean;
@@ -417,14 +418,12 @@ function SessionsListRegion({
   relationshipMode: boolean;
   expandedSessionIds: Iterable<string>;
   onToggleSessionExpanded: (sessionId: string) => void;
+  footer: React.ReactNode;
 }) {
   return (
     <div
       data-testid="app-sessions-list"
-      className={cn(
-        'flex flex-1 flex-col overflow-hidden',
-        sessionsListFloorAppClass,
-      )}
+      className="flex min-h-0 flex-1 flex-col overflow-hidden"
     >
       <SessionList
         sessions={filteredSessions}
@@ -463,6 +462,7 @@ function SessionsListRegion({
         relationshipMode={relationshipMode}
         expandedSessionIds={expandedSessionIds}
         onToggleSessionExpanded={onToggleSessionExpanded}
+        footer={footer}
         emptyState={
           <SessionsEmptyState
             createDisabled={createDisabled}
@@ -505,7 +505,7 @@ function SessionsEmptyState({
   return (
     <div
       data-testid="app-sessions-empty"
-      className="flex h-full flex-col items-center justify-center gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-4)] text-center"
+      className="flex flex-1 flex-col items-center justify-center gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-4)] py-[var(--nession-shell-space-4)] text-center"
     >
       <div className="flex flex-col gap-[var(--nession-shell-space-1)]">
         <h2 className={titleAppClass}>
@@ -555,7 +555,7 @@ function SessionsSearchMiss({
   return (
     <div
       data-testid="app-sessions-search-miss"
-      className="flex h-full flex-col items-center justify-center gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-4)] text-center text-muted-foreground"
+      className="flex flex-1 flex-col items-center justify-center gap-[var(--nession-shell-space-2)] px-[var(--nession-shell-space-4)] py-[var(--nession-shell-space-4)] text-center text-muted-foreground"
     >
       <SearchX aria-hidden className="size-[length:var(--nession-control-md)]" />
       <p className={secondaryAppClass}>No sessions match "{searchQuery}"</p>
@@ -859,7 +859,11 @@ function SessionsPullRegion({
     <div
       ref={pull.hostRef}
       data-testid="app-sessions-pull-host"
-      className="flex min-h-0 flex-1 flex-col"
+      // #4938: this host, not its nested list, participates in the surface's
+      // flex allocation. Keep the existing 30% floor relative to the surface;
+      // a percentage on the nested list only measures against this host and
+      // lets the chrome squeeze it to ~65px in landscape.
+      className={cn('flex flex-1 flex-col', sessionsListFloorAppClass)}
     >
       <HostPullIndicator distance={pull.distance} phase={pull.phase} />
       <SessionsListRegion {...list} />
@@ -898,7 +902,6 @@ export function AppSessionsSurface({
   projectShell = emptyProjectShell(),
 }: AppSessionsSurfaceProps) {
   const onlineCount = agents.filter((agent) => agent.status === 'online').length;
-  const createDisabled = agents.every((agent) => agent.status !== 'online');
 
   const {
     view: sessionListView,
@@ -932,7 +935,7 @@ export function AppSessionsSurface({
       className="bg-sidebar flex h-full min-h-0 w-full flex-col"
     >
       <SessionsHeader
-        createDisabled={createDisabled}
+        createDisabled={onlineCount === 0}
         onCreate={onCreate}
         onRefresh={onRefresh}
         refreshing={refreshingSessions}
@@ -969,24 +972,28 @@ export function AppSessionsSurface({
         onViewDetails={onViewDetails}
         onAssociateProject={onAssociateProject}
         onEditDetails={onEditDetails}
-        createDisabled={createDisabled}
+        createDisabled={onlineCount === 0}
         onCreate={onCreate}
         searchQuery={searchQuery}
         setSearchQuery={setSearchQuery}
         relationshipMode={relationshipMode}
         expandedSessionIds={expandedSessionIds}
         onToggleSessionExpanded={toggleSessionExpanded}
-      />
-      {/* Projects are a sibling destination below history and above the
-          secondary Agents entry (#3025). They stay reachable with zero
-          Sessions, which is why they are not part of the list's footer. */}
-      <ProjectNavSection shell={projectShell} variant="app" />
-      <AgentsDisclosure
-        agents={agents}
-        activeAgentId={activeAgentId}
-        onlineCount={onlineCount}
-        onRefreshAgents={onRefreshAgents}
-        refreshingAgents={refreshingAgents}
+        footer={
+          <>
+            {/* #3025: independent destinations remain after history and are
+                reachable with zero Sessions. #4938: they must scroll rather
+                than consume fixed height outside the list on a short screen. */}
+            <ProjectNavSection shell={projectShell} variant="app" />
+            <AgentsDisclosure
+              agents={agents}
+              activeAgentId={activeAgentId}
+              onlineCount={onlineCount}
+              onRefreshAgents={onRefreshAgents}
+              refreshingAgents={refreshingAgents}
+            />
+          </>
+        }
       />
       <SessionsProblemStrip
         connectionStatus={connectionStatus}

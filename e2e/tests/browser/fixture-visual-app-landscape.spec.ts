@@ -59,6 +59,15 @@ test.describe('App 844×390 landscape', () => {
     const list = page.getByTestId('app-sessions-list');
     await expect(list).toBeVisible();
     expect((await list.boundingBox())?.height ?? 0).toBeGreaterThan(100);
+    // #4938: the floor alone is insufficient if the search or grouping
+    // control is clipped by fixed secondary navigation.
+    await expect(page.getByPlaceholder('Search sessions...')).toBeInViewport({ ratio: 1 });
+    await expect(page.getByTestId('session-list-view-toggle')).toBeInViewport({ ratio: 1 });
+    const viewport = list.locator('[data-slot="scroll-area-viewport"]');
+    const agents = viewport.getByTestId('app-agents-disclosure');
+    await agents.scrollIntoViewIfNeeded();
+    await expect(agents).toBeInViewport({ ratio: 1 });
+    await viewport.evaluate((el) => { el.scrollTop = 0; });
 
     await expect(page).toHaveScreenshot('app-sessions-844x390.png', {
       fullPage: true,

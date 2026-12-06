@@ -234,16 +234,24 @@ function SessionListRows({
   emptyState,
   searchMissState,
 }: SessionListRowsProps) {
-  if (loading) {
-    return <SessionListLoading />;
-  }
-  if (sessions.length === 0) {
-    return (
+  if (loading || sessions.length === 0) {
+    const content = loading ? <SessionListLoading /> : (
       <SessionListEmpty
         isSearchActive={isSearchActive}
         emptyState={emptyState}
         searchMissState={searchMissState}
       />
+    );
+    // A caller-provided independent navigation footer must remain reachable
+    // even when history is empty or loading. Other callers keep their
+    // existing empty/loading composition.
+    return footer === null || footer === undefined ? content : (
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="flex min-h-full flex-col">
+          <div className="flex flex-1 flex-col">{content}</div>
+          {footer}
+        </div>
+      </ScrollArea>
     );
   }
   const agentById = new Map(agents.map((agent) => [agent.agent_id, agent]));
