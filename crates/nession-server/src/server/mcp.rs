@@ -344,6 +344,53 @@ impl ClusterBackend for ServerClusterBackend {
         )
         .await
     }
+
+    async fn image_list(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ImageListPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImageListResponsePayload, ToolError> {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.image.list", payload).await
+    }
+
+    async fn image_get(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ImageGetPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImageGetResponsePayload, ToolError> {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.image.get", payload).await
+    }
+
+    async fn image_pull_resolve(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ImagePullResolvePayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImagePullResolveResponsePayload, ToolError>
+    {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.image.pull.resolve", payload).await
+    }
+
+    async fn image_pull_submit(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ImagePullSubmitPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImagePullSubmitResponsePayload, ToolError>
+    {
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.image.pull.submit", payload).await
+    }
+
+    async fn image_pull_get(
+        &self,
+        operation_id: &str,
+    ) -> Result<nession_protocol::contracts::image::v1::ImagePullGetResponsePayload, ToolError>
+    {
+        let payload = serde_json::json!({ "operation_id": operation_id });
+        dispatch_typed(self.handler.clone(), "server.image.pull.get", payload).await
+    }
 }
 
 struct ServerNodeBackend {
@@ -440,6 +487,95 @@ fn delivered_refusal(
 
 #[async_trait::async_trait]
 impl NodeBackend for ServerNodeBackend {
+    async fn agent_image_mount(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ClientAgentImageMountPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageMountResponse, ToolError> {
+        self.require_online(&payload.agent_id).await?;
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.agent.image.mount", payload).await
+    }
+
+    async fn agent_image_unmount(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ClientAgentImageUnmountPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageUnmountResponse, ToolError> {
+        self.require_online(&payload.agent_id).await?;
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.agent.image.unmount", payload).await
+    }
+
+    async fn agent_image_mounts(
+        &self,
+        agent_id: &str,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageMountsResponse, ToolError> {
+        self.require_online(agent_id).await?;
+        let payload = serde_json::json!({ "agent_id": agent_id });
+        dispatch_typed(self.handler.clone(), "server.agent.image.mounts", payload).await
+    }
+
+    async fn agent_image_operation(
+        &self,
+        agent_id: &str,
+        operation_id: &str,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageOperationResponse, ToolError>
+    {
+        self.require_online(agent_id).await?;
+        let payload = serde_json::json!({
+            "agent_id": agent_id,
+            "operation_id": operation_id,
+        });
+        dispatch_typed(
+            self.handler.clone(),
+            "server.agent.image.operation",
+            payload,
+        )
+        .await
+    }
+
+    async fn session_image_mount(
+        &self,
+        agent_id: &str,
+        payload: nession_protocol::contracts::session::v1::ClientSessionImageMountPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageMountResponse, ToolError>
+    {
+        self.require_online(agent_id).await?;
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.session.image.mount", payload).await
+    }
+
+    async fn session_image_unmount(
+        &self,
+        agent_id: &str,
+        payload: nession_protocol::contracts::session::v1::ClientSessionImageUnmountPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageUnmountResponse, ToolError>
+    {
+        self.require_online(agent_id).await?;
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(
+            self.handler.clone(),
+            "server.session.image.unmount",
+            payload,
+        )
+        .await
+    }
+
+    async fn session_image_mounts(
+        &self,
+        agent_id: &str,
+        payload: nession_protocol::contracts::session::v1::ClientSessionImageMountsPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageMountsResponse, ToolError>
+    {
+        self.require_online(agent_id).await?;
+        let payload =
+            serde_json::to_value(payload).map_err(|error| ToolError::backend(error.to_string()))?;
+        dispatch_typed(self.handler.clone(), "server.session.image.mounts", payload).await
+    }
+
     async fn list_sessions(&self, agent_id: &str) -> Result<SessionListOutput, ToolError> {
         self.require_online(agent_id).await?;
         // The canonical `server.session.list` route with `force: true` asks

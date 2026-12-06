@@ -9,6 +9,7 @@
 pub mod agent;
 pub mod agents;
 pub mod config;
+pub mod image;
 pub mod install;
 pub mod profile;
 pub mod server;
@@ -20,7 +21,7 @@ use anyhow::{Context, Result};
 
 use crate::args::{
     AgentAction, AgentsAction, Cli, Commands, ConfigAction, ConfigSubAction, CredentialAction,
-    ProfileAction, ServerAction, SessionsAction, VersionAction,
+    ImageAction, ProfileAction, ServerAction, SessionsAction, VersionAction,
 };
 use crate::connection;
 
@@ -34,10 +35,15 @@ fn consumes_server_url(command: &Commands) -> bool {
         Commands::Agent { action } => {
             matches!(
                 action,
-                AgentAction::Start { .. } | AgentAction::Restart { .. }
+                AgentAction::Start { .. }
+                    | AgentAction::Restart { .. }
+                    | AgentAction::Mount { .. }
+                    | AgentAction::Mounts { .. }
+                    | AgentAction::Unmount { .. }
+                    | AgentAction::MountStatus { .. }
             )
         }
-        Commands::Agents { .. } | Commands::Sessions { .. } => true,
+        Commands::Agents { .. } | Commands::Sessions { .. } | Commands::Image { .. } => true,
         Commands::Profile { action } => {
             matches!(
                 action,
@@ -61,10 +67,15 @@ fn consumes_auth_token(command: &Commands) -> bool {
         Commands::Agent { action } => {
             matches!(
                 action,
-                AgentAction::Start { .. } | AgentAction::Restart { .. }
+                AgentAction::Start { .. }
+                    | AgentAction::Restart { .. }
+                    | AgentAction::Mount { .. }
+                    | AgentAction::Mounts { .. }
+                    | AgentAction::Unmount { .. }
+                    | AgentAction::MountStatus { .. }
             )
         }
-        Commands::Agents { .. } | Commands::Sessions { .. } => true,
+        Commands::Agents { .. } | Commands::Sessions { .. } | Commands::Image { .. } => true,
         Commands::Profile { .. }
         | Commands::Server { .. }
         | Commands::Config { .. }
@@ -80,7 +91,17 @@ fn consumes_auth_token(command: &Commands) -> bool {
 /// Daemon lifecycle never runs profile resolution; profile management leaves
 /// name their profile positionally; local-only commands have no remote target.
 fn consumes_profile(command: &Commands) -> bool {
-    matches!(command, Commands::Agents { .. } | Commands::Sessions { .. })
+    match command {
+        Commands::Agents { .. } | Commands::Sessions { .. } | Commands::Image { .. } => true,
+        Commands::Agent { action } => matches!(
+            action,
+            AgentAction::Mount { .. }
+                | AgentAction::Mounts { .. }
+                | AgentAction::Unmount { .. }
+                | AgentAction::MountStatus { .. }
+        ),
+        _ => false,
+    }
 }
 
 /// The user-facing path of a parsed command, for diagnostics.
@@ -94,6 +115,16 @@ fn command_path(command: &Commands) -> &'static str {
             AgentAction::Logs { .. } => "agent logs",
             AgentAction::InstallService { .. } => "agent install-service",
             AgentAction::UninstallService => "agent uninstall-service",
+            AgentAction::Mount { .. } => "agent mount",
+            AgentAction::Mounts { .. } => "agent mounts",
+            AgentAction::Unmount { .. } => "agent unmount",
+            AgentAction::MountStatus { .. } => "agent mount-status",
+        },
+        Commands::Image { action } => match action {
+            ImageAction::List { .. } => "image list",
+            ImageAction::Inspect { .. } => "image inspect",
+            ImageAction::Pull { .. } => "image pull",
+            ImageAction::PullStatus { .. } => "image pull-status",
         },
         Commands::Server { action } => match action {
             ServerAction::Start { .. } => "server start",
@@ -108,6 +139,9 @@ fn command_path(command: &Commands) -> &'static str {
             SessionsAction::Attach { .. } => "sessions attach",
             SessionsAction::Create { .. } => "sessions create",
             SessionsAction::Kill { .. } => "sessions kill",
+            SessionsAction::Mount { .. } => "sessions mount",
+            SessionsAction::Mounts { .. } => "sessions mounts",
+            SessionsAction::Unmount { .. } => "sessions unmount",
         },
         Commands::Profile { action } => match action {
             ProfileAction::List => "profile list",
@@ -239,7 +273,127 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
                 agent::install_service::run(config, pid_file)?
             }
             AgentAction::UninstallService => agent::uninstall_service::run()?,
+            AgentAction::Mount {
+                agent,
+                image,
+                name,
+                replace,
+                expected_revision,
+                temporary,
+                request_id,
+                json,
+            } => {
+                let ctx = connection::resolve_remote(connection::RemoteInputs {
+                    server_url,
+                    profile,
+                    auth_token,
+                })
+                .await?;
+                image::agent_mount(
+                    &ctx.server_url,
+                    &ctx.auth_token,
+                    agent,
+                    image,
+                    name,
+                    replace,
+                    expected_revision,
+                    temporary,
+                    request_id,
+                    json,
+                )
+                .await
+                .with_context(|| connection::failure_context(&ctx))?
+            }
+            AgentAction::Mounts { agent, json } => {
+                let ctx = connection::resolve_remote(connection::RemoteInputs {
+                    server_url,
+                    profile,
+                    auth_token,
+                })
+                .await?;
+                image::agent_mounts(&ctx.server_url, &ctx.auth_token, agent, json)
+                    .await
+                    .with_context(|| connection::failure_context(&ctx))?
+            }
+            AgentAction::Unmount {
+                agent,
+                binding,
+                expected_revision,
+                request_id,
+                json,
+            } => {
+                let ctx = connection::resolve_remote(connection::RemoteInputs {
+                    server_url,
+                    profile,
+                    auth_token,
+                })
+                .await?;
+                image::agent_unmount(
+                    &ctx.server_url,
+                    &ctx.auth_token,
+                    agent,
+                    binding,
+                    expected_revision,
+                    request_id,
+                    json,
+                )
+                .await
+                .with_context(|| connection::failure_context(&ctx))?
+            }
+            AgentAction::MountStatus {
+                agent,
+                operation,
+                json,
+            } => {
+                let ctx = connection::resolve_remote(connection::RemoteInputs {
+                    server_url,
+                    profile,
+                    auth_token,
+                })
+                .await?;
+                image::agent_mount_status(&ctx.server_url, &ctx.auth_token, agent, operation, json)
+                    .await
+                    .with_context(|| connection::failure_context(&ctx))?
+            }
         },
+        Commands::Image { action } => {
+            let ctx = connection::resolve_remote(connection::RemoteInputs {
+                server_url,
+                profile,
+                auth_token,
+            })
+            .await?;
+            match action {
+                ImageAction::List { json } => image::list(&ctx.server_url, &ctx.auth_token, json)
+                    .await
+                    .with_context(|| connection::failure_context(&ctx))?,
+                ImageAction::Inspect { image_ref, json } => {
+                    image::inspect(&ctx.server_url, &ctx.auth_token, image_ref, json)
+                        .await
+                        .with_context(|| connection::failure_context(&ctx))?
+                }
+                ImageAction::Pull {
+                    oci_ref,
+                    platform,
+                    tag,
+                    json,
+                } => image::pull(
+                    &ctx.server_url,
+                    &ctx.auth_token,
+                    oci_ref,
+                    platform,
+                    tag,
+                    json,
+                )
+                .await
+                .with_context(|| connection::failure_context(&ctx))?,
+                ImageAction::PullStatus { operation_id, json } => {
+                    image::pull_status(&ctx.server_url, &ctx.auth_token, operation_id, json)
+                        .await
+                        .with_context(|| connection::failure_context(&ctx))?
+                }
+            }
+        }
         Commands::Server { action } => match action {
             ServerAction::Start {
                 config,
@@ -331,6 +485,89 @@ pub async fn dispatch(cli: Cli) -> Result<()> {
                 sessions::kill::run(&ctx.server_url, &ctx.auth_token, &session_id, force)
                     .await
                     .with_context(|| connection::failure_context(&ctx))?
+            }
+            SessionsAction::Mount {
+                session,
+                image,
+                name,
+                expected_instance_id,
+                replace,
+                expected_revision,
+                activate_env,
+                temporary,
+                request_id,
+                json,
+            } => {
+                let ctx = connection::resolve_remote(connection::RemoteInputs {
+                    server_url,
+                    profile,
+                    auth_token,
+                })
+                .await?;
+                image::session_mount(
+                    &ctx.server_url,
+                    &ctx.auth_token,
+                    session,
+                    expected_instance_id,
+                    image,
+                    name,
+                    replace,
+                    expected_revision,
+                    activate_env,
+                    temporary,
+                    request_id,
+                    json,
+                )
+                .await
+                .with_context(|| connection::failure_context(&ctx))?
+            }
+            SessionsAction::Mounts {
+                session,
+                expected_instance_id,
+                json,
+            } => {
+                let ctx = connection::resolve_remote(connection::RemoteInputs {
+                    server_url,
+                    profile,
+                    auth_token,
+                })
+                .await?;
+                image::session_mounts(
+                    &ctx.server_url,
+                    &ctx.auth_token,
+                    session,
+                    expected_instance_id,
+                    json,
+                )
+                .await
+                .with_context(|| connection::failure_context(&ctx))?
+            }
+            SessionsAction::Unmount {
+                session,
+                binding,
+                expected_instance_id,
+                expected_revision,
+                request_id,
+                json,
+            } => {
+                let ctx = connection::resolve_remote(connection::RemoteInputs {
+                    server_url,
+                    profile,
+                    auth_token,
+                })
+                .await?;
+                image::session_unmount(
+                    &ctx.server_url,
+                    &ctx.auth_token,
+                    session,
+                    expected_instance_id,
+                    binding,
+                    expected_revision,
+                    request_id,
+                    json,
+                )
+                .await
+                .with_context(|| connection::failure_context(&ctx))?
             }
         },
         Commands::Profile { action } => match action {
@@ -434,11 +671,15 @@ mod tests {
     const LEAF_FILES: &[&str] = &[
         "agent/install_service.rs",
         "agent/logs.rs",
+        "agent/mount.rs",
+        "agent/mount_status.rs",
+        "agent/mounts.rs",
         "agent/restart.rs",
         "agent/start.rs",
         "agent/status.rs",
         "agent/stop.rs",
         "agent/uninstall_service.rs",
+        "agent/unmount.rs",
         "agents/list.rs",
         "config/agent/init.rs",
         "config/agent/set.rs",
@@ -446,6 +687,10 @@ mod tests {
         "config/server/init.rs",
         "config/server/set.rs",
         "config/server/show.rs",
+        "image/inspect.rs",
+        "image/list.rs",
+        "image/pull.rs",
+        "image/pull_status.rs",
         "install.rs",
         "profile/add.rs",
         "profile/credential/cleanup_legacy_probe.rs",
@@ -468,6 +713,9 @@ mod tests {
         "sessions/create.rs",
         "sessions/kill.rs",
         "sessions/list.rs",
+        "sessions/mount.rs",
+        "sessions/mounts.rs",
+        "sessions/unmount.rs",
         "update.rs",
         "version/inspect.rs",
         "version/list.rs",

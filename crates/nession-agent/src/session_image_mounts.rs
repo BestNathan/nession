@@ -16,21 +16,37 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result};
+use nession_protocol::contracts::image::v1::{
+    AgentImageBindingView, AgentImageMountResponse, AgentImageMountResult,
+    AgentImageMountsResponse, AgentImageOperationResponse, AgentImageOperationView,
+    AgentImageUnmountResponse, AgentPhysicalMountView,
+};
+#[cfg(target_os = "linux")]
+use nession_protocol::contracts::session::v1::MountEnvApplyState;
 use nession_protocol::contracts::session::v1::{
-    ManagedImageGrant, SessionImageAccessScope, SessionImageAccessibility,
-    SessionImageMountErrorKind, SessionImageMountResponse, SessionImageMountResult,
-    SessionImageMountRole, SessionImageMountSource, SessionImageMountsResponse,
-    SessionImageObservationCompleteness, SessionImageUnmountResponse, SessionImageUse,
+    ManagedImageGrant, MountEnvActivationResult, MountLifecycle, MountObservedState,
+    MountOwnerType, SessionImageAccessScope, SessionImageAccessibility, SessionImageMountErrorKind,
+    SessionImageMountResponse, SessionImageMountResult, SessionImageMountRole,
+    SessionImageMountSource, SessionImageMountsResponse, SessionImageObservationCompleteness,
+    SessionImageUnmountResponse, SessionImageUse,
 };
 use serde::{Deserialize, Serialize};
 
 #[cfg(target_os = "linux")]
 use crate::erofs_cache;
 use crate::erofs_cache::ErofsCache;
+use crate::mount_store::{
+    current_namespace_id, discover_verified_bin_paths, now_unix_seconds, owner_scope_key,
+    payload_fingerprint, AgentMountPaths, DurableMountStore, MountBindingRecord,
+    MountOperationRecord, MOUNT_RECORD_SCHEMA_VERSION,
+};
+#[cfg(target_os = "linux")]
+use crate::mount_store::{publish_alias_atomic, MountIntentJournal};
 use crate::sandbox_runtime::SandboxRuntime;
 
 /// Upper bound on concurrent manual + capability leases held by one Agent.
@@ -40,11 +56,57 @@ pub const MAX_SESSION_IMAGE_MOUNTS: usize = 256;
 pub const MAX_ALIAS_LEN: usize = 64;
 
 /// Open the single shared EROFS [`nession_erofs::mount_manager::MountManager`]
-/// for this Agent identity/mount namespace.
-///
-/// The returned `Arc` is injected into both `SandboxRuntime` (and its
-/// `OverlayMountManager`) and `SessionImageMountManager` so all managed EROFS
-/// consumers share one physical mount per verified digest.
+/// with decoupled Agent mount paths, Agent/namespace fencing, legacy adoption
+/// roots, and exclusive writer locking (#4930).
+#[cfg(target_os = "linux")]
+pub fn open_shared_mount_manager_with_paths(
+    paths: &AgentMountPaths,
+    agent_id: &str,
+    erofs_image_root: Option<&Path>,
+    erofsfuse_path: &Path,
+    fusermount_path: &Path,
+    erofs_cache: Option<Arc<ErofsCache>>,
+) -> Option<Arc<nession_erofs::mount_manager::MountManager>> {
+    let image_root = erofs_image_root?;
+    let mut legacy_roots = Vec::new();
+    if let Some(legacy_root) = paths.legacy_erofs_mounts_root() {
+        if legacy_root != paths.agent_dir.join("mounts") {
+            legacy_roots.push(legacy_root);
+        }
+    }
+    let config = nession_erofs::mount_manager::MountManagerConfig {
+        root: paths.agent_dir.join("mounts"),
+        settings: nession_erofs::mount::MountSettings::new(
+            erofsfuse_path.to_path_buf(),
+            fusermount_path.to_path_buf(),
+        ),
+        authorized_roots: vec![image_root.to_path_buf()],
+        pinner: erofs_cache.map(|cache| {
+            Arc::new(crate::erofs_cache::CachePinner::new(cache))
+                as Arc<dyn nession_erofs::mount_manager::BlobPinner>
+        }),
+    };
+    let layout = nession_erofs::mount_manager::MountManagerLayout {
+        physical_dir: Some(paths.physical_dir.clone()),
+        state_dir: Some(paths.physical_state_dir()),
+        agent_id: Some(agent_id.to_string()),
+        namespace_id: Some(current_namespace_id()),
+        legacy_roots,
+        exclusive_writer_lock: true,
+    };
+    match nession_erofs::mount_manager::MountManager::open_with_layout(config, layout) {
+        Ok(manager) => Some(manager),
+        Err(error) => {
+            tracing::warn!(
+                "could not open the shared EROFS mount manager; mounts fail closed: {error:#}"
+            );
+            None
+        }
+    }
+}
+
+/// Open the single shared EROFS [`nession_erofs::mount_manager::MountManager`]
+/// for this Agent identity/mount namespace (legacy `#4887` entry point).
 #[cfg(target_os = "linux")]
 pub fn open_shared_mount_manager(
     state_dir: &Path,
@@ -113,47 +175,181 @@ pub struct SessionImageMountReceipt {
 
 #[derive(Default)]
 struct LeaseTable {
-    /// Active receipts keyed by `mount_id`.
+    /// Active receipts keyed by `mount_id` (legacy `#4887` + Session manual/capability).
     by_mount_id: HashMap<String, SessionImageMountReceipt>,
     /// Idempotency index: `(session_instance_id, request_id) -> mount_id`.
     by_request: HashMap<(String, String), String>,
     /// Alias uniqueness index: `(session_instance_id, alias) -> mount_id`.
     by_alias: HashMap<(String, String), String>,
+    /// Canonical durable/temporary bindings keyed by `binding_id` (#4930).
+    bindings: HashMap<String, MountBindingRecord>,
+    /// Owner-scoped alias uniqueness index: `(owner_scope_key, alias) -> binding_id`.
+    bindings_by_owner_alias: HashMap<(String, String), String>,
+    /// Operation idempotency index: `(owner_scope_key, request_id) -> (payload_fingerprint, operation_id)`.
+    operations_by_request: HashMap<(String, String), (String, String)>,
+    /// Bounded persisted operation records keyed by `operation_id`.
+    operations: HashMap<String, MountOperationRecord>,
 }
 
-/// Agent-owned manager for temporary manual and capability EROFS Image leases
-/// and Session-scoped usage observation.
+/// Parameters for acquiring or replacing a Session-owned mount binding (#4930).
+#[derive(Debug, Clone)]
+pub struct SessionMountOptions {
+    pub session_name: String,
+    pub session_instance_id: String,
+    pub request_id: String,
+    pub image_digest: String,
+    pub image_ref: Option<String>,
+    pub resolved_manifest_digest: Option<String>,
+    pub grant: Option<ManagedImageGrant>,
+    pub alias: Option<String>,
+    pub replace: bool,
+    pub expected_revision: Option<u64>,
+    pub lifecycle: MountLifecycle,
+    pub activate_env: bool,
+    pub created_via: Option<String>,
+    pub server_url: String,
+    pub auth_token: String,
+}
+
+/// Parameters for acquiring or replacing an Agent-owned mount binding (#4930).
+#[derive(Debug, Clone)]
+pub struct AgentMountOptions {
+    pub request_id: String,
+    pub image_digest: String,
+    pub image_ref: Option<String>,
+    pub resolved_manifest_digest: Option<String>,
+    pub grant: Option<ManagedImageGrant>,
+    pub alias: String,
+    pub replace: bool,
+    pub expected_revision: Option<u64>,
+    pub lifecycle: MountLifecycle,
+    pub created_via: Option<String>,
+    pub server_url: String,
+    pub auth_token: String,
+}
+
+type AliasLockMap = HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
+
+/// Agent-owned manager for the shared physical EROFS mount pool, durable
+/// Agent/Session virtual mount bindings, and read-only usage observation (#4887, #4930).
 pub struct SessionImageMountManager {
     state_dir: PathBuf,
+    store: DurableMountStore,
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     erofs_cache: Option<Arc<ErofsCache>>,
     #[cfg(target_os = "linux")]
     mount_manager: Option<Arc<nession_erofs::mount_manager::MountManager>>,
     leases: Mutex<LeaseTable>,
+    alias_locks: Mutex<AliasLockMap>,
+    corrupted_state_count: AtomicUsize,
 }
 
 impl SessionImageMountManager {
+    #[cfg(target_os = "linux")]
+    pub fn new_with_paths(
+        paths: AgentMountPaths,
+        agent_id: String,
+        erofs_cache: Option<Arc<ErofsCache>>,
+        mount_manager: Option<Arc<nession_erofs::mount_manager::MountManager>>,
+        require_writer_lock: bool,
+    ) -> Arc<Self> {
+        let state_dir = paths
+            .legacy_sandbox_state_dir
+            .clone()
+            .unwrap_or_else(|| paths.state_root.clone());
+        let store =
+            DurableMountStore::open(paths, agent_id, current_namespace_id(), require_writer_lock);
+        let ops = store.load_operations();
+        let mut table = LeaseTable::default();
+        for (op_id, op) in ops {
+            table.operations_by_request.insert(
+                (op.owner_scope_key.clone(), op.request_id.clone()),
+                (op.payload_fingerprint.clone(), op_id.clone()),
+            );
+            table.operations.insert(op_id, op);
+        }
+        Arc::new(Self {
+            state_dir,
+            store,
+            erofs_cache,
+            mount_manager,
+            leases: Mutex::new(table),
+            alias_locks: Mutex::new(HashMap::new()),
+            corrupted_state_count: AtomicUsize::new(0),
+        })
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn new_with_paths(
+        paths: AgentMountPaths,
+        agent_id: String,
+        erofs_cache: Option<Arc<ErofsCache>>,
+        require_writer_lock: bool,
+    ) -> Arc<Self> {
+        let state_dir = paths
+            .legacy_sandbox_state_dir
+            .clone()
+            .unwrap_or_else(|| paths.state_root.clone());
+        let store =
+            DurableMountStore::open(paths, agent_id, current_namespace_id(), require_writer_lock);
+        let ops = store.load_operations();
+        let mut table = LeaseTable::default();
+        for (op_id, op) in ops {
+            table.operations_by_request.insert(
+                (op.owner_scope_key.clone(), op.request_id.clone()),
+                (op.payload_fingerprint.clone(), op_id.clone()),
+            );
+            table.operations.insert(op_id, op);
+        }
+        Arc::new(Self {
+            state_dir,
+            store,
+            erofs_cache,
+            leases: Mutex::new(table),
+            alias_locks: Mutex::new(HashMap::new()),
+            corrupted_state_count: AtomicUsize::new(0),
+        })
+    }
+
     #[cfg(target_os = "linux")]
     pub fn new(
         state_dir: PathBuf,
         erofs_cache: Option<Arc<ErofsCache>>,
         mount_manager: Option<Arc<nession_erofs::mount_manager::MountManager>>,
     ) -> Arc<Self> {
-        Arc::new(Self {
-            state_dir,
+        Self::new_with_paths(
+            AgentMountPaths::from_root(state_dir),
+            "local-agent".to_string(),
             erofs_cache,
             mount_manager,
-            leases: Mutex::new(LeaseTable::default()),
-        })
+            false,
+        )
     }
 
     #[cfg(not(target_os = "linux"))]
     pub fn new(state_dir: PathBuf, erofs_cache: Option<Arc<ErofsCache>>) -> Arc<Self> {
-        Arc::new(Self {
-            state_dir,
+        Self::new_with_paths(
+            AgentMountPaths::from_root(state_dir),
+            "local-agent".to_string(),
             erofs_cache,
-            leases: Mutex::new(LeaseTable::default()),
-        })
+            false,
+        )
+    }
+
+    pub fn store(&self) -> &DurableMountStore {
+        &self.store
+    }
+
+    pub fn agent_id(&self) -> &str {
+        self.store.agent_id()
+    }
+
+    fn alias_lock(&self, owner_scope: &str, alias: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut guard = lock(&self.alias_locks);
+        guard
+            .entry((owner_scope.to_string(), alias.to_string()))
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
     }
 
     #[cfg(target_os = "linux")]
@@ -763,6 +959,10 @@ impl SessionImageMountManager {
                 (SessionImageAccessibility::Unavailable, reason)
             };
 
+            let binding_meta = {
+                let guard = lock(&self.leases);
+                guard.bindings.get(&receipt.mount_id).cloned()
+            };
             uses.push(SessionImageUse {
                 mount_id: receipt.mount_id.clone(),
                 consumer_id: receipt.consumer_id.clone(),
@@ -785,6 +985,30 @@ impl SessionImageMountManager {
                 consumer_count,
                 can_release: receipt.source == SessionImageMountSource::Manual,
                 reason: access_reason,
+                binding_id: Some(receipt.mount_id.clone()),
+                owner_type: Some(MountOwnerType::Session),
+                alias: receipt.alias.clone(),
+                image_ref: binding_meta.as_ref().and_then(|b| b.image_ref.clone()),
+                lifecycle: Some(
+                    binding_meta
+                        .as_ref()
+                        .map(|b| b.lifecycle)
+                        .unwrap_or(MountLifecycle::Temporary),
+                ),
+                revision: Some(binding_meta.as_ref().map(|b| b.revision).unwrap_or(1)),
+                observed_state: Some(binding_meta.as_ref().map(|b| b.observed_state).unwrap_or(
+                    if mounted {
+                        MountObservedState::Ready
+                    } else {
+                        MountObservedState::Degraded
+                    },
+                )),
+                env_activated: Some(
+                    binding_meta
+                        .as_ref()
+                        .map(|b| b.env_activated)
+                        .unwrap_or(false),
+                ),
             });
         }
 
@@ -859,6 +1083,18 @@ impl SessionImageMountManager {
                         consumer_count,
                         can_release: false,
                         reason,
+                        binding_id: None,
+                        owner_type: Some(MountOwnerType::Session),
+                        alias: None,
+                        image_ref: None,
+                        lifecycle: Some(MountLifecycle::Temporary),
+                        revision: None,
+                        observed_state: Some(if mounted {
+                            MountObservedState::Ready
+                        } else {
+                            MountObservedState::Degraded
+                        }),
+                        env_activated: Some(false),
                     });
                 }
 
@@ -951,6 +1187,18 @@ impl SessionImageMountManager {
                             reason: failure.or_else(|| {
                                 Some("read-only lower dependency of /workspace overlay".to_string())
                             }),
+                            binding_id: None,
+                            owner_type: Some(MountOwnerType::Session),
+                            alias: None,
+                            image_ref: None,
+                            lifecycle: Some(MountLifecycle::Temporary),
+                            revision: None,
+                            observed_state: Some(if mounted {
+                                MountObservedState::Ready
+                            } else {
+                                MountObservedState::Degraded
+                            }),
+                            env_activated: Some(false),
                         });
                     }
                 }
@@ -1117,7 +1365,1599 @@ impl SessionImageMountManager {
             }
         }
 
+        // Also reconcile durable #4930 Agent & Session bindings and incomplete
+        // crash-recovery journals into the same protected digest barrier.
+        let durable_protected = self.reconcile_durable_bindings(live_sessions);
+        protected.extend(durable_protected);
+
         protected
+    }
+
+    /// Reconcile durable `#4930` Agent and Session bindings plus incomplete
+    /// crash-window intent journals.
+    ///
+    /// - Foreign `agent_id` / `namespace_id` and corrupted JSON files are
+    ///   retained untouched and counted in `corrupted_state_count` so reads
+    ///   truthfully report `Partial`.
+    /// - `Agent`-owned bindings survive without any Session.
+    /// - `Session`-owned bindings are adopted ONLY if `live_sessions.get(name) == Some(instance_id)`.
+    /// - Same-name recreated Sessions never inherit old bindings.
+    fn reconcile_durable_bindings(
+        &self,
+        live_sessions: &HashMap<String, String>,
+    ) -> HashSet<String> {
+        #[allow(unused_mut)]
+        let mut protected = HashSet::new();
+
+        // 1. Clean up any incomplete intent journals from a prior crash.
+        for journal in self.store.load_journals() {
+            let committed = self
+                .store
+                .paths()
+                .binding_path(&journal.binding_id)
+                .exists();
+            if !committed {
+                if let (Some(alias_path), Some(physical_path)) =
+                    (&journal.alias_path, &journal.physical_path)
+                {
+                    let _ = remove_owned_alias(Path::new(alias_path), Path::new(physical_path));
+                }
+                #[cfg(target_os = "linux")]
+                if let (Some(manager), Some(digest)) = (&self.mount_manager, &journal.mount_digest)
+                {
+                    let _ = manager.release_consumers(
+                        digest,
+                        &journal.consumer_id,
+                        journal.generation.as_deref(),
+                    );
+                }
+            }
+            self.store.remove_journal(&journal.operation_id);
+        }
+
+        // 2. Load valid durable bindings + track foreign/corrupted diagnostics.
+        let (records, diagnostics) = self.store.load_bindings();
+        if !diagnostics.is_empty() {
+            self.corrupted_state_count
+                .fetch_add(diagnostics.len(), Ordering::Relaxed);
+            for (path, reason) in &diagnostics {
+                tracing::warn!(
+                    path = %path.display(),
+                    reason = %reason,
+                    "skipping foreign or corrupted mount binding record"
+                );
+            }
+        }
+
+        let mut to_adopt: Vec<MountBindingRecord> = Vec::new();
+        let mut stale: Vec<MountBindingRecord> = Vec::new();
+
+        for rec in records {
+            if rec.desired_state == "released" {
+                stale.push(rec);
+                continue;
+            }
+            let owner_alive = match rec.owner_type {
+                MountOwnerType::Agent => true,
+                MountOwnerType::Session => {
+                    let s_name = rec.session_name.as_deref().unwrap_or_default();
+                    let s_inst = rec.session_instance_id.as_deref().unwrap_or_default();
+                    !s_name.is_empty()
+                        && !s_inst.is_empty()
+                        && live_sessions.get(s_name).map(String::as_str) == Some(s_inst)
+                }
+            };
+            let cap_alive = match (rec.source, rec.capability_pid) {
+                (SessionImageMountSource::Capability, Some(pid)) => is_pid_alive(pid),
+                _ => true,
+            };
+            if owner_alive && cap_alive {
+                to_adopt.push(rec);
+            } else {
+                stale.push(rec);
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        if let Some(manager) = &self.mount_manager {
+            let refs: Vec<nession_erofs::mount_manager::ConsumerRef> = to_adopt
+                .iter()
+                .filter_map(|r| {
+                    r.generation
+                        .as_ref()
+                        .map(|gen| nession_erofs::mount_manager::ConsumerRef {
+                            digest: r.mount_digest.clone(),
+                            execution_id: r.consumer_id.clone(),
+                            generation: gen.clone(),
+                        })
+                })
+                .collect();
+            let adopted_set: HashSet<(String, String)> = if refs.is_empty() {
+                HashSet::new()
+            } else {
+                manager.adopt_consumers(&refs).adopted.into_iter().collect()
+            };
+
+            let mut guard = lock(&self.leases);
+            for mut rec in to_adopt {
+                let adopted =
+                    adopted_set.contains(&(rec.mount_digest.clone(), rec.consumer_id.clone()));
+                if adopted {
+                    rec.observed_state = MountObservedState::Ready;
+                    rec.observed_error = None;
+                    protected.insert(rec.mount_digest.clone());
+                    for c in &rec.component_digests {
+                        protected.insert(c.clone());
+                    }
+                    Self::index_binding_locked(&mut guard, rec);
+                } else if rec.lifecycle == MountLifecycle::Durable {
+                    // Durable binding whose physical mount vanished (e.g. reboot):
+                    // keep the durable record as Pending/Degraded rather than
+                    // silently deleting it.
+                    rec.observed_state = MountObservedState::Degraded;
+                    rec.observed_error = Some(
+                        "physical EROFS mount absent after restart; awaiting reconciliation"
+                            .to_string(),
+                    );
+                    rec.updated_at = now_unix_seconds();
+                    let _ = self.store.write_binding(&rec);
+                    Self::index_binding_locked(&mut guard, rec);
+                } else {
+                    stale.push(rec);
+                }
+            }
+            drop(guard);
+
+            for rec in stale {
+                if let Some(ref alias_path) = rec.alias_path {
+                    let _ =
+                        remove_owned_alias(Path::new(alias_path), Path::new(&rec.physical_path));
+                }
+                let _ = manager.release_consumers(
+                    &rec.mount_digest,
+                    &rec.consumer_id,
+                    rec.generation.as_deref(),
+                );
+                self.store.remove_binding(&rec.binding_id);
+            }
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            let mut guard = lock(&self.leases);
+            for mut rec in to_adopt {
+                if rec.lifecycle == MountLifecycle::Durable {
+                    rec.observed_state = MountObservedState::Degraded;
+                    Self::index_binding_locked(&mut guard, rec);
+                } else {
+                    stale.push(rec);
+                }
+            }
+            drop(guard);
+            for rec in stale {
+                self.store.remove_binding(&rec.binding_id);
+            }
+        }
+
+        protected
+    }
+
+    fn index_binding_locked(guard: &mut LeaseTable, rec: MountBindingRecord) {
+        let scope = rec.owner_scope_key();
+        if let Some(ref alias) = rec.alias {
+            guard
+                .bindings_by_owner_alias
+                .insert((scope, alias.clone()), rec.binding_id.clone());
+        }
+        if rec.owner_type == MountOwnerType::Session {
+            if let (Some(s_name), Some(s_inst)) =
+                (rec.session_name.clone(), rec.session_instance_id.clone())
+            {
+                let receipt = SessionImageMountReceipt {
+                    mount_id: rec.binding_id.clone(),
+                    consumer_id: rec.consumer_id.clone(),
+                    session_name: s_name,
+                    session_instance_id: s_inst.clone(),
+                    request_id: rec.request_id.clone(),
+                    image_digest: rec.image_digest.clone(),
+                    resolved_manifest_digest: rec.resolved_manifest_digest.clone(),
+                    mount_digest: rec.mount_digest.clone(),
+                    component_digests: rec.component_digests.clone(),
+                    generation: rec.generation.clone().unwrap_or_default(),
+                    physical_path: rec.physical_path.clone(),
+                    alias: rec.alias.clone(),
+                    alias_path: rec.alias_path.clone(),
+                    source: rec.source,
+                    role: rec.role,
+                    capability_id: rec.capability_id.clone(),
+                    capability_pid: rec.capability_pid,
+                    created_at: rec.created_at,
+                };
+                if let Some(ref alias) = receipt.alias {
+                    guard
+                        .by_alias
+                        .insert((s_inst.clone(), alias.clone()), receipt.mount_id.clone());
+                }
+                guard.by_request.insert(
+                    (s_inst, receipt.request_id.clone()),
+                    receipt.mount_id.clone(),
+                );
+                guard.by_mount_id.insert(receipt.mount_id.clone(), receipt);
+            }
+        }
+        guard.bindings.insert(rec.binding_id.clone(), rec);
+    }
+
+    fn unindex_binding_locked(guard: &mut LeaseTable, rec: &MountBindingRecord) {
+        let scope = rec.owner_scope_key();
+        guard.bindings.remove(&rec.binding_id);
+        if let Some(ref alias) = rec.alias {
+            if guard
+                .bindings_by_owner_alias
+                .get(&(scope.clone(), alias.clone()))
+                .is_some_and(|id| id == &rec.binding_id)
+            {
+                guard
+                    .bindings_by_owner_alias
+                    .remove(&(scope, alias.clone()));
+            }
+        }
+        if rec.owner_type == MountOwnerType::Session {
+            guard.by_mount_id.remove(&rec.binding_id);
+            if let Some(ref s_inst) = rec.session_instance_id {
+                guard
+                    .by_request
+                    .remove(&(s_inst.clone(), rec.request_id.clone()));
+                if let Some(ref alias) = rec.alias {
+                    guard.by_alias.remove(&(s_inst.clone(), alias.clone()));
+                }
+            }
+        }
+    }
+
+    fn record_operation(&self, op: MountOperationRecord) {
+        let _ = self.store.write_operation(&op);
+        let mut guard = lock(&self.leases);
+        guard.operations_by_request.insert(
+            (op.owner_scope_key.clone(), op.request_id.clone()),
+            (op.payload_fingerprint.clone(), op.operation_id.clone()),
+        );
+        guard.operations.insert(op.operation_id.clone(), op);
+    }
+
+    /// Acquire, idempotently replay, or explicitly replace an Agent-owned mount
+    /// binding in the shared physical mount pool (#4930).
+    pub async fn mount_agent_binding(&self, opts: AgentMountOptions) -> AgentImageMountResponse {
+        if let Err((kind, msg)) = self.store.require_writable() {
+            return agent_mount_err(kind, msg);
+        }
+        if opts.request_id.trim().is_empty() {
+            return agent_mount_err(
+                SessionImageMountErrorKind::Failed,
+                "request_id is required for idempotent mount acquisition",
+            );
+        }
+        let validated_alias = match Self::validate_alias(&opts.alias) {
+            Ok(a) => a,
+            Err((kind, msg)) => return agent_mount_err(kind, msg),
+        };
+        let scope = owner_scope_key(MountOwnerType::Agent, self.agent_id(), None);
+        let fp = payload_fingerprint(&[
+            "agent_mount",
+            &scope,
+            &validated_alias,
+            &opts.image_digest,
+            if opts.replace { "replace" } else { "create" },
+            &opts
+                .expected_revision
+                .map(|r| r.to_string())
+                .unwrap_or_default(),
+            match opts.lifecycle {
+                MountLifecycle::Durable => "durable",
+                MountLifecycle::Temporary => "temporary",
+            },
+        ]);
+
+        // Serialize mutations per (owner_scope, alias).
+        let alias_mutex = self.alias_lock(&scope, &validated_alias);
+        let _alias_guard = alias_mutex.lock().await;
+
+        // 1. Check idempotency / conflicting replay for (owner_scope, request_id).
+        {
+            let guard = lock(&self.leases);
+            if let Some((prev_fp, prev_op_id)) = guard
+                .operations_by_request
+                .get(&(scope.clone(), opts.request_id.clone()))
+            {
+                if prev_fp != &fp {
+                    return agent_mount_err(
+                        SessionImageMountErrorKind::Conflict,
+                        format!(
+                            "request_id '{}' was already used with a different payload",
+                            opts.request_id
+                        ),
+                    );
+                }
+                if let Some(prev_op) = guard.operations.get(prev_op_id) {
+                    if let Some(ref bid) = prev_op.binding_id {
+                        if let Some(binding) = guard.bindings.get(bid) {
+                            return AgentImageMountResponse {
+                                success: true,
+                                mount: Some(binding_to_agent_result(binding, "mounted")),
+                                pending: None,
+                                operation_id: Some(prev_op.operation_id.clone()),
+                                error: None,
+                                error_kind: None,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Check existing alias binding & revision fence.
+        let existing_binding = {
+            let guard = lock(&self.leases);
+            guard
+                .bindings_by_owner_alias
+                .get(&(scope.clone(), validated_alias.clone()))
+                .and_then(|id| guard.bindings.get(id))
+                .cloned()
+        };
+        if let Some(ref existing) = existing_binding {
+            if let Some(expected_rev) = opts.expected_revision {
+                if existing.revision != expected_rev {
+                    return agent_mount_err(
+                        SessionImageMountErrorKind::Conflict,
+                        format!(
+                            "stale revision for alias '{}': expected {}, current {}",
+                            validated_alias, expected_rev, existing.revision
+                        ),
+                    );
+                }
+            }
+            if existing.image_digest == opts.image_digest && !opts.replace {
+                return AgentImageMountResponse {
+                    success: true,
+                    mount: Some(binding_to_agent_result(existing, "mounted")),
+                    pending: None,
+                    operation_id: None,
+                    error: None,
+                    error_kind: None,
+                };
+            }
+            if !opts.replace {
+                return agent_mount_err(
+                    SessionImageMountErrorKind::Conflict,
+                    format!(
+                        "agent mount alias '{}' is already bound to {} (pass replace=true to switch versions)",
+                        validated_alias, existing.image_digest
+                    ),
+                );
+            }
+        } else {
+            let guard = lock(&self.leases);
+            if guard.bindings.len() + guard.by_mount_id.len() >= MAX_SESSION_IMAGE_MOUNTS {
+                return agent_mount_err(
+                    SessionImageMountErrorKind::Conflict,
+                    format!("agent mount capacity reached (max {MAX_SESSION_IMAGE_MOUNTS})"),
+                );
+            }
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = existing_binding;
+            agent_mount_err(
+                SessionImageMountErrorKind::Unsupported,
+                "EROFS physical image mounts are supported on Linux Agents with FUSE only",
+            )
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let Some(cache) = self.erofs_cache.clone() else {
+                return agent_mount_err(
+                    SessionImageMountErrorKind::Unavailable,
+                    "Agent EROFS cache is not initialized",
+                );
+            };
+            let Some(manager) = self.mount_manager.clone() else {
+                return agent_mount_err(
+                    SessionImageMountErrorKind::Unavailable,
+                    "shared EROFS mount manager is unavailable (FUSE/erofsfuse missing)",
+                );
+            };
+
+            let operation_id = format!("op-{}", uuid::Uuid::new_v4());
+            let binding_id = existing_binding
+                .as_ref()
+                .map(|b| b.binding_id.clone())
+                .unwrap_or_else(|| format!("agm-{}", uuid::Uuid::new_v4()));
+            let next_revision = existing_binding
+                .as_ref()
+                .map(|b| b.revision + 1)
+                .unwrap_or(1);
+            let consumer_id = format!(
+                "agent:{}:{}:r{}",
+                self.agent_id(),
+                binding_id,
+                next_revision
+            );
+
+            // Persist intent journal before physical acquire.
+            let mut journal = MountIntentJournal {
+                schema_version: MOUNT_RECORD_SCHEMA_VERSION,
+                operation_id: operation_id.clone(),
+                binding_id: binding_id.clone(),
+                consumer_id: consumer_id.clone(),
+                owner_type: MountOwnerType::Agent,
+                agent_id: self.agent_id().to_string(),
+                namespace_id: self.store.namespace_id().to_string(),
+                session_instance_id: None,
+                alias: Some(validated_alias.clone()),
+                alias_path: None,
+                mount_digest: None,
+                generation: None,
+                physical_path: None,
+                stage: "preparing".to_string(),
+                created_at: now_unix_seconds(),
+            };
+            if let Err(err) = self.store.write_journal(&journal) {
+                return agent_mount_err(
+                    SessionImageMountErrorKind::Unavailable,
+                    format!("failed to persist mount intent journal: {err:#}"),
+                );
+            }
+
+            // Prepare/resolve image from grant or verified local cache.
+            let resolved = match &opts.grant {
+                Some(grant) => erofs_cache::resolve_grant_image(
+                    &cache,
+                    grant,
+                    &opts.server_url,
+                    &opts.auth_token,
+                )
+                .await
+                .map_err(|e| format!("{e:#}")),
+                None => resolve_local_cached_digest(&cache, &opts.image_digest),
+            };
+            let resolved = match resolved {
+                Ok(r) => r,
+                Err(msg) => {
+                    self.store.remove_journal(&operation_id);
+                    let kind = classify_cache_error(&msg);
+                    self.record_operation(MountOperationRecord {
+                        schema_version: MOUNT_RECORD_SCHEMA_VERSION,
+                        operation_id: operation_id.clone(),
+                        request_id: opts.request_id.clone(),
+                        owner_scope_key: scope,
+                        owner_type: MountOwnerType::Agent,
+                        agent_id: self.agent_id().to_string(),
+                        session_instance_id: None,
+                        payload_fingerprint: fp,
+                        action: if existing_binding.is_some() {
+                            "replace".to_string()
+                        } else {
+                            "mount".to_string()
+                        },
+                        binding_id: Some(binding_id),
+                        observed_state: MountObservedState::Failed,
+                        revision: Some(next_revision),
+                        observed_at: now_unix_seconds(),
+                        error: Some(msg.clone()),
+                        error_kind: Some(kind),
+                    });
+                    return agent_mount_err(kind, msg);
+                }
+            };
+
+            let lease_info =
+                acquire_resolved_on_blocking(Arc::clone(&manager), resolved, consumer_id.clone())
+                    .await;
+            let (mount_digest, component_digests, generation, physical_path) = match lease_info {
+                Ok(info) => info,
+                Err(err) => {
+                    self.store.remove_journal(&operation_id);
+                    let msg = format!("{err:#}");
+                    let kind = classify_mount_error(&msg);
+                    return agent_mount_err(kind, msg);
+                }
+            };
+
+            journal.mount_digest = Some(mount_digest.clone());
+            journal.generation = Some(generation.clone());
+            journal.physical_path = Some(physical_path.to_string_lossy().into_owned());
+            journal.stage = "acquired".to_string();
+            let _ = self.store.write_journal(&journal);
+
+            // Verify Agent-user readability before publishing virtual alias.
+            let check_path = physical_path.clone();
+            let readable = tokio::task::spawn_blocking(move || std::fs::read_dir(&check_path))
+                .await
+                .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
+            if let Err(err) = readable {
+                let _ = release_on_blocking(
+                    Arc::clone(&manager),
+                    mount_digest,
+                    consumer_id,
+                    Some(generation),
+                )
+                .await;
+                self.store.remove_journal(&operation_id);
+                return agent_mount_err(
+                    SessionImageMountErrorKind::Failed,
+                    format!("mounted EROFS path is not readable: {err}"),
+                );
+            }
+
+            // Atomically publish or swap `<agent_virtual_dir>/<alias>`.
+            let alias_path = match publish_alias_atomic(
+                &self.store.paths().agent_virtual_dir,
+                &validated_alias,
+                &physical_path,
+                existing_binding.is_some(),
+            ) {
+                Ok(p) => p,
+                Err((kind, msg)) => {
+                    let _ = release_on_blocking(
+                        Arc::clone(&manager),
+                        mount_digest,
+                        consumer_id,
+                        Some(generation),
+                    )
+                    .await;
+                    self.store.remove_journal(&operation_id);
+                    return agent_mount_err(kind, msg);
+                }
+            };
+
+            let now = now_unix_seconds();
+            let record = MountBindingRecord {
+                schema_version: MOUNT_RECORD_SCHEMA_VERSION,
+                binding_id: binding_id.clone(),
+                consumer_id: consumer_id.clone(),
+                owner_type: MountOwnerType::Agent,
+                agent_id: self.agent_id().to_string(),
+                namespace_id: self.store.namespace_id().to_string(),
+                session_name: None,
+                session_instance_id: None,
+                alias: Some(validated_alias),
+                image_ref: opts.image_ref.clone(),
+                image_digest: opts.image_digest.clone(),
+                resolved_manifest_digest: opts.resolved_manifest_digest.clone(),
+                mount_digest: mount_digest.clone(),
+                component_digests,
+                generation: Some(generation.clone()),
+                physical_path: physical_path.to_string_lossy().into_owned(),
+                access_path: alias_path.to_string_lossy().into_owned(),
+                alias_path: Some(alias_path.to_string_lossy().into_owned()),
+                source: SessionImageMountSource::Manual,
+                role: SessionImageMountRole::Directory,
+                capability_id: None,
+                capability_pid: None,
+                lifecycle: opts.lifecycle,
+                desired_state: "mounted".to_string(),
+                observed_state: MountObservedState::Ready,
+                observed_error: None,
+                revision: next_revision,
+                request_id: opts.request_id.clone(),
+                created_via: opts.created_via.clone(),
+                env_activated: false,
+                env_bin_paths: Vec::new(),
+                created_at: existing_binding
+                    .as_ref()
+                    .map(|b| b.created_at)
+                    .unwrap_or(now),
+                updated_at: now,
+                legacy_receipt: false,
+            };
+
+            if let Err(err) = self.store.write_binding(&record) {
+                // Roll back only this attempt; preserve prior binding if replacing.
+                if let Some(ref old) = existing_binding {
+                    let _ = publish_alias_atomic(
+                        &self.store.paths().agent_virtual_dir,
+                        old.alias.as_deref().unwrap_or_default(),
+                        Path::new(&old.physical_path),
+                        true,
+                    );
+                } else {
+                    let _ = remove_owned_alias(&alias_path, &physical_path);
+                }
+                let _ = release_on_blocking(
+                    Arc::clone(&manager),
+                    mount_digest,
+                    consumer_id,
+                    Some(generation),
+                )
+                .await;
+                self.store.remove_journal(&operation_id);
+                return agent_mount_err(
+                    SessionImageMountErrorKind::Failed,
+                    format!("failed to persist durable agent binding: {err:#}"),
+                );
+            }
+
+            {
+                let mut guard = lock(&self.leases);
+                Self::index_binding_locked(&mut guard, record.clone());
+            }
+
+            // If replacing an older version, release the old physical consumer now.
+            if let Some(old) = existing_binding {
+                let _ = release_on_blocking(
+                    Arc::clone(&manager),
+                    old.mount_digest,
+                    old.consumer_id,
+                    old.generation,
+                )
+                .await;
+            }
+
+            self.store.remove_journal(&operation_id);
+            self.record_operation(MountOperationRecord {
+                schema_version: MOUNT_RECORD_SCHEMA_VERSION,
+                operation_id: operation_id.clone(),
+                request_id: opts.request_id,
+                owner_scope_key: scope,
+                owner_type: MountOwnerType::Agent,
+                agent_id: self.agent_id().to_string(),
+                session_instance_id: None,
+                payload_fingerprint: fp,
+                action: if next_revision > 1 {
+                    "replace".to_string()
+                } else {
+                    "mount".to_string()
+                },
+                binding_id: Some(record.binding_id.clone()),
+                observed_state: MountObservedState::Ready,
+                revision: Some(record.revision),
+                observed_at: now_unix_seconds(),
+                error: None,
+                error_kind: None,
+            });
+
+            AgentImageMountResponse {
+                success: true,
+                mount: Some(binding_to_agent_result(&record, "mounted")),
+                pending: None,
+                operation_id: Some(operation_id),
+                error: None,
+                error_kind: None,
+            }
+        }
+    }
+
+    /// Release an Agent-owned mount binding (#4930).
+    ///
+    /// Refuses Session, Sandbox, or Capability bindings. Revokes the virtual
+    /// alias first, then releases the internal physical consumer. Retains the
+    /// durable binding and pins if strict physical unmount fails (`Busy`).
+    pub async fn unmount_agent_binding(
+        &self,
+        binding_id: &str,
+        request_id: Option<&str>,
+        expected_revision: Option<u64>,
+    ) -> AgentImageUnmountResponse {
+        if let Err((kind, msg)) = self.store.require_writable() {
+            return agent_unmount_err(binding_id, kind, msg);
+        }
+        let binding = {
+            let guard = lock(&self.leases);
+            match guard.bindings.get(binding_id) {
+                Some(b) => b.clone(),
+                None => {
+                    return agent_unmount_err(
+                        binding_id,
+                        SessionImageMountErrorKind::NotFound,
+                        format!("agent mount binding '{binding_id}' not found"),
+                    );
+                }
+            }
+        };
+        if binding.owner_type != MountOwnerType::Agent {
+            return agent_unmount_err(
+                binding_id,
+                SessionImageMountErrorKind::Unauthorized,
+                "binding is owned by a Session, not the Agent; release it via Session unmount",
+            );
+        }
+        if let Some(expected_rev) = expected_revision {
+            if binding.revision != expected_rev {
+                return agent_unmount_err(
+                    binding_id,
+                    SessionImageMountErrorKind::Conflict,
+                    format!(
+                        "stale revision for binding '{binding_id}': expected {expected_rev}, current {}",
+                        binding.revision
+                    ),
+                );
+            }
+        }
+
+        if let Some(ref alias_path) = binding.alias_path {
+            if let Err(err) =
+                remove_owned_alias(Path::new(alias_path), Path::new(&binding.physical_path))
+            {
+                return agent_unmount_err(
+                    binding_id,
+                    SessionImageMountErrorKind::Failed,
+                    format!("failed to remove owned agent alias: {err:#}"),
+                );
+            }
+        }
+
+        let operation_id = format!("op-{}", uuid::Uuid::new_v4());
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            {
+                let mut guard = lock(&self.leases);
+                Self::unindex_binding_locked(&mut guard, &binding);
+            }
+            self.store.remove_binding(binding_id);
+            let _ = request_id;
+            AgentImageUnmountResponse {
+                success: true,
+                binding_id: binding_id.to_string(),
+                released: true,
+                physical_unmounted: Some(false),
+                remaining_consumers: Some(0),
+                operation_id: Some(operation_id),
+                error: None,
+                error_kind: None,
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let Some(manager) = self.mount_manager.clone() else {
+                return agent_unmount_err(
+                    binding_id,
+                    SessionImageMountErrorKind::Unavailable,
+                    "shared EROFS mount manager is unavailable",
+                );
+            };
+            let release_result = release_on_blocking(
+                Arc::clone(&manager),
+                binding.mount_digest.clone(),
+                binding.consumer_id.clone(),
+                binding.generation.clone(),
+            )
+            .await;
+
+            match release_result {
+                Ok(()) => {
+                    {
+                        let mut guard = lock(&self.leases);
+                        Self::unindex_binding_locked(&mut guard, &binding);
+                    }
+                    self.store.remove_binding(binding_id);
+                    let snap = manager.lookup_snapshot(&binding.mount_digest);
+                    let (physical_unmounted, remaining_consumers) = match snap {
+                        Some(s) => (
+                            !s.mounted,
+                            u32::try_from(s.consumer_count).unwrap_or(u32::MAX),
+                        ),
+                        None => (true, 0),
+                    };
+                    if let Some(req_id) = request_id {
+                        let scope = binding.owner_scope_key();
+                        self.record_operation(MountOperationRecord {
+                            schema_version: MOUNT_RECORD_SCHEMA_VERSION,
+                            operation_id: operation_id.clone(),
+                            request_id: req_id.to_string(),
+                            owner_scope_key: scope,
+                            owner_type: MountOwnerType::Agent,
+                            agent_id: self.agent_id().to_string(),
+                            session_instance_id: None,
+                            payload_fingerprint: payload_fingerprint(&[
+                                "agent_unmount",
+                                binding_id,
+                            ]),
+                            action: "unmount".to_string(),
+                            binding_id: Some(binding_id.to_string()),
+                            observed_state: MountObservedState::Released,
+                            revision: Some(binding.revision),
+                            observed_at: now_unix_seconds(),
+                            error: None,
+                            error_kind: None,
+                        });
+                    }
+                    AgentImageUnmountResponse {
+                        success: true,
+                        binding_id: binding_id.to_string(),
+                        released: true,
+                        physical_unmounted: Some(physical_unmounted),
+                        remaining_consumers: Some(remaining_consumers),
+                        operation_id: Some(operation_id),
+                        error: None,
+                        error_kind: None,
+                    }
+                }
+                Err(error) => {
+                    let msg = format!("{error:#}");
+                    let kind = if msg.to_ascii_lowercase().contains("busy") || msg.contains("EBUSY")
+                    {
+                        SessionImageMountErrorKind::Busy
+                    } else {
+                        SessionImageMountErrorKind::Failed
+                    };
+                    // Retain binding with truthful state for retry.
+                    let mut failed = binding;
+                    failed.observed_state = MountObservedState::Failed;
+                    failed.observed_error = Some(msg.clone());
+                    failed.updated_at = now_unix_seconds();
+                    let _ = self.store.write_binding(&failed);
+                    {
+                        let mut guard = lock(&self.leases);
+                        guard.bindings.insert(failed.binding_id.clone(), failed);
+                    }
+                    agent_unmount_err(binding_id, kind, msg)
+                }
+            }
+        }
+    }
+
+    /// Read-only observation of the Agent's physical mount pool and all
+    /// durable/active bindings (#4930). Never mounts, pulls, or acquires.
+    pub fn observe_agent_mounts(&self) -> AgentImageMountsResponse {
+        let observed_at = now_unix_seconds();
+        #[cfg(target_os = "linux")]
+        let (manager_available, snapshots_by_digest) = match &self.mount_manager {
+            Some(manager) => {
+                let map: HashMap<String, nession_erofs::mount_manager::MountSnapshot> = manager
+                    .snapshot()
+                    .into_iter()
+                    .map(|s| (s.digest.clone(), s))
+                    .collect();
+                (true, map)
+            }
+            None => (false, HashMap::new()),
+        };
+        #[cfg(not(target_os = "linux"))]
+        let manager_available = false;
+
+        let mut physical_mounts: Vec<AgentPhysicalMountView> = Vec::new();
+        #[cfg(target_os = "linux")]
+        for snap in snapshots_by_digest.values() {
+            physical_mounts.push(AgentPhysicalMountView {
+                mount_digest: snap.digest.clone(),
+                physical_path: snap.mountpoint.to_string_lossy().into_owned(),
+                generation: snap.generation.clone(),
+                mounted: snap.mounted,
+                state: mount_state_label(snap.state).to_string(),
+                consumer_count: u32::try_from(snap.consumer_count).unwrap_or(u32::MAX),
+                failure: snap.failure.clone(),
+            });
+        }
+        physical_mounts.sort_by(|a, b| a.mount_digest.cmp(&b.mount_digest));
+
+        let bindings_snapshot: Vec<MountBindingRecord> = {
+            let guard = lock(&self.leases);
+            guard.bindings.values().cloned().collect()
+        };
+
+        let mut bindings = Vec::with_capacity(bindings_snapshot.len());
+        for b in bindings_snapshot {
+            #[cfg(target_os = "linux")]
+            let (mounted, consumer_count, reason) = match snapshots_by_digest.get(&b.mount_digest) {
+                Some(s) => (
+                    s.mounted,
+                    u32::try_from(s.consumer_count).unwrap_or(u32::MAX),
+                    s.failure.clone().or_else(|| b.observed_error.clone()),
+                ),
+                None => (
+                    false,
+                    0,
+                    b.observed_error.clone().or_else(|| {
+                        Some("physical mount not observed in mount manager".to_string())
+                    }),
+                ),
+            };
+            #[cfg(not(target_os = "linux"))]
+            let (mounted, consumer_count, reason) = (
+                false,
+                0u32,
+                b.observed_error.clone().or_else(|| {
+                    Some("physical mount observation unavailable on this host".to_string())
+                }),
+            );
+            bindings.push(AgentImageBindingView {
+                binding_id: b.binding_id,
+                owner_type: b.owner_type,
+                agent_id: b.agent_id,
+                session_name: b.session_name,
+                session_instance_id: b.session_instance_id,
+                alias: b.alias,
+                image_ref: b.image_ref,
+                image_digest: b.image_digest,
+                resolved_manifest_digest: b.resolved_manifest_digest,
+                mount_digest: b.mount_digest,
+                generation: b.generation,
+                physical_path: b.physical_path,
+                access_path: b.access_path,
+                lifecycle: b.lifecycle,
+                desired_state: b.desired_state,
+                observed_state: b.observed_state,
+                revision: b.revision,
+                read_only: true,
+                mounted,
+                consumer_count,
+                can_release: b.source == SessionImageMountSource::Manual,
+                env_activated: b.env_activated,
+                reason,
+            });
+        }
+        bindings.sort_by(|a, b| a.binding_id.cmp(&b.binding_id));
+
+        let has_corrupt = self.corrupted_state_count.load(Ordering::Relaxed) > 0;
+        let completeness = if manager_available && !has_corrupt {
+            SessionImageObservationCompleteness::Complete
+        } else {
+            SessionImageObservationCompleteness::Partial
+        };
+
+        AgentImageMountsResponse {
+            success: true,
+            agent_id: self.agent_id().to_string(),
+            observed_at,
+            completeness,
+            bindings,
+            physical_mounts,
+            error: None,
+            error_kind: None,
+        }
+    }
+
+    /// Strictly read-only lookup of a persisted mount operation receipt (#4930).
+    pub fn get_operation(&self, operation_id: &str) -> AgentImageOperationResponse {
+        let guard = lock(&self.leases);
+        match guard.operations.get(operation_id) {
+            Some(op) => AgentImageOperationResponse {
+                success: true,
+                operation: Some(AgentImageOperationView {
+                    operation_id: op.operation_id.clone(),
+                    request_id: op.request_id.clone(),
+                    owner_type: op.owner_type,
+                    agent_id: op.agent_id.clone(),
+                    session_instance_id: op.session_instance_id.clone(),
+                    binding_id: op.binding_id.clone(),
+                    action: op.action.clone(),
+                    observed_state: op.observed_state,
+                    revision: op.revision,
+                    observed_at: op.observed_at,
+                    error: op.error.clone(),
+                    error_kind: op.error_kind,
+                }),
+                error: None,
+                error_kind: None,
+            },
+            None => AgentImageOperationResponse {
+                success: false,
+                operation: None,
+                error: Some(format!("mount operation '{operation_id}' not found")),
+                error_kind: Some(SessionImageMountErrorKind::NotFound),
+            },
+        }
+    }
+
+    /// Deterministic, deduplicated list of verified Session-visible `bin` paths
+    /// across all active `env_activated` bindings for one exact Session incarnation (#4930 §6).
+    pub fn active_session_env_bin_paths(&self, session_instance_id: &str) -> Vec<String> {
+        let guard = lock(&self.leases);
+        let mut active: Vec<(&str, &Vec<String>)> = guard
+            .bindings
+            .values()
+            .filter(|b| {
+                b.owner_type == MountOwnerType::Session
+                    && b.session_instance_id.as_deref() == Some(session_instance_id)
+                    && b.env_activated
+                    && b.desired_state == "mounted"
+            })
+            .map(|b| {
+                (
+                    b.alias.as_deref().unwrap_or(&b.binding_id),
+                    &b.env_bin_paths,
+                )
+            })
+            .collect();
+        active.sort_by(|a, b| a.0.cmp(b.0));
+        let mut deduped = Vec::new();
+        for (_, paths) in active {
+            for p in paths {
+                if !deduped.contains(p) {
+                    deduped.push(p.clone());
+                }
+            }
+        }
+        deduped
+    }
+
+    /// Record verified `env_activated` state and `bin_paths` for a Session binding
+    /// after Session ENV activation has been computed (#4930 §6).
+    pub fn set_session_binding_env_state(
+        &self,
+        binding_id: &str,
+        env_activated: bool,
+        bin_paths: Vec<String>,
+    ) {
+        let mut guard = lock(&self.leases);
+        if let Some(binding) = guard.bindings.get_mut(binding_id) {
+            binding.env_activated = env_activated;
+            binding.env_bin_paths = bin_paths;
+            binding.updated_at = now_unix_seconds();
+            let _ = self.store.write_binding(binding);
+        }
+    }
+
+    /// Discover verified executable `bin` paths for a mounted binding (#4930 §6).
+    pub fn discover_binding_bin_paths(&self, binding_id: &str) -> Vec<String> {
+        let guard = lock(&self.leases);
+        let Some((physical, access)) = guard
+            .bindings
+            .get(binding_id)
+            .map(|b| (b.physical_path.clone(), b.access_path.clone()))
+            .or_else(|| {
+                guard.by_mount_id.get(binding_id).map(|r| {
+                    (
+                        r.physical_path.clone(),
+                        r.alias_path
+                            .clone()
+                            .unwrap_or_else(|| r.physical_path.clone()),
+                    )
+                })
+            })
+        else {
+            return Vec::new();
+        };
+        drop(guard);
+        discover_verified_bin_paths(Path::new(&physical), Path::new(&access))
+    }
+
+    /// Acquire, idempotently replay, or explicitly replace a Session-owned
+    /// mount binding (#4930), supporting durable/temporary lifecycles,
+    /// `expected_revision` fencing, payload-fingerprint conflict rejection,
+    /// and optional Session tool ENV bin-path discovery.
+    pub async fn mount_session_binding(
+        &self,
+        opts: SessionMountOptions,
+    ) -> SessionImageMountResponse {
+        if let Err((kind, msg)) = self.store.require_writable() {
+            return mount_err(kind, msg);
+        }
+        if opts.request_id.trim().is_empty() {
+            return mount_err(
+                SessionImageMountErrorKind::Failed,
+                "request_id is required for idempotent mount acquisition",
+            );
+        }
+        let validated_alias = match opts
+            .alias
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(raw) => match Self::validate_alias(raw) {
+                Ok(a) => Some(a),
+                Err((kind, msg)) => return mount_err(kind, msg),
+            },
+            None => None,
+        };
+        let scope = owner_scope_key(
+            MountOwnerType::Session,
+            self.agent_id(),
+            Some(&opts.session_instance_id),
+        );
+        let fp = payload_fingerprint(&[
+            "session_mount",
+            &scope,
+            validated_alias.as_deref().unwrap_or(""),
+            &opts.image_digest,
+            if opts.replace { "replace" } else { "create" },
+            &opts
+                .expected_revision
+                .map(|r| r.to_string())
+                .unwrap_or_default(),
+            match opts.lifecycle {
+                MountLifecycle::Durable => "durable",
+                MountLifecycle::Temporary => "temporary",
+            },
+            if opts.activate_env { "env" } else { "noenv" },
+        ]);
+
+        let lock_alias_key = validated_alias
+            .clone()
+            .unwrap_or_else(|| format!("__req:{}", opts.request_id));
+        let alias_mutex = self.alias_lock(&scope, &lock_alias_key);
+        let _alias_guard = alias_mutex.lock().await;
+
+        // 1. Check idempotency / conflicting replay for (owner_scope, request_id).
+        {
+            let guard = lock(&self.leases);
+            if let Some((prev_fp, prev_op_id)) = guard
+                .operations_by_request
+                .get(&(scope.clone(), opts.request_id.clone()))
+            {
+                if prev_fp != &fp {
+                    return mount_err(
+                        SessionImageMountErrorKind::Conflict,
+                        format!(
+                            "request_id '{}' was already used with a different payload",
+                            opts.request_id
+                        ),
+                    );
+                }
+                if let Some(prev_op) = guard.operations.get(prev_op_id) {
+                    if let Some(ref bid) = prev_op.binding_id {
+                        if let Some(binding) = guard.bindings.get(bid) {
+                            return SessionImageMountResponse {
+                                success: true,
+                                mount: Some(binding_to_session_result(binding, "mounted", None)),
+                                pending: None,
+                                operation_id: Some(prev_op.operation_id.clone()),
+                                error: None,
+                                error_kind: None,
+                            };
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Check existing alias binding & revision fence.
+        let existing_binding = validated_alias.as_ref().and_then(|alias| {
+            let guard = lock(&self.leases);
+            guard
+                .bindings_by_owner_alias
+                .get(&(scope.clone(), alias.clone()))
+                .and_then(|id| guard.bindings.get(id))
+                .cloned()
+        });
+        if let Some(ref existing) = existing_binding {
+            if let Some(expected_rev) = opts.expected_revision {
+                if existing.revision != expected_rev {
+                    return mount_err(
+                        SessionImageMountErrorKind::Conflict,
+                        format!(
+                            "stale revision for alias '{}': expected {}, current {}",
+                            validated_alias.as_deref().unwrap_or_default(),
+                            expected_rev,
+                            existing.revision
+                        ),
+                    );
+                }
+            }
+            if existing.image_digest == opts.image_digest && !opts.replace {
+                return SessionImageMountResponse {
+                    success: true,
+                    mount: Some(binding_to_session_result(existing, "mounted", None)),
+                    pending: None,
+                    operation_id: None,
+                    error: None,
+                    error_kind: None,
+                };
+            }
+            if !opts.replace {
+                return mount_err(
+                    SessionImageMountErrorKind::Conflict,
+                    format!(
+                        "session mount alias '{}' is already bound to {} (pass replace=true to switch versions)",
+                        validated_alias.as_deref().unwrap_or_default(),
+                        existing.image_digest
+                    ),
+                );
+            }
+        }
+
+        // Delegate non-replace legacy temporary mounts with a grant through the
+        // canonical Linux mount path, persisting durable MountBindingRecord +
+        // MountOperationRecord when lifecycle == Durable or replace == true.
+        if !opts.replace && opts.lifecycle == MountLifecycle::Temporary && !opts.activate_env {
+            if let Some(ref grant) = opts.grant {
+                return self
+                    .mount_manual(
+                        &opts.session_name,
+                        &opts.session_instance_id,
+                        &opts.request_id,
+                        &opts.image_digest,
+                        opts.resolved_manifest_digest,
+                        grant,
+                        validated_alias.as_deref(),
+                        &opts.server_url,
+                        &opts.auth_token,
+                    )
+                    .await;
+            }
+        }
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = existing_binding;
+            mount_err(
+                SessionImageMountErrorKind::Unsupported,
+                "EROFS physical image mounts are supported on Linux Agents with FUSE only",
+            )
+        }
+
+        #[cfg(target_os = "linux")]
+        {
+            let Some(cache) = self.erofs_cache.clone() else {
+                return mount_err(
+                    SessionImageMountErrorKind::Unavailable,
+                    "Agent EROFS cache is not initialized",
+                );
+            };
+            let Some(manager) = self.mount_manager.clone() else {
+                return mount_err(
+                    SessionImageMountErrorKind::Unavailable,
+                    "shared EROFS mount manager is unavailable (FUSE/erofsfuse missing)",
+                );
+            };
+
+            let operation_id = format!("op-{}", uuid::Uuid::new_v4());
+            let binding_id = existing_binding
+                .as_ref()
+                .map(|b| b.binding_id.clone())
+                .unwrap_or_else(|| format!("sim-{}", uuid::Uuid::new_v4()));
+            let next_revision = existing_binding
+                .as_ref()
+                .map(|b| b.revision + 1)
+                .unwrap_or(1);
+            let consumer_id = format!(
+                "session:{}:{}:r{}",
+                opts.session_instance_id, binding_id, next_revision
+            );
+
+            let mut journal = MountIntentJournal {
+                schema_version: MOUNT_RECORD_SCHEMA_VERSION,
+                operation_id: operation_id.clone(),
+                binding_id: binding_id.clone(),
+                consumer_id: consumer_id.clone(),
+                owner_type: MountOwnerType::Session,
+                agent_id: self.agent_id().to_string(),
+                namespace_id: self.store.namespace_id().to_string(),
+                session_instance_id: Some(opts.session_instance_id.clone()),
+                alias: validated_alias.clone(),
+                alias_path: None,
+                mount_digest: None,
+                generation: None,
+                physical_path: None,
+                stage: "preparing".to_string(),
+                created_at: now_unix_seconds(),
+            };
+            if let Err(err) = self.store.write_journal(&journal) {
+                return mount_err(
+                    SessionImageMountErrorKind::Unavailable,
+                    format!("failed to persist mount intent journal: {err:#}"),
+                );
+            }
+
+            let resolved = match &opts.grant {
+                Some(grant) => erofs_cache::resolve_grant_image(
+                    &cache,
+                    grant,
+                    &opts.server_url,
+                    &opts.auth_token,
+                )
+                .await
+                .map_err(|e| format!("{e:#}")),
+                None => resolve_local_cached_digest(&cache, &opts.image_digest),
+            };
+            let resolved = match resolved {
+                Ok(r) => r,
+                Err(msg) => {
+                    self.store.remove_journal(&operation_id);
+                    return mount_err(classify_cache_error(&msg), msg);
+                }
+            };
+
+            let lease_info =
+                acquire_resolved_on_blocking(Arc::clone(&manager), resolved, consumer_id.clone())
+                    .await;
+            let (mount_digest, component_digests, generation, physical_path) = match lease_info {
+                Ok(info) => info,
+                Err(err) => {
+                    self.store.remove_journal(&operation_id);
+                    let msg = format!("{err:#}");
+                    return mount_err(classify_mount_error(&msg), msg);
+                }
+            };
+
+            journal.mount_digest = Some(mount_digest.clone());
+            journal.generation = Some(generation.clone());
+            journal.physical_path = Some(physical_path.to_string_lossy().into_owned());
+            journal.stage = "acquired".to_string();
+            let _ = self.store.write_journal(&journal);
+
+            let check_path = physical_path.clone();
+            let readable = tokio::task::spawn_blocking(move || std::fs::read_dir(&check_path))
+                .await
+                .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())));
+            if let Err(err) = readable {
+                let _ = release_on_blocking(
+                    Arc::clone(&manager),
+                    mount_digest,
+                    consumer_id,
+                    Some(generation),
+                )
+                .await;
+                self.store.remove_journal(&operation_id);
+                return mount_err(
+                    SessionImageMountErrorKind::Failed,
+                    format!("mounted EROFS path is not readable: {err}"),
+                );
+            }
+
+            let alias_path = if let Some(ref alias) = validated_alias {
+                let session_virtual_dir = match self
+                    .store
+                    .paths()
+                    .session_virtual_dir(&opts.session_instance_id)
+                {
+                    Ok(d) => d,
+                    Err((kind, msg)) => {
+                        let _ = release_on_blocking(
+                            Arc::clone(&manager),
+                            mount_digest,
+                            consumer_id,
+                            Some(generation),
+                        )
+                        .await;
+                        self.store.remove_journal(&operation_id);
+                        return mount_err(kind, msg);
+                    }
+                };
+                match publish_alias_atomic(
+                    &session_virtual_dir,
+                    alias,
+                    &physical_path,
+                    existing_binding.is_some(),
+                ) {
+                    Ok(p) => Some(p),
+                    Err((kind, msg)) => {
+                        let _ = release_on_blocking(
+                            Arc::clone(&manager),
+                            mount_digest,
+                            consumer_id,
+                            Some(generation),
+                        )
+                        .await;
+                        self.store.remove_journal(&operation_id);
+                        return mount_err(kind, msg);
+                    }
+                }
+            } else {
+                None
+            };
+
+            let access_path_str = alias_path
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|| physical_path.to_string_lossy().into_owned());
+            let discovered_bins = if opts.activate_env {
+                discover_verified_bin_paths(&physical_path, Path::new(&access_path_str))
+            } else {
+                Vec::new()
+            };
+
+            let now = now_unix_seconds();
+            let record = MountBindingRecord {
+                schema_version: MOUNT_RECORD_SCHEMA_VERSION,
+                binding_id: binding_id.clone(),
+                consumer_id: consumer_id.clone(),
+                owner_type: MountOwnerType::Session,
+                agent_id: self.agent_id().to_string(),
+                namespace_id: self.store.namespace_id().to_string(),
+                session_name: Some(opts.session_name.clone()),
+                session_instance_id: Some(opts.session_instance_id.clone()),
+                alias: validated_alias.clone(),
+                image_ref: opts.image_ref.clone(),
+                image_digest: opts.image_digest.clone(),
+                resolved_manifest_digest: opts.resolved_manifest_digest.clone(),
+                mount_digest: mount_digest.clone(),
+                component_digests,
+                generation: Some(generation.clone()),
+                physical_path: physical_path.to_string_lossy().into_owned(),
+                access_path: access_path_str,
+                alias_path: alias_path
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned()),
+                source: SessionImageMountSource::Manual,
+                role: SessionImageMountRole::Directory,
+                capability_id: None,
+                capability_pid: None,
+                lifecycle: opts.lifecycle,
+                desired_state: "mounted".to_string(),
+                observed_state: MountObservedState::Ready,
+                observed_error: None,
+                revision: next_revision,
+                request_id: opts.request_id.clone(),
+                created_via: opts.created_via.clone(),
+                env_activated: opts.activate_env && !discovered_bins.is_empty(),
+                env_bin_paths: discovered_bins.clone(),
+                created_at: existing_binding
+                    .as_ref()
+                    .map(|b| b.created_at)
+                    .unwrap_or(now),
+                updated_at: now,
+                legacy_receipt: false,
+            };
+
+            if let Err(err) = self.store.write_binding(&record) {
+                if let Some(ref ap) = alias_path {
+                    if let Some(ref old) = existing_binding {
+                        if let Some(parent) = ap.parent() {
+                            let _ = publish_alias_atomic(
+                                parent,
+                                old.alias.as_deref().unwrap_or_default(),
+                                Path::new(&old.physical_path),
+                                true,
+                            );
+                        }
+                    } else {
+                        let _ = remove_owned_alias(ap, &physical_path);
+                    }
+                }
+                let _ = release_on_blocking(
+                    Arc::clone(&manager),
+                    mount_digest,
+                    consumer_id,
+                    Some(generation),
+                )
+                .await;
+                self.store.remove_journal(&operation_id);
+                return mount_err(
+                    SessionImageMountErrorKind::Failed,
+                    format!("failed to persist durable session binding: {err:#}"),
+                );
+            }
+
+            {
+                let mut guard = lock(&self.leases);
+                Self::index_binding_locked(&mut guard, record.clone());
+            }
+
+            if let Some(old) = existing_binding {
+                let _ = release_on_blocking(
+                    Arc::clone(&manager),
+                    old.mount_digest,
+                    old.consumer_id,
+                    old.generation,
+                )
+                .await;
+            }
+
+            self.store.remove_journal(&operation_id);
+            self.record_operation(MountOperationRecord {
+                schema_version: MOUNT_RECORD_SCHEMA_VERSION,
+                operation_id: operation_id.clone(),
+                request_id: opts.request_id,
+                owner_scope_key: scope,
+                owner_type: MountOwnerType::Session,
+                agent_id: self.agent_id().to_string(),
+                session_instance_id: Some(opts.session_instance_id),
+                payload_fingerprint: fp,
+                action: if next_revision > 1 {
+                    "replace".to_string()
+                } else {
+                    "mount".to_string()
+                },
+                binding_id: Some(record.binding_id.clone()),
+                observed_state: MountObservedState::Ready,
+                revision: Some(record.revision),
+                observed_at: now_unix_seconds(),
+                error: None,
+                error_kind: None,
+            });
+
+            let env_result = if opts.activate_env {
+                Some(MountEnvActivationResult {
+                    requested: true,
+                    future_pane_applied: false,
+                    current_shell_state: if discovered_bins.is_empty() {
+                        MountEnvApplyState::Failed
+                    } else {
+                        MountEnvApplyState::PendingShell
+                    },
+                    bin_paths: discovered_bins,
+                    conflicts: Vec::new(),
+                    guidance: None,
+                })
+            } else {
+                None
+            };
+
+            SessionImageMountResponse {
+                success: true,
+                mount: Some(binding_to_session_result(&record, "mounted", env_result)),
+                pending: None,
+                operation_id: Some(operation_id),
+                error: None,
+                error_kind: None,
+            }
+        }
+    }
+
+    /// Release a Session-owned mount binding with optional `expected_revision`
+    /// fencing (#4930), delegating cleanly across both durable `#4930` bindings
+    /// and legacy `#4887` receipts.
+    pub async fn unmount_session_binding(
+        &self,
+        session_instance_id: &str,
+        mount_id: &str,
+        request_id: Option<&str>,
+        expected_revision: Option<u64>,
+    ) -> SessionImageUnmountResponse {
+        if let Err((kind, msg)) = self.store.require_writable() {
+            return unmount_err(mount_id, kind, msg);
+        }
+        let durable_binding = {
+            let guard = lock(&self.leases);
+            guard.bindings.get(mount_id).cloned()
+        };
+        if let Some(binding) = durable_binding {
+            if binding.owner_type != MountOwnerType::Session {
+                return unmount_err(
+                    mount_id,
+                    SessionImageMountErrorKind::Unauthorized,
+                    "binding is owned by the Agent, not a Session; release it via Agent unmount",
+                );
+            }
+            if binding.session_instance_id.as_deref() != Some(session_instance_id) {
+                return unmount_err(
+                    mount_id,
+                    SessionImageMountErrorKind::StaleInstance,
+                    "mount belongs to a different Session incarnation",
+                );
+            }
+            if let Some(expected_rev) = expected_revision {
+                if binding.revision != expected_rev {
+                    return unmount_err(
+                        mount_id,
+                        SessionImageMountErrorKind::Conflict,
+                        format!(
+                            "stale revision for binding '{mount_id}': expected {expected_rev}, current {}",
+                            binding.revision
+                        ),
+                    );
+                }
+            }
+            let reply = self.unmount_manual(session_instance_id, mount_id).await;
+            if reply.success {
+                {
+                    let mut guard = lock(&self.leases);
+                    Self::unindex_binding_locked(&mut guard, &binding);
+                }
+                self.store.remove_binding(mount_id);
+                if let Some(req_id) = request_id {
+                    self.record_operation(MountOperationRecord {
+                        schema_version: MOUNT_RECORD_SCHEMA_VERSION,
+                        operation_id: format!("op-{}", uuid::Uuid::new_v4()),
+                        request_id: req_id.to_string(),
+                        owner_scope_key: binding.owner_scope_key(),
+                        owner_type: MountOwnerType::Session,
+                        agent_id: self.agent_id().to_string(),
+                        session_instance_id: Some(session_instance_id.to_string()),
+                        payload_fingerprint: payload_fingerprint(&[
+                            "session_unmount",
+                            session_instance_id,
+                            mount_id,
+                        ]),
+                        action: "unmount".to_string(),
+                        binding_id: Some(mount_id.to_string()),
+                        observed_state: MountObservedState::Released,
+                        revision: Some(binding.revision),
+                        observed_at: now_unix_seconds(),
+                        error: None,
+                        error_kind: None,
+                    });
+                }
+            }
+            return reply;
+        }
+        self.unmount_manual(session_instance_id, mount_id).await
     }
 
     #[cfg(target_os = "linux")]
@@ -1364,6 +3204,14 @@ fn receipt_to_result(receipt: &SessionImageMountReceipt, state: &str) -> Session
         alias: receipt.alias.clone(),
         read_only: true,
         state: state.to_string(),
+        binding_id: Some(receipt.mount_id.clone()),
+        owner_type: Some(MountOwnerType::Session),
+        lifecycle: Some(MountLifecycle::Temporary),
+        revision: Some(1),
+        observed_state: Some(MountObservedState::Ready),
+        prepared: Some(true),
+        applied: Some(true),
+        env_activation: None,
     }
 }
 
@@ -1421,6 +3269,163 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn binding_to_agent_result(binding: &MountBindingRecord, state: &str) -> AgentImageMountResult {
+    AgentImageMountResult {
+        binding_id: binding.binding_id.clone(),
+        agent_id: binding.agent_id.clone(),
+        owner_type: binding.owner_type,
+        alias: binding.alias.clone().unwrap_or_default(),
+        image_ref: binding.image_ref.clone(),
+        image_digest: binding.image_digest.clone(),
+        resolved_manifest_digest: binding.resolved_manifest_digest.clone(),
+        mount_digest: binding.mount_digest.clone(),
+        generation: binding.generation.clone().unwrap_or_default(),
+        physical_path: binding.physical_path.clone(),
+        access_path: binding.access_path.clone(),
+        read_only: true,
+        lifecycle: binding.lifecycle,
+        revision: binding.revision,
+        observed_state: binding.observed_state,
+        state: state.to_string(),
+        prepared: true,
+        applied: true,
+    }
+}
+
+fn binding_to_session_result(
+    binding: &MountBindingRecord,
+    state: &str,
+    env_activation: Option<MountEnvActivationResult>,
+) -> SessionImageMountResult {
+    SessionImageMountResult {
+        mount_id: binding.binding_id.clone(),
+        session_instance_id: binding.session_instance_id.clone().unwrap_or_default(),
+        image_digest: binding.image_digest.clone(),
+        resolved_manifest_digest: binding.resolved_manifest_digest.clone(),
+        mount_digest: binding.mount_digest.clone(),
+        generation: binding.generation.clone().unwrap_or_default(),
+        physical_path: binding.physical_path.clone(),
+        access_path: binding.access_path.clone(),
+        alias: binding.alias.clone(),
+        read_only: true,
+        state: state.to_string(),
+        binding_id: Some(binding.binding_id.clone()),
+        owner_type: Some(binding.owner_type),
+        lifecycle: Some(binding.lifecycle),
+        revision: Some(binding.revision),
+        observed_state: Some(binding.observed_state),
+        prepared: Some(true),
+        applied: Some(true),
+        env_activation,
+    }
+}
+
+fn agent_mount_err(
+    kind: SessionImageMountErrorKind,
+    msg: impl Into<String>,
+) -> AgentImageMountResponse {
+    AgentImageMountResponse {
+        success: false,
+        mount: None,
+        pending: None,
+        operation_id: None,
+        error: Some(msg.into()),
+        error_kind: Some(kind),
+    }
+}
+
+fn agent_unmount_err(
+    binding_id: &str,
+    kind: SessionImageMountErrorKind,
+    msg: impl Into<String>,
+) -> AgentImageUnmountResponse {
+    AgentImageUnmountResponse {
+        success: false,
+        binding_id: binding_id.to_string(),
+        released: false,
+        physical_unmounted: None,
+        remaining_consumers: None,
+        operation_id: None,
+        error: Some(msg.into()),
+        error_kind: Some(kind),
+    }
+}
+
+#[cfg(target_os = "linux")]
+async fn acquire_resolved_on_blocking(
+    manager: Arc<nession_erofs::mount_manager::MountManager>,
+    resolved: erofs_cache::ResolvedGrantImage,
+    consumer_id: String,
+) -> Result<(String, Vec<String>, String, PathBuf)> {
+    tokio::task::spawn_blocking(move || {
+        if let Some(comp) = resolved.composite {
+            let metadata = nession_erofs::mount_manager::VerifiedImage::new(
+                comp.metadata_digest,
+                comp.metadata_path,
+            )?;
+            let devices: Vec<nession_erofs::mount_manager::VerifiedImage> = comp
+                .device_digests
+                .into_iter()
+                .zip(comp.device_paths)
+                .map(|(d, p)| nession_erofs::mount_manager::VerifiedImage::new(d, p))
+                .collect::<Result<Vec<_>>>()?;
+            let composite = nession_erofs::mount_manager::VerifiedComposite::new(
+                comp.descriptor_digest,
+                metadata,
+                devices,
+            )?;
+            let lease = manager.acquire_composite(&composite, &consumer_id)?;
+            let info = extract_lease_info(&lease);
+            std::mem::forget(lease);
+            Ok(info)
+        } else {
+            let verified = nession_erofs::mount_manager::VerifiedImage::new(
+                resolved.layer_digest,
+                resolved.layer_path,
+            )?;
+            let lease = manager.acquire(&verified, &consumer_id)?;
+            let info = extract_lease_info(&lease);
+            std::mem::forget(lease);
+            Ok(info)
+        }
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("mount worker failed: {e}"))?
+}
+
+#[cfg(target_os = "linux")]
+fn resolve_local_cached_digest(
+    cache: &ErofsCache,
+    digest: &str,
+) -> std::result::Result<erofs_cache::ResolvedGrantImage, String> {
+    let path = cache
+        .blob_path(digest)
+        .map_err(|e| format!("invalid image digest '{digest}': {e:#}"))?;
+    if !path.is_file() {
+        return Err(format!(
+            "image digest '{digest}' is not present in verified local Agent EROFS cache; supply a Server grant or pull/prepare first"
+        ));
+    }
+    Ok(erofs_cache::ResolvedGrantImage {
+        manifest_digest: None,
+        layer_digest: digest.to_string(),
+        layer_path: path,
+        usage: None,
+        composite: None,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn classify_cache_error(msg: &str) -> SessionImageMountErrorKind {
+    if msg.contains("401") || msg.contains("403") || msg.contains("unauthorized") {
+        SessionImageMountErrorKind::Unauthorized
+    } else if msg.contains("not present") || msg.contains("not found") {
+        SessionImageMountErrorKind::NotFound
+    } else {
+        SessionImageMountErrorKind::Unavailable
+    }
 }
 
 #[cfg(test)]
