@@ -20,6 +20,12 @@ const STAGING_OR_POST = Object.freeze(['staging', 'post-merge']);
 // producer, policy, plan and attempt before accepting these locators.
 export const HISTORICAL_QUALITY_PR_SOURCES = Object.freeze([
   Object.freeze({
+    repo:'BestNathan/nession', target:'staging', prNumber:5033, runId:47528587527, attempt:1,
+    head:'92e05e1a73d24dc9c60e5b5daea523917c802b50', base:'ae292970641334ac02ab349d8532ff5dcffda93c',
+    policySha:'595b11a1d01cb05e6591fb343f69f490b1bdb536',
+    digest:'635eb3226e5429a80a0bd35dbf152625a3a6f4054576d32e78e4ede745899a9d',
+  }),
+  Object.freeze({
     repo:'BestNathan/nession', target:'main', prNumber:4959, runId:47279419887, attempt:1,
     head:'ee3488d8769b3923c5e2612fc4fb4476447f8201', base:'4646e7059031d1df69edb3c18ee2189954b9a68b',
     policySha:'4646e7059031d1df69edb3c18ee2189954b9a68b',
