@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_failure_admission_state",
+  "fingerprint": "e2e1:78b25f75ae21d64ad5f7b7e3587aad216e609c9d92979ac7aabe3490b845b9bc",
+  "version": 9,
+  "epoch": 1,
+  "status": "issue_linked",
+  "analysis_id": "78b25f75ae21d64ad5f7b7e3587aad216e609c9d92979ac7aabe3490b845b9bc:1",
+  "lease_expires_at": "2026-12-03T20:46:40.156Z",
+  "dispatch_intent": {
+    "id": "78b25f75ae21d64ad5f7b7e3587aad216e609c9d92979ac7aabe3490b845b9bc:1",
+    "status": "acknowledged",
+    "attempts": 1,
+    "last_attempt": {
+      "at": "2026-12-02T18:18:09.842Z",
+      "wake_run_id": 46938033665,
+      "wake_attempt": 1,
+      "mode": "wake",
+      "reason": "intake claim"
+    },
+    "run_id": 46938718268,
+    "run_attempt": 1
+  },
+  "bug_issue": 4942,
+  "first_source": {
+    "run_id": 46599119412,
+    "run_attempt": 1,
+    "target_sha": "5758f9340517b1c91e4e77f650dd5e8707a7af06"
+  },
+  "latest_observation": {
+    "run_id": 46599119412,
+    "run_attempt": 1,
+    "target_sha": "5758f9340517b1c91e4e77f650dd5e8707a7af06"
+  },
+  "prior_bug_issue": null,
+  "dispatch_run": {
+    "run_id": 46938718268,
+    "run_attempt": 1
+  },
+  "last_decision": {
+    "action": "DISPATCH_COMMITTED",
+    "reason": "downstream run identity observed",
+    "at": "2026-12-03T19:46:40.156Z",
+    "by": "wake",
+    "wake_run_id": 47188552305,
+    "wake_attempt": 1,
+    "run_id": 46938718268,
+    "run_attempt": 1
+  },
+  "linked_at": "2026-12-04T00:39:54.900Z",
+  "selected_replay": {
+    "fingerprint": "e2e1:78b25f75ae21d64ad5f7b7e3587aad216e609c9d92979ac7aabe3490b845b9bc",
+    "epoch": 1,
+    "test_id": "fixture-visual-app",
+    "source": {
+      "run_id": 46599119412,
+      "run_attempt": 1,
+      "target_sha": "5758f9340517b1c91e4e77f650dd5e8707a7af06",
+      "artifact_digest": "sha256:7daa00f6575cb4bc5bc1cc972cad3d1f2333a957194a86b4430af74f4103e1eb"
+    },
+    "target_sha": "f89512c504a60dd757761ff867cf90f8848394e6",
+    "plan_digest": "4f3f8b3f39d8a67627cbe6479a0c57364b486b1d3750b92398c3dd027aee05fa",
+    "run_id": 47573595103,
+    "run_attempt": 1,
+    "completed_at": "2026-12-05T21:58:22Z",
+    "artifact_id": 15955326501,
+    "artifact_digest": "sha256:6f4e5f9d70be3547791e800004359d022c5aefe7ddb390e00b0871110bfc8f27",
+    "relevance": "reproduced-at-target",
+    "execution_profile": {
+      "profile_digest": "1e6c1c8ed20d3e87da7634f3cbe8489cd4649f2b23c15485bd6ac45ecfc1b636",
+      "case_set_digest": "e7f1901c2df118f2d64b7c46c004164962e0d07ccac901e63615ff604386f7b5",
+      "outcome": "Fail"
+    }
+  }
+}
