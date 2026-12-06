@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "19020c26b09c14d081b872c2540611dcaff71a4b",
+  "run_id": 47627566746,
+  "run_attempt": 1,
+  "plan_digest": "cae6aafc1fa7ea3801f115b93450a09e6af7cf17162cc1f538da4d83b268fdc4",
+  "artifact_digest": "sha256:392109308b1ef371f7e05cb0ac3147f6a27de3851f882e35a52a43a6e8bf8b0d",
+  "results": [
+    {
+      "id": "fixture-visual-app-landscape",
+      "result": "Error",
+      "discovered": 0,
+      "passed": 0,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 0
+    }
+  ]
+}
