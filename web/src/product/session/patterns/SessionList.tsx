@@ -245,7 +245,7 @@ function SessionListRows({
     // A caller-provided independent navigation footer must remain reachable
     // even when history is empty or loading. Other callers keep their
     // existing empty/loading composition.
-    return footer == null ? content : (
+    return footer === null || footer === undefined ? content : (
       <ScrollArea className="min-h-0 flex-1">
         <div className="flex min-h-full flex-col">
           <div className="flex flex-1 flex-col">{content}</div>

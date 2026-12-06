@@ -902,7 +902,6 @@ export function AppSessionsSurface({
   projectShell = emptyProjectShell(),
 }: AppSessionsSurfaceProps) {
   const onlineCount = agents.filter((agent) => agent.status === 'online').length;
-  const createDisabled = agents.every((agent) => agent.status !== 'online');
 
   const {
     view: sessionListView,
@@ -936,7 +935,7 @@ export function AppSessionsSurface({
       className="bg-sidebar flex h-full min-h-0 w-full flex-col"
     >
       <SessionsHeader
-        createDisabled={createDisabled}
+        createDisabled={onlineCount === 0}
         onCreate={onCreate}
         onRefresh={onRefresh}
         refreshing={refreshingSessions}
@@ -973,7 +972,7 @@ export function AppSessionsSurface({
         onViewDetails={onViewDetails}
         onAssociateProject={onAssociateProject}
         onEditDetails={onEditDetails}
-        createDisabled={createDisabled}
+        createDisabled={onlineCount === 0}
         onCreate={onCreate}
         searchQuery={searchQuery}
         setSearchQuery={setSearchQuery}
