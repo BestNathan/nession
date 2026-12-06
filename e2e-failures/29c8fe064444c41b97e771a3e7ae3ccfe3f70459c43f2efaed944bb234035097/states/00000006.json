@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_failure_admission_state",
+  "fingerprint": "e2e1:29c8fe064444c41b97e771a3e7ae3ccfe3f70459c43f2efaed944bb234035097",
+  "version": 6,
+  "epoch": 1,
+  "status": "in_flight",
+  "analysis_id": "29c8fe064444c41b97e771a3e7ae3ccfe3f70459c43f2efaed944bb234035097:1",
+  "lease_expires_at": "2026-12-05T20:14:15.868Z",
+  "dispatch_intent": {
+    "id": "29c8fe064444c41b97e771a3e7ae3ccfe3f70459c43f2efaed944bb234035097:1",
+    "status": "committed",
+    "attempts": 1,
+    "last_attempt": {
+      "at": "2026-12-05T19:14:15.868Z",
+      "wake_run_id": 47558347612,
+      "wake_attempt": 1,
+      "mode": "wake",
+      "reason": "intake claim"
+    },
+    "run_id": 47558666732,
+    "run_attempt": 1
+  },
+  "bug_issue": null,
+  "first_source": {
+    "run_id": 47556390705,
+    "run_attempt": 1,
+    "target_sha": "3d4e00134c584dd299a89633fa5f2ba08074bbd2"
+  },
+  "latest_observation": {
+    "run_id": 47556390705,
+    "run_attempt": 1,
+    "target_sha": "3d4e00134c584dd299a89633fa5f2ba08074bbd2"
+  },
+  "prior_bug_issue": null,
+  "dispatch_run": {
+    "run_id": 47558666732,
+    "run_attempt": 1
+  },
+  "last_decision": {
+    "action": "DISPATCH_COMMITTED",
+    "reason": "downstream run identity observed",
+    "at": "2026-12-05T19:14:15.868Z",
+    "by": "wake",
+    "wake_run_id": 47558347612,
+    "wake_attempt": 1,
+    "run_id": 47558666732,
+    "run_attempt": 1
+  },
+  "publication_triage": {
+    "status": "replay_pending",
+    "analysis_id": "29c8fe064444c41b97e771a3e7ae3ccfe3f70459c43f2efaed944bb234035097:1",
+    "source_sha": "3d4e00134c584dd299a89633fa5f2ba08074bbd2",
+    "current_sha": "812202b7dfb901ea6c7f755b6cd8e5f04261e8ae",
+    "at": "2026-12-06T10:01:00.817Z",
+    "reason": "historical observation needs comparable current E2E evidence"
+  },
+  "selected_replay": {
+    "fingerprint": "e2e1:29c8fe064444c41b97e771a3e7ae3ccfe3f70459c43f2efaed944bb234035097",
+    "epoch": 1,
+    "test_id": "terminal-io",
+    "source": {
+      "run_id": 47556390705,
+      "run_attempt": 1,
+      "target_sha": "3d4e00134c584dd299a89633fa5f2ba08074bbd2",
+      "artifact_digest": "sha256:cf1736f6ddd901e05993f50a3a7f94f61d277acf31084c8b12e34e263510e6d5"
+    },
+    "target_sha": "812202b7dfb901ea6c7f755b6cd8e5f04261e8ae",
+    "plan_digest": "5f80bc0f2a214ce5e55089a44a47bd79836f402aad1ec0c364e52efca0419d05",
+    "run_id": 47639126469,
+    "run_attempt": 1,
+    "completed_at": "2026-12-06T10:49:07Z",
+    "artifact_id": 15983063612,
+    "artifact_digest": "sha256:a53700a1e5155f3a2e33c2f923b087714d851c10bb5e6e3a1c3175bb600fcd30",
+    "relevance": "reproduced-at-target",
+    "execution_profile": {
+      "profile_digest": "192506dd2b8fd277d95f72113e80701258e65e71b1e79303e5ecc5fa5e00e8cf",
+      "case_set_digest": "610574e6d4895c8abcca437c9f0738c09c350f9610c80c5602aa27a62366469e",
+      "outcome": "Fail"
+    }
+  }
+}
