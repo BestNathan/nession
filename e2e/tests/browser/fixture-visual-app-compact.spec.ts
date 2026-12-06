@@ -5,6 +5,7 @@ import { expect, test, type Locator } from '@playwright/test';
 import { openCapsuleCapability } from '../../helpers/capsule';
 import {
   FIXTURE_SCREENSHOT,
+  emitFixtureSnapshotBytes,
   expectChromeRegion,
   freezeFixtureClock,
   gotoFixtureApp,
@@ -18,6 +19,10 @@ test.skip(!process.env.CI, 'canonical visual regression runs in CI only');
 
 test.beforeEach(async ({ page }) => {
   await freezeFixtureClock(page);
+});
+
+test.afterEach(async ({}, testInfo) => {
+  emitFixtureSnapshotBytes(testInfo);
 });
 
 /** The field's painted height right now. */

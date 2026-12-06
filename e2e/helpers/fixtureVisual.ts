@@ -1,4 +1,7 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Page, type TestInfo } from '@playwright/test';
+import { createHash } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 
 /**
  * Frozen wall clock for canonical fixture routes. Must stay after fixture
@@ -191,4 +194,22 @@ export async function waitForFixtureTerminal(page: Page): Promise<void> {
       timeout: 10_000,
     })
     .toContain('$ git status --short');
+}
+
+// Temporary #4840 fixture-only transport for reviewed binary baselines.
+// The normal Playwright artifact remains authoritative. Remove before merge.
+export function emitFixtureSnapshotBytes(info: TestInfo): void {
+  if (!process.env.CI || info.retry !== 0 || info.status !== 'failed') return;
+  const allowed = new Set(["web-active-terminal-actual.png","web-project-detail-actual.png","app-sessions-status-filtered-actual.png","app-cli-open-context-disclosure-actual.png","app-sessions-empty-actual.png","app-sessions-agents-actual.png","app-capability-entry-actual.png","app-sessions-actual.png","app-sessions-degraded-actual.png","app-sessions-filtered-actual.png","app-sessions-degraded-link-actual.png","app-sessions-empty-no-agent-actual.png","app-sessions-filtered-375-actual.png","app-sessions-375-actual.png","app-sessions-degraded-375-actual.png","web-compact-terminal-actual.png","app-sessions-844x390-actual.png"]);
+  if (!existsSync(info.outputDir)) return;
+  for (const name of readdirSync(info.outputDir)) {
+    if (!allowed.has(name)) continue;
+    const bytes = readFileSync(join(info.outputDir, name));
+    if (bytes.length === 0 || bytes.length > 128 * 1024) continue;
+    const digest = createHash('sha256').update(bytes).digest('hex');
+    const chunks = bytes.toString('base64').match(/.{1,2048}/g) ?? [];
+    for (const [index, chunk] of chunks.entries()) {
+      console.log(`FIXTURE_PNG_TRANSPORT_V1 ${name} ${digest} ${index + 1}/${chunks.length} ${chunk}`);
+    }
+  }
 }
