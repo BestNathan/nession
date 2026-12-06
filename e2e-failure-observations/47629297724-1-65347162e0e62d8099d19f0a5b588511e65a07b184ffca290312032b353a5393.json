@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_failure_admission_observation",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_path": ".github/workflows/e2e-full-regression.yml",
+    "event": "schedule",
+    "branch": "main",
+    "conclusion": "failure",
+    "run_id": 47629297724,
+    "run_attempt": 1,
+    "target_sha": "f89512c504a60dd757761ff867cf90f8848394e6",
+    "completed_at": "2026-12-06T09:06:32Z",
+    "acceptance_record_path": "runs/f89512c504a60dd757761ff867cf90f8848394e6/full-regression/47629297724-1.json"
+  },
+  "artifact": {
+    "id": 15979499519,
+    "digest": "sha256:6f8f59ba2101d22f6362b4c2f0d71f3caf7bc754d35d3aeb07f54b15cceb3162"
+  },
+  "fingerprint": "e2e1:65347162e0e62d8099d19f0a5b588511e65a07b184ffca290312032b353a5393",
+  "classification": "candidate_test_failure",
+  "observed_at": "2026-12-06T09:06:32Z",
+  "result_ids": [
+    "terminal-io"
+  ],
+  "acceptance_record_path": "runs/f89512c504a60dd757761ff867cf90f8848394e6/full-regression/47629297724-1.json",
+  "failure_signatures": [
+    {
+      "test_id": "terminal-io",
+      "kind": "assertion_failed",
+      "actionable": true,
+      "signature": {
+        "assertion_code": "playwright_unexpected",
+        "stable_frame": "terminal-io.spec.ts:1737:5",
+        "affected_invariant": "terminal-io",
+        "environment_specific": false
+      }
+    }
+  ]
+}
