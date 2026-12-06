@@ -333,6 +333,140 @@ impl AgentConnection {
         })
     }
 
+    /// `agent.image.mount` over a direct Agent P2P socket (#4930).
+    pub async fn agent_image_mount(
+        &mut self,
+        payload: nession_protocol::contracts::image::v1::ServerAgentImageMountPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageMountResponse, ClientError> {
+        let reply = self
+            .request(
+                proto_msg(wire::AGENT_IMAGE_MOUNT, payload),
+                Duration::from_secs(300),
+            )
+            .await?;
+        serde_json::from_value(reply).map_err(|source| ClientError::Reply {
+            wire: wire::AGENT_IMAGE_MOUNT.to_string(),
+            source,
+        })
+    }
+
+    /// `agent.image.unmount` over a direct Agent P2P socket (#4930).
+    pub async fn agent_image_unmount(
+        &mut self,
+        payload: nession_protocol::contracts::image::v1::ServerAgentImageUnmountPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageUnmountResponse, ClientError>
+    {
+        let reply = self
+            .request(
+                proto_msg(wire::AGENT_IMAGE_UNMOUNT, payload),
+                Duration::from_secs(60),
+            )
+            .await?;
+        serde_json::from_value(reply).map_err(|source| ClientError::Reply {
+            wire: wire::AGENT_IMAGE_UNMOUNT.to_string(),
+            source,
+        })
+    }
+
+    /// `agent.image.mounts` over a direct Agent P2P socket (#4930).
+    pub async fn agent_image_mounts(
+        &mut self,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageMountsResponse, ClientError> {
+        let reply = self
+            .request(
+                proto_msg(
+                    wire::AGENT_IMAGE_MOUNTS,
+                    nession_protocol::contracts::image::v1::ServerAgentImageMountsPayload {
+                        request_id: uuid::Uuid::new_v4().to_string(),
+                    },
+                ),
+                Duration::from_secs(15),
+            )
+            .await?;
+        serde_json::from_value(reply).map_err(|source| ClientError::Reply {
+            wire: wire::AGENT_IMAGE_MOUNTS.to_string(),
+            source,
+        })
+    }
+
+    /// `agent.image.operation` over a direct Agent P2P socket (#4930).
+    pub async fn agent_image_operation(
+        &mut self,
+        operation_id: &str,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageOperationResponse, ClientError>
+    {
+        let reply = self
+            .request(
+                proto_msg(
+                    wire::AGENT_IMAGE_OPERATION,
+                    nession_protocol::contracts::image::v1::ServerAgentImageOperationPayload {
+                        request_id: uuid::Uuid::new_v4().to_string(),
+                        operation_id: operation_id.to_string(),
+                    },
+                ),
+                Duration::from_secs(15),
+            )
+            .await?;
+        serde_json::from_value(reply).map_err(|source| ClientError::Reply {
+            wire: wire::AGENT_IMAGE_OPERATION.to_string(),
+            source,
+        })
+    }
+
+    /// `agent.session.image.mount` over a direct Agent P2P socket (#4930).
+    pub async fn session_image_mount(
+        &mut self,
+        payload: nession_protocol::contracts::session::v1::ServerSessionImageMountPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageMountResponse, ClientError>
+    {
+        let reply = self
+            .request(
+                proto_msg(wire::AGENT_SESSION_IMAGE_MOUNT, payload),
+                Duration::from_secs(300),
+            )
+            .await?;
+        serde_json::from_value(reply).map_err(|source| ClientError::Reply {
+            wire: wire::AGENT_SESSION_IMAGE_MOUNT.to_string(),
+            source,
+        })
+    }
+
+    /// `agent.session.image.unmount` over a direct Agent P2P socket (#4930).
+    pub async fn session_image_unmount(
+        &mut self,
+        payload: nession_protocol::contracts::session::v1::ServerSessionImageUnmountPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageUnmountResponse, ClientError>
+    {
+        let reply = self
+            .request(
+                proto_msg(wire::AGENT_SESSION_IMAGE_UNMOUNT, payload),
+                Duration::from_secs(60),
+            )
+            .await?;
+        serde_json::from_value(reply).map_err(|source| ClientError::Reply {
+            wire: wire::AGENT_SESSION_IMAGE_UNMOUNT.to_string(),
+            source,
+        })
+    }
+
+    /// `agent.session.image.mounts` over a direct Agent P2P socket (#4930).
+    pub async fn session_image_mounts(
+        &mut self,
+        payload: nession_protocol::contracts::session::v1::ServerSessionImageMountsPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageMountsResponse, ClientError>
+    {
+        let reply = self
+            .request(
+                proto_msg(wire::AGENT_SESSION_IMAGE_MOUNTS, payload),
+                Duration::from_secs(15),
+            )
+            .await?;
+        serde_json::from_value(reply).map_err(|source| ClientError::Reply {
+            wire: wire::AGENT_SESSION_IMAGE_MOUNTS.to_string(),
+            source,
+        })
+    }
+
     /// Close the socket.
     pub async fn close(mut self) -> Result<(), ClientError> {
         self.ws

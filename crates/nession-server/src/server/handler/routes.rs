@@ -247,8 +247,13 @@ server_routes!(handler, msg, payload;
     "server.image.pull.resolve" => "server.image.pull.resolve" => 1 => Query => handler.handle_client_image_pull_resolve(msg).await,
     "server.image.pull.submit" => "server.image.pull.submit" => 1 => Inline => handler.handle_client_image_pull_submit(msg).await,
     "server.image.pull.get" => "server.image.pull.get" => 1 => Query => handler.handle_client_image_pull_get(msg).await,
-    // Session-scoped temporary EROFS Image mounts & usage observation (#4887).
+    // Session-scoped EROFS Image mounts & usage observation (#4887, #4930).
     "server.session.image.mount" => "server.session.image.mount" => 1 => Key(session_by_id(payload)) => handler.handle_client_session_image_mount(msg).await,
     "server.session.image.unmount" => "server.session.image.unmount" => 1 => Key(session_by_id(payload)) => handler.handle_client_session_image_unmount(msg).await,
     "server.session.image.mounts" => "server.session.image.mounts" => 1 => Query => handler.handle_client_session_image_mounts(msg).await,
+    // Agent-wide physical image mount pool & durable bindings (#4930).
+    "server.agent.image.mount" => "server.agent.image.mount" => 1 => Inline => handler.handle_client_agent_image_mount(msg).await,
+    "server.agent.image.unmount" => "server.agent.image.unmount" => 1 => Inline => handler.handle_client_agent_image_unmount(msg).await,
+    "server.agent.image.mounts" => "server.agent.image.mounts" => 1 => Query => handler.handle_client_agent_image_mounts(msg).await,
+    "server.agent.image.operation" => "server.agent.image.operation" => 1 => Query => handler.handle_client_agent_image_operation(msg).await,
 );

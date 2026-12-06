@@ -3471,8 +3471,77 @@ pub enum SessionImageObservationCompleteness {
     Unavailable,
 }
 
-/// `server.session.image.mount` — temporarily expose an authorized EROFS Image
-/// as a read-only local directory for an existing Native Session (#4887).
+/// Business owner of a virtual mount binding (#4930).
+///
+/// CLI, MCP, and Web are operational entry points only — they never own a mount.
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MountOwnerType {
+    Agent,
+    Session,
+}
+
+/// Lifecycle / recovery policy of a mount binding (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MountLifecycle {
+    /// Durable binding reconciled across Agent restarts while its owner lives.
+    Durable,
+    /// Temporary binding adopted only if still live; never resurrected.
+    Temporary,
+}
+
+/// Observed state of a durable or temporary mount binding (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MountObservedState {
+    Pending,
+    Ready,
+    Degraded,
+    Releasing,
+    Released,
+    Failed,
+    Unknown,
+    Stale,
+}
+
+/// Application state of Session tool ENV activation for already-running shells (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MountEnvApplyState {
+    NotRequested,
+    InSync,
+    PendingShell,
+    UnsupportedShell,
+    Failed,
+}
+
+/// Result of optional Session tool ENV activation for a Session mount (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MountEnvActivationResult {
+    pub requested: bool,
+    pub future_pane_applied: bool,
+    pub current_shell_state: MountEnvApplyState,
+    #[serde(default)]
+    pub bin_paths: Vec<String>,
+    #[serde(default)]
+    pub conflicts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub guidance: Option<String>,
+}
+
+/// `server.session.image.mount` — expose an authorized EROFS Image as a
+/// read-only local directory for an existing Native Session (#4887, #4930).
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3484,10 +3553,23 @@ pub struct ClientSessionImageMountPayload {
     pub image_digest: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
+    #[serde(default)]
+    pub replace: bool,
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<MountLifecycle>,
+    #[serde(default)]
+    pub activate_env: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_via: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_ref: Option<String>,
 }
 
-/// `agent.session.image.mount` — Server-authorized mount request forwarded to
-/// the owning Agent.
+/// `agent.session.image.mount` — Server-authorized (or direct local) mount
+/// request forwarded to the owning Agent.
 #[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3502,6 +3584,19 @@ pub struct ServerSessionImageMountPayload {
     pub grant: ManagedImageGrant,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub alias: Option<String>,
+    #[serde(default)]
+    pub replace: bool,
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<MountLifecycle>,
+    #[serde(default)]
+    pub activate_env: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_via: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_ref: Option<String>,
 }
 
 /// Outcome of an acquired (or replayed) manual Session Image mount.
@@ -3522,6 +3617,23 @@ pub struct SessionImageMountResult {
     pub alias: Option<String>,
     pub read_only: bool,
     pub state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_type: Option<MountOwnerType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<MountLifecycle>,
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_state: Option<MountObservedState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_activation: Option<MountEnvActivationResult>,
 }
 
 /// `server.session.image.mount` / `agent.session.image.mount` reply.
@@ -3552,6 +3664,11 @@ pub struct ClientSessionImageUnmountPayload {
     pub session_id: String,
     pub expected_instance_id: String,
     pub mount_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
 }
 
 /// `agent.session.image.unmount` — Server-forwarded manual unmount request.
@@ -3563,6 +3680,11 @@ pub struct ServerSessionImageUnmountPayload {
     pub session_name: String,
     pub expected_instance_id: String,
     pub mount_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
 }
 
 /// `server.session.image.unmount` / `agent.session.image.unmount` reply.
@@ -3641,6 +3763,23 @@ pub struct SessionImageUse {
     pub can_release: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub owner_type: Option<MountOwnerType>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<MountLifecycle>,
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_state: Option<MountObservedState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub env_activated: Option<bool>,
 }
 
 /// `server.session.image.mounts` / `agent.session.image.mounts` reply.

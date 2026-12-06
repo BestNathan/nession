@@ -252,18 +252,19 @@ pub async fn run(
         mgr.with_memory_threshold(Some(config.memory_threshold_percent));
         // Sandbox host configuration and the execution reaper (#2681), plus
         // ONE shared Agent-owned EROFS MountManager injected into both
-        // SandboxRuntime (and its OverlayMountManager) and the temporary
-        // Session Image Mount manager (#4887).
+        // SandboxRuntime (and its OverlayMountManager) and the unified
+        // Agent-wide physical image mount pool / Session virtual mount manager (#4887, #4930).
+        let agent_root_dir = nession_common::paths::agent_dir()
+            .unwrap_or_else(|_| std::path::PathBuf::from(".nession/agent"));
         let sandbox_state_dir = config
             .sandbox
             .state_dir
             .clone()
-            .or_else(|| {
-                nession_common::paths::agent_dir()
-                    .ok()
-                    .map(|d| d.join("sandbox"))
-            })
-            .unwrap_or_else(|| std::path::PathBuf::from(".nession/agent/sandbox"));
+            .unwrap_or_else(|| agent_root_dir.join("sandbox"));
+        let mount_paths = crate::mount_store::AgentMountPaths::from_agent_dir(
+            agent_root_dir,
+            Some(sandbox_state_dir),
+        );
         #[cfg(target_os = "linux")]
         let shared_mount_manager = {
             let image_root = config
@@ -272,8 +273,9 @@ pub async fn run(
                 .and_then(|resolved| {
                     crate::erofs_cache::identity_root(&resolved.path, &agent_id).ok()
                 });
-            crate::session_image_mounts::open_shared_mount_manager(
-                &sandbox_state_dir,
+            crate::session_image_mounts::open_shared_mount_manager_with_paths(
+                &mount_paths,
+                &agent_id,
                 image_root.as_deref(),
                 std::path::Path::new("erofsfuse"),
                 std::path::Path::new("fusermount3"),
@@ -294,15 +296,19 @@ pub async fn run(
             erofs_cache.clone(),
         );
         #[cfg(target_os = "linux")]
-        let image_mounts = crate::session_image_mounts::SessionImageMountManager::new(
-            sandbox_state_dir,
+        let image_mounts = crate::session_image_mounts::SessionImageMountManager::new_with_paths(
+            mount_paths,
+            agent_id.clone(),
             erofs_cache.clone(),
             shared_mount_manager,
+            true,
         );
         #[cfg(not(target_os = "linux"))]
-        let image_mounts = crate::session_image_mounts::SessionImageMountManager::new(
-            sandbox_state_dir,
+        let image_mounts = crate::session_image_mounts::SessionImageMountManager::new_with_paths(
+            mount_paths,
+            agent_id.clone(),
             erofs_cache.clone(),
+            true,
         );
         mgr = mgr
             .with_sandbox(Arc::clone(&sandbox))

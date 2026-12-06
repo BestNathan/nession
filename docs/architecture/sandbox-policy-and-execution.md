@@ -261,6 +261,14 @@ Manifest ([boundary contract](oci-erofs-image-infrastructure.md#two-compositions
   shared Workspace Overlay manager, or the transient RootFS lease). A missing
   manager or unsupported source kind is `UnsupportedPolicy`; there is no
   fallback backend.
+- **Shared Agent physical pool (#4930).** The Agent opens one shared
+  `MountManager` decoupled from `sandbox.state_dir` under
+  `$NESSION_HOME/agent/mounts/physical` (with sidecars in
+  `$NESSION_HOME/agent/state/mounts/physical`) and injects that same `Arc` into
+  both `SandboxRuntime` and `SessionImageMountManager`. Sandbox execution
+  leases remain independently owned protective consumers and cannot be released
+  by ordinary Agent/Session manual unmounts; live Sandbox hot-injection is not
+  performed.
 
 ### Ordered lowers and writable RootFS (#3698)
 

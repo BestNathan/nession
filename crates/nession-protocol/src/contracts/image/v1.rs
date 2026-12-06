@@ -1938,6 +1938,305 @@ pub struct ImagePullGetResponsePayload {
     pub error_kind: Option<ImagePullErrorKind>,
 }
 
+// ============================================================================
+// Agent-wide Physical Image Mount Pool & Durable Bindings (#4930)
+// ============================================================================
+
+/// `server.agent.image.mount` — mount an authorized EROFS Image into an
+/// Agent's shared physical mount pool and bind an Agent-owned virtual alias (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientAgentImageMountPayload {
+    pub agent_id: String,
+    pub request_id: String,
+    pub image_digest: String,
+    pub alias: String,
+    #[serde(default)]
+    pub replace: bool,
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<crate::contracts::session::v1::MountLifecycle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_via: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_ref: Option<String>,
+}
+
+/// `agent.image.mount` — Server-authorized or direct-Agent mount request (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerAgentImageMountPayload {
+    pub request_id: String,
+    pub client_request_id: String,
+    pub image_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_manifest_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grant: Option<crate::contracts::session::v1::ManagedImageGrant>,
+    pub alias: String,
+    #[serde(default)]
+    pub replace: bool,
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lifecycle: Option<crate::contracts::session::v1::MountLifecycle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_via: Option<String>,
+}
+
+/// Outcome of an acquired (or replayed) Agent-owned Image mount binding (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentImageMountResult {
+    pub binding_id: String,
+    pub agent_id: String,
+    pub owner_type: crate::contracts::session::v1::MountOwnerType,
+    pub alias: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_ref: Option<String>,
+    pub image_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_manifest_digest: Option<String>,
+    pub mount_digest: String,
+    pub generation: String,
+    pub physical_path: String,
+    pub access_path: String,
+    pub read_only: bool,
+    pub lifecycle: crate::contracts::session::v1::MountLifecycle,
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub revision: u64,
+    pub observed_state: crate::contracts::session::v1::MountObservedState,
+    pub state: String,
+    pub prepared: bool,
+    pub applied: bool,
+}
+
+/// `server.agent.image.mount` / `agent.image.mount` reply (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentImageMountResponse {
+    pub success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mount: Option<AgentImageMountResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pending: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<crate::contracts::session::v1::SessionImageMountErrorKind>,
+}
+
+/// `server.agent.image.unmount` — release one Agent-owned mount binding (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientAgentImageUnmountPayload {
+    pub agent_id: String,
+    pub binding_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_id: Option<String>,
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
+}
+
+/// `agent.image.unmount` — Server-forwarded or direct-Agent unmount request (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerAgentImageUnmountPayload {
+    pub request_id: String,
+    pub binding_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_request_id: Option<String>,
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_revision: Option<u64>,
+}
+
+/// `server.agent.image.unmount` / `agent.image.unmount` reply (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentImageUnmountResponse {
+    pub success: bool,
+    pub binding_id: String,
+    pub released: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physical_unmounted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_consumers: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<crate::contracts::session::v1::SessionImageMountErrorKind>,
+}
+
+/// `server.agent.image.mounts` — read-only observation of Agent physical mounts
+/// and bindings (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientAgentImageMountsPayload {
+    pub agent_id: String,
+}
+
+/// `agent.image.mounts` — Server-forwarded or direct-Agent mount observation (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerAgentImageMountsPayload {
+    pub request_id: String,
+}
+
+/// Read-only view of one physical EROFS mount in the Agent's shared pool (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentPhysicalMountView {
+    pub mount_digest: String,
+    pub physical_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<String>,
+    pub mounted: bool,
+    pub state: String,
+    pub consumer_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
+}
+
+/// Read-only view of one Agent or Session mount binding (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentImageBindingView {
+    pub binding_id: String,
+    pub owner_type: crate::contracts::session::v1::MountOwnerType,
+    pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_ref: Option<String>,
+    pub image_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_manifest_digest: Option<String>,
+    pub mount_digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<String>,
+    pub physical_path: String,
+    pub access_path: String,
+    pub lifecycle: crate::contracts::session::v1::MountLifecycle,
+    pub desired_state: String,
+    pub observed_state: crate::contracts::session::v1::MountObservedState,
+    #[cfg_attr(feature = "codegen", ts(type = "number"))]
+    pub revision: u64,
+    pub read_only: bool,
+    pub mounted: bool,
+    pub consumer_count: u32,
+    pub can_release: bool,
+    pub env_activated: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// `server.agent.image.mounts` / `agent.image.mounts` reply (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentImageMountsResponse {
+    pub success: bool,
+    pub agent_id: String,
+    pub observed_at: i64,
+    pub completeness: crate::contracts::session::v1::SessionImageObservationCompleteness,
+    #[serde(default)]
+    pub bindings: Vec<AgentImageBindingView>,
+    #[serde(default)]
+    pub physical_mounts: Vec<AgentPhysicalMountView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<crate::contracts::session::v1::SessionImageMountErrorKind>,
+}
+
+/// `server.agent.image.operation` — read-only lookup of a mount/unmount
+/// operation receipt by `operation_id` (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClientAgentImageOperationPayload {
+    pub agent_id: String,
+    pub operation_id: String,
+}
+
+/// `agent.image.operation` — Server-forwarded or direct-Agent operation lookup (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ServerAgentImageOperationPayload {
+    pub request_id: String,
+    pub operation_id: String,
+}
+
+/// Read-only projection of a persisted mount operation record (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentImageOperationView {
+    pub operation_id: String,
+    pub request_id: String,
+    pub owner_type: crate::contracts::session::v1::MountOwnerType,
+    pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_instance_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding_id: Option<String>,
+    pub action: String,
+    pub observed_state: crate::contracts::session::v1::MountObservedState,
+    #[cfg_attr(feature = "codegen", ts(type = "number | null"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    pub observed_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<crate::contracts::session::v1::SessionImageMountErrorKind>,
+}
+
+/// `server.agent.image.operation` / `agent.image.operation` reply (#4930).
+#[cfg_attr(feature = "codegen", derive(ts_rs::TS))]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentImageOperationResponse {
+    pub success: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<AgentImageOperationView>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_kind: Option<crate::contracts::session::v1::SessionImageMountErrorKind>,
+}
+
 /// `build-` followed by a non-empty UUID-shaped identity.
 pub fn is_valid_image_build_id(value: &str) -> bool {
     let Some(rest) = value.strip_prefix(IMAGE_BUILD_ID_PREFIX) else {

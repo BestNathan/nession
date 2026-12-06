@@ -535,3 +535,8 @@ only; Project authorization is always checked independently.
   PV/PVC/subPath, with distinct effective roots per environment (#3180 SC-03).
 - The `#3022` acceptance Cases run the real `mkfs.erofs` build and the exact
   command/store/HTTP assertions at the PR head.
+- For Agent-wide physical image mount pooling, Session virtual mount
+  directories, durable bindings, Session tool ENV activation, and CLI/MCP
+  management built on this catalog, see
+  [Agent EROFS cache & mount pool](agent-erofs-cache.md#agent-wide-physical-image-mount-pool--session-virtual-mounts-4930)
+  (`#4930`).
