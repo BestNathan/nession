@@ -97,7 +97,7 @@ function makeCommit(root,remote,changes,message){
     return commit;
   }finally{fs.rmSync(directory,{force:true,recursive:true});}
 }
-function receipt(root,store,head,changed,replayed){
+function receipt(root,store,head,changed,replayed,sourceRun){
   const dest=process.env.RUN_STORE_RECEIPT_DIR ||
     (process.env.RUNNER_TEMP?path.join(process.env.RUNNER_TEMP,'run-store-receipts'):null);
   if(!dest)return;
@@ -112,7 +112,7 @@ function receipt(root,store,head,changed,replayed){
     try{event=JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8'));}
     catch{fail('cannot read trusted GitHub source event for receipt');}
   }
-  const src=event.workflow_run??null;
+  const src=sourceRun??event.workflow_run??null;
   const workspace=process.env.GITHUB_WORKSPACE;
   const trusted=workspace&&fs.existsSync(path.join(workspace,'trusted','.git'))
     ?path.join(workspace,'trusted'):workspace;
@@ -138,9 +138,14 @@ function receipt(root,store,head,changed,replayed){
   fs.writeFileSync(path.join(dest,store+'-'+Date.now()+'-'+process.pid+'.json'),
     JSON.stringify(body,null,2)+'\n',{flag:'wx',mode:0o600});
 }
-export function publish(store,root,maxAttempts=4){
+export function publish(store,root,maxAttempts=4,sourceRun){
   if(!STORE_REF.test(store)||!fs.statSync(root).isDirectory())fail('invalid store or checkout');
   if(!Number.isInteger(maxAttempts)||maxAttempts<1||maxAttempts>8)fail('invalid retry limit');
+  if(sourceRun!==undefined&&(!sourceRun||sourceRun.status!=='completed'||
+    !['success','failure'].includes(sourceRun.conclusion)||!HEX40.test(sourceRun.head_sha??'')||
+    ![sourceRun.id,sourceRun.run_attempt,sourceRun.workflow_id].every(n=>Number.isSafeInteger(n)&&n>0)||
+    typeof sourceRun.path!=='string'||typeof sourceRun.event!=='string'||
+    !sourceRun.head_repository?.full_name))fail('invalid verified upstream Run');
   if(git(root,['status','--porcelain']))fail('uncommitted changes; refuse publish');
   const head=git(root,['rev-parse','HEAD']);
   const base=git(root,['rev-parse','HEAD^'],{allowFailure:true});
@@ -161,7 +166,7 @@ export function publish(store,root,maxAttempts=4){
     if(!pending.length){
       if(remoteHead(root,store)!==remote)continue;
       git(root,['reset','--hard',remote]);
-      receipt(root,store,remote,changed,true);
+      receipt(root,store,remote,changed,true,sourceRun);
       return {commit_sha:remote,replayed:true,attempt:attempt+1};
     }
     const proposed=remote===base?head:makeCommit(root,remote,pending,message);
@@ -173,15 +178,18 @@ export function publish(store,root,maxAttempts=4){
     }
     if(remoteHead(root,store)!==proposed)fail('post-push remote SHA verification failed');
     git(root,['reset','--hard',proposed]);
-    receipt(root,store,proposed,changed,false);
+    receipt(root,store,proposed,changed,false,sourceRun);
     return {commit_sha:proposed,replayed:false,attempt:attempt+1};
   }
   fail('bounded CAS retry exhausted');
 }
 if(process.argv[1]===fileURLToPath(import.meta.url)){
   try{
-    const [store,root]=process.argv.slice(2);
-    if(!store||!root||!path.isAbsolute(root))fail('usage: STORE ABSOLUTE_GIT_DIR');
-    console.log(JSON.stringify(publish(store,root)));
+    const [store,root,sourceRunPath]=process.argv.slice(2);
+    if(!store||!root||!path.isAbsolute(root))fail('usage: STORE ABSOLUTE_GIT_DIR [VERIFIED_SOURCE_RUN_JSON]');
+    // The privileged caller supplies its independently verified upstream Run
+    // when the GitHub trigger does not carry a workflow_run payload.
+    const sourceRun=sourceRunPath?JSON.parse(fs.readFileSync(sourceRunPath,'utf8')):undefined;
+    console.log(JSON.stringify(publish(store,root,4,sourceRun)));
   }catch(e){console.error('::error::'+String(e.message));process.exitCode=1;}
 }

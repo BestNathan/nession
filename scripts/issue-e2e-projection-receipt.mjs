@@ -14,6 +14,31 @@ const positive=n=>Number.isSafeInteger(n)&&n>0;
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
 
+export function parseIssueE2EReplayRequestTitle(title) {
+  const match=/^E2E \/ Test Replay Request ([1-9]\d*)\/([1-9]\d*)$/.exec(title??'');
+  if(!match) return null;
+  const id=Number(match[1]),attempt=Number(match[2]);
+  return positive(id)&&positive(attempt)?{id,attempt}:null;
+}
+
+export function trustedIssueE2EReplaySource(run) {
+  const prefix='E2E / Test Ingest via ';
+  if(!run?.display_title?.startsWith(prefix)) return null;
+  // Stable GitHub Actions registry ID for .github/workflows/e2e-test-ingest.yml.
+  // Run metadata can expose the resolved display title instead of the workflow name.
+  assert.equal(run.workflow_id,381923366,'unexpected E2E replay workflow registry ID');
+  assert.ok(run.name==='E2E / Test Ingest'||run.name===run.display_title,'unexpected E2E replay Run name');
+  assert.equal(run.event,'workflow_run');
+  assert.equal(run.head_branch,'main');
+  assert.equal(run.path?.replace(/@refs\/heads\/main$/,''),'.github/workflows/e2e-test-ingest.yml');
+  assert.equal(run.repository?.full_name,'BestNathan/nession');
+  assert.equal(run.head_repository?.full_name,'BestNathan/nession');
+  assert.match(run.head_sha,SHA);
+  const source=parseIssueE2EReplayRequestTitle(run.display_title.slice(prefix.length));
+  assert.ok(source,'invalid E2E replay ingester title');
+  return source;
+}
+
 // Read-only historical attestation. A completed trusted Ingest workflow and
 // protected orphan Run Store establish who wrote this receipt; immutable
 // source Run/Plan independently establish what could have been projected.
