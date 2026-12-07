@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 47752433669,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "fix/5061-terminal-file-references",
+    "target_sha": "de937b2e8b0fa00c5e8e9f47273a51f582e56710",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/47752433669",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "ed52c38bf1425648b8afd6e0277aa40ae4bd0b1fdca2b21388393c66e69cff11"
+  },
+  "record": "runs/2026-12-07/47752433669-1/scenario/terminal-attach-resume-1.json",
+  "execution_id": "daf7f64c7b14cbd2cc195059a5535ecac2f4bbdf17b38cce427ec8b0d962186c"
+}
