@@ -111,6 +111,7 @@ def check_remote_assets(release, hashes, directory, complete=True):
         name = asset["name"]
         require(name not in actual and name in hashes
                 and asset["state"] == "uploaded"
+                and isinstance(asset["size"], int) and asset["size"] > 0
                 and asset["digest"] == f"sha256:{hashes[name]}"
                 and (directory is None or asset["size"] == (directory / name).stat().st_size),
                 f"remote release asset differs: {name}")
@@ -185,6 +186,23 @@ def fetch_published(reader, source, version, folder):
     return receipt, targets
 
 
+def distribution_summary(source, version, commit):
+    tag = f"plugins/v{version}"
+    print(f"Verified {tag} at {commit}")
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with Path(summary).open("a", encoding="utf-8") as stream:
+            stream.write(
+                f"## Agent Plugin Git distribution\n"
+                f"- Release: [v{version}](https://github.com/{REPO}/releases/tag/v{version})\n"
+                f"- Source: `{source}`\n"
+                f"- Distribution: `{tag}` at `{commit}`\n"
+                "- Outcome: Verified public Release assets and independent Git ref and tree readback.\n"
+                f"- Recovery: Rerun the failed job or dispatch on Main as the repository owner "
+                f"with `plugin_version={version}` and `plugin_source={source}`.\n"
+            )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("mode", choices=["reserve", "create", "readback", "distribute"])
@@ -213,7 +231,7 @@ def main():
             receipt, targets = fetch_published(reader, args.source, args.version, Path(temp))
             if args.mode == "distribute":
                 commit = publish(REMOTE, REMOTE, project(receipt, targets, original_definitions=True))
-                print(f"Verified plugins/v{args.version} at {commit}")
+                distribution_summary(args.source, args.version, commit)
             else:
                 print(f"Verified public Release v{args.version} from {args.source}")
 
