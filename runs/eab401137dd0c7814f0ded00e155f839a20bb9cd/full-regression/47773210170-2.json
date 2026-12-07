@@ -1,0 +1,559 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_full_failure_observation",
+  "trust": "authenticated_github_run_and_artifact_digest",
+  "evaluation": "NOT_EVALUATED",
+  "agent_dispatch": "NOT_AUTHORIZED",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_path": ".github/workflows/e2e-full-regression.yml",
+    "workflow_id": 391374339,
+    "event": "workflow_dispatch",
+    "branch": "main",
+    "run_id": 47773210170,
+    "run_attempt": 2,
+    "source_sha": "eab401137dd0c7814f0ded00e155f839a20bb9cd",
+    "conclusion": "failure",
+    "completed_at": "2026-12-07T08:11:14Z",
+    "run_url": "https://github.com/BestNathan/nession/actions/runs/47773210170"
+  },
+  "artifact": {
+    "id": 16039684798,
+    "name": "full-regression-47773210170-2",
+    "digest": "sha256:37f9a41e24b92e7ea1aecbca0cd9f45e1c5444404a66ae0b564c20681ee2e1aa",
+    "size_bytes": 12085963,
+    "expires_at": "2026-12-21T08:11:11Z",
+    "retention": "GitHub Actions artifact; time-limited"
+  },
+  "candidate": {
+    "status": "NON_PASS_OR_UNKNOWN_OBSERVED",
+    "observed_tests": 557,
+    "unknown_files": 0,
+    "results": [
+      {
+        "id": "agent-process-discovery",
+        "total": 1,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 1,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "app-attach-presentation",
+        "total": 2,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 2,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "app-session-operations",
+        "total": 1,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 1,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "attach-critical-path",
+        "total": 1,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 1,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "conversation-disclosure-app",
+        "total": 3,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 3,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "conversation-disclosure-narrow",
+        "total": 4,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 4,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "conversation-disclosure-web",
+        "total": 1,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 1,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "conversation-list-state",
+        "total": 2,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 2,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "conversation-live-scroll",
+        "total": 2,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 2,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "conversation-motion",
+        "total": 2,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 2,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "conversation-scroll",
+        "total": 2,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 2,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "conversation-thread-state",
+        "total": 4,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 4,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "design-renderer-boundary",
+        "total": 1,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 1,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "files-context-create",
+        "total": 11,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 11,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "fixture-app",
+        "total": 24,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 24,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "fixture-canonical",
+        "total": 2,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 2,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "fixture-env",
+        "total": 25,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 25,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "fixture-git",
+        "total": 20,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 20,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "fixture-matrix",
+        "total": 3,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 3,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "fixture-visual",
+        "total": 14,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 14,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "fixture-visual-app",
+        "total": 23,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 23,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "fixture-visual-app-compact",
+        "total": 4,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 4,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "fixture-visual-app-landscape",
+        "total": 1,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 1,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "fixture-visual-web-compact",
+        "total": 2,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 2,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "fixture-workspace",
+        "total": 10,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 10,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "git-github-context",
+        "total": 9,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 9,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "images-workspace-capability",
+        "total": 7,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 7,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "jsonl-preview-geometry",
+        "total": 7,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 7,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "login",
+        "total": 1,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 1,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "pages-documents",
+        "total": 4,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 4,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "pages-evidence",
+        "total": 3,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 3,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "pages-mcp",
+        "total": 6,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 6,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "pages-overview",
+        "total": 7,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 7,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "pages-repository-analytics",
+        "total": 2,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 2,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "pages-workflows",
+        "total": 3,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 3,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "project-location-directory-picker",
+        "total": 7,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 7,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "project-management",
+        "total": 3,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 3,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "project-session-binding",
+        "total": 5,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 5,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "project-session-create",
+        "total": 12,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 12,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "project-sidebar-detail",
+        "total": 4,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 4,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "sandbox-workspace-capability",
+        "total": 20,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 20,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "session-lifecycle",
+        "total": 5,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 5,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "session-metadata",
+        "total": 9,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 9,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "sidebar-navigation-rail",
+        "total": 3,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 3,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "sidebar-session-first",
+        "total": 10,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 10,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "terminal-attach-bootstrap",
+        "total": 3,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 3,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "terminal-consistency-faults",
+        "total": 17,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 17,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "terminal-io",
+        "total": 41,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 1,
+        "expected": 40,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "transcript-geometry",
+        "total": 5,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 5,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "ui-contract-assertions",
+        "total": 30,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 30,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "ui-contract-matrix",
+        "total": 104,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 104,
+        "other": 0,
+        "failures": []
+      },
+      {
+        "id": "ui-contract-web",
+        "total": 65,
+        "failed": 0,
+        "skipped": 0,
+        "flaky": 0,
+        "expected": 65,
+        "other": 0,
+        "failures": []
+      }
+    ]
+  },
+  "evidence": {
+    "archive_sha256": "37f9a41e24b92e7ea1aecbca0cd9f45e1c5444404a66ae0b564c20681ee2e1aa",
+    "candidate_sha256": "bb62025c5fcae3ef7e58034646f1e47bfaa2fe8327c3731c6111648bfd5c367d"
+  }
+}
