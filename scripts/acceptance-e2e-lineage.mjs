@@ -316,11 +316,15 @@ export async function collectAuthenticatedProjectionReceipts(repo,run,record,pla
     const receipt=JSON.parse(Buffer.from(payload.content.replace(/\s/g,''),'base64').toString('utf8'));
     const verified=verifyArchivedProjectionReceipt(receipt,record,plan,owner.issue);
     const ingest=await get('/repos/'+repo+'/actions/runs/'+verified.ingest_run_id);
+    const ownerReplay=ingest?.event==='workflow_dispatch'&&ingest.run_attempt===1&&
+      SHA.test(String(ingest.head_sha??''))&&ingest.head_repository?.full_name===repo&&
+      ingest.actor?.login==='BestNathan'&&ingest.triggering_actor?.login==='BestNathan'&&
+      ingest.display_title==='E2E / Test Ingest replay '+run.id+'/'+run.run_attempt;
     if(ingest?.id!==verified.ingest_run_id||
        ingest.run_attempt!==verified.ingest_attempt||
        ingest.repository?.full_name!==repo||
        ingest.path!=='.github/workflows/e2e-test-ingest.yml'||
-       ingest.name!=='E2E / Test Ingest'||ingest.event!=='workflow_run'||
+       ingest.name!=='E2E / Test Ingest'||(ingest.event!=='workflow_run'&&!ownerReplay)||
        ingest.head_branch!=='main'||ingest.status!=='completed'||
        String(ingest.created_at??'')<String(run.created_at??''))
       throw Error('projection receipt issued by unrelated or untrusted ingest');
@@ -1179,6 +1183,19 @@ async function selfTest() {
     fixtureSource,inputRecord,inputPlan,projectionGet);
   assert.equal(historyReceipts[0].outcome,'applied');
   assert.equal(historyReceipts[0].rows[0].result,'Fail');
+  const ownerReplay={...fixtureIngest,event:'workflow_dispatch',
+    display_title:'E2E / Test Ingest replay 75/1',head_sha:proofSha,
+    head_repository:{full_name:REPO},actor:{login:'BestNathan'},triggering_actor:{login:'BestNathan'}};
+  const readWithIngest=ingest=>async url=>url.endsWith('/actions/runs/800')?ingest:projectionGet(url);
+  assert.deepEqual(await collectAuthenticatedProjectionReceipts(REPO,
+    fixtureSource,inputRecord,inputPlan,readWithIngest(ownerReplay)),historyReceipts);
+  for(const mutation of [{display_title:'E2E / Test Ingest replay 75/2'},
+    {head_branch:'staging'},{actor:{login:'someone-else'}},{triggering_actor:{login:'someone-else'}},
+    {head_repository:{full_name:'foreign/repo'}}]) {
+    await assert.rejects(()=>collectAuthenticatedProjectionReceipts(REPO,
+      fixtureSource,inputRecord,inputPlan,readWithIngest({...ownerReplay,...mutation})),
+      /unrelated or untrusted ingest/);
+  }
   assert.deepEqual(await collectAuthenticatedProjectionReceipts(REPO,
     fixtureSource,inputRecord,inputPlan,async url=>url.endsWith('/actions/runs/800')
       ? {...fixtureIngest,conclusion:'failure'}:projectionGet(url)),[]);

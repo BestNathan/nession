@@ -1,11 +1,22 @@
 name: E2E / Test Ingest
+run-name: "${{ github.event_name == 'workflow_dispatch' && format('E2E / Test Ingest replay {0}/{1}', inputs.source_run_id, inputs.source_attempt) || 'E2E / Test Ingest' }}"
 
 # Privileged ingest lives on default/main; source Playwright code receives no
-# content write token. Only GitHub-attested successful push runs are eligible.
+# content write token. Both lanes authenticate the GitHub producer independently.
 on:
   workflow_run:
     workflows: ["E2E / Tests"]
     types: [completed]
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Original E2E / Tests PR Run ID
+        required: true
+        type: string
+      source_attempt:
+        description: Exact original Run Attempt to recover
+        required: true
+        type: string
 
 permissions:
   actions: read
@@ -128,9 +139,13 @@ jobs:
 
   ingest-pr:
     if: >-
-      ${{ github.event.workflow_run.event == 'pull_request' &&
-          (github.event.workflow_run.conclusion == 'success' ||
-           github.event.workflow_run.conclusion == 'failure') }}
+      ${{ (github.event_name == 'workflow_run' &&
+           github.event.workflow_run.event == 'pull_request' &&
+           (github.event.workflow_run.conclusion == 'success' ||
+            github.event.workflow_run.conclusion == 'failure')) ||
+          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
+           github.ref_protected && github.actor == github.repository_owner &&
+           github.triggering_actor == github.repository_owner && github.run_attempt == '1') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -142,15 +157,8 @@ jobs:
       - name: Checkout trusted code
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'main' }}
           path: trusted
-          persist-credentials: false
-      - name: Checkout exact source SHA, without write credentials
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.workflow_run.head_sha }}
-          path: source
-          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with: { node-version: '24' }
@@ -165,6 +173,24 @@ jobs:
       - name: Verify exact-Attempt Issue E2E artifact selector
         if: steps.capability.outputs.available == 'true'
         run: node trusted/scripts/issue-e2e-attempt-artifact.mjs self-test
+      - name: Resolve authenticated Run Attempt and source PR
+        if: steps.capability.outputs.available == 'true'
+        id: source
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          node trusted/scripts/issue-e2e-source-attestation.mjs resolve \
+            "$GITHUB_EVENT_PATH" scratch/metadata
+          echo "sha=$(jq -r .head_sha scratch/metadata/run.json)" >> "$GITHUB_OUTPUT"
+      - name: Checkout exact source SHA, without write credentials
+        if: steps.capability.outputs.available == 'true'
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.source.outputs.sha }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
       - name: Fetch authenticated run and Playwright evidence
         if: steps.capability.outputs.available == 'true'
         env:
@@ -172,11 +198,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p scratch/artifact scratch/metadata scratch/output
-          run_id="${{ github.event.workflow_run.id }}"
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run_id" > scratch/metadata/run.json
-          pr="$(jq -r '.pull_requests[0].number // empty' scratch/metadata/run.json)"
-          [[ "$pr" =~ ^[1-9][0-9]*$ ]] || { echo 'No verified source PR'; exit 1; }
-          gh api "repos/$GITHUB_REPOSITORY/pulls/$pr" > scratch/metadata/pr.json
+          run_id="$(jq -r .id scratch/metadata/run.json)"
           # GitHub artifacts belong to a Run, not an Attempt. A rerun may
           # leave TWO same-name verification ZIPs; the trusted selector ties
           # the one consumed to this exact successful/failed source E2E job,
@@ -203,7 +225,6 @@ jobs:
           echo "$artifact_sha256  scratch/issue-e2e.zip" | sha256sum --check --status
           unzip -q scratch/issue-e2e.zip -d scratch/artifact
           [[ -s scratch/artifact/plan.json && -s scratch/artifact/results.json ]] || exit 1
-          echo "$pr" > scratch/metadata/pr-number
       - name: Independently validate and project per-ID results
         if: steps.capability.outputs.available == 'true'
         env:
@@ -260,10 +281,10 @@ jobs:
         run: |
           set -euo pipefail
           [[ -s scratch/output/record.json ]] || exit 0
-          run_id="${{ github.event.workflow_run.id }}"
-          attempt="${{ github.event.workflow_run.run_attempt }}"
-          sha="${{ github.event.workflow_run.head_sha }}"
-          day="${{ github.event.workflow_run.created_at }}"
+          run_id="$(jq -r .id scratch/metadata/run.json)"
+          attempt="$(jq -r .run_attempt scratch/metadata/run.json)"
+          sha="$(jq -r .head_sha scratch/metadata/run.json)"
+          day="$(jq -r .created_at scratch/metadata/run.json)"
           day="${day:0:10}"
           dest="runs/$day/$run_id-$attempt/test/issue-e2e.json"
           mkdir results-repo
