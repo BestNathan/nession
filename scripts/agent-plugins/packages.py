@@ -15,6 +15,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 DEFINITIONS = ROOT / "plugins/product/nession"
 SCHEMA = "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"
+MCP_SCHEMA = "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json"
+PRODUCTION_MCP_URL = "https://mcp-nession.bestnathan.top/mcp"
+MCP_SCOPE = "nession:mcp"
 MANIFESTS = {
     "standard": "plugin.json",
     "claude": ".claude-plugin/plugin.json",
@@ -74,7 +77,7 @@ def check_paths(paths):
     require(len(files) == len(paths), "duplicate package path")
     for path in paths:
         parts = path.split("/")
-        if path in MANIFESTS.values() or path == ".mcp.json":
+        if path in MANIFESTS.values() or path in {"mcp.json", ".mcp.json"}:
             continue
         require(len(parts) >= 3 and parts[0] == "skills" and path.endswith(".md")
                 or path == "mcp_config.json", f"unapproved package path: {path}")
@@ -139,6 +142,19 @@ def definition(name, source=None):
     )
 
 
+def has_definition(name, source):
+    if source is None:
+        return (DEFINITIONS / name).is_file()
+    require(SHA.fullmatch(source), "invalid plugin definition source SHA")
+    completed = subprocess.run(
+        ["git", "cat-file", "-e", f"{source}:plugins/product/nession/{name}"],
+        cwd=ROOT,
+        capture_output=True,
+        check=False,
+    )
+    return completed.returncode == 0
+
+
 def definition_json(name, source):
     return json.loads(definition(name, source), object_pairs_hook=unique_object)
 
@@ -154,6 +170,72 @@ def metadata_for(version, source):
     return {**metadata, "version": version}
 
 
+def validate_standard_mcp(mcp, schema, *, expected_url=PRODUCTION_MCP_URL):
+    require(
+        isinstance(schema, dict)
+        and schema.get("$id") == MCP_SCHEMA
+        and schema.get("additionalProperties") is False
+        and set(schema.get("required", ())) == {"$schema", "mcpServers"},
+        "pinned Agent Plugins MCP schema is invalid",
+    )
+    streamable = schema.get("$defs", {}).get("streamableHttpServer", {})
+    require(
+        isinstance(streamable, dict)
+        and streamable.get("properties", {}).get("type", {}).get("const") == "streamable-http",
+        "pinned Agent Plugins MCP schema lacks streamable-http definition",
+    )
+    require(
+        isinstance(mcp, dict)
+        and set(mcp) == {"$schema", "mcpServers"}
+        and mcp["$schema"] == MCP_SCHEMA,
+        "standard mcp.json must match the pinned Agent Plugins MCP schema",
+    )
+    servers = mcp["mcpServers"]
+    require(
+        isinstance(servers, dict) and set(servers) == {"nession"},
+        "standard mcp.json must declare exactly one server named nession",
+    )
+    server = servers["nession"]
+    require(
+        isinstance(server, dict)
+        and set(server) == {"type", "url", "extensions"}
+        and server["type"] == "streamable-http",
+        "standard mcp.json nession server must use streamable-http with extensions only",
+    )
+    url = server["url"]
+    require(
+        isinstance(url, str)
+        and url.startswith("https://")
+        and "?" not in url
+        and "#" not in url
+        and "@" not in url
+        and url == expected_url,
+        f"standard mcp.json URL must be exact production HTTPS endpoint {expected_url}",
+    )
+    extensions = server["extensions"]
+    require(
+        isinstance(extensions, dict) and set(extensions) == {"com.openai"},
+        "standard mcp.json extensions must declare only com.openai",
+    )
+    openai = extensions["com.openai"]
+    require(
+        isinstance(openai, dict) and set(openai) == {"auth"},
+        "standard mcp.json com.openai extension must declare only auth",
+    )
+    auth = openai["auth"]
+    require(
+        isinstance(auth, dict)
+        and set(auth) == {"type", "client", "baseScopes"}
+        and auth["type"] == "oauth"
+        and auth["client"] == {"mode": "cimd"}
+        and auth["baseScopes"] == [MCP_SCOPE],
+        "standard mcp.json com.openai.auth must declare OAuth CIMD with baseScopes [nession:mcp]",
+    )
+    encoded = json_bytes(mcp)
+    require(not SECRET.search(encoded), "standard mcp.json contains secret material")
+    return mcp
+
+
 def configuration(target, version, source=None):
     metadata = metadata_for(version, source)
     if target == "standard":
@@ -163,7 +245,13 @@ def configuration(target, version, source=None):
                 and set(schema["required"]) <= manifest.keys() <= schema["properties"].keys()
                 and re.fullmatch(schema["properties"]["name"]["pattern"], manifest["name"]),
                 "standard manifest violates the pinned Agent Plugins schema")
-        return {MANIFESTS[target]: json_bytes(manifest)}
+        result = {MANIFESTS[target]: json_bytes(manifest)}
+        if source is None or has_definition("standard-mcp.json", source):
+            mcp = definition_json("standard-mcp.json", source)
+            mcp_schema = definition_json("agent-plugins-1.0.0-mcp.schema.json", source)
+            validate_standard_mcp(mcp, mcp_schema)
+            result["mcp.json"] = json_bytes(mcp)
+        return result
     if target == "claude":
         options = definition_json("claude-options.json", source)
         require(set(options) == {"endpoint", "token"}
