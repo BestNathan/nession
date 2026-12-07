@@ -2,11 +2,11 @@
   "schema_version": 2,
   "repository_name": "BestNathan/nession",
   "branch": "main",
-  "commit_sha": "435af45458b80b8aaf75bdef1eecfa05ccd7daa7",
-  "generated_at": "2026-12-06T23:09:14.048Z",
+  "commit_sha": "eab401137dd0c7814f0ded00e155f839a20bb9cd",
+  "generated_at": "2026-12-07T08:20:02.805Z",
   "repository": {
     "source": {
-      "loc": 978189,
+      "loc": 978493,
       "files": 4340
     },
     "tests": {
@@ -16,15 +16,15 @@
         "web": 2127
       },
       "integration": {
-        "total": 2647,
+        "total": 2648,
         "rust": 516,
-        "web": 2131
+        "web": 2132
       },
       "e2e": {
         "total": 557,
         "playwright": 557
       },
-      "total": 9496
+      "total": 9497
     },
     "execution": {
       "unit": {
@@ -34,24 +34,24 @@
         "pass_rate": 1
       },
       "integration": {
-        "passed": 2645,
+        "passed": 2646,
         "failed": 0,
         "skipped": 2,
         "pass_rate": 1
       },
       "e2e": {
-        "passed": 508,
-        "failed": 49,
+        "passed": 532,
+        "failed": 25,
         "skipped": 0,
-        "pass_rate": 0.9120287253141831
+        "pass_rate": 0.9551166965888689
       }
     },
     "coverage": {
       "rust": {
         "lines": {
-          "covered": 113917,
+          "covered": 113887,
           "total": 137064,
-          "rate": 0.8311226872118135
+          "rate": 0.8309038113581976
         },
         "crates": {
           "nession-common": {
@@ -64,9 +64,9 @@
           },
           "nession-agent": {
             "lines": {
-              "covered": 39530,
+              "covered": 39502,
               "total": 49250,
-              "rate": 0.8026395939086295
+              "rate": 0.8020710659898477
             },
             "threshold": 0.79
           },
@@ -112,9 +112,9 @@
           },
           "nession-runtime": {
             "lines": {
-              "covered": 4585,
+              "covered": 4583,
               "total": 5074,
-              "rate": 0.9036263303113914
+              "rate": 0.9032321639731967
             },
             "threshold": 0.8
           },
@@ -130,9 +130,9 @@
       },
       "web": {
         "lines": {
-          "covered": 23262,
-          "total": 28366,
-          "rate": 0.820066276528238
+          "covered": 23232,
+          "total": 28335,
+          "rate": 0.8199047114875595
         }
       }
     },
@@ -160,43 +160,43 @@
   },
   "efficiency": {
     "window": "7d",
-    "window_start": "2026-11-29T23:09:14.048Z",
-    "window_30d_start": "2026-11-06T23:09:14.048Z",
+    "window_start": "2026-11-30T08:20:02.805Z",
+    "window_30d_start": "2026-11-07T08:20:02.805Z",
     "source_churn": {
-      "additions": 133261,
-      "deletions": 7504,
+      "additions": 133760,
+      "deletions": 7699,
       "baseline": "a6a75031b2a41b611cb3f1f426190b68ac010b6f"
     },
     "source_churn_30d": {
-      "additions": 592919,
-      "deletions": 25079,
-      "baseline": "b52d57cce4a740cc1c96367d50333894c8d688a5"
+      "additions": 592404,
+      "deletions": 25240,
+      "baseline": "d3db973d6dcc0215017487ebfb21016cad71e1b3"
     },
     "commits": {
-      "total": 14114,
-      "last_7d": 776,
-      "last_30d": 5645
+      "total": 14151,
+      "last_7d": 813,
+      "last_30d": 5656
     },
     "issues": {
-      "total": 1234,
-      "open": 79,
-      "created_7d": 66,
-      "closed_7d": 51,
-      "created_30d": 576,
-      "closed_30d": 524
+      "total": 1236,
+      "open": 65,
+      "created_7d": 67,
+      "closed_7d": 67,
+      "created_30d": 572,
+      "closed_30d": 539
     },
     "pull_requests": {
-      "total": 3832,
+      "total": 3846,
       "open": 3,
-      "created_7d": 210,
-      "merged_7d": 198,
-      "created_30d": 1616,
-      "merged_30d": 1438
+      "created_7d": 224,
+      "merged_7d": 211,
+      "created_30d": 1617,
+      "merged_30d": 1440
     },
     "workflow_runs": {
-      "total": 209783,
-      "last_7d": 21948,
-      "last_30d": 133648
+      "total": 210915,
+      "last_7d": 23056,
+      "last_30d": 134096
     }
   }
 }
