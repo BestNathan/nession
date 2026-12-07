@@ -32,17 +32,30 @@
 //! ```
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::env::VarError;
+use std::io;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use bytes::Bytes;
+use http::{Request, Response};
+use http_body::Body as HttpBody;
+use http_body_util::combinators::BoxBody;
 use nession_protocol::contracts::mcp::v1::{McpSkillAnnouncement, McpToolManifest};
 use serde::Deserialize;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tracing::{info, warn};
 
+use crate::auth::{AccessTokenSigner, StaticRootLoginResolver};
 use crate::backend::NodeBackend;
 use crate::catalog::McpCatalog;
+use crate::http::PrefixedStream;
+use crate::oauth::{
+    ClientMetadataFetcher, IssuerUri, OAuthConfigError, OAuthServer, OAuthServerConfig, OAuthState,
+    OAuthStateConfig, SsrfSafeCimdFetcher,
+};
 use crate::protocol;
 use crate::remote::{RemoteClusterBackend, RemoteNodeBackend, ServerRoutedNodeBackend};
 use crate::service::{allowed_hosts_for_bind, McpService, ServiceConfig};
@@ -98,6 +111,22 @@ pub struct StandaloneMcpConfig {
     /// Override the Host allowlist. Defaults to the listener's own host.
     #[serde(default)]
     pub allowed_hosts: Option<Vec<String>>,
+    /// Optional embedded OAuth 2.1 Authorization Server configuration (`#5095`).
+    /// Disabled by default.
+    #[serde(default)]
+    pub oauth: StandaloneOAuthConfig,
+}
+
+/// `[mcp.oauth]` configuration for embedded Standalone MCP OAuth (`#5095`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct StandaloneOAuthConfig {
+    /// Enable the embedded OAuth Authorization Server and metadata endpoints.
+    #[serde(default)]
+    pub enabled: bool,
+    /// Explicit canonical HTTPS origin-only Authorization Server base URL / issuer
+    /// (e.g. `"https://mcp-nession.bestnathan.top"`). Required when `enabled = true`.
+    #[serde(default)]
+    pub endpoint: Option<String>,
 }
 
 fn default_path() -> String {
@@ -257,7 +286,37 @@ impl StandaloneConfig {
             }
         }
         self.service_config().validate()?;
+        if self.mcp.oauth.enabled {
+            self.oauth_server_config()?;
+        }
         Ok(())
+    }
+
+    /// Derive the validated OAuth server configuration when `[mcp.oauth].enabled = true`.
+    pub fn oauth_server_config(&self) -> Result<Option<OAuthServerConfig>, OAuthConfigError> {
+        if !self.mcp.oauth.enabled {
+            return Ok(None);
+        }
+        let endpoint = self
+            .mcp
+            .oauth
+            .endpoint
+            .as_deref()
+            .ok_or(OAuthConfigError::MissingEndpoint)?;
+        let issuer = IssuerUri::parse(endpoint)?;
+        let resource = issuer.derive_embedded_resource(&self.mcp.path)?;
+        let allowed_hosts = self
+            .mcp
+            .allowed_hosts
+            .clone()
+            .unwrap_or_else(|| allowed_hosts_for_bind(&self.mcp.listen_address));
+        Ok(Some(OAuthServerConfig::new(
+            issuer,
+            resource,
+            &self.mcp.path,
+            allowed_hosts,
+            self.mcp.allowed_origins.clone(),
+        )))
     }
 
     /// The shared service configuration derived from `[mcp]`.
@@ -356,6 +415,111 @@ impl StandaloneConfig {
         Ok(Arc::new(service))
     }
 
+    /// Build the full Standalone HTTP service composing MCP and optional embedded
+    /// OAuth (`#5095`).
+    pub async fn build_http_service(&self) -> anyhow::Result<Arc<StandaloneHttpService>> {
+        self.build_http_service_with_fetcher(Arc::new(SsrfSafeCimdFetcher::new()))
+            .await
+    }
+
+    /// Build the Standalone HTTP service with an explicit CIMD fetcher (used by tests).
+    pub async fn build_http_service_with_fetcher(
+        &self,
+        fetcher: Arc<dyn ClientMetadataFetcher>,
+    ) -> anyhow::Result<Arc<StandaloneHttpService>> {
+        let server = self
+            .backend
+            .server
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("[backend.server] is required"))?;
+        let mut cluster = RemoteClusterBackend::new(&server.endpoint, &server.auth_token);
+        if let Some(seconds) = server.request_timeout_secs {
+            cluster = cluster.with_request_timeout(Duration::from_secs(seconds));
+        }
+        let node: Arc<dyn NodeBackend> = match &self.backend.agent {
+            Some(agent) => Arc::new(RemoteNodeBackend::new(
+                &agent.endpoint,
+                &agent.auth_token,
+                &agent.agent_id,
+            )),
+            None => {
+                let mut routed = ServerRoutedNodeBackend::new(&server.endpoint, &server.auth_token);
+                if let Some(seconds) = server.request_timeout_secs {
+                    routed = routed.with_request_timeout(Duration::from_secs(seconds));
+                }
+                Arc::new(routed)
+            }
+        };
+        let manifest = match cluster.mcp_tool_manifest().await {
+            Ok(manifest) => manifest,
+            Err(error) => {
+                warn!(
+                    "the Server did not provide an Extension Tool manifest; advertising the \
+                     baseline catalog only: {error}"
+                );
+                McpToolManifest::new(Vec::new())
+            }
+        };
+        let cluster = Arc::new(cluster);
+        let bundles = resolve_bundles(&cluster, &manifest, &BTreeMap::new()).await;
+        let (catalog, applied_manifest, applied_bundles) =
+            match McpCatalog::from_manifest_with_skill_bundles(&manifest, &bundles) {
+                Ok(catalog) => (catalog, manifest, bundles),
+                Err(error) => {
+                    warn!(
+                        "the Server's Extension Tool manifest is not usable by this host; \
+                         advertising the baseline catalog only: {error}"
+                    );
+                    (
+                        McpCatalog::baseline()?,
+                        McpToolManifest::new(Vec::new()),
+                        Vec::new(),
+                    )
+                }
+            };
+        let catalog = Arc::new(catalog);
+        if let Some(interval) = server.skill_refresh_interval() {
+            spawn_skill_refresh(
+                Arc::clone(&cluster),
+                Arc::clone(&catalog),
+                interval,
+                (applied_manifest, digests_of(&applied_bundles)),
+                verified_by_digest(&applied_bundles),
+            );
+        }
+
+        let service_config = self.service_config();
+        let oauth_server = match self.oauth_server_config()? {
+            Some(oauth_config) => {
+                let signer = AccessTokenSigner::generate_ephemeral()?;
+                let resolver = Arc::new(StaticRootLoginResolver::new(
+                    service_config.auth_token.clone(),
+                ));
+                let state = OAuthState::new(OAuthStateConfig::default());
+                Some(OAuthServer::new(
+                    oauth_config,
+                    resolver,
+                    fetcher,
+                    signer,
+                    state,
+                ))
+            }
+            None => None,
+        };
+        let resource_authorizer = oauth_server.as_ref().map(OAuthServer::resource_authorizer);
+        let mcp = McpService::with_catalog_and_oauth(
+            service_config,
+            cluster,
+            node,
+            catalog,
+            resource_authorizer,
+        )?;
+        Ok(Arc::new(StandaloneHttpService::new(
+            Arc::new(mcp),
+            oauth_server,
+        )))
+    }
+
     /// The TLS material, when both halves are configured.
     pub fn tls_material(&self) -> anyhow::Result<Option<(String, String)>> {
         match (&self.mcp.tls_cert_path, &self.mcp.tls_key_path) {
@@ -366,6 +530,65 @@ impl StandaloneConfig {
             (None, None) => Ok(None),
             _ => anyhow::bail!("[mcp] tls_cert_path and tls_key_path must be configured together"),
         }
+    }
+}
+
+/// Composed Standalone HTTP surface combining [`McpService`] and optional
+/// embedded [`OAuthServer`] (`#5095`).
+pub struct StandaloneHttpService {
+    mcp: Arc<McpService>,
+    oauth: Option<OAuthServer>,
+}
+
+impl StandaloneHttpService {
+    /// Compose an MCP service with an optional embedded OAuth server.
+    pub fn new(mcp: Arc<McpService>, oauth: Option<OAuthServer>) -> Self {
+        Self { mcp, oauth }
+    }
+
+    /// The MCP endpoint path.
+    pub fn path(&self) -> &str {
+        self.mcp.path()
+    }
+
+    /// Whether embedded OAuth is enabled on this host.
+    pub fn oauth_enabled(&self) -> bool {
+        self.oauth.is_some()
+    }
+
+    /// Handle one HTTP request, routing exact allowlisted OAuth/metadata paths
+    /// to [`OAuthServer`] and everything else to [`McpService`].
+    pub async fn handle<B>(&self, request: Request<B>) -> Response<BoxBody<Bytes, Infallible>>
+    where
+        B: HttpBody + Send + 'static,
+        B::Data: Send + 'static,
+        B::Error: std::fmt::Display,
+    {
+        if let Some(oauth) = &self.oauth {
+            if oauth.handles_path(request.uri().path()) {
+                return oauth.handle(request).await;
+            }
+        }
+        self.mcp.handle(request).await
+    }
+
+    /// Serve one replayed HTTP/1.1 connection.
+    pub async fn serve<S>(self: &Arc<Self>, stream: PrefixedStream<S>) -> io::Result<()>
+    where
+        S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+    {
+        let service = Arc::clone(self);
+        let connection = hyper::server::conn::http1::Builder::new()
+            .timer(hyper_util::rt::TokioTimer::new())
+            .header_read_timeout(Duration::from_secs(10))
+            .serve_connection(
+                hyper_util::rt::TokioIo::new(stream),
+                hyper::service::service_fn(move |request| {
+                    let service = Arc::clone(&service);
+                    async move { Ok::<_, Infallible>(service.handle(request).await) }
+                }),
+            );
+        connection.await.map_err(io::Error::other)
     }
 }
 

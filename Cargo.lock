@@ -2627,6 +2627,7 @@ dependencies = [
  "base64 0.21.7",
  "bytes",
  "futures-util",
+ "hmac 0.12.1",
  "http",
  "http-body",
  "http-body-util",
@@ -2639,6 +2640,7 @@ dependencies = [
  "nession-protocol",
  "nession-server",
  "rand 0.8.7",
+ "reqwest 0.12.28",
  "rmcp",
  "rustls 0.22.4",
  "rustls-pemfile",
@@ -2646,6 +2648,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "subtle",
  "tempfile",
  "thiserror 1.0.69",
  "tokio",
@@ -2655,7 +2658,9 @@ dependencies = [
  "tower-service",
  "tracing",
  "tracing-subscriber",
+ "url",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]
