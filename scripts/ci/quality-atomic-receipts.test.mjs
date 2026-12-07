@@ -3,8 +3,9 @@ import test from 'node:test';
 import { digest } from '../../gates/lib/impact.mjs';
 import { mergedQualityPreflight } from '../evidence/providers/ci-actions.mjs';
 import { readAttemptJobs } from '../evidence/reader.mjs';
-import { authenticatePolicy, observedAtomicGateJobs, readQualityAttemptJobs } from '../evidence/quality-attempt.mjs';
+import { authenticatePolicy, observedAtomicGateJobs, readQualityAttemptJobs, readQualifiedQualityAttemptJobs } from '../evidence/quality-attempt.mjs';
 import { automaticWorkflowReceipt } from '../evidence/quality-preflight.mjs';
+import { readProtectedPreflightReplay } from '../evidence/quality-preflight-replay.mjs';
 import { readLiveAttempt, readQualityJobInventory, verifyCompletedAttempt, verifyInlineEvidence, verifyLiveMatrix, verifyMatrix } from './quality-atomic-receipts.mjs';
 
 const id = text => text.repeat(40);
@@ -90,6 +91,20 @@ test('automatic workflow readback requires the sealed exact-source protected pre
   assert.equal(merged.relation.kind,'associated_pr_head');
   assert.equal(merged.subject.sha,expected.head);
   assert.deepEqual(merged.payload.executed_gate_ids,['alpha']);
+  const target=id('5');
+  const replayCompare='compare/'+target+'...'+control+'?per_page=1';
+  reads[replayCompare]={merge_base_commit:{sha:target}};
+  reads['pulls/'+pr.number]=pr;
+  const replay={repository:expected.repo,sha:target,get:reader.getJson,binding:{observation:{
+    prNumber:pr.number,head:expected.head,control,run:100,attempt:2,digest:digest(proof),
+  }}};
+  assert.deepEqual((await readProtectedPreflightReplay(replay,archive(proof))).executedIds,['alpha']);
+  replay.binding.observation.attempt=1;
+  await assert.rejects(readProtectedPreflightReplay(replay,archive(proof)));
+  replay.binding.observation.attempt=2;
+  reads[replayCompare].merge_base_commit.sha=id('6');
+  assert.equal(await readProtectedPreflightReplay(replay,archive(proof)),null);
+
   assert.equal(await mergedQualityPreflight({...query,target_sha:expected.head},reader,pr,archive(proof)),null);
   await assert.rejects(automaticWorkflowReceipt(expected,pr,read,archive({...proof,source:id('5')})));
   await assert.rejects(automaticWorkflowReceipt(expected,pr,read,archive({...proof,attempt:'1'})));
@@ -225,6 +240,69 @@ function sourceReads(f) {
   return {roots,read:(repo,resource) => resource.startsWith('compare/') ?
     {merge_base_commit:{sha:f.expected.policySha}} : roots.get(resource.split('/').at(-1))};
 }
+
+test('a missing Actions mapping is recoverable from the exact protected merge and sealed attempt', async () => {
+  const f=fixture();
+  const {roots,read:readObjects}=sourceReads(f);
+  const {repo,base,head,policySha}=f.expected;
+  const merge=id('4'), tip=id('5'), tree=id('6');
+  const route='actions/runs/100/attempts/2/jobs?per_page=100';
+  const repository={full_name:repo};
+  roots.set(base,roots.get(policySha));
+  const pr={number:26,state:'closed',created_at:'2026-12-01T11:55:00Z',merged_at:'2026-12-01T12:03:00Z',
+    merge_commit_sha:merge,head:{sha:head,ref:'fix/fixture',repo:repository},base:{sha:base,ref:'main',repo:repository}};
+  Object.assign(f.run,{status:'completed',conclusion:'success',head_repository:repository,
+    head_branch:pr.head.ref,created_at:'2026-12-01T11:59:00Z',pull_requests:[]});
+  f.jobs[0].steps.unshift({...f.jobs[0].steps[0],name:'Bind protected Quality policy ['+policySha+']'});
+  const artifact={id:45,name:'quality-impact-100-2',expired:false,size_in_bytes:12,
+    created_at:'2026-12-01T12:01:00Z',digest:'sha256:'+'b'.repeat(64),
+    workflow_run:{id:100,head_sha:head}};
+  const committed={sha:merge,tree:{sha:tree},parents:[{sha:base},{sha:head}]};
+  const reads={
+    [route]:{total_count:f.jobs.length,jobs:f.jobs},
+    ['pulls/'+pr.number]:pr,
+    ['commits/'+head+'/pulls?per_page=100']:[pr],
+    ['git/commits/'+merge]:committed,
+    ['git/commits/'+head]:{sha:head,tree:{sha:tree}},
+    'branches/main':{name:'main',protected:true,commit:{sha:tip}},
+    ['compare/'+base+'...'+head+'?per_page=1&page=2']:{merge_base_commit:{sha:base}},
+    ['compare/'+merge+'...'+tip+'?per_page=1&page=2']:{merge_base_commit:{sha:merge}},
+    'actions/runs/100/artifacts?per_page=100':{total_count:1,artifacts:[artifact]},
+  };
+  const prefix='/repos/'+repo+'/';
+  const request=async url=>{
+    assert.ok(url.startsWith(prefix));
+    const resource=url.slice(prefix.length);
+    return reads[resource]??readObjects(repo,resource);
+  };
+  const loadPlan=(a,filename)=>{
+    assert.equal(a.id,artifact.id);
+    assert.equal(filename,'quality-impact.json');
+    return f.report;
+  };
+  const observe=()=>readQualifiedQualityAttemptJobs(request,f.run,prefix+route,loadPlan);
+  const checked=await observe();
+  assert.equal(observedAtomicGateJobs(f.run,checked.jobs).verifierId,999);
+  await assert.rejects(readQualifiedQualityAttemptJobs(request,f.run,prefix+route,
+    ()=>({...f.report,base:tip})),/corrupt plan/);
+  artifact.name='quality-impact-100-1';
+  await assert.rejects(observe(),/missing\/duplicate artifact/);
+  artifact.name='quality-impact-100-2';
+  committed.tree.sha=tip;
+  await assert.rejects(observe(),/merge tree differs/);
+  committed.tree.sha=tree;
+  committed.parents[0].sha=policySha;
+  await assert.rejects(observe(),/parents differ/);
+  committed.parents[0].sha=base;
+  reads['branches/main'].protected=false;
+  await assert.rejects(observe(),/unprotected merged Quality target/);
+  reads['branches/main'].protected=true;
+  reads['commits/'+head+'/pulls?per_page=100'].push({...pr,number:27});
+  await assert.rejects(observe(),/duplicate exact merged PR association/);
+  reads['commits/'+head+'/pulls?per_page=100'].pop();
+  roots.get(id('b')).tree[0].mode='120000';
+  await assert.rejects(observe(),/special producer file/);
+});
 
 test('an unreviewed producer or symlink cannot authenticate planned execution', () => {
   const f = fixture();
