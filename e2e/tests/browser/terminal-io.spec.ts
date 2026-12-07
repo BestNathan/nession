@@ -1104,12 +1104,28 @@ test.describe('Mode-aware upper-panel clearance (#3492)', () => {
     test.skip(!process.env.CI, 'real stack available in CI only');
     test.setTimeout(120_000);
     const sessionName = `e2e-clearance-short-${testInfo.retry}-${Date.now()}`;
-    await page.setViewportSize({ width: 1280, height: 900 });
-    await createSession(page, sessionName);
-    await attachToSession(page, sessionName, 'Relay');
-    await waitForInteractiveShell(page);
+    // Keep the App experience through rotation. Switching from Web to App
+    // after attach replaces the terminal and starts a new Relay handshake.
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto('/?token=e2e-test-token&server_url=' + encodeURIComponent(E2E_SERVER_URL) + '&experience=app');
+    await waitForShell(page);
+    await page.getByTestId('app-home-browse-sessions').click();
+    await page.getByTestId('create-session').click();
+    const createPage = page.getByTestId('app-create-session-page');
+    await createPage.locator('#name').fill(sessionName);
+    await createPage.getByTestId('create-session-submit').click();
+    const attachSheet = page.getByTestId('app-attach-sheet');
+    await attachSheet.getByTestId('app-attach-settings-entry').click();
+    const attachSettings = page.getByTestId('app-attach-settings-page');
+    await attachSettings.getByTestId('attach-mode-relay').click();
+    await attachSettings.getByTestId('app-attach-settings-submit').click();
+    await attachSheet.getByTestId('app-attach-confirm').click();
+    await expect(attachSheet).toBeHidden();
+
     await page.setViewportSize({ width: 390, height: 480 });
-    await submitTerminalCommand(page, ptyProbeInstaller());
+    await waitForInteractiveShell(page);
+    await submitTerminalCommand(page, `${ptyProbeInstaller()} && printf 'PTY-PROBE %s\\n' INSTALLED`);
+    await expect.poll(() => readTerminalBuffer(page), { timeout: 15_000 }).toContain('PTY-PROBE INSTALLED');
     await startPtyProbe(page, 'altscreen');
     await expect.poll(async () => readBufferType(page), { timeout: 15_000 }).toBe('alternate');
 
@@ -1733,12 +1749,33 @@ test.describe('Terminal file references', () => {
     await openFileLinkShell(page, expect, runtime, 'e2e-4796-loss');
     await runFileLinkCommand(page, expect, 'cd src/deep');
     await printFileReference(page, expect, 'target.py:7:3');
-    armed = true;
-    await activateFileReference(page, 'target.py:7:3', {
-      expect,
-      experience: 'web',
-      recoverSourceLoss: true,
+    // Auto can replace the socket before the next Playwright poll. Observe
+    // the visible Workspace fallback before the click and pair it with the
+    // actual intercepted file read before allowing recovery.
+    const unavailable = await page.evaluateHandle(() => {
+      let shown = false;
+      const observer = new MutationObserver(() => {
+        const view = document.querySelector('[data-testid="workspace-capability-unavailable"]');
+        if (view?.querySelector('p')?.textContent === 'Files is not available here'
+          && view.checkVisibility()) {
+          shown = true;
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      return { wasShown: () => shown, disconnect: () => observer.disconnect() };
     });
+    armed = true;
+    try {
+      await activateFileReference(page, 'target.py:7:3', {
+        expect,
+        experience: 'web',
+        recoverSourceLoss: true,
+        observedInjectedSourceLoss: async () => dropped && await unavailable.evaluate((state) => state.wasShown()),
+      });
+    } finally {
+      await unavailable.evaluate((state) => state.disconnect());
+      await unavailable.dispose();
+    }
     await expect.poll(() => dropped, { timeout: 10_000 }).toBe(true);
     await expectFilesAt(page, expect, 'web');
     await expectFileEditorAt(page, expect, {
