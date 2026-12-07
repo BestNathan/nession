@@ -19,6 +19,34 @@ const STAGING_OR_POST = Object.freeze(['staging', 'post-merge']);
 // merge. The reader still authenticates the merge lineage and the original
 // producer, policy, plan and attempt before accepting these locators.
 export const HISTORICAL_QUALITY_PR_SOURCES = Object.freeze([
+  // Original attempt plan: GitHub Actions artifact 15850290609.
+  Object.freeze({
+    repo:'BestNathan/nession', target:'main', prNumber:4997, runId:47348758762, attempt:1,
+    head:'29d51615cbc33bda0828744b8534e535fa286154', base:'310f7db9c05bf4c92278e42c07271f9ce5c0286e',
+    policySha:'310f7db9c05bf4c92278e42c07271f9ce5c0286e',
+    digest:'f0bbf2e21b47b846c2f78cc6b7cce80c32b565241521b26ce0e7d69628aa4aa0',
+  }),
+  // Original attempt plan: GitHub Actions artifact 15862044263.
+  Object.freeze({
+    repo:'BestNathan/nession', target:'main', prNumber:4997, runId:47376932159, attempt:1,
+    head:'a42528847c9a1727a3e4a2354193828dd42a2194', base:'6542c7ba7aa154d8eabf5ccc04c397e6e2c595c8',
+    policySha:'6542c7ba7aa154d8eabf5ccc04c397e6e2c595c8',
+    digest:'192ecbe1841cd2e6a12fc661165c6c024815f6d167b336bf2a8baeb09af330bd',
+  }),
+  // Original attempt plan: GitHub Actions artifact 15905859508.
+  Object.freeze({
+    repo:'BestNathan/nession', target:'main', prNumber:4997, runId:47460530539, attempt:1,
+    head:'de9fc0181b317994eaf1d7bd11960584a6827056', base:'435928e1df2c205a91dc3f255f4606201e1c9397',
+    policySha:'435928e1df2c205a91dc3f255f4606201e1c9397',
+    digest:'32bcbd83d1f69572f08f53d944cd61bf742d8eb3786704f1873bcccb110c7e1f',
+  }),
+  // Original attempt plan: GitHub Actions artifact 16030991314.
+  Object.freeze({
+    repo:'BestNathan/nession', target:'staging', prNumber:5067, runId:47752433742, attempt:1,
+    head:'de937b2e8b0fa00c5e8e9f47273a51f582e56710', base:'d9cd65735f92af791b14a3eb3f0129437c4ac57a',
+    policySha:'595b11a1d01cb05e6591fb343f69f490b1bdb536',
+    digest:'f4552d41cc732dc5bb8dd7bfcedaf8cf0af965ef4382f796d9cb2bcd4275c9af',
+  }),
   // Original attempt plan: GitHub Actions artifact 16028513038.
   Object.freeze({
     repo:'BestNathan/nession', target:'staging', prNumber:5049, runId:47747844046, attempt:1,
