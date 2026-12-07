@@ -97,16 +97,22 @@ export async function automaticWorkflowReceipt(expected,pr,read,readArtifact=rea
 
 // The Acceptance reader only admits the same exact workflow objects that the
 // in-run verifier accepts through independent protected qualification.
-export function approveAutomaticallyQualifiedWorkflow(run,read,readArtifact) {
+export function approveAutomaticallyQualifiedWorkflow(run,read,readArtifact,readMergedPr) {
   let qualification;
   return async ({head,approved,actual,source}) => {
     if (run.event!=='pull_request') return false;
     qualification ??= (async()=>{
-      const mapping=only(run.pull_requests.filter(item=>item.head?.sha===head),'workflow producer PR identity');
-      const pr=await read('pulls/'+mapping.number);
-      assert.equal(pr.number,mapping.number);
+      let pr;
+      if (run.pull_requests.length) {
+        const mapping=only(run.pull_requests.filter(item=>item.head?.sha===head),'workflow producer PR identity');
+        pr=await read('pulls/'+mapping.number);
+        assert.equal(pr.number,mapping.number);
+        assert.equal(pr.base.sha,mapping.base.sha);
+      } else {
+        pr=await readMergedPr?.();
+        if (!pr) return null;
+      }
       assert.equal(pr.head.sha,head);
-      assert.equal(pr.base.sha,mapping.base.sha);
       const repo=run.repository.full_name;
       const prefix='/repos/'+repo+'/';
       const change=await inspectQualityWorkflowPr(pr,route=>{

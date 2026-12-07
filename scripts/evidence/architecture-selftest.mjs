@@ -388,8 +388,8 @@ assert.equal(stats.baseline_inventory_rows, 19);
   assert.throws(()=>verifyHistoricalSource({...pin,base:SHA}, REPO, pr, run, merge));
 }
 const qualityHistory = COLLECTOR_MIGRATION_LEDGER.filter(row =>
-  ['quality-attempt-history', 'quality-activation-health'].includes(row.id));
-assert.equal(qualityHistory.length, 2);
+  ['quality-attempt-history', 'quality-activation-health', 'protected-quality-preflight-replay'].includes(row.id));
+assert.equal(qualityHistory.length, 3);
 assert.equal(stats.ledger_rows, 19 - 1 + stats.expanded_historical_issue_rows + qualityHistory.length + 1);
 assert.equal(stats.expanded_historical_issue_rows, 50);
 assert.deepEqual(stats.grouped_issue_rows, []);

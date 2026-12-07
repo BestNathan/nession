@@ -140,6 +140,17 @@ function issueBinding(spec) {
 
 export const SOURCE_BINDINGS = Object.freeze([
   issueBinding({
+    id: 'protected-quality-preflight-5101', family: 'ci.actions', provider: 'ci.actions',
+    owner: 'scripts/evidence/quality-preflight-replay.mjs', stages: POST, issues: [5101],
+    codec: 'protected-quality-preflight', field: 'verified_protected_quality_preflight',
+    anchor_sha: '275b09d0462a5778d088c46f1f18ace5b6d385f1',
+    observation: {
+      prNumber: 5098, head: '60f274b228c3e1fd65c402c9874c8e9439354e84',
+      control: 'ee4b4bb416aaef3569ca58620975ed62af07f37e', run: 47897744591, attempt: 1,
+      digest: 'a4f9f9bd514571aa9cc6f30dd068245ab2d7fa56c268f8b93125d118cddf0a63',
+    },
+  }),
+  issueBinding({
     id: 'cloudflare-staging-plan-4868', family: 'ci.actions', provider: 'ci.actions',
     owner: 'scripts/evidence/workflow-job.mjs', stages: POST, issues: [4868],
     codec: 'workflow-job', field: 'verified_cloudflare_staging_plan_job',
