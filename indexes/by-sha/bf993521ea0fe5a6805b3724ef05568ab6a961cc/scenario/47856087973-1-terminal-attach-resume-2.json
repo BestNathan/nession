@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 47856087973,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "feat/5095-standalone-mcp-oauth",
+    "target_sha": "bf993521ea0fe5a6805b3724ef05568ab6a961cc",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/47856087973",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "61349dd6b94dd670cf8b68582d1bffec6436a4b5b839b21f401fc736b5b6f72d"
+  },
+  "record": "runs/2026-12-07/47856087973-1/scenario/terminal-attach-resume-2.json",
+  "execution_id": "41493756440fd2e8723e62b426fcd84f015954eff6eec4182e299c98f2867085"
+}
