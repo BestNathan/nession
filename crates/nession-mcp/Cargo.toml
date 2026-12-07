@@ -53,6 +53,14 @@ nession-client = { path = "../nession-client", optional = true }
 nession-protocol = { path = "../nession-protocol", features = ["schema"] }
 # Canonical owner-contract fingerprints (#4825).
 sha2.workspace = true
+# Embedded OAuth JWT signing/verification, constant-time checks, CSPRNG, URL parsing and SSRF-safe CIMD fetch (#5095).
+hmac = "0.12"
+subtle = "2.6"
+zeroize = "1.9"
+rand.workspace = true
+url.workspace = true
+futures-util.workspace = true
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "stream"] }
 
 # `#3264`: the official MCP Rust SDK owns the Streamable HTTP protocol and
 # transport grammar the endpoint must speak. Nession still owns the flat

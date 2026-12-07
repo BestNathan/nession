@@ -26,8 +26,7 @@ use tokio_rustls::TlsAcceptor;
 use tracing::{error, info, warn};
 
 use nession_mcp::http::{self, Sniffed};
-use nession_mcp::service::McpService;
-use nession_mcp::standalone::StandaloneConfig;
+use nession_mcp::standalone::{StandaloneConfig, StandaloneHttpService};
 
 const CONFIG_ENV: &str = "NESSION_MCP_CONFIG";
 const DEFAULT_CONFIG: &str = "mcp.toml";
@@ -37,7 +36,7 @@ async fn main() -> anyhow::Result<()> {
     init_logging();
     let path = config_path();
     let config = StandaloneConfig::load(&path)?;
-    let service = config.build_service().await?;
+    let service = config.build_http_service().await?;
     let tls = match config.tls_material()? {
         Some((cert, key)) => Some(build_tls_acceptor(&cert, &key)?),
         None => None,
@@ -55,6 +54,7 @@ async fn main() -> anyhow::Result<()> {
     info!(
         address = %local,
         path = service.path(),
+        oauth = service.oauth_enabled(),
         tls = tls.is_some(),
         "nession-mcp listening"
     );
@@ -103,7 +103,7 @@ fn config_path() -> PathBuf {
 async fn run(
     listener: TcpListener,
     tls: Option<TlsAcceptor>,
-    service: Arc<McpService>,
+    service: Arc<StandaloneHttpService>,
 ) -> anyhow::Result<()> {
     // Arm SIGINT/SIGTERM once for the listener lifetime. Reconstructing the
     // signal future after every accept/completion drops its subscription and
@@ -148,7 +148,7 @@ async fn run(
 async fn handle_connection(
     stream: tokio::net::TcpStream,
     tls: Option<TlsAcceptor>,
-    service: Arc<McpService>,
+    service: Arc<StandaloneHttpService>,
 ) -> anyhow::Result<()> {
     let io = match tls {
         Some(acceptor) => Io::Tls(Box::new(acceptor.accept(stream).await?)),

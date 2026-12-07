@@ -4,6 +4,7 @@
 //! `rust-test-integration` Gate (`cargo test --workspace --test integration`)
 //! owns these tests, alongside every other crate's real-stack suite.
 
+mod oauth;
 mod protocol;
 mod skills;
 mod standalone;

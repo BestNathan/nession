@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 19,
-    "entries": 2088,
-    "references": 1207,
+    "entries": 2089,
+    "references": 1209,
     "unresolved": 0
   },
   "crates": [
@@ -2056,7 +2056,7 @@
       "file": "crates/nession-mcp/src/service.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 990
+      "line": 1003
     },
     {
       "file": "crates/nession-mcp/src/skill_assets.rs",
@@ -2074,7 +2074,7 @@
       "file": "crates/nession-mcp/src/standalone.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 617
+      "line": 840
     },
     {
       "file": "crates/nession-mcp/src/tool.rs",
@@ -2210,6 +2210,12 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/main.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 1
+    },
+    {
+      "file": "crates/nession-mcp/tests/integration/oauth.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
       "line": 1
@@ -15246,6 +15252,24 @@
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "let mut command = Command::new(real_git());",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-mcp/tests/integration/oauth.rs",
+      "line": 293,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "listen_address = \"127.0.0.1:9090\"",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/tests/integration/oauth.rs",
+      "line": 903,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "handles.push(tokio::spawn(",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
