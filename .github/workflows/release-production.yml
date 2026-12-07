@@ -91,6 +91,16 @@ jobs:
             echo 'version_changed=false' >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Reject incomplete or unauthorized plugin retry requests
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          (inputs.plugin_version != '' || inputs.plugin_source != '') &&
+          (github.repository != 'BestNathan/nession' || github.actor != 'BestNathan' ||
+           inputs.plugin_version == '' || inputs.plugin_source == '')
+        run: |
+          echo "::error::Plugin distribution retry requires the repository owner, a version and the full source SHA"
+          exit 1
+
       - name: Detect existing production version drift
         id: repair
         if: steps.check.outputs.version_changed == 'false' && inputs.plugin_version == '' && inputs.plugin_source == ''
@@ -976,10 +986,12 @@ jobs:
     needs: [version-check, create-release]
     if: >-
       !cancelled() && github.repository == 'BestNathan/nession' &&
-      github.ref == 'refs/heads/main' &&
+      github.ref == 'refs/heads/main' && needs.version-check.result == 'success' &&
       (
-        needs.create-release.result == 'success' ||
+        (github.event_name == 'push' && needs.version-check.outputs.version_changed == 'true' &&
+         needs.create-release.result == 'success') ||
         (github.event_name == 'workflow_dispatch' && github.actor == 'BestNathan' &&
+         needs.create-release.result == 'skipped' &&
          inputs.plugin_version != '' && inputs.plugin_source != '')
       )
     runs-on: ubuntu-24.04
@@ -1025,6 +1037,16 @@ jobs:
           export GIT_CONFIG_VALUE_0
           echo "::add-mask::$GIT_CONFIG_VALUE_0"
           python3 -B scripts/agent-plugins/release.py distribute "$SOURCE" "$VERSION"
+
+      - name: Record unsuccessful plugin distribution
+        if: failure()
+        run: |
+          cat >> "$GITHUB_STEP_SUMMARY" <<'EOF'
+          ## Agent Plugin Git distribution
+          Distribution verification failed. Inspect the failed step before retrying.
+          Rerun the failed job, or have the repository owner dispatch Release / Production
+          on Main with both `plugin_version` and the exact published `plugin_source` SHA.
+          EOF
 
   # Mirror published multi-arch GHCR images to ACR, without rebuilding.
   # This job is independent of GitOps deployment and GitHub Release; an ACR
