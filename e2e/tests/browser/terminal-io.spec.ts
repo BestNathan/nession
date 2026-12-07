@@ -1749,12 +1749,33 @@ test.describe('Terminal file references', () => {
     await openFileLinkShell(page, expect, runtime, 'e2e-4796-loss');
     await runFileLinkCommand(page, expect, 'cd src/deep');
     await printFileReference(page, expect, 'target.py:7:3');
-    armed = true;
-    await activateFileReference(page, 'target.py:7:3', {
-      expect,
-      experience: 'web',
-      recoverSourceLoss: true,
+    // Auto can replace the socket before the next Playwright poll. Observe
+    // the visible Workspace fallback before the click and pair it with the
+    // actual intercepted file read before allowing recovery.
+    const unavailable = await page.evaluateHandle(() => {
+      let shown = false;
+      const observer = new MutationObserver(() => {
+        const view = document.querySelector('[data-testid="workspace-capability-unavailable"]');
+        if (view?.querySelector('p')?.textContent === 'Files is not available here'
+          && view.checkVisibility()) {
+          shown = true;
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      return { wasShown: () => shown, disconnect: () => observer.disconnect() };
     });
+    armed = true;
+    try {
+      await activateFileReference(page, 'target.py:7:3', {
+        expect,
+        experience: 'web',
+        recoverSourceLoss: true,
+        observedInjectedSourceLoss: async () => dropped && await unavailable.evaluate((state) => state.wasShown()),
+      });
+    } finally {
+      await unavailable.evaluate((state) => state.disconnect());
+      await unavailable.dispose();
+    }
     await expect.poll(() => dropped, { timeout: 10_000 }).toBe(true);
     await expectFilesAt(page, expect, 'web');
     await expectFileEditorAt(page, expect, {

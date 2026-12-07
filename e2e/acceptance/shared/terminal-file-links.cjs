@@ -367,11 +367,11 @@ async function filesHandoffState(page, experience) {
 
 /**
  * Wait for the handoff a positive activation can settle as: the visible editor
- * or a visible failure. `pending` is deliberately a failure here — neither a
- * resolved reference nor an observed source loss — and must not be mistaken
- * for something to retry.
+ * or a visible failure. A deliberately injected loss can also establish
+ * that Workspace briefly showed its unavailable view. Pending alone never
+ * qualifies for a retry.
  */
-async function waitForFilesHandoff(page, expect, experience, timeoutMs) {
+async function waitForFilesHandoff(page, expect, experience, timeoutMs, observedInjectedSourceLoss) {
   let outcome = 'pending';
   let reason = null;
   await expect.poll(async () => {
@@ -381,6 +381,8 @@ async function waitForFilesHandoff(page, expect, experience, timeoutMs) {
       outcome = 'editor';
     } else if (state.error) {
       outcome = 'error';
+    } else if (await observedInjectedSourceLoss?.()) {
+      outcome = 'source-loss';
     } else {
       outcome = 'pending';
     }
@@ -404,9 +406,11 @@ async function waitForFilesHandoff(page, expect, experience, timeoutMs) {
 async function recoverTransientSourceLoss(page, expect, needle, options) {
   const experience = options.experience ?? 'web';
   const surfaceTimeoutMs = options.surfaceTimeoutMs ?? 5_000;
-  const first = await waitForFilesHandoff(page, expect, experience, surfaceTimeoutMs);
+  const first = await waitForFilesHandoff(
+    page, expect, experience, surfaceTimeoutMs, options.observedInjectedSourceLoss,
+  );
   if (first.outcome === 'editor') return false;
-  if (!isTransientSourceLoss(first.reason)) {
+  if (first.outcome === 'error' && !isTransientSourceLoss(first.reason)) {
     throw new Error('file reference failed for a non-transport reason: ' + first.reason);
   }
 
