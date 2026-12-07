@@ -323,7 +323,7 @@ export async function collectAuthenticatedProjectionReceipts(repo,run,record,pla
        ingest.run_attempt!==verified.ingest_attempt||
        ingest.repository?.full_name!==repo||
        ingest.path?.replace(/@refs\/heads\/main$/,'')!=='.github/workflows/e2e-test-ingest.yml'||
-       ingest.name!=='E2E / Test Ingest'||ingest.event!=='workflow_run'||
+       (ingest.name!=='E2E / Test Ingest'&&!replay)||ingest.event!=='workflow_run'||
        ingest.head_branch!=='main'||ingest.status!=='completed'||
        String(ingest.created_at??'')<String(run.created_at??''))
       throw Error('projection receipt issued by unrelated or untrusted ingest');
@@ -1183,17 +1183,19 @@ async function selfTest() {
   assert.equal(historyReceipts[0].outcome,'applied');
   assert.equal(historyReceipts[0].rows[0].result,'Fail');
   const ownerReplay={...fixtureIngest,
+    name:'E2E / Test Ingest via E2E / Test Replay Request 75/1',workflow_id:381923366,
     display_title:'E2E / Test Ingest via E2E / Test Replay Request 75/1',head_sha:proofSha,
     head_repository:{full_name:REPO}};
   const readWithIngest=ingest=>async url=>url.endsWith('/actions/runs/800')?ingest:projectionGet(url);
   assert.deepEqual(await collectAuthenticatedProjectionReceipts(REPO,
     fixtureSource,inputRecord,inputPlan,readWithIngest(ownerReplay)),historyReceipts);
-  for(const mutation of [{display_title:'E2E / Test Ingest via E2E / Test Replay Request 75/2'},
+  for(const mutation of [{name:'E2E / Test Ingest via E2E / Test Replay Request 75/2',
+    display_title:'E2E / Test Ingest via E2E / Test Replay Request 75/2'},
     {head_branch:'staging'},{event:'workflow_dispatch'},
-    {head_repository:{full_name:'foreign/repo'}}]) {
+    {workflow_id:381923367},{name:'unrelated run'},{head_repository:{full_name:'foreign/repo'}}]) {
     await assert.rejects(()=>collectAuthenticatedProjectionReceipts(REPO,
       fixtureSource,inputRecord,inputPlan,readWithIngest({...ownerReplay,...mutation})),
-      /unrelated or untrusted ingest|Expected values/);
+      /unrelated or untrusted ingest|Expected values|unexpected E2E replay/);
   }
   assert.deepEqual(await collectAuthenticatedProjectionReceipts(REPO,
     fixtureSource,inputRecord,inputPlan,async url=>url.endsWith('/actions/runs/800')

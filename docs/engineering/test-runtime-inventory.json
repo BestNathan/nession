@@ -21478,7 +21478,7 @@
     },
     {
       "file": "scripts/run-store-receipt-live-selftest.mjs",
-      "line": 105,
+      "line": 106,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",

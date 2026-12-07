@@ -39,9 +39,9 @@ function writerFor(run){
   numeric(run.id,'ingester run ID');
   numeric(run.run_attempt,'ingester attempt');
   const key=sourcePath(run),definition=WRITERS[key];
-  if(!definition||definition.name!==run.name)
-    fail('unclassified ingester workflow identity/path');
   const replay=trustedIssueE2EReplaySource(run);
+  if(!definition||(definition.name!==run.name&&!replay))
+    fail('unclassified ingester workflow identity/path');
   if(!['workflow_run','schedule'].includes(run.event))
     fail('unsupported privileged ingester event');
   return {workflow:key,...definition,replay};

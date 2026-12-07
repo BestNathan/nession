@@ -134,7 +134,7 @@ jobs:
            (github.event.workflow_run.conclusion == 'success' ||
             github.event.workflow_run.conclusion == 'failure')) ||
           (github.event_name == 'workflow_run' && github.ref == 'refs/heads/main' &&
-           github.event.workflow_run.name == 'E2E / Test Replay Request' &&
+           github.event.workflow_run.path == '.github/workflows/e2e-test-replay-request.yml' &&
            github.event.workflow_run.event == 'workflow_dispatch' &&
            github.event.workflow_run.conclusion == 'success') }}
     runs-on: ubuntu-24.04

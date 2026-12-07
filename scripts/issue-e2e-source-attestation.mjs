@@ -39,7 +39,6 @@ export function resolveSourceTrigger(event,read) {
     assert.equal(request[field],wake[field],'replay wake Run identity mismatch: '+field);
   assert.equal(request.repository?.full_name,REPO);
   assert.equal(request.head_repository?.full_name,REPO);
-  assert.equal(request.name,REPLAY_REQUEST);
   assert.equal(request.path?.replace(/@refs\/heads\/main$/,''),REPLAY_WORKFLOW);
   assert.equal(request.event,'workflow_dispatch');
   assert.equal(request.run_attempt,1);
@@ -52,6 +51,8 @@ export function resolveSourceTrigger(event,read) {
   const workflow=read('actions/workflows/'+request.workflow_id);
   assert.equal(workflow.id,request.workflow_id);
   assert.equal(workflow.path,REPLAY_WORKFLOW);
+  assert.equal(workflow.name,REPLAY_REQUEST);
+  assert.ok(request.name===workflow.name||request.name===request.display_title,'unexpected replay Run name');
   const jobs=read('actions/runs/'+id+'/attempts/'+attempt+'/jobs?per_page=100');
   assert.equal(jobs.total_count,1);
   assert.equal(jobs.jobs?.length,1);
@@ -248,12 +249,12 @@ function selfTest(){
   const artifact={id:1,name:'issue-e2e-verification',expired:false,digest:'sha256:'+'d'.repeat(64)};
   assert.equal(verifySource(event,run,pr,plan,results,artifact).workflow_verified,true);
   const request={...run,id:65,workflow_id:12,head_branch:'main',status:'completed',conclusion:'success',
-    name:REPLAY_REQUEST,path:REPLAY_WORKFLOW,event:'workflow_dispatch',
+    name:'E2E / Test Replay Request 77/1',path:REPLAY_WORKFLOW,event:'workflow_dispatch',
     display_title:'E2E / Test Replay Request 77/1',actor:{login:'BestNathan'},triggering_actor:{login:'BestNathan'}};
   const replayEvent={repository:event.repository,action:'completed',workflow_run:request};
   const readRequest=resource=>new Map([
     ['actions/runs/65/attempts/1',request],
-    ['actions/workflows/12',{id:12,path:REPLAY_WORKFLOW}],
+    ['actions/workflows/12',{id:12,path:REPLAY_WORKFLOW,name:REPLAY_REQUEST}],
     ['actions/runs/65/attempts/1/jobs?per_page=100',{total_count:1,jobs:[{
       name:'request',run_id:65,run_attempt:1,head_sha:sha,status:'completed',conclusion:'success',
       steps:[{name:'Validate original E2E Run Attempt locator',conclusion:'success'}]}]}],
@@ -266,6 +267,7 @@ function selfTest(){
   assert.throws(()=>resolveSourceTrigger(replayEvent,overrideRequest({triggering_actor:{login:'other'}})),/repository owner/);
   assert.throws(()=>resolveSourceTrigger(replayEvent,overrideRequest({head_branch:'staging'})),/wake Run identity mismatch/);
   assert.throws(()=>resolveSourceTrigger(replayEvent,overrideRequest({path:'.github/workflows/unrelated.yml'})));
+  assert.throws(()=>resolveSourceTrigger(replayEvent,overrideRequest({name:'unrelated run name'})),/unexpected replay Run name/);
   // Source and Ingest must use the SAME GitHub-authenticated target tip,
   // even when the PR's merge-base is an unrelated older commit. Stale targets
   // and artifact-selected arbitrary bases are always denied.
