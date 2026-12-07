@@ -98,7 +98,9 @@ class ProductPackages(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/release-production.yml").read_text()
         job = re.search(r"(?ms)^  distribute-agent-plugins:\n(.*?)(?=^  # Mirror)", workflow)[1]
         self.assertIn("    needs: [version-check, create-release]\n", job)
-        self.assertIn("    environment: agent-plugin-publish\n", job)
+        self.assertNotRegex(job, r"(?m)^    environment:")
+        self.assertIn("          owner: BestNathan\n          repositories: nession\n"
+                      "          permission-contents: write\n", job)
         self.assertIn("      contents: read\n", job)
         self.assertIn("          persist-credentials: false\n", job)
         ordered = [job.index(step) for step in (

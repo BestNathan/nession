@@ -998,7 +998,6 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
-    environment: agent-plugin-publish
     env:
       GH_TOKEN: ${{ github.token }}
       VERSION: ${{ inputs.plugin_version || needs.version-check.outputs.rust_version }}

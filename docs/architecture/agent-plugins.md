@@ -10,16 +10,16 @@ The Production release candidate supplies the source commit and workspace versio
 
 The public Release remains the authority for Git distribution. After `create-release` succeeds, `distribute-agent-plugins` becomes eligible immediately in the same Production run. The distribution job verifies the Release assets with a read-only credential, projects the matching ZIP trees into the `plugins` orphan branch and atomically pushes the branch and its immutable `plugins/v<VERSION>` tag. Readback verifies both refs and the tree. Checkout of a prior tag gives that version's package paths without changes to the stable branch. Rerun a failed distribution job against the same published Release. The repository owner can also dispatch Release / Production on Main with both `plugin_version` and the full `plugin_source` SHA. This recovery path reads the public Release and requires its exact source tag on Main history. The job summary records the verified Release and distribution identities. Core GitOps rollout and ACR replication retain their own job results.
 
-Automatic distribution uses the Main-only `agent-plugin-publish` Environment without a per-run reviewer or timer. Before removing the previous reviewer rule, audit every Main consumer and verify that the plugin job's Publisher credential is scoped to this Environment. If the Environment lacks that credential, keep the reviewer in place until the scope is repaired. Capture sanitized Environment and ruleset readback before and after migration. The workflow uses the repository's existing Publisher App to mint a short-lived token with Contents write for Nession. Only the branch and tag writer rulesets grant this App an exception. The separate branch history and immutable tag rulesets apply to every writer.
+The distribution job runs without a dedicated GitHub Environment. Its admission requires the Nession repository and trusted Main, with either a qualifying push or an exact-Release retry dispatched by the repository owner. The job verifies the Release and approved policy with its read-only token, then uses the existing repository Publisher App credential to mint a short-lived token with Contents write scoped to Nession. Only the branch and tag writer rulesets grant the App an exception. The branch history and immutable tag rulesets apply to every writer. Production GitOps approval remains with the production Environment.
 
-After configuring the rulesets, an administrator runs the policy verifier from trusted source and saves its output as the `PLUGIN_RULESET_POLICY_DIGEST` environment variable.
+An administrator re-attests the policy when the ruleset revision changes and stores the verified digest in the repository Actions variable `PLUGIN_RULESET_POLICY_DIGEST`. The workflow reads the existing repository Actions variable `PUBLISHER_APP_ID` for the App identity.
 
 ```bash
 GH_TOKEN="$(gh auth token)" PUBLISHER_APP_ID="$(gh variable get PUBLISHER_APP_ID)" \
   python3 -B scripts/agent-plugins/publisher_policy.py attest
 ```
 
-The command checks the live exception lists with the administrator's credential. Before minting the writer token, Actions uses its own read-only token to verify the live rules and their exact approved revision. A ruleset revision change requires a fresh administrator audit and an updated Environment variable. Review the effective protection and independent Git and Release receipts during first release qualification.
+The command checks the live exception lists with the administrator's credential. Before minting the writer token, Actions uses its own read-only token to verify the live rules and their exact approved revision. Review the effective protection and independent Git and Release receipts during the next normal release.
 
 ## Component-owned runtime plugins
 
