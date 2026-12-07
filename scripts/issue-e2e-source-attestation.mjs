@@ -1,5 +1,6 @@
 // Authenticated GitHub workflow_run boundary for Issue E2E evidence.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { buildGitPlan } from './issue-e2e-plan.mjs';
@@ -7,25 +8,142 @@ import {isNativeConvergencePr,convergenceE2ESelection,isNativePromotionPr,promot
 import { summarize } from '../e2e/runner/selected-report.mjs';
 import { projectIssueE2E } from './issue-e2e-project.mjs';
 import { parseIssueE2E } from './issue-e2e-contract.mjs';
+import { parseIssueE2EReplayRequestTitle } from './issue-e2e-projection-receipt.mjs';
+import { hasExactMergeBase } from './evidence/quality-attempt.mjs';
 
+const REPO='BestNathan/nession';
+const REPLAY_REQUEST='E2E / Test Replay Request';
+const REPLAY_WORKFLOW='.github/workflows/e2e-test-replay-request.yml';
 const SHA=/^[a-f0-9]{40}$/;
 const positive=n=>Number.isSafeInteger(n)&&n>0;
-export function verifySource(event,run,pr,plan,results,artifact) {
-  const repo='BestNathan/nession';
-  assert.equal(event?.repository?.full_name,repo);
-  assert.equal(event?.workflow_run?.id,run.id);
-  assert.equal(event?.workflow_run?.run_attempt,run.run_attempt);
-  assert.equal(run.repository?.full_name,repo);
-  assert.equal(run.head_repository?.full_name,repo);
+
+function sourceIdentity(event) {
+  assert.equal(event?.repository?.full_name,REPO);
+  const {id,run_attempt:attempt}=event.workflow_run??{};
+  assert.ok(positive(id)&&positive(attempt),'invalid workflow_run identity');
+  return {id,attempt};
+}
+
+export function resolveSourceTrigger(event,read) {
+  const wake=event.workflow_run;
+  const {id,attempt}=sourceIdentity(event);
+  assert.equal(event.action,'completed');
+  if(wake.event==='pull_request') return {id,attempt,replay:false};
+
+  assert.equal(wake.event,'workflow_dispatch');
+  assert.equal(attempt,1,'replay request must be its original attempt');
+  assert.equal(wake.repository?.full_name,REPO);
+  assert.equal(wake.head_repository?.full_name,REPO);
+  const request=read('actions/runs/'+id+'/attempts/'+attempt);
+  for(const field of ['id','run_attempt','workflow_id','head_sha','head_branch','display_title'])
+    assert.equal(request[field],wake[field],'replay wake Run identity mismatch: '+field);
+  assert.equal(request.repository?.full_name,REPO);
+  assert.equal(request.head_repository?.full_name,REPO);
+  assert.equal(request.name,REPLAY_REQUEST);
+  assert.equal(request.path?.replace(/@refs\/heads\/main$/,''),REPLAY_WORKFLOW);
+  assert.equal(request.event,'workflow_dispatch');
+  assert.equal(request.run_attempt,1);
+  assert.equal(request.status,'completed');
+  assert.equal(request.conclusion,'success');
+  assert.equal(request.head_branch,'main');
+  assert.equal(request.actor?.login,'BestNathan','historical replay requires repository owner');
+  assert.equal(request.triggering_actor?.login,'BestNathan','historical replay requires repository owner');
+  assert.ok(positive(request.workflow_id));
+  const workflow=read('actions/workflows/'+request.workflow_id);
+  assert.equal(workflow.id,request.workflow_id);
+  assert.equal(workflow.path,REPLAY_WORKFLOW);
+  const jobs=read('actions/runs/'+id+'/attempts/'+attempt+'/jobs?per_page=100');
+  assert.equal(jobs.total_count,1);
+  assert.equal(jobs.jobs?.length,1);
+  const [job]=jobs.jobs;
+  assert.ok(job.name==='request'&&job.run_id===id&&job.run_attempt===attempt&&job.head_sha===request.head_sha&&
+    job.status==='completed'&&job.conclusion==='success'&&job.steps?.some(step=>
+      step.name==='Validate original E2E Run Attempt locator'&&step.conclusion==='success'),
+    'replay request has no exact successful locator job');
+  const branch=read('branches/main');
+  assert.equal(branch.name,'main');
+  assert.equal(branch.protected,true,'historical replay main ref is unprotected');
+  assert.match(request.head_sha,SHA);
+  assert.match(branch.commit.sha,SHA);
+  assert.ok(request.head_sha===branch.commit.sha||hasExactMergeBase(read,request.head_sha,branch.commit.sha),
+    'replay request is outside protected main');
+  const source=parseIssueE2EReplayRequestTitle(request.display_title);
+  assert.ok(source,'invalid historical source Run/Attempt');
+  return {...source,replay:true};
+}
+
+function verifyRun(run) {
+  assert.equal(run.repository?.full_name,REPO);
+  assert.equal(run.head_repository?.full_name,REPO);
   assert.equal(run.path,'.github/workflows/e2e-tests.yml');
   assert.equal(run.event,'pull_request');
   assert.equal(run.status,'completed');
   assert.ok(['success','failure'].includes(run.conclusion));
   assert.ok(positive(run.id)&&positive(run.run_attempt)&&positive(run.workflow_id));
   assert.match(run.head_sha,SHA);
-  assert.equal(pr.base.repo.full_name,repo);
-  assert.equal(pr.head.repo.full_name,repo);
+}
+
+function verifySourcePullIdentity(pr,run) {
+  assert.equal(pr.base.repo.full_name,REPO);
+  assert.equal(pr.head.repo.full_name,REPO);
   assert.equal(pr.head.sha,run.head_sha,'stale PR head');
+}
+
+export function resolveSourcePull(run,read,{replay=false}={}) {
+  verifyRun(run);
+  assert.ok(Array.isArray(run.pull_requests),'invalid source PR mappings');
+  assert.ok(run.pull_requests.length<=1,'ambiguous source PR mappings');
+  if(run.pull_requests.length&&!replay) {
+    const [{number}]=run.pull_requests;
+    assert.ok(positive(number),'invalid source PR mapping');
+    const pr=read('pulls/'+number);
+    assert.equal(pr.number,number);
+    verifySourcePullIdentity(pr,run);
+    return pr;
+  }
+  // GitHub clears Run associations after merge. Only recover the exact same-repo
+  // merged PR from GitHub's commit association and the protected merge graph.
+  const associated=read('commits/'+run.head_sha+'/pulls?per_page=100');
+  assert.ok(Array.isArray(associated)&&associated.length<100,'incomplete source commit PR mappings');
+  const candidates=associated.filter(pr=>pr.state==='closed'&&pr.merged_at&&
+    pr.head?.sha===run.head_sha&&pr.head.repo?.full_name===REPO&&pr.base?.repo?.full_name===REPO);
+  assert.ok(candidates.length===1,'missing or ambiguous merged source PR');
+  const [candidate]=candidates;
+  assert.ok(positive(candidate.number));
+  if(run.pull_requests.length) assert.equal(run.pull_requests[0].number,candidate.number);
+  const pr=read('pulls/'+candidate.number);
+  assert.equal(pr.number,candidate.number);
+  verifySourcePullIdentity(pr,run);
+  assert.equal(pr.head.ref,run.head_branch,'source PR head branch differs');
+  assert.equal(pr.base.sha,candidate.base.sha,'source PR base differs');
+  assert.equal(pr.base.ref,candidate.base.ref,'source PR target differs');
+  assert.ok(['main','staging'].includes(pr.base.ref),'invalid source PR target');
+  assert.equal(pr.state,'closed');
+  assert.equal(pr.merged_at,candidate.merged_at);
+  assert.equal(pr.merge_commit_sha,candidate.merge_commit_sha);
+  const started=Date.parse(run.created_at);
+  assert.ok(Date.parse(pr.created_at)<=started&&started<=Date.parse(pr.merged_at),
+    'source E2E Run is outside the PR lifetime');
+  for(const revision of [pr.base.sha,pr.merge_commit_sha]) assert.match(revision,SHA);
+  const merge=read('git/commits/'+pr.merge_commit_sha);
+  assert.equal(merge.sha,pr.merge_commit_sha);
+  assert.deepEqual(merge.parents.map(parent=>parent.sha),[pr.base.sha,run.head_sha],
+    'historical source PR merge parents differ');
+  const branch=read('branches/'+pr.base.ref);
+  assert.equal(branch.name,pr.base.ref);
+  assert.equal(branch.protected,true,'historical source PR target is unprotected');
+  assert.match(branch.commit.sha,SHA);
+  assert.ok(merge.sha===branch.commit.sha||hasExactMergeBase(read,merge.sha,branch.commit.sha),
+    'historical source PR merge is outside the protected target');
+  return pr;
+}
+
+export function verifySource(event,run,pr,plan,results,artifact) {
+  const {id,attempt}=sourceIdentity(event);
+  assert.equal(run.id,id);
+  assert.equal(run.run_attempt,attempt);
+  verifyRun(run);
+  verifySourcePullIdentity(pr,run);
   assert.equal(pr.number,plan.pr_number);
   assert.equal(plan.target_sha,run.head_sha);
   // The independent source-tree plan checker recomputes the git merge-base;
@@ -129,6 +247,25 @@ function selfTest(){
   const results={target_sha:sha,plan_digest:plan.plan_digest,run_id:77,run_attempt:1,results:[]};
   const artifact={id:1,name:'issue-e2e-verification',expired:false,digest:'sha256:'+'d'.repeat(64)};
   assert.equal(verifySource(event,run,pr,plan,results,artifact).workflow_verified,true);
+  const request={...run,id:65,workflow_id:12,head_branch:'main',status:'completed',conclusion:'success',
+    name:REPLAY_REQUEST,path:REPLAY_WORKFLOW,event:'workflow_dispatch',
+    display_title:'E2E / Test Replay Request 77/1',actor:{login:'BestNathan'},triggering_actor:{login:'BestNathan'}};
+  const replayEvent={repository:event.repository,action:'completed',workflow_run:request};
+  const readRequest=resource=>new Map([
+    ['actions/runs/65/attempts/1',request],
+    ['actions/workflows/12',{id:12,path:REPLAY_WORKFLOW}],
+    ['actions/runs/65/attempts/1/jobs?per_page=100',{total_count:1,jobs:[{
+      name:'request',run_id:65,run_attempt:1,head_sha:sha,status:'completed',conclusion:'success',
+      steps:[{name:'Validate original E2E Run Attempt locator',conclusion:'success'}]}]}],
+    ['branches/main',{name:'main',protected:true,commit:{sha}}],
+  ]).get(resource);
+  assert.deepEqual(resolveSourceTrigger(replayEvent,readRequest),{id:77,attempt:1,replay:true});
+  const overrideRequest=values=>resource=>resource==='actions/runs/65/attempts/1'
+    ? {...request,...values}:readRequest(resource);
+  assert.throws(()=>resolveSourceTrigger(replayEvent,overrideRequest({actor:{login:'other'}})),/repository owner/);
+  assert.throws(()=>resolveSourceTrigger(replayEvent,overrideRequest({triggering_actor:{login:'other'}})),/repository owner/);
+  assert.throws(()=>resolveSourceTrigger(replayEvent,overrideRequest({head_branch:'staging'})),/wake Run identity mismatch/);
+  assert.throws(()=>resolveSourceTrigger(replayEvent,overrideRequest({path:'.github/workflows/unrelated.yml'})));
   // Source and Ingest must use the SAME GitHub-authenticated target tip,
   // even when the PR's merge-base is an unrelated older commit. Stale targets
   // and artifact-selected arbitrary bases are always denied.
@@ -142,6 +279,34 @@ function selfTest(){
   assert.throws(()=>verifySource(event,run,{...pr,head:{...pr.head,sha:base}},plan,results,artifact),/stale/);
   assert.throws(()=>verifySource(event,{...run,path:'bad.yml'},pr,plan,results,artifact));
   assert.throws(()=>verifySource(event,run,pr,plan,{...results,run_attempt:2},artifact));
+  const merge='d'.repeat(40), tip='e'.repeat(40);
+  const completed={...run,pull_requests:[],head_branch:'fix/e2e',created_at:'2026-12-07T04:14:25Z'};
+  const merged={...pr,state:'closed',created_at:'2026-12-07T04:00:00Z',
+    merged_at:'2026-12-07T04:21:43Z',merge_commit_sha:merge,
+    head:{...pr.head,ref:completed.head_branch},base:{...pr.base,ref:'staging'}};
+  const observations=new Map([
+    ['commits/'+sha+'/pulls?per_page=100',[merged]],
+    ['pulls/3',merged],
+    ['git/commits/'+merge,{sha:merge,parents:[{sha:base},{sha}]}],
+    ['branches/staging',{name:'staging',protected:true,commit:{sha:tip}}],
+    ['compare/'+merge+'...'+tip+'?per_page=1&page=2',{merge_base_commit:{sha:merge}}],
+  ]);
+  const readPull = resource => observations.get(resource);
+  assert.equal(resolveSourcePull(completed,readPull),merged);
+  assert.equal(resolveSourcePull(completed,readPull,{replay:true}),merged);
+  assert.throws(()=>resolveSourcePull({...completed,head_branch:'wrong'},readPull),/head branch/);
+  assert.throws(()=>resolveSourcePull({...completed,created_at:'2026-12-07T04:30:00Z'},readPull),/outside the PR lifetime/);
+  const overrides=(resource,value)=>name=>name===resource?value:readPull(name);
+  assert.throws(()=>resolveSourcePull(completed,overrides('commits/'+sha+'/pulls?per_page=100',
+    [merged,{...merged,number:4}])),/ambiguous/);
+  assert.throws(()=>resolveSourcePull(completed,overrides('commits/'+sha+'/pulls?per_page=100',
+    [{...merged,state:'open',merged_at:null}])),/missing/);
+  assert.throws(()=>resolveSourcePull(completed,overrides('git/commits/'+merge,
+    {sha:merge,parents:[{sha:tip},{sha}]})),/merge parents/);
+  assert.throws(()=>resolveSourcePull(completed,overrides('branches/staging',
+    {name:'staging',protected:false,commit:{sha:tip}})),/unprotected/);
+  assert.throws(()=>resolveSourcePull(completed,overrides('compare/'+merge+'...'+tip+'?per_page=1&page=2',
+    {merge_base_commit:{sha:base}})),/outside the protected target/);
   const requiredBody=['## E2E Verification','### New','- none: none',
     '### Regression','- login','## E2E Report',
     '| ID | Type | Result | Evidence |','|---|---|---|---|',
@@ -172,6 +337,29 @@ function selfTest(){
   console.log('Issue E2E source attestation: exact workflow, SHA, PR and artifact negative fixtures passed');
 }
 if(process.argv[2]==='self-test')selfTest();
+else if(process.argv[2]==='resolve') {
+  const [eventFile,metadataDir]=process.argv.slice(3);
+  assert.ok(eventFile&&metadataDir,'resolve EVENT METADATA_DIR');
+  const event=JSON.parse(fs.readFileSync(eventFile,'utf8'));
+  const read=resource=>JSON.parse(execFileSync('gh',['api','repos/'+REPO+'/'+resource],{
+    encoding:'utf8',maxBuffer:8*1024*1024,timeout:30_000,
+  }));
+  const {id,attempt,replay}=resolveSourceTrigger(event,read);
+  const run=read('actions/runs/'+id);
+  const exact=read('actions/runs/'+id+'/attempts/'+attempt);
+  verifyRun(run);
+  verifyRun(exact);
+  for(const field of ['head_sha','head_branch','workflow_id','created_at','conclusion'])
+    assert.equal(exact[field],run[field],'Run/Attempt '+field+' mismatch');
+  assert.equal(exact.id,id);
+  assert.equal(run.id,id);
+  assert.equal(exact.run_attempt,attempt);
+  assert.equal(run.run_attempt,attempt,'source attempt was superseded');
+  const pr=resolveSourcePull(run,read,{replay});
+  fs.mkdirSync(metadataDir,{recursive:true});
+  for(const [name,value] of [['run',run],['pr',pr],['source-event',{repository:event.repository,workflow_run:run}]])
+    fs.writeFileSync(path.join(metadataDir,name+'.json'),JSON.stringify(value)+'\n',{flag:'wx'});
+}
 else if(process.argv[2]==='project') {
   const [eventFile,runFile,prFile,planFile,resultFile,artifactFile,issueFile,sourceRoot,outputDir,playwrightFile,assertionsFile] = process.argv.slice(3);
   if(!outputDir)throw Error('project EVENT RUN PR PLAN RESULTS ARTIFACT ISSUES SOURCE_ROOT OUTPUT_DIR');

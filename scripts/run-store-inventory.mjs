@@ -525,9 +525,27 @@ export function checkInventory(manifest,workflows){
          !body.includes('refuse legacy fallback')||
          !body.includes('steps.store_app.outputs.token'))
         fail('missing pinned and scoped App migration path: '+writer.workflow);
-      if(writer.workflow.endsWith('/e2e-test-ingest.yml')&&
-         (body.match(/id: store_app/g)||[]).length!==2)
-        fail('both E2E Test/PR writers require independent scoped App tokens');
+      if(writer.workflow.endsWith('/e2e-test-ingest.yml')) {
+        if((body.match(/id: store_app/g)||[]).length!==2)
+          fail('both E2E Test/PR writers require independent scoped App tokens');
+        const requestPath='.github/workflows/e2e-test-replay-request.yml';
+        const request=workflows.get(requestPath);
+        const ingestPr=body.split(/^  ingest-pr:\s*$/m)[1]??'';
+        if(!writer.depends_on?.includes(requestPath)||typeof request!=='string'||
+           !/^name: E2E \/ Test Replay Request\s*$/m.test(request)||
+           !/^  workflow_dispatch:\s*$/m.test(request)||
+           !/^permissions:\s*\n  contents: read\s*$/m.test(request)||
+           !request.includes("github.ref == 'refs/heads/main' && github.ref_protected")||
+           !request.includes('github.actor == github.repository_owner')||
+           !request.includes("github.triggering_actor == github.repository_owner && github.run_attempt == '1'")||
+           /(?:contents|issues|actions): write|secrets\.|actions\/checkout@|create-github-app-token@/.test(request)||
+           !/^  workflow_run:\s*\n    workflows: \["E2E \/ Tests", "E2E \/ Test Replay Request"\]\s*\n    types: \[completed\]/m.test(triggers)||
+           !ingestPr.includes("github.event.workflow_run.name == 'E2E / Test Replay Request'")||
+           !ingestPr.includes('node trusted/scripts/issue-e2e-source-attestation.mjs resolve')||
+           !ingestPr.includes('scratch/metadata/source-event.json scratch/metadata/run.json')||
+           !(ingestPr.indexOf('node trusted/scripts/issue-e2e-source-attestation.mjs resolve')<ingestPr.indexOf('id: store_app')))
+          fail('E2E Store replay request must be read-only and independently authenticated before privileged ingestion');
+      }
       if(!/^\s+contents:\s*write\s*$/m.test(body)||
          !/secrets\.GITHUB_TOKEN/.test(body))
         fail('writer lacks declared contents:write/token source: '+writer.workflow);
@@ -741,6 +759,23 @@ function selfTest(){
     spoofProducer.get('.github/workflows/acceptance-cases.yml')
       .replace('needs: [execute, execute-macos]', 'needs: []'));
   assert.throws(()=>checkInventory(manifest,spoofProducer),/untrusted manual dispatch\/trigger/);
+  const e2eReplayRequest='.github/workflows/e2e-test-replay-request.yml';
+  const e2eIngest='.github/workflows/e2e-test-ingest.yml';
+  for(const [file,before,after] of [
+    [e2eReplayRequest,'contents: read','contents: write'],
+    [e2eReplayRequest,'github.actor == github.repository_owner','github.actor != github.repository_owner'],
+    [e2eReplayRequest,'github.ref_protected','true'],
+    [e2eIngest,'issue-e2e-source-attestation.mjs resolve','issue-e2e-source-attestation.mjs self-test'],
+  ]) {
+    const invalid=new Map(sources);
+    invalid.set(file,invalid.get(file).replace(before,after));
+    assert.notEqual(invalid.get(file),sources.get(file));
+    assert.throws(()=>checkInventory(manifest,invalid),/E2E Store replay request must be read-only/);
+  }
+  const directE2EReplay=new Map(sources);
+  directE2EReplay.set(e2eIngest,directE2EReplay.get(e2eIngest).replace('  workflow_run:',
+    '  workflow_dispatch:\n  workflow_run:'));
+  assert.throws(()=>checkInventory(manifest,directE2EReplay),/untrusted manual dispatch\/trigger/);
   const unclassifiedLegacyPush=new Map(sources);
   const caseIngest='.github/workflows/acceptance-case-ingest.yml';
   unclassifiedLegacyPush.set(caseIngest,unclassifiedLegacyPush.get(caseIngest).replace(

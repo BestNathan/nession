@@ -63,6 +63,7 @@ export const CATALOG = [
   ['e2e-scenario-smoke', 'e2e-scenario-smoke.yml', 'E2E Scenario Smoke', 'e2e-scenario-smoke.yml', 'E2E / Scenario Smoke', 'e2e'],
   ['e2e-scenario-ingest', 'e2e-run-ingest.yml', 'E2E Run Ingest', 'e2e-scenario-ingest.yml', 'E2E / Scenario Ingest', 'e2e'],
   ['e2e-test-ingest', 'e2e-test-run-ingest.yml', 'E2E Test Run Ingest', 'e2e-test-ingest.yml', 'E2E / Test Ingest', 'e2e'],
+  ['e2e-test-replay-request', 'e2e-test-replay-request.yml', 'E2E / Test Replay Request', 'e2e-test-replay-request.yml', 'E2E / Test Replay Request', 'e2e'],
   ['e2e-full-classifier-replay', 'e2e-full-classifier-replay.yml', 'E2E / Full Classifier Replay', 'e2e-full-classifier-replay.yml', 'E2E / Full Classifier Replay', 'e2e'],
   ['e2e-failure-replay', 'e2e-failure-replay.yml', 'E2E / Failure Replay', 'e2e-failure-replay.yml', 'E2E / Failure Replay', 'e2e'],
   ['e2e-full-failure-ingest', 'e2e-full-failure-ingest.yml', 'E2E Full Failure Intake', 'e2e-full-failure-ingest.yml', 'E2E / Full Failure Intake', 'e2e'],

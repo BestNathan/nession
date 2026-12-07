@@ -21406,7 +21406,7 @@
     },
     {
       "file": "scripts/run-store-cas-push-selftest.mjs",
-      "line": 109,
+      "line": 123,
       "kind": "env-mutation",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -21415,7 +21415,7 @@
     },
     {
       "file": "scripts/run-store-cas-push-selftest.mjs",
-      "line": 111,
+      "line": 125,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
@@ -21478,7 +21478,7 @@
     },
     {
       "file": "scripts/run-store-receipt-live-selftest.mjs",
-      "line": 83,
+      "line": 105,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",

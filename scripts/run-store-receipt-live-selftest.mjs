@@ -79,5 +79,27 @@ try{
  assert.throws(()=>verify(ingest,plan,fakeTool),/unverifiable trusted-main SHA ancestry/);
  const falsePlan=copy(plan);falsePlan.workflow='.github/workflows/attacker.yml';
  assert.throws(()=>verify(ingest,falsePlan),/plan changed/);
+ const replay={...ingest,name:'E2E / Test Ingest',path:'.github/workflows/e2e-test-ingest.yml',
+   display_title:'E2E / Test Ingest via E2E / Test Replay Request 123/1'};
+ const replayArtifact={...artifact,name:'run-store-receipt-777-1-pr'};
+ const replayListing={artifacts:[replayArtifact]};
+ const replayPlan=planReceiptEvidence(replay,replayListing,777,1);
+ const replayFile='runs/2026-10-15/123-1/test/issue-e2e.json';
+ fs.mkdirSync(path.dirname(path.join(home,replayFile)),{recursive:true});
+ fs.writeFileSync(path.join(home,replayFile),body);g('add','-A');g('commit','-qm','append E2E report');
+ const replaySource={...source,event:'pull_request',path:'.github/workflows/e2e-tests.yml',
+   status:'completed',conclusion:'success'};
+ const replayReceipt={...receipt,store:'acceptance-results',ref:'refs/heads/acceptance-results',
+   commit_sha:g('rev-parse','HEAD'),ingester:{...receipt.ingester,
+     workflow_ref:'BestNathan/nession/.github/workflows/e2e-test-ingest.yml@refs/heads/main'},
+   source:{...receipt.source,event:replaySource.event,workflow_path:replaySource.path},
+   records:[{path:replayFile,sha256:hash(body)}]};
+ const verifyReplay=(upstream=replaySource,stored=replayReceipt)=>verifyAuthenticatedReceipt(
+   replay,replayListing,replayPlan,replayArtifact.name,stored,upstream,home,home);
+ assert.equal(verifyReplay().source_run_id,'123');
+ assert.throws(()=>verifyReplay({...replaySource,id:124},
+   {...replayReceipt,source:{...replayReceipt.source,run_id:'124'}}),/replay source/);
+ assert.throws(()=>planReceiptEvidence({...replay,event:'workflow_dispatch'},
+   replayListing,777,1),/unsupported|Expected values/);
  console.log('Trusted read-only receipt consumer: positive GitHub API lineage + SHA tree; untrusted run/source/artifact/tool/record negatives passed');
 }finally{fs.rmSync(home,{force:true,recursive:true});}
