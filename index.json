@@ -603,6 +603,21 @@
         "updated_at": "2026-11-11T15:23:49Z"
       },
       {
+        "title": "Web and App fixture visual baseline review and provenance",
+        "description": "Exact-source Linux Chromium comparison and review of the seventeen Web and App fixture baselines in the #4840 repair",
+        "path": "topics/web/web-and-app-fixture-visual-baseline-review-and-provenance.md",
+        "status": "verified",
+        "categories": [
+          "web",
+          "app",
+          "design",
+          "e2e",
+          "provenance",
+          "acceptance"
+        ],
+        "updated_at": "2026-12-07T05:32:57Z"
+      },
+      {
         "title": "Web primitive focus treatment and visual vocabulary ownership",
         "description": "Modality-aware focus for Web primitives: pointer/touch adds no outer chrome, keyboard focus is an inset token outline or a border repaint, and invalid/disabled semantics plus the regression owners keep the recipe from drifting",
         "path": "topics/web/web-primitive-focus-treatment-and-visual-vocabulary-ownership.md",
@@ -659,7 +674,7 @@
           "e2e",
           "release"
         ],
-        "updated_at": "2026-12-02T17:21:00Z"
+        "updated_at": "2026-12-07T05:32:57Z"
       },
       {
         "title": "Nession GitHub Actions workflow domains and trust boundaries",
@@ -708,6 +723,7 @@
   },
   "categories": {
     "acceptance": [
+      "topics/web/web-and-app-fixture-visual-baseline-review-and-provenance.md",
       "topics/workflows/nession-ci-e2e-and-acceptance-qualification-timing.md"
     ],
     "accessibility": [
@@ -740,7 +756,8 @@
       "topics/web/files-capability-identity-creation-context-and-safe-mutation-ownership.md",
       "topics/web/session-and-project-operation-surface-presentation-by-experience.md",
       "topics/web/shared-content-region-visual-recipes.md",
-      "topics/web/unified-overlay-and-operation-surface-system.md"
+      "topics/web/unified-overlay-and-operation-surface-system.md",
+      "topics/web/web-and-app-fixture-visual-baseline-review-and-provenance.md"
     ],
     "architecture": [
       "topics/engineering/browser-reachability-probe-and-packaged-front-door-contract.md",
@@ -815,6 +832,7 @@
       "topics/terminal/terminal-tools-capsule-chord-and-command-ownership.md",
       "topics/web/shared-content-region-visual-recipes.md",
       "topics/web/unified-overlay-and-operation-surface-system.md",
+      "topics/web/web-and-app-fixture-visual-baseline-review-and-provenance.md",
       "topics/web/web-primitive-focus-treatment-and-visual-vocabulary-ownership.md"
     ],
     "dialog": [
@@ -824,6 +842,7 @@
       "topics/workflows/e2e-failure-intake-and-deduplicated-bug-orchestration.md"
     ],
     "e2e": [
+      "topics/web/web-and-app-fixture-visual-baseline-review-and-provenance.md",
       "topics/workflows/e2e-failure-intake-and-deduplicated-bug-orchestration.md",
       "topics/workflows/nession-ci-e2e-and-acceptance-qualification-timing.md"
     ],
@@ -986,7 +1005,8 @@
       "topics/web/git-changes-read-only-worktree-preview-and-repository-scoped-file-read-authority.md"
     ],
     "provenance": [
-      "topics/engineering/karpathy-llm-wiki-principles-for-nession-project-knowledge.md"
+      "topics/engineering/karpathy-llm-wiki-principles-for-nession-project-knowledge.md",
+      "topics/web/web-and-app-fixture-visual-baseline-review-and-provenance.md"
     ],
     "reachability": [
       "topics/engineering/browser-reachability-probe-and-packaged-front-door-contract.md"
@@ -1129,6 +1149,7 @@
       "topics/web/session-and-project-operation-surface-presentation-by-experience.md",
       "topics/web/shared-content-region-visual-recipes.md",
       "topics/web/unified-overlay-and-operation-surface-system.md",
+      "topics/web/web-and-app-fixture-visual-baseline-review-and-provenance.md",
       "topics/web/web-primitive-focus-treatment-and-visual-vocabulary-ownership.md",
       "topics/web/web-session-first-navigation-reserved-rail-and-explicit-experience-mode.md"
     ],

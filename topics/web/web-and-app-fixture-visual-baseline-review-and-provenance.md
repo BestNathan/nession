@@ -1,0 +1,40 @@
+---
+title: "Web and App fixture visual baseline review and provenance"
+description: "Exact-source Linux Chromium comparison and review of the seventeen Web and App fixture baselines in the #4840 repair"
+topic: web
+categories: ["web", "app", "design", "e2e", "provenance", "acceptance"]
+status: verified
+created_at: 2026-12-07T05:32:57Z
+updated_at: 2026-12-07T05:32:57Z
+sources: ["https://github.com/BestNathan/nession/issues/4840", "https://github.com/BestNathan/nession/pull/5049", "https://github.com/BestNathan/nession/blob/14d4e2a49b4dddab0a030218a3ac60d160f8b49f/docs/design/interaction/app.md", "https://github.com/BestNathan/nession/blob/14d4e2a49b4dddab0a030218a3ac60d160f8b49f/docs/design/design-system/patterns/session-list.md", "https://github.com/BestNathan/nession/blob/14d4e2a49b4dddab0a030218a3ac60d160f8b49f/web/src/app/experiences/app/AppSessionsSurface.tsx", "https://github.com/BestNathan/nession/blob/14d4e2a49b4dddab0a030218a3ac60d160f8b49f/e2e/tests/browser/migration-parity.json", "https://github.com/BestNathan/nession/blob/14d4e2a49b4dddab0a030218a3ac60d160f8b49f/e2e/tests/browser/fixture-visual-app-landscape.spec.ts"]
+---
+
+# Web and App fixture visual baseline review and provenance
+
+A fixture baseline changes after the actual pixels and the responsible layout or fixture have been checked against approved design. For the seventeen failures in #4840, the reviewer accepted the expected UI changes and corrected the unintended landscape allocation. The review retained the original assertion thresholds and fixture inventory. [Repair PR #5049](https://github.com/BestNathan/nession/pull/5049)
+
+## Diagnostic reproduction and bounded chronology
+
+Main's scheduled Full run at `a6a75031b2a41b611cb3f1f426190b68ac010b6f` completed successfully on November 30. The later Main Full run at its descendant `7dc29d961a064675affce2e480fbb12661e6ab7b` reproduced 17 fixture visual failures with 521 tests passing on December 1, and the later report at `5758f9340517b1c91e4e77f650dd5e8707a7af06` recorded 17 fixture visual failures. These runs bound the observed transition. The exact first changed commit and full runner-input equivalence across the interval remain unresolved. The Web source and browser specs are byte-identical between the first two observed Git trees, so those endpoints alone cannot attribute the drift to a particular promotion. [Scheduled Full 46427839521/1](https://github.com/BestNathan/nession/actions/runs/46427839521/attempts/1), [Main Full 46545076366/1](https://github.com/BestNathan/nession/actions/runs/46545076366/attempts/1), [Main Full 46599119412/1](https://github.com/BestNathan/nession/actions/runs/46599119412/attempts/1)
+
+The exact source-aligned Linux Chromium diagnostic ran at `aa7607fdcede36006f60144997530471f0d2cad7`. It reported 227 passed and 17 repeatable screenshot failures. The reviewer matched the first Playwright attempt's expected, actual and diff files for all 17 cases against the original archived ZIP. Its SHA-256 is `de91bdaae7a341ac5929581b2c9362745437baa872e37c9c2b713f9f1813ff0a`. The expected PNGs match the previous Staging Git blobs at `51add49546d3fc22ab3550992ad69aa4018f2711` byte for byte. The actual PNGs match the reviewed repaired PR blobs at `14d4e2a49b4dddab0a030218a3ac60d160f8b49f` byte for byte. Each matching diff file was inspected as part of the before/after review. [Diagnostic run 47634295167/1](https://github.com/BestNathan/nession/actions/runs/47634295167/attempts/1), [Expected, actual and diff archive 15981203685](https://github.com/BestNathan/nession/actions/runs/47634295167/artifacts/15981203685)
+
+## Reviewer findings against approved design
+
+- **Web Sessions sidebar, three snapshots.** The pixels that move are in the Sessions sidebar, where the approved Flat/Tree switch sits beneath search and shifts the list. The active terminal, capsule and Project detail outside that region remain visually unchanged. The Web layout still gives current work visual priority and the relationship view retains work-first navigation. [Approved Session relationship projection](https://github.com/BestNathan/nession/issues/4729), [Web interaction design](https://github.com/BestNathan/nession/blob/14d4e2a49b4dddab0a030218a3ac60d160f8b49f/docs/design/interaction/web.md)
+- **App capability entry and context disclosure, two snapshots.** The menu reflects the Environment and Antigravity CLI registrations. The terminal outside the disclosure remains visually unchanged. This retains the established explicit capability entry and progressive disclosure. [App interaction design](https://github.com/BestNathan/nession/blob/14d4e2a49b4dddab0a030218a3ac60d160f8b49f/docs/design/interaction/app.md)
+- **App Sessions, twelve snapshots.** The portrait comparison retains search, selection, filtered history, degraded badges, empty and no-online-Agent states. Flat/Tree appears under search. Projects and Agents travel with Session history in the same scroll viewport, including empty and loading states. This keeps Session history primary and secondary navigation reachable. [Session List pattern](https://github.com/BestNathan/nession/blob/14d4e2a49b4dddab0a030218a3ac60d160f8b49f/docs/design/design-system/patterns/session-list.md), [App Sessions surface](https://github.com/BestNathan/nession/blob/14d4e2a49b4dddab0a030218a3ac60d160f8b49f/web/src/app/experiences/app/AppSessionsSurface.tsx)
+
+The unintended layout defect was isolated on the 844×390 App view. The old percentage floor measured the nested list against an already squeezed flex host, which could leave roughly 65 px and one visible history row. The repair applies the existing 30% floor to the direct flex host and puts Projects/Agents in the history scroll viewport. The repaired screenshot shows several history rows before scrolling. The exact browser test checks a list height over 100 px, search and Flat/Tree fully in view, and the Agents disclosure reachable by scrolling. The viewport resets before the screenshot. [844×390 fixture and assertions](https://github.com/BestNathan/nession/blob/14d4e2a49b4dddab0a030218a3ac60d160f8b49f/e2e/tests/browser/fixture-visual-app-landscape.spec.ts)
+
+## Exact repaired source and unaffected baselines
+
+The original and repaired Git trees each contain the same 50 snapshot paths tracked in the migration inventory. Exactly the 17 independently reviewed PNGs changed. The other 33 PNG bytes and all 33 corresponding pins remained identical. Every changed pin matches its reviewed Git blob. The source delta is limited to the scrolling/geometry fix, its focused tests and those reviewed baseline/pin changes. [Reviewed migration inventory](https://github.com/BestNathan/nession/blob/14d4e2a49b4dddab0a030218a3ac60d160f8b49f/e2e/tests/browser/migration-parity.json), [Repair PR files](https://github.com/BestNathan/nession/pull/5049/files)
+
+The exact repaired head `14d4e2a49b4dddab0a030218a3ac60d160f8b49f` subsequently ran the same five declared visual specifications. The selected run completed 244 tests overall with zero failures, flaky tests or skips. The immutable record pins the five per-ID counts as Web 14/14, App 23/23, App Compact 4/4, App Landscape 1/1 and Web Compact 2/2, and preserves the original plan digest `fbced1fa627695f258b7b06df14c9c2799f3574385f3785439cc9b1d75733a8f`. This is exact browser execution evidence. The approved design comparison and the bounded chronology above preserve the earlier reviewer evidence separately. [Repair E2E 47747843888/1](https://github.com/BestNathan/nession/actions/runs/47747843888/attempts/1), [Trusted ingestion 47755719794](https://github.com/BestNathan/nession/actions/runs/47755719794), [Independent receipt readback 47755969460](https://github.com/BestNathan/nession/actions/runs/47755969460)
+
+## Related knowledge
+
+- [Nession CI, E2E and acceptance qualification timing](../workflows/nession-ci-e2e-and-acceptance-qualification-timing.md)
+- [Shared content-region visual recipes](shared-content-region-visual-recipes.md)
+- [App mobile spatial navigation and terminal touch ownership](../app/app-mobile-spatial-navigation-and-terminal-touch-ownership.md)

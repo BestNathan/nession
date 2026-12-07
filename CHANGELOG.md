@@ -1471,3 +1471,17 @@
 - Categories: architecture, erofs, images, server, storage, security, agent, workspace, sandbox, registry
 - Reason: Record #4930 Agent-wide physical image mount pool, Session virtual mount directories, durable bindings, Session Tool ENV, CLI/MCP surface, and verified staging Acceptance receipts (SC-01..SC-07)
 - Source: https://github.com/BestNathan/nession/issues/4930
+
+## 2026-12-07T05:32:57Z | create | Web and App fixture visual baseline review and provenance
+- Path: topics/web/web-and-app-fixture-visual-baseline-review-and-provenance.md
+- Topic: web
+- Categories: web, app, design, e2e, provenance, acceptance
+- Reason: Preserve source-pinned diagnostic images, approved visual comparison and exact repaired browser proof
+- Source: https://github.com/BestNathan/nession/issues/4840
+
+## 2026-12-07T05:32:57Z | update | Nession CI, E2E and acceptance qualification timing
+- Path: topics/workflows/nession-ci-e2e-and-acceptance-qualification-timing.md
+- Topic: workflows
+- Categories: acceptance, ci, e2e, release
+- Reason: Link visual baseline review to stage-specific E2E qualification
+- Source: https://github.com/BestNathan/nession/issues/4840
