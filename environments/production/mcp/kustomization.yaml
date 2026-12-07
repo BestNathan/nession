@@ -20,4 +20,4 @@ configMapGenerator:
 images:
 - name: ghcr.io/bestnathan/nession-mcp
   newName: ghcr.io/bestnathan/nession
-  newTag: mcp-1.2.0
+  newTag: mcp-1.3.0
