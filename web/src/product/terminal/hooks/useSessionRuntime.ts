@@ -119,138 +119,6 @@ function useRuntimeOwnership(
   return runtime;
 }
 
-interface RuntimeConnectionSyncResult {
-  agentTerminalApi: TerminalAgentApi | null;
-  connectionState: ConnectionState;
-}
-
-function applyRuntimeMirrorSnapshot(opts: {
-  snapshot: import('@/platform/session-runtime/SessionRuntime').RuntimeMirrorSnapshot;
-  inP2PTransport: boolean;
-  setAgentTerminalApi: (api: TerminalAgentApi | null) => void;
-  setConnectionState: (s: ConnectionState) => void;
-}): void {
-  const {
-    snapshot, inP2PTransport,
-    setAgentTerminalApi, setConnectionState,
-  } = opts;
-  // Both mirrors are gated to the P2P transport: outside it the mirror already
-  // carries null / 'disconnected', and the gate keeps a stale value from
-  // leaking during the same-render flip.
-  setAgentTerminalApi(inP2PTransport ? snapshot.agentTerminalApi : null);
-  setConnectionState(inP2PTransport ? snapshot.connectionState : 'disconnected');
-}
-
-function handleRuntimeEvent(
-  event: import('@/platform/session-runtime/SessionRuntime').SessionRuntimeEvent,
-  ctx: {
-    runtime: SessionRuntime;
-    inP2PTransport: boolean;
-    setAgentTerminalApi: (api: TerminalAgentApi | null) => void;
-  },
-): void {
-  const { runtime, inP2PTransport, setAgentTerminalApi } = ctx;
-  // Only live API binding remains here (#1309 SC-02): the phase, the relay
-  // fallback, and exhaustion all publish through the runtime snapshot, so an
-  // event that carried no identity change needs no React-side action at all.
-  if (
-    (event.type === 'next-candidate' || event.type === 'route-intent-changed')
-    && inP2PTransport
-  ) {
-    setAgentTerminalApi(runtime.getAgentTerminalApi());
-  }
-}
-
-function useRuntimeConnectionSync(opts: {
-  sessionId: string | null;
-  runtime: SessionRuntime | null;
-  runtimeConfig: SessionRuntimeConfig | null;
-  inP2PTransport: boolean;
-  configOwner: boolean;
-}): RuntimeConnectionSyncResult {
-  const {
-    sessionId,
-    runtime,
-    runtimeConfig,
-    inP2PTransport,
-    configOwner,
-  } = opts;
-  const [agentTerminalApi, setAgentTerminalApi] = useState<TerminalAgentApi | null>(null);
-  const [connectionState, setConnectionState] = useState<ConnectionState>('disconnected');
-
-  useEffect(() => {
-    if (
-      !sessionId
-      || !runtime
-      || !runtimeConfig
-      || runtime.sessionId !== sessionId
-      || runtimeConfig.sessionId !== sessionId
-    ) {
-      setAgentTerminalApi(null);
-      setConnectionState('disconnected');
-      return;
-    }
-
-    const unsubState = inP2PTransport
-      ? runtime.subscribeConnectionState((next) => {
-        setConnectionState(next);
-        if (next === 'connecting') {
-          // A fresh transport is being built for a candidate — surface its
-          // terminal API so I/O binds to the new socket immediately.
-          setAgentTerminalApi(runtime.getAgentTerminalApi());
-        }
-      })
-      : () => {};
-
-    const unsubEvents = runtime.subscribeRuntimeEvents((event) => {
-      handleRuntimeEvent(event, {
-        runtime,
-        inP2PTransport,
-        setAgentTerminalApi,
-      });
-    });
-
-    const snapshot = configOwner
-      ? sessionRuntimeRegistry.update(sessionId, runtimeConfig)
-      : null;
-
-    if (snapshot) {
-      applyRuntimeMirrorSnapshot({
-        snapshot,
-        inP2PTransport,
-        setAgentTerminalApi,
-        setConnectionState,
-      });
-    } else {
-      setAgentTerminalApi(inP2PTransport ? runtime.getAgentTerminalApi() : null);
-      setConnectionState(inP2PTransport ? runtime.connectionState : 'disconnected');
-    }
-
-    return () => {
-      unsubState();
-      unsubEvents();
-    };
-  }, [
-    sessionId,
-    runtime,
-    runtimeConfig,
-    inP2PTransport,
-    configOwner,
-  ]);
-
-  useEffect(() => {
-    if (!inP2PTransport) {
-      setAgentTerminalApi(null);
-      setConnectionState('disconnected');
-    }
-  }, [inP2PTransport]);
-
-  return {
-    agentTerminalApi: inP2PTransport ? agentTerminalApi : null,
-    connectionState: inP2PTransport ? connectionState : 'disconnected',
-  };
-}
-
 export function useSessionRuntime(options: UseSessionRuntimeOptions): UseSessionRuntimeResult {
   const [sessionId] = useAtom(sessionIdAtom);
   const probeAgentId = useAtomValue(agentIdAtom);
@@ -343,6 +211,12 @@ export function useSessionRuntime(options: UseSessionRuntimeOptions): UseSession
   const runtime = useRuntimeOwnership(sessionId, attachInfo?.session_id, runtimeConfig);
   const snapshot = useSessionRuntimeSnapshot(runtime);
 
+  useEffect(() => {
+    if (options.configOwner && runtime && runtimeConfig?.sessionId === runtime.sessionId) {
+      sessionRuntimeRegistry.update(runtime.sessionId, runtimeConfig);
+    }
+  }, [options.configOwner, runtime, runtimeConfig]);
+
   // Mirror a runtime-adopted fresh attach inventory into the Session atom so the
   // address plan reconciles to the new membership (#4618 SC-06). The runtime is
   // the authority; this is the composition owner publishing its fact to React,
@@ -369,13 +243,11 @@ export function useSessionRuntime(options: UseSessionRuntimeOptions): UseSession
   const runtimeForcedRelay = snapshot?.forcedRelay ?? !p2pIntent;
   const inP2PTransport = p2pIntent && !runtimeForcedRelay;
 
-  const { agentTerminalApi, connectionState } = useRuntimeConnectionSync({
-    sessionId,
-    runtime,
-    runtimeConfig,
-    inP2PTransport,
-    configOwner: options.configOwner ?? false,
-  });
+  // Auto publishes its selected API after the socket authenticates. Read the
+  // runtime snapshot so observers see it even when there was no live
+  // 'connecting' event, and lose it when the runtime retires that transport.
+  const agentTerminalApi = inP2PTransport ? snapshot?.agentTerminalApi ?? null : null;
+  const connectionState = inP2PTransport ? snapshot?.connectionState ?? 'disconnected' : 'disconnected';
 
   const fileOps: FileOps | null = useMemo(() => {
     if (!inP2PTransport || !runtime || runtime.sessionId !== sessionId || !agentTerminalApi) {
@@ -390,7 +262,7 @@ export function useSessionRuntime(options: UseSessionRuntimeOptions): UseSession
     agentTerminalApi,
     connectionState,
     fileOps,
-    activeUrl: runtime?.sessionId === sessionId && inP2PTransport ? runtime.activeUrl ?? null : null,
+    activeUrl: inP2PTransport ? snapshot?.activeUrl ?? null : null,
     addressUrls,
   };
 }
