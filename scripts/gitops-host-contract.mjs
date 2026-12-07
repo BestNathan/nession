@@ -464,6 +464,15 @@ function canaryContract(root, resources, legacyIngress, errors, lines, registryH
   }
 }
 
+const ALLOWED_MCP_PATHS = new Set([
+  '/mcp',
+  '/.well-known/oauth-protected-resource/mcp',
+  '/.well-known/oauth-protected-resource',
+  '/.well-known/oauth-authorization-server',
+  '/oauth/authorize',
+  '/oauth/token',
+]);
+
 function checkMcpIngress(ingress, host, service, where, errors) {
   if (!ingress || ingress.kind !== 'Ingress') {
     errors.push(`${where}: missing MCP Ingress`);
@@ -478,14 +487,24 @@ function checkMcpIngress(ingress, host, service, where, errors) {
     errors.push(`${where}: MCP host ${host} is not single-label canonical`);
   }
   for (const rule of rules) {
+    const seen = new Set();
     for (const p of rule?.http?.paths ?? []) {
-      if (String(p?.path ?? '') !== '/mcp' || String(p?.pathType ?? '') !== 'Exact') {
-        errors.push(`${where}: MCP path ${p?.path}/${p?.pathType} != /mcp Exact`);
+      const pathValue = String(p?.path ?? '');
+      const pathType = String(p?.pathType ?? '');
+      if (!ALLOWED_MCP_PATHS.has(pathValue) || pathType !== 'Exact') {
+        errors.push(`${where}: MCP path ${pathValue}/${pathType} is not an allowlisted Exact MCP/OAuth path`);
       }
+      if (seen.has(pathValue)) {
+        errors.push(`${where}: duplicate MCP path ${pathValue}`);
+      }
+      seen.add(pathValue);
       if (String(p?.backend?.service?.name ?? '') !== service ||
           String(p?.backend?.service?.port?.number ?? '') !== '9090') {
         errors.push(`${where}: MCP backend != ${service}:9090`);
       }
+    }
+    if (!seen.has('/mcp')) {
+      errors.push(`${where}: MCP Ingress must include required Exact path /mcp`);
     }
   }
 }
@@ -847,6 +866,47 @@ export function selfTest() {
   run('staging-mcp-path-not-exact', (tree) => {
     tree['environments/staging/mcp/ingress.yaml'] =
       tree['environments/staging/mcp/ingress.yaml'].replace('pathType: Exact', 'pathType: Prefix');
+  }, true);
+  run('staging-mcp-oauth-exact-paths', (tree) => {
+    const extra = [
+      '/.well-known/oauth-protected-resource/mcp',
+      '/.well-known/oauth-protected-resource',
+      '/.well-known/oauth-authorization-server',
+      '/oauth/authorize',
+      '/oauth/token',
+    ].map((p) => `          - path: ${p}
+            pathType: Exact
+            backend:
+              service:
+                name: nession-mcp-staging
+                port:
+                  number: 9090`).join('\n');
+    tree['environments/staging/mcp/ingress.yaml'] =
+      tree['environments/staging/mcp/ingress.yaml'].trimEnd() + '\n' + extra + '\n';
+  }, false);
+  run('staging-mcp-oauth-disallowed-path', (tree) => {
+    tree['environments/staging/mcp/ingress.yaml'] =
+      tree['environments/staging/mcp/ingress.yaml'].trimEnd() + `\n          - path: /userinfo
+            pathType: Exact
+            backend:
+              service:
+                name: nession-mcp-staging
+                port:
+                  number: 9090\n`;
+  }, true);
+  run('staging-mcp-oauth-duplicate-path', (tree) => {
+    tree['environments/staging/mcp/ingress.yaml'] =
+      tree['environments/staging/mcp/ingress.yaml'].trimEnd() + `\n          - path: /mcp
+            pathType: Exact
+            backend:
+              service:
+                name: nession-mcp-staging
+                port:
+                  number: 9090\n`;
+  }, true);
+  run('staging-mcp-missing-mcp-path', (tree) => {
+    tree['environments/staging/mcp/ingress.yaml'] =
+      tree['environments/staging/mcp/ingress.yaml'].replace('path: /mcp', 'path: /oauth/token');
   }, true);
   run('staging-mcp-ingress-unenrolled', (tree) => {
     tree['environments/staging/mcp/kustomization.yaml'] =
