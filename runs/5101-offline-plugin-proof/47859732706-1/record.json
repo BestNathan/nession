@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "trust": "untrusted-task-observation",
+  "provenance": "github-workflow-run-and-independent-exact-source",
+  "task_id": "5101-offline-plugin-proof",
+  "source_sha": "19ba11e26ca79e3bef9f734f4f5efed4abdad84f",
+  "source_digest": "bd54bd6c48c15182e76dc534f0e7e717a4fc174bce6b4fe0d6e3a4d55bc29b2c",
+  "entry": "verify.mjs",
+  "workflow": {
+    "id": 47859732706,
+    "attempt": 1,
+    "url": "https://github.com/BestNathan/nession/actions/runs/47859732706",
+    "event": "push",
+    "branch": "task/5101-offline-plugin-proof",
+    "conclusion": "success"
+  },
+  "execution": {
+    "status": "Success",
+    "exit_code": 0,
+    "started_at": "2026-12-07T15:54:44.987Z",
+    "finished_at": "2026-12-07T15:57:08.859Z",
+    "result": {
+      "candidate": "57ece6a19f5ed0978990ffe3e037dbd39dd727e1",
+      "gate": "agent-plugin-install-smoke",
+      "clients": [
+        "Claude Code",
+        "Codex",
+        "Antigravity"
+      ],
+      "sandbox": {
+        "networks": 0,
+        "uid": 65534,
+        "gid": 65534,
+        "readOnlyRoot": true
+      },
+      "logSha256": "9f13397d651a351e380c8240f674b010acee0947246d938a7323a34666503023"
+    }
+  },
+  "cleanup_on_success": true,
+  "acceptance_result": null,
+  "source_snapshot_path": "sources/19ba11e26ca79e3bef9f734f4f5efed4abdad84f/5101-offline-plugin-proof.json"
+}
