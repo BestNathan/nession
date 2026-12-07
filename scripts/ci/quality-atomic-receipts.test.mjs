@@ -5,6 +5,7 @@ import { mergedQualityPreflight } from '../evidence/providers/ci-actions.mjs';
 import { readAttemptJobs } from '../evidence/reader.mjs';
 import { authenticatePolicy, observedAtomicGateJobs, readQualityAttemptJobs, readQualifiedQualityAttemptJobs } from '../evidence/quality-attempt.mjs';
 import { automaticWorkflowReceipt } from '../evidence/quality-preflight.mjs';
+import { readProtectedPreflightReplay } from '../evidence/quality-preflight-replay.mjs';
 import { readLiveAttempt, readQualityJobInventory, verifyCompletedAttempt, verifyInlineEvidence, verifyLiveMatrix, verifyMatrix } from './quality-atomic-receipts.mjs';
 
 const id = text => text.repeat(40);
@@ -90,6 +91,20 @@ test('automatic workflow readback requires the sealed exact-source protected pre
   assert.equal(merged.relation.kind,'associated_pr_head');
   assert.equal(merged.subject.sha,expected.head);
   assert.deepEqual(merged.payload.executed_gate_ids,['alpha']);
+  const target=id('5');
+  const replayCompare='compare/'+target+'...'+control+'?per_page=1';
+  reads[replayCompare]={merge_base_commit:{sha:target}};
+  reads['pulls/'+pr.number]=pr;
+  const replay={repository:expected.repo,sha:target,get:reader.getJson,binding:{observation:{
+    prNumber:pr.number,head:expected.head,control,run:100,attempt:2,digest:digest(proof),
+  }}};
+  assert.deepEqual((await readProtectedPreflightReplay(replay,archive(proof))).executedIds,['alpha']);
+  replay.binding.observation.attempt=1;
+  await assert.rejects(readProtectedPreflightReplay(replay,archive(proof)));
+  replay.binding.observation.attempt=2;
+  reads[replayCompare].merge_base_commit.sha=id('6');
+  assert.equal(await readProtectedPreflightReplay(replay,archive(proof)),null);
+
   assert.equal(await mergedQualityPreflight({...query,target_sha:expected.head},reader,pr,archive(proof)),null);
   await assert.rejects(automaticWorkflowReceipt(expected,pr,read,archive({...proof,source:id('5')})));
   await assert.rejects(automaticWorkflowReceipt(expected,pr,read,archive({...proof,attempt:'1'})));

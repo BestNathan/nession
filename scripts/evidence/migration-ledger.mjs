@@ -134,6 +134,9 @@ export const COLLECTOR_MIGRATION_LEDGER = Object.freeze([
     'retained-read-only-provider', ['ci.actions'],
     ['cloudflare-staging-plan-4868', 'cloudflare-production-plan-4868',
       'cloudflare-bootstrap-inventory-4868'], [4868], { applicability: ['post-merge'] }),
+  row('protected-quality-preflight-replay', 'scripts/evidence/quality-preflight-replay.mjs',
+    'retained-read-only-provider', ['ci.actions'], ['protected-quality-preflight-5101'], [5101],
+    { applicability: ['post-merge'] }),
   ...HISTORICAL_ADAPTER_ISSUES.map(historicalRow),
 ]);
 

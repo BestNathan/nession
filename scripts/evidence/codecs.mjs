@@ -1,5 +1,6 @@
 import {readActivationHealth} from '../ci/quality-plan-review.mjs';
 import {collectQualityHistory} from './quality-history.mjs';
+import {readProtectedPreflightReplay} from './quality-preflight-replay.mjs';
 import {readWorkflowJob} from './workflow-job.mjs';
 // Typed historical source codecs (#4892).
 //
@@ -141,6 +142,7 @@ function requireWorkspace(context) {
 const CODECS = new Map([
   ['workflow-job', readWorkflowJob],
   ['quality-attempt', ctx => collectQualityHistory(ctx)],
+  ['protected-quality-preflight', ctx => readProtectedPreflightReplay(ctx)],
   ['quality-activation', async ctx => {
     const {activation, ...locator} = ctx.binding.observation;
     const prefix = '/repos/' + ctx.repository;

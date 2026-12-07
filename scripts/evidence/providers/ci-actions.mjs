@@ -35,14 +35,21 @@ export async function mergedQualityPreflight(query, reader, pull, readArtifact) 
   const preflight = await automaticWorkflowReceipt({repo:repository,head:pull.head.sha,base},
     {...pull,base:{...pull.base,sha:base}},api,readArtifact);
   if (!preflight) return null;
+  return preflightEvidence(query, reader, preflight, {
+    kind:'associated_pr_head',target_sha,authenticated:true,
+    proof:'PR #'+pull.number+' is bound to the protected merge and both commit parents',
+  });
+}
+
+function preflightEvidence(query, reader, preflight, relation) {
+  const {repository}=query;
   return buildEvidence({
     kind: 'source.observation',
     subject: {repository,sha:preflight.source,kind:'commit',id:preflight.source},
     producer: 'ci-actions/protected-quality-preflight',
     source: {kind:'github.api',locator:{repository,endpoint:'/repos/'+repository+
       '/actions/runs/'+preflight.run+'/attempts/'+preflight.attempt}},
-    relation: {kind:'associated_pr_head',target_sha,authenticated:true,
-      proof:'PR #'+pull.number+' is bound to the protected merge and both commit parents'},
+    relation,
     observed_at: (reader.now?.() ?? new Date()).toISOString(),
     authoritative: true,
     query,
@@ -88,14 +95,21 @@ export function createCiActionsProvider() {
           errors.push('Protected Quality preflight: ' + error.message);
         }
       }
-      for (const run of context.directRuns.slice(0, MAX_DIRECT_RUN_FACTS)) {
-        const fact = workflowEvidence(query, reader, run, 'ci-actions');
-        if (fact) evidence.push(fact);
-      }
       for (const result of bound.results) {
         if (result.status !== 'collected') continue;
         const binding = bindings.find((item) => item.id === result.binding_id);
-        appendBindingEvidence(evidence, errors, query, reader, binding, result);
+        if (binding.codec === 'protected-quality-preflight') {
+          evidence.push(preflightEvidence(query, reader, result.value, {
+            kind:'authenticated_replay',target_sha:query.target_sha,authenticated:true,
+            proof:'Pinned rehearsal through '+binding.id+' on protected descendant '+result.value.control,
+          }));
+        } else {
+          appendBindingEvidence(evidence, errors, query, reader, binding, result);
+        }
+      }
+      for (const run of context.directRuns.slice(0, MAX_DIRECT_RUN_FACTS)) {
+        const fact = workflowEvidence(query, reader, run, 'ci-actions');
+        if (fact) evidence.push(fact);
       }
 
       const reuseComparison = computeReuseComparison({
