@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_projection_receipt",
+  "outcome": "applied",
+  "issue": 5080,
+  "run_id": 47779712033,
+  "run_attempt": 1,
+  "target_sha": "7e7472bc5f21799ad21b2f3518934e05189e9e36",
+  "plan_digest": "c9b97c47deae5e8646118a2224fc0f306bb178a2fd412c78696249a3a05b43b0",
+  "artifact_digest": "sha256:13d3ac5ad8eef8534e24a94e423fadc8e08140dbcd718a0e1ee823edb3f287b4",
+  "ingest_run_id": 47782074888,
+  "ingest_attempt": 1,
+  "declaration_digest": "95df390236d5f0abcd407889dd1175b6bacee16e2245f12fe1cfee344c3bf581",
+  "before_body_sha256": "72651121f8b1d35b9ecfb0e27e5f3364dbdee55a151f256d1a772f5c356e15ee",
+  "body_sha256": "32a7c2c9d539e645fc12f5606c5ac25d72fc710dd12f92a56b9eeca833218c1a",
+  "readback_body": "## Description\n\nThe Nession 1.3.0 release candidate `eab401137dd0c7814f0ded00e155f839a20bb9cd` ran the Full Playwright suite twice. Both attempts reported 556 first-attempt passes, zero hard failures, zero skips and one flaky case. The exact Full receipt rejected both attempts. This is the Full shared-runtime defect described in #4580. #4483 was limited to the Issue-selected lane.\n\n## Reproduction\n\nRead the Playwright reports from [attempt 1](https://github.com/BestNathan/nession/actions/runs/47773210170/attempts/1) and [attempt 2](https://github.com/BestNathan/nession/actions/runs/47773210170/attempts/2). In both, `terminal-io` timed out at the Web shell-ready marker before the case deliberately injected a file transport loss. The real Agent-restart Relay scenario began within 250 ms of the affected case in both attempts and the real P2P restart followed. The identical case passed once the other spec finished its restarts.\n\n## Root Cause\n\nThe canonical Playwright config provisions one Server/Agent stack in global setup and defaults to two workers, which share the Agent across spec files. The fault suite restarts that Agent, interrupting an unrelated terminal on a different worker. The failed case had not yet armed its own fault and the first-attempt trace showed the Terminal connection unavailable.\n\n## Impact\n\nThe required release gate rejects the resulting flaky report. Unrelated specs can influence one another whenever they share the Agent with the restart suite.\n\n## Fix Direction\n\nDefault to one worker for the canonical shared-stack config. Preserve the positive integer override for intentional diagnostics, the complete test catalog, real Agent restarts, and the existing strict per-ID verification. Re-run the release milestone at the new exact Main SHA.\n\n## Location\n\n`e2e/playwright.config.ts`, `e2e/tests/browser/terminal-consistency-faults.spec.ts` and `e2e/tests/browser/terminal-io.spec.ts`.\n\n### Knowledge Impact\n\n- Decision: None\n- Related knowledge: #4483 and #4580\n- Owner and timing: developer, during the release repair\n- Reason and evidence: The canonical test config owns the shared-runtime execution policy. The two immutable Full runs evidence the failure.\n\n## E2E Verification\n\n### New\n- none: existing tests reproduce the shared-runtime fault.\n\n### Regression\n- terminal-consistency-faults\n- terminal-io\n\n## E2E Report\n\n| ID | Type | Result | Evidence |\n|---|---|---|---|\n| terminal-consistency-faults | Regression | Pass | run 47779712033/1, SHA 7e7472bc5f21799ad21b2f3518934e05189e9e36, contract 95df390236d5f0abcd407889dd1175b6bacee16e2245f12fe1cfee344c3bf581, plan c9b97c47deae5e8646118a2224fc0f306bb178a2fd412c78696249a3a05b43b0, tests 17/17 (https://github.com/BestNathan/nession/actions/runs/47779712033) |\n| terminal-io | Regression | Pass | run 47779712033/1, SHA 7e7472bc5f21799ad21b2f3518934e05189e9e36, contract 95df390236d5f0abcd407889dd1175b6bacee16e2245f12fe1cfee344c3bf581, plan c9b97c47deae5e8646118a2224fc0f306bb178a2fd412c78696249a3a05b43b0, tests 41/41 (https://github.com/BestNathan/nession/actions/runs/47779712033) |\n\n## Success Criteria\n\n- [ ] SC-01 The canonical shared-stack config runs one worker by default and preserves the validated diagnostic override. The previously colliding spec IDs pass on the exact PR head with both real Agent restarts and all file-reference assertions intact.\n\nSC-01 uses SCN-05. Review exact-head source and authenticated selected E2E receipts. This PR does not gate an ordinary merge on Full. The production release independently requires an all-Pass Full receipt at the new exact Main SHA.\n\n## Acceptance Plan\n\n```yaml\nacceptance:\n  SC-01:\n    when: pr\n    method: agent\n```\n\n## Acceptance Report\n\n| Criterion | Result | Evidence |\n|---|---|---|\n| SC-01 | Pending | run 47779711315; ref 7e7472bc5f21799ad21b2f3518934e05189e9e36; source agent-qwen; file: e2e/playwright.config.ts:27-35 e2eWorkers() defaults to 1 worker, validates E2E_WORKERS in [1,32]; file: e2e/tests/browser/terminal-consistency-faults.spec.ts:1090-1286 contains real Agent restart test with restartAgent() call; file: e2e/tests/browser/terminal-io.spec.ts:1687-1842 contains file reference assertions that were previously interrupted; workflow: E2E / Tests run 47779712033 at SHA 7e7472bc5f21799ad21b2f3518934e05189e9e36 status=in_progress, conclusion=null; workflow: e2e job 146495431269 currently executing 'Install tmux' step, not completed; summary: Source code correctly defaults to 1 worker and preserves diagnostic override, but E2E tests are still in progress at the exact PR head and have not completed successfully, so runtime behavior (tests passing) cannot be verified |\n",
+  "patch_updated_at": "2026-12-07T08:38:17Z",
+  "readback_updated_at": "2026-12-07T08:38:17Z",
+  "rows": [
+    {
+      "id": "terminal-consistency-faults",
+      "result": "Pass",
+      "evidence": "run 47779712033/1, SHA 7e7472bc5f21799ad21b2f3518934e05189e9e36, contract 95df390236d5f0abcd407889dd1175b6bacee16e2245f12fe1cfee344c3bf581, plan c9b97c47deae5e8646118a2224fc0f306bb178a2fd412c78696249a3a05b43b0, tests 17/17 (https://github.com/BestNathan/nession/actions/runs/47779712033)"
+    },
+    {
+      "id": "terminal-io",
+      "result": "Pass",
+      "evidence": "run 47779712033/1, SHA 7e7472bc5f21799ad21b2f3518934e05189e9e36, contract 95df390236d5f0abcd407889dd1175b6bacee16e2245f12fe1cfee344c3bf581, plan c9b97c47deae5e8646118a2224fc0f306bb178a2fd412c78696249a3a05b43b0, tests 41/41 (https://github.com/BestNathan/nession/actions/runs/47779712033)"
+    }
+  ]
+}
