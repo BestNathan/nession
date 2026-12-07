@@ -19,5 +19,9 @@ allowed_hosts = [
 # Native MCP clients do not send Origin; browsers remain denied by default.
 allowed_origins = []
 
+[mcp.oauth]
+enabled = true
+endpoint = "https://staging-mcp-nession.bestnathan.top"
+
 [backend.server]
 endpoint = "ws://nession-server-staging:18080"

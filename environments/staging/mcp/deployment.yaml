@@ -8,6 +8,10 @@ metadata:
     env: staging
 spec:
   replicas: 1
+  # Single active OAuth-serving replica even during rollouts (#5095): ephemeral
+  # process-local HS256 signing keys must not run concurrently across pods.
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: nession
