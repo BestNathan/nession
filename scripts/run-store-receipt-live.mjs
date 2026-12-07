@@ -8,6 +8,7 @@ import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {verifyRunStoreReceipt} from './run-store-receipt-verify.mjs';
+import {trustedIssueE2EReplaySource} from './issue-e2e-projection-receipt.mjs';
 
 const REPO='BestNathan/nession';
 const SHA=/^[a-f0-9]{40}$/, NUMBER=/^[1-9][0-9]*$/;
@@ -38,11 +39,12 @@ function writerFor(run){
   numeric(run.id,'ingester run ID');
   numeric(run.run_attempt,'ingester attempt');
   const key=sourcePath(run),definition=WRITERS[key];
-  if(!definition||definition.name!==run.name)
+  const replay=trustedIssueE2EReplaySource(run);
+  if(!definition||(definition.name!==run.name&&!replay))
     fail('unclassified ingester workflow identity/path');
   if(!['workflow_run','schedule'].includes(run.event))
     fail('unsupported privileged ingester event');
-  return {workflow:key,...definition};
+  return {workflow:key,...definition,replay};
 }
 export function planReceiptEvidence(ingester,artifacts,requestedId,requestedAttempt){
   const config=writerFor(ingester);
@@ -114,6 +116,10 @@ export function verifyAuthenticatedReceipt(ingester,listing,plan,artifactName,re
   // For non-workflow_run cron publishers, provenance source points to self.
   if(ingester.event==='schedule'&&upstream.id!==ingester.id)
     fail('scheduled ingester must cite its own run');
+  if(config.replay&&(upstream.id!==config.replay.id||upstream.run_attempt!==config.replay.attempt||
+     upstream.event!=='pull_request'||sourcePath(upstream)!=='.github/workflows/e2e-tests.yml'||
+     upstream.status!=='completed'||!['success','failure'].includes(upstream.conclusion)))
+    fail('E2E replay source disagrees with authenticated dispatch identity');
   const verified=verifyRunStoreReceipt(receipt,storeCheckout,{expectedStore:config.store});
   return {schema_version:1,kind:'run_store_receipt_authenticated_readback',
     trust_level:'github_actions_authenticated_not_independent_anchor',
