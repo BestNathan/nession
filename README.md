@@ -11,9 +11,13 @@ git checkout plugins/v<VERSION>
 
 ## Codex and ChatGPT
 
-From Codex, add the checked-out directory with `codex plugin marketplace add /path/to/nession-plugins`. Use `codex plugin list` to inspect the marketplace and `codex plugin add nession@nession-plugins` to install. Configure the HTTPS endpoint and Bearer authentication for your instance in Codex's native MCP settings. Follow the bundled `nession` Skill's MCP reference to obtain the endpoint and token. For an update, check out the new tag, then remove and reinstall the plugin from that checkout. Use `codex plugin remove nession@nession-plugins` to uninstall.
+The standard package bundles root `mcp.json` targeting the production Nession MCP endpoint (`https://mcp-nession.bestnathan.top/mcp`) with OpenAI OAuth (`cimd` client mode, `nession:mcp` scope) alongside the approved product Skills.
 
-Where ChatGPT supports ZIP import, use the standard archive. Configure MCP separately using the client-supported authentication mechanism. If that surface cannot supply your Nession instance's Bearer authentication, MCP remains disconnected. Use the workspace plugin controls to inspect the import, replace it with an updated ZIP or remove it.
+From Codex, add the checked-out directory with `codex plugin marketplace add /path/to/nession-plugins`. Use `codex plugin list` to inspect the marketplace and `codex plugin add nession@nession-plugins` to install. Connect to Nession MCP through OAuth discovery: open the Standalone-hosted Nession authorization page, sign in with your Standalone inbound MCP token (never enter it in a static API-key field), and approve access. For an update, check out the new tag, then remove and reinstall the plugin from that checkout. Use `codex plugin remove nession@nession-plugins` to uninstall.
+
+Where ChatGPT supports ZIP import, use the standard archive. ChatGPT recognizes the bundled `mcp.json` and initiates OAuth discovery against Nession's Standalone-hosted login page. Enter your Standalone inbound MCP token on the Nession login page to mint an ephemeral OAuth token (the original root token is never returned to the client). Use the workspace plugin controls to inspect the import, replace it with an updated ZIP, or remove it.
+
+**MVP scope and restart behavior:** The `nession:mcp` OAuth grant provides super-administrator (admin-equivalent) MCP operations on the target Standalone instance. Derived OAuth tokens and refresh state are process-ephemeral by design: restarting or upgrading the Standalone MCP service invalidates all derived OAuth tokens, and the client must reauthorize after receiving `401` / failed refresh. Direct static bearer clients continue to work across restarts.
 
 ## Claude Code
 
