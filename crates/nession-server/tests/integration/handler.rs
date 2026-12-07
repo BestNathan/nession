@@ -242,7 +242,6 @@ async fn test_client_session_attach_agent_offline() {
         _ => panic!("Expected error response"),
     }
 }
-
 #[tokio::test]
 async fn test_client_session_create_agent_offline() {
     let mut handler = make_handler().await.unwrap();
@@ -274,7 +273,6 @@ async fn test_client_session_create_agent_offline() {
         _ => panic!("Expected error response"),
     }
 }
-
 #[tokio::test]
 async fn test_client_session_kill_agent_offline() {
     let mut handler = make_handler().await.unwrap();
@@ -303,5 +301,229 @@ async fn test_client_session_kill_agent_offline() {
             assert!(reply_str.contains("not found") || reply_str.contains("offline"));
         }
         _ => panic!("Expected error response"),
+    }
+}
+
+#[tokio::test]
+async fn test_agent_image_mount_handlers_auth_validation_and_offline_agent() {
+    let mut handler = make_handler().await.unwrap();
+    let digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    // 1. Unauthenticated requests are refused across all 4 Agent mount pool units.
+    for (msg_type, payload) in [
+        (
+            "server.agent.image.mount",
+            serde_json::json!({
+                "agent_id": "a1",
+                "request_id": "req-1",
+                "image_digest": digest,
+                "alias": "demo"
+            }),
+        ),
+        (
+            "server.agent.image.unmount",
+            serde_json::json!({
+                "agent_id": "a1",
+                "binding_id": "b-1"
+            }),
+        ),
+        (
+            "server.agent.image.mounts",
+            serde_json::json!({ "agent_id": "a1" }),
+        ),
+        (
+            "server.agent.image.operation",
+            serde_json::json!({ "agent_id": "a1", "operation_id": "op-1" }),
+        ),
+    ] {
+        let reply = match handler
+            .handle_message(make_text_message(msg_type, payload))
+            .await
+            .unwrap()
+        {
+            HandlerAction::Reply(Some(frame)) => frame.to_text().unwrap().to_string(),
+            _ => panic!("{msg_type}: expected Reply(Some)"),
+        };
+        assert!(
+            reply.contains("Not authenticated"),
+            "{msg_type} unauthenticated reply: {reply}"
+        );
+    }
+
+    // 2. Authenticate as client.
+    let auth_msg = make_text_message(
+        "server.auth",
+        serde_json::json!({ "auth_token": "test_token" }),
+    );
+    let _ = handler.handle_message(auth_msg).await.unwrap();
+
+    // 3. Malformed payloads and invalid fields are refused cleanly.
+    for (msg_type, payload) in [
+        ("server.agent.image.mount", serde_json::json!({})),
+        (
+            "server.agent.image.mount",
+            serde_json::json!({
+                "agent_id": " ",
+                "request_id": "req-1",
+                "image_digest": digest,
+                "alias": "demo"
+            }),
+        ),
+        (
+            "server.agent.image.mount",
+            serde_json::json!({
+                "agent_id": "a1",
+                "request_id": "req-1",
+                "image_digest": "not-a-digest",
+                "alias": "demo"
+            }),
+        ),
+        ("server.agent.image.unmount", serde_json::json!({})),
+        (
+            "server.agent.image.unmount",
+            serde_json::json!({ "agent_id": " ", "binding_id": "b-1" }),
+        ),
+        ("server.agent.image.mounts", serde_json::json!({})),
+        (
+            "server.agent.image.mounts",
+            serde_json::json!({ "agent_id": " " }),
+        ),
+        ("server.agent.image.operation", serde_json::json!({})),
+        (
+            "server.agent.image.operation",
+            serde_json::json!({ "agent_id": "a1", "operation_id": " " }),
+        ),
+    ] {
+        let reply = match handler
+            .handle_message(make_text_message(msg_type, payload))
+            .await
+            .unwrap()
+        {
+            HandlerAction::Reply(Some(frame)) => frame.to_text().unwrap().to_string(),
+            _ => panic!("{msg_type}: expected Reply(Some)"),
+        };
+        assert!(
+            reply.contains("\"success\":false"),
+            "{msg_type} validation reply: {reply}"
+        );
+    }
+
+    // 4. Offline/unknown Agent is refused with unavailable error across all 4 handlers.
+    for (msg_type, payload) in [
+        (
+            "server.agent.image.mount",
+            serde_json::json!({
+                "agent_id": "offline-agent",
+                "request_id": "req-1",
+                "image_digest": digest,
+                "alias": "demo"
+            }),
+        ),
+        (
+            "server.agent.image.unmount",
+            serde_json::json!({
+                "agent_id": "offline-agent",
+                "binding_id": "b-1"
+            }),
+        ),
+        (
+            "server.agent.image.mounts",
+            serde_json::json!({ "agent_id": "offline-agent" }),
+        ),
+        (
+            "server.agent.image.operation",
+            serde_json::json!({
+                "agent_id": "offline-agent",
+                "operation_id": "op-1"
+            }),
+        ),
+    ] {
+        let reply = match handler
+            .handle_message(make_text_message(msg_type, payload))
+            .await
+            .unwrap()
+        {
+            HandlerAction::Reply(Some(frame)) => frame.to_text().unwrap().to_string(),
+            _ => panic!("{msg_type}: expected Reply(Some)"),
+        };
+        assert!(
+            reply.contains("offline") || reply.contains("unknown"),
+            "{msg_type} offline reply: {reply}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_agent_image_mount_handlers_registered_agent_paths() {
+    let mut handler = make_handler().await.unwrap();
+    let digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    // Register an agent in the registry, then authenticate as client.
+    let register_msg = make_text_message(
+        "server.agent.register",
+        serde_json::json!({
+            "agent_id": "reg-agent",
+            "hostname": "test-host",
+            "ip_address": "127.0.0.1",
+            "port": 8080,
+            "auth_token": "test_token",
+            "protocol_manifest": {"provider": "reg-agent", "protocols": {"git.status": {"versions": [1], "wire": ["git.status"]}}},
+            "metadata": {
+                "tmux_version": "3.3a",
+                "os_version": "linux",
+                "nession_version": "0.1.0"
+            }
+        }),
+    );
+    let _ = handler.handle_message(register_msg).await.unwrap();
+
+    let auth_msg = make_text_message(
+        "server.auth",
+        serde_json::json!({ "auth_token": "test_token" }),
+    );
+    let _ = handler.handle_message(auth_msg).await.unwrap();
+
+    for (msg_type, payload) in [
+        (
+            "server.agent.image.mount",
+            serde_json::json!({
+                "agent_id": "reg-agent",
+                "request_id": "req-reg-1",
+                "image_digest": digest,
+                "alias": "demo"
+            }),
+        ),
+        (
+            "server.agent.image.unmount",
+            serde_json::json!({
+                "agent_id": "reg-agent",
+                "binding_id": "b-1",
+                "request_id": "req-reg-2"
+            }),
+        ),
+        (
+            "server.agent.image.mounts",
+            serde_json::json!({ "agent_id": "reg-agent" }),
+        ),
+        (
+            "server.agent.image.operation",
+            serde_json::json!({
+                "agent_id": "reg-agent",
+                "operation_id": "op-1"
+            }),
+        ),
+    ] {
+        let reply = match handler
+            .handle_message(make_text_message(msg_type, payload))
+            .await
+            .unwrap()
+        {
+            HandlerAction::Reply(Some(frame)) => frame.to_text().unwrap().to_string(),
+            _ => panic!("{msg_type}: expected Reply(Some)"),
+        };
+        assert!(
+            reply.contains("\"success\":false"),
+            "{msg_type} registered-agent reply: {reply}"
+        );
     }
 }

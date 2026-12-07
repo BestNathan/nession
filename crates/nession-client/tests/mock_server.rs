@@ -957,3 +957,481 @@ async fn relay_begin_reports_the_units_own_refusal() {
         other => panic!("expected Refused, got {other:?}"),
     }
 }
+
+/// All 12 Server-routed image catalog, pull, Agent mount pool, and Session
+/// mount client units (#4930) correlate cleanly over `ClientConnection`.
+#[tokio::test]
+async fn server_image_and_mount_pool_units_round_trip() {
+    use nession_protocol::contracts::image::v1::{
+        ClientAgentImageMountPayload, ClientAgentImageUnmountPayload, ImageGetPayload,
+        ImageListPayload, ImagePullResolvePayload, ImagePullSubmitPayload,
+    };
+    use nession_protocol::contracts::session::v1::{
+        ClientSessionImageMountPayload, ClientSessionImageMountsPayload,
+        ClientSessionImageUnmountPayload, MountLifecycle,
+    };
+
+    let (listener, url) = bind().await.unwrap();
+    let digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    let server = async {
+        let mut ws = accept(&listener).await?;
+        handshake(&mut ws).await?;
+
+        // 1. list_images
+        let req = next_request(&mut ws).await?;
+        answer(
+            &mut ws,
+            &req,
+            json!({ "images": [], "total": 0, "has_more": false }),
+        )
+        .await?;
+
+        // 2. get_image
+        let req = next_request(&mut ws).await?;
+        answer(
+            &mut ws,
+            &req,
+            json!({ "success": false, "image": null, "error": "not found" }),
+        )
+        .await?;
+
+        // 3. resolve_image_pull
+        let req = next_request(&mut ws).await?;
+        answer(
+            &mut ws,
+            &req,
+            json!({ "success": false, "resolution": null, "error": "offline", "error_kind": "unavailable" }),
+        )
+        .await?;
+
+        // 4. submit_image_pull
+        let req = next_request(&mut ws).await?;
+        answer(
+            &mut ws,
+            &req,
+            json!({ "success": false, "operation_id": null, "operation": null, "error": "expired" }),
+        )
+        .await?;
+
+        // 5. get_image_pull
+        let req = next_request(&mut ws).await?;
+        answer(
+            &mut ws,
+            &req,
+            json!({ "success": false, "operation": null, "error": "not found" }),
+        )
+        .await?;
+
+        // 6. agent_image_mount
+        let req = next_request(&mut ws).await?;
+        answer(
+            &mut ws,
+            &req,
+            json!({ "success": false, "mount": null, "pending": null, "operation_id": "op-1", "error": "unsupported" }),
+        )
+        .await?;
+
+        // 7. agent_image_unmount
+        let req = next_request(&mut ws).await?;
+        answer(
+            &mut ws,
+            &req,
+            json!({ "success": true, "binding_id": "b-1", "released": true, "physical_unmounted": true, "remaining_consumers": 0, "operation_id": "op-2" }),
+        )
+        .await?;
+
+        // 8. agent_image_mounts
+        let req = next_request(&mut ws).await?;
+        answer(
+            &mut ws,
+            &req,
+            json!({
+                "success": true,
+                "agent_id": "a1",
+                "observed_at": 1700000000,
+                "mount_manager_available": true,
+                "completeness": "complete",
+                "physical_mounts": [],
+                "bindings": [],
+                "corrupted_state_count": 0
+            }),
+        )
+        .await?;
+
+        // 9. agent_image_operation
+        let req = next_request(&mut ws).await?;
+        answer(
+            &mut ws,
+            &req,
+            json!({ "success": false, "operation": null, "error": "not found" }),
+        )
+        .await?;
+
+        // 10. session_image_mount
+        let req = next_request(&mut ws).await?;
+        answer(
+            &mut ws,
+            &req,
+            json!({ "success": false, "mount": null, "error": "unsupported" }),
+        )
+        .await?;
+
+        // 11. session_image_unmount
+        let req = next_request(&mut ws).await?;
+        answer(
+            &mut ws,
+            &req,
+            json!({ "success": true, "mount_id": "m-1", "released": true }),
+        )
+        .await?;
+
+        // 12. session_image_mounts
+        let req = next_request(&mut ws).await?;
+        answer(
+            &mut ws,
+            &req,
+            json!({
+                "success": true,
+                "session_id": "a1:work",
+                "session_instance_id": "inst-1",
+                "observed_at": 1700000000,
+                "mount_manager_available": true,
+                "completeness": "complete",
+                "uses": [],
+                "bindings": []
+            }),
+        )
+        .await?;
+
+        linger().await;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    };
+
+    let (server, ()) = tokio::join!(server, async {
+        let mut client = ClientConnection::connect(ClientConfig::new(&url, "t"))
+            .await
+            .unwrap();
+
+        let listed = client
+            .list_images(ImageListPayload {
+                offset: 0,
+                limit: 50,
+                query: String::new(),
+            })
+            .await
+            .unwrap();
+        assert_eq!(listed.total, 0);
+
+        let inspected = client
+            .get_image(ImageGetPayload {
+                digest: Some(digest.to_string()),
+                alias: None,
+            })
+            .await
+            .unwrap();
+        assert!(inspected.image.is_none());
+
+        let resolved = client
+            .resolve_image_pull(ImagePullResolvePayload {
+                reference: "ghcr.io/bestnathan/nession-toolchain:latest".to_string(),
+                platform: "linux/amd64".to_string(),
+                credential_ref: None,
+                local_repository: None,
+                local_tag: None,
+            })
+            .await
+            .unwrap();
+        assert!(!resolved.success);
+
+        let submitted = client
+            .submit_image_pull(ImagePullSubmitPayload {
+                request_id: "req-pull-1".to_string(),
+                resolution_id: "res-1".to_string(),
+                local_repository: "tools/demo".to_string(),
+                local_tag: "latest".to_string(),
+                expected_tag_digest: None,
+            })
+            .await
+            .unwrap();
+        assert!(!submitted.success);
+
+        let pull_status = client.get_image_pull("op-pull-1").await.unwrap();
+        assert!(!pull_status.success);
+
+        let agent_mounted = client
+            .agent_image_mount(ClientAgentImageMountPayload {
+                agent_id: "a1".to_string(),
+                request_id: "req-m-1".to_string(),
+                image_digest: digest.to_string(),
+                alias: "demo".to_string(),
+                replace: false,
+                expected_revision: None,
+                lifecycle: Some(MountLifecycle::Durable),
+                created_via: None,
+                image_ref: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(agent_mounted.operation_id.as_deref(), Some("op-1"));
+
+        let agent_unmounted = client
+            .agent_image_unmount(ClientAgentImageUnmountPayload {
+                agent_id: "a1".to_string(),
+                binding_id: "b-1".to_string(),
+                request_id: Some("req-u-1".to_string()),
+                expected_revision: None,
+            })
+            .await
+            .unwrap();
+        assert!(agent_unmounted.released);
+
+        let agent_mounts = client.agent_image_mounts("a1").await.unwrap();
+        assert!(agent_mounts.success);
+
+        let agent_op = client.agent_image_operation("a1", "op-1").await.unwrap();
+        assert!(!agent_op.success);
+
+        let session_mounted = client
+            .session_image_mount(ClientSessionImageMountPayload {
+                session_id: "a1:work".to_string(),
+                expected_instance_id: "inst-1".to_string(),
+                image_digest: digest.to_string(),
+                request_id: "req-sm-1".to_string(),
+                alias: Some("demo".to_string()),
+                replace: false,
+                expected_revision: None,
+                lifecycle: Some(MountLifecycle::Durable),
+                activate_env: true,
+                created_via: None,
+                image_ref: None,
+            })
+            .await
+            .unwrap();
+        assert!(!session_mounted.success);
+
+        let session_unmounted = client
+            .session_image_unmount(ClientSessionImageUnmountPayload {
+                session_id: "a1:work".to_string(),
+                expected_instance_id: "inst-1".to_string(),
+                mount_id: "m-1".to_string(),
+                request_id: None,
+                expected_revision: None,
+            })
+            .await
+            .unwrap();
+        assert!(session_unmounted.released);
+
+        let session_mounts = client
+            .session_image_mounts(ClientSessionImageMountsPayload {
+                session_id: "a1:work".to_string(),
+                expected_instance_id: Some("inst-1".to_string()),
+            })
+            .await
+            .unwrap();
+        assert!(session_mounts.success);
+    });
+
+    server.unwrap();
+}
+
+/// All 7 direct Agent P2P image mount RPC units (#4930) correlate cleanly over
+/// `AgentConnection`.
+#[tokio::test]
+async fn agent_connection_image_mount_units_round_trip() {
+    use nession_client::AgentConnection;
+    use nession_protocol::contracts::image::v1::{
+        ServerAgentImageMountPayload, ServerAgentImageUnmountPayload,
+    };
+    use nession_protocol::contracts::session::v1::{
+        ManagedImageGrant, ManagedImageRole, MountLifecycle, ServerSessionImageMountPayload,
+        ServerSessionImageMountsPayload, ServerSessionImageUnmountPayload,
+    };
+
+    let (listener, url) = bind().await.unwrap();
+    let digest = "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    let server = async {
+        let mut ws = accept(&listener).await?;
+        agent_handshake(&mut ws).await?;
+
+        async fn answer_ok(ws: &mut ServerSocket, req: &Value, payload: Value) -> TestResult<()> {
+            push(ws, "ok", req["id"].as_str().unwrap_or_default(), payload).await
+        }
+
+        // 1. agent_image_mount
+        let req = next_request(&mut ws).await?;
+        answer_ok(
+            &mut ws,
+            &req,
+            json!({ "success": false, "mount": null, "pending": null, "operation_id": "op-p2p-1", "error": "unsupported" }),
+        )
+        .await?;
+
+        // 2. agent_image_unmount
+        let req = next_request(&mut ws).await?;
+        answer_ok(
+            &mut ws,
+            &req,
+            json!({ "success": true, "binding_id": "b-p2p", "released": true }),
+        )
+        .await?;
+
+        // 3. agent_image_mounts
+        let req = next_request(&mut ws).await?;
+        answer_ok(
+            &mut ws,
+            &req,
+            json!({
+                "success": true,
+                "agent_id": "a1",
+                "observed_at": 1700000000,
+                "mount_manager_available": true,
+                "completeness": "complete",
+                "physical_mounts": [],
+                "bindings": [],
+                "corrupted_state_count": 0
+            }),
+        )
+        .await?;
+
+        // 4. agent_image_operation
+        let req = next_request(&mut ws).await?;
+        answer_ok(
+            &mut ws,
+            &req,
+            json!({ "success": false, "operation": null, "error": "not found" }),
+        )
+        .await?;
+
+        // 5. session_image_mount
+        let req = next_request(&mut ws).await?;
+        answer_ok(
+            &mut ws,
+            &req,
+            json!({ "success": false, "mount": null, "error": "unsupported" }),
+        )
+        .await?;
+
+        // 6. session_image_unmount
+        let req = next_request(&mut ws).await?;
+        answer_ok(
+            &mut ws,
+            &req,
+            json!({ "success": true, "mount_id": "m-p2p", "released": true }),
+        )
+        .await?;
+
+        // 7. session_image_mounts
+        let req = next_request(&mut ws).await?;
+        answer_ok(
+            &mut ws,
+            &req,
+            json!({
+                "success": true,
+                "session_id": "a1:work",
+                "session_instance_id": "inst-1",
+                "observed_at": 1700000000,
+                "mount_manager_available": true,
+                "completeness": "complete",
+                "uses": [],
+                "bindings": []
+            }),
+        )
+        .await?;
+
+        linger().await;
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    };
+
+    let (server, ()) = tokio::join!(server, async {
+        let mut conn = AgentConnection::connect(&url, "agent-token").await.unwrap();
+
+        let mounted = conn
+            .agent_image_mount(ServerAgentImageMountPayload {
+                request_id: "req-p2p-1".to_string(),
+                client_request_id: "client-req-1".to_string(),
+                image_digest: digest.to_string(),
+                resolved_manifest_digest: None,
+                alias: "demo".to_string(),
+                replace: false,
+                expected_revision: None,
+                lifecycle: Some(MountLifecycle::Durable),
+                created_via: None,
+                image_ref: None,
+                grant: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(mounted.operation_id.as_deref(), Some("op-p2p-1"));
+
+        let unmounted = conn
+            .agent_image_unmount(ServerAgentImageUnmountPayload {
+                request_id: "req-p2p-2".to_string(),
+                client_request_id: None,
+                binding_id: "b-p2p".to_string(),
+                expected_revision: None,
+            })
+            .await
+            .unwrap();
+        assert!(unmounted.released);
+
+        let mounts = conn.agent_image_mounts().await.unwrap();
+        assert!(mounts.success);
+
+        let op = conn.agent_image_operation("op-p2p-1").await.unwrap();
+        assert!(!op.success);
+
+        let smount = conn
+            .session_image_mount(ServerSessionImageMountPayload {
+                request_id: "req-p2p-3".to_string(),
+                client_request_id: "client-req-3".to_string(),
+                session_name: "work".to_string(),
+                expected_instance_id: "inst-1".to_string(),
+                image_digest: digest.to_string(),
+                resolved_manifest_digest: None,
+                alias: Some("demo".to_string()),
+                replace: false,
+                expected_revision: None,
+                lifecycle: Some(MountLifecycle::Durable),
+                activate_env: true,
+                created_via: None,
+                image_ref: None,
+                grant: ManagedImageGrant {
+                    role: ManagedImageRole::Base,
+                    digest: digest.to_string(),
+                    path: format!("/images/blobs/{digest}"),
+                    target: None,
+                    objects: Vec::new(),
+                },
+            })
+            .await
+            .unwrap();
+        assert!(!smount.success);
+
+        let sunmount = conn
+            .session_image_unmount(ServerSessionImageUnmountPayload {
+                request_id: "req-p2p-4".to_string(),
+                client_request_id: None,
+                session_name: "work".to_string(),
+                expected_instance_id: "inst-1".to_string(),
+                mount_id: "m-p2p".to_string(),
+                expected_revision: None,
+            })
+            .await
+            .unwrap();
+        assert!(sunmount.released);
+
+        let smounts = conn
+            .session_image_mounts(ServerSessionImageMountsPayload {
+                request_id: "req-p2p-5".to_string(),
+                session_name: "work".to_string(),
+                expected_instance_id: Some("inst-1".to_string()),
+            })
+            .await
+            .unwrap();
+        assert!(smounts.success);
+    });
+
+    server.unwrap();
+}

@@ -905,7 +905,7 @@ async fn standalone_query_token_authentication_is_opt_in() {
             .as_array()
             .expect("tools")
             .len(),
-        19
+        24
     );
 
     for target in [
@@ -980,7 +980,7 @@ async fn standalone_routes_agent_session_tools_through_the_server() {
 
     let session = initialize_with(mcp_addr, MCP_TOKEN).await;
     let tools = tools_of(mcp_addr, MCP_TOKEN).await;
-    assert_eq!(tools.as_array().expect("tools").len(), 19);
+    assert_eq!(tools.as_array().expect("tools").len(), 24);
 
     let agents = call_tool(
         mcp_addr,
@@ -3430,7 +3430,7 @@ async fn all_three_hosts_share_one_tool_catalog() {
     let agent_tools = tools_of(agent_addr, AGENT_TOKEN).await;
     let standalone_tools = tools_of(standalone_addr, MCP_TOKEN).await;
 
-    assert_eq!(server_tools.as_array().expect("tools").len(), 19);
+    assert_eq!(server_tools.as_array().expect("tools").len(), 24);
     let names: Vec<_> = server_tools
         .as_array()
         .expect("tools")
@@ -3452,6 +3452,8 @@ async fn all_three_hosts_share_one_tool_catalog() {
             "nession_server_session_env_binding_get",
             "nession_server_session_env_binding_set",
             "nession_server_session_env_binding_reapply",
+            "nession_server_image_list",
+            "nession_server_image_pull",
             "nession_agent_list_sessions",
             "nession_agent_create_session",
             "nession_agent_kill_session",
@@ -3459,6 +3461,9 @@ async fn all_three_hosts_share_one_tool_catalog() {
             "nession_agent_session_input",
             "nession_agent_get_session_metadata",
             "nession_agent_update_session_metadata",
+            "nession_agent_mount",
+            "nession_agent_mounts",
+            "nession_agent_unmount",
         ]
     );
     assert_eq!(
@@ -4023,7 +4028,7 @@ async fn catalog_revision_and_list_changed_are_explicit_and_runtime_state_does_n
 
     let first = legacy.list_tools(None).await.expect("tools/list");
     let first_revision = catalog_revision(&first);
-    assert_eq!(first.tools.len(), 19);
+    assert_eq!(first.tools.len(), 24);
 
     // Reading and calling do not alter the catalog generation.
     let _ = legacy
@@ -4032,7 +4037,7 @@ async fn catalog_revision_and_list_changed_are_explicit_and_runtime_state_does_n
         .expect("tools/call");
     let stable = legacy.list_tools(None).await.expect("tools/list");
     assert_eq!(catalog_revision(&stable), first_revision);
-    assert_eq!(stable.tools.len(), 19);
+    assert_eq!(stable.tools.len(), 24);
 
     // Ordinary Session runtime work is not a catalog event either.
     let _ = legacy
@@ -4048,7 +4053,7 @@ async fn catalog_revision_and_list_changed_are_explicit_and_runtime_state_does_n
         .expect("session create");
     let after_session = legacy.list_tools(None).await.expect("tools/list");
     assert_eq!(catalog_revision(&after_session), first_revision);
-    assert_eq!(after_session.tools.len(), 19);
+    assert_eq!(after_session.tools.len(), 24);
 
     // Installing a manifest is an explicit catalog change: the connected
     // legacy session receives the list-change notification and the next list

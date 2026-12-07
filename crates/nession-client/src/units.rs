@@ -121,6 +121,54 @@ impl UnitRequest for ClientSessionKillPayload {
     type Reply = ClientSessionKillResponsePayload;
 }
 
+impl UnitRequest for nession_protocol::contracts::image::v1::ImageListPayload {
+    type Reply = nession_protocol::contracts::image::v1::ImageListResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::image::v1::ImageGetPayload {
+    type Reply = nession_protocol::contracts::image::v1::ImageGetResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::image::v1::ImagePullResolvePayload {
+    type Reply = nession_protocol::contracts::image::v1::ImagePullResolveResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::image::v1::ImagePullSubmitPayload {
+    type Reply = nession_protocol::contracts::image::v1::ImagePullSubmitResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::image::v1::ImagePullGetPayload {
+    type Reply = nession_protocol::contracts::image::v1::ImagePullGetResponsePayload;
+}
+
+impl UnitRequest for nession_protocol::contracts::image::v1::ClientAgentImageMountPayload {
+    type Reply = nession_protocol::contracts::image::v1::AgentImageMountResponse;
+}
+
+impl UnitRequest for nession_protocol::contracts::image::v1::ClientAgentImageUnmountPayload {
+    type Reply = nession_protocol::contracts::image::v1::AgentImageUnmountResponse;
+}
+
+impl UnitRequest for nession_protocol::contracts::image::v1::ClientAgentImageMountsPayload {
+    type Reply = nession_protocol::contracts::image::v1::AgentImageMountsResponse;
+}
+
+impl UnitRequest for nession_protocol::contracts::image::v1::ClientAgentImageOperationPayload {
+    type Reply = nession_protocol::contracts::image::v1::AgentImageOperationResponse;
+}
+
+impl UnitRequest for nession_protocol::contracts::session::v1::ClientSessionImageMountPayload {
+    type Reply = nession_protocol::contracts::session::v1::SessionImageMountResponse;
+}
+
+impl UnitRequest for nession_protocol::contracts::session::v1::ClientSessionImageUnmountPayload {
+    type Reply = nession_protocol::contracts::session::v1::SessionImageUnmountResponse;
+}
+
+impl UnitRequest for nession_protocol::contracts::session::v1::ClientSessionImageMountsPayload {
+    type Reply = nession_protocol::contracts::session::v1::SessionImageMountsResponse;
+}
+
 impl UnitRequest for ClientSessionCapturePayload {
     type Reply = WebSessionCaptureResponse;
 }
@@ -835,5 +883,138 @@ impl ClientConnection {
             },
         ))
         .await
+    }
+
+    /// `server.image.list` — list images in the Server catalog (#4930).
+    pub async fn list_images(
+        &mut self,
+        payload: nession_protocol::contracts::image::v1::ImageListPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImageListResponsePayload, ClientError> {
+        self.request(proto_msg(wire::SERVER_IMAGE_LIST, payload))
+            .await
+    }
+
+    /// `server.image.get` — inspect one image by digest or reference (#4930).
+    pub async fn get_image(
+        &mut self,
+        payload: nession_protocol::contracts::image::v1::ImageGetPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImageGetResponsePayload, ClientError> {
+        self.request(proto_msg(wire::SERVER_IMAGE_GET, payload))
+            .await
+    }
+
+    /// `server.image.pull.resolve` — resolve an OCI reference on the Server (#4930).
+    pub async fn resolve_image_pull(
+        &mut self,
+        payload: nession_protocol::contracts::image::v1::ImagePullResolvePayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImagePullResolveResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_IMAGE_PULL_RESOLVE, payload))
+            .await
+    }
+
+    /// `server.image.pull.submit` — submit an OCI registry pull on the Server (#4930).
+    pub async fn submit_image_pull(
+        &mut self,
+        payload: nession_protocol::contracts::image::v1::ImagePullSubmitPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::ImagePullSubmitResponsePayload, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_IMAGE_PULL_SUBMIT, payload))
+            .await
+    }
+
+    /// `server.image.pull.get` — query an OCI pull operation status (#4930).
+    pub async fn get_image_pull(
+        &mut self,
+        operation_id: &str,
+    ) -> Result<nession_protocol::contracts::image::v1::ImagePullGetResponsePayload, ClientError>
+    {
+        self.request(proto_msg(
+            wire::SERVER_IMAGE_PULL_GET,
+            nession_protocol::contracts::image::v1::ImagePullGetPayload {
+                operation_id: operation_id.to_string(),
+            },
+        ))
+        .await
+    }
+
+    /// `server.agent.image.mount` — mount an image into an Agent's shared pool (#4930).
+    pub async fn agent_image_mount(
+        &mut self,
+        payload: nession_protocol::contracts::image::v1::ClientAgentImageMountPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageMountResponse, ClientError> {
+        self.request(proto_msg(wire::SERVER_AGENT_IMAGE_MOUNT, payload))
+            .await
+    }
+
+    /// `server.agent.image.unmount` — release an Agent-owned mount binding (#4930).
+    pub async fn agent_image_unmount(
+        &mut self,
+        payload: nession_protocol::contracts::image::v1::ClientAgentImageUnmountPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageUnmountResponse, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_AGENT_IMAGE_UNMOUNT, payload))
+            .await
+    }
+
+    /// `server.agent.image.mounts` — read-only Agent mount pool observation (#4930).
+    pub async fn agent_image_mounts(
+        &mut self,
+        agent_id: &str,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageMountsResponse, ClientError> {
+        self.request(proto_msg(
+            wire::SERVER_AGENT_IMAGE_MOUNTS,
+            nession_protocol::contracts::image::v1::ClientAgentImageMountsPayload {
+                agent_id: agent_id.to_string(),
+            },
+        ))
+        .await
+    }
+
+    /// `server.agent.image.operation` — read-only mount operation lookup (#4930).
+    pub async fn agent_image_operation(
+        &mut self,
+        agent_id: &str,
+        operation_id: &str,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageOperationResponse, ClientError>
+    {
+        self.request(proto_msg(
+            wire::SERVER_AGENT_IMAGE_OPERATION,
+            nession_protocol::contracts::image::v1::ClientAgentImageOperationPayload {
+                agent_id: agent_id.to_string(),
+                operation_id: operation_id.to_string(),
+            },
+        ))
+        .await
+    }
+
+    /// `server.session.image.mount` — mount an image for an exact Session incarnation (#4930).
+    pub async fn session_image_mount(
+        &mut self,
+        payload: nession_protocol::contracts::session::v1::ClientSessionImageMountPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageMountResponse, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_SESSION_IMAGE_MOUNT, payload))
+            .await
+    }
+
+    /// `server.session.image.unmount` — release a Session-owned mount binding (#4930).
+    pub async fn session_image_unmount(
+        &mut self,
+        payload: nession_protocol::contracts::session::v1::ClientSessionImageUnmountPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageUnmountResponse, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_SESSION_IMAGE_UNMOUNT, payload))
+            .await
+    }
+
+    /// `server.session.image.mounts` — read-only Session mount observation (#4930).
+    pub async fn session_image_mounts(
+        &mut self,
+        payload: nession_protocol::contracts::session::v1::ClientSessionImageMountsPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageMountsResponse, ClientError>
+    {
+        self.request(proto_msg(wire::SERVER_SESSION_IMAGE_MOUNTS, payload))
+            .await
     }
 }

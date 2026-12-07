@@ -240,6 +240,271 @@ impl AgentNodeBackend {
 
 #[async_trait::async_trait]
 impl NodeBackend for AgentNodeBackend {
+    async fn agent_image_mount(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ClientAgentImageMountPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageMountResponse, ToolError> {
+        self.ensure_target(&payload.agent_id)?;
+        let Some(image_mounts) = self.tmux.image_mounts() else {
+            return Err(ToolError::unavailable(
+                "Agent Image Mount manager is unavailable",
+            ));
+        };
+        Ok(image_mounts
+            .mount_agent_binding(crate::session_image_mounts::AgentMountOptions {
+                request_id: payload.request_id,
+                image_digest: payload.image_digest,
+                image_ref: payload.image_ref,
+                resolved_manifest_digest: None,
+                grant: None,
+                alias: payload.alias,
+                replace: payload.replace,
+                expected_revision: payload.expected_revision,
+                lifecycle: payload
+                    .lifecycle
+                    .unwrap_or(nession_protocol::contracts::session::v1::MountLifecycle::Durable),
+                created_via: payload.created_via.or_else(|| Some("mcp".to_string())),
+                server_url: String::new(),
+                auth_token: String::new(),
+            })
+            .await)
+    }
+
+    async fn agent_image_unmount(
+        &self,
+        payload: nession_protocol::contracts::image::v1::ClientAgentImageUnmountPayload,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageUnmountResponse, ToolError> {
+        self.ensure_target(&payload.agent_id)?;
+        let Some(image_mounts) = self.tmux.image_mounts() else {
+            return Err(ToolError::unavailable(
+                "Agent Image Mount manager is unavailable",
+            ));
+        };
+        Ok(image_mounts
+            .unmount_agent_binding(
+                &payload.binding_id,
+                payload.request_id.as_deref(),
+                payload.expected_revision,
+            )
+            .await)
+    }
+
+    async fn agent_image_mounts(
+        &self,
+        agent_id: &str,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageMountsResponse, ToolError> {
+        self.ensure_target(agent_id)?;
+        let Some(image_mounts) = self.tmux.image_mounts() else {
+            return Err(ToolError::unavailable(
+                "Agent Image Mount manager is unavailable",
+            ));
+        };
+        Ok(image_mounts.observe_agent_mounts())
+    }
+
+    async fn agent_image_operation(
+        &self,
+        agent_id: &str,
+        operation_id: &str,
+    ) -> Result<nession_protocol::contracts::image::v1::AgentImageOperationResponse, ToolError>
+    {
+        self.ensure_target(agent_id)?;
+        let Some(image_mounts) = self.tmux.image_mounts() else {
+            return Err(ToolError::unavailable(
+                "Agent Image Mount manager is unavailable",
+            ));
+        };
+        Ok(image_mounts.get_operation(operation_id))
+    }
+
+    async fn session_image_mount(
+        &self,
+        agent_id: &str,
+        payload: nession_protocol::contracts::session::v1::ClientSessionImageMountPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageMountResponse, ToolError>
+    {
+        self.ensure_target(agent_id)?;
+        let session_name = payload
+            .session_id
+            .strip_prefix(&format!("{agent_id}:"))
+            .unwrap_or(&payload.session_id)
+            .to_string();
+        let current_instance = self
+            .tmux
+            .session_instance_id(&session_name)
+            .await
+            .map_err(|e| ToolError::backend(format!("session not found: {e:#}")))?;
+        if current_instance != payload.expected_instance_id {
+            return Ok(
+                nession_protocol::contracts::session::v1::SessionImageMountResponse {
+                    success: false,
+                    mount: None,
+                    pending: None,
+                    operation_id: None,
+                    error: Some(format!(
+                        "stale session instance: expected '{}', current '{}'",
+                        payload.expected_instance_id, current_instance
+                    )),
+                    error_kind: Some(
+                        nession_protocol::contracts::session::v1::SessionImageMountErrorKind::StaleInstance,
+                    ),
+                },
+            );
+        }
+        let Some(image_mounts) = self.tmux.image_mounts() else {
+            return Err(ToolError::unavailable(
+                "Agent Image Mount manager is unavailable",
+            ));
+        };
+        let mut reply = image_mounts
+            .mount_session_binding(crate::session_image_mounts::SessionMountOptions {
+                session_name: session_name.clone(),
+                session_instance_id: current_instance.clone(),
+                request_id: payload.request_id,
+                image_digest: payload.image_digest,
+                image_ref: payload.image_ref,
+                resolved_manifest_digest: None,
+                grant: None,
+                alias: payload.alias,
+                replace: payload.replace,
+                expected_revision: payload.expected_revision,
+                lifecycle: payload
+                    .lifecycle
+                    .unwrap_or(nession_protocol::contracts::session::v1::MountLifecycle::Durable),
+                activate_env: payload.activate_env,
+                created_via: payload.created_via.or_else(|| Some("mcp".to_string())),
+                server_url: String::new(),
+                auth_token: String::new(),
+            })
+            .await;
+        if reply.success && payload.activate_env {
+            let active_bins = image_mounts.active_session_env_bin_paths(&current_instance);
+            if !active_bins.is_empty() {
+                if let Ok(env_res) = self
+                    .tmux
+                    .env()
+                    .sync_session_mount_path(&session_name, &active_bins)
+                    .await
+                {
+                    if let Some(ref mut m) = reply.mount {
+                        m.env_activation = Some(env_res);
+                    }
+                }
+            }
+        }
+        Ok(reply)
+    }
+
+    async fn session_image_unmount(
+        &self,
+        agent_id: &str,
+        payload: nession_protocol::contracts::session::v1::ClientSessionImageUnmountPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageUnmountResponse, ToolError>
+    {
+        self.ensure_target(agent_id)?;
+        let session_name = payload
+            .session_id
+            .strip_prefix(&format!("{agent_id}:"))
+            .unwrap_or(&payload.session_id)
+            .to_string();
+        let current_instance = self
+            .tmux
+            .session_instance_id(&session_name)
+            .await
+            .map_err(|e| ToolError::backend(format!("session not found: {e:#}")))?;
+        if current_instance != payload.expected_instance_id {
+            return Ok(
+                nession_protocol::contracts::session::v1::SessionImageUnmountResponse {
+                    success: false,
+                    mount_id: payload.mount_id,
+                    released: false,
+                    physical_unmounted: None,
+                    remaining_consumers: None,
+                    error: Some(format!(
+                        "stale session instance: expected '{}', current '{}'",
+                        payload.expected_instance_id, current_instance
+                    )),
+                    error_kind: Some(
+                        nession_protocol::contracts::session::v1::SessionImageMountErrorKind::StaleInstance,
+                    ),
+                },
+            );
+        }
+        let Some(image_mounts) = self.tmux.image_mounts() else {
+            return Err(ToolError::unavailable(
+                "Agent Image Mount manager is unavailable",
+            ));
+        };
+        let had_env_bins = !image_mounts
+            .active_session_env_bin_paths(&current_instance)
+            .is_empty();
+        let reply = image_mounts
+            .unmount_session_binding(
+                &current_instance,
+                &payload.mount_id,
+                payload.request_id.as_deref(),
+                payload.expected_revision,
+            )
+            .await;
+        if reply.success && had_env_bins {
+            let remaining_bins = image_mounts.active_session_env_bin_paths(&current_instance);
+            let _ = self
+                .tmux
+                .env()
+                .sync_session_mount_path(&session_name, &remaining_bins)
+                .await;
+        }
+        Ok(reply)
+    }
+
+    async fn session_image_mounts(
+        &self,
+        agent_id: &str,
+        payload: nession_protocol::contracts::session::v1::ClientSessionImageMountsPayload,
+    ) -> Result<nession_protocol::contracts::session::v1::SessionImageMountsResponse, ToolError>
+    {
+        self.ensure_target(agent_id)?;
+        let session_name = payload
+            .session_id
+            .strip_prefix(&format!("{agent_id}:"))
+            .unwrap_or(&payload.session_id)
+            .to_string();
+        let current_instance = self
+            .tmux
+            .session_instance_id(&session_name)
+            .await
+            .map_err(|e| ToolError::backend(format!("session not found: {e:#}")))?;
+        if let Some(ref expected) = payload.expected_instance_id {
+            if &current_instance != expected {
+                return Ok(
+                    nession_protocol::contracts::session::v1::SessionImageMountsResponse {
+                        success: false,
+                        session_instance_id: Some(current_instance.clone()),
+                        observed_at: chrono::Utc::now().timestamp(),
+                        completeness: nession_protocol::contracts::session::v1::SessionImageObservationCompleteness::Unavailable,
+                        uses: Vec::new(),
+                        error: Some(format!(
+                            "stale session instance: expected '{expected}', current '{current_instance}'"
+                        )),
+                        error_kind: Some(
+                            nession_protocol::contracts::session::v1::SessionImageMountErrorKind::StaleInstance,
+                        ),
+                    },
+                );
+            }
+        }
+        let Some(image_mounts) = self.tmux.image_mounts() else {
+            return Err(ToolError::unavailable(
+                "Agent Image Mount manager is unavailable",
+            ));
+        };
+        Ok(image_mounts.observe_session_mounts(
+            &session_name,
+            &current_instance,
+            self.tmux.sandbox_runtime().map(std::convert::AsRef::as_ref),
+        ))
+    }
+
     async fn list_sessions(&self, agent_id: &str) -> Result<SessionListOutput, ToolError> {
         self.ensure_target(agent_id)?;
         let mut sessions = self

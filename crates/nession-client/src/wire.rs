@@ -183,3 +183,26 @@ pub const AGENT_SESSION_METADATA_GET: &str = "agent.session.metadata.get";
 /// `agent.session.metadata.patch` — partial update with the Agent's required
 /// incarnation and revision preconditions.
 pub const AGENT_SESSION_METADATA_PATCH: &str = "agent.session.metadata.patch";
+
+/// Image catalog & OCI pull units (#4887, #4930).
+pub const SERVER_IMAGE_LIST: &str = "server.image.list";
+pub const SERVER_IMAGE_GET: &str = "server.image.get";
+pub const SERVER_IMAGE_PULL_RESOLVE: &str = "server.image.pull.resolve";
+pub const SERVER_IMAGE_PULL_SUBMIT: &str = "server.image.pull.submit";
+pub const SERVER_IMAGE_PULL_GET: &str = "server.image.pull.get";
+
+/// Agent-wide physical image mount pool & Session virtual mount units (#4887, #4930).
+pub const SERVER_AGENT_IMAGE_MOUNT: &str = "server.agent.image.mount";
+pub const SERVER_AGENT_IMAGE_UNMOUNT: &str = "server.agent.image.unmount";
+pub const SERVER_AGENT_IMAGE_MOUNTS: &str = "server.agent.image.mounts";
+pub const SERVER_AGENT_IMAGE_OPERATION: &str = "server.agent.image.operation";
+pub const SERVER_SESSION_IMAGE_MOUNT: &str = "server.session.image.mount";
+pub const SERVER_SESSION_IMAGE_UNMOUNT: &str = "server.session.image.unmount";
+pub const SERVER_SESSION_IMAGE_MOUNTS: &str = "server.session.image.mounts";
+pub const AGENT_IMAGE_MOUNT: &str = "agent.image.mount";
+pub const AGENT_IMAGE_UNMOUNT: &str = "agent.image.unmount";
+pub const AGENT_IMAGE_MOUNTS: &str = "agent.image.mounts";
+pub const AGENT_IMAGE_OPERATION: &str = "agent.image.operation";
+pub const AGENT_SESSION_IMAGE_MOUNT: &str = "agent.session.image.mount";
+pub const AGENT_SESSION_IMAGE_UNMOUNT: &str = "agent.session.image.unmount";
+pub const AGENT_SESSION_IMAGE_MOUNTS: &str = "agent.session.image.mounts";

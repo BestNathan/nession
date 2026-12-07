@@ -214,7 +214,61 @@ pub fn server_logs_dir_under(home: &Path) -> PathBuf {
 /// process because the tmux Sessions do; a kill/recreate starts under a new
 /// instance id and cannot inherit the previous instance's directory.
 pub fn agent_sessions_dir() -> io::Result<PathBuf> {
-    agent_dir().map(|d| d.join("sessions"))
+    agent_dir().map(|d| agent_sessions_dir_under(&d))
+}
+
+/// Durable Session metadata directory under an explicit Agent directory.
+pub fn agent_sessions_dir_under(agent_dir: &Path) -> PathBuf {
+    agent_dir.join("sessions")
+}
+
+/// Agent-wide image mount root: ~/.nession/agent/mounts (#4930).
+///
+/// Contains the single physical EROFS mount pool (`physical/<hex>`) and
+/// Agent-owned virtual aliases (`virtual/<alias>`). Decoupled from
+/// `sandbox.state_dir` so mount resources are owned by the Agent rather than
+/// Sandbox execution state.
+pub fn agent_mounts_dir() -> io::Result<PathBuf> {
+    agent_dir().map(|d| agent_mounts_dir_under(&d))
+}
+
+/// Agent-wide image mount root under an explicit Agent directory.
+pub fn agent_mounts_dir_under(agent_dir: &Path) -> PathBuf {
+    agent_dir.join("mounts")
+}
+
+/// Single Agent-wide physical EROFS mount pool: ~/.nession/agent/mounts/physical (#4930).
+pub fn agent_mounts_physical_dir() -> io::Result<PathBuf> {
+    agent_dir().map(|d| agent_mounts_physical_dir_under(&d))
+}
+
+/// Single Agent-wide physical EROFS mount pool under an explicit Agent directory.
+pub fn agent_mounts_physical_dir_under(agent_dir: &Path) -> PathBuf {
+    agent_mounts_dir_under(agent_dir).join("physical")
+}
+
+/// Agent-owned virtual mount directory: ~/.nession/agent/mounts/virtual (#4930).
+pub fn agent_mounts_virtual_dir() -> io::Result<PathBuf> {
+    agent_dir().map(|d| agent_mounts_virtual_dir_under(&d))
+}
+
+/// Agent-owned virtual mount directory under an explicit Agent directory.
+pub fn agent_mounts_virtual_dir_under(agent_dir: &Path) -> PathBuf {
+    agent_mounts_dir_under(agent_dir).join("virtual")
+}
+
+/// Durable Agent mount state root: ~/.nession/agent/state/mounts (#4930).
+///
+/// Holds physical sidecars (`physical/`), durable bindings (`bindings/`),
+/// bounded operation idempotency records (`operations/`), and crash-recovery
+/// intent journals (`journal/`).
+pub fn agent_mounts_state_dir() -> io::Result<PathBuf> {
+    agent_dir().map(|d| agent_mounts_state_dir_under(&d))
+}
+
+/// Durable Agent mount state root under an explicit Agent directory.
+pub fn agent_mounts_state_dir_under(agent_dir: &Path) -> PathBuf {
+    agent_dir.join("state").join("mounts")
 }
 
 /// Agent logs directory: ~/.nession/agent/logs

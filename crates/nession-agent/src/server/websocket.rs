@@ -229,6 +229,14 @@ pub mod msg_types {
     /// One Extension-contributed MCP Tool call on the direct P2P surface
     /// (`#3778`).
     pub const MCP_TOOL_CALL: &str = "agent.mcp.tool.call";
+    /// Agent-wide physical image mount pool & Session virtual mounts (#4930).
+    pub const IMAGE_MOUNT: &str = "agent.image.mount";
+    pub const IMAGE_UNMOUNT: &str = "agent.image.unmount";
+    pub const IMAGE_MOUNTS: &str = "agent.image.mounts";
+    pub const IMAGE_OPERATION: &str = "agent.image.operation";
+    pub const SESSION_IMAGE_MOUNT: &str = "agent.session.image.mount";
+    pub const SESSION_IMAGE_UNMOUNT: &str = "agent.session.image.unmount";
+    pub const SESSION_IMAGE_MOUNTS: &str = "agent.session.image.mounts";
     pub const CLIENT_ATTACH: &str = "agent.attach";
     pub const CLIENT_DETACH: &str = "agent.detach";
     pub const TERMINAL_INPUT: &str = "agent.terminal.input";
@@ -4089,6 +4097,332 @@ p2p_routes! { ctx, msg_type, payload_value;
                         "this Agent has no composed contribution catalog",
                     ),
                 };
+                serde_json::to_string(&make_response(ctx.id, msg_types::OK, reply))
+                    .unwrap_or_default()
+            }
+            // Direct Agent P2P image mount pool & Session virtual mount routes (#4930).
+            "agent.image.mount" => "agent.image.mount" => 1 => P2pAccess::Authenticated => Inline => {
+                let payload: nession_protocol::contracts::image::v1::ServerAgentImageMountPayload =
+                    match serde_json::from_value(payload_value) {
+                        Ok(p) => p,
+                        Err(e) => return ctx.err("parse_error", &e.to_string()),
+                    };
+                let reply = match ctx.tmux.image_mounts() {
+                    Some(image_mounts) => {
+                        image_mounts
+                            .mount_agent_binding(crate::session_image_mounts::AgentMountOptions {
+                                request_id: payload.client_request_id,
+                                image_digest: payload.image_digest,
+                                image_ref: payload.image_ref,
+                                resolved_manifest_digest: payload.resolved_manifest_digest,
+                                grant: payload.grant,
+                                alias: payload.alias,
+                                replace: payload.replace,
+                                expected_revision: payload.expected_revision,
+                                lifecycle: payload.lifecycle.unwrap_or(
+                                    nession_protocol::contracts::session::v1::MountLifecycle::Durable,
+                                ),
+                                created_via: payload.created_via,
+                                server_url: String::new(),
+                                auth_token: String::new(),
+                            })
+                            .await
+                    }
+                    None => nession_protocol::contracts::image::v1::AgentImageMountResponse {
+                        success: false,
+                        mount: None,
+                        pending: None,
+                        operation_id: None,
+                        error: Some("Agent Image Mount manager is unavailable".to_string()),
+                        error_kind: Some(
+                            nession_protocol::contracts::session::v1::SessionImageMountErrorKind::Unavailable,
+                        ),
+                    },
+                };
+                serde_json::to_string(&make_response(ctx.id, msg_types::OK, reply))
+                    .unwrap_or_default()
+            }
+            "agent.image.unmount" => "agent.image.unmount" => 1 => P2pAccess::Authenticated => Inline => {
+                let payload: nession_protocol::contracts::image::v1::ServerAgentImageUnmountPayload =
+                    match serde_json::from_value(payload_value) {
+                        Ok(p) => p,
+                        Err(e) => return ctx.err("parse_error", &e.to_string()),
+                    };
+                let reply = match ctx.tmux.image_mounts() {
+                    Some(image_mounts) => {
+                        image_mounts
+                            .unmount_agent_binding(
+                                &payload.binding_id,
+                                payload.client_request_id.as_deref(),
+                                payload.expected_revision,
+                            )
+                            .await
+                    }
+                    None => nession_protocol::contracts::image::v1::AgentImageUnmountResponse {
+                        success: false,
+                        binding_id: payload.binding_id,
+                        released: false,
+                        physical_unmounted: None,
+                        remaining_consumers: None,
+                        operation_id: None,
+                        error: Some("Agent Image Mount manager is unavailable".to_string()),
+                        error_kind: Some(
+                            nession_protocol::contracts::session::v1::SessionImageMountErrorKind::Unavailable,
+                        ),
+                    },
+                };
+                serde_json::to_string(&make_response(ctx.id, msg_types::OK, reply))
+                    .unwrap_or_default()
+            }
+            "agent.image.mounts" => "agent.image.mounts" => 1 => P2pAccess::Authenticated => Query => {
+                let reply = match ctx.tmux.image_mounts() {
+                    Some(image_mounts) => image_mounts.observe_agent_mounts(),
+                    None => nession_protocol::contracts::image::v1::AgentImageMountsResponse {
+                        success: false,
+                        agent_id: ctx.agent_id.to_string(),
+                        observed_at: chrono::Utc::now().timestamp(),
+                        completeness: nession_protocol::contracts::session::v1::SessionImageObservationCompleteness::Unavailable,
+                        bindings: Vec::new(),
+                        physical_mounts: Vec::new(),
+                        error: Some("Agent Image Mount manager is unavailable".to_string()),
+                        error_kind: Some(
+                            nession_protocol::contracts::session::v1::SessionImageMountErrorKind::Unavailable,
+                        ),
+                    },
+                };
+                serde_json::to_string(&make_response(ctx.id, msg_types::OK, reply))
+                    .unwrap_or_default()
+            }
+            "agent.image.operation" => "agent.image.operation" => 1 => P2pAccess::Authenticated => Query => {
+                let payload: nession_protocol::contracts::image::v1::ServerAgentImageOperationPayload =
+                    match serde_json::from_value(payload_value) {
+                        Ok(p) => p,
+                        Err(e) => return ctx.err("parse_error", &e.to_string()),
+                    };
+                let reply = match ctx.tmux.image_mounts() {
+                    Some(image_mounts) => image_mounts.get_operation(&payload.operation_id),
+                    None => nession_protocol::contracts::image::v1::AgentImageOperationResponse {
+                        success: false,
+                        operation: None,
+                        error: Some("Agent Image Mount manager is unavailable".to_string()),
+                        error_kind: Some(
+                            nession_protocol::contracts::session::v1::SessionImageMountErrorKind::Unavailable,
+                        ),
+                    },
+                };
+                serde_json::to_string(&make_response(ctx.id, msg_types::OK, reply))
+                    .unwrap_or_default()
+            }
+            "agent.session.image.mount" => "agent.session.image.mount" => 1 => P2pAccess::Authenticated => Key(session_named(payload_value)) => {
+                let payload: nession_protocol::contracts::session::v1::ServerSessionImageMountPayload =
+                    match serde_json::from_value(payload_value) {
+                        Ok(p) => p,
+                        Err(e) => return ctx.err("parse_error", &e.to_string()),
+                    };
+                let reply = async {
+                    let current_instance = match ctx.tmux.session_instance_id(&payload.session_name).await {
+                        Ok(inst) => inst,
+                        Err(e) => {
+                            return nession_protocol::contracts::session::v1::SessionImageMountResponse {
+                                success: false,
+                                mount: None,
+                                pending: None,
+                                operation_id: None,
+                                error: Some(format!("session not found: {e:#}")),
+                                error_kind: Some(nession_protocol::contracts::session::v1::SessionImageMountErrorKind::NotFound),
+                            };
+                        }
+                    };
+                    if current_instance != payload.expected_instance_id {
+                        return nession_protocol::contracts::session::v1::SessionImageMountResponse {
+                            success: false,
+                            mount: None,
+                            pending: None,
+                            operation_id: None,
+                            error: Some(format!(
+                                "stale session instance: expected '{}', current '{}'",
+                                payload.expected_instance_id, current_instance
+                            )),
+                            error_kind: Some(nession_protocol::contracts::session::v1::SessionImageMountErrorKind::StaleInstance),
+                        };
+                    }
+                    let Some(image_mounts) = ctx.tmux.image_mounts() else {
+                        return nession_protocol::contracts::session::v1::SessionImageMountResponse {
+                            success: false,
+                            mount: None,
+                            pending: None,
+                            operation_id: None,
+                            error: Some("Agent Session Image Mount manager is unavailable".to_string()),
+                            error_kind: Some(nession_protocol::contracts::session::v1::SessionImageMountErrorKind::Unavailable),
+                        };
+                    };
+                    let mut reply = image_mounts
+                        .mount_session_binding(crate::session_image_mounts::SessionMountOptions {
+                            session_name: payload.session_name.clone(),
+                            session_instance_id: current_instance.clone(),
+                            request_id: payload.client_request_id,
+                            image_digest: payload.image_digest,
+                            image_ref: payload.image_ref,
+                            resolved_manifest_digest: payload.resolved_manifest_digest,
+                            grant: Some(payload.grant),
+                            alias: payload.alias,
+                            replace: payload.replace,
+                            expected_revision: payload.expected_revision,
+                            lifecycle: payload.lifecycle.unwrap_or(
+                                nession_protocol::contracts::session::v1::MountLifecycle::Durable,
+                            ),
+                            activate_env: payload.activate_env,
+                            created_via: payload.created_via,
+                            server_url: String::new(),
+                            auth_token: String::new(),
+                        })
+                        .await;
+                    if reply.success && payload.activate_env {
+                        let active_bins = image_mounts.active_session_env_bin_paths(&current_instance);
+                        if !active_bins.is_empty() {
+                            if let Ok(env_res) = ctx
+                                .tmux
+                                .env()
+                                .sync_session_mount_path(&payload.session_name, &active_bins)
+                                .await
+                            {
+                                if let Some(ref mut m) = reply.mount {
+                                    m.env_activation = Some(env_res);
+                                }
+                            }
+                        }
+                    }
+                    reply
+                }
+                .await;
+                serde_json::to_string(&make_response(ctx.id, msg_types::OK, reply))
+                    .unwrap_or_default()
+            }
+            "agent.session.image.unmount" => "agent.session.image.unmount" => 1 => P2pAccess::Authenticated => Key(session_named(payload_value)) => {
+                let payload: nession_protocol::contracts::session::v1::ServerSessionImageUnmountPayload =
+                    match serde_json::from_value(payload_value) {
+                        Ok(p) => p,
+                        Err(e) => return ctx.err("parse_error", &e.to_string()),
+                    };
+                let reply = async {
+                    let current_instance = match ctx.tmux.session_instance_id(&payload.session_name).await {
+                        Ok(inst) => inst,
+                        Err(e) => {
+                            return nession_protocol::contracts::session::v1::SessionImageUnmountResponse {
+                                success: false,
+                                mount_id: payload.mount_id,
+                                released: false,
+                                physical_unmounted: None,
+                                remaining_consumers: None,
+                                error: Some(format!("session not found: {e:#}")),
+                                error_kind: Some(nession_protocol::contracts::session::v1::SessionImageMountErrorKind::NotFound),
+                            };
+                        }
+                    };
+                    if current_instance != payload.expected_instance_id {
+                        return nession_protocol::contracts::session::v1::SessionImageUnmountResponse {
+                            success: false,
+                            mount_id: payload.mount_id,
+                            released: false,
+                            physical_unmounted: None,
+                            remaining_consumers: None,
+                            error: Some(format!(
+                                "stale session instance: expected '{}', current '{}'",
+                                payload.expected_instance_id, current_instance
+                            )),
+                            error_kind: Some(nession_protocol::contracts::session::v1::SessionImageMountErrorKind::StaleInstance),
+                        };
+                    }
+                    let Some(image_mounts) = ctx.tmux.image_mounts() else {
+                        return nession_protocol::contracts::session::v1::SessionImageUnmountResponse {
+                            success: false,
+                            mount_id: payload.mount_id,
+                            released: false,
+                            physical_unmounted: None,
+                            remaining_consumers: None,
+                            error: Some("Agent Session Image Mount manager is unavailable".to_string()),
+                            error_kind: Some(nession_protocol::contracts::session::v1::SessionImageMountErrorKind::Unavailable),
+                        };
+                    };
+                    let had_env_bins = !image_mounts
+                        .active_session_env_bin_paths(&current_instance)
+                        .is_empty();
+                    let reply = image_mounts
+                        .unmount_session_binding(
+                            &current_instance,
+                            &payload.mount_id,
+                            payload.client_request_id.as_deref(),
+                            payload.expected_revision,
+                        )
+                        .await;
+                    if reply.success && had_env_bins {
+                        let remaining_bins = image_mounts.active_session_env_bin_paths(&current_instance);
+                        let _ = ctx
+                            .tmux
+                            .env()
+                            .sync_session_mount_path(&payload.session_name, &remaining_bins)
+                            .await;
+                    }
+                    reply
+                }
+                .await;
+                serde_json::to_string(&make_response(ctx.id, msg_types::OK, reply))
+                    .unwrap_or_default()
+            }
+            "agent.session.image.mounts" => "agent.session.image.mounts" => 1 => P2pAccess::Authenticated => Query => {
+                let payload: nession_protocol::contracts::session::v1::ServerSessionImageMountsPayload =
+                    match serde_json::from_value(payload_value) {
+                        Ok(p) => p,
+                        Err(e) => return ctx.err("parse_error", &e.to_string()),
+                    };
+                let reply = async {
+                    let current_instance = match ctx.tmux.session_instance_id(&payload.session_name).await {
+                        Ok(inst) => inst,
+                        Err(e) => {
+                            return nession_protocol::contracts::session::v1::SessionImageMountsResponse {
+                                success: false,
+                                session_instance_id: None,
+                                observed_at: chrono::Utc::now().timestamp(),
+                                completeness: nession_protocol::contracts::session::v1::SessionImageObservationCompleteness::Unavailable,
+                                uses: Vec::new(),
+                                error: Some(format!("session not found: {e:#}")),
+                                error_kind: Some(nession_protocol::contracts::session::v1::SessionImageMountErrorKind::NotFound),
+                            };
+                        }
+                    };
+                    if let Some(ref expected) = payload.expected_instance_id {
+                        if &current_instance != expected {
+                            return nession_protocol::contracts::session::v1::SessionImageMountsResponse {
+                                success: false,
+                                session_instance_id: Some(current_instance.clone()),
+                                observed_at: chrono::Utc::now().timestamp(),
+                                completeness: nession_protocol::contracts::session::v1::SessionImageObservationCompleteness::Unavailable,
+                                uses: Vec::new(),
+                                error: Some(format!(
+                                    "stale session instance: expected '{expected}', current '{current_instance}'"
+                                )),
+                                error_kind: Some(nession_protocol::contracts::session::v1::SessionImageMountErrorKind::StaleInstance),
+                            };
+                        }
+                    }
+                    let Some(image_mounts) = ctx.tmux.image_mounts() else {
+                        return nession_protocol::contracts::session::v1::SessionImageMountsResponse {
+                            success: false,
+                            session_instance_id: Some(current_instance),
+                            observed_at: chrono::Utc::now().timestamp(),
+                            completeness: nession_protocol::contracts::session::v1::SessionImageObservationCompleteness::Unavailable,
+                            uses: Vec::new(),
+                            error: Some("Agent Session Image Mount manager is unavailable".to_string()),
+                            error_kind: Some(nession_protocol::contracts::session::v1::SessionImageMountErrorKind::Unavailable),
+                        };
+                    };
+                    image_mounts.observe_session_mounts(
+                        &payload.session_name,
+                        &current_instance,
+                        ctx.tmux.sandbox_runtime().map(std::convert::AsRef::as_ref),
+                    )
+                }
+                .await;
                 serde_json::to_string(&make_response(ctx.id, msg_types::OK, reply))
                     .unwrap_or_default()
             }
@@ -8678,6 +9012,15 @@ mod tests {
         // #3778: an Extension-contributed MCP Tool call, on both the direct P2P
         // surface and the Server-relayed control channel.
         msg_types::MCP_TOOL_CALL,
+        // #4930: Agent-wide physical image mount pool & Session virtual mounts
+        // on both the direct P2P surface and the Server-relayed control channel.
+        msg_types::IMAGE_MOUNT,
+        msg_types::IMAGE_UNMOUNT,
+        msg_types::IMAGE_MOUNTS,
+        msg_types::IMAGE_OPERATION,
+        msg_types::SESSION_IMAGE_MOUNT,
+        msg_types::SESSION_IMAGE_UNMOUNT,
+        msg_types::SESSION_IMAGE_MOUNTS,
     ];
 
     #[test]
