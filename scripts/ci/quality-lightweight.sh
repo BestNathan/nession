@@ -188,6 +188,21 @@ DOCKERFILE
       *' web-deps '*|*' e2e-deps '*|*' browser '*) network=bridge ;;
     esac
 
+    client_path=''
+    if [[ " ${gates[*]} " == *' agent-plugin-install-smoke '* ]]; then
+      # The plugin workload already prepares Cargo dependencies online.
+      # Install from protected source, before the candidate's offline Gate.
+      test "$network" = bridge
+      installer=scripts/agent-plugins/install_native_clients.sh
+      test -f "control/$installer"
+      test ! -L "control/$installer"
+      protected_installer="$(git -C control rev-parse "$GITHUB_SHA:$installer")"
+      mounted_installer="$(git -C control hash-object --no-filters "$installer")"
+      test "$mounted_installer" = "$protected_installer"
+      mounts+=(--mount "type=bind,source=$GITHUB_WORKSPACE/control/$installer,target=/opt/install-native-clients.sh,readonly")
+      client_path=/work/agent-clients/bin:
+    fi
+
     # Lifecycle tests leave orphaned children for PID 1 to reap.
     container="$(docker create --init --name "${job##*/}" --entrypoint /bin/bash --read-only --network "$network" \
       --cap-drop ALL --security-opt no-new-privileges --user 65534:65534 --pids-limit 2048 \
@@ -201,30 +216,35 @@ DOCKERFILE
     # Every Docker command runs without the runner's token, command files or home.
     run() {
       docker exec "$container" env -i HOME=/work/home CARGO_HOME=/work/cargo \
-        PATH=/opt/bin:/opt/node/bin:/opt/rust/bin:/usr/bin:/bin \
+        PATH="${client_path}/opt/bin:/opt/node/bin:/opt/rust/bin:/usr/bin:/bin" \
         CI=true RUSTC_WRAPPER= PLAYWRIGHT_BROWSERS_PATH=/opt/browsers /bin/bash -ceuo pipefail "$@"
     }
 
     # Repository-controlled output never enters the Actions command channel.
     result=0
-    run '
-      mkdir -p "$HOME"
-      git init -q /work/source
-      printf "/objects\n" > /work/source/.git/objects/info/alternates
-      cd /work/source
-      git -c core.hooksPath=/dev/null checkout -q --detach "$1"
-      test "$(git rev-parse HEAD)" = "$1"
-      git update-ref --stdin < /source-refs
-      git update-ref refs/remotes/origin/main "$2"
-      required=" $3 "
-      if [[ "$required" == *" cargo "* || "$required" == *" clippy "* ||
-            "$required" == *" rustfmt "* || "$required" == *" cargo-llvm-cov "* ]]; then
-        cargo fetch --locked
-      fi
-      npm_install() { npm ci --ignore-scripts --no-audit --no-fund --prefix "$1"; }
-      if [[ "$required" == *" web-deps "* ]]; then npm_install web; fi
-      if [[ "$required" == *" e2e-deps "* || "$required" == *" browser "* ]]; then npm_install e2e; fi
-    ' bash "$EXERCISE_SOURCE" "$GITHUB_SHA" "$REQUIRED_CAPABILITIES" >"$job/prepare.log" 2>&1 || result=$?
+    if [[ -n "$client_path" ]]; then
+      run 'exec bash /opt/install-native-clients.sh /work/agent-clients' >"$job/clients.log" 2>&1 || result=$?
+    fi
+    if ((result == 0)); then
+      run '
+        mkdir -p "$HOME"
+        git init -q /work/source
+        printf "/objects\n" > /work/source/.git/objects/info/alternates
+        cd /work/source
+        git -c core.hooksPath=/dev/null checkout -q --detach "$1"
+        test "$(git rev-parse HEAD)" = "$1"
+        git update-ref --stdin < /source-refs
+        git update-ref refs/remotes/origin/main "$2"
+        required=" $3 "
+        if [[ "$required" == *" cargo "* || "$required" == *" clippy "* ||
+              "$required" == *" rustfmt "* || "$required" == *" cargo-llvm-cov "* ]]; then
+          cargo fetch --locked
+        fi
+        npm_install() { npm ci --ignore-scripts --no-audit --no-fund --prefix "$1"; }
+        if [[ "$required" == *" web-deps "* ]]; then npm_install web; fi
+        if [[ "$required" == *" e2e-deps "* || "$required" == *" browser "* ]]; then npm_install e2e; fi
+      ' bash "$EXERCISE_SOURCE" "$GITHUB_SHA" "$REQUIRED_CAPABILITIES" >"$job/prepare.log" 2>&1 || result=$?
+    fi
     if [[ "$network" == bridge ]]; then docker network disconnect bridge "$container"; fi
     if ((result == 0)); then
       run '
@@ -261,7 +281,7 @@ DOCKERFILE
     fi
     marker="$(openssl rand -hex 24)"
     printf '::stop-commands::%s\n' "$marker"
-    for log in "$job/prepare.log" "$job/execute.log"; do
+    for log in "$job/clients.log" "$job/prepare.log" "$job/execute.log"; do
       if [[ -f "$log" ]]; then tail -c 65536 "$log"; fi
     done
     printf '\n::%s::\n' "$marker"
