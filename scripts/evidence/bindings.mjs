@@ -19,6 +19,7 @@ const STAGING_OR_POST = Object.freeze(['staging', 'post-merge']);
 // merge. The reader still authenticates the merge lineage and the original
 // producer, policy, plan and attempt before accepting these locators.
 export const HISTORICAL_QUALITY_PR_SOURCES = Object.freeze([
+  // Original attempt plan: GitHub Actions artifact 16028513038.
   Object.freeze({
     repo:'BestNathan/nession', target:'staging', prNumber:5049, runId:47747844046, attempt:1,
     head:'14d4e2a49b4dddab0a030218a3ac60d160f8b49f', base:'51add49546d3fc22ab3550992ad69aa4018f2711',
