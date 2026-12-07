@@ -75,12 +75,14 @@
 //! head is replayed. The standalone binary owns its own listener and uses
 //! [`http::sniff`] plus [`McpService::serve`] there.
 
+pub mod auth;
 pub mod backend;
 pub mod canonical;
 pub mod catalog;
 pub mod distributed;
 pub mod error;
 pub mod http;
+pub mod oauth;
 pub mod pending_mutation;
 pub mod protocol;
 pub mod provider;

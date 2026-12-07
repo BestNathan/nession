@@ -16,11 +16,12 @@
 //! The registry is built **once** at startup; no request rebuilds the catalog.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::future::Future;
 use std::io;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
@@ -49,6 +50,9 @@ use tokio::time::timeout;
 use tower_service::Service;
 use tracing::{info, warn};
 
+use crate::auth::{
+    AccessAuthOutcome, OAuthResourceAuthorizer, RequestAuthorizer, SessionBindingIdentity,
+};
 use crate::backend::{ClusterBackend, NodeBackend};
 use crate::catalog::McpCatalog;
 use crate::error::ToolError;
@@ -245,6 +249,18 @@ impl McpService {
         node: Arc<dyn NodeBackend>,
         catalog: Arc<McpCatalog>,
     ) -> Result<Self, ServiceConfigError> {
+        Self::with_catalog_and_oauth(config, cluster, node, catalog, None)
+    }
+
+    /// Build a service over a catalog with an optional OAuth resource-server
+    /// authorizer (used by the Standalone MCP host when `[mcp.oauth].enabled = true`).
+    pub fn with_catalog_and_oauth(
+        config: ServiceConfig,
+        cluster: Arc<dyn ClusterBackend>,
+        node: Arc<dyn NodeBackend>,
+        catalog: Arc<McpCatalog>,
+        oauth: Option<OAuthResourceAuthorizer>,
+    ) -> Result<Self, ServiceConfigError> {
         config.validate()?;
         let context = Arc::new(ToolContext::new(cluster, node));
         let (catalog_changes, _) = broadcast::channel(16);
@@ -321,8 +337,12 @@ impl McpService {
             endpoint: AuthorizedMcp {
                 inner,
                 path: Arc::from(config.path.as_str()),
-                auth_token: config.auth_token,
-                allow_query_token: config.allow_query_token,
+                authorizer: RequestAuthorizer::new(
+                    config.auth_token,
+                    config.allow_query_token,
+                    oauth,
+                ),
+                session_bindings: Arc::new(Mutex::new(HashMap::new())),
             },
         })
     }
@@ -816,20 +836,37 @@ fn tool_error_result(error: &ToolError) -> CallToolResult {
     CallToolResult::error(vec![ContentBlock::text(text)])
 }
 
-/// The bearer/path gate in front of the rmcp service.
+/// Maximum tracked legacy MCP session identity bindings.
+const MAX_SESSION_BINDINGS: usize = 4096;
+/// Legacy MCP session header name.
+const MCP_SESSION_ID_HEADER: &str = "mcp-session-id";
+
+/// The bearer/OAuth/path/session-binding gate in front of the rmcp service.
 #[derive(Clone)]
 struct AuthorizedMcp {
     inner: StreamableHttpService<RegistryServer, LocalSessionManager>,
     path: Arc<str>,
-    auth_token: TokenVerifier,
-    allow_query_token: bool,
+    authorizer: RequestAuthorizer,
+    /// Maps legacy `Mcp-Session-Id` -> verified caller identity so a session ID
+    /// never substitutes for authentication or crosses principal/client/grant boundaries.
+    session_bindings: Arc<Mutex<HashMap<String, SessionBindingIdentity>>>,
 }
 
 impl AuthorizedMcp {
-    fn unauthorized() -> Response<RmcpBody> {
+    fn unauthorized(challenge: &str) -> Response<RmcpBody> {
         Response::builder()
             .status(StatusCode::UNAUTHORIZED)
-            .header("WWW-Authenticate", "Bearer")
+            .header("WWW-Authenticate", challenge)
+            .body(empty_body())
+            .unwrap_or_else(|_| Response::new(empty_body()))
+    }
+
+    fn forbidden(challenge: Option<&str>) -> Response<RmcpBody> {
+        let mut builder = Response::builder().status(StatusCode::FORBIDDEN);
+        if let Some(challenge) = challenge {
+            builder = builder.header("WWW-Authenticate", challenge);
+        }
+        builder
             .body(empty_body())
             .unwrap_or_else(|_| Response::new(empty_body()))
     }
@@ -860,24 +897,87 @@ where
         if request.uri().path() != &*self.path {
             return Box::pin(async { Ok(Self::not_found()) });
         }
-        if !authorized_by(&request, &self.auth_token, self.allow_query_token) {
-            // Do not log the request target: it may contain the query credential.
-            warn!("MCP request refused: no valid credential");
-            return Box::pin(async { Ok(Self::unauthorized()) });
+        let auth_context = match self.authorizer.authorize(&request) {
+            AccessAuthOutcome::Authorized(context) => context,
+            AccessAuthOutcome::Unauthorized(challenge) => {
+                // Do not log the request target: it may contain the query credential.
+                warn!("MCP request refused: no valid credential");
+                return Box::pin(async move { Ok(Self::unauthorized(challenge.as_str())) });
+            }
+            AccessAuthOutcome::Forbidden(challenge) => {
+                warn!("MCP request refused: insufficient OAuth scope");
+                return Box::pin(async move { Ok(Self::forbidden(Some(challenge.as_str()))) });
+            }
+        };
+
+        let caller_identity = auth_context.session_binding_identity();
+        let request_session_id = request
+            .headers()
+            .get(MCP_SESSION_ID_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToString::to_string);
+        let is_delete = request.method() == http::Method::DELETE;
+
+        if let Some(session_id) = &request_session_id {
+            let guard = match self.session_bindings.lock() {
+                Ok(guard) => guard,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            if let Some(bound_identity) = guard.get(session_id) {
+                if bound_identity != &caller_identity {
+                    warn!("MCP legacy session rejected: caller identity mismatch");
+                    return Box::pin(async { Ok(Self::forbidden(None)) });
+                }
+            }
         }
+
         // The MCP protocol uses the path, not URL query parameters. Strip the
         // credential-bearing query before forwarding to rmcp's transport.
         let mut request = request;
         let Ok(path_only) = request.uri().path().parse::<http::Uri>() else {
-            return Box::pin(async { Ok(Self::unauthorized()) });
+            return Box::pin(async { Ok(Self::unauthorized("Bearer")) });
         };
         *request.uri_mut() = path_only;
         let mut inner = self.inner.clone();
+        let session_bindings = Arc::clone(&self.session_bindings);
         Box::pin(async move {
-            match inner.call(request).await {
-                Ok(response) => Ok(response),
+            let response = match inner.call(request).await {
+                Ok(response) => response,
                 Err(never) => match never {},
+            };
+            if is_delete {
+                if let Some(session_id) = request_session_id {
+                    let mut guard = match session_bindings.lock() {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    guard.remove(&session_id);
+                }
+            } else if response.status().is_success() {
+                if let Some(new_session_id) = response
+                    .headers()
+                    .get(MCP_SESSION_ID_HEADER)
+                    .and_then(|value| value.to_str().ok())
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                {
+                    let mut guard = match session_bindings.lock() {
+                        Ok(guard) => guard,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    if !guard.contains_key(new_session_id) && guard.len() >= MAX_SESSION_BINDINGS {
+                        if let Some(evict_key) = guard.keys().next().cloned() {
+                            guard.remove(&evict_key);
+                        }
+                    }
+                    guard
+                        .entry(new_session_id.to_string())
+                        .or_insert(caller_identity);
+                }
             }
+            Ok(response)
         })
     }
 
@@ -886,105 +986,18 @@ where
     }
 }
 
-/// Extract the single query credential, never exposing it in an error or log.
-/// Form-query decoding accepts percent-encoded reserved characters (including
-/// '+' as %2B) and rejects incomplete escapes rather than normalizing them.
+#[cfg(test)]
 fn query_token(query: Option<&str>) -> Result<Option<String>, ()> {
-    let Some(query) = query else {
-        return Ok(None);
-    };
-    let mut token = None;
-    for parameter in query.split('&') {
-        let (key, value) = parameter.split_once('=').unwrap_or((parameter, ""));
-        if decode_query_component(key).ok_or(())? == "token" {
-            if token.is_some() {
-                return Err(());
-            }
-            let decoded = decode_query_component(value).ok_or(())?;
-            if decoded.is_empty() {
-                return Err(());
-            }
-            token = Some(decoded);
-        }
-    }
-    Ok(token)
+    crate::auth::verifier::query_token(query)
 }
 
-fn decode_query_component(component: &str) -> Option<String> {
-    let bytes = component.as_bytes();
-    let mut decoded = Vec::with_capacity(bytes.len());
-    let mut offset = 0;
-    while let Some(&byte) = bytes.get(offset) {
-        match byte {
-            b'%' => {
-                let high = hex_digit(*bytes.get(offset + 1)?)?;
-                let low = hex_digit(*bytes.get(offset + 2)?)?;
-                decoded.push((high << 4) | low);
-                offset += 3;
-            }
-            b'+' => {
-                decoded.push(b' ');
-                offset += 1;
-            }
-            _ => {
-                decoded.push(byte);
-                offset += 1;
-            }
-        }
-    }
-    String::from_utf8(decoded).ok()
-}
-
-fn hex_digit(value: u8) -> Option<u8> {
-    match value {
-        b'0'..=b'9' => Some(value - b'0'),
-        b'a'..=b'f' => Some(value - b'a' + 10),
-        b'A'..=b'F' => Some(value - b'A' + 10),
-        _ => None,
-    }
-}
-
+#[cfg(test)]
 fn authorized_by<B>(request: &Request<B>, verifier: &TokenVerifier, allow_query: bool) -> bool {
-    // Authorization must not be ambiguous even when multiple headers appear.
-    let all_headers = request.headers().get_all(http::header::AUTHORIZATION);
-    let mut headers = all_headers.iter();
-    let header = headers.next();
-    if headers.next().is_some() {
-        return false;
-    }
-    let query = match query_token(request.uri().query()) {
-        Ok(query) => query,
-        Err(()) => return false,
-    };
-    if query.is_some() && !allow_query {
-        return false;
-    }
-
-    let bearer = match header {
-        None => None,
-        Some(value) => {
-            let Ok(value) = value.to_str() else {
-                return false;
-            };
-            let mut parts = value.splitn(2, ' ');
-            if !parts
-                .next()
-                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("bearer"))
-            {
-                return false;
-            }
-            let Some(presented) = parts.next() else {
-                return false;
-            };
-            Some(presented.trim())
-        }
-    };
-    match (bearer, query.as_deref()) {
-        (Some(bearer), Some(query)) => bearer == query && verifier.verify(bearer),
-        (Some(bearer), None) => verifier.verify(bearer),
-        (None, Some(query)) => verifier.verify(query),
-        (None, None) => false,
-    }
+    let authorizer = RequestAuthorizer::new(verifier.clone(), allow_query, None);
+    matches!(
+        authorizer.authorize(request),
+        AccessAuthOutcome::Authorized(_)
+    )
 }
 
 #[cfg(test)]
