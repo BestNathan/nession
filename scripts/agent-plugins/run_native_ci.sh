@@ -18,11 +18,8 @@ else
 fi
 
 if [[ "${GITHUB_ACTIONS:-false}" == true ]]; then
-  export PATH="$work/npm/bin:$work/agy/.local/bin:$PATH"
-  npm install --prefix "$work/npm" --global @anthropic-ai/claude-code@latest @openai/codex@latest
-  mkdir -p "$work/agy"
-  curl -fsSL https://antigravity.google/cli/install.sh -o "$work/install-agy.sh"
-  HOME="$work/agy" bash "$work/install-agy.sh"
+  bash scripts/agent-plugins/install_native_clients.sh "$work/clients"
+  export PATH="$work/clients/bin:$PATH"
 fi
 
 python3 -B scripts/agent-plugins/native_smoke.py "$artifact" "$source_sha" "$version" claude codex agy

@@ -51,6 +51,21 @@ test('a skipped matrix ancestor does not suppress required Quality lanes or Web 
   assert.ok(dist.includes('!cancelled()') && dist.includes("needs.web-check.result == 'success'"));
 });
 
+test('the protected workload stages native plugin clients before disconnecting its network',() => {
+  const shell = fs.readFileSync(path.join(root,'scripts/ci/quality-lightweight.sh'),'utf8');
+  const workload = shell.split('  qualify-workload)\n')[1];
+  assert.match(workload, /if \[\[ " \${gates\[\*\]} " == \*' agent-plugin-install-smoke '\* \]\]/);
+  assert.match(workload, /git -C control rev-parse "\$GITHUB_SHA:\$installer"/);
+  assert.match(workload, /target=\/opt\/install-native-clients\.sh,readonly/);
+  assert.match(workload, /docker exec "\$container" env -i/);
+  const ordered = [
+    "run 'exec bash /opt/install-native-clients.sh /work/agent-clients'",
+    'docker network disconnect bridge',
+    './gates/run "$gate"',
+  ].map(step => workload.indexOf(step));
+  assert.ok(ordered[0] >= 0 && ordered[0] < ordered[1] && ordered[1] < ordered[2]);
+});
+
 test('the atomic candidate inventory includes every live CI suite and direct invocation',() => {
   const ids=new Set(qualityProfiles.flatMap(name=>readSuite(root,name)));
   for (const id of ['instruction-contract','workflow-conventions','web-test-unit',
