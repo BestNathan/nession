@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {producerFiles,workflow} from '../ci/quality-impact.mjs';
 import {HISTORICAL_QUALITY_PR_SOURCES} from './bindings.mjs';
 import {readAttemptJobs} from './reader.mjs';
+import {approveAutomaticallyQualifiedWorkflow} from './quality-preflight.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
 const positive = value => Number.isSafeInteger(value) && value > 0;
@@ -262,7 +263,7 @@ function requireLegacyPolicy(request,run) {
   return then(base, revision => inspect(revision,['scripts','ci','quality-plan.mjs']));
 }
 
-export function readQualityAttemptJobs(request,run,firstUrl,reviewed=HISTORICAL_QUALITY_PR_SOURCES) {
+export function readQualityAttemptJobs(request,run,firstUrl,reviewed=HISTORICAL_QUALITY_PR_SOURCES, approveWorkflow) {
   return then(readAttemptJobs(request,firstUrl), payload => {
     const identity = scopeIdentity(payload.jobs);
     if (!identity) return then(requireLegacyPolicy(request,run), () => payload);
@@ -274,12 +275,18 @@ export function readQualityAttemptJobs(request,run,firstUrl,reviewed=HISTORICAL_
       ? readHistoricalPrSources(run,identity,resource=>request('/repos/'+repo+'/'+resource),reviewed)
       : workflowSources(run);
     return then(then(sources, revisions=>authenticatePolicy(expected,revisions,(repository,resource)=>
-      request('/repos/'+repository+'/'+resource))), () => {
+      request('/repos/'+repository+'/'+resource),approveWorkflow)), () => {
       verifiedJobLists.set(payload.jobs,{repo,runId:run.id,attempt:run.run_attempt,head:run.head_sha,
         policySha:identity.policySha,digest:identity.digest});
       return payload;
     });
   });
+}
+
+export function readQualifiedQualityAttemptJobs(request,run,firstUrl) {
+  const read=resource=>request('/repos/'+run.repository.full_name+'/'+resource);
+  return readQualityAttemptJobs(request,run,firstUrl,HISTORICAL_QUALITY_PR_SOURCES,
+    approveAutomaticallyQualifiedWorkflow(run,read));
 }
 
 export function observedAtomicGateJobs(run,jobs) {

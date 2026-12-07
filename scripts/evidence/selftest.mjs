@@ -1030,7 +1030,7 @@ async function testSc03CompatibilityAndAdversarialGuards() {
 
   // Independent exact-head required Quality writer re-read in applyCommand remains mandatory.
   const executorSource = fs.readFileSync(path.join(ROOT, 'scripts/acceptance-executor.mjs'), 'utf8');
-  assert.match(executorSource, /const actual = collectPrRequiredQuality\(normalized\.target_ref\);/,
+  assert.match(executorSource, /const actual = await collectPrRequiredQualityAsync\(normalized\.target_ref, githubGet\);/,
     'applyCommand must retain independent exact-head required Quality writer re-read');
 }
 

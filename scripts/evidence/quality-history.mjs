@@ -2,35 +2,11 @@
 // remove the attempt's PR mapping after closure. The original base, head and
 // sealed plan are pinned separately; a current branch tip cannot supply them.
 import assert from 'node:assert/strict';
-import {execFileSync} from 'node:child_process';
-import {createHash} from 'node:crypto';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
+import {readQualityArtifact} from './quality-artifact.mjs';
 import {readAttemptJobs} from './reader.mjs';
 import {authenticatePolicy, only, workflowSources} from './quality-attempt.mjs';
 import {verifyCompletedAttempt} from '../ci/quality-atomic-receipts.mjs';
 import {verifyJobArtifact} from '../ci/quality-impact-receipts.mjs';
-
-export function readQualityArtifact(artifact,filename) {
-  assert.ok(['quality-impact.json','quality-preflight.json','quality-review.json','quality-planner-qualification.json',
-    'quality-publication.json','quality-bootstrap-publication.json','registry.json'].includes(filename),
-    'unsupported Quality artifact');
-  const zip = execFileSync('gh',['api','repos/BestNathan/nession/actions/artifacts/'+artifact.id+'/zip'],
-    {maxBuffer:1024*1024,timeout:30000,stdio:['ignore','pipe','pipe']});
-  assert.equal('sha256:' + createHash('sha256').update(zip).digest('hex'), artifact.digest);
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(),'quality-history-'));
-  try {
-    const file = path.join(dir,'plan.zip');
-    fs.writeFileSync(file,zip,{mode:0o600});
-    const limits = {encoding:'utf8',maxBuffer:1024*1024,timeout:15000};
-    const files = execFileSync('unzip',['-Z1',file],limits).trimEnd().split('\n');
-    assert.deepEqual(files.sort(),filename==='registry.json' ? ['registry.json','sha'] : [filename]);
-    return JSON.parse(execFileSync('unzip',['-p',file,filename],limits));
-  } finally {
-    fs.rmSync(dir,{recursive:true,force:true});
-  }
-}
 
 export function verifyHistoricalSource({prNumber,head,base},repository,pr,run,merge,{allowFailedAttempt=false}={}) {
   assert.equal(pr.number,prNumber);

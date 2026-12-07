@@ -3,6 +3,8 @@
 // E2E/acceptance receipts derived from those runs, and CI command-line/quality
 // historical bindings. It never branches on an Issue number.
 
+import { buildEvidence } from '../contract.mjs';
+import { automaticPreflightWorkflow, automaticWorkflowReceipt } from '../quality-preflight.mjs';
 import { bindingsFor } from '../bindings.mjs';
 import { executeBindings } from '../codecs.mjs';
 import { sourceContext } from '../source-context.mjs';
@@ -15,6 +17,51 @@ import {
 } from './provider-helpers.mjs';
 
 const MAX_DIRECT_RUN_FACTS = 20;
+
+// Bind a preflight through the protected merge commit and both of its parents.
+export async function mergedQualityPreflight(query, reader, pull, readArtifact) {
+  const { repository, target_sha } = query;
+  if (query.stage !== 'post-merge' || pull.merge_commit_sha !== target_sha ||
+      pull.state !== 'closed' || !pull.merged_at || pull.base?.ref !== 'main' ||
+      pull.base?.repo?.full_name !== repository || pull.head?.repo?.full_name !== repository) return null;
+  const api = resource => reader.getJson('/repos/' + repository + '/' + resource);
+  const [merge, lineage] = await Promise.all([
+    api('git/commits/' + target_sha),
+    api('compare/' + target_sha + '...main?per_page=1'),
+  ]);
+  if (merge.sha !== target_sha || lineage.merge_base_commit?.sha !== target_sha ||
+      merge.parents.length !== 2 || merge.parents[1].sha !== pull.head.sha) return null;
+  const base = merge.parents[0].sha;
+  const preflight = await automaticWorkflowReceipt({repo:repository,head:pull.head.sha,base},
+    {...pull,base:{...pull.base,sha:base}},api,readArtifact);
+  if (!preflight) return null;
+  return buildEvidence({
+    kind: 'source.observation',
+    subject: {repository,sha:preflight.source,kind:'commit',id:preflight.source},
+    producer: 'ci-actions/protected-quality-preflight',
+    source: {kind:'github.api',locator:{repository,endpoint:'/repos/'+repository+
+      '/actions/runs/'+preflight.run+'/attempts/'+preflight.attempt}},
+    relation: {kind:'associated_pr_head',target_sha,authenticated:true,
+      proof:'PR #'+pull.number+' is bound to the protected merge and both commit parents'},
+    observed_at: (reader.now?.() ?? new Date()).toISOString(),
+    authoritative: true,
+    query,
+    payload: {
+      observation_type: 'protected_quality_preflight',
+      status: 'success',
+      workflow_path: preflight.workflow,
+      run_id: preflight.run,
+      run_attempt: preflight.attempt,
+      policy_control_sha: preflight.control,
+      qualification_digest: preflight.qualificationDigest,
+      artifact_id: preflight.artifact,
+      artifact_digest: preflight.artifactDigest,
+      aggregate_job_id: preflight.aggregateJob,
+      verdict_job_id: preflight.verdictJob,
+      executed_gate_ids: preflight.executedIds,
+    },
+  });
+}
 
 export function createCiActionsProvider() {
   return {
@@ -31,6 +78,16 @@ export function createCiActionsProvider() {
       const evidence = [...intake.evidence];
       const errors = [...bound.errors, ...intake.errors];
 
+      for (const pull of context.pulls) {
+        if (!context.pullRunsBySha.get(pull.head.sha)?.some(run=>
+          run.event==='pull_request_target' && run.path===automaticPreflightWorkflow)) continue;
+        try {
+          const preflight = await mergedQualityPreflight(query, reader, pull);
+          if (preflight) evidence.push(preflight);
+        } catch (error) {
+          errors.push('Protected Quality preflight: ' + error.message);
+        }
+      }
       for (const run of context.directRuns.slice(0, MAX_DIRECT_RUN_FACTS)) {
         const fact = workflowEvidence(query, reader, run, 'ci-actions');
         if (fact) evidence.push(fact);

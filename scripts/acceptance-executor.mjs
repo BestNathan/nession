@@ -22,7 +22,7 @@ import { verified4342HistoryCriterion } from './acceptance-4342-historical-evide
 import {
   enforcePrWebQuality, enforcePrRustQuality, requiresWebIntegrationExecution,
   requiresExactHeadRustQuality, validWebQualityReceipt, validRustQualityReceipt,
-  collectPrRequiredQuality, validPrRequiredQualityReceipt, enforcePrRequiredQuality,
+  collectPrRequiredQuality, collectPrRequiredQualityAsync, validPrRequiredQualityReceipt, enforcePrRequiredQuality,
 } from './acceptance-pr-web-quality-receipt.mjs';
 import { acceptanceModelView } from './lib/agent/tasks/acceptance.mjs';
 import {
@@ -1231,7 +1231,7 @@ async function applyCommand(issueNumber, resultFile) {
   // A rerun/new attempt invalidates the old normalization (#4146).
   if (stageOf(normalized.stage) === 'pr' &&
       (normalized.criteria ?? []).some(item => item.result === 'Pass')) {
-    const actual = collectPrRequiredQuality(normalized.target_ref);
+    const actual = await collectPrRequiredQualityAsync(normalized.target_ref, githubGet);
     const claimed = normalized.pr_required_quality_receipt;
     if (actual.status !== 'pass' ||
         !validPrRequiredQualityReceipt(claimed, normalized.target_ref) ||
@@ -1240,6 +1240,8 @@ async function applyCommand(issueNumber, resultFile) {
         claimed.run_attempt !== actual.receipt.run_attempt ||
         claimed.scope_job_id !== actual.receipt.scope_job_id ||
         claimed.web_check_job_id !== actual.receipt.web_check_job_id ||
+        claimed.plan_digest !== actual.receipt.plan_digest ||
+        claimed.verifier_job_id !== actual.receipt.verifier_job_id ||
         JSON.stringify(claimed.job_outcomes) !== JSON.stringify(actual.receipt.job_outcomes)) {
       throw new Error('PR Acceptance Pass lacks current independent exact-HEAD required Quality qualification');
     }
