@@ -1485,3 +1485,10 @@
 - Categories: acceptance, ci, e2e, release
 - Reason: Link visual baseline review to stage-specific E2E qualification
 - Source: https://github.com/BestNathan/nession/issues/4840
+
+## 2026-12-07T11:17:05Z | update | Nession product Agent Plugin distribution and runtime ownership
+- Path: topics/engineering/nession-product-agent-plugin-distribution-and-runtime-ownership.md
+- Topic: engineering
+- Categories: architecture, release, runtime, skills
+- Reason: Record the approved automatic post-Release distribution policy, its credential prerequisite and the exact normal-release qualification boundary
+- Source: https://github.com/BestNathan/nession/issues/5087
