@@ -51,7 +51,8 @@
           "source": "github-actions GITHUB_TOKEN (legacy) or scoped GitHub App installation token (app rollout)",
           "execution": "main-owned workflow_run",
           "depends_on": [
-            ".github/workflows/e2e-tests.yml"
+            ".github/workflows/e2e-tests.yml",
+            ".github/workflows/e2e-test-replay-request.yml"
           ],
           "permissions": [
             "contents: write",

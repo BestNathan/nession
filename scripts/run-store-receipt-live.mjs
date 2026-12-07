@@ -42,7 +42,7 @@ function writerFor(run){
   if(!definition||definition.name!==run.name)
     fail('unclassified ingester workflow identity/path');
   const replay=trustedIssueE2EReplaySource(run);
-  if(!['workflow_run','schedule'].includes(run.event)&&!replay)
+  if(!['workflow_run','schedule'].includes(run.event))
     fail('unsupported privileged ingester event');
   return {workflow:key,...definition,replay};
 }

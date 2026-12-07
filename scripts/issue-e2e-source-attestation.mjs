@@ -8,26 +8,68 @@ import {isNativeConvergencePr,convergenceE2ESelection,isNativePromotionPr,promot
 import { summarize } from '../e2e/runner/selected-report.mjs';
 import { projectIssueE2E } from './issue-e2e-project.mjs';
 import { parseIssueE2E } from './issue-e2e-contract.mjs';
+import { parseIssueE2EReplayRequestTitle } from './issue-e2e-projection-receipt.mjs';
 import { hasExactMergeBase } from './evidence/quality-attempt.mjs';
 
 const REPO='BestNathan/nession';
+const REPLAY_REQUEST='E2E / Test Replay Request';
+const REPLAY_WORKFLOW='.github/workflows/e2e-test-replay-request.yml';
 const SHA=/^[a-f0-9]{40}$/;
 const positive=n=>Number.isSafeInteger(n)&&n>0;
 
 function sourceIdentity(event) {
   assert.equal(event?.repository?.full_name,REPO);
-  if(event.workflow_run) {
-    const {id,run_attempt:attempt}=event.workflow_run;
-    assert.ok(positive(id)&&positive(attempt),'invalid workflow_run identity');
-    return {id,attempt,replay:false};
-  }
-  assert.equal(event.sender?.login,'BestNathan','historical replay requires repository owner');
-  assert.ok(['main','refs/heads/main'].includes(event.ref),'historical replay requires main');
-  const {source_run_id,source_attempt}=event.inputs??{};
-  const id=Number(source_run_id),attempt=Number(source_attempt);
-  assert.ok(positive(id)&&positive(attempt)&&String(id)===source_run_id&&String(attempt)===source_attempt,
-    'invalid historical source Run/Attempt');
-  return {id,attempt,replay:true};
+  const {id,run_attempt:attempt}=event.workflow_run??{};
+  assert.ok(positive(id)&&positive(attempt),'invalid workflow_run identity');
+  return {id,attempt};
+}
+
+export function resolveSourceTrigger(event,read) {
+  const wake=event.workflow_run;
+  const {id,attempt}=sourceIdentity(event);
+  assert.equal(event.action,'completed');
+  if(wake.event==='pull_request') return {id,attempt,replay:false};
+
+  assert.equal(wake.event,'workflow_dispatch');
+  assert.equal(attempt,1,'replay request must be its original attempt');
+  assert.equal(wake.repository?.full_name,REPO);
+  assert.equal(wake.head_repository?.full_name,REPO);
+  const request=read('actions/runs/'+id+'/attempts/'+attempt);
+  for(const field of ['id','run_attempt','workflow_id','head_sha','head_branch','display_title'])
+    assert.equal(request[field],wake[field],'replay wake Run identity mismatch: '+field);
+  assert.equal(request.repository?.full_name,REPO);
+  assert.equal(request.head_repository?.full_name,REPO);
+  assert.equal(request.name,REPLAY_REQUEST);
+  assert.equal(request.path?.replace(/@refs\/heads\/main$/,''),REPLAY_WORKFLOW);
+  assert.equal(request.event,'workflow_dispatch');
+  assert.equal(request.run_attempt,1);
+  assert.equal(request.status,'completed');
+  assert.equal(request.conclusion,'success');
+  assert.equal(request.head_branch,'main');
+  assert.equal(request.actor?.login,'BestNathan','historical replay requires repository owner');
+  assert.equal(request.triggering_actor?.login,'BestNathan','historical replay requires repository owner');
+  assert.ok(positive(request.workflow_id));
+  const workflow=read('actions/workflows/'+request.workflow_id);
+  assert.equal(workflow.id,request.workflow_id);
+  assert.equal(workflow.path,REPLAY_WORKFLOW);
+  const jobs=read('actions/runs/'+id+'/attempts/'+attempt+'/jobs?per_page=100');
+  assert.equal(jobs.total_count,1);
+  assert.equal(jobs.jobs?.length,1);
+  const [job]=jobs.jobs;
+  assert.ok(job.name==='request'&&job.run_id===id&&job.run_attempt===attempt&&job.head_sha===request.head_sha&&
+    job.status==='completed'&&job.conclusion==='success'&&job.steps?.some(step=>
+      step.name==='Validate original E2E Run Attempt locator'&&step.conclusion==='success'),
+    'replay request has no exact successful locator job');
+  const branch=read('branches/main');
+  assert.equal(branch.name,'main');
+  assert.equal(branch.protected,true,'historical replay main ref is unprotected');
+  assert.match(request.head_sha,SHA);
+  assert.match(branch.commit.sha,SHA);
+  assert.ok(request.head_sha===branch.commit.sha||hasExactMergeBase(read,request.head_sha,branch.commit.sha),
+    'replay request is outside protected main');
+  const source=parseIssueE2EReplayRequestTitle(request.display_title);
+  assert.ok(source,'invalid historical source Run/Attempt');
+  return {...source,replay:true};
 }
 
 function verifyRun(run) {
@@ -205,15 +247,25 @@ function selfTest(){
   const results={target_sha:sha,plan_digest:plan.plan_digest,run_id:77,run_attempt:1,results:[]};
   const artifact={id:1,name:'issue-e2e-verification',expired:false,digest:'sha256:'+'d'.repeat(64)};
   assert.equal(verifySource(event,run,pr,plan,results,artifact).workflow_verified,true);
-  const replayEvent={repository:event.repository,sender:{login:'BestNathan'},ref:'refs/heads/main',
-    inputs:{source_run_id:'77',source_attempt:'1'}};
-  assert.equal(verifySource(replayEvent,run,pr,plan,results,artifact).workflow_verified,true);
-  assert.throws(()=>verifySource({...replayEvent,sender:{login:'other'}},run,pr,plan,results,artifact),
-    /repository owner/);
-  assert.throws(()=>verifySource({...replayEvent,ref:'refs/heads/staging'},run,pr,plan,results,artifact),
-    /requires main/);
-  assert.throws(()=>verifySource({...replayEvent,inputs:{...replayEvent.inputs,source_attempt:'01'}},
-    run,pr,plan,results,artifact),/invalid historical source/);
+  const request={...run,id:65,workflow_id:12,head_branch:'main',status:'completed',conclusion:'success',
+    name:REPLAY_REQUEST,path:REPLAY_WORKFLOW,event:'workflow_dispatch',
+    display_title:'E2E / Test Replay Request 77/1',actor:{login:'BestNathan'},triggering_actor:{login:'BestNathan'}};
+  const replayEvent={repository:event.repository,action:'completed',workflow_run:request};
+  const readRequest=resource=>new Map([
+    ['actions/runs/65/attempts/1',request],
+    ['actions/workflows/12',{id:12,path:REPLAY_WORKFLOW}],
+    ['actions/runs/65/attempts/1/jobs?per_page=100',{total_count:1,jobs:[{
+      name:'request',run_id:65,run_attempt:1,head_sha:sha,status:'completed',conclusion:'success',
+      steps:[{name:'Validate original E2E Run Attempt locator',conclusion:'success'}]}]}],
+    ['branches/main',{name:'main',protected:true,commit:{sha}}],
+  ]).get(resource);
+  assert.deepEqual(resolveSourceTrigger(replayEvent,readRequest),{id:77,attempt:1,replay:true});
+  const overrideRequest=values=>resource=>resource==='actions/runs/65/attempts/1'
+    ? {...request,...values}:readRequest(resource);
+  assert.throws(()=>resolveSourceTrigger(replayEvent,overrideRequest({actor:{login:'other'}})),/repository owner/);
+  assert.throws(()=>resolveSourceTrigger(replayEvent,overrideRequest({triggering_actor:{login:'other'}})),/repository owner/);
+  assert.throws(()=>resolveSourceTrigger(replayEvent,overrideRequest({head_branch:'staging'})),/wake Run identity mismatch/);
+  assert.throws(()=>resolveSourceTrigger(replayEvent,overrideRequest({path:'.github/workflows/unrelated.yml'})));
   // Source and Ingest must use the SAME GitHub-authenticated target tip,
   // even when the PR's merge-base is an unrelated older commit. Stale targets
   // and artifact-selected arbitrary bases are always denied.
@@ -289,10 +341,10 @@ else if(process.argv[2]==='resolve') {
   const [eventFile,metadataDir]=process.argv.slice(3);
   assert.ok(eventFile&&metadataDir,'resolve EVENT METADATA_DIR');
   const event=JSON.parse(fs.readFileSync(eventFile,'utf8'));
-  const {id,attempt,replay}=sourceIdentity(event);
   const read=resource=>JSON.parse(execFileSync('gh',['api','repos/'+REPO+'/'+resource],{
     encoding:'utf8',maxBuffer:8*1024*1024,timeout:30_000,
   }));
+  const {id,attempt,replay}=resolveSourceTrigger(event,read);
   const run=read('actions/runs/'+id);
   const exact=read('actions/runs/'+id+'/attempts/'+attempt);
   verifyRun(run);
@@ -305,7 +357,7 @@ else if(process.argv[2]==='resolve') {
   assert.equal(run.run_attempt,attempt,'source attempt was superseded');
   const pr=resolveSourcePull(run,read,{replay});
   fs.mkdirSync(metadataDir,{recursive:true});
-  for(const [name,value] of [['run',run],['pr',pr]])
+  for(const [name,value] of [['run',run],['pr',pr],['source-event',{repository:event.repository,workflow_run:run}]])
     fs.writeFileSync(path.join(metadataDir,name+'.json'),JSON.stringify(value)+'\n',{flag:'wx'});
 }
 else if(process.argv[2]==='project') {

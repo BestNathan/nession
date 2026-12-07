@@ -79,9 +79,8 @@ try{
  assert.throws(()=>verify(ingest,plan,fakeTool),/unverifiable trusted-main SHA ancestry/);
  const falsePlan=copy(plan);falsePlan.workflow='.github/workflows/attacker.yml';
  assert.throws(()=>verify(ingest,falsePlan),/plan changed/);
- const replay={...ingest,event:'workflow_dispatch',name:'E2E / Test Ingest',
-   path:'.github/workflows/e2e-test-ingest.yml',display_title:'E2E / Test Ingest replay 123/1',
-   actor:{login:'BestNathan'},triggering_actor:{login:'BestNathan'}};
+ const replay={...ingest,name:'E2E / Test Ingest',path:'.github/workflows/e2e-test-ingest.yml',
+   display_title:'E2E / Test Ingest via E2E / Test Replay Request 123/1'};
  const replayArtifact={...artifact,name:'run-store-receipt-777-1-pr'};
  const replayListing={artifacts:[replayArtifact]};
  const replayPlan=planReceiptEvidence(replay,replayListing,777,1);
@@ -100,7 +99,7 @@ try{
  assert.equal(verifyReplay().source_run_id,'123');
  assert.throws(()=>verifyReplay({...replaySource,id:124},
    {...replayReceipt,source:{...replayReceipt.source,run_id:'124'}}),/replay source/);
- assert.throws(()=>planReceiptEvidence({...replay,triggering_actor:{login:'other'}},
-   replayListing,777,1),/unsupported/);
+ assert.throws(()=>planReceiptEvidence({...replay,event:'workflow_dispatch'},
+   replayListing,777,1),/unsupported|Expected values/);
  console.log('Trusted read-only receipt consumer: positive GitHub API lineage + SHA tree; untrusted run/source/artifact/tool/record negatives passed');
 }finally{fs.rmSync(home,{force:true,recursive:true});}

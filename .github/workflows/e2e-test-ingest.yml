@@ -1,22 +1,12 @@
 name: E2E / Test Ingest
-run-name: "${{ github.event_name == 'workflow_dispatch' && format('E2E / Test Ingest replay {0}/{1}', inputs.source_run_id, inputs.source_attempt) || 'E2E / Test Ingest' }}"
+run-name: "${{ github.event.workflow_run.event == 'workflow_dispatch' && format('E2E / Test Ingest via {0}', github.event.workflow_run.display_title) || 'E2E / Test Ingest' }}"
 
 # Privileged ingest lives on default/main; source Playwright code receives no
 # content write token. Both lanes authenticate the GitHub producer independently.
 on:
   workflow_run:
-    workflows: ["E2E / Tests"]
+    workflows: ["E2E / Tests", "E2E / Test Replay Request"]
     types: [completed]
-  workflow_dispatch:
-    inputs:
-      source_run_id:
-        description: Original E2E / Tests PR Run ID
-        required: true
-        type: string
-      source_attempt:
-        description: Exact original Run Attempt to recover
-        required: true
-        type: string
 
 permissions:
   actions: read
@@ -143,9 +133,10 @@ jobs:
            github.event.workflow_run.event == 'pull_request' &&
            (github.event.workflow_run.conclusion == 'success' ||
             github.event.workflow_run.conclusion == 'failure')) ||
-          (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' &&
-           github.ref_protected && github.actor == github.repository_owner &&
-           github.triggering_actor == github.repository_owner && github.run_attempt == '1') }}
+          (github.event_name == 'workflow_run' && github.ref == 'refs/heads/main' &&
+           github.event.workflow_run.name == 'E2E / Test Replay Request' &&
+           github.event.workflow_run.event == 'workflow_dispatch' &&
+           github.event.workflow_run.conclusion == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -157,7 +148,7 @@ jobs:
       - name: Checkout trusted code
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event_name == 'workflow_dispatch' && github.sha || 'main' }}
+          ref: main
           path: trusted
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -246,7 +237,7 @@ jobs:
           fi
           node trusted/scripts/issue-e2e-source-attestation.mjs self-test
           node trusted/scripts/issue-e2e-source-attestation.mjs project \
-            "$GITHUB_EVENT_PATH" scratch/metadata/run.json scratch/metadata/pr.json \
+            scratch/metadata/source-event.json scratch/metadata/run.json scratch/metadata/pr.json \
             scratch/artifact/plan.json scratch/artifact/results.json \
             scratch/metadata/artifact.json scratch/metadata/issues.json \
             source scratch/output scratch/artifact/playwright.json \
