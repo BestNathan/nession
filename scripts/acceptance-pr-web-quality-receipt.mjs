@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Trusted-main PR Acceptance proof boundary for explicitly required Web tests.
 // Model prose/test source is never evidence that a GitHub Quality Gate executed.
-import {observedAtomicGateJobs,readQualityAttemptJobs} from './evidence/quality-attempt.mjs';
+import {observedAtomicGateJobs,readQualityAttemptJobs,readQualifiedQualityAttemptJobs} from './evidence/quality-attempt.mjs';
 import {completeAttemptJobs} from './evidence/reader.mjs';
 import assert from 'node:assert/strict';
 import {readSuite} from '../gates/lib/catalog.mjs';
@@ -589,7 +589,7 @@ export async function collectPrRequiredQualityAsync(sha, request) {
     const q = new URLSearchParams({head_sha: sha, event: 'pull_request', per_page: '25'});
     const runs = await request('/repos/' + REPO + '/actions/workflows/ci-quality.yml/runs?' + q);
     const run = matchingQualityRuns(runs?.workflow_runs, sha)[0];
-    const jobs = run ? await readQualityAttemptJobs(request, run, '/repos/' + REPO + '/actions/runs/' + run.id +
+    const jobs = run ? await readQualifiedQualityAttemptJobs(request, run, '/repos/' + REPO + '/actions/runs/' + run.id +
       '/attempts/' + run.run_attempt + '/jobs?per_page=100') : null;
     return attestPrRequiredQuality(sha, runs, jobs);
   } catch (error) {

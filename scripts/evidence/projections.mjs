@@ -157,6 +157,13 @@ function summarizePayload(item) {
       visual_status: p.visual?.status ?? 'pending',
     };
   }
+  if (item.kind === 'source.observation' && p.observation_type === 'protected_quality_preflight') {
+    return {
+      ...p,
+      executed_gate_ids: p.executed_gate_ids?.slice(0, 64) ?? [],
+      executed_gate_count: p.executed_gate_ids?.length ?? 0,
+    };
+  }
   // Generic bounded summary for case/e2e/deployment/source/store facts.
   const out = {};
   for (const key of ['receipt_kind', 'case_id', 'mode', 'environment', 'revision',

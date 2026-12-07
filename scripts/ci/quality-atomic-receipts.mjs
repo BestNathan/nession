@@ -8,10 +8,10 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {digest} from '../../gates/lib/impact.mjs';
 import {readAttemptJobs} from '../evidence/reader.mjs';
-import {readQualityArtifact} from '../evidence/quality-history.mjs';
 import {authenticatePolicy,completedStep,duration,executedSteps,only,successfulJob,workflowSources} from '../evidence/quality-attempt.mjs';
 import {qualityArtifactNames,verifyJobArtifact} from './quality-impact-receipts.mjs';
 import {workflow} from './quality-impact.mjs';
+import {automaticWorkflowReceipt} from '../evidence/quality-preflight.mjs';
 // The owner review reader consumes these receipt exports. Load the dependency
 // before the CLI starts awaiting validation to avoid a re-entrant module load.
 import {inspectQualityWorkflowPr,reviewQualityWorkflowPr} from './quality-workflow-admission.mjs';
@@ -258,55 +258,6 @@ export async function authenticateLiveWorkflowChange({expected,run,pr,workflowSh
   assert.deepEqual(commit.parents.map(parent=>parent.sha),[change.base,change.source],
     'synthetic workflow is not from the exact PR pair');
   assert.equal(change.exerciseBase,expected.base,'wrong Quality plan merge base');
-  return true;
-}
-
-export async function automaticWorkflowReceipt(expected,pr,read,readArtifact=readQualityArtifact) {
-  const statuses=await read('commits/'+expected.head+'/statuses?per_page=100');
-  const status=statuses.find(item=>item.context==='nession/convergence-qualification');
-  if (status?.description!=='Independent Quality workflow preflight passed') return false;
-  assert.equal(status.state,'success','Quality preflight status is not successful');
-  const path='https://github.com/'+expected.repo+'/actions/runs/';
-  assert.ok(status.target_url?.startsWith(path),'foreign preflight status target');
-  const id=status.target_url.slice(path.length);
-  assert.match(id,gitHubId,'invalid preflight run ID');
-  const run=await read('actions/runs/'+id);
-  assert.equal(String(run.id),id);
-  assert.equal(run.path,'.github/workflows/release-staging-convergence.yml');
-  assert.equal(run.event,'pull_request_target');
-  assert.equal(run.repository?.full_name,expected.repo);
-  assert.equal(run.head_repository?.full_name,expected.repo);
-  assert.equal(run.head_sha,expected.head,'preflight belongs to a different source');
-  const attempt='actions/runs/'+id+'/attempts/'+run.run_attempt;
-  const [{jobs},artifacts,lineage]=await Promise.all([
-    readAttemptJobs(read,attempt+'/jobs?per_page=100'),
-    read('actions/runs/'+id+'/artifacts?per_page=100'),
-    read('compare/'+pr.base.sha+'...main?per_page=1'),
-  ]);
-  assert.equal(lineage.merge_base_commit?.sha,pr.base.sha,'unprotected preflight control revision');
-  const finish=only(jobs.filter(job=>job.name==='finish_quality_preflight'),'Quality qualification verdict');
-  successfulJob(finish,run);
-  completedStep(finish,'Publish the independent Quality preflight verdict');
-  const result=only(jobs.filter(job=>job.name==='quality_preflight / automatic_result'),'automatic Quality preflight result');
-  successfulJob(result,run);
-  completedStep(result,'Require the complete protected preflight');
-  const inspect=only(jobs.filter(job=>job.name==='quality_preflight / inspect'),'automatic Quality preflight inspection');
-  successfulJob(inspect,run);
-  const artifact=verifyJobArtifact(artifacts,'quality-planner-qualification-'+id+'-'+run.run_attempt,
-    inspect,run,{head:expected.head});
-  const {qualificationDigest,...proof}=await readArtifact(artifact,'quality-planner-qualification.json');
-  assert.equal(qualificationDigest,digest(proof),'unsealed automatic Quality preflight');
-  assert.equal(proof.schemaVersion,1);
-  assert.equal(proof.kind,'quality-planner-qualification');
-  assert.equal(proof.repository,expected.repo);
-  assert.equal(proof.runId,id);
-  assert.equal(proof.attempt,String(run.run_attempt));
-  assert.equal(proof.control,pr.base.sha);
-  assert.equal(proof.active,pr.base.sha);
-  assert.equal(proof.base,expected.base);
-  assert.equal(proof.candidate,expected.head);
-  assert.equal(proof.source,expected.head);
-  assert.equal(proof.workloadRequested,true);
   return true;
 }
 

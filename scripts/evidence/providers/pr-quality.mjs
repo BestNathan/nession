@@ -3,7 +3,7 @@
 // authenticated GitHub REST snapshot per PR head, independent of SC prose,
 // natural-language regex, or Issue number.
 
-import {readQualityAttemptJobs} from '../quality-attempt.mjs';
+import {readQualifiedQualityAttemptJobs} from '../quality-attempt.mjs';
 import {IncompleteAttemptJobs} from '../reader.mjs';
 import { EXECUTION_LIFECYCLE_STATUSES, buildEvidence } from '../contract.mjs';
 import {
@@ -128,7 +128,7 @@ export function createPrQualityProvider() {
       let jobsError = null;
       let paginationHit = false;
       try {
-        jobsPayload = await readQualityAttemptJobs(url => reader.getJson(url), run, jobsPath);
+        jobsPayload = await readQualifiedQualityAttemptJobs(url => reader.getJson(url), run, jobsPath);
       } catch (error) {
         paginationHit = error instanceof IncompleteAttemptJobs;
         jobsError = error instanceof Error ? error.message : String(error);
