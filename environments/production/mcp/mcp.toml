@@ -22,5 +22,10 @@ allowed_hosts = [
   "127.0.0.1"
 ]
 allowed_origins = []
+
+[mcp.oauth]
+enabled = true
+endpoint = "https://mcp-nession.bestnathan.top"
+
 [backend.server]
 endpoint = "ws://nession-server:18080"
