@@ -51,3 +51,38 @@ spec:
                 name: nession-mcp-staging
                 port:
                   number: 9090
+          - path: /.well-known/oauth-protected-resource/mcp
+            pathType: Exact
+            backend:
+              service:
+                name: nession-mcp-staging
+                port:
+                  number: 9090
+          - path: /.well-known/oauth-protected-resource
+            pathType: Exact
+            backend:
+              service:
+                name: nession-mcp-staging
+                port:
+                  number: 9090
+          - path: /.well-known/oauth-authorization-server
+            pathType: Exact
+            backend:
+              service:
+                name: nession-mcp-staging
+                port:
+                  number: 9090
+          - path: /oauth/authorize
+            pathType: Exact
+            backend:
+              service:
+                name: nession-mcp-staging
+                port:
+                  number: 9090
+          - path: /oauth/token
+            pathType: Exact
+            backend:
+              service:
+                name: nession-mcp-staging
+                port:
+                  number: 9090
