@@ -1,0 +1,24 @@
+{
+  "author": {
+    "name": "Nession"
+  },
+  "description": "Use Nession workspaces, sessions and connected capabilities from your coding agent.",
+  "homepage": "https://github.com/BestNathan/nession",
+  "name": "nession",
+  "userConfig": {
+    "endpoint": {
+      "description": "The complete HTTPS MCP URL for your Nession instance.",
+      "required": true,
+      "title": "Nession MCP endpoint",
+      "type": "string"
+    },
+    "token": {
+      "description": "The Bearer token issued by your Nession instance.",
+      "required": true,
+      "sensitive": true,
+      "title": "Nession MCP token",
+      "type": "string"
+    }
+  },
+  "version": "1.3.0"
+}

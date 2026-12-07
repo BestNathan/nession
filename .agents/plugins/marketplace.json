@@ -1,0 +1,20 @@
+{
+  "interface": {
+    "displayName": "Nession Plugins"
+  },
+  "name": "nession-plugins",
+  "plugins": [
+    {
+      "category": "Productivity",
+      "name": "nession",
+      "policy": {
+        "authentication": "ON_INSTALL",
+        "installation": "AVAILABLE"
+      },
+      "source": {
+        "path": "./packages/standard/nession",
+        "source": "local"
+      }
+    }
+  ]
+}
