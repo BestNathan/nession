@@ -90,11 +90,18 @@ export function verifyQualificationJobs(record, run, jobs) {
   completedStep(inspect,'Authenticate observed planner outputs');
   completedStep(inspect,'Preserve authenticated planner exercise');
 
-  const matrix = payload.matrix.include;
+  return verifyQualificationWorkloads(record, run, jobs, jobPrefix);
+}
+
+// The dispatch and automatic workflows share the sealed matrix and workload
+// contract. Their callers authenticate the distinct workflow and control SHA.
+export function verifyQualificationWorkloads(record, run, jobs, prefix) {
+  const {qualificationDigest, control, source} = record;
+  const matrix = record.matrix.include;
   const selected = matrix.flatMap(entry=>entry.ids).sort();
-  assert.equal(selected.length,payload.selected);
+  assert.equal(selected.length,record.selected);
   assert.equal(new Set(selected).size,selected.length,'duplicate planned Gate');
-  assert.deepEqual(selected,[...payload.selectedIds].sort(),'execution matrix differs from selected Gates');
+  assert.deepEqual(selected,[...record.selectedIds].sort(),'execution matrix differs from selected Gates');
   const expected = new Map();
   for (const entry of matrix) {
     assert.match(entry.id,gateName);
@@ -102,11 +109,11 @@ export function verifyQualificationJobs(record, run, jobs) {
     assert.ok(entry.ids.length && entry.ids.every(id=>gateName.test(id)));
     assert.equal(entry.runsOn,'ubuntu-24.04','unsupported isolated workload runner');
     if (entry.kind==='gate') assert.deepEqual(entry.ids,[entry.id]);
-    const name = jobPrefix+(entry.kind==='group'?'group ':'')+entry.id+' ['+qualificationDigest+']';
+    const name = prefix+(entry.kind==='group'?'group ':'')+entry.id+' ['+qualificationDigest+']';
     assert.ok(!expected.has(name),'duplicate expected job');
     expected.set(name,entry);
   }
-  const observed = jobs.filter(job=>job.name.startsWith(jobPrefix));
+  const observed = jobs.filter(job=>job.name.startsWith(prefix));
   assert.deepEqual(observed.map(job=>job.name).sort(),[...expected.keys()].sort(),'qualification Gate jobs differ from plan');
   assert.equal(new Set(jobs.map(job=>job.id)).size,jobs.length,'duplicate qualification job ID');
   for (const job of observed) {
@@ -115,8 +122,8 @@ export function verifyQualificationJobs(record, run, jobs) {
     completedStep(job,'Verify source and protected runner');
     completedStep(job,'Execute planned Gates');
   }
-  const inlineRequired = payload.inline.filter(item=>item.decision==='required').map(item=>item.id);
-  return {run:run.id,attempt:run.run_attempt,control:payload.control,source:payload.source,
+  const inlineRequired = record.inline.filter(item=>item.decision==='required').map(item=>item.id);
+  return {run:run.id,attempt:run.run_attempt,control,source,
     qualificationDigest,executedIds:selected,jobs:observed.map(job=>job.id).sort((a,b)=>a-b),inlineRequired};
 }
 
