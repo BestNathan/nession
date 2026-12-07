@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "df93be64344444a0b0a3adfdfc6bb8d110d89134",
+  "run_id": 47761317000,
+  "run_attempt": 1,
+  "plan_digest": "cbf4619665989cac33e65651dea9bd91dde2a236460ae76ddfd22d4ba79c2a22",
+  "artifact_digest": "sha256:81d2db0ebab74879bf5e06d0b8d4438a460d19c214d02239038f1fe7b2435178",
+  "results": [
+    {
+      "id": "fixture-visual-app-landscape",
+      "result": "Pass",
+      "discovered": 1,
+      "passed": 1,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 8
+    },
+    {
+      "id": "terminal-io",
+      "result": "Pass",
+      "discovered": 41,
+      "passed": 41,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 1409
+    }
+  ]
+}
