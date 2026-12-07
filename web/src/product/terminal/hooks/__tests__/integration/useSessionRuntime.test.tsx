@@ -252,6 +252,30 @@ describe('useSessionRuntime integration', () => {
     });
   });
 
+  it('publishes Files to observers when the Auto race adopts an authenticated P2P socket', async () => {
+    const store = makeStore('agent:a', 'token-a');
+    store.set(attachInfoAtom, {
+      ...makeAttachInfo('agent:a', 'token-a'),
+      p2p_preparation_safe: true,
+    });
+    const { result } = renderHook(() => {
+      const owner = useSessionRuntime({ configOwner: true });
+      const observer = useSessionRuntime({});
+      return { owner, observer };
+    }, { wrapper: wrapper(store) });
+
+    await waitFor(() => expect(result.current.observer.runtime).not.toBeNull());
+    expect(result.current.observer.runtime).toBe(result.current.owner.runtime);
+    expect(result.current.observer.fileOps).toBeNull();
+
+    await act(async () => {
+      openSocketWithAuth();
+    });
+
+    expect(result.current.observer.connectionState).toBe('connected');
+    expect(result.current.observer.fileOps).not.toBeNull();
+  });
+
   it('does not apply session B config to runtime A on session switch', async () => {
     const store = makeStore('agent:a', 'token-a');
 
