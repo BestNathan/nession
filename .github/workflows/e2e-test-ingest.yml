@@ -303,7 +303,7 @@ jobs:
           git -C results-repo add runs
           if ! git -C results-repo diff --cached --quiet; then
             git -C results-repo commit -m "e2e: trusted Issue test $run_id attempt $attempt"
-            node trusted/scripts/run-store-cas-push.mjs acceptance-results "${GITHUB_WORKSPACE}/results-repo"
+            node trusted/scripts/run-store-cas-push.mjs acceptance-results "${GITHUB_WORKSPACE}/results-repo" scratch/metadata/run.json
           fi
           live_pr="$(jq -r .number scratch/metadata/pr.json)"
           current_head="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$live_pr" --jq .head.sha)"
@@ -373,7 +373,7 @@ jobs:
             git -C results-repo add "$receipt_path"
             if ! git -C results-repo diff --cached --quiet; then
               git -C results-repo commit -m "e2e: $mode Issue #$number projection $run_id/$attempt"
-              node trusted/scripts/run-store-cas-push.mjs acceptance-results "${GITHUB_WORKSPACE}/results-repo"
+              node trusted/scripts/run-store-cas-push.mjs acceptance-results "${GITHUB_WORKSPACE}/results-repo" scratch/metadata/run.json
             fi
           done
           if ! jq -e '.status == "Pass"' scratch/artifact/results.json > /dev/null; then

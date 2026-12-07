@@ -90,12 +90,26 @@ try{
   add(m2,'metrics.json','{"v":2}\n');
   publish('metrics',m1);
   assert.throws(()=>publish('metrics',m2),/divergent record, index or projection collision/);
+  const replaySource={id:777,run_attempt:2,workflow_id:42,head_sha:'b'.repeat(40),
+    path:'.github/workflows/e2e-tests.yml',event:'pull_request',status:'completed',
+    conclusion:'success',head_repository:{full_name:'BestNathan/nession'}};
+  const historical=clone(remote,'acceptance-historical','acceptance-results');
+  const replayPath='runs/2026-10-15/777-2/test/issue-e2e.json';
+  add(historical,replayPath,'{"replayed":true}\n');
+  assert.throws(()=>publish('acceptance-results',historical,4,{...replaySource,id:0}),
+    /invalid verified upstream Run/);
+  publish('acceptance-results',historical,4,replaySource);
   const artifactFiles=fs.readdirSync(receipts);
   assert.ok(artifactFiles.length>=4);
   const objects=artifactFiles.map(x=>JSON.parse(fs.readFileSync(path.join(receipts,x),'utf8')));
   assert.ok(objects.some(x=>x.status==='idempotent-replay'));
   assert.ok(objects.some(x=>x.source.run_id==='1234'&&x.records.some(r=>
     /^([a-f0-9]{64})$/.test(r.sha256)&&r.path==='runs/a.json')));
+  const historicalReceipt=objects.find(x=>x.records.some(r=>r.path===replayPath));
+  assert.equal(historicalReceipt.ingester.run_id,'1234');
+  assert.deepEqual(historicalReceipt.source,{workflow_id:'42',workflow_path:replaySource.path,
+    repository:'BestNathan/nession',run_id:'777',attempt:'2',target_sha:replaySource.head_sha,
+    event:'pull_request'});
   assert.ok(objects.every(x=>x.trust_level==='trusted_workflow_artifact_not_independent_anchor'));
   // Missing/unprovisioned refs must not be silently recreated.
   const absent=bare('task-results','runs/root.json','{}\n','missing-root');

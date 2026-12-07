@@ -14,6 +14,18 @@ const positive=n=>Number.isSafeInteger(n)&&n>0;
 const hash=s=>createHash('sha256').update(s).digest('hex');
 const read=f=>JSON.parse(fs.readFileSync(f,'utf8'));
 
+export function trustedIssueE2EReplaySource(run) {
+  if(run?.event!=='workflow_dispatch'||run.run_attempt!==1||run.head_branch!=='main'||
+     run.path?.replace(/@refs\/heads\/main$/,'')!=='.github/workflows/e2e-test-ingest.yml'||
+     run.name!=='E2E / Test Ingest'||run.repository?.full_name!=='BestNathan/nession'||
+     run.head_repository?.full_name!=='BestNathan/nession'||!SHA.test(String(run.head_sha??''))||
+     run.actor?.login!=='BestNathan'||run.triggering_actor?.login!=='BestNathan') return null;
+  const match=/^E2E \/ Test Ingest replay ([1-9]\d*)\/([1-9]\d*)$/.exec(run.display_title??'');
+  if(!match) return null;
+  const id=Number(match[1]),attempt=Number(match[2]);
+  return positive(id)&&positive(attempt)?{id,attempt}:null;
+}
+
 // Read-only historical attestation. A completed trusted Ingest workflow and
 // protected orphan Run Store establish who wrote this receipt; immutable
 // source Run/Plan independently establish what could have been projected.
