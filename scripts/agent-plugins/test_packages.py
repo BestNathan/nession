@@ -1,6 +1,7 @@
 """Regression tests for the public product plugin distribution."""
 import hashlib
 import json
+import re
 import subprocess
 import tempfile
 import unittest
@@ -93,6 +94,73 @@ class ProductPackages(unittest.TestCase):
                     unpack(zip_bytes(paths))
         check_content({"skills/nession/SKILL.md": b"approved"})
 
+    def test_distribution_routes_only_qualified_pushes_and_exact_release_retries(self):
+        workflow = (ROOT / ".github/workflows/release-production.yml").read_text()
+        job = re.search(r"(?ms)^  distribute-agent-plugins:\n(.*?)(?=^  # Mirror)", workflow)[1]
+        self.assertIn("    needs: [version-check, create-release]\n", job)
+        self.assertIn("    environment: agent-plugin-publish\n", job)
+        self.assertIn("      contents: read\n", job)
+        self.assertIn("          persist-credentials: false\n", job)
+        ordered = [job.index(step) for step in (
+            "release.py readback", "publisher_policy.py verify", "id: writer", "release.py distribute",
+        )]
+        self.assertEqual(ordered, sorted(ordered))
+        condition = re.search(r"(?ms)^    if: >-\n(.*?)(?=^    runs-on:)", job)[1]
+        # Execute the checked-in expression with canonical GitHub event strings.
+        # This condition uses the JS-compatible expression subset.
+        subprocess.run(["node", "-e", """
+            const assert = require('node:assert/strict');
+            const condition = new Function('github', 'needs', 'inputs', 'cancelled',
+              'return ' + process.argv[1].trim().replaceAll('version-check', 'version_check')
+                                          .replaceAll('create-release', 'create_release'));
+            const push = {repository: 'BestNathan/nession', ref: 'refs/heads/main', event_name: 'push'};
+            const retry = {...push, event_name: 'workflow_dispatch', actor: 'BestNathan'};
+            const blank = {plugin_version: '', plugin_source: ''};
+            const exact = {plugin_version: '1.2.3', plugin_source: '1'.repeat(40)};
+            const eligible = (github, release, changed, inputs = blank, stopped = false,
+                              versionCheck = 'success') =>
+              condition(github, {version_check: {result: versionCheck, outputs: {version_changed: changed}},
+                        create_release: {result: release}}, inputs, () => stopped);
+            assert.equal(eligible(push, 'success', 'true'), true);
+            for (const result of ['failure', 'cancelled', 'skipped'])
+              assert.equal(eligible(push, result, 'true'), false, result);
+            assert.equal(eligible(push, 'success', 'true', blank, true), false);
+            assert.equal(eligible(push, 'success', 'false'), false);
+            assert.equal(eligible({...push, event_name: 'pull_request'}, 'success', 'true'), false);
+            assert.equal(eligible({...push, ref: 'refs/heads/staging'}, 'success', 'true'), false);
+            assert.equal(eligible({...push, repository: 'fork/nession'}, 'success', 'true'), false);
+            assert.equal(eligible(retry, 'skipped', 'false', exact), true);
+            assert.equal(eligible(retry, 'skipped', 'false', exact, false, 'failure'), false);
+            assert.equal(eligible(retry, 'failure', 'false', exact), false);
+            assert.equal(eligible(retry, 'skipped', 'false', blank), false);
+            assert.equal(eligible(retry, 'skipped', 'false', {...exact, plugin_source: ''}), false);
+            assert.equal(eligible(retry, 'skipped', 'false', {...exact, plugin_version: ''}), false);
+            assert.equal(eligible({...retry, actor: 'other'}, 'skipped', 'false', exact), false);
+            assert.equal(eligible({...retry, ref: 'refs/heads/orphan'}, 'skipped', 'false', exact), false);
+        """, condition], check=True)
+
+    def test_release_asset_metadata_must_have_positive_size(self):
+        from release import check_remote_assets
+
+        asset = {"name": "nession.tar.gz", "state": "uploaded", "digest": "sha256:hash", "size": 0}
+        hashes = {"nession.tar.gz": "hash"}
+        with self.assertRaisesRegex(ValueError, "remote release asset differs"):
+            check_remote_assets({"assets": [asset]}, hashes, None)
+        check_remote_assets({"assets": [{**asset, "size": 100}]}, hashes, None)
+
+    def test_distribution_summary_records_verified_release_and_refs(self):
+        from release import distribution_summary
+
+        source, commit = "1" * 40, "2" * 40
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "summary"
+            with patch.dict("os.environ", {"GITHUB_STEP_SUMMARY": str(path)}):
+                distribution_summary(source, "1.2.3", commit)
+            summary = path.read_text()
+            for value in (source, commit, "releases/tag/v1.2.3", "plugins/v1.2.3",
+                          "Verified", "plugin_version", "plugin_source"):
+                self.assertIn(value, summary)
+
     def test_publisher_requires_independently_visible_branch_and_tag_policies(self):
         from publisher_policy import RULES, check, verify_revision
 
@@ -156,6 +224,13 @@ class ProductPackages(unittest.TestCase):
                         "digest": f"sha256:{release.file_digest(path)}"}
 
             def gh_fixture(token, *command, **kwargs):
+                if command[:2] == ("release", "download"):
+                    self.assertEqual(token, "reader")
+                    self.assertEqual(command[2], f"v{version}")
+                    name = command[command.index("--pattern") + 1]
+                    dest = Path(command[command.index("--dir") + 1])
+                    (dest / name).write_bytes((directory / name).read_bytes())
+                    return subprocess.CompletedProcess(command, 0, "", "")
                 self.assertEqual(token, "writer")
                 if command[:2] == ("release", "view"):
                     return subprocess.CompletedProcess(command, 0, '{"databaseId":1}', "")
@@ -184,6 +259,15 @@ class ProductPackages(unittest.TestCase):
                 release.create_release(directory, checksums, source, version, "writer", "reader")
                 self.assertFalse(remote["draft"])
                 tag.assert_any_call("reader", source, version)
+                readback = Path(temp) / "readback"
+                readback.mkdir()
+                observed, _ = release.fetch_published("reader", source, version, readback)
+                self.assertEqual(observed, receipt)
+                native_asset = next(asset for asset in remote["assets"] if asset["name"].endswith(".tar.gz"))
+                native_asset["digest"] = "sha256:" + "0" * 64
+                with self.assertRaisesRegex(ValueError, "remote release asset differs"):
+                    release.fetch_published("reader", source, version, readback)
+                native_asset.update(uploaded(native_asset["name"]))
                 (directory / "checksums.txt").unlink()
                 release.create_release(directory, checksums, source, version, "writer", "reader")
                 (directory / "checksums.txt").unlink()
