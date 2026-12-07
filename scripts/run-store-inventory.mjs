@@ -540,7 +540,7 @@ export function checkInventory(manifest,workflows){
            !request.includes("github.triggering_actor == github.repository_owner && github.run_attempt == '1'")||
            /(?:contents|issues|actions): write|secrets\.|actions\/checkout@|create-github-app-token@/.test(request)||
            !/^  workflow_run:\s*\n    workflows: \["E2E \/ Tests", "E2E \/ Test Replay Request"\]\s*\n    types: \[completed\]/m.test(triggers)||
-           !ingestPr.includes("github.event.workflow_run.name == 'E2E / Test Replay Request'")||
+           !ingestPr.includes("github.event.workflow_run.path == '.github/workflows/e2e-test-replay-request.yml'")||
            !ingestPr.includes('node trusted/scripts/issue-e2e-source-attestation.mjs resolve')||
            !ingestPr.includes('scratch/metadata/source-event.json scratch/metadata/run.json')||
            !(ingestPr.indexOf('node trusted/scripts/issue-e2e-source-attestation.mjs resolve')<ingestPr.indexOf('id: store_app')))

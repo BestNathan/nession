@@ -23,7 +23,11 @@ export function parseIssueE2EReplayRequestTitle(title) {
 
 export function trustedIssueE2EReplaySource(run) {
   const prefix='E2E / Test Ingest via ';
-  if(run?.name!=='E2E / Test Ingest'||!run.display_title?.startsWith(prefix)) return null;
+  if(!run?.display_title?.startsWith(prefix)) return null;
+  // Stable GitHub Actions registry ID for .github/workflows/e2e-test-ingest.yml.
+  // Run metadata can expose the resolved display title instead of the workflow name.
+  assert.equal(run.workflow_id,381923366,'unexpected E2E replay workflow registry ID');
+  assert.ok(run.name==='E2E / Test Ingest'||run.name===run.display_title,'unexpected E2E replay Run name');
   assert.equal(run.event,'workflow_run');
   assert.equal(run.head_branch,'main');
   assert.equal(run.path?.replace(/@refs\/heads\/main$/,''),'.github/workflows/e2e-test-ingest.yml');

@@ -79,7 +79,8 @@ try{
  assert.throws(()=>verify(ingest,plan,fakeTool),/unverifiable trusted-main SHA ancestry/);
  const falsePlan=copy(plan);falsePlan.workflow='.github/workflows/attacker.yml';
  assert.throws(()=>verify(ingest,falsePlan),/plan changed/);
- const replay={...ingest,name:'E2E / Test Ingest',path:'.github/workflows/e2e-test-ingest.yml',
+ const replay={...ingest,name:'E2E / Test Ingest via E2E / Test Replay Request 123/1',
+   workflow_id:381923366,path:'.github/workflows/e2e-test-ingest.yml',
    display_title:'E2E / Test Ingest via E2E / Test Replay Request 123/1'};
  const replayArtifact={...artifact,name:'run-store-receipt-777-1-pr'};
  const replayListing={artifacts:[replayArtifact]};
