@@ -20,6 +20,8 @@ GATE_INPUTS=(
   'scripts/ci/quality-atomic-receipts*.mjs'
   'scripts/evidence/reader.mjs'
   'scripts/evidence/quality-attempt.mjs'
+  'scripts/evidence/quality-artifact.mjs'
+  'scripts/evidence/quality-preflight.mjs'
   'scripts/ci/quality-workflow-admission.mjs'
   'scripts/ci/quality-execution.mjs'
   'scripts/ci/quality-lightweight.sh'
