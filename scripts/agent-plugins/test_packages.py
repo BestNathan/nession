@@ -50,6 +50,79 @@ class ProductPackages(unittest.TestCase):
                     if expected_skills is None:
                         expected_skills = skills
                     self.assertEqual(skills, expected_skills)
+                    if target == "standard":
+                        mcp_doc = json.loads(archive.read("mcp.json"))
+                        self.assertEqual(
+                            mcp_doc,
+                            {
+                                "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+                                "mcpServers": {
+                                    "nession": {
+                                        "type": "streamable-http",
+                                        "url": "https://mcp-nession.bestnathan.top/mcp",
+                                        "extensions": {
+                                            "com.openai": {
+                                                "auth": {
+                                                    "type": "oauth",
+                                                    "client": {"mode": "cimd"},
+                                                    "baseScopes": ["nession:mcp"],
+                                                }
+                                            }
+                                        },
+                                    }
+                                },
+                            },
+                        )
+                    elif target == "claude":
+                        self.assertIn(".mcp.json", archive.namelist())
+                        self.assertNotIn("mcp.json", archive.namelist())
+                    elif target == "agy":
+                        self.assertIn("mcp_config.json", archive.namelist())
+                        self.assertNotIn("mcp.json", archive.namelist())
+
+    def test_standard_mcp_validation_rejects_invalid_and_credentialed_configs(self):
+        from packages import definition_json, validate_standard_mcp
+
+        schema = definition_json("agent-plugins-1.0.0-mcp.schema.json", None)
+        valid = definition_json("standard-mcp.json", None)
+        validate_standard_mcp(valid, schema)
+
+        def mutated(path, value):
+            doc = json.loads(json.dumps(valid))
+            cursor = doc
+            for key in path[:-1]:
+                cursor = cursor[key]
+            if value is None:
+                cursor.pop(path[-1], None)
+            else:
+                cursor[path[-1]] = value
+            return doc
+
+        invalid_cases = [
+            # Query credentials forbidden
+            mutated(("mcpServers", "nession", "url"), "https://mcp-nession.bestnathan.top/mcp?token=secret"),
+            # Staging or non-production URL forbidden
+            mutated(("mcpServers", "nession", "url"), "https://staging-mcp-nession.bestnathan.top/mcp"),
+            mutated(("mcpServers", "nession", "url"), "http://mcp-nession.bestnathan.top/mcp"),
+            # Unsupported auth type / non-CIMD / embedded client credentials
+            mutated(("mcpServers", "nession", "extensions", "com.openai", "auth", "type"), "api_key"),
+            mutated(("mcpServers", "nession", "extensions", "com.openai", "auth", "client"), {"mode": "dcr"}),
+            mutated(("mcpServers", "nession", "extensions", "com.openai", "auth", "client"), {"mode": "cimd", "clientId": "x"}),
+            # Duplicated OAuth discovery endpoints forbidden
+            mutated(("mcpServers", "nession", "extensions", "com.openai", "auth", "authorizationUrl"), "https://mcp-nession.bestnathan.top/oauth/authorize"),
+            # Wrong scopes
+            mutated(("mcpServers", "nession", "extensions", "com.openai", "auth", "baseScopes"), []),
+            mutated(("mcpServers", "nession", "extensions", "com.openai", "auth", "baseScopes"), ["admin:all"]),
+            # Wrong schema or embedded headers
+            mutated(("$schema",), "https://example.com/other.json"),
+            mutated(("mcpServers", "nession", "headers"), {"Authorization": "Bearer secret"}),
+            # Multiple servers forbidden
+            mutated(("mcpServers", "extra"), {"type": "streamable-http", "url": "https://example.com/mcp"}),
+        ]
+        for candidate in invalid_cases:
+            with self.subTest(candidate=candidate):
+                with self.assertRaises(ValueError):
+                    validate_standard_mcp(candidate, schema)
 
     def test_missing_or_corrupt_archive_and_wrong_source_fail_closed(self):
         from packages import build, verify
@@ -98,7 +171,9 @@ class ProductPackages(unittest.TestCase):
         workflow = (ROOT / ".github/workflows/release-production.yml").read_text()
         job = re.search(r"(?ms)^  distribute-agent-plugins:\n(.*?)(?=^  # Mirror)", workflow)[1]
         self.assertIn("    needs: [version-check, create-release]\n", job)
-        self.assertIn("    environment: agent-plugin-publish\n", job)
+        self.assertNotRegex(job, r"(?m)^    environment:")
+        self.assertIn("          owner: BestNathan\n          repositories: nession\n"
+                      "          permission-contents: write\n", job)
         self.assertIn("      contents: read\n", job)
         self.assertIn("          persist-credentials: false\n", job)
         ordered = [job.index(step) for step in (
