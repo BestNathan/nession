@@ -4,7 +4,7 @@
 // and jobs to expose normalized workflow/job facts and both standard and visual
 // pr_ci_triad compatibility attestations without SC prose gating.
 
-import {readQualityAttemptJobs} from '../quality-attempt.mjs';
+import {readQualifiedQualityAttemptJobs} from '../quality-attempt.mjs';
 import {IncompleteAttemptJobs,readAttemptJobs} from '../reader.mjs';
 import { EXECUTION_LIFECYCLE_STATUSES, buildEvidence } from '../contract.mjs';
 import { attestPrCiTriad } from '../../acceptance-pr-ci-triad.mjs';
@@ -113,7 +113,7 @@ export function createPrCiTriadProvider() {
             '/attempts/' + selected.run_attempt + '/jobs?per_page=100';
           try {
             const get = url => reader.getJson(url);
-            jobsPayload = spec.key === 'quality' ? await readQualityAttemptJobs(get,selected,jobsPath) :
+            jobsPayload = spec.key === 'quality' ? await readQualifiedQualityAttemptJobs(get,selected,jobsPath) :
               await readAttemptJobs(get,jobsPath);
           } catch (error) {
             paginationHit ||= error instanceof IncompleteAttemptJobs;
