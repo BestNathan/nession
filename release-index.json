@@ -11,7 +11,7 @@
         "skills/nession-agy/references/troubleshooting.md": "6d4a8409696217b0f783a8c55b125bd9e3c5e7af30067b6edc2b5f148eda8cf0"
       },
       "owner_id": "agy",
-      "owner_version": "1.4.2",
+      "owner_version": "1.4.3",
       "root_name": "nession-agy"
     },
     {
@@ -30,7 +30,7 @@
         "skills/nession-claude/references/troubleshooting.md": "083aa0e72ef1352a1db6e84cffbef68ee0ab44d7384cd129e7a20245e372d94c"
       },
       "owner_id": "claude-code",
-      "owner_version": "1.4.2",
+      "owner_version": "1.4.3",
       "root_name": "nession-claude"
     },
     {
@@ -51,33 +51,33 @@
         "skills/nession/references/upgrade.md": "fec5ecac1a10edd5056895e72a019449d603913f7f3869085c915f9063c5c78a"
       },
       "owner_id": "nession",
-      "owner_version": "1.4.2",
+      "owner_version": "1.4.3",
       "root_name": "nession"
     }
   ],
-  "source_sha": "bcc301e466b98a5b7c91321451e4c9f8bbff21ee",
+  "source_sha": "12a09763af606d640eb58606e492b7eb80013766",
   "targets": {
     "agy": {
-      "archive": "nession-plugin-agy-1.4.2.zip",
+      "archive": "nession-plugin-agy-1.4.3.zip",
       "root": "packages/agy/nession",
-      "sha256": "b9a21fa80d31d2f566b14d7ad125fe3212eb768fdd780520c71ee7dae9bbbcab",
+      "sha256": "0fcfe9782dc9d952cc0d05863c2736153d944febf6f5053b199fa911c35afebf",
       "size": 286463,
-      "tree_sha256": "f8efe55ff67642366255373f0f0faec94f9dae00384acc56a36c52bbf869bb82"
+      "tree_sha256": "64a4e928a51d0d6af46b2627697866df0704e82a3571af87225abba182d80fe4"
     },
     "claude": {
-      "archive": "nession-plugin-claude-1.4.2.zip",
+      "archive": "nession-plugin-claude-1.4.3.zip",
       "root": "packages/claude/nession",
-      "sha256": "1e1b9eb36c55910512769db8db356f2a7823660596a6dbf0a6cd4c9f2748d278",
+      "sha256": "342d6a163babbfbaaa177e7e5a01ff87e4719619834d04d0ffa1040320e262d8",
       "size": 286467,
-      "tree_sha256": "ae69e1cf3f5224b7653c111e019c33533e6ccb466c65ce2aa189ba7b01ec4c18"
+      "tree_sha256": "8ab364f127600d8d1d0d6c7e16447ccb2d8aff099fcc245fec220cb3d08b67cf"
     },
     "standard": {
-      "archive": "nession-plugin-1.4.2.zip",
+      "archive": "nession-plugin-1.4.3.zip",
       "root": "packages/standard/nession",
-      "sha256": "bb94609ed97ce4719e784ea22bd84c907f0937fc6695e2035c490e8a0506cda3",
+      "sha256": "706c5d5d63cc8f7f021da29b6754dd40f2a26e6b90fa971b1fbfeb35cf40c61e",
       "size": 286110,
-      "tree_sha256": "1045c691836e662b67d3146640ff63754448cc4b977d55de504e681936c75d36"
+      "tree_sha256": "5f32a46a8b771cf6d79401ea6a1f6fec67ab48413d3597dfc7017b9fb53d3ac9"
     }
   },
-  "version": "1.4.2"
+  "version": "1.4.3"
 }
