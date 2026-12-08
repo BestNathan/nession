@@ -133,6 +133,11 @@ pub struct StandaloneOAuthConfig {
     /// global-routable IP validation at the actual dialing point.
     #[serde(default)]
     pub client_metadata_proxy: Option<String>,
+    /// Optional additional deployment-specific CIDR blocks (e.g. private overlay
+    /// networks such as `["15.17.0.0/16", "15.18.0.0/16"]`) denied on direct
+    /// CIMD fetches in addition to standard non-global IPv4/IPv6 ranges.
+    #[serde(default)]
+    pub client_metadata_blocked_cidrs: Vec<String>,
 }
 
 fn default_path() -> String {
@@ -299,6 +304,8 @@ impl StandaloneConfig {
             crate::oauth::validate_cimd_proxy_url(proxy)
                 .map_err(|msg| anyhow::anyhow!("[mcp.oauth] {msg}"))?;
         }
+        crate::oauth::parse_cimd_blocked_cidrs(&self.mcp.oauth.client_metadata_blocked_cidrs)
+            .map_err(|msg| anyhow::anyhow!("[mcp.oauth] {msg}"))?;
         Ok(())
     }
 
@@ -428,13 +435,16 @@ impl StandaloneConfig {
     /// Build the full Standalone HTTP service composing MCP and optional embedded
     /// OAuth (`#5095`).
     pub async fn build_http_service(&self) -> anyhow::Result<Arc<StandaloneHttpService>> {
+        let blocked_cidrs =
+            crate::oauth::parse_cimd_blocked_cidrs(&self.mcp.oauth.client_metadata_blocked_cidrs)
+                .map_err(|msg| anyhow::anyhow!("[mcp.oauth] {msg}"))?;
         let fetcher = match &self.mcp.oauth.client_metadata_proxy {
             Some(raw) => {
                 let proxy_url = crate::oauth::validate_cimd_proxy_url(raw)
                     .map_err(|msg| anyhow::anyhow!("[mcp.oauth] {msg}"))?;
-                SsrfSafeCimdFetcher::with_proxy(proxy_url)
+                SsrfSafeCimdFetcher::with_proxy(proxy_url).with_blocked_cidrs(blocked_cidrs)
             }
-            None => SsrfSafeCimdFetcher::new(),
+            None => SsrfSafeCimdFetcher::new().with_blocked_cidrs(blocked_cidrs),
         };
         self.build_http_service_with_fetcher(Arc::new(fetcher))
             .await
