@@ -1,0 +1,14 @@
+// Approved slot topology. This registration does not activate the Argo CD Application.
+export const SHARED_RWX_STAGING_01 = Object.freeze({
+  environment_id: 'staging-01',
+  overlay_path: 'environments/staging-01/shared-rwx/kustomization.yaml',
+  namespace: 'nession',
+  name_suffix: '-staging-01-isolated',
+  env_label: 'staging-01-isolated',
+  argo_app: 'nession-staging-01-shared-rwx',
+  claim: 'nession-server-data-staging',
+  subpaths: Object.freeze({
+    server_data: 'nession-issue-environments/staging-01/server-data',
+    claude_home: 'nession-issue-environments/staging-01/claude-home',
+  }),
+});

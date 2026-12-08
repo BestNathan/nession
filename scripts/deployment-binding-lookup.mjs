@@ -10,6 +10,7 @@ import path from 'node:path';
 import { artifactName, buildIdentity, snapshotTag } from './ci/snapshot-provenance.mjs';
 import { declaredImage, environmentOverlayPath, snapshotEnvironmentOverlayPath } from './deployment-identity-policy.mjs';
 import { enrichReceipt, validateStoredRecord } from './deployment-attestation-ingest.mjs';
+import { SHARED_RWX_STAGING_01 } from './development-environment-topology.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
 const ENVIRONMENT = /^[a-z][a-z0-9-]{0,62}$/;
@@ -257,6 +258,7 @@ function storedIsolatedRecord({ runId, sourceSha, observedAt }) {
   base.schema_version = 2;
   base.source_sha = sourceSha;
   base.observed_at = observedAt;
+  base.namespace = SHARED_RWX_STAGING_01.namespace;
   base.role_contract = {
     schema_version: 1, roles: base.images.map(image => image.role),
     overlays: [snapshotEnvironmentOverlayPath('staging-01', 'staging-01')],
@@ -273,7 +275,8 @@ function storedIsolatedRecord({ runId, sourceSha, observedAt }) {
     image.tag = snapshotTag(image.role, config);
     image.pinned_digest = image.digest;
     const workload = base.workloads[index];
-    workload.name += '-staging-01';
+    workload.name += SHARED_RWX_STAGING_01.name_suffix;
+    workload.namespace = base.namespace;
     workload.image = declaredImage({ repository: image.repository, tag: image.tag, digest: image.pinned_digest });
   }
   return enrichReceipt(base, {
