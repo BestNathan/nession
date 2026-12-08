@@ -79,6 +79,7 @@ impl MockCimdFetcher {
                 ]),
                 response_types: Some(vec!["code".to_string()]),
                 token_endpoint_auth_method: Some("none".to_string()),
+                token_endpoint_auth_methods_supported: None,
             },
         );
         Self { clients }
@@ -1107,6 +1108,7 @@ async fn codex_rfc8252_loopback_ephemeral_port_binds_exact_redirect_uri_at_token
             ]),
             response_types: Some(vec!["code".to_string()]),
             token_endpoint_auth_method: Some("none".to_string()),
+            token_endpoint_auth_methods_supported: Some(vec!["none".to_string()]),
         },
     );
     let (host, _) = build_oauth_host_with_fetcher(false, OAuthStateConfig::default(), fetcher);
@@ -1241,6 +1243,167 @@ async fn codex_rfc8252_loopback_ephemeral_port_binds_exact_redirect_uri_at_token
                 .header(HOST, "mcp-nession.bestnathan.top")
                 .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
                 .body(Full::new(Bytes::from(ok_tok_form)))
+                .expect("ok token req"),
+        )
+        .await;
+    assert_eq!(ok_tok.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn chatgpt_cimd_plural_auth_method_negotiates_none_and_rejects_assertions() {
+    let chatgpt_client_id = "https://chatgpt.com/oauth/client.json";
+    let chatgpt_redirect = "https://chatgpt.com/connector_platform_oauth_redirect";
+
+    let mut fetcher = MockCimdFetcher::with_default_client();
+    fetcher.clients.insert(
+        chatgpt_client_id.to_string(),
+        ClientMetadata {
+            client_id: chatgpt_client_id.to_string(),
+            client_name: Some("ChatGPT".to_string()),
+            redirect_uris: vec![chatgpt_redirect.to_string()],
+            grant_types: Some(vec![
+                "authorization_code".to_string(),
+                "refresh_token".to_string(),
+            ]),
+            response_types: Some(vec!["code".to_string()]),
+            token_endpoint_auth_method: Some("private_key_jwt".to_string()),
+            token_endpoint_auth_methods_supported: Some(vec![
+                "none".to_string(),
+                "private_key_jwt".to_string(),
+            ]),
+        },
+    );
+    let (host, _) = build_oauth_host_with_fetcher(false, OAuthStateConfig::default(), fetcher);
+
+    let challenge = s256_challenge(PKCE_VERIFIER);
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("response_type", "code")
+        .append_pair("client_id", chatgpt_client_id)
+        .append_pair("redirect_uri", chatgpt_redirect)
+        .append_pair("scope", SCOPE_MCP)
+        .append_pair("resource", RESOURCE)
+        .append_pair("state", "chatgpt-cimd-1")
+        .append_pair("code_challenge", &challenge)
+        .append_pair("code_challenge_method", "S256")
+        .finish();
+    let get_resp = host
+        .handle(empty_req(Method::GET, &format!("/oauth/authorize?{query}")))
+        .await;
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    let cookie = extract_csrf_cookie(&get_resp);
+    let html = body_text(get_resp).await;
+
+    let form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair(
+            "transaction_id",
+            &extract_hidden_input(&html, "transaction_id"),
+        )
+        .append_pair("csrf_token", &extract_hidden_input(&html, "csrf_token"))
+        .append_pair("token", INBOUND_TOKEN)
+        .append_pair("action", "approve")
+        .finish();
+    let post_resp = host
+        .handle(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/oauth/authorize")
+                .header(HOST, "mcp-nession.bestnathan.top")
+                .header(ORIGIN, ISSUER)
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Full::new(Bytes::from(form)))
+                .expect("post req"),
+        )
+        .await;
+    assert_eq!(post_resp.status(), StatusCode::SEE_OTHER);
+    let loc = post_resp
+        .headers()
+        .get(LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .expect("location");
+    let code = url::Url::parse(loc)
+        .expect("redirect url")
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.into_owned())
+        .expect("code");
+
+    // Token endpoint enforces negotiated "none": reject client_assertion, client_secret, and Basic auth.
+    let assertion_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "authorization_code")
+        .append_pair("code", &code)
+        .append_pair("client_id", chatgpt_client_id)
+        .append_pair("redirect_uri", chatgpt_redirect)
+        .append_pair("code_verifier", PKCE_VERIFIER)
+        .append_pair("resource", RESOURCE)
+        .append_pair("client_assertion", "forged.jwt.assertion")
+        .finish();
+    let bad_assertion = host
+        .handle(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/oauth/token")
+                .header(HOST, "mcp-nession.bestnathan.top")
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Full::new(Bytes::from(assertion_form)))
+                .expect("assertion req"),
+        )
+        .await;
+    assert_eq!(bad_assertion.status(), StatusCode::BAD_REQUEST);
+
+    let secret_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "authorization_code")
+        .append_pair("code", &code)
+        .append_pair("client_id", chatgpt_client_id)
+        .append_pair("redirect_uri", chatgpt_redirect)
+        .append_pair("code_verifier", PKCE_VERIFIER)
+        .append_pair("resource", RESOURCE)
+        .append_pair("client_secret", "unexpected-secret")
+        .finish();
+    let bad_secret = host
+        .handle(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/oauth/token")
+                .header(HOST, "mcp-nession.bestnathan.top")
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Full::new(Bytes::from(secret_form)))
+                .expect("secret req"),
+        )
+        .await;
+    assert_eq!(bad_secret.status(), StatusCode::BAD_REQUEST);
+
+    let ok_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "authorization_code")
+        .append_pair("code", &code)
+        .append_pair("client_id", chatgpt_client_id)
+        .append_pair("redirect_uri", chatgpt_redirect)
+        .append_pair("code_verifier", PKCE_VERIFIER)
+        .append_pair("resource", RESOURCE)
+        .finish();
+    let bad_basic = host
+        .handle(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/oauth/token")
+                .header(HOST, "mcp-nession.bestnathan.top")
+                .header(AUTHORIZATION, "Basic dXNlcjpwYXNz")
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Full::new(Bytes::from(ok_form.clone())))
+                .expect("basic req"),
+        )
+        .await;
+    assert_eq!(bad_basic.status(), StatusCode::BAD_REQUEST);
+
+    // Public-client "none" exchange with PKCE S256 succeeds (and code was not consumed by rejected requests).
+    let ok_tok = host
+        .handle(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/oauth/token")
+                .header(HOST, "mcp-nession.bestnathan.top")
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Full::new(Bytes::from(ok_form)))
                 .expect("ok token req"),
         )
         .await;
