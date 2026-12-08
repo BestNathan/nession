@@ -266,6 +266,11 @@ export function pinQualityRun(root, {bootstrap,branch,identity,attempt,previous,
 function appendRecord(root, bootstrap, expectedCommit, record) {
   const state = loadRegistry(root,bootstrap);
   assert.equal(state.commit,expectedCommit,'stale registry revision');
+  if (record.operation==='activate-automatic') {
+    const selected=stagedPolicyOnMain(root,state,record.merge);
+    assert.equal(selected?.merge,record.merge,'activation requires its exact staged merge');
+    assert.deepEqual(selected.stage.policy,record.policy,'activation differs from the staged merge policy');
+  }
   const next = nextState(state,record,state.commit);
   return {...next,commit:moveRef(root,state.commit,state.commit,record)};
 }

@@ -6,6 +6,7 @@ import {fileURLToPath} from 'node:url';
 import {digest,repositoryGit} from '../../gates/lib/impact.mjs';
 import {classifyPolicyCandidate} from './quality-policy-eligibility.mjs';
 import {appendAutomaticRecord,appendPolicyHealth,loadRegistry,readProtectedRegistry,stagedPolicyOnMain} from './quality-policy-registry.mjs';
+import {producerFiles} from './quality-impact.mjs';
 import {inspectBundle} from './quality-plan-bundle.mjs';
 import {prepareRegistryTransition,readOwnerStageReview,readPinnedMainQuality,readRegistryPublicationRequest,reviewedPreflight} from './quality-plan-review.mjs';
 import {verifyQualificationWorkloads} from './quality-plan-qualification.mjs';
@@ -159,11 +160,25 @@ async function ownerOperation(env,read) {
   return repository.owner;
 }
 
+// Enrollment may adopt reviewed governance and an additive baseline, but it
+// cannot use that migration to replace the already admitted executable producer.
+export function verifyEnrollmentProducer(root,active,control) {
+  for (const revision of [active,control]) assert.match(revision,sha);
+  try {
+    git(root,'merge-base','--is-ancestor',active,control);
+  } catch (cause) {
+    throw new Error('enrollment baseline is outside protected Main',{cause});
+  }
+  const seal=revision=>git(root,'ls-tree',revision,'--',...producerFiles);
+  assert.equal(seal(control),seal(active),'enrollment changed an already admitted Quality producer');
+}
+
 async function prepareEnrollment(root,state,event,env,read) {
   assert.equal(state.enrollment,null,'Registry is already enrolled');
   const owner=await ownerOperation(env,read);
   const {policy_control:control,enroll_manifest:manifest,enroll_preflight:preflightRun,quality_run:qualityRun}=event.inputs;
   assert.equal(control,env.GITHUB_SHA,'owner must authorize the exact Main commit');
+  verifyEnrollmentProducer(root,state.active.revision,control);
   assert.equal(inspectBundle(root,control).manifestDigest,manifest,'owner must authorize the exact policy manifest');
   assert.match(preflightRun,id);
   assert.match(qualityRun,id);

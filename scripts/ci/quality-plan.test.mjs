@@ -474,12 +474,12 @@ test('trusted PR admission checks workflow Git objects before honoring an owner 
     assert.deepEqual(expected,{base,source:head,previousWorkflow,workflow});
     return {admission:expected};
   };
-  const {inspectQualityWorkflowPr}=await import('./quality-workflow-admission.mjs');
-  assert.deepEqual(await inspectQualityWorkflowPr({...pr,body:'Ordinary description'},get),
+  const {inspectQualityWorkflowProducerPr}=await import('./quality-workflow-admission.mjs');
+  assert.deepEqual(await inspectQualityWorkflowProducerPr({...pr,body:'Ordinary description'},get),
     {base,source:head,previousWorkflow,workflow,exerciseBase:base});
   const common='0'.repeat(40);
   trees.set(common,[entry('.github',newRoot)]);
-  assert.equal(await inspectQualityWorkflowPr(pr,mainRead(common)),null,'the PR inherited its unchanged workflow');
+  assert.equal(await inspectQualityWorkflowProducerPr(pr,mainRead(common)),null,'the PR inherited its unchanged workflow');
 
   const {authenticateLiveWorkflowChange}=await import('./quality-atomic-receipts.mjs');
   const workflowSha='a'.repeat(40);
@@ -937,7 +937,19 @@ test('automatic policy stays staged until an exact protected merge and preserves
   const enrolled=appendAutomaticRecord(repository,bootstrap,bootstrap,{operation:'enroll-automatic',control,
     policy:active,run:'123',qualificationDigest:health.planDigest});
   assert.throws(()=>appendAutomaticRecord(repository,bootstrap,bootstrap,deposit),/stale registry/);
-  const staged=appendAutomaticRecord(repository,bootstrap,enrolled.commit,deposit);
+  const competing=policyAt(git(repository,'commit-tree','HEAD^{tree}','-p',control,'-m','Competing policy'));
+  const registryModule=fileURLToPath(new URL('./quality-policy-registry.mjs',import.meta.url));
+  const stageScript='import {appendAutomaticRecord} from '+JSON.stringify(registryModule)+';'+
+    'const [root,bootstrap,parent,json]=process.argv.slice(1);'+
+    'console.log(appendAutomaticRecord(root,bootstrap,parent,JSON.parse(json)).commit);';
+  const run=promisify(execFile);
+  const batches=await Promise.allSettled([deposit,{...deposit,pr:2,policy:competing}].map(record=>
+    run(process.execPath,['--input-type=module','-e',stageScript,repository,bootstrap,enrolled.commit,JSON.stringify(record)])));
+  assert.equal(batches.filter(batch=>batch.status==='fulfilled').length,1,'only one competing writer can win CAS');
+  assert.match(batches.find(batch=>batch.status==='rejected').reason.stderr,/compare and swap|stale registry/);
+  const winner=loadRegistry(repository,bootstrap);
+  const staged=winner.stages.some(stage=>stage.policy.revision===candidate.revision)
+    ? winner : appendAutomaticRecord(repository,bootstrap,winner.commit,deposit);
   assert.throws(()=>appendAutomaticRecord(repository,bootstrap,staged.commit,deposit),/replayed/);
   const branchAt=commit=>({name:'quality-policy-state',protected:true,commit:{sha:commit}});
   const first={bootstrap,branch:branchAt(staged.commit),control,attempt:'1',
@@ -947,6 +959,13 @@ test('automatic policy stays staged until an exact protected merge and preserves
   const wrong=git(repository,'commit-tree','HEAD^{tree}','-p',control,'-m','A different merge');
   const push={...first,identity:{...first.identity,event:'push',source:wrong,runId:'101'}};
   assert.deepEqual(pinQualityRun(repository,push).policy,active);
+  const reversed=git(repository,'commit-tree','HEAD^{tree}','-p',candidate.revision,'-p',control,'-m','Reversed parents');
+  assert.deepEqual(pinQualityRun(repository,{...push,identity:{...push.identity,source:reversed}}).policy,active);
+  const extra=git(repository,'commit-tree','HEAD^{tree}','-p',control,'-p',candidate.revision,'-p',wrong,'-m','Extra parent');
+  assert.deepEqual(pinQualityRun(repository,{...push,identity:{...push.identity,source:extra}}).policy,active);
+  const differentTree=git(repository,'rev-parse','HEAD:gates');
+  const tampered=git(repository,'commit-tree',differentTree,'-p',control,'-p',candidate.revision,'-m','Wrong merge tree');
+  assert.throws(()=>pinQualityRun(repository,{...push,identity:{...push.identity,source:tampered}}),/merge tree mismatch/);
   const joined={...push,identity:{...push.identity,source:merge}};
   const qualified=pinQualityRun(repository,joined);
   assert.deepEqual(qualified.policy,candidate);
@@ -967,10 +986,28 @@ test('automatic policy stays staged until an exact protected merge and preserves
     health:{...health,source:merge,registry:{commit:staged.commit}}};
   assert.throws(()=>appendAutomaticRecord(repository,bootstrap,staged.commit,
     {...activation,health:{...activation.health,executed:1}}),/incomplete bootstrap Gate execution/);
+  assert.throws(()=>appendAutomaticRecord(repository,bootstrap,staged.commit,
+    {...activation,merge:wrong,health:{...activation.health,source:wrong}}),/requires its exact staged merge/);
   const published=appendAutomaticRecord(repository,bootstrap,staged.commit,activation);
   const final=loadRegistry(repository,bootstrap);
   assert.deepEqual(final.active,candidate);
   assert.deepEqual(final.lastKnownGood,active);
   assert.equal(final.healthy,true);
   assert.deepEqual(pinQualityRun(repository,{...joined,branch:branchAt(published.commit),attempt:'2',previous:qualified}),qualified);
+});
+
+test('bootstrap enrollment cannot admit a replacement producer or foreign control',async t=>{
+  const {verifyEnrollmentProducer}=await import('./quality-registry-automation.mjs');
+  const directory=fs.mkdtempSync(path.join(os.tmpdir(),'quality-enrollment-'));
+  t.after(()=>fs.rmSync(directory,{recursive:true,force:true}));
+  git(directory,'clone','--bare','--shared',root,'.');
+  git(directory,'config','user.name','Enrollment Fixture');
+  git(directory,'config','user.email','fixture@example.invalid');
+  const base=git(directory,'rev-parse','HEAD');
+  const unchanged=git(directory,'commit-tree','HEAD^{tree}','-p',base,'-m','Same producers');
+  const foreign=git(directory,'commit-tree','HEAD^{tree}','-m','Foreign control');
+  const tampered=git(directory,'commit-tree','HEAD:gates','-p',base,'-m','Unreviewed producer tree');
+  assert.doesNotThrow(()=>verifyEnrollmentProducer(directory,base,unchanged));
+  assert.throws(()=>verifyEnrollmentProducer(directory,base,tampered),/changed an already admitted Quality producer/);
+  assert.throws(()=>verifyEnrollmentProducer(directory,base,foreign),/baseline is outside protected Main/);
 });

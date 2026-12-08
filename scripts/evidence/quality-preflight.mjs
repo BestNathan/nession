@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {digest} from '../../gates/lib/impact.mjs';
 import {verifyQualificationWorkloads} from '../ci/quality-plan-qualification.mjs';
 import {verifyJobArtifact} from '../ci/quality-impact-receipts.mjs';
-import {inspectQualityWorkflowPr} from '../ci/quality-workflow-admission.mjs';
+import {inspectQualityWorkflowProducerPr} from '../ci/quality-workflow-admission.mjs';
 import {completedStep,only,successfulJob} from './quality-attempt.mjs';
 import {readQualityArtifact} from './quality-artifact.mjs';
 import {readAttemptJobs} from './reader.mjs';
@@ -115,7 +115,7 @@ export function approveAutomaticallyQualifiedWorkflow(run,read,readArtifact,read
       assert.equal(pr.head.sha,head);
       const repo=run.repository.full_name;
       const prefix='/repos/'+repo+'/';
-      const change=await inspectQualityWorkflowPr(pr,route=>{
+      const change=await inspectQualityWorkflowProducerPr(pr,route=>{
         assert.ok(route.startsWith(prefix),'foreign workflow producer repository');
         return read(route.slice(prefix.length));
       });

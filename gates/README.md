@@ -317,7 +317,9 @@ controls continue to apply to the live policy. After the implementation merges:
    `enroll_preflight` set to the trusted preflight run, and
    `quality_run` set to the ordinary Quality run. The writer rechecks
    both attempts and the Registry predecessor. Main movement requires a new
-   qualification against the new control. No new Environment or repository
+   qualification against the new control. Enrollment also verifies the admitted
+   workflow and shared runner Git objects are byte-identical to the active
+   producer. A producer migration requires its own protected review. No new Environment or repository
    variable is needed.
 4. Read back the enrollment, then observe a fresh ordinary Main run pinned
    to the new baseline. Routine candidate staging starts after this health

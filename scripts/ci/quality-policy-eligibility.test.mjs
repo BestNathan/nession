@@ -63,3 +63,87 @@ test('an exceptional PR needs the latest non-dismissed owner approval at the exa
   assert.throws(()=>exactOwnerReview([approved],{id:7},source),/exact PR head/);
   assert.throws(()=>exactOwnerReview([approved,{...approved,state:'DISMISSED'}],user,source),/exact PR head/);
 });
+
+test('unrecognized workflow edits and executable mode changes require review',()=>{
+  const prohibited=[
+    '    permissions: write-all\n',
+    '    continue-on-error: true\n',
+    '    env:\n      CHECK_MODE: skip\n',
+    '    steps:\n      - run: true\n',
+  ];
+  for (const clause of prohibited) {
+    assert.equal(classifyPolicyEdits([edit(workflow,before,repaired+clause)]),'review',clause);
+  }
+  assert.equal(classifyPolicyEdits([{...edit(workflow,before,repaired),mode:'120000'}]),'review');
+  assert.equal(classifyPolicyEdits([edit('.github/workflows/unknown.yml',before,repaired)]),'review');
+});
+
+test('qualification discovery and producer-authentication paths are distinct',async ()=>{
+  const {inspectQualityWorkflowPr,inspectQualityWorkflowProducerPr}=await import('./quality-workflow-admission.mjs');
+  const repo={full_name:'BestNathan/nession'};
+  const base='a'.repeat(40), source='b'.repeat(40), dir='c'.repeat(40), contents='d'.repeat(40);
+  const pr={number:10,changed_files:1,base:{repo,sha:base,ref:'main'},head:{repo,sha:source}};
+  const tree=[{path:'.github',type:'tree',mode:'040000',sha:dir}];
+  const blobs=new Map([
+    [base,tree],[source,tree],[dir,[{path:'workflows',type:'tree',mode:'040000',sha:contents}]],
+    [contents,[{path:'ci-quality.yml',type:'blob',mode:'100644',sha:'e'.repeat(40)}]],
+  ]);
+  const route=files=>async path=>{
+    if (path.includes('/files?')) return files;
+    if (path.includes('/compare/')) return {merge_base_commit:{sha:base}};
+    return {truncated:false,tree:blobs.get(path.split('/').at(-1))};
+  };
+  const app=route([{filename:'web/src/App.tsx'}]);
+  const policy=route([{filename:expandableGate}]);
+  assert.equal(await inspectQualityWorkflowPr(pr,app),null);
+  assert.deepEqual(await inspectQualityWorkflowPr(pr,policy),{base,source,exerciseBase:base});
+  assert.equal(await inspectQualityWorkflowProducerPr(pr,policy),null);
+  await assert.rejects(inspectQualityWorkflowPr(pr,route([])),/incomplete PR policy file inventory/);
+  assert.deepEqual(await inspectQualityWorkflowPr(pr,route([
+    {filename:'docs/obsolete-file.md',previous_filename:expandableGate},
+  ])),{base,source,exerciseBase:base});
+});
+
+test('stage receipt rejects a forged producer, stale control, modified seal, or missing Gate job',async ()=>{
+  const {protectedStageProof}=await import('./quality-registry-automation.mjs');
+  const {digest}=await import('../../gates/lib/impact.mjs');
+  const repository='BestNathan/nession', control='a'.repeat(40), source='b'.repeat(40), manifest='c'.repeat(64);
+  const actor={id:11};
+  const workflow='.github/workflows/release-staging-convergence.yml';
+  const preflight=repository+'/.github/workflows/ci-quality-policy-preflight.yml@'+control;
+  const pr={number:10,head:{sha:source}};
+  const run={id:19,run_attempt:1,event:'pull_request_target',path:workflow,workflow_id:2,
+    repository:{full_name:repository},head_repository:{full_name:repository},head_sha:source,actor,
+    pull_requests:[{number:pr.number,head:{sha:source},base:{sha:control}}],
+    referenced_workflows:[{path:preflight,sha:control,ref:'refs/heads/main'}]};
+  const input={pr,event:{sender:actor},control,runId:'19',attempt:'1',manifest};
+  const time='2026-12-08T00:00:00Z', end='2026-12-08T00:00:02Z';
+  const payload={schemaVersion:1,kind:'quality-planner-qualification',repository,runId:'19',attempt:'1',
+    control,active:control,base:control,source,candidate:source,manifest,workloadRequested:true,
+    selected:1,selectedIds:['sample'],inline:[],
+    matrix:{include:[{kind:'gate',id:'sample',ids:['sample'],runsOn:'ubuntu-24.04'}]}};
+  const artifact={id:5,name:'quality-planner-qualification-19-1',digest:'sha256:'+'f'.repeat(64),
+    size_in_bytes:127,workflow_run:{id:19,head_sha:source},created_at:'2026-12-08T00:00:01Z'};
+  const proof={...payload,qualificationDigest:digest(payload)};
+  const job=(id,name,steps)=>({id,name,run_id:19,run_attempt:1,head_sha:source,
+    status:'completed',conclusion:'success',started_at:time,completed_at:end,labels:['ubuntu-24.04'],
+    steps:steps.map(name=>({name,status:'completed',conclusion:'success'}))});
+  const jobs=[
+    job(1,'quality_preflight / inspect',['Authenticate observed planner outputs','Preserve authenticated planner exercise']),
+    job(2,'quality_preflight / automatic_result',['Require the complete protected preflight']),
+    job(3,'quality_preflight / Qualify Gate sample ['+proof.qualificationDigest+']',
+      ['Verify source and protected runner','Execute planned Gates']),
+  ];
+  const read=({observed=run,attemptJobs=jobs}={})=>resource=>{
+    if (resource.includes('/jobs?')) return {total_count:attemptJobs.length,jobs:attemptJobs};
+    if (resource.includes('/artifacts?')) return {total_count:1,artifacts:[artifact]};
+    return resource.startsWith('actions/workflows/') ? {id:2} : observed;
+  };
+  assert.equal((await protectedStageProof(input,read(),()=>proof)).artifact,5);
+  await assert.rejects(protectedStageProof(input,read({observed:{...run,workflow_id:999}}),()=>proof),/workflow_id/);
+  await assert.rejects(protectedStageProof(input,read({observed:{...run,
+    referenced_workflows:[{path:preflight,sha:source,ref:'refs/heads/main'}]}}),()=>proof),/Expected values/);
+  await assert.rejects(protectedStageProof({...input,event:{sender:{id:99}}},read(),()=>proof),/trigger actor/);
+  await assert.rejects(protectedStageProof(input,read(),()=>({...proof,selected:0})),/unsealed/);
+  await assert.rejects(protectedStageProof(input,read({attemptJobs:jobs.slice(0,2)}),()=>proof),/Gate jobs differ/);
+});
