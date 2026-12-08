@@ -58,7 +58,9 @@ function isExactMergeCandidate({candidate,base,head}, commit) {
 export function verifyCandidateCheckout(expected, checkout) {
   if (!isExactMergeCandidate(expected, checkout))
     throw Error('EXACT_MERGE_CANDIDATE_CHECKOUT_REQUIRED');
-  return expected;
+  if (checkout.clean !== true || !checkSha(checkout.tree))
+    throw Error('DIRTY_OR_UNVERIFIED_MERGE_CANDIDATE_CHECKOUT');
+  return {...expected,tree:checkout.tree};
 }
 
 export function inspectProtectedCandidate(s, {requireTestMerge=false}={}) {
@@ -87,7 +89,7 @@ export function inspectProtectedCandidate(s, {requireTestMerge=false}={}) {
   const merge = s.mergeEvidence;
   const head = s.headEvidence;
   if (!Array.isArray(merge?.checks) || !Array.isArray(merge?.statuses) ||
-      !Array.isArray(head?.checks) || !Array.isArray(head?.statuses))
+      (!requireTestMerge && (!Array.isArray(head?.checks) || !Array.isArray(head?.statuses))))
     return {state:'PENDING', candidate:null, problems:[...problems, 'CHECK_INVENTORY_UNVERIFIED']};
   // GitHub prefers the test merge when it has reported checks. HEAD success
   // must not launder a missing required context on the merge candidate.
@@ -160,13 +162,16 @@ function audit(prNumber, requireTestMerge) {
   const rules = api('repos/' + REPO + '/rules/branches/' + pr.base.ref + '?per_page=100');
   const mergeCommit = api('repos/' + REPO + '/git/commits/' + pr.merge_commit_sha);
   const snapshot = {pr,branch,rules,mergeCommit,
-    headEvidence:commitEvidence(pr.head.sha),
+    headEvidence:requireTestMerge ? null : commitEvidence(pr.head.sha),
     mergeEvidence:commitEvidence(pr.merge_commit_sha)};
   // Re-read mutable identities after the inventory; stale observations cannot
   // certify a later HEAD or base.
   const afterPr = api('repos/' + REPO + '/pulls/' + prNumber);
   const afterBranch = api('repos/' + REPO + '/branches/' + pr.base.ref);
-  if (pr.head.sha !== afterPr.head.sha ||
+  const sameRefs = ['head','base'].every(side =>
+    pr[side].sha === afterPr[side]?.sha && pr[side].ref === afterPr[side]?.ref &&
+    pr[side].repo?.full_name === afterPr[side]?.repo?.full_name);
+  if (!sameRefs || pr.state !== afterPr.state ||
       pr.merge_commit_sha !== afterPr.merge_commit_sha ||
       branch.commit.sha !== afterBranch.commit.sha)
     throw Error('PR_OR_BASE_MOVED_DURING_AUDIT');
@@ -203,13 +208,21 @@ function selfTest() {
   assert.ok(exact({branch:{...branch,commit:{sha:'d'.repeat(40)}}})
     .problems.includes('STALE_OR_UNVERIFIED_TEST_MERGE'));
 
+  assert.equal(exact({headEvidence:null}).state,'READY_FOR_GITHUB_RECHECK',
+    'candidate-only diagnostics must not depend on PR HEAD checks');
   const expected = {candidate:m,base:b,head:a};
-  assert.deepEqual(verifyCandidateCheckout(expected,good.mergeCommit),expected);
-  assert.throws(()=>verifyCandidateCheckout(expected,{...good.mergeCommit,sha:a}),
+  const tree = 'e'.repeat(40);
+  const checkout = {...good.mergeCommit,tree,clean:true};
+  assert.deepEqual(verifyCandidateCheckout(expected,checkout),{...expected,tree});
+  assert.throws(()=>verifyCandidateCheckout(expected,{...checkout,clean:false}),
+    /DIRTY_OR_UNVERIFIED_MERGE_CANDIDATE_CHECKOUT/);
+  assert.throws(()=>verifyCandidateCheckout(expected,{...checkout,tree:undefined}),
+    /DIRTY_OR_UNVERIFIED_MERGE_CANDIDATE_CHECKOUT/);
+  assert.throws(()=>verifyCandidateCheckout(expected,{...checkout,sha:a}),
     /EXACT_MERGE_CANDIDATE_CHECKOUT_REQUIRED/);
-  assert.throws(()=>verifyCandidateCheckout(expected,{...good.mergeCommit,
+  assert.throws(()=>verifyCandidateCheckout(expected,{...checkout,
     parents:[{sha:a},{sha:b}]}),/EXACT_MERGE_CANDIDATE_CHECKOUT_REQUIRED/);
-  assert.throws(()=>verifyCandidateCheckout(expected,{...good.mergeCommit,
+  assert.throws(()=>verifyCandidateCheckout(expected,{...checkout,
     parents:[{sha:b},{sha:a},{sha:a}]}),/EXACT_MERGE_CANDIDATE_CHECKOUT_REQUIRED/);
   assert.ok(evaluate({pr:{...pr,base:{...pr.base,sha:a}}})
     .problems.includes('STALE_BASE'));
@@ -255,13 +268,18 @@ if (process.argv[1]?.endsWith('/protected-merge-audit.mjs')) {
   if (process.argv[2] === 'self-test') selfTest();
   else if (process.argv[2] === 'verify-candidate-checkout' && process.argv.length === 6) {
     const [candidate,base,head] = process.argv.slice(3);
-    const [sha,...parents] = execFileSync('git', ['show','-s','--format=%H %P','HEAD'], {
+    const readGit = (...args) => execFileSync('git', args, {
       encoding:'utf8',
-      env:{...process.env,GIT_NO_REPLACE_OBJECTS:'1'},
-    }).trim().split(/\s+/);
-    const checked = verifyCandidateCheckout({candidate,base,head}, {
-      sha, parents:parents.map(sha => ({sha})),
+      env:{...process.env,GIT_NO_REPLACE_OBJECTS:'1',GIT_OPTIONAL_LOCKS:'0'},
     });
+    const sha = readGit('rev-parse','--verify','HEAD^{commit}').trim();
+    const [headers] = readGit('cat-file','commit',sha).split('\n\n',1);
+    const tree = headers.match(/^tree ([a-f0-9]{40})$/m)?.[1];
+    const parents = [...headers.matchAll(/^parent ([a-f0-9]{40})$/gm)]
+      .map(([,sha]) => ({sha}));
+    const clean = readGit('status','--porcelain=v1','--untracked-files=all',
+      '--ignored=matching','--ignore-submodules=none') === '';
+    const checked = verifyCandidateCheckout({candidate,base,head}, {sha,parents,tree,clean});
     console.log(JSON.stringify(checked));
   } else if (['audit','audit-candidate'].includes(process.argv[2]) &&
            /^[1-9][0-9]*$/.test(process.argv[3] ?? '')) {

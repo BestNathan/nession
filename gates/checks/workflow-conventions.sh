@@ -19,7 +19,6 @@ GATE_INPUTS=(
   'scripts/agent-workflow-telemetry.mjs'
   'scripts/ci-trigger-inventory.mjs'
   'scripts/ci-trigger-scope-selftest.mjs'
-  'scripts/ci/pr-qualification.mjs'
   'scripts/ci/protected-merge-audit.mjs'
   'scripts/deployment-attestation-ingest.mjs'
   'scripts/deployment-identity-policy.mjs'
