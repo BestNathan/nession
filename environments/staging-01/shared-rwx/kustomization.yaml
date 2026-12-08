@@ -140,3 +140,8 @@ patches:
 - path: patch-server.yaml
 commonAnnotations:
   nession.dev/snapshot-artifact-id: "16124657372"
+
+# The snapshot annotation is added by the writer. Remove it from immutable
+# storage Job templates after Kustomize applies the common annotations.
+transformers:
+- patch-retained-job-annotations.yaml

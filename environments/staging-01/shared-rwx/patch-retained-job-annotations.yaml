@@ -1,0 +1,19 @@
+apiVersion: builtin
+kind: PatchTransformer
+metadata:
+  name: retain-bootstrap-job-templates
+target:
+  group: batch
+  version: v1
+  kind: Job
+  name: nession-slot-storage-(bootstrap|diagnostic|proof)-staging-01-isolated
+patch: |-
+  apiVersion: batch/v1
+  kind: Job
+  metadata:
+    name: retained-storage-job
+  spec:
+    template:
+      metadata:
+        annotations:
+          nession.dev/snapshot-artifact-id: null
