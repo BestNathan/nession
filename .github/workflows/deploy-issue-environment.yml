@@ -86,8 +86,8 @@ jobs:
       - name: Check Kustomize for GitOps changes
         if: inputs.action != 'status'
         run: kustomize version
-      - name: Prepare pinned kubeseal for a newly acquired slot
-        if: inputs.action == 'acquire' || inputs.action == 'deploy'
+      - name: Prepare pinned kubeseal for allocation or release
+        if: inputs.action != 'status'
         run: |
           set -euo pipefail
           version=0.27.1

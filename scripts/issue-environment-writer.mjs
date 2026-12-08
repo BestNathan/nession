@@ -127,6 +127,26 @@ export async function planQuiescence(slots, readDeployments) {
   return targets;
 }
 
+// Stage fresh placeholders in the same transaction as desired quiescence.
+// The observer must still prove revocation on the deployed Secret.
+export function stageReleaseCredentialRevocations(slots, environments, stage) {
+  const revocations = [];
+  let next = slots;
+  for (const environment_id of environments) {
+    const slot = next.find(candidate => candidate.environment_id === environment_id);
+    if (slot?.state !== 'releasing' || !/^sha256:[a-f0-9]{64}$/.test(slot.credential_digest ?? ''))
+      throw new Error('credential revocation requires the exact releasing allocation');
+    if (slot.revocation_digest) continue;
+    const { allocation_id, credential_digest } = slot;
+    const replacement = stage({ allocationId: allocation_id, revokeDigest: credential_digest });
+    if (!/^sha256:[a-f0-9]{64}$/.test(replacement.digest ?? '') || replacement.digest === credential_digest)
+      throw new Error('credential revocation requires a fresh placeholder');
+    next = next.map(candidate => candidate === slot ? { ...slot, revocation_digest: replacement.digest } : candidate);
+    revocations.push({ ...replacement, environment_id, allocation_id });
+  }
+  return { slots: next, revocations };
+}
+
 function readSnapshot(directory) {
   const source = JSON.parse(readFileSync(join(directory, 'build-source.json'), 'utf8'));
   return {
@@ -179,19 +199,29 @@ async function run() {
     result.slots = result.slots.map(slot => slot === previous ? result.slot : slot);
   }
   let quiesce = [];
+  let revocations = [];
   if (considerQuiescence) {
     const get = githubFetcher(process.env.GH_TOKEN || process.env.GITHUB_TOKEN);
     const releaseCandidates = operation === 'reconcile' ? result.slots : [result.slot];
     quiesce = await planQuiescence(releaseCandidates, slot => readTrustedIssueDeployments({
       repository: ISSUE_ENVIRONMENT_REPO, headSha: slot.desired.source_sha, issueNumber: slot.owner_issue, get,
     }));
+    const prepared = stageReleaseCredentialRevocations(result.slots, quiesce, options => stageIssueSlotCredential({
+      ...options, gitopsRoot: checkout, certificate: process.env.ISSUE_ENV_SEAL_CERT_PEM,
+    }));
+    result.slots = prepared.slots;
+    revocations = prepared.revocations;
+    if (result.slot) {
+      const environment = result.slot.environment_id;
+      result.slot = result.slots.find(slot => slot.environment_id === environment);
+    }
   }
   if (result.slots !== pool.slots || requests !== pool.last_requests)
     writeFileSync(poolFile, JSON.stringify({ schema_version: 1, slots: result.slots,
       ...(requests ? { last_requests: requests } : {}),
     }, null, 2) + '\n');
   writeFileSync(output, JSON.stringify({
-    result: result.result, slot: result.slot, issue_epoch: epoch, quiesce, credential,
+    result: result.result, slot: result.slot, issue_epoch: epoch, quiesce, credential, revocations,
   }));
 }
 

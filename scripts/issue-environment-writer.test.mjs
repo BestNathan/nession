@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   planBoundCommentTransaction, planCommentTransaction, planQuiescence, planReconcileTransaction,
+  stageReleaseCredentialRevocations,
 } from './issue-environment-writer.mjs';
 
 const sha = 'a'.repeat(40);
@@ -86,4 +87,25 @@ test('release verifies retained proof and can quiesce a failed or interrupted de
   await assert.rejects(planQuiescence([pending], async () => { throw new Error('unverified Store'); }), /unverified Store/);
   assert.deepEqual(await planQuiescence([slot, { ...pending, desired: undefined }],
     async () => assert.fail('no deployment should require evidence')), [slot.environment_id]);
+});
+
+test('release stages one revocation for the current allocation and retains both credential fences', () => {
+  const { slot } = planCommentTransaction(free(), original);
+  const credential_digest = 'sha256:' + 'a'.repeat(64);
+  const revocation_digest = 'sha256:' + 'b'.repeat(64);
+  const releasing = { ...slot, state: 'releasing', credential_digest };
+  const staged = { path: 'sealed-auth.yaml', digest: revocation_digest };
+  const stage = options => {
+    assert.deepEqual(options, { allocationId: slot.allocation_id, revokeDigest: credential_digest });
+    return staged;
+  };
+  const prepared = stageReleaseCredentialRevocations([releasing], [slot.environment_id], stage);
+  assert.deepEqual(prepared.slots, [{ ...releasing, revocation_digest }]);
+  assert.deepEqual(prepared.revocations, [{ ...staged, environment_id: slot.environment_id,
+    allocation_id: slot.allocation_id }]);
+  assert.equal(stageReleaseCredentialRevocations(prepared.slots, [slot.environment_id],
+    () => assert.fail('retry must preserve the existing staged revocation')).slots, prepared.slots);
+  assert.throws(() => stageReleaseCredentialRevocations([slot], [slot.environment_id], stage), /exact releasing/);
+  assert.throws(() => stageReleaseCredentialRevocations([releasing], [slot.environment_id],
+    () => ({ ...staged, digest: credential_digest })), /fresh placeholder/);
 });

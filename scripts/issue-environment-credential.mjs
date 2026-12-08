@@ -39,7 +39,7 @@ function sealCredential(secret, certificate) {
   }
 }
 
-export function stageIssueSlotCredential({ gitopsRoot, allocationId, certificate, seal = sealCredential }) {
+export function stageIssueSlotCredential({ gitopsRoot, allocationId, certificate, revokeDigest, seal = sealCredential }) {
   const baseName = issueSlotCredentialBaseName(allocationId);
   validatePublicCert(certificate);
   const target = credentialTarget(allocationId);
@@ -47,7 +47,17 @@ export function stageIssueSlotCredential({ gitopsRoot, allocationId, certificate
   try {
     if (!lstatSync(file).isFile()) throw new Error('registered Issue slot credential must be a regular GitOps file');
   } catch (error) {
-    if (error.code !== 'ENOENT') throw error;
+    if (error.code !== 'ENOENT' || revokeDigest !== undefined) throw error;
+  }
+  if (revokeDigest !== undefined) {
+    const active = JSON.parse(readFileSync(file, 'utf8'));
+    const metadata = active.spec?.template?.metadata;
+    if (active.metadata?.name !== baseName || active.metadata?.namespace !== target.namespace ||
+        metadata?.name !== target.name || metadata?.namespace !== target.namespace ||
+        metadata?.annotations?.['nession.dev/allocation-id'] !== allocationId ||
+        metadata?.annotations?.['nession.dev/credential-digest'] !== revokeDigest) {
+      throw new Error('cannot revoke a credential outside the exact active allocation');
+    }
   }
 
   const token = randomBytes(32).toString('hex');
@@ -74,6 +84,7 @@ export function stageIssueSlotCredential({ gitopsRoot, allocationId, certificate
     },
   };
   writeFileSync(file, JSON.stringify(document, null, 2) + '\n', { flag: safeWriteFlags });
+  if (revokeDigest !== undefined) return { path: target.resource, digest };
 
   // The old Secret cannot satisfy a new Pod while the new ciphertext is
   // reconciling. Keep the same reference on same-Issue redeployments.
@@ -92,7 +103,7 @@ export function stageIssueSlotCredential({ gitopsRoot, allocationId, certificate
   return { path: target.resource, reference_path: referencePath, digest };
 }
 
-export function verifyIssueCredentialOverlay(yaml, allocationId, digest) {
+export function verifyIssueCredentialOverlay(yaml, allocationId, digest, { releasing = false } = {}) {
   const target = credentialTarget(allocationId);
   const resources = parseYamlDocuments(yaml);
   const sealed = resources.filter(item => item.kind === 'SealedSecret');
@@ -103,6 +114,14 @@ export function verifyIssueCredentialOverlay(yaml, allocationId, digest) {
   if (annotations?.['nession.dev/allocation-id'] !== allocationId ||
       annotations?.['nession.dev/credential-digest'] !== digest)
     throw new Error('rendered Issue credential is not fenced to the staged allocation');
+  if (releasing) {
+    for (const role of ['agent', 'server', 'ui']) {
+      const workloads = resources.filter(item => item.kind === 'Deployment' &&
+        item.metadata?.name === 'nession-' + role + slot.name_suffix && item.metadata?.namespace === slot.namespace);
+      if (workloads.length !== 1 || ![0, '0'].includes(workloads[0].spec?.replicas))
+        throw new Error('credential revocation requires zero desired replicas for the Issue slot');
+    }
+  }
   for (const role of ['agent', 'server']) {
     const workloads = resources.filter(item => item.kind === 'Deployment' &&
       item.metadata?.name === 'nession-' + role + slot.name_suffix && item.metadata?.namespace === slot.namespace);
@@ -114,8 +133,14 @@ export function verifyIssueCredentialOverlay(yaml, allocationId, digest) {
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [transaction, ...extra] = process.argv.slice(2);
-  if (!transaction || extra.length) throw new Error('usage: issue-environment-credential.mjs TRANSACTION.json < RENDERED.yaml');
-  const { slot } = JSON.parse(readFileSync(transaction, 'utf8'));
-  verifyIssueCredentialOverlay(readFileSync(0, 'utf8'), slot.allocation_id, slot.credential_digest);
+  const [transaction, environment, ...extra] = process.argv.slice(2);
+  if (!transaction || extra.length) throw new Error('usage: issue-environment-credential.mjs TRANSACTION.json [RELEASING_ENVIRONMENT] < RENDERED.yaml');
+  const { slot, revocations } = JSON.parse(readFileSync(transaction, 'utf8'));
+  if (environment) {
+    const revoked = revocations.find(entry => entry.environment_id === environment);
+    if (!revoked) throw new Error('require an exact staged revocation for the environment');
+    verifyIssueCredentialOverlay(readFileSync(0, 'utf8'), revoked.allocation_id, revoked.digest, { releasing: true });
+  } else {
+    verifyIssueCredentialOverlay(readFileSync(0, 'utf8'), slot.allocation_id, slot.credential_digest);
+  }
 }

@@ -73,16 +73,21 @@ write_issue_environment() {
     )
     git add -- "$credential_path" "$reference_path" "$overlay_path"
   fi
-  local targets
+  local targets revocation_path
   targets="$(jq -er '.quiesce | join("\n")' "$transaction")"
   if [[ -n "$targets" ]]; then
     while IFS= read -r env; do
       overlay_path="$(node "$policy_script" snapshot-overlay-path "$env" "$SNAPSHOT_ISOLATED_LANE")"
+      revocation_path="$(jq -er --arg env "$env" 'first(.revocations[] | select(.environment_id == $env) | .path) // ""' "$transaction")"
       (
         cd "${overlay_path%/*}"
         node "$policy_script" check-snapshot-route "$overlay_path" kustomization.yaml
         kustomize edit set replicas nession-server=0 nession-agent=0 nession-ui=0
+        if [[ -n "$revocation_path" ]]; then
+          kustomize build . | node "$script_dir/issue-environment-credential.mjs" "$transaction" "$env"
+        fi
       )
+      if [[ -n "$revocation_path" ]]; then git add -- "$revocation_path"; fi
       git add -- "$overlay_path"
     done <<<"$targets"
   fi

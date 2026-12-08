@@ -53,6 +53,11 @@ export function validatePool(slots) {
     if (slot.credential_digest != null) {
       check(DIGEST.test(slot.credential_digest), 'invalid Issue allocation credential digest');
     }
+    if (slot.revocation_digest != null) {
+      check(slot.state === 'releasing' && DIGEST.test(slot.credential_digest ?? '') &&
+        DIGEST.test(slot.revocation_digest) && slot.revocation_digest !== slot.credential_digest,
+      'invalid Issue allocation revocation fence');
+    }
     if (slot.intent != null) {
       check(validRequest(slot.intent.request) && SHA.test(slot.intent.source_sha ?? ''),
         'invalid deployment intent in slot inventory');
