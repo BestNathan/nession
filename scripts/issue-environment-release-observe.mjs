@@ -240,6 +240,9 @@ export async function readIssueEnvironmentReleaseObservations(expected, { kubect
     claims: combine(inventory(scope.claims, 'PersistentVolumeClaim', true), inventory([claim], 'PersistentVolumeClaim', true), 'PVC'),
     volumes: combine(inventory(scope.volumes, 'PersistentVolume', false), inventory([matchedVolume], 'PersistentVolume', false), 'PV'),
     ...(job ? { job } : {}),
-    ...(proof.source ? { platformSource: { ...proof.source, observed_at: scope.observed_at } } : {}),
+    ...(proof.source ? {
+      disjoint_host_mounts: scope.disjoint_host_mounts, trusted_platform_scope: true,
+      platformSource: { ...proof.source, observed_at: scope.observed_at },
+    } : {}),
   };
 }

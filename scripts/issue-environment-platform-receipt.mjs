@@ -169,7 +169,14 @@ function podProjection(pod, native) {
   const phase = pod.status?.phase;
   check(phase === undefined || ['Pending', 'Running', 'Succeeded', 'Failed', 'Unknown'].includes(phase),
     'invalid consumer Pod phase');
-  return { ...id, spec: { volumes, ...consumers }, ...(phase ? { status: { phase } } : {}) };
+  const node = pod.spec.nodeName === undefined ? {} :
+    { nodeName: native ? hostId(pod.spec.nodeName) : text(pod.spec.nodeName, ALIAS, 'unredacted consumer node') };
+  const unscheduled = native
+    ? (pod.status?.conditions ?? []).some(condition => condition.type === 'PodScheduled' && condition.status === 'False')
+    : pod.status?.unscheduled === true;
+  check(!unscheduled || phase === 'Pending' && !node.nodeName, 'inconsistent unscheduled Pod observation');
+  return { ...id, spec: { volumes, ...node, ...consumers },
+    ...(phase ? { status: { phase, ...(unscheduled ? { unscheduled: true } : {}) } } : {}) };
 }
 
 function accessModes(value) {
@@ -285,6 +292,24 @@ function unpaged(value, native) {
   return value.items;
 }
 
+function approvedHostMounts(entries, pods) {
+  const byUid = new Map(pods.map(pod => [pod.metadata.uid, pod]));
+  const keys = new Set();
+  return array(entries ?? [], 1024, 'unbounded disjoint host mounts').map(entry => {
+    check(object(entry) && Object.keys(entry).sort().join(',') === 'pod_uid,volume_name' &&
+      match(UID, entry.pod_uid) && match(NAME, entry.volume_name), 'invalid disjoint host mount identity');
+    const pod = byUid.get(entry.pod_uid);
+    const volume = pod?.spec.volumes.find(volume => volume.name === entry.volume_name);
+    const mounted = ['containers', 'initContainers', 'ephemeralContainers'].some(family =>
+      pod?.spec[family]?.some(container => container.volumeMounts?.some(mount => mount.name === entry.volume_name)));
+    const key = entry.pod_uid + '/' + entry.volume_name;
+    check(pod?.spec.nodeName && volume?.hostPath && mounted && !['Succeeded', 'Failed'].includes(pod.status?.phase) &&
+      !keys.has(key), 'unobserved or duplicate host mount identity');
+    keys.add(key);
+    return entry;
+  }).sort((a, b) => (a.pod_uid + '/' + a.volume_name).localeCompare(b.pod_uid + '/' + b.volume_name, 'en'));
+}
+
 function validateScope(input, topology, native) {
   const pods = projectSet(unpaged(input?.pods, native), pod => podProjection(pod, native), 'Pod consumer inventory');
   const claims = projectSet(unpaged(input?.claims, native), claim => bindingProjection(claim, 'PersistentVolumeClaim', native),
@@ -320,7 +345,8 @@ function validateScope(input, topology, native) {
         'consumer references an omitted PVC or PV backing');
     }
   }
-  return { pods, claims, volumes, networkPolicies, nfs_server_aliases };
+  return { pods, claims, volumes, networkPolicies, nfs_server_aliases,
+    disjoint_host_mounts: approvedHostMounts(input.disjoint_host_mounts, pods) };
 }
 
 // Local operator helper. The input claims complete approved observations;

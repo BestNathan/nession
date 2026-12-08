@@ -84,6 +84,10 @@ export function bindIssueEnvironmentRelease(pool, issue, fence, proof) {
     credential_transition_id: expectedCredentialTransition,
     workloads_removed: true, data_reset: true, access_revoked: true, evidence_retained: true,
     ...(platformSource ? { platform_proof: platformSource } : {}),
+    ...(slot.release.cleanup_platform_proof ? {
+      cleanup_platform_proof: slot.release.cleanup_platform_proof,
+      cleanup_deadline: slot.release.cleanup_deadline,
+    } : {}),
     retained_deployments: retained.map(({ execution_id, source_sha, gitops_revision }) =>
       ({ execution_id, source_sha, gitops_revision })),
   };
@@ -147,7 +151,8 @@ export async function advanceIssueEnvironmentRelease({ pool, gitopsRevision, att
       ...observation, ...registry, cleanup_attempt_id: attemptId, cleanup_deadline: deadline,
     });
     return replaceRelease(pool, slot, {
-      revision: fence.release_revision, cleanup_attempt: attemptId, ...(deadline ? { cleanup_deadline: deadline } : {}),
+      revision: fence.release_revision, cleanup_attempt: attemptId,
+      ...(deadline ? { cleanup_deadline: deadline, cleanup_platform_proof: observation.platformSource } : {}),
     }, job, 'cleanup');
   }
 

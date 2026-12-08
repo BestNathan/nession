@@ -401,3 +401,34 @@ test('Kubernetes may drop the UI tag while retaining the exact pinned runtime im
   input.pods[1].status.containerStatuses[0].imageID = 'docker-pullable://' + image;
   assert.equal(verifyIssueEnvironmentCleanup(input).data_reset, true);
 });
+
+test('authenticated backing evidence covers disjoint NFS exports, unscheduled claims and exact native host mounts', () => {
+  const input = fixture();
+  const pod = input.pods[0];
+  const volume = input.volumes[1];
+  volume.spec.nfs.path = '/disjoint-export';
+  pod.spec.containers[0].volumeMounts[1].subPathExpr = '$(POD_NAME)';
+  pod.spec.volumes[2].hostPath.path = '/var/log';
+  pod.spec.nodeName = 'platform-node';
+  const pending = {
+    ...structuredClone(pod), metadata: { namespace, name: 'unscheduled-legacy', uid: 'unscheduled-uid' },
+    spec: {
+      volumes: [{ name: 'unbound', persistentVolumeClaim: { claimName: 'old-unbound' } }],
+      containers: [{ name: 'server', volumeMounts: [{ name: 'unbound', mountPath: '/data' }] }],
+    }, status: { phase: 'Pending', unscheduled: true },
+  };
+  input.pods.push(pending);
+  input.claims.push({ metadata: { namespace, name: 'old-unbound', uid: 'claim-unbound' },
+    spec: {}, status: { phase: 'Pending' } });
+  input.trusted_platform_scope = true;
+  input.disjoint_host_mounts = [{ pod_uid: pod.metadata.uid, volume_name: 'cgroup' }];
+  assert.equal(verifyIssueEnvironmentQuiescence(input).workloads_removed, true);
+  volume.spec.nfs.path = '/shared';
+  assert.throws(() => verifyIssueEnvironmentQuiescence(input), /subPathExpr/);
+  volume.spec.nfs.path = '/disjoint-export';
+  pending.spec.nodeName = 'now-scheduled';
+  assert.throws(() => verifyIssueEnvironmentQuiescence(input), /unresolved active Pod PVC/);
+  delete pending.spec.nodeName;
+  input.disjoint_host_mounts[0].pod_uid = 'old-replaced';
+  assert.throws(() => verifyIssueEnvironmentQuiescence(input), /unresolved active Pod volume backing/);
+});

@@ -151,7 +151,10 @@ function mountsFor(pod) {
 }
 
 function ownedNfsPaths(mounts, nfs, storage) {
-  if (!storage.servers.has(nfs.server)) return;
+  // Kubelet confines even a dynamic subPath to the mounted export. Only
+  // rely on a disjoint export root when the platform verified canonical paths.
+  if (!storage.servers.has(nfs.server) || (storage.platform &&
+    storage.paths.every(path => !overlaps(path, nfs.path)))) return;
   for (const mount of mounts) {
     check(!mount.subPathExpr && !mount.devicePath &&
       (mount.subPath === undefined || mount.subPath === '' || canonicalPath(mount.subPath, false)),
@@ -161,7 +164,7 @@ function ownedNfsPaths(mounts, nfs, storage) {
   }
 }
 
-function assertDisjointConsumers(pods, claims, volumes, workloads, storage, topology) {
+function assertDisjointConsumers(pods, claims, volumes, workloads, storage, topology, hostMounts) {
   const claimIndex = namedInventory(claims, 'PVC', claimKey, 4096);
   const volumeIndex = namedInventory(volumes, 'PV', volumeKey, 4096);
   const shared = claimIndex.get(topology.namespace + '/' + topology.claim);
@@ -191,15 +194,21 @@ function assertDisjointConsumers(pods, claims, volumes, workloads, storage, topo
       if (vol.persistentVolumeClaim) {
         const pvc = claimIndex.get(meta.namespace + '/' + vol.persistentVolumeClaim.claimName);
         const pv = volumeIndex.get(pvc?.spec?.volumeName);
+        const unmounted = storage.platform && pod.status?.phase === 'Pending' && !pod.spec?.nodeName &&
+          (pod.status.unscheduled === true || pod.status.conditions?.some(condition =>
+            condition.type === 'PodScheduled' && condition.status === 'False')) &&
+          pvc?.status?.phase === 'Pending' && !pvc.spec?.volumeName;
+        if (unmounted) continue;
         check(pvc && pv, 'unresolved active Pod PVC or PV');
         binding(pvc, pv);
         check(pv.spec.nfs, 'unresolved active Pod PV backing type in approved NFS scope');
         ownedNfsPaths(mounted, nfsIdentity(pv.spec.nfs), storage);
       }
-      // Existing staging mounts the kernel cgroup filesystem. Other host
-      // paths can alias node-mounted shares and need independent resolution.
+      // Existing staging mounts the kernel cgroup filesystem. All other
+      // host paths require this operator's native node/backing observation.
       const cgroup = vol.hostPath?.path === '/sys/fs/cgroup' && vol.hostPath.type === 'Directory';
-      check(!vol.csi && !vol.ephemeral && !vol.flexVolume && (!vol.hostPath || cgroup),
+      const disjointHost = pod.spec?.nodeName && hostMounts.has(meta.uid + '/' + name);
+      check(!vol.csi && !vol.ephemeral && !vol.flexVolume && (!vol.hostPath || cgroup || disjointHost),
         'unresolved active Pod volume backing in approved NFS scope');
     }
   }
@@ -210,7 +219,12 @@ export function verifyIssueEnvironmentQuiescence(input) {
   const storage = approvedStorage(input, topology);
   const workloads = quiescedWorkloads(input.deployments, topology);
   const pods = namedInventory(input.pods, 'Pod', claimKey, 4096);
-  assertDisjointConsumers(pods.values(), input.claims, input.volumes, workloads, storage, topology);
+  storage.platform = input.trusted_platform_scope === true;
+  const hostMounts = new Set(storage.platform
+    ? boundedList(input.disjoint_host_mounts ?? [], 1024, 'disjoint host mount')
+      .map(entry => entry.pod_uid + '/' + entry.volume_name)
+    : []);
+  assertDisjointConsumers(pods.values(), input.claims, input.volumes, workloads, storage, topology, hostMounts);
   const { environment_id, owner_issue, allocation_id } = input.expected;
   return { environment_id, owner_issue, allocation_id, workloads_removed: true };
 }
