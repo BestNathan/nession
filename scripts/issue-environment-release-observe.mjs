@@ -18,6 +18,12 @@ const CLUSTER = ['--all-namespaces'];
 
 const matches = (pattern, value) => typeof value === 'string' && pattern.test(value);
 
+export class IssueEnvironmentPlatformScopePending extends Error {
+  constructor(reason) {
+    super('Issue environment release readback: Pending authenticated platform ' + reason);
+  }
+}
+
 function fail(message) {
   throw new Error('Issue environment release readback: ' + message);
 }
@@ -142,16 +148,16 @@ function combine(platform, live, kind, namespaceCovered = false) {
 async function authenticateScope(readPlatformScope, checkpoint) {
   let scope;
   try { scope = await readPlatformScope(checkpoint); }
-  catch { fail('Pending authenticated platform consumer and network scope is unavailable'); }
+  catch { throw new IssueEnvironmentPlatformScopePending('consumer and network scope is unavailable'); }
   const at = Date.parse(scope?.observed_at);
   const age = Date.now() - at;
   if (scope?.complete !== true || !matches(UTC, scope.observed_at) || !Number.isFinite(at) ||
       age < 0 || age > MAX_SCOPE_AGE_MS || Object.entries(checkpoint).some(([key, value]) => scope[key] !== value)) {
-    fail('Pending authenticated platform consumer and network scope is stale, incomplete or mismatched');
+    throw new IssueEnvironmentPlatformScopePending('consumer and network scope is stale, incomplete or mismatched');
   }
   const aliases = scope.nfs_server_aliases;
   if (!Array.isArray(aliases) || aliases.length > 16 || aliases.some(alias => !matches(ALIAS, alias))) {
-    fail('Pending authenticated platform NFS alias inventory is unavailable');
+    throw new IssueEnvironmentPlatformScopePending('NFS alias inventory is unavailable');
   }
   return scope;
 }
@@ -161,7 +167,9 @@ async function authenticateScope(readPlatformScope, checkpoint) {
 // readPlatformScope is a trusted authority adapter, not workflow input. Its
 // normalized projection must prove complete live consumer and policy scope.
 export async function readIssueEnvironmentReleaseObservations(expected, { kubectl = runKubectl, readPlatformScope } = {}) {
-  if (typeof readPlatformScope !== 'function') fail('Pending authenticated platform consumer and network scope is unavailable');
+  if (typeof readPlatformScope !== 'function') {
+    throw new IssueEnvironmentPlatformScopePending('consumer and network scope is unavailable');
+  }
   const { environment_id, owner_issue, allocation_id, release_revision, gitops_revision,
     claim_uid, volume_name, volume_uid, job_name, job_uid } = expected ?? {};
   if (environment_id !== topology.environment_id || !Number.isSafeInteger(owner_issue) || owner_issue <= 0 ||

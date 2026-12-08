@@ -6,7 +6,7 @@ import { constants, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSyn
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
-import { ISSUE_ENVIRONMENT_ID, ISSUE_ALLOCATION_ID, compareRequests, planClosedIssueReleases, transitionPool, validatePool, validRequest } from './issue-environment-lifecycle.mjs';
+import { ISSUE_ALLOCATION_ID, compareRequests, planClosedIssueReleases, transitionPool, validatePool, validRequest } from './issue-environment-lifecycle.mjs';
 import { ISSUE_ENVIRONMENT_REPO, readIssueLifecycleEpoch, readNativeIssue } from './issue-environment-command.mjs';
 import { stageIssueSlotCredential } from './issue-environment-credential.mjs';
 import { readTrustedIssueDeployments } from './issue-environment-proof.mjs';
@@ -14,14 +14,14 @@ import { verifyIssueEnvironmentSource } from './issue-environment-source.mjs';
 import { githubFetcher } from './lib/agent/github-read.mjs';
 
 import { ISSUE_POOL_PATH } from './issue-environment-contract.mjs';
-import { SHARED_RWX_STAGING_01 as releaseTopology } from './development-environment-topology.mjs';
+import { SHARED_RWX_STAGING_01 as releaseTopology, requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
 import { CLEANUP_FENCE, verifyIssueCleanupEgress } from './issue-environment-cleanup-observe.mjs';
 
-function assertPool(value) {
+export function assertIssueEnvironmentPool(value) {
   if (value?.schema_version !== 1 || !Array.isArray(value.slots) || !value.slots.length)
     throw new Error('explicit enabled GitOps slot inventory required');
   for (const slot of value.slots) {
-    if (!ISSUE_ENVIRONMENT_ID.test(slot?.environment_id ?? '')) throw new Error('unregistered Issue slot');
+    requireIssueEnvironmentTopology(slot?.environment_id);
     requiredRolesForEnvironment(slot.environment_id);
     if (slot.state !== 'free' && !/^sha256:[a-f0-9]{64}$/.test(slot.credential_digest ?? ''))
       throw new Error('owned Issue slot requires its allocation-specific credential');
@@ -142,7 +142,7 @@ export function stageReleaseCredentialRevocations(slots, environments, stage) {
       throw new Error('credential revocation requires the exact releasing allocation');
     if (slot.revocation_digest) continue;
     const { allocation_id, credential_digest } = slot;
-    const replacement = stage({ allocationId: allocation_id, revokeDigest: credential_digest });
+    const replacement = stage({ environmentId: environment_id, allocationId: allocation_id, revokeDigest: credential_digest });
     if (!/^sha256:[a-f0-9]{64}$/.test(replacement.digest ?? '') || replacement.digest === credential_digest)
       throw new Error('credential revocation requires a fresh placeholder');
     next = next.map(candidate => candidate === slot ? { ...slot, revocation_digest: replacement.digest } : candidate);
@@ -200,12 +200,12 @@ function archiveReleaseJob(checkout, resource, slot) {
 }
 
 async function advanceNativeRelease(checkout, pool) {
-  const { advanceIssueEnvironmentRelease } = await import('./issue-environment-release.mjs');
+  const { planIssueEnvironmentReleaseStep } = await import('./issue-environment-release.mjs');
   const { readIssueEnvironmentReleaseObservations } = await import('./issue-environment-release-observe.mjs');
   const credentials = await import('./issue-environment-credential-proof.mjs');
   const get = githubFetcher(process.env.GH_TOKEN || process.env.GITHUB_TOKEN);
   const gitopsRevision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: checkout, encoding: 'utf8' }).trim();
-  const result = await advanceIssueEnvironmentRelease({ pool, gitopsRevision,
+  const result = await planIssueEnvironmentReleaseStep({ pool, gitopsRevision,
     attemptId: Number(process.env.GITHUB_RUN_ID) }, {
     observe: readIssueEnvironmentReleaseObservations,
     readIssue: readNativeIssue,
@@ -287,7 +287,7 @@ async function run() {
   const poolFile = join(checkout, ISSUE_POOL_PATH);
   if (!lstatSync(poolFile).isFile()) throw new Error('slot inventory must be a regular GitOps file');
   const pool = JSON.parse(readFileSync(poolFile, 'utf8'));
-  assertPool(pool);
+  assertIssueEnvironmentPool(pool);
   if (operation === 'verify-release-render') {
     await verifyRenderedRelease(checkout, pool, JSON.parse(readFileSync(output, 'utf8')));
     return;
@@ -324,7 +324,7 @@ async function run() {
   if (operation === 'request' && result.slot?.state === 'allocated' &&
       !pool.slots.some(slot => slot.allocation_id === result.slot.allocation_id)) {
     credential = stageIssueSlotCredential({
-      gitopsRoot: checkout, allocationId: result.slot.allocation_id,
+      gitopsRoot: checkout, environmentId: result.slot.environment_id, allocationId: result.slot.allocation_id,
       certificate: process.env.ISSUE_ENV_SEAL_CERT_PEM,
     });
     const previous = result.slot;

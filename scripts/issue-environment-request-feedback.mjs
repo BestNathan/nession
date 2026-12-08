@@ -20,7 +20,7 @@ const lines = [
   plan.target_sha && 'Requested source `' + plan.target_sha + '`.',
   slot?.desired && 'Desired source `' + slot.desired.source_sha + '`.',
   '[GitOps revision](https://github.com/' + ISSUE_ENVIRONMENT_REPO + '/commit/' + revision + ').',
-  slot?.state === 'releasing' ? 'Verified cleanup is pending.' :
+  slot?.state === 'releasing' ? 'The allocation remains held until trusted platform scope and cleanup are verified.' :
     'This receipt records GitOps intent. Deployment Identity reports live readiness separately.',
 ].filter(Boolean);
 if (plan.action === 'status' && slot?.desired?.source_sha) {

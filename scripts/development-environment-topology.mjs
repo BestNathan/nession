@@ -16,3 +16,11 @@ export const SHARED_RWX_STAGING_01 = Object.freeze({
     claude_home: 'nession-issue-environments/staging-01/claude-home',
   }),
 });
+
+const ISSUE_ENVIRONMENT_TOPOLOGIES = new Map([[SHARED_RWX_STAGING_01.environment_id, SHARED_RWX_STAGING_01]]);
+
+export function requireIssueEnvironmentTopology(environmentId) {
+  const topology = ISSUE_ENVIRONMENT_TOPOLOGIES.get(environmentId);
+  if (!topology) throw new Error('no approved Issue topology for ' + String(environmentId));
+  return topology;
+}

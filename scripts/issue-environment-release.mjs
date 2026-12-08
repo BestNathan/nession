@@ -3,6 +3,7 @@ import { SHARED_RWX_STAGING_01 as topology } from './development-environment-top
 import { ISSUE_ALLOCATION_ID, transitionPool, validatePool } from './issue-environment-lifecycle.mjs';
 import { issueEnvironmentCleanupJobName, renderIssueEnvironmentCleanupJob } from './issue-environment-cleanup-job.mjs';
 import { verifyIssueEnvironmentCleanup } from './issue-environment-cleanup-observe.mjs';
+import { IssueEnvironmentPlatformScopePending } from './issue-environment-release-observe.mjs';
 
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^sha256:[a-f0-9]{64}$/;
@@ -165,4 +166,14 @@ export async function advanceIssueEnvironmentRelease({ pool, gitopsRevision, att
   return bindIssueEnvironmentRelease(pool, issue, fence, {
     cleanup, credentials, expectedCredentialTransition: credentialProof.transitionId(inputs), retained,
   });
+}
+
+export async function planIssueEnvironmentReleaseStep(inputs, services) {
+  try {
+    return await advanceIssueEnvironmentRelease(inputs, services);
+  } catch (error) {
+    if (!(error instanceof IssueEnvironmentPlatformScopePending)) throw error;
+    const { slots } = inputs.pool;
+    return { slots, slot: slots.find(candidate => candidate.state === 'releasing'), result: 'RELEASE_QUARANTINED' };
+  }
 }

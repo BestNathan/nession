@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  planBoundCommentTransaction, planCommentTransaction, planQuiescence, planReconcileTransaction,
+  assertIssueEnvironmentPool, planBoundCommentTransaction, planCommentTransaction, planQuiescence, planReconcileTransaction,
   stageReleaseCredentialRevocations,
 } from './issue-environment-writer.mjs';
-import { bindIssueEnvironmentRelease, issueEnvironmentReleaseFence } from './issue-environment-release.mjs';
+import { bindIssueEnvironmentRelease, issueEnvironmentReleaseFence, planIssueEnvironmentReleaseStep } from './issue-environment-release.mjs';
+import { readIssueEnvironmentReleaseObservations } from './issue-environment-release-observe.mjs';
 
 const sha = 'a'.repeat(40);
 const original = {
@@ -12,6 +13,35 @@ const original = {
   issue: { number: 5028, state: 'open' },
 };
 const free = () => [{ environment_id: 'staging-01', state: 'free' }];
+
+test('an inactive or unknown environment cannot enter the trusted writer inventory', () => {
+  assert.doesNotThrow(() => assertIssueEnvironmentPool({ schema_version: 1, slots: free() }));
+  assert.throws(() => assertIssueEnvironmentPool({ schema_version: 1, slots: [
+    ...free(), { environment_id: 'staging-02', state: 'free' },
+  ] }), /no approved Issue topology/);
+});
+
+test('a missing platform scope quarantines the slot without cleanup, scanning, or reallocation', async () => {
+  const { slot } = planCommentTransaction(free(), original);
+  const releasing = { ...slot, state: 'releasing', credential_digest: 'sha256:' + 'a'.repeat(64),
+    revocation_digest: 'sha256:' + 'b'.repeat(64) };
+  const slots = [releasing];
+  const inputs = { pool: { schema_version: 1, slots }, gitopsRevision: sha, attemptId: 54 };
+  const services = {
+    observe: expected => readIssueEnvironmentReleaseObservations(expected, {
+      kubectl: () => assert.fail('do not scan Kubernetes without a platform scope source'),
+    }),
+    readIssue: async number => ({ number, state: 'closed' }),
+    readRetention: async () => assert.fail('no cleanup or evidence write while quarantined'),
+  };
+  const result = await planIssueEnvironmentReleaseStep(inputs, services);
+  assert.deepEqual(result, { slots, slot: releasing, result: 'RELEASE_QUARANTINED' });
+  assert.equal(result.slots, slots);
+  assert.equal(planCommentTransaction(slots, { ...original, issue: { number: 123, state: 'open' } }).result, 'POOL_FULL');
+  await assert.rejects(planIssueEnvironmentReleaseStep(inputs, {
+    ...services, observe: async () => { throw new Error('wrong PV identity'); },
+  }), /wrong PV identity/);
+});
 
 test('release retains an exact credential transition and cleanup receipt before freeing its slot', () => {
   const { slot } = planCommentTransaction(free(), original);
@@ -140,7 +170,7 @@ test('release stages one revocation for the current allocation and retains both 
   const releasing = { ...slot, state: 'releasing', credential_digest };
   const staged = { path: 'sealed-auth.yaml', digest: revocation_digest };
   const stage = options => {
-    assert.deepEqual(options, { allocationId: slot.allocation_id, revokeDigest: credential_digest });
+    assert.deepEqual(options, { environmentId: slot.environment_id, allocationId: slot.allocation_id, revokeDigest: credential_digest });
     return staged;
   };
   const prepared = stageReleaseCredentialRevocations([releasing], [slot.environment_id], stage);

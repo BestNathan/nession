@@ -39,7 +39,8 @@ function sealCredential(secret, certificate) {
   }
 }
 
-export function stageIssueSlotCredential({ gitopsRoot, allocationId, certificate, revokeDigest, seal = sealCredential }) {
+export function stageIssueSlotCredential({ gitopsRoot, environmentId, allocationId, certificate, revokeDigest, seal = sealCredential }) {
+  if (environmentId !== slot.environment_id) throw new Error('unregistered Issue credential environment');
   const baseName = issueSlotCredentialBaseName(allocationId);
   validatePublicCert(certificate);
   const target = credentialTarget(allocationId);
