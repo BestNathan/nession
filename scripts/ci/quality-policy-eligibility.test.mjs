@@ -104,6 +104,55 @@ test('qualification discovery and producer-authentication paths are distinct',as
   ])),{base,source,exerciseBase:base});
 });
 
+test('ordinary Main PRs use only a complete immutable comparison to skip policy qualification',async ()=>{
+  const {inspectQualityWorkflowPr}=await import('./quality-workflow-admission.mjs');
+  const repo={full_name:'BestNathan/nession'};
+  const base='a'.repeat(40), source='b'.repeat(40);
+  const pr={number:10,changed_files:1,base:{repo,sha:base,ref:'main'},head:{repo,sha:source}};
+  const compare=`/repos/BestNathan/nession/compare/${base}...${source}?per_page=1&page=1`;
+  const result={status:'ahead',base_commit:{sha:base},merge_base_commit:{sha:base},
+    files:[{filename:'web/src/App.tsx',status:'modified'}]};
+  const read=async path=>{
+    assert.equal(path,compare,'ordinary PR should only read the exact comparison');
+    return result;
+  };
+  assert.equal(await inspectQualityWorkflowPr(pr,read,base),null);
+  assert.equal(await inspectQualityWorkflowPr({...pr,changed_files:0},async path=>{
+    assert.equal(path,compare);
+    return {...result,files:[]};
+  },base),null,'a commit with an empty diff still uses ordinary qualification');
+
+  let reads=[];
+  const fallback=next=>async path=>{
+    reads.push(path);
+    if (path===compare) return next;
+    throw Error('existing policy qualification path reached');
+  };
+  const policyOrAmbiguous=[
+    {...result,files:[{filename:expandableGate,status:'modified'}]},
+    {...result,files:[{filename:'docs/moved.md',previous_filename:expandableGate,status:'renamed'}]},
+    {...result,files:[{filename:'docs/moved.md',status:'renamed'}]},
+    {...result,files:[]},
+    {...result,files:[{filename:'web/src/App.tsx',status:'unknown'}]},
+    {...result,base_commit:{sha:source}},
+    {...result,status:'diverged',merge_base_commit:{sha:'c'.repeat(40)}},
+  ];
+  for (const next of policyOrAmbiguous) {
+    reads=[];
+    await assert.rejects(inspectQualityWorkflowPr(pr,fallback(next),base),/existing policy qualification path reached/);
+    assert.equal(reads[0],compare);
+  }
+  for (const [candidate,control] of [[pr,source],[{...pr,changed_files:300},base]]) {
+    reads=[];
+    await assert.rejects(inspectQualityWorkflowPr(candidate,fallback(result),control),/existing policy qualification path reached/);
+    assert.ok(!reads.includes(compare),'stale control or capped comparison must use the existing path');
+  }
+  await assert.rejects(inspectQualityWorkflowPr(pr,async path=>{
+    if (path===compare) throw Error('comparison unavailable');
+    throw Error('existing policy qualification path reached');
+  },base),/existing policy qualification path reached/);
+});
+
 test('stage receipt rejects a forged producer, stale control, modified seal, or missing Gate job',async ()=>{
   const {protectedStageProof}=await import('./quality-registry-automation.mjs');
   const {digest}=await import('../../gates/lib/impact.mjs');

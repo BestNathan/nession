@@ -106,12 +106,15 @@ async function qualifyPullRequestEvent(preflightResult) {
     const read=path=>api(process.env.READ_GITHUB_TOKEN,[path]);
     const sameHead=open.filter(other=>other.number!==pr.number && other.head?.sha===pr.head.sha);
     try {
-      const changes=(await Promise.all([pr,...sameHead].map(candidate=>inspectQualityWorkflowPr(candidate,read)))).filter(Boolean);
+      const control=process.env.GITHUB_SHA;
+      const protectedMain=pr.base.ref==='main' && event.pull_request?.base?.sha===control ? control : undefined;
+      const changes=(await Promise.all([pr,...sameHead].map(candidate=>
+        inspectQualityWorkflowPr(candidate,read,protectedMain)))).filter(Boolean);
       if (changes.length) {
         const {base,source,exerciseBase}=changes[0];
         assert.equal(pr.base.ref,'main','Quality workflow changes qualify on protected Main');
         assert.equal(base,pr.base.sha,'Quality workflow preflight base differs from PR base');
-        assert.equal(base,process.env.GITHUB_SHA,'Quality workflow preflight control is stale');
+        assert.equal(base,control,'Quality workflow preflight control is stale');
         assert.equal(base,event.pull_request?.base?.sha,'Quality workflow preflight event base differs');
         assert.equal(source,pr.head.sha,'Quality workflow preflight source differs');
         assert.ok(changes.every(change=>JSON.stringify(change)===JSON.stringify(changes[0])),

@@ -46,6 +46,13 @@ export function requiredContexts(branch, rules) {
   return result;
 }
 
+function verifyRequiredContextsUnchanged(before,after) {
+  const original=requiredContexts(before.branch,before.rules);
+  const current=requiredContexts(after.branch,after.rules);
+  if (original.size!==current.size || [...original].some(([context,app])=>current.get(context)!==app))
+    throw Error('REQUIRED_CONTEXTS_CHANGED_DURING_AUDIT');
+}
+
 function isExactMergeCandidate({candidate,base,head}, commit) {
   return [candidate,base,head].every(checkSha) &&
     candidate !== base && candidate !== head && base !== head &&
@@ -177,6 +184,8 @@ function audit(prNumber, requireTestMerge) {
       pr.merge_commit_sha !== afterPr.merge_commit_sha ||
       branch.commit.sha !== afterBranch.commit.sha)
     throw Error('PR_OR_BASE_MOVED_DURING_AUDIT');
+  const afterRules = api('repos/' + REPO + '/rules/branches/' + pr.base.ref + '?per_page=100');
+  verifyRequiredContextsUnchanged(snapshot,{branch:afterBranch,rules:afterRules});
   return inspectProtectedCandidate(snapshot, {requireTestMerge});
 }
 
@@ -238,6 +247,20 @@ function selfTest() {
   assert.deepEqual(withCandidateCheck(m,15368).problems, ['WRONG_CHECK_SHA:' + candidateContext]);
   assert.deepEqual(withCandidateCheck(freshCandidate,19).problems, ['WRONG_CHECK_APP:' + candidateContext]);
   assert.equal(withCandidateCheck(freshCandidate,15368).state,'READY_FOR_GITHUB_RECHECK');
+  const checks=advancedBranch.protection.required_status_checks;
+  const replaceChecks=next=>({...advancedSnapshot,branch:{...advancedBranch,protection:{
+    required_status_checks:{...checks,checks:next},
+  }}});
+  const protectedSnapshot={...advancedSnapshot,rules:[]};
+  assert.doesNotThrow(()=>verifyRequiredContextsUnchanged(protectedSnapshot,
+    {...replaceChecks([...checks.checks].reverse()),rules:[]}));
+  assert.throws(()=>verifyRequiredContextsUnchanged(protectedSnapshot,
+    {...replaceChecks(checks.checks.map(c=>c.context===candidateContext ? {...c,app_id:19} : c)),rules:[]}),
+  /REQUIRED_CONTEXTS_CHANGED_DURING_AUDIT/);
+  assert.throws(()=>verifyRequiredContextsUnchanged(protectedSnapshot,
+    {...protectedSnapshot,rules:[{type:'required_status_checks',parameters:{required_status_checks:[
+      {context:'new-rule-check',integration_id:15368},
+    ]}}]}), /REQUIRED_CONTEXTS_CHANGED_DURING_AUDIT/);
 
   assert.equal(exact({headEvidence:null}).state,'READY_FOR_GITHUB_RECHECK',
     'candidate-only diagnostics must not depend on PR HEAD checks');
