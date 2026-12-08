@@ -24,6 +24,10 @@ on:
         description: 'registered staging lane under gitops/environments (staging or staging-01)'
         required: true
         default: staging
+      gitops_revision:
+        description: Exact GitOps revision emitted by the manual snapshot writer
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -72,8 +76,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Set up Node for original release source verification
-        if: github.event_name == 'workflow_run'
+      - name: Set up trusted deployment identity tooling
         uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -88,6 +91,8 @@ jobs:
         env:
           ENVIRONMENT: ${{ github.event.inputs.environment || 'staging' }}
           SOURCE_RELEASE_SHA: ${{ github.event.workflow_run.head_sha || '' }}
+          EXPECTED_GITOPS: ${{ inputs.gitops_revision || '' }}
+          SNAPSHOT_ISOLATED_LANE: ${{ vars.NESSION_SNAPSHOT_ISOLATED_LANE }}
         shell: bash
         run: |
           set -euo pipefail
@@ -98,19 +103,22 @@ jobs:
           git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
           git fetch --no-tags origin gitops
           OVERLAY_PATH="environments/$ENVIRONMENT/nession/kustomization.yaml"
+          isolated_snapshot=false
+          if [[ "$ENVIRONMENT" == staging-01 && -n "$EXPECTED_GITOPS" && "$SNAPSHOT_ISOLATED_LANE" == staging-01 ]]; then
+            OVERLAY_PATH="$(node scripts/deployment-identity-policy.mjs snapshot-overlay-path "$ENVIRONMENT" "$SNAPSHOT_ISOLATED_LANE")"
+            isolated_snapshot=true
+          fi
           git cat-file -e "origin/gitops:$OVERLAY_PATH" 2>/dev/null \
             || { echo "::error::no such environment on gitops: $ENVIRONMENT"; exit 1; }
           git show "origin/gitops:$OVERLAY_PATH" > "$RUNNER_TEMP/overlay.yaml"
           git rev-parse origin/gitops > "$RUNNER_TEMP/gitops-revision"
+          if [[ -n "$EXPECTED_GITOPS" ]]; then
+            [[ "$EXPECTED_GITOPS" =~ ^[0-9a-f]{40}$ &&
+               "$EXPECTED_GITOPS" == "$(cat "$RUNNER_TEMP/gitops-revision")" ]] ||
+              { echo "::error::GitOps no longer desires the requested revision"; exit 1; }
+          fi
           NAMESPACE=$(awk '/^namespace:/{print $2; exit}' "$RUNNER_TEMP/overlay.yaml")
           [[ -n "$NAMESPACE" ]] || { echo "::error::overlay has no namespace"; exit 1; }
-          SHORT=$(awk '/newTag: server-/{sub(/.*server-/,""); print; exit}' "$RUNNER_TEMP/overlay.yaml")
-          [[ "$SHORT" =~ ^[0-9a-f]{7,40}$ ]] \
-            || { echo "::error::overlay server tag is not a commit prefix: $SHORT"; exit 1; }
-          for role in agent server ui; do
-            grep -Eq "newTag: ${role}-${SHORT}[[:space:]]*$" "$RUNNER_TEMP/overlay.yaml" \
-              || { echo "::error::overlay role tags do not share $SHORT"; exit 1; }
-          done
           # #4798: Staging deploys a separately registered MCP workload from
           # the same pinned GitOps revision. Resolve it from the trusted
           # overlay/deployment files; never infer a workload name.
@@ -125,12 +133,38 @@ jobs:
             done
             git show "origin/gitops:$MCP_OVERLAY_PATH" > "$RUNNER_TEMP/mcp-overlay.yaml"
             git show "origin/gitops:$MCP_DEPLOYMENT_PATH" > "$RUNNER_TEMP/mcp-deployment.yaml"
-            grep -Eq "newTag: mcp-${SHORT}[[:space:]]*$" "$RUNNER_TEMP/mcp-overlay.yaml" \
-              || { echo "::error::MCP overlay tag does not share $SHORT"; exit 1; }
           fi
-          FULL=$(git rev-parse --verify --quiet "${SHORT}^{commit}") \
-            || { echo "::error::deployed short SHA is not uniquely resolvable: $SHORT"; exit 1; }
-          [[ "$FULL" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::resolved SHA is invalid"; exit 1; }
+          overlay_args=(--environment "$ENVIRONMENT" --overlay-path "$OVERLAY_PATH"
+            --overlay "$RUNNER_TEMP/overlay.yaml")
+          if [[ -n "$MCP_OVERLAY_PATH" ]]; then
+            overlay_args+=(--mcp-overlay-path "$MCP_OVERLAY_PATH" --mcp-overlay "$RUNNER_TEMP/mcp-overlay.yaml"
+              --mcp-deployment-path "$MCP_DEPLOYMENT_PATH" --mcp-deployment "$RUNNER_TEMP/mcp-deployment.yaml")
+          fi
+          snapshot="$(node scripts/deployment-identity-collect.mjs snapshot-reference "${overlay_args[@]}")"
+          MANIFEST_ID=""
+          if [[ "$snapshot" != null ]]; then
+            FULL="$(jq -er .source_sha <<<"$snapshot")"
+            MANIFEST_ID="$(jq -er .artifact_id <<<"$snapshot")"
+            [[ -n "$EXPECTED_GITOPS" && "$GITHUB_TRIGGERING_ACTOR" == BestNathan ]] ||
+              { echo "::error::snapshots require an owner-dispatched exact GitOps revision"; exit 1; }
+            SHORT="${FULL:0:7}"
+          else
+            [[ "$isolated_snapshot" == false ]] ||
+              { echo "::error::the isolated staging-01 overlay does not contain a pinned snapshot"; exit 1; }
+            SHORT=$(awk '/newTag: server-/{sub(/.*server-/,""); print; exit}' "$RUNNER_TEMP/overlay.yaml")
+            [[ "$SHORT" =~ ^[0-9a-f]{7,40}$ ]] ||
+              { echo "::error::overlay server tag is not a commit prefix"; exit 1; }
+            for role in agent server ui; do
+              grep -Eq "newTag: ${role}-${SHORT}[[:space:]]*$" "$RUNNER_TEMP/overlay.yaml" ||
+                { echo "::error::overlay role tags do not share $SHORT"; exit 1; }
+            done
+            if [[ -n "$MCP_OVERLAY_PATH" ]]; then
+              grep -Eq "newTag: mcp-${SHORT}[[:space:]]*$" "$RUNNER_TEMP/mcp-overlay.yaml" ||
+                { echo "::error::MCP overlay tag does not share $SHORT"; exit 1; }
+            fi
+            FULL=$(git rev-parse --verify --quiet "${SHORT}^{commit}") ||
+              { echo "::error::deployed short SHA is not uniquely resolvable: $SHORT"; exit 1; }
+          fi
           # A completed Release event cannot attest a newer, unrelated
           # GitOps target if the requested source was superseded meanwhile.
           # Manual observers continue to attest the actual current target.
@@ -144,12 +178,22 @@ jobs:
             echo "OVERLAY_PATH=$OVERLAY_PATH"
             echo "DEPLOYED_SHORT=$SHORT"
             echo "DEPLOYED_SHA=$FULL"
+            echo "SNAPSHOT_MANIFEST_ID=$MANIFEST_ID"
             if [[ -n "$MCP_OVERLAY_PATH" ]]; then
               echo "MCP_OVERLAY_PATH=$MCP_OVERLAY_PATH"
               echo "MCP_DEPLOYMENT_PATH=$MCP_DEPLOYMENT_PATH"
             fi
           } >> "$GITHUB_ENV"
           echo "GitOps $(cat "$RUNNER_TEMP/gitops-revision") desires $ENVIRONMENT at $SHORT ($FULL)"
+
+      - name: Authenticate snapshot provenance before observing the lane
+        if: env.SNAPSHOT_MANIFEST_ID != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo apt-get update && sudo apt-get install -y skopeo
+          node scripts/ci/snapshot-provenance.mjs read "$SNAPSHOT_MANIFEST_ID" "$RUNNER_TEMP/provenance" "$DEPLOYED_SHA"
+          cp "$RUNNER_TEMP/provenance/build-source.json" "$RUNNER_TEMP/build-source.json"
 
       - name: Validate CI secret availability (values never printed)
         env:
@@ -199,7 +243,8 @@ jobs:
           # Positive namespace reads do not authorize cluster-wide discovery,
           # secret access, exec, writes or lateral movement.
           for action in "get secrets" "list secrets" "create deployments" "delete pods" "create pods/exec" "get nodes" "list namespaces"; do
-            if kubectl --request-timeout=20s auth can-i $action -n "$NAMESPACE" --quiet; then
+            read -r verb resource <<<"$action"
+            if kubectl --request-timeout=20s auth can-i "$verb" "$resource" -n "$NAMESPACE" --quiet; then
               echo "::error::CI kubeconfig is overprivileged ($action). Provision a read-only service account."; exit 1
             fi
           done
@@ -215,14 +260,15 @@ jobs:
           kubectl --request-timeout=20s -n "$NAMESPACE" get pods -o json > "$RUNNER_TEMP/pods.json"
 
       - name: Authenticate and download trusted build provenance for the deployed source SHA
+        if: env.SNAPSHOT_MANIFEST_ID == ''
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
           REPO="$GITHUB_REPOSITORY"
-          # Only trusted GHCR build provenance can authorize deployed digests.
-          # ACR copy provenance remains an independent mirror-only receipt.
+          # Select the original staging build. Its authenticated archive
+          # authorizes the digests, independently of any later mirror run.
           sources=(release-staging.yml)
           RUN_ID=""
           for source_workflow in "${sources[@]}"; do
@@ -246,11 +292,10 @@ jobs:
           # Independently authenticate the selected source run's workflow,
           # merge/provenance jobs and exactly one unexpired artifact before its
           # bytes are allowed to authorize any image digest (#4798).
-          node scripts/deployment-identity-trigger.mjs verify-provenance \
-            "$RUN_ID" "$DEPLOYED_SHA" "$RUNNER_TEMP/build-source.json"
           mkdir -p "$RUNNER_TEMP/provenance"
-          gh run download "$RUN_ID" -R "$REPO" -n nession-build-provenance -D "$RUNNER_TEMP/provenance"
-          echo "Downloaded provenance from trusted run $RUN_ID (attempt identity is in the run URL)."
+          node scripts/deployment-identity-trigger.mjs verify-provenance \
+            "$RUN_ID" "$DEPLOYED_SHA" "$RUNNER_TEMP/build-source.json" \
+            "$RUNNER_TEMP/provenance/nession-build-provenance.json"
 
       - name: Wait boundedly for reconciled Staging workload identity
         shell: bash
