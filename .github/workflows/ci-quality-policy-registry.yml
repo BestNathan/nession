@@ -1,15 +1,17 @@
 name: CI / Quality Policy Registry
 
 on:
+  schedule:
+    - cron: '17,47 * * * *'
   workflow_dispatch:
     inputs:
       operation:
         description: Registry operation
         required: true
         type: choice
-        options: [bootstrap, record-health]
+        options: [bootstrap, record-health, enroll-automatic, rollback-staged]
       quality_run:
-        description: Completed ordinary Quality run for the bootstrap
+        description: Completed ordinary Quality run for bootstrap or enrollment
         required: false
         type: string
       quality_attempt:
@@ -20,12 +22,32 @@ on:
         description: Git blob SHA of the exact bootstrap record built from verified main Quality
         required: false
         type: string
+      policy_control:
+        description: Exact protected Main control for an owner enrollment or rollback
+        required: false
+        type: string
+      enroll_manifest:
+        description: Exact SHA-256 of the Main policy manifest being authorized
+        required: false
+        type: string
+      enroll_preflight:
+        description: Completed first attempt of the exact Registry-bound qualification
+        required: false
+        type: string
+      rollback_registry:
+        description: Exact protected Registry tip for an owner rollback
+        required: false
+        type: string
+      rollback_candidate:
+        description: Exact staged candidate policy to discard
+        required: false
+        type: string
       health_request:
         description: Exact publication and ordinary main Quality locators as JSON for record-health
         required: false
         type: string
   workflow_run:
-    workflows: ["CI / Quality Policy Review"]
+    workflows: ["CI / Quality Policy Review", "CI / Quality Gate"]
     types: [completed]
 
 permissions:
@@ -33,7 +55,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: quality-policy-review-${{ github.event.workflow_run.id || 'bootstrap' }}
+  group: quality-policy-review-${{ github.event.workflow_run.id || (github.event_name == 'schedule' && github.run_id) || 'bootstrap' }}
   cancel-in-progress: false
 
 jobs:
@@ -42,6 +64,7 @@ jobs:
       github.event_name == 'workflow_run' && github.repository == 'BestNathan/nession' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
       vars.QUALITY_POLICY_REGISTRY_PUBLISH_ENABLED == 'true' &&
+      github.event.workflow_run.path == '.github/workflows/ci-quality-policy-review.yml' &&
       github.event.workflow_run.event == 'workflow_dispatch' &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.run_attempt == 1 &&
@@ -64,8 +87,15 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REVIEW_RUN: ${{ github.event.workflow_run.id }}
+          REGISTRY_BOOTSTRAP: ${{ vars.QUALITY_POLICY_REGISTRY_BOOTSTRAP }}
         run: |
           set -euo pipefail
+          registry="$(mktemp -d "$RUNNER_TEMP/quality-registry-inspect.XXXXXX")"
+          git init --bare "$registry" >/dev/null
+          git -C "$registry" fetch --no-tags https://github.com/BestNathan/nession.git \
+            refs/heads/quality-policy-state:refs/heads/quality-policy-state
+          enrolled="$(node scripts/ci/quality-policy-registry.mjs "$registry" "$REGISTRY_BOOTSTRAP" | jq -r .automaticEnrolled)"
+          if [[ "$enrolled" == true ]]; then exit 0; fi
           request="$RUNNER_TEMP/quality-publication-request.json"
           node scripts/ci/quality-plan-review.mjs read-registry-publication "$REVIEW_RUN" > "$request"
           if jq -e '.publishRegistry == true' "$request" > /dev/null; then
@@ -132,6 +162,83 @@ jobs:
             --arg reviewRun "$REVIEW_RUN" '. + {ref:$ref,run:$run,attempt:$attempt,reviewRun:$reviewRun}' \
             "$transition" > "$RUNNER_TEMP/quality-publication.json"
       - name: Preserve the verified registry publication
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-registry-publication-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality-publication.json
+          if-no-files-found: error
+
+  automatic:
+    if: >-
+      github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' &&
+      github.ref_protected && github.run_attempt == 1 && vars.QUALITY_POLICY_REGISTRY_BOOTSTRAP != '' &&
+      ((github.event_name == 'workflow_dispatch' && contains(fromJSON('["enroll-automatic","rollback-staged"]'), inputs.operation) &&
+        github.actor == github.repository_owner) ||
+       github.event_name == 'schedule' ||
+       (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.run_attempt == 1 && github.event.workflow_run.conclusion == 'success' &&
+        ((github.event.workflow_run.path == '.github/workflows/ci-quality.yml' && github.event.workflow_run.event == 'push') ||
+         (github.event.workflow_run.path == '.github/workflows/ci-quality-policy-review.yml' &&
+          github.event.workflow_run.event == 'workflow_dispatch' && github.event.workflow_run.actor.login == github.repository_owner))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Authenticate exact enrollment or ordinary Main health
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY_BOOTSTRAP: ${{ vars.QUALITY_POLICY_REGISTRY_BOOTSTRAP }}
+          OPERATION: ${{ inputs.operation == 'rollback-staged' && 'discard' ||
+            github.event_name == 'workflow_dispatch' && 'enroll' ||
+            github.event.workflow_run.path == '.github/workflows/ci-quality-policy-review.yml' && 'exception' || 'health' }}
+        run: |
+          set -euo pipefail
+          bash scripts/ci/prepare-quality-registry-automation.sh "$OPERATION" "$RUNNER_TEMP/quality-registry.git" \
+            > "$RUNNER_TEMP/quality-automatic.json"
+          echo "write=$(jq -r '. != null' "$RUNNER_TEMP/quality-automatic.json")" >> "$GITHUB_OUTPUT"
+      - name: Mint scoped Registry writer for the authenticated record
+        if: steps.prepare.outputs.write == 'true'
+        id: automatic_app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.RUN_STORE_WRITER_APP_ID }}
+          private-key: ${{ secrets.RUN_STORE_WRITER_APP_PRIVATE_KEY }}
+          repositories: nession
+          permission-contents: write
+      - name: Publish and read back the automatic Registry record
+        if: steps.prepare.outputs.write == 'true'
+        env:
+          GH_TOKEN: ${{ steps.automatic_app.outputs.token }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          bash scripts/ci/publish-quality-registry-update.sh "$RUNNER_TEMP/quality-registry.git" "$RUNNER_TEMP/quality-automatic.json"
+          if jq -e '.reviewDigest != null' "$RUNNER_TEMP/quality-automatic.json" >/dev/null; then
+            review="$(jq -r '.workflow_run.id' "$GITHUB_EVENT_PATH")"
+            jq --arg ref refs/heads/quality-policy-state --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+              --arg reviewRun "$review" '. + {ref:$ref,run:$run,attempt:$attempt,reviewRun:$reviewRun}' \
+              "$RUNNER_TEMP/quality-automatic.json" > "$RUNNER_TEMP/quality-publication.json"
+          fi
+      - name: Preserve the automatic Registry receipt
+        if: steps.prepare.outputs.write == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-registry-automatic-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality-automatic.json
+          if-no-files-found: error
+
+      - name: Preserve the enrolled exception publication
+        if: steps.prepare.outputs.write == 'true' && github.event.workflow_run.path == '.github/workflows/ci-quality-policy-review.yml'
         uses: actions/upload-artifact@v4
         with:
           name: quality-registry-publication-${{ github.run_id }}-${{ github.run_attempt }}
