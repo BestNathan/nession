@@ -26,9 +26,11 @@ allowed_origins = []
 [mcp.oauth]
 enabled = true
 endpoint = "https://mcp-nession.bestnathan.top"
-# Controlled CIMD-only HTTPS CONNECT egress (nsible#8: hk-cimd-egress on proxy:18443)
-# enforces DoH resolution, fail-closed public-IP checks, and validated-IP dialing.
+# Controlled CIMD-only HTTPS CONNECT egress (nsible#9: hk-cimd-egress on proxy:18443)
+# enforces K8s node caller ACL, DoH resolution, fail-closed public-IP checks, and
+# validated-IP dialing. Explicit blocked CIDRs align direct-mode policy with nsible.
 client_metadata_proxy = "http://192.168.2.98:18443"
+client_metadata_blocked_cidrs = ["15.17.0.0/16", "15.18.0.0/16"]
 
 [backend.server]
 endpoint = "ws://nession-server:18080"
