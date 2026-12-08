@@ -1,0 +1,138 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nession-slot-reset-56aa19de8484
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/sync-options: Prune=false
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+spec:
+  backoffLimit: 0
+  completions: 1
+  parallelism: 1
+  activeDeadlineSeconds: 240
+  template:
+    metadata:
+      annotations:
+        nession.dev/bootstrap-owner-issue: "5028"
+        nession.dev/bootstrap-release-revision: "56aa19de8484f934562c776f52a47c9e9db53d4c"
+        nession.dev/bootstrap-case-execution: "443528768a1cc2ef9532768b9fe92236f762a7bf0f98574503510a6389cdd0a0"
+        nession.dev/bootstrap-revoked-secret-version: "83465438"
+        nession.dev/storage-claim-uid: "1db5c367-f619-4795-b7d8-70230c39c4f7"
+        nession.dev/storage-volume-uid: "5bb28700-da22-4469-90d7-e304acd2e09e"
+        nession.dev/bootstrap-expiry-epoch: "1796708580"
+    spec:
+      restartPolicy: Never
+      serviceAccountName: nession-slot
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+        kubernetes.io/os: linux
+      securityContext:
+        runAsUser: 0
+        runAsGroup: 0
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: reset
+          image: ghcr.io/bestnathan/nession@sha256:b558135c30be6070669fc1bbbfe89307e040509b11cec035f63b7a508e9dd4f8
+          imagePullPolicy: Always
+          resources:
+            requests:
+              cpu: 20m
+              memory: 16Mi
+            limits:
+              cpu: 250m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          terminationMessagePolicy: File
+          env:
+            - name: BOOTSTRAP_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: BOOTSTRAP_ISSUE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['nession.dev/bootstrap-owner-issue']
+            - name: BOOTSTRAP_RELEASE_REVISION
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['nession.dev/bootstrap-release-revision']
+            - name: BOOTSTRAP_CASE_EXECUTION
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['nession.dev/bootstrap-case-execution']
+            - name: BOOTSTRAP_EXPIRES_EPOCH
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['nession.dev/bootstrap-expiry-epoch']
+            - name: BOOTSTRAP_JOB_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['batch.kubernetes.io/controller-uid']
+            - name: BOOTSTRAP_POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+          command: [/bin/sh, -ec]
+          args:
+            - |-
+              check_fence() {
+                test "$BOOTSTRAP_NAMESPACE" = nession
+                test "$BOOTSTRAP_ISSUE" = 5028
+                test "$BOOTSTRAP_RELEASE_REVISION" = 56aa19de8484f934562c776f52a47c9e9db53d4c
+                test "$BOOTSTRAP_CASE_EXECUTION" = 443528768a1cc2ef9532768b9fe92236f762a7bf0f98574503510a6389cdd0a0
+                test "$(date -u +%s)" -lt "$BOOTSTRAP_EXPIRES_EPOCH"
+              }
+              verify_leaf() {
+                point=$1
+                leaf=$2
+                expected_inode=$3
+                test -d "$point" && test ! -L "$point" && test "$(stat -c %i "$point")" = "$expected_inode" || return 1
+                awk -v point="$point" -v leaf="$leaf" '
+                  index($5, point "/") == 1 { nested++ }
+                  $5 == point {
+                    mounts++
+                    for (i = 7; i <= NF && $i != "-"; i++) {}
+                    if (i + 2 > NF || ($(i+1) != "nfs" && $(i+1) != "nfs4") || $6 !~ /(^|,)rw(,|$)/) next
+                    start = index($(i+2), ":/")
+                    if (start <= 0) next
+                    source = substr($(i+2), start + 1)
+                    leaf_source = (source == "/" leaf || source == "/mnt/share/k8s/" leaf)
+                    leaf_root = ($4 == "/" leaf || $4 == "/mnt/share/k8s/" leaf)
+                    if ((leaf_source && ($4 == "/" || leaf_root)) || (leaf_root && (source == "/" || source == "/mnt/share/k8s"))) valid++
+                  }
+                  END { if (nested || mounts != 1 || valid != 1) exit 1 }
+                ' /proc/self/mountinfo
+              }
+              check_fence
+              verify_leaf /scope/server-data nession-issue-environments/staging-01/server-data 179561
+              verify_leaf /scope/claude-home nession-issue-environments/staging-01/claude-home 179562
+              find /scope/server-data -xdev -mindepth 1 -depth -delete 2>/dev/null
+              remaining=$(find /scope/server-data -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)
+              test -z "$remaining"
+              check_fence
+              find /scope/claude-home -xdev -mindepth 1 -depth -delete 2>/dev/null
+              remaining=$(find /scope/claude-home -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)
+              test -z "$remaining"
+              verify_leaf /scope/server-data nession-issue-environments/staging-01/server-data 179561
+              verify_leaf /scope/claude-home nession-issue-environments/staging-01/claude-home 179562
+              printf '{"schema_version":1,"kind":"nession_staging01_bootstrap_reset","issue":%s,"release_revision":"%s","case_execution":"%s","job_uid":"%s","pod_uid":"%s","server_data_inode":179561,"claude_home_inode":179562,"server_data_empty":true,"claude_home_empty":true}\n' \
+                "$BOOTSTRAP_ISSUE" "$BOOTSTRAP_RELEASE_REVISION" "$BOOTSTRAP_CASE_EXECUTION" "$BOOTSTRAP_JOB_UID" "$BOOTSTRAP_POD_UID" > /dev/termination-log
+          volumeMounts:
+            - name: scope
+              mountPath: /scope/server-data
+              subPath: nession-issue-environments/staging-01/server-data
+            - name: scope
+              mountPath: /scope/claude-home
+              subPath: nession-issue-environments/staging-01/claude-home
+      volumes:
+        - name: scope
+          persistentVolumeClaim:
+            claimName: nession-server-data-staging
