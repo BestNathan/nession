@@ -1513,3 +1513,10 @@
 - Categories: architecture, agent, ci, security, workflows
 - Reason: Record the verified staging-01 snapshot route and legacy provenance compatibility
 - Source: https://github.com/BestNathan/nession/issues/5027
+
+## 2026-12-08T05:10:33Z | update | Nession GitHub Actions workflow domains and trust boundaries
+- Path: topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md
+- Topic: workflows
+- Categories: architecture, agent, ci, security, workflows
+- Reason: Record the approved shared RWX slot, observed bootstrap and fenced release and exact-SHA boundaries
+- Source: https://github.com/BestNathan/nession/issues/5028
