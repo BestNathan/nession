@@ -77,5 +77,12 @@ patches:
             port: http
           failureThreshold: 30
           periodSeconds: 2
+  - target:
+      kind: Deployment
+      name: nession-ui
+    patch: |
+      - op: add
+        path: /spec/template/spec/containers/0/securityContext/capabilities/add/-
+        value: NET_BIND_SERVICE
   - path: patch-agent.yaml
   - path: patch-server.yaml
