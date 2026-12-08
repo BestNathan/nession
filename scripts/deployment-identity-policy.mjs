@@ -10,6 +10,8 @@
 //   an observed ready workload (namespace, name, UID, generation, imageID)
 // so `source_sha -> image digests -> observed ready workloads` is one chain.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { artifactName, GHCR, SNAPSHOT_WORKFLOW, snapshotTag, validateManifest } from './ci/snapshot-provenance.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
@@ -41,10 +43,11 @@ export const LANE_CONTRACTS = Object.freeze({
   'staging-01': Object.freeze({
     required_roles: CORE_ROLES,
     core_overlay: 'environments/staging-01/nession/kustomization.yaml',
+    isolated_overlay: 'environments/staging-01/isolated/kustomization.yaml',
     supplemental: Object.freeze([]),
   }),
 });
-export const OVERLAY_PATH = /^environments\/([a-z][a-z0-9-]{0,62})\/nession\/kustomization\.yaml$/;
+export const OVERLAY_PATH = /^environments\/([a-z][a-z0-9-]{0,62})\/(?:nession|isolated)\/kustomization\.yaml$/;
 const MCP_OVERLAY_PATH = /^environments\/([a-z][a-z0-9-]{0,62})\/mcp\/kustomization\.yaml$/;
 const MCP_DEPLOYMENT_PATH = /^environments\/([a-z][a-z0-9-]{0,62})\/mcp\/deployment\.yaml$/;
 const WORKLOAD_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -80,12 +83,49 @@ export function requiredRolesForEnvironment(environmentId) {
   return [...laneContract(environmentId).required_roles];
 }
 
+export function snapshotEnvironmentOverlayPath(environmentId, approvedLane) {
+  if (environmentId === 'staging') return laneContract(environmentId).core_overlay;
+  const lane = laneContract(environmentId);
+  if (!lane.isolated_overlay) fail('snapshot deployment lane is not registered');
+  if (approvedLane !== environmentId) fail('snapshot requires an approved isolated staging-01 lane');
+  return lane.isolated_overlay;
+}
+
 export function environmentOverlayPaths(environmentId) {
   const contract = laneContract(environmentId);
   return [
     contract.core_overlay,
     ...contract.supplemental.flatMap((entry) => [entry.kustomization, entry.deployment]),
   ];
+}
+
+export function declaredImage({ repository, tag, digest }) {
+  return repository + ':' + tag + (digest ? '@' + digest : '');
+}
+
+function declaredDigest(image, roleName) {
+  if (image.digest === undefined) return {};
+  if (!DIGEST.test(image.digest) || !image.newTag?.startsWith(roleName + '-snapshot-')) {
+    fail(roleName + ' overlay digest requires a valid snapshot role tag');
+  }
+  return { digest: image.digest };
+}
+
+export function snapshotOverlayReference(overlay, text) {
+  if (!Object.values(overlay.images).some(image => image.digest)) return null;
+  const artifact = [...text.matchAll(/^  nession\.dev\/snapshot-artifact-id: "([1-9][0-9]*)"$/gm)];
+  if (artifact.length !== 1 || !Number.isSafeInteger(Number(artifact[0][1]))) {
+    fail('digest-pinned overlay requires one snapshot artifact ID');
+  }
+  const images = Object.entries(overlay.images);
+  const matched = images.map(([roleName, image]) => image.tag.slice(roleName.length + 1)
+    .match(/^snapshot-([a-f0-9]{40})-([a-f0-9]{64})$/));
+  if (!images.every(([, image]) => image.digest && image.repository === GHCR) ||
+      matched.some(entry => !entry || entry[0] !== matched[0]?.[0])) {
+    fail('overlay does not pin one snapshot identity across the registered roles');
+  }
+  return { artifact_id: Number(artifact[0][1]), source_sha: matched[0][1],
+    build_config_digest: 'sha256:' + matched[0][2] };
 }
 
 // Caller-nominated environment names are never authority. The trusted GitOps
@@ -119,6 +159,10 @@ export function parseEnvironmentOverlay(path, text) {
   const match = String(path ?? '').match(OVERLAY_PATH);
   if (!match) fail('overlay path is not a trusted environment kustomization');
   const environmentId = match[1];
+  const isolated = path.endsWith('/isolated/kustomization.yaml');
+  if (isolated && LANE_CONTRACTS[environmentId]?.isolated_overlay !== path) {
+    fail('isolated overlay is not the registered overlay for ' + environmentId);
+  }
   const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
   let namespace = null;
   let nameSuffix = '';
@@ -138,7 +182,7 @@ export function parseEnvironmentOverlay(path, text) {
       else if (section === 'nameSuffix') nameSuffix = value;
       continue;
     }
-    if (section === 'commonLabels') {
+    if (section === 'commonLabels' || (isolated && section === 'labels')) {
       const label = raw.match(/^\s+([A-Za-z][A-Za-z0-9/._-]*):\s*(.*)$/);
       if (label && label[1] === 'env') envLabel = label[2].trim();
       continue;
@@ -152,7 +196,7 @@ export function parseEnvironmentOverlay(path, text) {
       }
       const field = raw.match(/^\s+([A-Za-z][A-Za-z0-9]*):\s*(.*)$/);
       if (field && current) {
-        if (field[1] === 'name' || field[1] === 'newName' || field[1] === 'newTag') {
+        if (field[1] === 'name' || field[1] === 'newName' || field[1] === 'newTag' || field[1] === 'digest') {
           current[field[1]] = field[2].trim();
         }
       }
@@ -162,6 +206,10 @@ export function parseEnvironmentOverlay(path, text) {
     fail('overlay must declare a namespace');
   }
   if (nameSuffix && !/^-[a-z0-9-]+$/.test(nameSuffix)) fail('overlay nameSuffix is invalid');
+  if (isolated && (namespace !== 'nession-' + environmentId ||
+      nameSuffix !== '-' + environmentId || envLabel !== environmentId)) {
+    fail('isolated overlay requires its dedicated namespace, workload suffix and environment label');
+  }
   const byRole = new Map();
   for (const image of images) {
     const base = String(image.name ?? '');
@@ -174,7 +222,7 @@ export function parseEnvironmentOverlay(path, text) {
     const tag = singleLine(image.newTag, roleName + ' overlay tag');
     if (!TAG.test(tag)) fail(roleName + ' overlay tag is invalid');
     if (!tag.startsWith(roleName + '-')) fail(roleName + ' overlay tag is not role-scoped');
-    byRole.set(roleName, { repository, tag });
+    byRole.set(roleName, { repository, tag, ...declaredDigest(image, roleName) });
   }
   for (const roleName of ROLES) {
     if (!byRole.has(roleName)) fail('overlay is missing the ' + roleName + ' image');
@@ -275,7 +323,7 @@ export function parseMcpOverlay({
         continue;
       }
       const field = raw.match(/^\s+([A-Za-z][A-Za-z0-9]*):\s*(.*)$/);
-      if (field && current && ['name', 'newName', 'newTag'].includes(field[1])) {
+      if (field && current && ['name', 'newName', 'newTag', 'digest'].includes(field[1])) {
         current[field[1]] = field[2].trim();
       }
     }
@@ -291,7 +339,7 @@ export function parseMcpOverlay({
     const tag = singleLine(image.newTag, 'mcp overlay tag');
     if (!TAG.test(tag)) fail('mcp overlay tag is invalid');
     if (!tag.startsWith('mcp-')) fail('mcp overlay tag is not role-scoped');
-    byRole.set('mcp', { repository, tag });
+    byRole.set('mcp', { repository, tag, ...declaredDigest(image, 'mcp') });
   }
   if (!byRole.has('mcp')) fail('MCP overlay is missing the mcp image');
   const deployment = parseDeploymentIdentity(deploymentPath, deploymentText);
@@ -321,7 +369,7 @@ export function parseEnvironmentContract({
 }) {
   const core = parseEnvironmentOverlay(coreOverlayPath, coreOverlayText);
   const contract = laneContract(core.environment_id);
-  if (coreOverlayPath !== contract.core_overlay) {
+  if (coreOverlayPath !== contract.core_overlay && coreOverlayPath !== contract.isolated_overlay) {
     fail('core overlay path is not the registered overlay for ' + core.environment_id);
   }
   if (!Array.isArray(supplementalOverlays)) fail('supplemental overlays must be an array');
@@ -390,6 +438,7 @@ export function parseEnvironmentContract({
 // trusted release workflow). A short-SHA tag is only a naming convention, so it
 // is cross-checked against the full source SHA rather than trusted as proof.
 export function validateProvenance(provenance) {
+  if (provenance?.schema_version === 2) return validateManifest(provenance);
   if (!provenance || typeof provenance !== 'object' || Array.isArray(provenance)) {
     fail('build provenance must be an object');
   }
@@ -483,6 +532,9 @@ export function validateRoleContract(contract, environmentId) {
   if (!Array.isArray(contract.overlays) || contract.overlays.length !== expectedPaths.length) {
     fail('role contract overlays do not match the registered environment paths');
   }
+  if (lane.isolated_overlay && contract.overlays[0] === lane.isolated_overlay) {
+    expectedPaths[0] = lane.isolated_overlay;
+  }
   expectedPaths.forEach((path, index) => {
     if (contract.overlays[index] !== path) {
       fail('role contract overlay path is not the registered path');
@@ -509,6 +561,25 @@ function positiveInt(value, label) {
 export function validateBuildSource(build, sourceSha, provenanceSha256) {
   if (!build || typeof build !== 'object' || Array.isArray(build)) {
     fail('build source must be an object');
+  }
+  if (build.schema_version === 1 && build.kind === 'nession_snapshot_build_source') {
+    if (build.repository !== 'BestNathan/nession' || build.source_sha !== sourceSha ||
+        !SHA.test(sourceSha) || !SHA.test(build.head_sha) || !DIGEST.test(build.build_config_digest) ||
+        build.path !== SNAPSHOT_WORKFLOW || build.event !== 'workflow_dispatch' || build.head_branch !== 'main' ||
+        build.artifact_name !== artifactName(build) || !DIGEST.test(build.artifact_digest) ||
+        !HEX64.test(String(provenanceSha256 ?? ''))) {
+      fail('invalid authenticated snapshot build source identity');
+    }
+    for (const key of ['run_id', 'run_attempt', 'workflow_id', 'artifact_id']) {
+      positiveInt(build[key], 'snapshot build source ' + key);
+    }
+    return {
+      schema_version: 1, kind: build.kind, repository: build.repository, source_sha: build.source_sha,
+      build_config_digest: build.build_config_digest, head_sha: build.head_sha, event: build.event,
+      head_branch: build.head_branch, path: build.path, run_id: build.run_id, run_attempt: build.run_attempt,
+      workflow_id: build.workflow_id, artifact_id: build.artifact_id, artifact_name: build.artifact_name,
+      artifact_digest: build.artifact_digest, provenance_sha256: provenanceSha256,
+    };
   }
   if (build.schema_version !== 1 || build.kind !== 'nession_staging_build_source') {
     fail('unsupported build source schema');
@@ -583,12 +654,22 @@ export function attestDeployment({
       fail('build provenance is missing the ' + roleName + ' image');
     }
     const declared = overlay.images[roleName];
-    if (declared.tag !== binding.images[roleName].tag) {
+    const published = binding.images[roleName];
+    if (declared.tag !== published.tag) {
       fail(roleName + ' deployed tag disagrees with build provenance');
+    }
+    if (binding.schema_version === 2 ? !declared.digest || declared.digest !== published.digests[declared.repository] :
+      declared.digest !== undefined) {
+      fail(roleName + ' overlay digest disagrees with build provenance');
     }
   }
   const build = buildSource === null
     ? null : validateBuildSource(buildSource, binding.source_sha, provenanceSha256);
+  if (binding.schema_version === 2 && (build?.kind !== 'nession_snapshot_build_source' ||
+      build.build_config_digest !== binding.build_config_digest || build.head_sha !== binding.producer.workflow_sha ||
+      build.run_id !== binding.producer.run_id || build.run_attempt !== binding.producer.run_attempt)) {
+    fail('snapshot manifest disagrees with the authenticated producer');
+  }
   if (roleContract && !build) fail('a versioned deployment identity requires trusted build provenance');
   if (!observation || typeof observation !== 'object' || Array.isArray(observation)) {
     fail('cluster observation must be an object');
@@ -630,7 +711,7 @@ export function attestDeployment({
       fail(roleName + ' workload observed generation is stale');
     }
     const declared = overlay.images[roleName];
-    const expectedImage = declared.repository + ':' + declared.tag;
+    const expectedImage = declaredImage(declared);
     if (workload.image !== expectedImage) fail(roleName + ' workload image tag does not match the trusted overlay');
     const observedImageId = String(workload.image_id ?? '').match(/^(\S+)@(sha256:[0-9a-f]{64})$/);
     if (!observedImageId) fail(roleName + ' workload imageID is not an immutable registry digest');
@@ -641,7 +722,9 @@ export function attestDeployment({
     if (!Object.hasOwn(allowed, observedRepository)) {
       fail(roleName + ' workload imageID registry is not part of the trusted provenance');
     }
-    if (allowed[observedRepository] !== observedImageId[2]) {
+    const platforms = binding.images[roleName].platform_digests?.[observedRepository];
+    if (allowed[observedRepository] !== observedImageId[2] &&
+        !Object.values(platforms ?? {}).includes(observedImageId[2])) {
       fail(roleName + ' workload imageID does not match the immutable provenance digest');
     }
     workloads.set(roleName, {
@@ -677,6 +760,7 @@ export function attestDeployment({
     images: roles.map((roleName) => ({
       role: roleName,
       tag: overlay.images[roleName].tag,
+      ...(overlay.images[roleName].digest ? { pinned_digest: overlay.images[roleName].digest } : {}),
       declared_repository: overlay.images[roleName].repository,
       repository: workloads.get(roleName).repository,
       digest: workloads.get(roleName).digest,
@@ -808,6 +892,10 @@ export function validateAttestation(receipt) {
   const build = schemaVersion === 2
     ? validateBuildSource(receipt.build, sourceSha, receipt.build?.provenance_sha256)
     : null;
+  const isolated = roleContract && LANE_CONTRACTS[environmentId]?.isolated_overlay === roleContract.overlays[0];
+  if (isolated && (namespace !== 'nession-' + environmentId || build?.kind !== 'nession_snapshot_build_source')) {
+    fail('isolated attestation requires the dedicated namespace and authenticated snapshot');
+  }
   const observedAt = singleLine(receipt.observed_at, 'attestation observation timestamp');
   if (!Number.isFinite(Date.parse(observedAt))) fail('attestation observation timestamp is not ISO-8601');
   if (!Array.isArray(receipt.images)) fail('attestation images must be an array');
@@ -825,7 +913,16 @@ export function validateAttestation(receipt) {
     if (!TAG.test(tag) || !tag.startsWith(roleName + '-')) fail(roleName + ' attestation tag is invalid');
     const digest = singleLine(image.digest, roleName + ' attestation digest');
     if (!DIGEST.test(digest)) fail(roleName + ' attestation digest is invalid');
-    images.set(roleName, { repository, declared_repository: declaredRepository, tag, digest });
+    const pinned = image.pinned_digest;
+    if (build?.kind === 'nession_snapshot_build_source') {
+      if (declaredRepository !== GHCR || !DIGEST.test(pinned) || tag !== snapshotTag(roleName, build)) {
+        fail(roleName + ' snapshot attestation has invalid pinned image identity');
+      }
+    } else if (pinned !== undefined) {
+      fail(roleName + ' legacy attestation has an unexpected pinned digest');
+    }
+    images.set(roleName, { repository, declared_repository: declaredRepository, tag, digest,
+      ...(pinned ? { pinned_digest: pinned } : {}) });
   }
   for (const roleName of roles) {
     if (!images.has(roleName)) fail('attestation is missing the ' + roleName + ' image');
@@ -851,7 +948,9 @@ export function validateAttestation(receipt) {
     }
     if (workload.ready !== true) fail(roleName + ' workload is not ready');
     const image = images.get(roleName);
-    if (workload.image !== image.declared_repository + ':' + image.tag) {
+    if (workload.image !== declaredImage({
+      repository: image.declared_repository, tag: image.tag, digest: image.pinned_digest,
+    })) {
       fail(roleName + ' workload image disagrees with attestation image');
     }
     if (workload.image_id !== image.repository + '@' + image.digest) {
@@ -1193,6 +1292,29 @@ function selfTest() {
   assert.equal(resolveEnvironment('staging-01', ['staging', 'staging-01']), 'staging-01');
   assert.throws(() => environmentOverlayPath('Staging_01'), /invalid/);
   assert.equal(environmentOverlayPath('staging-01'), 'environments/staging-01/nession/kustomization.yaml');
+  const isolatedPath = 'environments/staging-01/isolated/kustomization.yaml';
+  assert.equal(snapshotEnvironmentOverlayPath('staging-01', 'staging-01'), isolatedPath);
+  assert.equal(snapshotEnvironmentOverlayPath('staging', 'staging-01'), environmentOverlayPath('staging'));
+  assert.throws(() => snapshotEnvironmentOverlayPath('staging-01', ''), /approved isolated staging-01/);
+  assert.throws(() => snapshotEnvironmentOverlayPath('staging-02', 'staging-01'), /registered/);
+  assert.throws(() => snapshotEnvironmentOverlayPath('production', 'staging-01'), /registered/);
+  const isolatedOverlay = overlayFixture({
+    environmentId: 'staging-01', namespace: 'nession-staging-01', suffix: '-staging-01',
+  });
+  const isolatedContract = parseEnvironmentContract({
+    coreOverlayPath: isolatedPath,
+    coreOverlayText: isolatedOverlay.text.replace('commonLabels:\n  env:', 'labels:\n  - pairs:\n      env:'),
+  });
+  assert.equal(isolatedContract.namespace, 'nession-staging-01');
+  assert.equal(isolatedContract.env_label, 'staging-01');
+  assert.deepEqual(validateRoleContract(isolatedContract.role_contract, 'staging-01').overlays, [isolatedPath]);
+  assert.throws(() => validateRoleContract(isolatedContract.role_contract, 'staging'), /registered staging role/);
+  assert.throws(() => parseEnvironmentContract({
+    coreOverlayPath: isolatedPath, coreOverlayText: isolatedOverlay.text.replace('namespace: nession-staging-01', 'namespace: nession'),
+  }), /dedicated namespace/);
+  assert.throws(() => parseEnvironmentContract({
+    coreOverlayPath: 'environments/staging/isolated/kustomization.yaml', coreOverlayText: isolatedOverlay.text,
+  }), /not the registered overlay/);
   assert.throws(() => parseEnvironmentOverlay('environments/staging/other.yaml', overlayFixtureObject.text),
     /not a trusted environment/);
   assert.throws(() => parseEnvironmentOverlay(overlayFixtureObject.path,
@@ -1270,6 +1392,9 @@ function selfTest() {
   assert.equal(fourReceipt.build.provenance_sha256, 'f'.repeat(64));
   const validatedFour = validateAttestation(fourReceipt);
   assert.deepEqual(validatedFour.role_contract.roles, ['agent', 'server', 'ui', 'mcp']);
+  assert.throws(() => validateAttestation({
+    ...fourReceipt, environment_id: 'staging-01', role_contract: isolatedContract.role_contract,
+  }), /requires the dedicated namespace and authenticated snapshot/);
   assert.equal(validatedFour.images.length, 4);
   assert.equal(validatedFour.workloads.length, 4);
   assert.equal(validatedFour.build.artifact_digest, fourReceipt.build.artifact_digest);
@@ -1404,10 +1529,24 @@ function selfTest() {
 }
 
 if (process.argv[1]?.endsWith('deployment-identity-policy.mjs')) {
-  if (process.argv[2] !== 'self-test') {
-    console.error('usage: deployment-identity-policy.mjs self-test');
-    process.exitCode = 2;
-  } else {
+  if (process.argv[2] === 'self-test') {
     selfTest();
+  } else if (process.argv[2] === 'snapshot-overlay-path' && process.argv.length === 5) {
+    try {
+      console.log(snapshotEnvironmentOverlayPath(process.argv[3], process.argv[4]));
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+  } else if (process.argv[2] === 'check-snapshot-overlay' && process.argv.length === 5) {
+    try {
+      parseEnvironmentContract({ coreOverlayPath: process.argv[3], coreOverlayText: readFileSync(process.argv[4], 'utf8') });
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+  } else {
+    console.error('usage: deployment-identity-policy.mjs self-test | snapshot-overlay-path ENV APPROVED_LANE | check-snapshot-overlay OVERLAY FILE');
+    process.exitCode = 2;
   }
 }

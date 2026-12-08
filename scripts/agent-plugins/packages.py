@@ -181,8 +181,9 @@ def validate_standard_mcp(mcp, schema, *, expected_url=PRODUCTION_MCP_URL):
     streamable = schema.get("$defs", {}).get("streamableHttpServer", {})
     require(
         isinstance(streamable, dict)
+        and streamable.get("additionalProperties") is False
         and streamable.get("properties", {}).get("type", {}).get("const") == "streamable-http",
-        "pinned Agent Plugins MCP schema lacks streamable-http definition",
+        "pinned Agent Plugins MCP schema lacks closed streamable-http definition",
     )
     require(
         isinstance(mcp, dict)
@@ -196,11 +197,14 @@ def validate_standard_mcp(mcp, schema, *, expected_url=PRODUCTION_MCP_URL):
         "standard mcp.json must declare exactly one server named nession",
     )
     server = servers["nession"]
+    # The closed Agent Plugins 1.0.0 streamableHttpServer schema allows only
+    # type/url/headers (additionalProperties: false); Codex CLI rejects unknown
+    # keys such as extensions. OAuth/CIMD is discovered via MCP/.well-known.
     require(
         isinstance(server, dict)
-        and set(server) == {"type", "url", "extensions"}
+        and set(server) == {"type", "url"}
         and server["type"] == "streamable-http",
-        "standard mcp.json nession server must use streamable-http with extensions only",
+        "standard mcp.json nession server must declare only streamable-http type and url",
     )
     url = server["url"]
     require(
@@ -211,25 +215,6 @@ def validate_standard_mcp(mcp, schema, *, expected_url=PRODUCTION_MCP_URL):
         and "@" not in url
         and url == expected_url,
         f"standard mcp.json URL must be exact production HTTPS endpoint {expected_url}",
-    )
-    extensions = server["extensions"]
-    require(
-        isinstance(extensions, dict) and set(extensions) == {"com.openai"},
-        "standard mcp.json extensions must declare only com.openai",
-    )
-    openai = extensions["com.openai"]
-    require(
-        isinstance(openai, dict) and set(openai) == {"auth"},
-        "standard mcp.json com.openai extension must declare only auth",
-    )
-    auth = openai["auth"]
-    require(
-        isinstance(auth, dict)
-        and set(auth) == {"type", "client", "baseScopes"}
-        and auth["type"] == "oauth"
-        and auth["client"] == {"mode": "cimd"}
-        and auth["baseScopes"] == [MCP_SCOPE],
-        "standard mcp.json com.openai.auth must declare OAuth CIMD with baseScopes [nession:mcp]",
     )
     encoded = json_bytes(mcp)
     require(not SECRET.search(encoded), "standard mcp.json contains secret material")

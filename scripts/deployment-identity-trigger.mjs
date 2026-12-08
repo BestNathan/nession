@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { readProvenanceArchive } from './ci/snapshot-provenance.mjs';
 
 const REPO = 'BestNathan/nession';
 const DEPLOY_NAME = 'Deploy / Staging GHCR';
@@ -14,6 +15,18 @@ const BUILD_PATH = '.github/workflows/release-staging.yml';
 const BUILD_ARTIFACT = 'nession-build-provenance';
 const SHA = /^[a-f0-9]{40}$/;
 const ARTIFACT_DIGEST = /^sha256:[a-f0-9]{64}$/;
+
+// The retained staging-01 baseline predates the GHCR-only producer (#5027).
+// Its original three-role archive is usable only for manual staging-01
+// observation while the exact artifact remains available.
+const STAGING_01_BASELINE = Object.freeze({
+  source: 'ea22b0385a4cc41786dc5d884959eee48e9b5b00',
+  run: 40482386063,
+  attempt: 1,
+  workflow: 382167538,
+  artifact: 12724515186,
+  digest: 'sha256:dc051f28cdd5178c2ddb22bc8320149484bcd06a73c6105dd58be998d12e176f',
+});
 
 function reject(reason) { throw Error('deployment-identity-trigger: ' + reason); }
 function positive(n) { return Number.isSafeInteger(n) && n > 0; }
@@ -71,7 +84,7 @@ export function verifyReleaseSource(event, nativeJobs, originalRun = null) {
 // #4798: the observed source SHA may be attested by a manually selected
 // release run. Authenticate that source's workflow/jobs/artifact before its
 // provenance bytes are allowed to authorize any image digest.
-export function verifyProvenanceSource({ run, jobs, artifacts, expectedSha }) {
+export function verifyProvenanceSource({ run, jobs, artifacts, expectedSha, environmentId, observationEvent }) {
   if (!SHA.test(String(expectedSha ?? ''))) reject('invalid expected build source SHA');
   if (!run || run.name !== BUILD_NAME ||
       String(run.path ?? '').split('@')[0] !== BUILD_PATH ||
@@ -91,10 +104,16 @@ export function verifyProvenanceSource({ run, jobs, artifacts, expectedSha }) {
   }
   const selected = inventory.filter((job) => job?.run_id === run.id &&
     (job.run_attempt == null || job.run_attempt === run.run_attempt));
-  for (const [name, step] of [
+  const baseline = STAGING_01_BASELINE;
+  const legacy = environmentId === 'staging-01' && observationEvent === 'workflow_dispatch' &&
+    expectedSha === baseline.source && run.id === baseline.run && run.run_attempt === baseline.attempt &&
+    run.workflow_id === baseline.workflow && run.event === 'push';
+  const required = [
     ['merge', /^Create multi-arch hash manifests$/],
-    ['provenance', /^Emit GHCR build provenance$/],
-  ]) {
+    ['provenance', legacy ? /^Emit per-registry build provenance$/ : /^Emit GHCR build provenance$/],
+  ];
+  if (legacy) required.push(['provenance', /^Run actions\/upload-artifact@v4$/]);
+  for (const [name, step] of required) {
     const matches = selected.filter((job) => job.name === name);
     if (matches.length !== 1 || matches[0].status !== 'completed' ||
         matches[0].conclusion !== 'success') {
@@ -116,6 +135,10 @@ export function verifyProvenanceSource({ run, jobs, artifacts, expectedSha }) {
   const artifact = matches[0];
   if (!positive(artifact.id) || !ARTIFACT_DIGEST.test(String(artifact.digest ?? ''))) {
     reject('trusted provenance artifact has no immutable digest');
+  }
+  if (legacy && (artifact.id !== baseline.artifact || artifact.digest !== baseline.digest ||
+      artifact.expired !== false)) {
+    reject('historical staging-01 provenance does not match its pinned archive identity');
   }
   return Object.freeze({
     schema_version: 1,
@@ -210,6 +233,30 @@ export function selfTest() {
     expectedSha:sha}),/no immutable digest/);
   assert.throws(()=>verifyProvenanceSource({run:buildRun,jobs:{total_count:3,jobs:buildJobs.jobs},
     artifacts:buildArtifacts,expectedSha:sha}),/missing, truncated/);
+  const legacyRun = {...buildRun, id:40482386063, workflow_id:382167538,
+    head_sha:'ea22b0385a4cc41786dc5d884959eee48e9b5b00'};
+  const legacyJobs = {total_count:2,jobs:buildJobs.jobs.map(job=>({
+    ...job, run_id:legacyRun.id,
+    steps:job.name==='provenance' ? [
+      {...job.steps[0], name:'Emit per-registry build provenance'},
+      {...job.steps[0], name:'Run actions/upload-artifact@v4'},
+    ] : job.steps,
+  }))};
+  const legacyArtifact = {...buildArtifacts.artifacts[0],id:12724515186,
+    digest:'sha256:dc051f28cdd5178c2ddb22bc8320149484bcd06a73c6105dd58be998d12e176f'};
+  const legacy = {run:legacyRun,jobs:legacyJobs,artifacts:{total_count:1,artifacts:[legacyArtifact]},
+    expectedSha:legacyRun.head_sha, environmentId:'staging-01', observationEvent:'workflow_dispatch'};
+  assert.equal(verifyProvenanceSource(legacy).artifact_id,12724515186);
+  for(const patch of [
+    {environmentId:'staging'}, {observationEvent:'workflow_run'},
+    {run:{...legacyRun,workflow_id:1}}, {run:{...legacyRun,event:'workflow_dispatch'}},
+    {run:{...legacyRun,run_attempt:2}},
+    {artifacts:{total_count:1,artifacts:[{...legacyArtifact,expired:true}]}},
+    {artifacts:{total_count:1,artifacts:[{...legacyArtifact,digest:'sha256:'+'c'.repeat(64)}]}},
+    {artifacts:{total_count:1,artifacts:[{...legacyArtifact,id:4400}]}},
+    {jobs:{total_count:2,jobs:legacyJobs.jobs.map(job=>job.name==='provenance' ?
+      {...job,steps:job.steps.slice(0,1)} : job)}},
+  ]) assert.throws(()=>verifyProvenanceSource({...legacy,...patch}),/deployment-identity-trigger:/);
   console.log('deployment identity: GHCR-only release writer Run/Job/Step negative cases passed');
 }
 
@@ -217,7 +264,7 @@ async function main() {
   const command = process.argv[2];
   if (command === 'self-test') { selfTest(); return; }
   if (command !== 'verify' && command !== 'verify-provenance') {
-    reject('usage: self-test | verify EVENT_JSON | verify-provenance RUN_ID SHA OUT_JSON');
+    reject('usage: self-test | verify EVENT_JSON | verify-provenance RUN_ID SHA OUT_JSON OUT_PROVENANCE');
   }
   const token = process.env.GH_TOKEN || process.env.GITHUB_TOKEN;
   if (!token) reject('GitHub read token unavailable');
@@ -236,7 +283,8 @@ async function main() {
     const runId = Number(process.argv[3]);
     const expectedSha = String(process.argv[4] ?? '');
     const out = process.argv[5];
-    if (!positive(runId) || !SHA.test(expectedSha) || !out) {
+    const provenanceOut = process.argv[6];
+    if (!positive(runId) || !SHA.test(expectedSha) || !out || !provenanceOut) {
       reject('verify-provenance requires RUN_ID SHA OUT_JSON');
     }
     const run = await api('/actions/runs/' + runId);
@@ -245,7 +293,12 @@ async function main() {
       api('/actions/runs/' + runId + '/attempts/' + run.run_attempt + '/jobs?per_page=100'),
       api('/actions/runs/' + runId + '/artifacts?per_page=100'),
     ]);
-    const verified = verifyProvenanceSource({ run, jobs, artifacts, expectedSha });
+    const verified = verifyProvenanceSource({
+      run, jobs, artifacts, expectedSha, environmentId: process.env.ENVIRONMENT,
+      observationEvent: process.env.GITHUB_EVENT_NAME,
+    });
+    const artifact = artifacts.artifacts.find(entry => entry.id === verified.artifact_id);
+    fs.writeFileSync(provenanceOut, readProvenanceArchive(artifact));
     fs.writeFileSync(out, JSON.stringify(verified, null, 2) + '\n');
     console.log('TRUSTED_BUILD_SOURCE_V1 ' + JSON.stringify(verified));
     return;
