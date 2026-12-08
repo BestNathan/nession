@@ -6,7 +6,7 @@ target:
   group: batch
   version: v1
   kind: Job
-  name: nession-slot-storage-(bootstrap|diagnostic|proof)-staging-01-isolated
+  name: nession-slot-(storage-(bootstrap|diagnostic|proof)|reset-56aa19de8484)-staging-01-isolated
 patch: |-
   apiVersion: batch/v1
   kind: Job
