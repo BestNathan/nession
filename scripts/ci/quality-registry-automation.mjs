@@ -7,7 +7,7 @@ import {digest,repositoryGit} from '../../gates/lib/impact.mjs';
 import {classifyPolicyCandidate} from './quality-policy-eligibility.mjs';
 import {appendAutomaticRecord,appendPolicyHealth,loadRegistry,readProtectedRegistry,stagedPolicyOnMain} from './quality-policy-registry.mjs';
 import {inspectBundle} from './quality-plan-bundle.mjs';
-import {prepareRegistryTransition,readPinnedMainQuality,readRegistryPublicationRequest,reviewedPreflight} from './quality-plan-review.mjs';
+import {prepareRegistryTransition,readOwnerStageReview,readPinnedMainQuality,readRegistryPublicationRequest,reviewedPreflight} from './quality-plan-review.mjs';
 import {verifyQualificationWorkloads} from './quality-plan-qualification.mjs';
 import {verifyJobArtifact} from './quality-impact-receipts.mjs';
 import {automaticPreflightWorkflow} from '../evidence/quality-preflight.mjs';
@@ -26,6 +26,7 @@ const api=()=> {
 const git=(root,...args)=>repositoryGit(root,args).toString('utf8').trimEnd();
 const scoped=(read,route)=>{
   const prefix='/repos/'+repo+'/';
+  if (route===prefix.slice(0,-1)) return read('');
   assert.ok(route.startsWith(prefix));
   return read(route.slice(prefix.length));
 };
@@ -123,10 +124,18 @@ async function prepareStage(root,state,event,current,env,read) {
   const manifest=candidate.manifestDigest;
   let approval;
   if (!['receipt-order','strict-input-expansion'].includes(classification)) {
-    const repository=await read('');
-    const reviews=await read('pulls/'+pr.number+'/reviews?per_page=100');
-    assert.ok(reviews.length<100,'unbounded owner review history');
-    approval=exactOwnerReview(reviews,repository.owner,pr.head.sha);
+    const locators=[...String(pr.body??'').matchAll(/^Quality policy exception review: ([1-9][0-9]*)$/gm)];
+    if (locators.length) {
+      assert.equal(locators.length,1,'expected exactly one owner exception review');
+      approval=await readOwnerStageReview(locators[0][1],{control:env.GITHUB_SHA,
+        active:state.active.revision,policy:pr.head.sha,source:pr.head.sha,manifest,registryCommit:state.commit},
+      route=>scoped(read,route));
+    } else {
+      const repository=await read('');
+      const reviews=await read('pulls/'+pr.number+'/reviews?per_page=100');
+      assert.ok(reviews.length<100,'unbounded owner review history');
+      approval=exactOwnerReview(reviews,repository.owner,pr.head.sha);
+    }
   }
   const previous=state.stages.find(item=>item.control===env.GITHUB_SHA && item.policy.revision===pr.head.sha);
   if (previous) {
@@ -251,7 +260,7 @@ async function main([operation,root,bootstrap]) {
     assert.match(review,id);
     const get=route=>scoped(read,route);
     const request=await readRegistryPublicationRequest(review,get);
-    if (!request.publishRegistry) return console.log('null');
+    if (!request) return console.log('null');
     assert.equal(request.control,env.GITHUB_SHA,'owner review is stale');
     assert.equal(git(root,'merge-base',request.policy,env.GITHUB_SHA),request.policy,
       'exception must already be in protected Main history');

@@ -11,8 +11,17 @@ const receiptIf="    if: ${{ !cancelled() && needs.scope.result == 'success' }}\
 const atomicOrder='  atomic-receipts:\n    needs: [scope, gate]\n'+receiptIf;
 const nativeOrder='  atomic-receipts:\n    needs: [scope, gate, native-macos-check]\n'+receiptIf;
 export const expandableGate='gates/checks/rust-format.sh';
+
+const policyRoots = ['gates/checks/','gates/lib/','gates/suites/','scripts/ci/quality-',
+  'scripts/evidence/quality-','.github/actions/','.github/workflows/ci-quality-'];
+const trustFiles = new Set(['gates/run','scripts/ci/pr-qualification.mjs',
+  'scripts/ci/prepare-quality-registry-automation.sh','scripts/ci/publish-quality-registry-update.sh',
+  'scripts/evidence/reader.mjs','scripts/evidence/bindings.mjs',
+  'scripts/staging-convergence-automerge.mjs','.github/workflows/ci-quality.yml',
+  '.github/workflows/release-staging-convergence.yml']);
+
 export function isQualityPolicyFile(file) {
-  return /^(?:gates\/(?:run$|checks\/|lib\/|suites\/)|scripts\/ci\/(?:quality-|prepare-quality-registry|publish-quality-registry)|scripts\/evidence\/quality-|scripts\/staging-convergence-automerge\.mjs$|\.github\/workflows\/(?:ci-quality(?:[.-])|release-staging-convergence\.yml$))/.test(file);
+  return trustFiles.has(file) || policyRoots.some(root=>file.startsWith(root));
 }
 // Audited checker and metadata outside its declarative input list. A change
 // to its command or behavior requires a new owner-authorized classifier.

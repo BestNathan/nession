@@ -283,6 +283,18 @@ export async function readRegistryPublicationRequest(runId,get,readArtifact=read
   return request.publishRegistry===true ? request : null;
 }
 
+export async function readOwnerStageReview(runId,expected,get,readArtifact=readQualityArtifact) {
+  const {record,request,review}=await readOwnerReviewRecord(runId,get,readArtifact);
+  assert.equal(request.operation,'activate','exception review must authorize activation');
+  assert.equal(request.publishRegistry,undefined,'stage review may not write ahead of merge');
+  assert.equal(request.workloadExecution,true,'stage review needs independently verified Gate execution');
+  for (const [key,value] of Object.entries(expected)) assert.equal(request[key],value,'stage review does not bind '+key);
+  const proof=await reviewedPreflight(request,get,readArtifact);
+  assert.deepEqual(record.proof,proof,'stage review receipt differs from protected execution');
+  return {id:review.run,actor:record.ownerId,source:request.source,reviewedAt:review.completedAt,
+    artifact:review.artifact,digest:review.reviewDigest};
+}
+
 async function readOwnerReviewEvidence(runId,expected,get,readArtifact) {
   const request=reviewRequest(expected);
   const {record,review}=await readOwnerReviewRecord(runId,get,readArtifact);

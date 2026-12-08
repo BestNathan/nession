@@ -266,7 +266,11 @@ The initial automatic classes are deliberately small.
   policy bytes are preserved.
 
 A candidate with unclassified changes requires an exact-head repository owner
-approval, plus protected qualification. Baseline drift and incompatible or
+approval, plus protected qualification. If the owner authored the PR,
+use the existing owner review workflow with a Registry-bound workload request
+without `publishRegistry`. Record the successful run in the PR as
+`Quality policy exception review: <run-id>` and re-evaluate the exact head.
+Baseline drift and incompatible or
 weakened obligations require the existing explicit review and policy
 migration. A workflow or validator from the candidate cannot attest its own
 safety. Ordinary application PRs keep the same required contexts.

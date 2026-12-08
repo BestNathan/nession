@@ -48,7 +48,8 @@ test('ordinary application files do not enter Quality policy qualification',()=>
   for (const file of ['crates/nession-agent/src/lib.rs','web/src/App.tsx','docs/README.md']) {
     assert.equal(isQualityPolicyFile(file),false);
   }
-  for (const file of [workflow,expandableGate,'scripts/ci/quality-plan-review.mjs','gates/run']) {
+  for (const file of [workflow,expandableGate,'scripts/ci/quality-plan-review.mjs','gates/run',
+    'scripts/evidence/reader.mjs','scripts/ci/pr-qualification.mjs','.github/actions/example/action.yml']) {
     assert.equal(isQualityPolicyFile(file),true);
   }
 });
