@@ -247,6 +247,92 @@ run, attempt, job and artifact digests. Preserve this output with the
 activation audit. This command diagnoses the health of the merge-based
 activation. Rollback and recovery use their own reviewed transactions.
 
+### Automatic scoped policy updates
+
+The exact-ref registry writer remains the existing Run Store App. Protected
+Main qualifies candidate Git objects with `CI / Quality Policy Preflight`.
+Its isolated Gate jobs use no write credentials. A separate protected job
+authenticates the source, control, workflow identity, attempt, sealed manifest
+and Gate job set before minting a scoped writer token.
+
+The initial automatic classes are deliberately small.
+
+- Receipt scheduling may add `native-macos-check` as an atomic receipt
+  prerequisite while keeping the condition, native enforcement, job contents,
+  permissions and all other producer bytes fixed. The fixed regression
+  assertion may accompany this repair.
+- The audited Rust format Gate may add literal positive inputs to its strict
+  declaration. The checker, capabilities, previous inputs and all other
+  policy bytes are preserved.
+
+A candidate with unclassified changes requires an exact-head repository owner
+approval, plus protected qualification. If the owner authored the PR,
+use the existing owner review workflow with a Registry-bound workload request
+without `publishRegistry`. Record the successful run in the PR as
+`Quality policy exception review: <run-id>` and re-evaluate the exact head.
+Baseline drift and incompatible or
+weakened obligations require the existing explicit review and policy
+migration. A workflow or validator from the candidate cannot attest its own
+safety. Ordinary application PRs keep the same required contexts.
+
+The writer first appends a staged record against the Registry tip. The current
+policy continues to apply to unmerged candidates. The first ordinary Main
+Quality run after the exact two-parent merge can select the staged policy
+only when both parents and the reviewed tree match. Its archived pin freezes
+that choice on retries. Successful ordinary execution finalizes the staged
+transition with its health receipt. Until then the established last-known-good
+value remains available for reviewed rollback. Main movement or a competing
+Registry update invalidates a prepared write. The required check qualifies the
+new head after normal branch synchronization. Health reconciliation also reads
+the exact original Main attempt on later Main activity or the scheduled
+backstop. Neither path stamps old evidence onto a new candidate.
+
+If a staged policy has entered Main but cannot finish ordinary health, the
+owner can dispatch `operation=rollback-staged` with `rollback_registry`,
+`policy_control` and `rollback_candidate` pinned to the observed tip,
+protected Main and exact failed candidate. The rollback appends a record
+and restores the previously active pin. A producer rollback also requires a
+protected source repair restoring its approved objects. Archived attempts
+retain their original pins.
+
+#### Owner enrollment
+
+Until the protected Registry has an enrollment record, automatic writers
+cannot append a routine change. Existing bootstrap, approval, and publication
+controls continue to apply to the live policy. After the implementation merges:
+
+1. Read exact protected Main and the current Registry anchor, tip and active
+   revision. Confirm Main still requires strict, exact-head Quality and
+   Convergence checks and that the two existing Registry rulesets and the
+   existing scoped writer are intact.
+2. Run **CI / Quality Policy Preflight** on Main. Supply the existing
+   `registry_bootstrap`, candidate and exercise source equal to that Main
+   SHA, exercise base equal to the current active Registry policy SHA, and
+   `execute_gates=true`. Take the candidate manifest from the protected
+   artifact. Read the completed first ordinary Main Quality attempt pinned
+   to the current Registry for that same SHA.
+3. The owner dispatches **CI / Quality Policy Registry** on that exact Main
+   with `operation=enroll-automatic`, `policy_control` set to Main,
+   `enroll_manifest` set to the qualified candidate manifest,
+   `enroll_preflight` set to the trusted preflight run, and
+   `quality_run` set to the ordinary Quality run. The writer rechecks
+   both attempts and the Registry predecessor. Main movement requires a new
+   qualification against the new control. Enrollment also verifies the admitted
+   workflow and shared runner Git objects are byte-identical to the active
+   producer. A producer migration requires its own protected review. No new Environment or repository
+   variable is needed.
+4. Read back the enrollment, then observe a fresh ordinary Main run pinned
+   to the new baseline. Routine candidate staging starts after this health
+   record has been published. The initial baseline may include control or
+   verifier changes, so it is never a routine automatic change.
+
+For enrolled exceptions already in protected Main history, the existing
+exact owner review can authorize the scoped publisher directly. The
+pre-enrollment Environment-backed path remains available before enrollment.
+An intentional weakening, changed runner, or an incompatible producer
+migration still needs an explicit policy transition with a verified trust
+boundary. Do not merge one merely to make its policy revision an ancestor.
+
 ### Qualifying against a policy registry
 
 Prepare the bootstrap in a separate bare repository containing the protected
