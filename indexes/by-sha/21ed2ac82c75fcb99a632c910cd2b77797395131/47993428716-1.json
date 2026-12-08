@@ -1,0 +1,8 @@
+{
+  "task_id": "5029-candidate-compile",
+  "source_sha": "21ed2ac82c75fcb99a632c910cd2b77797395131",
+  "run_id": 47993428716,
+  "run_attempt": 1,
+  "record_path": "runs/5029-candidate-compile/47993428716-1/record.json",
+  "source_path": "sources/21ed2ac82c75fcb99a632c910cd2b77797395131/5029-candidate-compile.json"
+}
