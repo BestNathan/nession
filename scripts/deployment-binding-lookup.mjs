@@ -7,7 +7,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
+import { artifactName, buildIdentity, snapshotTag } from './ci/snapshot-provenance.mjs';
+import { declaredImage, environmentOverlayPath, snapshotEnvironmentOverlayPath } from './deployment-identity-policy.mjs';
 import { enrichReceipt, validateStoredRecord } from './deployment-attestation-ingest.mjs';
+import { SHARED_RWX_STAGING_01 } from './development-environment-topology.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
 const ENVIRONMENT = /^[a-z][a-z0-9-]{0,62}$/;
@@ -44,9 +47,7 @@ function bindingOf(chosen) {
   };
 }
 
-// Scheduler view: the newest authenticated attestation for a lane, regardless
-// of which source SHA it carries. The caller compares that SHA to pinned Main.
-export function latestDeploymentBinding({ environmentId, records }) {
+function candidatesForEnvironment(environmentId, records) {
   const environment = String(environmentId ?? '');
   if (!ENVIRONMENT.test(environment)) fail('invalid deployment environment');
   if (!Array.isArray(records)) fail('deployment records must be an array');
@@ -58,72 +59,67 @@ export function latestDeploymentBinding({ environmentId, records }) {
     const path = String(entry.path ?? '');
     if (!RECORD_PATH.test(path)) fail('unsafe deployment record path: ' + path);
     const stored = validateStoredRecord(entry.record);
+    if (stored.record_path !== path) fail('deployment record path disagrees with the trusted store');
     if (stored.item.environment_id !== environment) continue;
     const observedAt = Date.parse(stored.item.observed_at);
     if (!Number.isFinite(observedAt)) fail('deployment record has an invalid observation timestamp');
-    candidates.push({ path, ...stored, observedAt });
+    const overlay = stored.item.role_contract?.overlays[0] ?? environmentOverlayPath(environment);
+    candidates.push({ path, ...stored, observedAt, overlay });
   }
-  if (candidates.length === 0) {
-    fail('no deployment attestation exists for environment ' + environment);
-  }
+  return candidates;
+}
+
+function newestDeploymentCandidate(environment, candidates) {
+  if (!candidates.length) fail('no deployment attestation exists for environment ' + environment);
   const newest = Math.max(...candidates.map((candidate) => candidate.observedAt));
   const top = candidates.filter((candidate) => candidate.observedAt === newest);
   if (new Set(top.map((candidate) => candidate.execution_id)).size !== 1) {
     fail('ambiguous deployment attestation at the newest observation timestamp');
   }
-  return bindingOf(top[0]);
+  return top[0];
 }
 
-export function selectDeploymentBinding({ environmentId, sourceSha, records }) {
-  const environment = String(environmentId ?? '');
-  if (!ENVIRONMENT.test(environment)) fail('invalid deployment environment');
+function exactDeploymentCandidate(environment, sourceSha, candidates) {
   if (!SHA.test(String(sourceSha ?? ''))) fail('source SHA must be a 40-character hex SHA');
-  if (!Array.isArray(records)) fail('deployment records must be an array');
-
-  const candidates = [];
-  for (const entry of records) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
-      fail('deployment record entry must be an object');
-    }
-    const path = String(entry.path ?? '');
-    if (!RECORD_PATH.test(path)) fail('unsafe deployment record path: ' + path);
-    const { item, source, execution_id } = validateStoredRecord(entry.record);
-    if (item.environment_id !== environment) continue;
-    const observedAt = Date.parse(item.observed_at);
-    if (!Number.isFinite(observedAt)) fail('deployment record has an invalid observation timestamp');
-    candidates.push({ path, item, source, execution_id, observedAt });
-  }
-  if (candidates.length === 0) {
-    fail('no deployment attestation exists for environment ' + environment);
-  }
-  const exact = candidates.filter((candidate) => candidate.item.source_sha === sourceSha);
-  if (exact.length === 0) {
-    const deployed = [...new Set(candidates.map((candidate) => candidate.item.source_sha))];
+  if (!candidates.length) fail('no deployment attestation exists for environment ' + environment);
+  const exact = candidates.filter(candidate => candidate.item.source_sha === sourceSha);
+  if (!exact.length) {
+    const deployed = [...new Set(candidates.map(candidate => candidate.item.source_sha))];
     fail('deployment attestation for environment ' + environment +
       ' does not match the requested source SHA (deployed: ' + deployed.join(', ') + ')');
   }
-  const newest = Math.max(...exact.map((candidate) => candidate.observedAt));
-  const top = exact.filter((candidate) => candidate.observedAt === newest);
-  if (new Set(top.map((candidate) => candidate.execution_id)).size !== 1) {
-    fail('ambiguous deployment attestation at the newest observation timestamp');
+  if (new Set(exact.map(candidate => candidate.overlay)).size !== 1) {
+    fail('ambiguous deployment topology for the requested environment and source SHA');
   }
-  return bindingOf(top[0]);
+  return newestDeploymentCandidate(environment, exact);
 }
 
-// A newly dispatched deployed Case is a NEW observation of the lane, not a
-// replay of history: the requested SHA must still be the lane's newest
-// authenticated deployment. A historical receipt stays valid evidence for an
-// already-executed Case, but must not authorize a fresh observation after the
-// lane redeployed (#2323 SC-04 review).
+// The Staging scheduler reads desired state from the legacy overlay.
+export function latestDeploymentBinding({ environmentId, records }) {
+  const candidates = candidatesForEnvironment(environmentId, records);
+  const overlay = environmentOverlayPath(environmentId);
+  return bindingOf(newestDeploymentCandidate(environmentId,
+    candidates.filter(candidate => candidate.overlay === overlay)));
+}
+
+export function selectDeploymentBinding({ environmentId, sourceSha, records }) {
+  const candidates = candidatesForEnvironment(environmentId, records);
+  return bindingOf(exactDeploymentCandidate(environmentId, sourceSha, candidates));
+}
+
+// A newly dispatched deployed Case observes the selected overlay's current
+// authenticated source. Legacy readbacks do not supersede the isolated lane.
 export function selectFreshDeploymentBinding({ environmentId, sourceSha, records }) {
-  const binding = selectDeploymentBinding({ environmentId, sourceSha, records });
-  const latest = latestDeploymentBinding({ environmentId, records });
-  if (latest.source_sha !== binding.source_sha) {
+  const candidates = candidatesForEnvironment(environmentId, records);
+  const selected = exactDeploymentCandidate(environmentId, sourceSha, candidates);
+  const latest = newestDeploymentCandidate(environmentId,
+    candidates.filter(candidate => candidate.overlay === selected.overlay));
+  if (latest.item.source_sha !== sourceSha) {
     fail('deployment attestation for environment ' + environmentId +
-      ' is stale: lane latest is ' + latest.source_sha +
+      ' is stale: lane latest is ' + latest.item.source_sha +
       ', requested ' + sourceSha);
   }
-  return binding;
+  return bindingOf(selected);
 }
 
 const RECEIPT = {
@@ -256,6 +252,41 @@ function storedFourRoleRecord({ runId = 300, sourceSha = 'a'.repeat(40) } = {}) 
   });
 }
 
+function storedIsolatedRecord({ runId, sourceSha, observedAt }) {
+  const base = structuredClone(RECEIPT);
+  const config = buildIdentity(sourceSha, '96', '14');
+  base.schema_version = 2;
+  base.source_sha = sourceSha;
+  base.observed_at = observedAt;
+  base.namespace = SHARED_RWX_STAGING_01.namespace;
+  base.role_contract = {
+    schema_version: 1, roles: base.images.map(image => image.role),
+    overlays: [snapshotEnvironmentOverlayPath('staging-01', 'staging-01')],
+  };
+  base.build = {
+    schema_version: 1, kind: 'nession_snapshot_build_source', repository: 'BestNathan/nession',
+    source_sha: sourceSha, build_config_digest: config.build_config_digest,
+    run_id: 900, run_attempt: 1, workflow_id: 9, event: 'workflow_dispatch',
+    head_branch: 'main', head_sha: 'c'.repeat(40), path: '.github/workflows/release-snapshot.yml',
+    artifact_id: 901, artifact_name: artifactName(config), artifact_digest: 'sha256:' + 'e'.repeat(64),
+    provenance_sha256: 'f'.repeat(64),
+  };
+  for (const [index, image] of base.images.entries()) {
+    image.tag = snapshotTag(image.role, config);
+    image.pinned_digest = image.digest;
+    const workload = base.workloads[index];
+    workload.name += SHARED_RWX_STAGING_01.name_suffix;
+    workload.namespace = base.namespace;
+    workload.image = declaredImage({ repository: image.repository, tag: image.tag, digest: image.pinned_digest });
+  }
+  return enrichReceipt(base, {
+    source: { repository: 'BestNathan/nession', run_id: runId, run_attempt: 1, workflow_id: 42,
+      event: 'workflow_dispatch', head_sha: 'c'.repeat(40), head_branch: 'main' },
+    workflowUrl: 'https://github.com/BestNathan/nession/actions/runs/' + runId,
+    recordPath: 'runs/2026-10-25/' + runId + '-1/deployment/staging-01.json',
+  });
+}
+
 function selfTest() {
   const path100 = 'runs/2026-10-25/100-1/deployment/staging-01.json';
   const path101 = 'runs/2026-10-25/101-1/deployment/staging-01.json';
@@ -376,6 +407,27 @@ function selfTest() {
     environmentId: 'staging-01',
     records: [{ path: path100, record: storedRecord() }, { path: path101, record: storedRecord({ runId: 101 }) }],
   }), /ambiguous deployment attestation/);
+
+  const isolatedPath = 'runs/2026-10-25/555-1/deployment/staging-01.json';
+  const isolatedSha = 'e'.repeat(40);
+  const isolated = { path: isolatedPath, record: storedIsolatedRecord({
+    runId: 555, sourceSha: isolatedSha, observedAt: '2026-10-25T04:00:00Z',
+  }) };
+  const legacy = { path: path100, record: storedRecord() };
+  const records = [legacy, isolated];
+  assert.equal(latestDeploymentBinding({ environmentId: 'staging-01', records }).attestation_path, path100);
+  assert.equal(selectFreshDeploymentBinding({ environmentId: 'staging-01', records,
+    sourceSha: isolatedSha }).attestation_path, isolatedPath);
+  assert.equal(selectFreshDeploymentBinding({ environmentId: 'staging-01', records,
+    sourceSha: legacy.record.source_sha }).attestation_path, path100);
+  const newerLegacy = { path: path101, record: storedRecord({
+    runId: 101, observedAt: '2026-10-25T05:00:00Z',
+  }) };
+  assert.equal(selectFreshDeploymentBinding({ environmentId: 'staging-01', sourceSha: isolatedSha,
+    records: [...records, newerLegacy] }).attestation_path, isolatedPath);
+  const matchingBoth = { path: path101, record: storedRecord({ runId: 101, sourceSha: isolatedSha }) };
+  assert.throws(() => selectFreshDeploymentBinding({ environmentId: 'staging-01', sourceSha: isolatedSha,
+    records: [isolated, matchingBoth] }), /ambiguous deployment topology/);
 
   console.log('deployment binding lookup: environment/SHA selection, latest and ambiguity fixtures passed');
 }

@@ -153,6 +153,10 @@ authenticates the downloaded archive bytes before reading the role
 digests. Expiration or a mismatch leaves observation Pending. Shared
 staging still requires its current four-role GHCR provenance.
 
+## Issue-owned development storage (#5028)
+
+The [shared PVC and directory-isolation contract](development-environment-storage.md) owns the target development-pool storage topology and supersedes the initial isolated-namespace bootstrap proposal. The Phase 1 lane description below records the bootstrap implementation; activating the revised topology requires the trusted writer and observer to agree on the registered target and verified storage boundaries.
+
 ## SHA-addressed snapshots (#5027)
 
 `Release / Snapshot Artifacts` is an owner-authorized dispatch on protected
@@ -182,8 +186,11 @@ role to `repository:tag@digest`, and reports the written GitOps revision.
 Feature SHA deployments require an exclusively coordinated and separately
 reviewed staging-01 lane with isolated credentials, storage and network.
 The writer additionally checks the isolated namespace and the owner
-enablement variable `NESSION_SNAPSHOT_ISOLATED_LANE`. Approval of a build
-request grants no rollout authority.
+enablement variable `NESSION_SNAPSHOT_ISOLATED_LANE`. An approved staging-01
+snapshot targets `environments/staging-01/isolated/kustomization.yaml` in
+`nession-staging-01`. The existing `environments/staging-01/nession` overlay
+continues serving its legacy routes in `nession`. Approval of a build request
+grants no rollout authority.
 
 Use the writer's exact revision with `Deploy / Identity`. The observer
 reads the GitOps snapshot artifact ID, authenticates the build manifest,
