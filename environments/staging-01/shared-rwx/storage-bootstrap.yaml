@@ -1,0 +1,107 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+  name: nession-slot-storage-bootstrap
+spec:
+  activeDeadlineSeconds: 240
+  backoffLimit: 0
+  template:
+    metadata:
+      annotations:
+        nession.dev/storage-claim-uid: 1db5c367-f619-4795-b7d8-70230c39c4f7
+        nession.dev/storage-volume-uid: 5bb28700-da22-4469-90d7-e304acd2e09e
+    spec:
+      restartPolicy: Never
+      serviceAccountName: nession-slot
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: observe-storage
+          image: ghcr.io/bestnathan/nession:ui-ea22b03@sha256:695be766af3ac7bdedc9c3999cf2acb450bf63b3f84ba6400148002cbf52867f
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          env:
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: JOB_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['batch.kubernetes.io/job-name']
+            - name: JOB_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['batch.kubernetes.io/controller-uid']
+            - name: CLAIM_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['nession.dev/storage-claim-uid']
+            - name: VOLUME_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['nession.dev/storage-volume-uid']
+          command:
+            - /bin/sh
+            - -ec
+            - |
+              report_mount() {
+                mount_point=$1
+                relative_root=$2
+                test -d "$mount_point" && test ! -L "$mount_point" || return 1
+                first_entry=$(find "$mount_point" -mindepth 1 -maxdepth 1 -print -quit) || return 1
+                test -z "$first_entry" || return 1
+                inode=$(stat -c %i "$mount_point") || return 1
+                awk -v point="$mount_point" -v root="$relative_root" -v inode="$inode" '
+                  $5 == point {
+                    for (i = 7; i <= NF && $i != "-"; i++) {}
+                    if (i + 2 > NF || ($(i+1) != "nfs" && $(i+1) != "nfs4")) bad = 1
+                    if ($4 != root && $4 != "/mnt/share/k8s" root) bad = 1
+                    if ($6 !~ /(^|,)ro(,|$)/) bad = 1
+                    matches++
+                    type = $(i+1)
+                    mount_root = $4
+                  }
+                  END {
+                    if (bad || matches != 1) exit 1
+                    printf "{\"root\":\"%s\",\"mount_point\":\"%s\",\"fs_type\":\"%s\",\"access\":\"ro\",\"inode\":\"%s\",\"empty\":true}", mount_root, point, type, inode
+                  }
+                ' /proc/self/mountinfo
+              }
+              server=$(report_mount /verify/server-data /nession-issue-environments/staging-01/server-data)
+              claude=$(report_mount /verify/claude-home /nession-issue-environments/staging-01/claude-home)
+              printf 'NESSION_STORAGE_BOOTSTRAP_V1 {"slot":"staging-01","namespace":"%s","job":"%s","job_uid":"%s","pod":"%s","pod_uid":"%s","claim":"nession-server-data-staging","claim_uid":"%s","volume":"nession-nfs-staging-server","volume_uid":"%s","server_data":%s,"claude_home":%s}\n' \
+                "$NAMESPACE" "$JOB_NAME" "$JOB_UID" "$POD_NAME" "$POD_UID" "$CLAIM_UID" "$VOLUME_UID" "$server" "$claude"
+          volumeMounts:
+            - name: shared-storage
+              mountPath: /verify/server-data
+              subPath: nession-issue-environments/staging-01/server-data
+              readOnly: true
+            - name: shared-storage
+              mountPath: /verify/claude-home
+              subPath: nession-issue-environments/staging-01/claude-home
+              readOnly: true
+      volumes:
+        # The kubelet can create missing subPaths. The process gets read-only mounts.
+        - name: shared-storage
+          persistentVolumeClaim:
+            claimName: nession-server-data-staging
