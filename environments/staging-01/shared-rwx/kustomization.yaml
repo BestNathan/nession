@@ -16,7 +16,6 @@ resources:
 - storage-bootstrap.yaml
 - storage-mount-diagnostic.yaml
 - storage-mount-proof.yaml
-- bootstrap-reset-56aa19de8484.yaml
 
 # Reuse the running legacy lane's source as the bootstrap baseline.
 images:
