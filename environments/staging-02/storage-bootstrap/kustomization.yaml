@@ -5,4 +5,3 @@ namespace: nession
 resources:
   - access.yaml
   - network.yaml
-  - storage-bootstrap.yaml
