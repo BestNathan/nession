@@ -4,6 +4,10 @@
     {
       "environment_id": "staging-01",
       "state": "free"
+    },
+    {
+      "environment_id": "staging-02",
+      "state": "free"
     }
   ]
 }
