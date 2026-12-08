@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {digest,repositoryGit} from '../../gates/lib/impact.mjs';
-import {classifyPolicyCandidate} from './quality-policy-eligibility.mjs';
+import {automaticPolicyClasses,classifyPolicyCandidate} from './quality-policy-eligibility.mjs';
 import {appendAutomaticRecord,appendPolicyHealth,loadRegistry,readProtectedRegistry,stagedPolicyOnMain} from './quality-policy-registry.mjs';
 import {producerFiles} from './quality-impact.mjs';
 import {inspectBundle} from './quality-plan-bundle.mjs';
@@ -124,7 +124,7 @@ async function prepareStage(root,state,event,current,env,read) {
   }
   const manifest=candidate.manifestDigest;
   let approval;
-  if (!['receipt-order','strict-input-expansion'].includes(classification)) {
+  if (!automaticPolicyClasses.includes(classification)) {
     const locators=[...String(pr.body??'').matchAll(/^Quality policy exception review: ([1-9][0-9]*)$/gm)];
     if (locators.length) {
       assert.equal(locators.length,1,'expected exactly one owner exception review');
