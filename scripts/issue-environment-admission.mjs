@@ -1,6 +1,6 @@
 // The protected merge caller supplies the current GitHub PR and an object-only
 // source checkout. This policy never executes code from the PR tree.
-import { ISSUE_ALLOCATION_ID, ISSUE_ENVIRONMENT_ID } from './issue-environment-lifecycle.mjs';
+import { ISSUE_ALLOCATION_ID, ISSUE_ENVIRONMENT_ID, isIssueDeploymentTopology } from './issue-environment-contract.mjs';
 import { changedPaths, repositoryGit } from '../gates/lib/impact.mjs';
 import { selectQualityFamilies } from './ci/quality-scope.mjs';
 import {
@@ -85,11 +85,11 @@ function verifiedDeployment(candidate, { repository, issueNumber, headSha, targe
     const { record, record_path, run, ownership, observation } = candidate;
     const { item, source, execution_id } = validateStoredRecord(record);
     const identity = sourceRunIdentity({ workflow_run: run }, repository);
-    if (item.schema_version !== 2 || item.build?.kind !== 'nession_snapshot_build_source' ||
+    if (!isIssueDeploymentTopology(item) ||
         item.build.repository !== repository || item.source_sha !== headSha || source.repository !== repository ||
         source.run_environment !== item.environment_id || !matchingFields(source, identity) ||
         record_path !== record.provenance.record_path || !isIssueAssignment(ownership) ||
-        item.namespace !== 'nession-' + item.environment_id || !matchesDesiredSnapshot(ownership, item) ||
+        !matchesDesiredSnapshot(ownership, item) ||
         (targetAssignment && !matchingFields(ownership, targetAssignment))) return null;
 
     const deployment = {

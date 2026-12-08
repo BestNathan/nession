@@ -1,5 +1,5 @@
 name: Release / Snapshot Artifacts
-run-name: Snapshot ${{ inputs.source_sha }}${{ inputs.source_comment_id && format(' issue-comment:{0}', inputs.source_comment_id) || '' }}
+run-name: Snapshot ${{ inputs.source_sha }}${{ inputs.source_comment_id && format(' issue-comment:{0}', inputs.source_comment_id) || inputs.source_publisher && format(' issue-publisher:{0}', inputs.source_publisher) || '' }}
 
 on:
   workflow_dispatch:
@@ -16,6 +16,9 @@ on:
         description: Original owner comment for trusted environment dispatch
         required: false
         type: string
+      source_publisher:
+        description: Trusted Publisher Run and PR for an authorized Developer
+        type: string
 
 permissions: {}
 
@@ -30,9 +33,11 @@ jobs:
     if: >-
       github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' &&
       ((github.actor_id == '26139217' && github.triggering_actor == 'BestNathan' &&
-        inputs.source_comment_id == '' && inputs.issue_number == '') ||
+        inputs.source_comment_id == '' && inputs.source_publisher == '' && inputs.issue_number == '') ||
        (github.actor == 'github-actions[bot]' && github.triggering_actor == 'github-actions[bot]' &&
-        github.run_attempt == 1 && inputs.source_comment_id != '' && inputs.issue_number != '' &&
+        github.run_attempt == 1 && inputs.issue_number != '' &&
+        ((inputs.source_comment_id != '' && inputs.source_publisher == '') ||
+         (inputs.source_comment_id == '' && inputs.source_publisher != '')) &&
         vars.NESSION_ISSUE_ENVIRONMENT_POOL == 'enabled'))
     runs-on: ubuntu-24.04
     timeout-minutes: 12
@@ -41,6 +46,7 @@ jobs:
       actions: read
       packages: read
       issues: read
+      pull-requests: read
     outputs:
       source_sha: ${{ steps.identity.outputs.source_sha }}
       build_time: ${{ steps.identity.outputs.build_time }}
@@ -57,19 +63,21 @@ jobs:
           node-version: '24'
       - run: sudo apt-get update && sudo apt-get install -y skopeo
       - name: Authenticate Issue snapshot request
-        if: inputs.source_comment_id != ''
+        if: inputs.source_comment_id != '' || inputs.source_publisher != ''
         env:
           GH_TOKEN: ${{ github.token }}
           NESSION_ISSUE_ENVIRONMENT_POOL: ${{ vars.NESSION_ISSUE_ENVIRONMENT_POOL }}
           ISSUE_NUMBER: ${{ inputs.issue_number }}
           SOURCE_COMMENT_ID: ${{ inputs.source_comment_id }}
+          ISSUE_ENV_PUBLISHER: ${{ inputs.source_publisher }}
+          ISSUE_ENV_DEVELOPER_GRANT: ${{ vars.NESSION_ISSUE_ENVIRONMENT_DEVELOPER_GRANT }}
           ISSUE_ENV_SOURCE_SHA: ${{ inputs.source_sha }}
         run: node scripts/issue-environment-snapshot.mjs authorize
       - name: Resolve source and check for an authenticated snapshot
         id: identity
         env:
           GH_TOKEN: ${{ github.token }}
-          SNAPSHOT_ISSUE_SOURCE: ${{ inputs.source_comment_id != '' && 'authorized' || '' }}
+          SNAPSHOT_ISSUE_SOURCE: ${{ (inputs.source_comment_id != '' || inputs.source_publisher != '') && 'authorized' || '' }}
           SOURCE_SHA: ${{ inputs.source_sha }}
           TERMINAL_COLS: ${{ vars.NESSION_TERMINAL_COLS || '96' }}
           TERMINAL_FONT: ${{ vars.NESSION_TERMINAL_WEB_FONT_SIZE || '14' }}

@@ -7,6 +7,8 @@ export const SHARED_RWX_STAGING_01 = Object.freeze({
   env_label: 'staging-01-isolated',
   argo_app: 'nession-staging-01-shared-rwx',
   claim: 'nession-server-data-staging',
+  claim_uid: '1db5c367-f619-4795-b7d8-70230c39c4f7',
+  volume_name: 'nession-nfs-staging-server',
   subpaths: Object.freeze({
     server_data: 'nession-issue-environments/staging-01/server-data',
     claude_home: 'nession-issue-environments/staging-01/claude-home',

@@ -1,6 +1,6 @@
 name: Deploy / Issue Environment
 run-name: >-
-  ${{ inputs.source_comment_id && format('Comment Issue Environment #{0} comment:{1}', inputs.issue_number, inputs.source_comment_id) || 'Reconcile Issue Environments' }}
+  ${{ inputs.source_comment_id && format('Comment Issue Environment #{0} comment:{1}', inputs.issue_number, inputs.source_comment_id) || inputs.source_publisher && format('Publisher Issue Environment #{0}', inputs.issue_number) || 'Reconcile Issue Environments' }}
 
 on:
   workflow_dispatch:
@@ -14,6 +14,9 @@ on:
         type: string
       source_comment_id:
         description: Original Issue comment ID
+        type: string
+      source_publisher:
+        description: Original trusted Publisher Run and PR numbers, separated by a colon
         type: string
       source_sha:
         description: Exact deploy source SHA
@@ -39,6 +42,8 @@ env:
   SNAPSHOT_ISOLATED_LANE: ${{ vars.NESSION_SNAPSHOT_ISOLATED_LANE }}
   ISSUE_NUMBER: ${{ inputs.issue_number }}
   SOURCE_COMMENT_ID: ${{ inputs.source_comment_id }}
+  ISSUE_ENV_PUBLISHER: ${{ inputs.source_publisher }}
+  ISSUE_ENV_DEVELOPER_GRANT: ${{ vars.NESSION_ISSUE_ENVIRONMENT_DEVELOPER_GRANT }}
   ISSUE_ENV_ACTION: ${{ inputs.action }}
   ISSUE_ENV_SOURCE_SHA: ${{ inputs.source_sha }}
   ISSUE_ENV_RELEASE_ID: ${{ inputs.allocation_id }}
@@ -51,9 +56,12 @@ jobs:
       (github.event_name == 'issues' || github.event_name == 'schedule' ||
        (github.actor_id == '26139217' && github.triggering_actor == 'BestNathan' &&
         inputs.action == 'reconcile' && inputs.issue_number == '' && inputs.source_comment_id == '' &&
-        inputs.source_sha == '' && inputs.allocation_id == '') ||
+        inputs.source_publisher == '' && inputs.source_sha == '' && inputs.allocation_id == '') ||
+       (github.actor_id == '26139217' && github.triggering_actor == 'BestNathan' && github.run_attempt == 1 &&
+        inputs.action == 'deploy' && inputs.issue_number != '' && inputs.source_comment_id == '' &&
+        inputs.source_publisher != '' && inputs.source_sha != '' && inputs.allocation_id == '') ||
        (github.actor == 'github-actions[bot]' && github.triggering_actor == 'github-actions[bot]' &&
-        github.run_attempt == 1 && inputs.issue_number != '' && inputs.source_comment_id != '' &&
+        github.run_attempt == 1 && inputs.issue_number != '' && inputs.source_comment_id != '' && inputs.source_publisher == '' &&
         contains(fromJSON('["acquire","status","release","deploy"]'), inputs.action)))
     runs-on: ubuntu-24.04
     timeout-minutes: 8
@@ -64,6 +72,7 @@ jobs:
       actions: read
       contents: write
       issues: write
+      pull-requests: read
     outputs:
       allocation: ${{ steps.write.outputs.allocation }}
     steps:
@@ -74,6 +83,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
+      - name: Check Kustomize for GitOps changes
+        if: inputs.action != 'status'
+        run: kustomize version
       - name: Verify current Issue and record the GitOps intent
         id: write
         env:
@@ -84,7 +96,8 @@ jobs:
           if [[ "$TRIGGER" != workflow_dispatch || "$ISSUE_ENV_ACTION" == reconcile ]]; then operation=reconcile; fi
           bash scripts/gitops-commit.sh --issue-environment "$operation" "$RUNNER_TEMP/transaction.json"
           if [[ "$ISSUE_ENV_ACTION" == deploy && "$operation" == request ]]; then
-            jq -r 'select(.result == "REQUESTED" or .result == "EXISTING_INTENT") | "allocation=\(.slot.allocation_id)"'               "$RUNNER_TEMP/transaction.json" >> "$GITHUB_OUTPUT"
+            jq -r 'select(.result == "REQUESTED" or .result == "EXISTING_INTENT") | "allocation=\(.slot.allocation_id)"' \
+              "$RUNNER_TEMP/transaction.json" >> "$GITHUB_OUTPUT"
           fi
       - name: Report allocation or desired state
         if: inputs.issue_number != ''
@@ -102,6 +115,7 @@ jobs:
       actions: write
       issues: read
       packages: read
+      pull-requests: read
     outputs:
       manifest: ${{ steps.ensure.outputs.manifest_id }}
     steps:
@@ -134,6 +148,7 @@ jobs:
       actions: read
       issues: write
       packages: read
+      pull-requests: read
     outputs:
       revision: ${{ steps.apply.outputs.gitops_revision }}
       environment: ${{ steps.apply.outputs.environment }}
@@ -156,7 +171,8 @@ jobs:
         run: |
           node scripts/issue-environment-snapshot.mjs stage "$RUNNER_TEMP/snapshot" "$MANIFEST_ID"
           bash scripts/gitops-commit.sh --issue-environment apply "$RUNNER_TEMP/transaction.json" "$RUNNER_TEMP/snapshot"
-          jq -r '["gitops_revision=" + .gitops_revision, "environment=" + .slot.environment_id, "allocation=" + .slot.allocation_id][]'             "$RUNNER_TEMP/transaction.json" >> "$GITHUB_OUTPUT"
+          jq -r '["gitops_revision=" + .gitops_revision, "environment=" + .slot.environment_id, "allocation=" + .slot.allocation_id][]' \
+            "$RUNNER_TEMP/transaction.json" >> "$GITHUB_OUTPUT"
       - name: Report applied desired state
         env:
           GH_TOKEN: ${{ github.token }}
@@ -171,6 +187,7 @@ jobs:
       contents: read
       issues: read
       actions: write
+      pull-requests: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -192,7 +209,7 @@ jobs:
       github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' &&
       github.event_name == 'workflow_dispatch' && github.actor_id == '26139217' &&
       github.triggering_actor == 'BestNathan' && inputs.action == 'admission' &&
-      inputs.issue_number == '' && inputs.source_comment_id == '' &&
+      inputs.issue_number == '' && inputs.source_comment_id == '' && inputs.source_publisher == '' &&
       inputs.source_sha == '' && inputs.allocation_id == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 8

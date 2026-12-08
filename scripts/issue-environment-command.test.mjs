@@ -83,3 +83,22 @@ test('trusted downstream dispatch uses the API receipt Run ID and reauthenticate
     { path: '.github/workflows/deploy-manual.yml' }])
     await assert.rejects(readIssueWorkflowRun(workflow, 117, async () => ({ ...run, ...override })), /untrusted/);
 });
+
+test('a Publisher request cannot borrow a comment or pass release authorization', async () => {
+  const { sourceInputs, verifyIssueEnvironmentSource } = await import('./issue-environment-source.mjs');
+  const source = {
+    GITHUB_REPOSITORY: repository, GITHUB_REF: 'refs/heads/main',
+    NESSION_ISSUE_ENVIRONMENT_POOL: 'enabled', ISSUE_NUMBER: '5028', ISSUE_ENV_PUBLISHER: '117:5127',
+    ISSUE_ENV_SOURCE_SHA: sha,
+  };
+  assert.deepEqual(sourceInputs({ issue_number: 5028, source_publisher: '117:5127' }),
+    { issue_number: '5028', source_publisher: '117:5127' });
+  assert.deepEqual(sourceInputs({ issue_number: 5028, comment_id: 55 }),
+    { issue_number: '5028', source_comment_id: '55' });
+  await assert.rejects(verifyIssueEnvironmentSource('deploy', { ...source, SOURCE_COMMENT_ID: '55' }),
+    /untrusted Issue Developer/);
+  await assert.rejects(verifyIssueEnvironmentSource('release', { ...source, ISSUE_ENV_RELEASE_ID: allocation }),
+    /untrusted Issue Developer/);
+  await assert.rejects(verifyIssueEnvironmentSource('deploy', { ...source, ISSUE_ENV_PUBLISHER: '117' }),
+    /untrusted Issue Developer/);
+});

@@ -78,10 +78,9 @@ export async function dispatchIssueWorkflow(workflow, inputs, request = issueEnv
   return positiveId(receipt?.workflow_run_id);
 }
 
-export async function readIssueWorkflowRun(workflow, id, read = issueEnvironmentGitHub) {
+export function requireIssueWorkflowRun(workflow, id, run) {
   const number = positiveId(id);
   if (!DISPATCH_WORKFLOWS.has(workflow)) throw new Error('unregistered Issue environment workflow');
-  const run = await read(API + '/actions/runs/' + number);
   if (run?.id !== number || run?.repository?.full_name !== ISSUE_ENVIRONMENT_REPO ||
       run.head_repository?.full_name !== ISSUE_ENVIRONMENT_REPO || run.head_branch !== 'main' ||
       run.event !== 'workflow_dispatch' || run.run_attempt !== 1 ||
@@ -92,13 +91,13 @@ export async function readIssueWorkflowRun(workflow, id, read = issueEnvironment
   return run;
 }
 
+export async function readIssueWorkflowRun(workflow, id, read = issueEnvironmentGitHub) {
+  const number = positiveId(id);
+  return requireIssueWorkflowRun(workflow, number, await read(API + '/actions/runs/' + number));
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  if (process.argv[2] === 'verify-deploy') {
-    await verifyIssueEnvironmentCommand({
-      issue_number: process.env.ISSUE_NUMBER, source_comment_id: process.env.SOURCE_COMMENT_ID,
-      action: 'deploy', source_sha: process.env.ISSUE_ENV_SOURCE_SHA,
-    });
-  } else if (process.argv[2] === 'read-identity') {
+  if (process.argv[2] === 'read-identity') {
     const run = await readIssueWorkflowRun('deploy-identity.yml', process.argv[3]);
     if (run.status !== 'completed' || run.conclusion !== 'success') throw new Error('Identity not completed successfully');
     console.log(JSON.stringify(run));

@@ -10,7 +10,9 @@ import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { attestFromObservations } from './deployment-identity-collect.mjs';
-import { issueDeploymentEvidence, issueDeploymentOwnership } from './issue-environment-contract.mjs';
+import {
+  issueDeploymentEvidence, issueDeploymentOwnership, verifyIssueStorageClaim, verifyIssueWorkloadStorage,
+} from './issue-environment-contract.mjs';
 import {
   requiredRolesForEnvironment, validateAttestation, validateRemoteStagingObservation,
 } from './deployment-identity-policy.mjs';
@@ -40,7 +42,7 @@ function kubectlJSON(namespace, kind) {
   // Fixed argv, fixed resources, bounded runtime and JSON. No shell,
   // arbitrary URL, port-forward, exec, mutation or user-selected command.
   if (!/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(namespace) ||
-      !['deployments', 'pods'].includes(kind)) {
+      !['deployments', 'pods', 'persistentvolumeclaims'].includes(kind)) {
     fail('untrusted Kubernetes read selector');
   }
   try {
@@ -104,6 +106,7 @@ export async function collectRemoteStaging({
     if (index) await wait(600);
     const deployments = await read(initial.namespace, 'deployments');
     const pods = await read(initial.namespace, 'pods');
+    if (ownership) verifyIssueStorageClaim(await read(initial.namespace, 'persistentvolumeclaims'));
     const timestamp = clock();
     const live = attestFromObservations({
       overlayPath, overlayText, supplementalOverlays, gitopsRevision, provenance,
@@ -112,6 +115,7 @@ export async function collectRemoteStaging({
       environmentId: initial.environment_id,
       clusterContext: initial.cluster_context, observedAt: timestamp,
       deployments, pods, requireIssueProbes: ownership !== null,
+      verifyStorage: ownership ? verifyIssueWorkloadStorage : undefined,
     });
     samples.push(boundedSample(initial, live, timestamp,
       Math.max(0, Math.round(monotonic() - began))));
@@ -263,21 +267,21 @@ async function main() {
       }
     }
   }
-  const issueKeys = ['issue-pool', 'issue-number', 'allocation-id', 'source-comment-id'];
+  const issueKeys = ['issue-pool', 'issue-number', 'allocation-id', 'issue-request-id'];
   const hasIssueBinding = issueKeys.some(key => optional(args, key) !== null);
   let issueBinding = null;
   if (hasIssueBinding) {
     const issueNumber = required(args, 'issue-number');
-    const commentId = required(args, 'source-comment-id');
+    const requestId = required(args, 'issue-request-id');
     if (!/^[1-9][0-9]{0,15}$/.test(issueNumber) || !Number.isSafeInteger(Number(issueNumber)) ||
-        !/^[1-9][0-9]{0,15}$/.test(commentId) || !Number.isSafeInteger(Number(commentId))) {
-      fail('invalid exact Issue or source comment ID');
+        !/^github:(?:comment|run):[1-9][0-9]{0,15}$/.test(requestId)) {
+      fail('invalid exact Issue or deployment request ID');
     }
     issueBinding = {
       pool: jsonFile(required(args, 'issue-pool'), 'pinned GitOps Issue pool'),
       issue_number: Number(issueNumber),
       allocation_id: required(args, 'allocation-id'),
-      request_id: 'github:comment:' + commentId,
+      request_id: requestId,
     };
   }
   const final = await collectRemoteStaging({

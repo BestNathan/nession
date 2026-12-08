@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { planBoundCommentTransaction, planCommentTransaction, planReconcileTransaction } from './issue-environment-writer.mjs';
+import {
+  planBoundCommentTransaction, planCommentTransaction, planQuiescence, planReconcileTransaction,
+} from './issue-environment-writer.mjs';
 
 const sha = 'a'.repeat(40);
 const original = {
@@ -67,4 +69,23 @@ test('close and reopen between sweeps fences the prior allocation until cleanup'
   const next = planCommentTransaction(free(), reopened);
   assert.notEqual(next.slot.allocation_id, requested.slot.allocation_id);
   assert.equal(next.slot.issue_epoch, reopened.issue_epoch);
+});
+
+test('release can quiesce only its own slot after preserving its exact desired deployment', async () => {
+  const { slot } = planCommentTransaction(free(), original);
+  const pending = { ...slot, state: 'releasing', desired: { source_sha: sha }, desired_request_id: original.plan.request_id };
+  const receipt = {
+    record: { source_sha: sha },
+    ownership: {
+      issue_number: slot.owner_issue, environment_id: slot.environment_id,
+      allocation_id: slot.allocation_id, request_id: original.plan.request_id,
+    },
+  };
+  assert.deepEqual(await planQuiescence([pending], async () => []), []);
+  assert.deepEqual(await planQuiescence([pending], async () => [{
+    ...receipt, ownership: { ...receipt.ownership, allocation_id: 'stale' },
+  }]), []);
+  assert.deepEqual(await planQuiescence([pending], async () => [receipt]), [slot.environment_id]);
+  assert.deepEqual(await planQuiescence([slot, { ...pending, desired: undefined }],
+    async () => assert.fail('no deployment should require evidence')), [slot.environment_id]);
 });

@@ -9,6 +9,7 @@ import {
   enrichReceipt, recordPath, sourceRunIdentity,
 } from './deployment-attestation-ingest.mjs';
 import { declaredImage, environmentOverlayPaths, requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
+import { SHARED_RWX_STAGING_01 } from './development-environment-topology.mjs';
 import { evaluateIssueEnvironmentAdmission } from './issue-environment-admission.mjs';
 
 const repository = 'BestNathan/nession';
@@ -65,13 +66,15 @@ function deployment(head, { run_id = runId, run_attempt = runAttempt, env = envi
   const registry = 'ghcr.io/bestnathan/nession';
   const digest = 'sha256:' + '3'.repeat(64);
   const pinned = 'sha256:' + '4'.repeat(64);
-  const namespace = 'nession-' + env;
+  const shared = !legacy && env === SHARED_RWX_STAGING_01.environment_id ? SHARED_RWX_STAGING_01 : null;
+  const namespace = shared?.namespace ?? 'nession-' + env;
+  const suffix = shared?.name_suffix ?? '-' + env;
   const receipt = {
     schema_version: legacy ? 1 : 2, kind: 'nession_deployment_attestation', status: 'Attested',
     environment_id: env, namespace, cluster_context: 'ci', gitops_revision: revision,
     source_sha: head, observed_at: '2026-12-08T00:01:02.000Z',
     ...(!legacy ? {
-      role_contract: { schema_version: 1, roles, overlays: environmentOverlayPaths(env) },
+      role_contract: { schema_version: 1, roles, overlays: shared ? [shared.overlay_path] : environmentOverlayPaths(env) },
       build: {
         schema_version: 1, kind: 'nession_snapshot_build_source', repository, source_sha: head,
         build_config_digest: config.build_config_digest, head_sha: protectedSha,
@@ -85,7 +88,7 @@ function deployment(head, { run_id = runId, run_attempt = runAttempt, env = envi
       tag: snapshotTag(role, config), digest, ...(!legacy ? { pinned_digest: pinned } : {}),
     })),
     workloads: roles.map(role => ({
-      role, name: `nession-${role}-${env}`, namespace, uid: 'fixture-' + role,
+      role, name: 'nession-' + role + suffix, namespace, uid: 'fixture-' + role,
       generation: 1, observed_generation: 1, ready: true,
       image: declaredImage({ repository: registry, tag: snapshotTag(role, config), digest: legacy ? undefined : pinned }),
       image_id: registry + '@' + digest, declared_repository: registry, repository: registry, digest,

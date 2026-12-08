@@ -7,7 +7,10 @@ import test from 'node:test';
 
 import { artifactName, buildIdentity, snapshotTag } from './ci/snapshot-provenance.mjs';
 import { enrichReceipt, indexPath, indexRecord, recordPath, sourceRunIdentity } from './deployment-attestation-ingest.mjs';
-import { ISSUE_POOL_PATH, issueDeploymentEvidence, issueDeploymentOwnership } from './issue-environment-contract.mjs';
+import { SHARED_RWX_STAGING_01 } from './development-environment-topology.mjs';
+import {
+  ISSUE_POOL_PATH, issueDeploymentEvidence, issueDeploymentOwnership, verifyIssueStorageClaim, verifyIssueWorkloadStorage,
+} from './issue-environment-contract.mjs';
 import { issueEnvironmentFeedback, readIssueEnvironmentFeedback } from './issue-environment-feedback.mjs';
 import { githubFetcher } from './lib/agent/github-read.mjs';
 import { selectFreshDeploymentBinding } from './deployment-binding-lookup.mjs';
@@ -15,6 +18,7 @@ import { evaluateTrustedIssueEnvironmentAdmission, readTrustedIssueDeployments }
 
 const repository = 'BestNathan/nession';
 const environment = 'staging-01';
+const topology = SHARED_RWX_STAGING_01;
 const issueNumber = 5028;
 const allocation = '75d514b2-0a0d-4f08-b494-485bf71e858e';
 const gitopsRevision = 'd'.repeat(40);
@@ -22,7 +26,7 @@ const gitopsHead = 'e'.repeat(40);
 const storeHead = 'f'.repeat(40);
 const mainHead = '1'.repeat(40);
 const runId = 923;
-const attempt = 2;
+const attempt = 1;
 const roles = ['agent', 'server', 'ui'];
 const digest = 'sha256:' + '3'.repeat(64);
 const pinned = 'sha256:' + '4'.repeat(64);
@@ -59,10 +63,10 @@ function proofFixture(head, {
   allocationId = allocation, desiredRequest = 'github:comment:120',
 } = {}) {
   const building = buildIdentity(head, '96', '14');
-  const roleContract = { schema_version: 1, roles, overlays: ['environments/staging-01/isolated/kustomization.yaml'] };
+  const roleContract = { schema_version: 1, roles, overlays: [topology.overlay_path] };
   const receipt = {
     schema_version: 2, kind: 'nession_deployment_attestation', status: 'Attested',
-    environment_id: environment, namespace: 'nession-' + environment, cluster_context: 'ci',
+    environment_id: environment, namespace: topology.namespace, cluster_context: 'ci',
     gitops_revision: gitopsRevision, source_sha: head, observed_at: observedAt,
     role_contract: roleContract,
     build: {
@@ -77,7 +81,7 @@ function proofFixture(head, {
       digest, pinned_digest: pinned,
     })),
     workloads: roles.map(role => ({
-      role, name: 'nession-' + role + '-' + environment, namespace: 'nession-' + environment,
+      role, name: 'nession-' + role + topology.name_suffix, namespace: topology.namespace,
       uid: 'fixture-' + role, generation: 1, observed_generation: 1, ready: true,
       image: registry + ':' + snapshotTag(role, building) + '@' + pinned, image_id: registry + '@' + digest,
       declared_repository: registry, repository: registry, digest,
@@ -112,6 +116,7 @@ function proofFixture(head, {
     path: '.github/workflows/deploy-identity.yml', event: 'workflow_dispatch',
     head_branch: 'main', head_sha: mainHead, status: 'completed', conclusion: 'success',
     repository: { full_name: repository }, head_repository: { full_name: repository },
+    actor: { id: 41898282 }, triggering_actor: { id: 41898282 },
   };
   const source = sourceRunIdentity({ workflow_run: run });
   const storedPath = recordPath(receipt, source);
@@ -217,6 +222,9 @@ test('wrong GitOps lineage, owner change, forged index and incomplete native job
   api.read.set(indexRoute, contents(proof.path, { ...proof.index, target_sha: repo.base }));
   await assert.rejects(() => readTrustedIssueDeployments(args), /index/);
   api.read.set(indexRoute, contents(proof.path, proof.index));
+  api.read.set(api.native, { ...proof.run, triggering_actor: { id: 26139217 } });
+  await assert.rejects(() => readTrustedIssueDeployments(args), /untrusted Issue environment dispatch/);
+  api.read.set(api.native, proof.run);
   api.read.set(api.native + '/jobs?per_page=100', { total_count: 1, jobs: [
     { ...proof.job, steps: proof.job.steps.filter(step => step.name !== names.at(-1)) },
   ] });
@@ -237,6 +245,38 @@ test('startup or health failure, another artifact, or another topology cannot be
   const legacy = structuredClone(proof.receipt);
   legacy.role_contract.overlays[0] = 'environments/staging-01/nession/kustomization.yaml';
   assert.equal(issueDeploymentOwnership(proof.pool, legacy), null);
+});
+
+test('Issue workload readback requires the approved RWX claim and only registered subPath mounts', () => {
+  const approved = {
+    metadata: { name: topology.claim, uid: topology.claim_uid, namespace: topology.namespace },
+    spec: { volumeName: topology.volume_name, accessModes: ['ReadWriteMany'] },
+    status: { phase: 'Bound', accessModes: ['ReadWriteMany'] },
+  };
+  verifyIssueStorageClaim({ items: [approved] });
+  assert.throws(() => verifyIssueStorageClaim({ items: [{
+    ...approved, metadata: { ...approved.metadata, uid: 'new-claim' },
+  }] }), /approved PV/);
+  assert.throws(() => verifyIssueStorageClaim({ items: [{
+    ...approved, status: { phase: 'Pending' },
+  }] }), /Bound RWX/);
+
+  const mount = { name: 'data', mountPath: '/data', subPath: topology.subpaths.server_data };
+  const container = { volumeMounts: [mount] };
+  const spec = {
+    automountServiceAccountToken: false,
+    serviceAccountName: 'nession-slot' + topology.name_suffix,
+    volumes: [{ name: 'data', persistentVolumeClaim: { claimName: topology.claim } }],
+    containers: [container],
+  };
+  verifyIssueWorkloadStorage(spec, container, 'server');
+  assert.throws(() => verifyIssueWorkloadStorage({ ...spec, automountServiceAccountToken: true }, container, 'server'),
+    /host isolation/);
+  assert.throws(() => verifyIssueWorkloadStorage(spec, { volumeMounts: [{ ...mount, subPath: 'staging' }] }, 'server'),
+    /registered claim and subPaths/);
+  assert.throws(() => verifyIssueWorkloadStorage(spec, { volumeMounts: [{ name: 'data', mountPath: '/data' }] }, 'server'),
+    /registered claim and subPaths/);
+  assert.throws(() => verifyIssueWorkloadStorage(spec, container, 'ui'), /registered claim and subPaths/);
 });
 
 test('altering recorded Issue probe evidence changes the immutable receipt', () => {

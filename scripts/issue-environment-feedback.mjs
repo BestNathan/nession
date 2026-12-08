@@ -24,6 +24,7 @@ export function issueEnvironmentFeedback(record, storeRevision) {
   const marker = '<!-- nession:issue-deployment:' + execution_id + ' -->';
   return {
     issue_number: issue.issue_number,
+    observed_at: item.observed_at,
     marker,
     body: [
       'Deployment in `' + item.environment_id + '` passed startup and health for `' + item.source_sha + '`.',

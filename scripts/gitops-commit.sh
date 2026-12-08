@@ -57,6 +57,19 @@ write_issue_environment() {
   node "$script_dir/issue-environment-writer.mjs" "$tmp" "$operation" "$transaction" "$directory"
   cd "$tmp"
   git add -- environments/issue-pool.json
+  local targets
+  targets="$(jq -er '.quiesce | join("\n")' "$transaction")"
+  if [[ -n "$targets" ]]; then
+    while IFS= read -r env; do
+      overlay_path="$(node "$policy_script" snapshot-overlay-path "$env" "$SNAPSHOT_ISOLATED_LANE")"
+      (
+        cd "${overlay_path%/*}"
+        node "$policy_script" check-snapshot-route "$overlay_path" kustomization.yaml
+        kustomize edit set replicas nession-server=0 nession-agent=0 nession-ui=0
+      )
+      git add -- "$overlay_path"
+    done <<<"$targets"
+  fi
   if [[ "$operation" == apply && "$(jq -er '.result' "$transaction")" == APPLY ]]; then
     env="$(jq -er '.slot.environment_id' "$transaction")"
     artifact_id="$(jq -er '.slot.desired.manifest_artifact_id' "$transaction")"
@@ -65,11 +78,13 @@ write_issue_environment() {
     overlay_path="$(node "$policy_script" snapshot-overlay-path "$env" "$SNAPSHOT_ISOLATED_LANE")"
     (
       cd "${overlay_path%/*}"
+      node "$policy_script" check-snapshot-route "$overlay_path" kustomization.yaml
       kustomize edit add annotation --force "nession.dev/snapshot-artifact-id:$artifact_id"
       local role
       for role in server agent ui; do
         set_role_image "$role"
       done
+      kustomize edit set replicas nession-server=1 nession-agent=1 nession-ui=1
       node "$policy_script" check-snapshot-overlay "$overlay_path" kustomization.yaml
     )
     git add -- "$overlay_path"

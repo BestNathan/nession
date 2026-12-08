@@ -3,13 +3,10 @@ import { readFileSync } from 'node:fs';
 import { githubFetcher } from './lib/agent/github-read.mjs';
 import { readTrustedIssueDeployments } from './issue-environment-proof.mjs';
 import { ISSUE_ENVIRONMENT_ID, ISSUE_ALLOCATION_ID } from './issue-environment-lifecycle.mjs';
-import { ISSUE_ENVIRONMENT_REPO, issueEnvironmentGitHub, verifyIssueEnvironmentCommand } from './issue-environment-command.mjs';
+import { ISSUE_ENVIRONMENT_REPO, issueEnvironmentGitHub } from './issue-environment-command.mjs';
+import { verifyIssueEnvironmentSource } from './issue-environment-source.mjs';
 
-const { plan } = await verifyIssueEnvironmentCommand({
-  issue_number: process.env.ISSUE_NUMBER, source_comment_id: process.env.SOURCE_COMMENT_ID,
-  action: process.env.ISSUE_ENV_ACTION, source_sha: process.env.ISSUE_ENV_SOURCE_SHA,
-  allocation_id: process.env.ISSUE_ENV_RELEASE_ID,
-});
+const { plan } = await verifyIssueEnvironmentSource();
 const { result, slot, gitops_revision: revision } = JSON.parse(readFileSync(process.argv[2], 'utf8'));
 if (!/^[A-Z_]+$/i.test(result) || !/^[a-f0-9]{40}$/.test(revision) ||
     (slot && (slot.owner_issue !== plan.issue_number || !ISSUE_ENVIRONMENT_ID.test(slot.environment_id) ||

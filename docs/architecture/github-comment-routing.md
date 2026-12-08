@@ -245,6 +245,9 @@ are extended.
 
 The comment router sends the Issue and original comment ID to the protected
 environment workflow. The writer independently reads both GitHub objects.
+The owner can also submit an exact trusted Developer publication for an Issue
+with an explicit grant. The environment workflow checks the Publisher Run,
+protected Store record, and current PR head with the same deployment fence.
 Deployment records an exact Issue-owned intent before requesting a snapshot.
 Build and observation wait outside the existing GitOps writer lock. Apply
 checks the allocation and intent again, then commits the digest pins and slot

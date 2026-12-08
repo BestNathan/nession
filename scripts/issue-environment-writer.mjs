@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
 import { ISSUE_ENVIRONMENT_ID, ISSUE_ALLOCATION_ID, compareRequests, planClosedIssueReleases, transitionPool, validatePool, validRequest } from './issue-environment-lifecycle.mjs';
-import { readIssueLifecycleEpoch, readNativeIssue, verifyIssueEnvironmentCommand } from './issue-environment-command.mjs';
+import { ISSUE_ENVIRONMENT_REPO, readIssueLifecycleEpoch, readNativeIssue } from './issue-environment-command.mjs';
+import { readTrustedIssueDeployments } from './issue-environment-proof.mjs';
+import { verifyIssueEnvironmentSource } from './issue-environment-source.mjs';
+import { githubFetcher } from './lib/agent/github-read.mjs';
 
 import { ISSUE_POOL_PATH } from './issue-environment-contract.mjs';
 
@@ -109,6 +112,21 @@ export async function planReconcileTransaction(slots, readIssue = readNativeIssu
   return { slots: next, result: candidates.length ? 'RELEASE_RECONCILED' : 'NO_RELEASES', slot: null };
 }
 
+export async function planQuiescence(slots, readDeployments) {
+  const targets = [];
+  for (const slot of slots) {
+    if (slot.state !== 'releasing') continue;
+    if (slot.desired) {
+      const receipts = await readDeployments(slot);
+      if (!receipts.some(({ record, ownership }) => record.source_sha === slot.desired.source_sha &&
+          ownership.issue_number === slot.owner_issue && ownership.environment_id === slot.environment_id &&
+          ownership.allocation_id === slot.allocation_id && ownership.request_id === slot.desired_request_id)) continue;
+    }
+    targets.push(slot.environment_id);
+  }
+  return targets;
+}
+
 function readSnapshot(directory) {
   const source = JSON.parse(readFileSync(join(directory, 'build-source.json'), 'utf8'));
   return {
@@ -126,14 +144,11 @@ async function run() {
 
   let result;
   let epoch = null;
+  let considerQuiescence = operation === 'reconcile';
   if (operation === 'reconcile') {
     result = await planReconcileTransaction(pool.slots, readNativeIssue, readIssueLifecycleEpoch);
   } else if (['request', 'apply', 'verify'].includes(operation)) {
-    const request = await verifyIssueEnvironmentCommand({
-      issue_number: process.env.ISSUE_NUMBER, source_comment_id: process.env.SOURCE_COMMENT_ID,
-      action: process.env.ISSUE_ENV_ACTION, source_sha: process.env.ISSUE_ENV_SOURCE_SHA,
-      allocation_id: process.env.ISSUE_ENV_RELEASE_ID,
-    });
+    const request = await verifyIssueEnvironmentSource();
     if (request.plan.action !== 'status') {
       epoch = await readIssueLifecycleEpoch(request.issue.number) ?? null;
       if (epoch && epoch >= request.plan.created_at) throw new Error('command predates the current Issue lifecycle');
@@ -146,16 +161,25 @@ async function run() {
     result = planBoundCommentTransaction(pool, { ...request, issue_epoch: epoch }, operation === 'apply' ? {
       snapshot: readSnapshot(directory), allocation_id: process.env.ISSUE_ENV_EXPECTED_ALLOCATION,
     } : {});
+    considerQuiescence = request.plan.action !== 'status' && result.slot?.state === 'releasing';
   } else {
     throw new Error('unsupported Issue environment write operation');
   }
 
   const requests = result.last_requests ?? pool.last_requests;
+  let quiesce = [];
+  if (considerQuiescence) {
+    const get = githubFetcher(process.env.GH_TOKEN || process.env.GITHUB_TOKEN);
+    const releaseCandidates = operation === 'reconcile' ? result.slots : [result.slot];
+    quiesce = await planQuiescence(releaseCandidates, slot => readTrustedIssueDeployments({
+      repository: ISSUE_ENVIRONMENT_REPO, headSha: slot.desired.source_sha, issueNumber: slot.owner_issue, get,
+    }));
+  }
   if (result.slots !== pool.slots || requests !== pool.last_requests)
     writeFileSync(poolFile, JSON.stringify({ schema_version: 1, slots: result.slots,
       ...(requests ? { last_requests: requests } : {}),
     }, null, 2) + '\n');
-  writeFileSync(output, JSON.stringify({ result: result.result, slot: result.slot, issue_epoch: epoch }));
+  writeFileSync(output, JSON.stringify({ result: result.result, slot: result.slot, issue_epoch: epoch, quiesce }));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)

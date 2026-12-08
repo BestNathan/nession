@@ -310,8 +310,9 @@ jobs:
             [[ "$feedback" != null ]] || continue
             issue="$(jq -er .issue_number <<<"$feedback")"
             marker="$(jq -er .marker <<<"$feedback")"
-            comments="$(gh api "repos/$GITHUB_REPOSITORY/issues/$issue/comments?per_page=100&sort=created&direction=desc")"
-            if jq -e --arg marker "$marker" 'any(.user.id == 41898282 and (.body | contains($marker)))' \
+            since="$(jq -er .observed_at <<<"$feedback")"
+            comments="$(gh api --method GET "repos/$GITHUB_REPOSITORY/issues/$issue/comments" -f since="$since" -f per_page=100)"
+            if jq -e --arg marker "$marker" 'any(.user.id == 41898282 and (.body | endswith($marker)))' \
                 <<<"$comments" >/dev/null; then
               continue
             fi

@@ -1,19 +1,18 @@
 import { setTimeout } from 'node:timers/promises';
 import { ISSUE_ALLOCATION_ID } from './issue-environment-contract.mjs';
-import { ISSUE_ENVIRONMENT_REPO, dispatchIssueWorkflow, readIssueWorkflowRun, verifyIssueEnvironmentCommand } from './issue-environment-command.mjs';
+import { ISSUE_ENVIRONMENT_REPO, dispatchIssueWorkflow, readIssueWorkflowRun } from './issue-environment-command.mjs';
+import { sourceInputs, verifyIssueEnvironmentSource } from './issue-environment-source.mjs';
 
 const { TARGET_ENV: environment, GITOPS_REVISION: revision, ALLOCATION_ID: allocation } = process.env;
 if (process.env.GITHUB_REPOSITORY !== ISSUE_ENVIRONMENT_REPO || process.env.GITHUB_REF !== 'refs/heads/main' ||
     process.env.NESSION_ISSUE_ENVIRONMENT_POOL !== 'enabled' ||
     environment !== 'staging-01' || !/^[a-f0-9]{40}$/.test(revision ?? '') ||
     !ISSUE_ALLOCATION_ID.test(allocation ?? '')) throw new Error('protected Issue Identity target is required');
-const request = { issue_number: process.env.ISSUE_NUMBER, source_comment_id: process.env.SOURCE_COMMENT_ID,
-  action: 'deploy', source_sha: process.env.ISSUE_ENV_SOURCE_SHA };
-const { plan } = await verifyIssueEnvironmentCommand(request);
+const { plan } = await verifyIssueEnvironmentSource('deploy');
 const workflow = 'deploy-identity.yml';
 const runId = await dispatchIssueWorkflow(workflow, {
   environment, gitops_revision: revision, allocation_id: allocation,
-  issue_number: String(plan.issue_number), source_comment_id: String(plan.comment_id),
+  ...sourceInputs(plan),
 });
 for (let attempt = 0; attempt < 55; attempt++) {
   const run = await readIssueWorkflowRun(workflow, runId);

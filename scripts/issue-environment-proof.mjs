@@ -6,6 +6,7 @@ import { parseContents, verifySource } from './acceptance-staging-history-proof.
 import { REPOSITORY, sourceRunIdentity, validateStoredRecord } from './deployment-attestation-ingest.mjs';
 import { ISSUE_ENVIRONMENT_ID, ISSUE_POOL_PATH, issueDeploymentOwnership } from './issue-environment-contract.mjs';
 import { evaluateIssueEnvironmentAdmission } from './issue-environment-admission.mjs';
+import { requireIssueWorkflowRun } from './issue-environment-command.mjs';
 import { githubFetcher } from './lib/agent/github-read.mjs';
 
 const SHA = /^[a-f0-9]{40}$/;
@@ -86,6 +87,7 @@ export async function readTrustedIssueDeployments({ repository, headSha, issueNu
     if (!item.issue_deployment || item.issue_deployment.issue_number !== issueNumber) continue;
     const attemptEndpoint = 'actions/runs/' + entry.runId + '/attempts/' + entry.attempt;
     const [run, jobs] = await Promise.all([get(attemptEndpoint), get(attemptEndpoint + '/jobs?per_page=100')]);
+    requireIssueWorkflowRun('deploy-identity.yml', entry.runId, run);
     sourceRunIdentity({ workflow_run: run }, repository);
     verifySource(record, index, run, jobs);
     assertProbeJob(jobs, source);

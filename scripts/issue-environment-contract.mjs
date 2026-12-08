@@ -1,4 +1,6 @@
 // Shared Issue-slot identity and the optional Deploy / Identity receipt extension.
+import { SHARED_RWX_STAGING_01 } from './development-environment-topology.mjs';
+
 export const ISSUE_ENVIRONMENT_ID = /^staging-(?:0[1-9]|10)$/;
 export const ISSUE_ALLOCATION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 export const ISSUE_POOL_PATH = 'environments/issue-pool.json';
@@ -14,11 +16,49 @@ function check(condition, message) {
   if (!condition) throw new Error(message);
 }
 
+export function verifyIssueStorageClaim(claims, topology = SHARED_RWX_STAGING_01) {
+  const matches = claims?.items?.filter(claim => claim.metadata?.name === topology.claim);
+  const claim = matches?.[0];
+  check(matches?.length === 1 && claim.metadata?.namespace === topology.namespace &&
+    claim.metadata.uid === topology.claim_uid && !claim.metadata.deletionTimestamp &&
+    claim.spec?.volumeName === topology.volume_name && claim.status?.phase === 'Bound' &&
+    claim.spec.accessModes?.includes('ReadWriteMany') && claim.status.accessModes?.includes('ReadWriteMany'),
+  'registered Issue storage claim is not Bound RWX to its approved PV');
+}
+
+export function verifyIssueWorkloadStorage(spec, container, role, topology = SHARED_RWX_STAGING_01) {
+  check(spec?.automountServiceAccountToken === false &&
+    spec.serviceAccountName === 'nession-slot' + topology.name_suffix &&
+    spec.hostNetwork !== true && spec.hostPID !== true && spec.hostIPC !== true &&
+    container && !container.securityContext?.privileged, 'Issue workload identity or host isolation mismatch');
+  check(spec.containers?.length === 1 && !spec.initContainers?.length && !spec.ephemeralContainers?.length,
+    'Issue workload has an unregistered container');
+  const expected = {
+    agent: [
+      { name: 'data', mountPath: '/data', subPath: topology.subpaths.server_data },
+      { name: 'claude-home', mountPath: '/root/.claude', subPath: topology.subpaths.claude_home },
+    ],
+    server: [{ name: 'data', mountPath: '/data', subPath: topology.subpaths.server_data }],
+    ui: [],
+  }[role];
+  const mounts = container.volumeMounts ?? [];
+  const volumes = spec.volumes ?? [];
+  check(expected && !container.volumeDevices?.length && mounts.length === expected.length &&
+    volumes.length === expected.length && expected.every(mount => {
+      const liveMount = mounts.find(candidate => candidate.name === mount.name);
+      const volume = volumes.find(candidate => candidate.name === mount.name);
+      return matches(liveMount, mount) && !liveMount.subPathExpr &&
+        [undefined, 'None'].includes(liveMount.mountPropagation) &&
+        !liveMount.readOnly && volume?.persistentVolumeClaim?.claimName === topology.claim &&
+        !volume.persistentVolumeClaim.readOnly && Object.keys(volume).length === 2;
+    }), 'Issue workload storage differs from the registered claim and subPaths');
+}
+
 export function isIssueDeploymentTopology(item) {
-  const environment = item?.environment_id;
-  return typeof environment === 'string' && ISSUE_ENVIRONMENT_ID.test(environment) &&
-    item.schema_version === 2 && item.namespace === 'nession-' + environment &&
-    item.role_contract?.overlays?.[0] === 'environments/' + environment + '/isolated/kustomization.yaml' &&
+  const topology = SHARED_RWX_STAGING_01;
+  return item?.environment_id === topology.environment_id &&
+    item.schema_version === 2 && item.namespace === topology.namespace &&
+    item.role_contract?.overlays?.[0] === topology.overlay_path &&
     item.build?.kind === 'nession_snapshot_build_source';
 }
 

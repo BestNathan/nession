@@ -93,7 +93,8 @@ export function verifyProducer(manifest, run, jobs, artifact) {
   const { run_id, run_attempt, workflow_sha } = validateManifest(manifest).producer;
   const validatedIssueDispatch = run?.actor?.id === 41898282 &&
     run.triggering_actor?.id === 41898282 && run_attempt === 1 &&
-    /^Snapshot [a-f0-9]{40} issue-comment:[1-9][0-9]{0,15}$/.test(run.display_title ?? '') &&
+    /^Snapshot [a-f0-9]{40} issue-(?:comment:[1-9][0-9]{0,15}|publisher:[1-9][0-9]{0,15}:[1-9][0-9]{0,15})$/
+      .test(run.display_title ?? '') &&
     run.display_title.startsWith('Snapshot ' + manifest.source_sha + ' ') &&
     jobs?.jobs?.filter(job => job.name === 'prepare' && job.run_id === run_id &&
       job.run_attempt === run_attempt && job.conclusion === 'success' &&
