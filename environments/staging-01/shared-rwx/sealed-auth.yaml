@@ -1,0 +1,15 @@
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: nession-slot-auth
+  namespace: nession
+  annotations:
+    argocd.argoproj.io/sync-wave: '-1'
+spec:
+  encryptedData:
+    auth-token: AgBmcSj3Xq8wXjo3evQ/n+5Bl6i2JETntawopa5B4H7GdcTAtq1jwFRpnUwAJqlzAh3Hk2PMqVTCClBQSmo93C7yv3sQj+12eLDagQmIRKUunOdLC3nRjafXXJTPl+Dl5ftI7c0WihEQ7OYM9opOAt6HA3DE3ZJkWBoMc9Akny+928GhHyYeJYng4Sfx3nSoPSEwE5eQft811UN8H5LG4B9ia8zR5sxAhYIKo1kd8+qCGw9mGbqu9rP8m1Wt7E6JGLeZXnGGF+Q8+r5nc8uz+wLrVySUJrsoLb2j3wn2ojjPjPcZW2Qd6VEM2bCXQOby9cF54bqSlMS/ckLSkG3Yx7+xE7Y3Grp48tjkp2i8gywvS9eqv3NWC5OWvQVpzGTDn8m3xhEdH5v9y7j7zqnJESe7DAwymHwMf5jvcMfXz9ZiCraJF9waL5CMjswRinXWqL47KaYE7qTZ9R0+c39bbSrMcM8f8slNNvPJ7kMuwjwKqA6Nof7tRtej8UidztosRhJcKfgNXujrtbHcQpOm6X8lJb+Bgv8rv7Wo7yUxGavzhlVcVpNxWagiGiQlQn+dT0lmMbbbKJGhx1C6kX3okerl+wj/9yYmM24Z8Vb7/zF8GzjxmZ5Dst707diWQ/PMsGCo20jofYkfgigYeGr1C2c2S6nXVFli0oAmcxWGGL+djMyHSvub43VYZ+3UWI4Zj54gQNJnS7MQosJqkNU/rOWNkvq6aFEYQW6AlCpm2ikINZyOwUVHkIusYCR6r3SaJ1RQDn1ocly2ZexNeoWIIG+K
+  template:
+    metadata:
+      name: nession-slot-auth-staging-01-isolated
+      namespace: nession
+    type: Opaque
