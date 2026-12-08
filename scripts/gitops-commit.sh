@@ -41,7 +41,10 @@ SOURCE_IMAGE="ghcr.io/${OWNER}/nession"
 TARGET_IMAGE="${SOURCE_IMAGE}"
 
 snapshot_manifest=""
+overlay_path="environments/$env/nession/kustomization.yaml"
 if [[ "$repair" == "--snapshot" ]]; then
+  policy_script="$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)/deployment-identity-policy.mjs"
+  overlay_path="$(node "$policy_script" snapshot-overlay-path "$env" "${SNAPSHOT_ISOLATED_LANE:-}")"
   snapshot_manifest="$ref/nession-build-provenance.json"
   snapshot_artifact="$(jq -er '.artifact_id | numbers | select(. > 0)' "$ref/build-source.json")"
   ref="$(jq -er '.source_sha | select(test("^[0-9a-f]{40}$"))' "$snapshot_manifest")"
@@ -76,11 +79,11 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 git clone --quiet --branch gitops --depth 1 \
   "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$tmp"
-cd "$tmp/environments/$env/nession"
+cd "$tmp/${overlay_path%/*}"
 if [[ -n "$snapshot_manifest" ]]; then
   [[ "$(git rev-parse HEAD)" == "$SNAPSHOT_EXPECTED_GITOPS_SHA" ]] ||
     { echo "GitOps advanced since the reviewed snapshot deployment revision" >&2; exit 1; }
-  if [[ "${SNAPSHOT_SOURCE_ON_MAIN:-}" != true ]]; then
+  if [[ "$env" == staging-01 || "${SNAPSHOT_SOURCE_ON_MAIN:-}" != true ]]; then
     [[ "$env" == staging-01 && "${SNAPSHOT_ISOLATED_LANE:-}" == staging-01 &&
        "$(awk '/^namespace:/{print $2}' kustomization.yaml)" == nession-staging-01 ]] ||
       { echo "Pending: feature source requires an approved isolated staging-01 lane" >&2; exit 1; }
@@ -114,6 +117,9 @@ set_role_image() {
 for img in server agent ui; do
   set_role_image "$img"
 done
+if [[ -n "$snapshot_manifest" && "$env" == staging-01 ]]; then
+  node "$policy_script" check-snapshot-overlay "$overlay_path" kustomization.yaml
+fi
 
 # Staging and production host a separate Argo CD Application for MCP.
 # Both applications advance in ONE GitOps commit to the same release identity.

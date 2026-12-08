@@ -10,6 +10,7 @@
 //   an observed ready workload (namespace, name, UID, generation, imageID)
 // so `source_sha -> image digests -> observed ready workloads` is one chain.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { artifactName, GHCR, SNAPSHOT_WORKFLOW, snapshotTag, validateManifest } from './ci/snapshot-provenance.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
@@ -42,10 +43,11 @@ export const LANE_CONTRACTS = Object.freeze({
   'staging-01': Object.freeze({
     required_roles: CORE_ROLES,
     core_overlay: 'environments/staging-01/nession/kustomization.yaml',
+    isolated_overlay: 'environments/staging-01/isolated/kustomization.yaml',
     supplemental: Object.freeze([]),
   }),
 });
-export const OVERLAY_PATH = /^environments\/([a-z][a-z0-9-]{0,62})\/nession\/kustomization\.yaml$/;
+export const OVERLAY_PATH = /^environments\/([a-z][a-z0-9-]{0,62})\/(?:nession|isolated)\/kustomization\.yaml$/;
 const MCP_OVERLAY_PATH = /^environments\/([a-z][a-z0-9-]{0,62})\/mcp\/kustomization\.yaml$/;
 const MCP_DEPLOYMENT_PATH = /^environments\/([a-z][a-z0-9-]{0,62})\/mcp\/deployment\.yaml$/;
 const WORKLOAD_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -79,6 +81,14 @@ export function laneContract(environmentId) {
 
 export function requiredRolesForEnvironment(environmentId) {
   return [...laneContract(environmentId).required_roles];
+}
+
+export function snapshotEnvironmentOverlayPath(environmentId, approvedLane) {
+  if (environmentId === 'staging') return laneContract(environmentId).core_overlay;
+  const lane = laneContract(environmentId);
+  if (!lane.isolated_overlay) fail('snapshot deployment lane is not registered');
+  if (approvedLane !== environmentId) fail('snapshot requires an approved isolated staging-01 lane');
+  return lane.isolated_overlay;
 }
 
 export function environmentOverlayPaths(environmentId) {
@@ -149,6 +159,10 @@ export function parseEnvironmentOverlay(path, text) {
   const match = String(path ?? '').match(OVERLAY_PATH);
   if (!match) fail('overlay path is not a trusted environment kustomization');
   const environmentId = match[1];
+  const isolated = path.endsWith('/isolated/kustomization.yaml');
+  if (isolated && LANE_CONTRACTS[environmentId]?.isolated_overlay !== path) {
+    fail('isolated overlay is not the registered overlay for ' + environmentId);
+  }
   const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
   let namespace = null;
   let nameSuffix = '';
@@ -168,7 +182,7 @@ export function parseEnvironmentOverlay(path, text) {
       else if (section === 'nameSuffix') nameSuffix = value;
       continue;
     }
-    if (section === 'commonLabels') {
+    if (section === 'commonLabels' || (isolated && section === 'labels')) {
       const label = raw.match(/^\s+([A-Za-z][A-Za-z0-9/._-]*):\s*(.*)$/);
       if (label && label[1] === 'env') envLabel = label[2].trim();
       continue;
@@ -192,6 +206,10 @@ export function parseEnvironmentOverlay(path, text) {
     fail('overlay must declare a namespace');
   }
   if (nameSuffix && !/^-[a-z0-9-]+$/.test(nameSuffix)) fail('overlay nameSuffix is invalid');
+  if (isolated && (namespace !== 'nession-' + environmentId ||
+      nameSuffix !== '-' + environmentId || envLabel !== environmentId)) {
+    fail('isolated overlay requires its dedicated namespace, workload suffix and environment label');
+  }
   const byRole = new Map();
   for (const image of images) {
     const base = String(image.name ?? '');
@@ -351,7 +369,7 @@ export function parseEnvironmentContract({
 }) {
   const core = parseEnvironmentOverlay(coreOverlayPath, coreOverlayText);
   const contract = laneContract(core.environment_id);
-  if (coreOverlayPath !== contract.core_overlay) {
+  if (coreOverlayPath !== contract.core_overlay && coreOverlayPath !== contract.isolated_overlay) {
     fail('core overlay path is not the registered overlay for ' + core.environment_id);
   }
   if (!Array.isArray(supplementalOverlays)) fail('supplemental overlays must be an array');
@@ -513,6 +531,9 @@ export function validateRoleContract(contract, environmentId) {
   const expectedPaths = environmentOverlayPaths(id);
   if (!Array.isArray(contract.overlays) || contract.overlays.length !== expectedPaths.length) {
     fail('role contract overlays do not match the registered environment paths');
+  }
+  if (lane.isolated_overlay && contract.overlays[0] === lane.isolated_overlay) {
+    expectedPaths[0] = lane.isolated_overlay;
   }
   expectedPaths.forEach((path, index) => {
     if (contract.overlays[index] !== path) {
@@ -871,6 +892,10 @@ export function validateAttestation(receipt) {
   const build = schemaVersion === 2
     ? validateBuildSource(receipt.build, sourceSha, receipt.build?.provenance_sha256)
     : null;
+  const isolated = roleContract && LANE_CONTRACTS[environmentId]?.isolated_overlay === roleContract.overlays[0];
+  if (isolated && (namespace !== 'nession-' + environmentId || build?.kind !== 'nession_snapshot_build_source')) {
+    fail('isolated attestation requires the dedicated namespace and authenticated snapshot');
+  }
   const observedAt = singleLine(receipt.observed_at, 'attestation observation timestamp');
   if (!Number.isFinite(Date.parse(observedAt))) fail('attestation observation timestamp is not ISO-8601');
   if (!Array.isArray(receipt.images)) fail('attestation images must be an array');
@@ -1267,6 +1292,29 @@ function selfTest() {
   assert.equal(resolveEnvironment('staging-01', ['staging', 'staging-01']), 'staging-01');
   assert.throws(() => environmentOverlayPath('Staging_01'), /invalid/);
   assert.equal(environmentOverlayPath('staging-01'), 'environments/staging-01/nession/kustomization.yaml');
+  const isolatedPath = 'environments/staging-01/isolated/kustomization.yaml';
+  assert.equal(snapshotEnvironmentOverlayPath('staging-01', 'staging-01'), isolatedPath);
+  assert.equal(snapshotEnvironmentOverlayPath('staging', 'staging-01'), environmentOverlayPath('staging'));
+  assert.throws(() => snapshotEnvironmentOverlayPath('staging-01', ''), /approved isolated staging-01/);
+  assert.throws(() => snapshotEnvironmentOverlayPath('staging-02', 'staging-01'), /registered/);
+  assert.throws(() => snapshotEnvironmentOverlayPath('production', 'staging-01'), /registered/);
+  const isolatedOverlay = overlayFixture({
+    environmentId: 'staging-01', namespace: 'nession-staging-01', suffix: '-staging-01',
+  });
+  const isolatedContract = parseEnvironmentContract({
+    coreOverlayPath: isolatedPath,
+    coreOverlayText: isolatedOverlay.text.replace('commonLabels:\n  env:', 'labels:\n  - pairs:\n      env:'),
+  });
+  assert.equal(isolatedContract.namespace, 'nession-staging-01');
+  assert.equal(isolatedContract.env_label, 'staging-01');
+  assert.deepEqual(validateRoleContract(isolatedContract.role_contract, 'staging-01').overlays, [isolatedPath]);
+  assert.throws(() => validateRoleContract(isolatedContract.role_contract, 'staging'), /registered staging role/);
+  assert.throws(() => parseEnvironmentContract({
+    coreOverlayPath: isolatedPath, coreOverlayText: isolatedOverlay.text.replace('namespace: nession-staging-01', 'namespace: nession'),
+  }), /dedicated namespace/);
+  assert.throws(() => parseEnvironmentContract({
+    coreOverlayPath: 'environments/staging/isolated/kustomization.yaml', coreOverlayText: isolatedOverlay.text,
+  }), /not the registered overlay/);
   assert.throws(() => parseEnvironmentOverlay('environments/staging/other.yaml', overlayFixtureObject.text),
     /not a trusted environment/);
   assert.throws(() => parseEnvironmentOverlay(overlayFixtureObject.path,
@@ -1344,6 +1392,9 @@ function selfTest() {
   assert.equal(fourReceipt.build.provenance_sha256, 'f'.repeat(64));
   const validatedFour = validateAttestation(fourReceipt);
   assert.deepEqual(validatedFour.role_contract.roles, ['agent', 'server', 'ui', 'mcp']);
+  assert.throws(() => validateAttestation({
+    ...fourReceipt, environment_id: 'staging-01', role_contract: isolatedContract.role_contract,
+  }), /requires the dedicated namespace and authenticated snapshot/);
   assert.equal(validatedFour.images.length, 4);
   assert.equal(validatedFour.workloads.length, 4);
   assert.equal(validatedFour.build.artifact_digest, fourReceipt.build.artifact_digest);
@@ -1478,10 +1529,24 @@ function selfTest() {
 }
 
 if (process.argv[1]?.endsWith('deployment-identity-policy.mjs')) {
-  if (process.argv[2] !== 'self-test') {
-    console.error('usage: deployment-identity-policy.mjs self-test');
-    process.exitCode = 2;
-  } else {
+  if (process.argv[2] === 'self-test') {
     selfTest();
+  } else if (process.argv[2] === 'snapshot-overlay-path' && process.argv.length === 5) {
+    try {
+      console.log(snapshotEnvironmentOverlayPath(process.argv[3], process.argv[4]));
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+  } else if (process.argv[2] === 'check-snapshot-overlay' && process.argv.length === 5) {
+    try {
+      parseEnvironmentContract({ coreOverlayPath: process.argv[3], coreOverlayText: readFileSync(process.argv[4], 'utf8') });
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+  } else {
+    console.error('usage: deployment-identity-policy.mjs self-test | snapshot-overlay-path ENV APPROVED_LANE | check-snapshot-overlay OVERLAY FILE');
+    process.exitCode = 2;
   }
 }
