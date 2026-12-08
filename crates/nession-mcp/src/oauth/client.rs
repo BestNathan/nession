@@ -353,6 +353,7 @@ pub fn is_public_ip(ip: IpAddr) -> bool {
 fn is_public_ipv4(ip: Ipv4Addr) -> bool {
     let octets = ip.octets();
     let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64; // 100.64.0.0/10
+    let is_ietf_protocol = octets[0] == 192 && octets[1] == 0 && octets[2] == 0; // 192.0.0.0/24
     let is_benchmark = octets[0] == 198 && (octets[1] & 0b1111_1110) == 18; // 198.18.0.0/15
     let is_reserved = octets[0] >= 240; // 240.0.0.0/4
     let is_this_network = octets[0] == 0; // 0.0.0.0/8
@@ -365,9 +366,76 @@ fn is_public_ipv4(ip: Ipv4Addr) -> bool {
         && !ip.is_multicast()
         && !ip.is_unspecified()
         && !is_cgnat
+        && !is_ietf_protocol
         && !is_benchmark
         && !is_reserved
         && !is_this_network
+}
+
+/// Validated non-wildcard IPv4/IPv6 CIDR block used to deny deployment-specific
+/// internal overlay ranges (e.g. WireGuard/tunnel overlays) in direct CIMD mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IpCidr {
+    network: IpAddr,
+    prefix_len: u8,
+}
+
+impl IpCidr {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        let trimmed = raw.trim();
+        if trimmed != raw || trimmed.is_empty() {
+            return Err("blocked CIDR must be a non-empty trimmed string".to_string());
+        }
+        let (addr_raw, prefix_raw) = trimmed
+            .split_once('/')
+            .ok_or_else(|| format!("invalid CIDR `{raw}`: missing `/prefix`"))?;
+        let addr: IpAddr = addr_raw
+            .parse()
+            .map_err(|error| format!("invalid CIDR `{raw}` IP: {error}"))?;
+        let prefix_len: u8 = prefix_raw
+            .parse()
+            .map_err(|error| format!("invalid CIDR `{raw}` prefix length: {error}"))?;
+        let max_bits = match addr {
+            IpAddr::V4(_) => 32,
+            IpAddr::V6(_) => 128,
+        };
+        if prefix_len == 0 || prefix_len > max_bits {
+            return Err(format!(
+                "invalid CIDR `{raw}`: prefix length must be in 1..={max_bits}"
+            ));
+        }
+        Ok(Self {
+            network: addr,
+            prefix_len,
+        })
+    }
+
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let normalized = match ip {
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().map_or(IpAddr::V6(v6), IpAddr::V4),
+            v4 => v4,
+        };
+        match (self.network, normalized) {
+            (IpAddr::V4(net), IpAddr::V4(candidate)) => {
+                let mask = u32::MAX
+                    .checked_shl(32 - u32::from(self.prefix_len))
+                    .unwrap_or(0);
+                (u32::from(net) & mask) == (u32::from(candidate) & mask)
+            }
+            (IpAddr::V6(net), IpAddr::V6(candidate)) => {
+                let mask = u128::MAX
+                    .checked_shl(128 - u32::from(self.prefix_len))
+                    .unwrap_or(0);
+                (u128::from(net) & mask) == (u128::from(candidate) & mask)
+            }
+            _ => false,
+        }
+    }
+}
+
+/// Parse and validate a list of deployment-specific blocked CIMD CIDRs.
+pub fn parse_cimd_blocked_cidrs(raw: &[String]) -> Result<Vec<IpCidr>, String> {
+    raw.iter().map(|entry| IpCidr::parse(entry)).collect()
 }
 
 fn is_public_ipv6(ip: Ipv6Addr) -> bool {
@@ -471,6 +539,7 @@ pub struct SsrfSafeCimdFetcher {
     cache_ttl: Duration,
     max_cache_entries: usize,
     proxy_url: Option<Url>,
+    blocked_cidrs: Vec<IpCidr>,
     cache: Mutex<HashMap<String, CachedClient>>,
 }
 
@@ -489,6 +558,7 @@ impl SsrfSafeCimdFetcher {
             cache_ttl: DEFAULT_CIMD_CACHE_TTL,
             max_cache_entries: DEFAULT_CIMD_CACHE_MAX_ENTRIES,
             proxy_url: None,
+            blocked_cidrs: Vec::new(),
             cache: Mutex::new(HashMap::new()),
         }
     }
@@ -500,6 +570,18 @@ impl SsrfSafeCimdFetcher {
             proxy_url: Some(proxy_url),
             ..Self::new()
         }
+    }
+
+    /// Attach additional deployment-specific non-public CIDRs to reject in direct mode.
+    pub fn with_blocked_cidrs(mut self, blocked_cidrs: Vec<IpCidr>) -> Self {
+        self.blocked_cidrs = blocked_cidrs;
+        self
+    }
+
+    /// Return `true` iff `ip` is globally routable and not matched by any configured
+    /// deployment-specific blocked CIDR.
+    pub fn is_allowed_ip(&self, ip: IpAddr) -> bool {
+        is_public_ip(ip) && !self.blocked_cidrs.iter().any(|cidr| cidr.contains(ip))
     }
 
     fn cache_get(&self, client_id: &str, now: Instant) -> Option<ValidatedClient> {
@@ -574,7 +656,7 @@ impl ClientMetadataFetcher for SsrfSafeCimdFetcher {
                 .trim_end_matches(']')
                 .parse::<IpAddr>()
             {
-                if !is_public_ip(literal_ip) {
+                if !self.is_allowed_ip(literal_ip) {
                     return Err(ClientMetadataError::SsrfBlocked(
                         "client_id targets a non-public IP address".to_string(),
                     ));
@@ -600,7 +682,7 @@ impl ClientMetadataFetcher for SsrfSafeCimdFetcher {
                 ));
             }
             for addr in &resolved {
-                if !is_public_ip(addr.ip()) {
+                if !self.is_allowed_ip(addr.ip()) {
                     return Err(ClientMetadataError::SsrfBlocked(
                         "resolved address is not publicly routable".to_string(),
                     ));
@@ -778,5 +860,60 @@ mod tests {
         assert!(validate_proxied_cimd_target("svc.cluster.local", 443).is_err());
         assert!(validate_proxied_cimd_target("metadata.google.internal", 443).is_err());
         assert!(validate_proxied_cimd_target("intranet", 443).is_err());
+    }
+
+    #[test]
+    fn direct_mode_ip_policy_blocks_ietf_protocol_and_configured_overlay_cidrs() {
+        // 192.0.0.0/24 (RFC 6890 IETF protocol assignments) is always non-public.
+        assert!(!is_public_ip("192.0.0.1".parse().unwrap()));
+        assert!(!is_public_ip("::ffff:192.0.0.1".parse().unwrap()));
+        // Benchmark / Clash fake-ip 198.18.0.0/15 is always non-public.
+        assert!(!is_public_ip("198.18.0.1".parse().unwrap()));
+
+        // Deployment-specific overlay CIDRs (matching nsible hk_cimd_egress policy)
+        let cidrs =
+            parse_cimd_blocked_cidrs(&["15.17.0.0/16".to_string(), "15.18.0.0/16".to_string()])
+                .expect("valid deployment CIDRs");
+        let fetcher = SsrfSafeCimdFetcher::new().with_blocked_cidrs(cidrs);
+
+        for blocked in [
+            "15.17.240.2",
+            "15.18.240.2",
+            "::ffff:15.17.240.2",
+            "::ffff:15.18.240.2",
+            "192.0.0.1",
+            "192.168.2.1",
+            "127.0.0.1",
+            "100.64.0.1",
+            "198.18.0.1",
+            "fc00::1",
+            "fe80::1",
+        ] {
+            assert!(
+                !fetcher.is_allowed_ip(blocked.parse().unwrap()),
+                "expected blocked IP: {blocked}"
+            );
+        }
+        for allowed in ["104.18.32.47", "172.64.155.209", "1.1.1.1", "2606:4700::1"] {
+            assert!(
+                fetcher.is_allowed_ip(allowed.parse().unwrap()),
+                "expected allowed public IP: {allowed}"
+            );
+        }
+
+        // Fail-closed CIDR parsing rejects wildcards and malformed entries.
+        for bad in [
+            "",
+            " 15.17.0.0/16 ",
+            "0.0.0.0/0",
+            "::/0",
+            "15.17.0.0",
+            "15.17.0.0/33",
+        ] {
+            assert!(
+                IpCidr::parse(bad).is_err(),
+                "expected invalid CIDR to fail closed: {bad}"
+            );
+        }
     }
 }
