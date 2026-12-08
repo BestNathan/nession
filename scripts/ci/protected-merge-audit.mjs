@@ -210,6 +210,35 @@ function selfTest() {
   assert.ok(exact({branch:{...branch,commit:{sha:'d'.repeat(40)}}})
     .problems.includes('STALE_OR_UNVERIFIED_TEST_MERGE'));
 
+  // Model a future additive required context. GitHub has already rebuilt the
+  // test merge after Main advanced, while the PR HEAD and its checks survived.
+  const advancedBase = 'd'.repeat(40);
+  const freshCandidate = 'e'.repeat(40);
+  const candidateContext = 'nession/merge-candidate-quality';
+  const advancedBranch = {
+    ...branch,
+    commit: {sha: advancedBase},
+    protection: {required_status_checks: {
+      ...branch.protection.required_status_checks,
+      checks: [...branch.protection.required_status_checks.checks,
+        {context: candidateContext, app_id: 15368}],
+    }},
+  };
+  const advancedSnapshot = {
+    branch: advancedBranch,
+    pr: {...pr, base: {...pr.base, ref: 'main', sha: advancedBase}, merge_commit_sha: freshCandidate},
+    mergeCommit: {sha: freshCandidate, parents: [{sha: advancedBase}, {sha: a}]},
+    mergeEvidence: {checks: [check('rust-check',freshCandidate), check('web-check',freshCandidate)], statuses: []},
+  };
+  assert.deepEqual(exact(advancedSnapshot).problems, ['MISSING_REQUIRED_CONTEXT:' + candidateContext]);
+  const withCandidateCheck = (sha,app) => exact({...advancedSnapshot, mergeEvidence: {
+    ...advancedSnapshot.mergeEvidence,
+    checks: [...advancedSnapshot.mergeEvidence.checks, check(candidateContext,sha,app)],
+  }});
+  assert.deepEqual(withCandidateCheck(m,15368).problems, ['WRONG_CHECK_SHA:' + candidateContext]);
+  assert.deepEqual(withCandidateCheck(freshCandidate,19).problems, ['WRONG_CHECK_APP:' + candidateContext]);
+  assert.equal(withCandidateCheck(freshCandidate,15368).state,'READY_FOR_GITHUB_RECHECK');
+
   assert.equal(exact({headEvidence:null}).state,'READY_FOR_GITHUB_RECHECK',
     'candidate-only diagnostics must not depend on PR HEAD checks');
   const expected = {candidate:m,base:b,head:a};
