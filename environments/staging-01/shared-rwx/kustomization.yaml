@@ -105,6 +105,20 @@ patches:
           periodSeconds: 2
   - target:
       kind: Deployment
+      labelSelector: component in (agent,server)
+    patch: |
+      - op: add
+        path: /spec/template/spec/containers/0/command
+        value:
+          - /bin/sh
+          - -ec
+          - |
+            # Debian's packaged log files require access beyond this Pod's capabilities.
+            ln -sfn /dev/stderr /var/log/nginx/error.log
+            ln -sfn /dev/stdout /var/log/nginx/access.log
+            exec /entrypoint.sh
+  - target:
+      kind: Deployment
       name: nession-ui
     patch: |
       - op: add
