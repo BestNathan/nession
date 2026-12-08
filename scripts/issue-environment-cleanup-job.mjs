@@ -49,6 +49,13 @@ const cleanupArgs = [
   ].join('\n'),
 ];
 
+export function issueEnvironmentCleanupJobName(allocationId, attemptId) {
+  if (!Number.isSafeInteger(attemptId) || attemptId < 1)
+    throw new Error('require an exact trusted cleanup attempt identity');
+  const attempt = createHash('sha256').update(allocationId + ':' + attemptId).digest('hex');
+  return 'n-cln-' + attempt.slice(0, 32);
+}
+
 export function renderIssueEnvironmentCleanupJob(input) {
   const facts = verifyIssueEnvironmentQuiescence(input);
   const expected = input.expected;
@@ -60,10 +67,7 @@ export function renderIssueEnvironmentCleanupJob(input) {
   }
   if (expected.claim_uid !== topology.claim_uid || expected.volume_uid !== topology.volume_uid)
     throw new Error('registered cleanup storage identity changed');
-  if (!Number.isSafeInteger(input.cleanup_attempt_id) || input.cleanup_attempt_id < 1)
-    throw new Error('require an exact trusted cleanup attempt identity');
-  const attempt = createHash('sha256').update(facts.allocation_id + ':' + input.cleanup_attempt_id).digest('hex');
-  const name = 'n-cln-' + attempt.slice(0, 32);
+  const name = issueEnvironmentCleanupJobName(facts.allocation_id, input.cleanup_attempt_id);
   const annotations = Object.fromEntries(Object.entries(CLEANUP_FENCE)
     .map(([key, annotation]) => [annotation, String(expected[key])]));
   const labels = { env: topology.env_label };

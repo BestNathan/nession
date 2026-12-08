@@ -44,6 +44,10 @@ The existing trusted GitOps writer owns environment_id, owner_issue, allocation_
 
 Cleanup is authorized, bounded, owner-controlled and restricted to exact slot subPaths, with no shared-root mount, symlink following, arbitrary path input, unnecessary API token or egress. Failure to prove ownership, path, quiescence or cleanup leaves the slot unavailable. Never delete/reclaim shared PVC/PV, backing export, shared root, legacy or other slot data, or retained evidence. Repeated cleanup is safe for the same allocation and refused for stale allocations.
 
+The release observer verifies the named Bound claim and PV under its existing read-only identity. The platform owns the authenticated live inventory of backing-volume aliases, consumers and effective namespace network policy. The inventory must cover the exact release allocation and observed GitOps revision. The writer keeps the allocation releasing when that inventory is unavailable or stale.
+
+The writer verifies the scoped cleanup Job and then stages a separate tokenless Job that reads only the allocation credential key. It checks the mounted replacement and emits a receipt with the transition, cleanup and native execution identities. The same GitOps transaction archives the verified release receipt and frees the slot. Historical deployment evidence remains in the existing Run Store.
+
 ## Activation and acceptance
 
 Before a slot becomes usable or a deployed criterion passes, trusted GitOps and Deployment Identity owners must verify:

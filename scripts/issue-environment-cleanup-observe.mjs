@@ -92,7 +92,9 @@ function approvedStorage(input) {
     UID.test(expected.claim_uid ?? '') && UID.test(expected.volume_uid ?? ''), 'invalid exact allocation fence or storage identity');
   binding(claim, volume);
   check(claim.metadata.name === topology.claim && claim.metadata.namespace === topology.namespace &&
-    claim.metadata.uid === expected.claim_uid && volume.metadata.uid === expected.volume_uid,
+    claim.metadata.uid === expected.claim_uid && volume.metadata.uid === expected.volume_uid &&
+    (expected.volume_name === undefined ||
+      (expected.volume_name === topology.volume_name && volume.metadata.name === expected.volume_name)),
   'approved claim or volume was replaced');
   check([claim.spec.accessModes, claim.status.accessModes, volume.spec.accessModes]
     .every(modes => Array.isArray(modes) && modes.includes('ReadWriteMany')) &&

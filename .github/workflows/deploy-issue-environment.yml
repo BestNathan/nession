@@ -75,6 +75,7 @@ jobs:
       pull-requests: read
     outputs:
       allocation: ${{ steps.write.outputs.allocation }}
+      pending_release: ${{ steps.write.outputs.pending_release }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -111,6 +112,7 @@ jobs:
           operation=request
           if [[ "$TRIGGER" != workflow_dispatch || "$ISSUE_ENV_ACTION" == reconcile ]]; then operation=reconcile; fi
           bash scripts/gitops-commit.sh --issue-environment "$operation" "$RUNNER_TEMP/transaction.json"
+          jq -r '"pending_release=\(.pending_release)"' "$RUNNER_TEMP/transaction.json" >> "$GITHUB_OUTPUT"
           if [[ "$ISSUE_ENV_ACTION" == deploy && "$operation" == request ]]; then
             jq -r 'select(.result == "REQUESTED" or .result == "EXISTING_INTENT") | "allocation=\(.slot.allocation_id)"' \
               "$RUNNER_TEMP/transaction.json" >> "$GITHUB_OUTPUT"
@@ -120,6 +122,62 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/issue-environment-request-feedback.mjs "$RUNNER_TEMP/transaction.json"
+
+  release:
+    needs: request
+    if: needs.request.outputs.pending_release == 'true' && inputs.action != 'status'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: nession-staging-identity
+    concurrency:
+      group: gitops-writer
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Prepare protected readback and render tools
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/gost.tgz" https://github.com/go-gost/gost/releases/download/v3.0.0/gost_3.0.0_linux_amd64.tar.gz
+          tar -xzf "$RUNNER_TEMP/gost.tgz" -C "$RUNNER_TEMP" gost
+          chmod +x "$RUNNER_TEMP/gost"
+          kubectl version --client
+          kustomize version
+          if ! /usr/bin/python3 -c 'import yaml'; then
+            sudo apt-get update && sudo apt-get install -y python3-yaml
+          fi
+      - name: Establish the existing API-only tunnel
+        env:
+          GOST_RELAY_URL: ${{ secrets.GOST_RELAY_URL }}
+        run: bash scripts/ci/deploy-identity-tunnel.sh start
+      - name: Advance only the fenced release with verified observations
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          KUBE_CONFIG_CI: ${{ secrets.KUBE_CONFIG_CI }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export KUBECONFIG="$RUNNER_TEMP/nession-ci-kubeconfig"
+          if [[ "$KUBE_CONFIG_CI" == *'apiVersion:'* ]]; then
+            printf '%s\n' "$KUBE_CONFIG_CI" > "$KUBECONFIG"
+          else
+            printf '%s\n' "$KUBE_CONFIG_CI" | base64 -d > "$KUBECONFIG"
+          fi
+          bash scripts/gitops-commit.sh --issue-environment release-step "$RUNNER_TEMP/release-transaction.json"
+          jq -r '.result' "$RUNNER_TEMP/release-transaction.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove the owned readback tunnel
+        if: always()
+        run: bash scripts/ci/deploy-identity-tunnel.sh cleanup
 
   snapshot:
     needs: request

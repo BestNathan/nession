@@ -4,6 +4,7 @@ import {
   planBoundCommentTransaction, planCommentTransaction, planQuiescence, planReconcileTransaction,
   stageReleaseCredentialRevocations,
 } from './issue-environment-writer.mjs';
+import { bindIssueEnvironmentRelease, issueEnvironmentReleaseFence } from './issue-environment-release.mjs';
 
 const sha = 'a'.repeat(40);
 const original = {
@@ -11,6 +12,49 @@ const original = {
   issue: { number: 5028, state: 'open' },
 };
 const free = () => [{ environment_id: 'staging-01', state: 'free' }];
+
+test('release retains an exact credential transition and cleanup receipt before freeing its slot', () => {
+  const { slot } = planCommentTransaction(free(), original);
+  const release = { ...slot, state: 'releasing', credential_digest: 'sha256:' + 'a'.repeat(64),
+    revocation_digest: 'sha256:' + 'b'.repeat(64), release: {
+      revision: sha, cleanup_attempt: 123, credential_attempt: 124,
+      cleanup: { job_uid: 'cleanup-job', pod_uid: 'cleanup-pod' },
+    } };
+  const current = { schema_version: 1, slots: [release] };
+  const fence = issueEnvironmentReleaseFence(release, 'c'.repeat(40));
+  assert.equal(fence.release_revision, sha);
+  assert.equal(fence.volume_name, 'nession-nfs-staging-server');
+  const identity = { environment_id: slot.environment_id, owner_issue: slot.owner_issue,
+    allocation_id: slot.allocation_id, release_revision: sha };
+  const cleanup = { ...identity, ...release.release.cleanup, workloads_removed: true, data_reset: true };
+  const transition = 'sha256:' + 'd'.repeat(64);
+  const credentials = { ...identity, credential_transition_id: transition, cleanup_job_uid: cleanup.job_uid,
+    cleanup_pod_uid: cleanup.pod_uid, job_uid: 'credential-job', pod_uid: 'credential-pod', access_revoked: true };
+  const issue = { number: slot.owner_issue, state: 'closed' };
+  const proof = { cleanup, credentials, expectedCredentialTransition: transition,
+    retained: [{ execution_id: 'e'.repeat(64), source_sha: sha, gitops_revision: 'f'.repeat(40) }] };
+  const completed = bindIssueEnvironmentRelease(current, issue, fence, proof);
+  assert.deepEqual(completed.slots, free());
+  assert.equal(completed.receipt.credential_transition_id, transition);
+  assert.equal(completed.receipt.credential_job_uid, credentials.job_uid);
+  assert.equal(completed.receipt.retained_deployments[0].execution_id, proof.retained[0].execution_id);
+  assert.throws(() => bindIssueEnvironmentRelease(current, issue, fence, {
+    ...proof, credentials: { ...credentials, cleanup_job_uid: 'another-job' },
+  }), /credential receipt/);
+  assert.throws(() => bindIssueEnvironmentRelease(current, issue, fence, {
+    ...proof, credentials: { ...credentials, credential_transition_id: 'sha256:' + '0'.repeat(64) },
+  }), /credential receipt/);
+  assert.throws(() => bindIssueEnvironmentRelease(current, issue, fence, {
+    ...proof, credentials: { ...credentials, job_uid: cleanup.job_uid },
+  }), /credential receipt/);
+  assert.throws(() => bindIssueEnvironmentRelease(current, issue, fence, {
+    ...proof, cleanup: { ...cleanup, release_revision: 'd'.repeat(40) },
+  }), /cleanup receipt/);
+  assert.throws(() => bindIssueEnvironmentRelease(current, issue, fence, { ...proof, retained: undefined }),
+    /retention receipt/);
+  assert.throws(() => bindIssueEnvironmentRelease({ ...current, slots: completed.slots }, issue, fence, proof),
+    /current releasing allocation/);
+});
 
 test('deploy reserves and fences one allocation before artifact work and replay', () => {
   const result = planCommentTransaction(free(), original);

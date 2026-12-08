@@ -1,0 +1,202 @@
+import { spawnSync } from 'node:child_process';
+
+import { SHARED_RWX_STAGING_01 as topology } from './development-environment-topology.mjs';
+import { ISSUE_ALLOCATION_ID, issueSlotCredentialBaseName } from './issue-environment-contract.mjs';
+import { requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
+
+const SHA = /^[a-f0-9]{40}$/;
+const NAME = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
+const UID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+const ALIAS = /^[a-zA-Z0-9.:-]{1,253}$/;
+const UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
+const JOB = new RegExp('^n-(?:cln|crd)-[a-f0-9]{32}' + topology.name_suffix + '$');
+const LIMITS = Object.freeze({ timeout: 12000, maxBuffer: 8 * 1024 * 1024 });
+const MAX_OBJECTS = 4096;
+const MAX_SCOPE_AGE_MS = 120000;
+const NAMESPACE = ['--namespace', topology.namespace];
+const CLUSTER = ['--all-namespaces'];
+
+const matches = (pattern, value) => typeof value === 'string' && pattern.test(value);
+
+function fail(message) {
+  throw new Error('Issue environment release readback: ' + message);
+}
+
+function runKubectl(args, limits) {
+  if (!process.env.KUBECONFIG) fail('protected Kubernetes observer kubeconfig is required');
+  return spawnSync('kubectl', args, { ...limits, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+}
+
+async function native(kubectl, args) {
+  try {
+    const result = await kubectl(['--request-timeout=10s', ...args], LIMITS);
+    if (result && !result.error && Number.isInteger(result.status) && typeof result.stdout === 'string' &&
+        Buffer.byteLength(result.stdout) <= LIMITS.maxBuffer) return result;
+  } catch {
+    // Native output may contain private cluster topology. Keep failures bounded.
+  }
+  fail('bounded native Kubernetes request failed');
+}
+
+async function authorize(kubectl, verb, resource, flags, allowed) {
+  const result = await native(kubectl, ['auth', 'can-i', verb, resource, ...flags]);
+  const answer = result.stdout.trim();
+  if (!(result.status === 0 && answer === 'yes') && !(result.status === 1 && answer === 'no')) {
+    fail('could not verify observer permission for ' + verb + ' ' + resource);
+  }
+  if ((answer === 'yes') !== allowed) {
+    fail((allowed ? 'observer lacks required permission for ' : 'observer is overprivileged for ') + verb + ' ' + resource);
+  }
+}
+
+async function verifyAuthority(kubectl, deploymentNames, credentialName, jobName) {
+  await authorize(kubectl, 'get', 'persistentvolumes/' + topology.volume_name, CLUSTER, true);
+  await authorize(kubectl, 'get', 'persistentvolumeclaims/' + topology.claim, NAMESPACE, true);
+  for (const name of deploymentNames) await authorize(kubectl, 'get', 'deployments.apps/' + name, NAMESPACE, true);
+  await authorize(kubectl, 'list', 'pods', NAMESPACE, true);
+  if (jobName) await authorize(kubectl, 'get', 'jobs.batch/' + jobName, NAMESPACE, true);
+
+  for (const name of ['nession-data', 'nession-claude-home']) {
+    await authorize(kubectl, 'get', 'persistentvolumes/' + name, CLUSTER, false);
+  }
+  const bootstrapCredential = 'nession-slot-auth' + topology.name_suffix;
+  for (const verb of ['get', 'list', 'watch']) {
+    await authorize(kubectl, verb, 'persistentvolumes', CLUSTER, false);
+    for (const resource of ['secrets', 'sealedsecrets.bitnami.com']) {
+      await authorize(kubectl, verb, resource, NAMESPACE, false);
+      await authorize(kubectl, verb, resource + '/' + credentialName, NAMESPACE, false);
+      await authorize(kubectl, verb, resource + '/' + bootstrapCredential, NAMESPACE, false);
+    }
+  }
+  await authorize(kubectl, 'list', 'pods', CLUSTER, false);
+  await authorize(kubectl, 'list', 'persistentvolumeclaims', CLUSTER, false);
+  await authorize(kubectl, 'create', 'jobs.batch', NAMESPACE, false);
+  await authorize(kubectl, 'create', 'pods', [...NAMESPACE, '--subresource=exec'], false);
+}
+
+async function get(kubectl, resource, args) {
+  const result = await native(kubectl, ['get', resource, ...args, '-o', 'json']);
+  if (result.status !== 0) fail('native read unavailable for ' + resource);
+  try { return JSON.parse(result.stdout); }
+  catch { fail('native read returned invalid JSON for ' + resource); }
+}
+
+function metadata(item, kind, namespaced) {
+  const meta = item?.metadata;
+  if (item?.kind !== kind || !matches(NAME, meta?.name) || !matches(UID, meta?.uid) ||
+      typeof meta.resourceVersion !== 'string' || !meta.resourceVersion || meta.resourceVersion.length > 128 ||
+      (namespaced ? !matches(NAME, meta.namespace) : Boolean(meta.namespace))) {
+    fail('invalid native identity in ' + kind + ' inventory');
+  }
+  return meta;
+}
+
+async function named(kubectl, resource, kind, name, namespace, uid, allowMissing = false) {
+  const flags = [name, ...(namespace ? NAMESPACE : []), ...(allowMissing ? ['--ignore-not-found'] : [])];
+  let item;
+  if (allowMissing) {
+    const result = await native(kubectl, ['get', resource, ...flags, '-o', 'json']);
+    if (result.status !== 0) fail('native read unavailable for ' + resource);
+    if (!result.stdout.trim()) return null;
+    try { item = JSON.parse(result.stdout); }
+    catch { fail('native read returned invalid JSON for ' + resource); }
+  } else {
+    item = await get(kubectl, resource, flags);
+  }
+  const meta = metadata(item, kind, Boolean(namespace));
+  if (meta.name !== name || meta.namespace !== namespace || (uid !== undefined && meta.uid !== uid)) {
+    fail('native identity does not match the requested ' + kind);
+  }
+  return item;
+}
+
+function inventory(items, kind, namespaced, limit = MAX_OBJECTS) {
+  if (!Array.isArray(items) || items.length > limit) fail('missing or unbounded ' + kind + ' inventory');
+  const objects = new Map();
+  for (const item of items) {
+    const meta = metadata(item, kind, namespaced);
+    const key = namespaced ? meta.namespace + '/' + meta.name : meta.name;
+    if (objects.has(key)) fail('duplicate ' + kind + ' inventory identity');
+    objects.set(key, item);
+  }
+  return objects;
+}
+
+function combine(platform, live, kind, namespaceCovered = false) {
+  for (const [key, item] of platform) {
+    if (namespaceCovered && item.metadata.namespace === topology.namespace && !live.has(key)) {
+      fail('platform and native ' + kind + ' scope drift');
+    }
+  }
+  for (const [key, item] of live) {
+    const other = platform.get(key)?.metadata;
+    if (other && (other.uid !== item.metadata.uid || other.resourceVersion !== item.metadata.resourceVersion)) {
+      fail('platform and native ' + kind + ' identity drift');
+    }
+    platform.set(key, item);
+  }
+  if (platform.size > MAX_OBJECTS) fail('unbounded merged ' + kind + ' inventory');
+  return [...platform.values()];
+}
+
+async function authenticateScope(readPlatformScope, checkpoint) {
+  let scope;
+  try { scope = await readPlatformScope(checkpoint); }
+  catch { fail('Pending authenticated platform consumer and network scope is unavailable'); }
+  const at = Date.parse(scope?.observed_at);
+  const age = Date.now() - at;
+  if (scope?.complete !== true || !matches(UTC, scope.observed_at) || !Number.isFinite(at) ||
+      age < 0 || age > MAX_SCOPE_AGE_MS || Object.entries(checkpoint).some(([key, value]) => scope[key] !== value)) {
+    fail('Pending authenticated platform consumer and network scope is stale, incomplete or mismatched');
+  }
+  const aliases = scope.nfs_server_aliases;
+  if (!Array.isArray(aliases) || aliases.length > 16 || aliases.some(alias => !matches(ALIAS, alias))) {
+    fail('Pending authenticated platform NFS alias inventory is unavailable');
+  }
+  return scope;
+}
+
+// The enclosing protected GitOps workflow authenticates the caller and pins
+// the current releasing checkpoint before using the read-only kubeconfig.
+// readPlatformScope is a trusted authority adapter, not workflow input. Its
+// normalized projection must prove complete live consumer and policy scope.
+export async function readIssueEnvironmentReleaseObservations(expected, { kubectl = runKubectl, readPlatformScope } = {}) {
+  if (typeof readPlatformScope !== 'function') fail('Pending authenticated platform consumer and network scope is unavailable');
+  const { environment_id, owner_issue, allocation_id, release_revision, gitops_revision,
+    claim_uid, volume_name, volume_uid, job_name, job_uid } = expected ?? {};
+  if (environment_id !== topology.environment_id || !Number.isSafeInteger(owner_issue) || owner_issue <= 0 ||
+      !matches(ISSUE_ALLOCATION_ID, allocation_id) || !matches(SHA, release_revision) || !matches(SHA, gitops_revision) ||
+      claim_uid !== topology.claim_uid || volume_name !== topology.volume_name || volume_uid !== topology.volume_uid)
+    fail('invalid registered release checkpoint');
+  if ((job_name !== undefined && !matches(JOB, job_name)) ||
+      (job_uid !== undefined && (!job_name || !matches(UID, job_uid)))) fail('invalid exact release Job selector');
+
+  const deploymentNames = requiredRolesForEnvironment(environment_id).map(role => 'nession-' + role + topology.name_suffix);
+  const credentialName = issueSlotCredentialBaseName(allocation_id) + topology.name_suffix;
+  await verifyAuthority(kubectl, deploymentNames, credentialName, job_name);
+
+  const claim = await named(kubectl, 'persistentvolumeclaims', 'PersistentVolumeClaim', topology.claim, topology.namespace, claim_uid);
+  const volume = await named(kubectl, 'persistentvolumes', 'PersistentVolume', topology.volume_name, undefined, volume_uid);
+  const deployments = [];
+  for (const name of deploymentNames) deployments.push(await named(kubectl, 'deployments.apps', 'Deployment', name, topology.namespace));
+  const list = await get(kubectl, 'pods', [...NAMESPACE, '--chunk-size=0']);
+  if (!['List', 'PodList'].includes(list?.kind) || list.metadata?.continue || (list.metadata?.remainingItemCount ?? 0) !== 0) {
+    fail('partial native Pod inventory');
+  }
+  const pods = inventory(list.items, 'Pod', true);
+  if ([...pods.values()].some(pod => pod.metadata.namespace !== topology.namespace)) fail('native Pod inventory escaped its namespace');
+  const job = job_name && await named(kubectl, 'jobs.batch', 'Job', job_name, topology.namespace, job_uid, !job_uid);
+
+  const checkpoint = Object.freeze({ environment_id, owner_issue, allocation_id, release_revision, gitops_revision,
+    claim_uid, volume_name, volume_uid });
+  const scope = await authenticateScope(readPlatformScope, checkpoint);
+  const networkPolicies = [...inventory(scope.networkPolicies, 'NetworkPolicy', true, 512).values()];
+  if (networkPolicies.some(policy => policy.metadata.namespace !== topology.namespace)) fail('platform NetworkPolicy inventory escaped its namespace');
+  return {
+    expected: { ...expected, nfs_server_aliases: [...scope.nfs_server_aliases] }, claim, volume, deployments, networkPolicies,
+    pods: combine(inventory(scope.pods, 'Pod', true), pods, 'Pod', true),
+    claims: combine(inventory(scope.claims, 'PersistentVolumeClaim', true), inventory([claim], 'PersistentVolumeClaim', true), 'PVC'),
+    volumes: combine(inventory(scope.volumes, 'PersistentVolume', false), inventory([volume], 'PersistentVolume', false), 'PV'),
+    ...(job ? { job } : {}),
+  };
+}

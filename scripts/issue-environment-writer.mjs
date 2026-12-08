@@ -1,7 +1,9 @@
 // Plans and stages one transaction inside the existing GitOps writer checkout.
 // Only gitops-commit.sh may commit or push it.
-import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { constants, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
 import { ISSUE_ENVIRONMENT_ID, ISSUE_ALLOCATION_ID, compareRequests, planClosedIssueReleases, transitionPool, validatePool, validRequest } from './issue-environment-lifecycle.mjs';
@@ -12,6 +14,8 @@ import { verifyIssueEnvironmentSource } from './issue-environment-source.mjs';
 import { githubFetcher } from './lib/agent/github-read.mjs';
 
 import { ISSUE_POOL_PATH } from './issue-environment-contract.mjs';
+import { SHARED_RWX_STAGING_01 as releaseTopology } from './development-environment-topology.mjs';
+import { CLEANUP_FENCE, verifyIssueCleanupEgress } from './issue-environment-cleanup-observe.mjs';
 
 function assertPool(value) {
   if (value?.schema_version !== 1 || !Array.isArray(value.slots) || !value.slots.length)
@@ -155,18 +159,147 @@ function readSnapshot(directory) {
   };
 }
 
+async function readRetainedIssueDeployments(slot, get) {
+  if (!slot.desired) return [];
+  const retained = [];
+  for (const source of slot.applied_sources ?? [slot.desired.source_sha]) {
+    const matches = await readTrustedIssueDeployments({
+      repository: ISSUE_ENVIRONMENT_REPO, headSha: source, issueNumber: slot.owner_issue, get,
+    });
+    for (const { ownership, observation } of matches) {
+      if (ownership.allocation_id === slot.allocation_id) retained.push({
+        execution_id: observation.execution_id, source_sha: observation.source_sha, gitops_revision: observation.gitops_revision,
+      });
+    }
+  }
+  return retained;
+}
+
+function releaseJobPath(resource) {
+  if (!['cleanup', 'credential'].includes(resource)) throw new Error('invalid Issue release resource');
+  return dirname(releaseTopology.overlay_path) + '/issue-environment-' + resource + '.json';
+}
+
+function verifyStagedReleaseJob(file, slot) {
+  if (!lstatSync(file).isFile()) throw new Error('expected a regular Issue release manifest');
+  const job = JSON.parse(readFileSync(file, 'utf8'));
+  if (job.kind !== 'Job' || job.metadata?.annotations?.['nession.dev/allocation-id'] !== slot.allocation_id ||
+      job.metadata.annotations['nession.dev/release-revision'] !== slot.release.revision ||
+      job.metadata.annotations['argocd.argoproj.io/sync-options'] !== 'Prune=false' ||
+      job.metadata.annotations['argocd.argoproj.io/compare-options'] !== 'IgnoreExtraneous') {
+    throw new Error('cannot replace or archive an unrelated or prunable Issue release Job');
+  }
+}
+
+function archiveReleaseJob(checkout, resource, slot) {
+  const path = releaseJobPath(resource);
+  const file = join(checkout, path);
+  verifyStagedReleaseJob(file, slot);
+  unlinkSync(file);
+  return path;
+}
+
+async function advanceNativeRelease(checkout, pool) {
+  const { advanceIssueEnvironmentRelease } = await import('./issue-environment-release.mjs');
+  const { readIssueEnvironmentReleaseObservations } = await import('./issue-environment-release-observe.mjs');
+  const credentials = await import('./issue-environment-credential-proof.mjs');
+  const get = githubFetcher(process.env.GH_TOKEN || process.env.GITHUB_TOKEN);
+  const gitopsRevision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: checkout, encoding: 'utf8' }).trim();
+  const result = await advanceIssueEnvironmentRelease({ pool, gitopsRevision,
+    attemptId: Number(process.env.GITHUB_RUN_ID) }, {
+    observe: readIssueEnvironmentReleaseObservations,
+    readIssue: readNativeIssue,
+    readRetention: slot => readRetainedIssueDeployments(slot, get),
+    credentialProof: {
+      jobName: credentials.issueEnvironmentCredentialProofJobName,
+      renderJob: credentials.renderIssueEnvironmentCredentialProofJob,
+      verify: credentials.verifyIssueEnvironmentCredentialProof,
+      transitionId: credentials.issueEnvironmentCredentialTransitionId,
+    },
+  });
+  if (result.job) {
+    const path = releaseJobPath(result.resource);
+    const file = join(checkout, path);
+    const job = result.job;
+    if (lstatSync(file, { throwIfNoEntry: false })) verifyStagedReleaseJob(file, result.slot);
+    job.metadata.annotations['argocd.argoproj.io/sync-options'] = 'Prune=false';
+    job.metadata.annotations['argocd.argoproj.io/compare-options'] = 'IgnoreExtraneous';
+    const flags = constants.O_WRONLY | constants.O_TRUNC | constants.O_CREAT | constants.O_NOFOLLOW;
+    writeFileSync(file, JSON.stringify(job, null, 2) + '\n', { flag: flags });
+    result.addedReleaseResource = path;
+  }
+  if (result.receipt) {
+    const current = pool.slots.find(slot => slot.allocation_id === result.receipt.allocation_id);
+    const path = 'environments/issue-environment-releases/' + current.allocation_id + '.json';
+    const directory = join(checkout, dirname(path));
+    mkdirSync(directory, { recursive: true });
+    if (!lstatSync(directory).isDirectory()) throw new Error('expected a regular Issue release archive directory');
+    writeFileSync(join(checkout, path), JSON.stringify(result.receipt, null, 2) + '\n', { flag: 'wx' });
+    result.retainedReleaseReceipt = path;
+    result.removedReleaseResources = ['cleanup', 'credential'].map(resource => archiveReleaseJob(checkout, resource, current));
+  }
+  return result;
+}
+
+async function verifyRenderedRelease(checkout, pool, transaction) {
+  const { slot, added_release_resource: path } = transaction;
+  if (![releaseJobPath('cleanup'), releaseJobPath('credential')].includes(path) ||
+      slot.environment_id !== releaseTopology.environment_id || slot.state !== 'releasing') {
+    throw new Error('render requires an exact staged Issue release Job');
+  }
+  const staged = JSON.parse(readFileSync(join(checkout, path), 'utf8'));
+  const documents = JSON.parse(readFileSync(0, 'utf8'));
+  const namespace = releaseTopology.namespace;
+  const name = staged.metadata.name + releaseTopology.name_suffix;
+  const matches = documents.filter(item => item?.kind === 'Job' && item.metadata?.name === name && item.metadata.namespace === namespace);
+  assert.equal(matches.length, 1, 'require exactly one isolated release Job in the Kustomize overlay');
+  const [job] = matches;
+  const expectedSpec = structuredClone(staged.spec);
+  expectedSpec.template.spec.serviceAccountName += releaseTopology.name_suffix;
+  assert.deepEqual(job.spec.template.spec, expectedSpec.template.spec, 'Kustomize altered the isolated release Job Pod spec');
+  for (const key of Object.values(CLEANUP_FENCE)) {
+    assert.equal(job.metadata.annotations?.[key], staged.metadata.annotations[key]);
+    assert.equal(job.spec.template.metadata.annotations?.[key], staged.spec.template.metadata.annotations[key]);
+  }
+  for (const field of ['activeDeadlineSeconds', 'backoffLimit', 'completions', 'parallelism']) {
+    assert.equal(job.spec[field], expectedSpec[field], 'Kustomize altered the release Job execution limit');
+  }
+  for (const key of ['argocd.argoproj.io/sync-options', 'argocd.argoproj.io/compare-options']) {
+    assert.equal(job.metadata.annotations[key], staged.metadata.annotations[key], 'require retained release execution');
+  }
+  const networkPolicies = documents.filter(item => item?.kind === 'NetworkPolicy');
+  verifyIssueCleanupEgress(networkPolicies, { metadata: { namespace, labels: job.spec.template.metadata.labels } });
+  if (path === releaseJobPath('credential')) {
+    const { verifyIssueEnvironmentCredentialProofManifest } = await import('./issue-environment-credential-proof.mjs');
+    const { issueEnvironmentReleaseFence, releaseIdentity } = await import('./issue-environment-release.mjs');
+    const fence = issueEnvironmentReleaseFence(slot, slot.release.revision);
+    const expected = releaseIdentity(fence);
+    verifyIssueEnvironmentCredentialProofManifest({
+      pool, gitops_revision: fence.release_revision, expected, job, networkPolicies,
+      cleanup: { ...expected, ...slot.release.cleanup, workloads_removed: true, data_reset: true },
+      credential_attempt_id: slot.release.credential_attempt,
+    });
+  }
+}
+
 async function run() {
   const [, , checkout, operation, output, directory] = process.argv;
   const poolFile = join(checkout, ISSUE_POOL_PATH);
   if (!lstatSync(poolFile).isFile()) throw new Error('slot inventory must be a regular GitOps file');
   const pool = JSON.parse(readFileSync(poolFile, 'utf8'));
   assertPool(pool);
+  if (operation === 'verify-release-render') {
+    await verifyRenderedRelease(checkout, pool, JSON.parse(readFileSync(output, 'utf8')));
+    return;
+  }
 
   let result;
   let epoch = null;
   let considerQuiescence = operation === 'reconcile';
   if (operation === 'reconcile') {
     result = await planReconcileTransaction(pool.slots, readNativeIssue, readIssueLifecycleEpoch);
+  } else if (operation === 'release-step') {
+    result = await advanceNativeRelease(checkout, pool);
   } else if (['request', 'apply', 'verify'].includes(operation)) {
     const request = await verifyIssueEnvironmentSource();
     if (request.plan.action !== 'status') {
@@ -222,6 +355,9 @@ async function run() {
     }, null, 2) + '\n');
   writeFileSync(output, JSON.stringify({
     result: result.result, slot: result.slot, issue_epoch: epoch, quiesce, credential, revocations,
+    pending_release: result.slots.some(slot => slot.state === 'releasing'),
+    added_release_resource: result.addedReleaseResource, removed_release_resources: result.removedReleaseResources,
+    retained_release_receipt: result.retainedReleaseReceipt,
   }));
 }
 

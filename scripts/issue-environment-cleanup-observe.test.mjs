@@ -4,6 +4,11 @@ import test from 'node:test';
 import { SHARED_RWX_STAGING_01 as topology } from './development-environment-topology.mjs';
 import { verifyIssueEnvironmentQuiescence, verifyIssueEnvironmentCleanup } from './issue-environment-cleanup-observe.mjs';
 import { renderIssueEnvironmentCleanupJob } from './issue-environment-cleanup-job.mjs';
+import { advanceIssueEnvironmentRelease } from './issue-environment-release.mjs';
+import {
+  issueEnvironmentCredentialProofJobName, issueEnvironmentCredentialTransitionId,
+  renderIssueEnvironmentCredentialProofJob, verifyIssueEnvironmentCredentialProof,
+} from './issue-environment-credential-proof.mjs';
 
 const { namespace, name_suffix: suffix, env_label: envLabel, claim: claimName, subpaths } = topology;
 const allocation = 'be3cd7da-70ea-412b-a0b3-aa40581ac8be';
@@ -173,6 +178,92 @@ test('accepts only an exact completed tokenless cleanup observation and returns 
     environment_id: topology.environment_id, owner_issue: 5028, allocation_id: allocation,
     workloads_removed: true, data_reset: true, release_revision: revision, job_uid: jobUid, pod_uid: podUid,
   });
+});
+
+test('serialized release pairs native Jobs across GitOps revisions before persisting proof and freeing the slot', async () => {
+  const input = fixture();
+  input.claim.metadata.uid = topology.claim_uid;
+  input.volume.metadata.uid = topology.volume_uid;
+  input.claim.spec.volumeName = input.volume.metadata.name = topology.volume_name;
+  input.volume.spec.claimRef.uid = topology.claim_uid;
+  input.networkPolicies = [{ metadata: { namespace }, spec: {
+    podSelector: { matchLabels: { env: envLabel } }, policyTypes: ['Ingress', 'Egress'],
+  } }];
+  const nativeJobs = new Map();
+  const initial = { environment_id: topology.environment_id, state: 'releasing', owner_issue: 5028,
+    allocation_id: allocation, credential_digest: 'sha256:' + '1'.repeat(64), revocation_digest: 'sha256:' + '2'.repeat(64) };
+  const issue = { number: 5028, state: 'closed' };
+  const historical = { execution_id: '9'.repeat(64), source_sha: '8'.repeat(40), gitops_revision: '7'.repeat(40) };
+  const services = {
+    observe: async expected => ({ ...input, expected, job: nativeJobs.get(expected.job_name) }),
+    readIssue: async () => issue,
+    readRetention: async () => [historical],
+    credentialProof: { jobName: issueEnvironmentCredentialProofJobName, transitionId: issueEnvironmentCredentialTransitionId,
+      renderJob: renderIssueEnvironmentCredentialProofJob, verify: verifyIssueEnvironmentCredentialProof },
+  };
+  const plan = (slots, attemptId, gitopsRevision = revision, overrides = {}) => advanceIssueEnvironmentRelease(
+    { pool: { schema_version: 1, slots }, gitopsRevision, attemptId }, { ...services, ...overrides });
+  await assert.rejects(plan([initial], 101, revision, { observe: async () => { throw new Error('scope unavailable'); } }), /scope unavailable/);
+  const stagedCleanup = await plan([initial], 101);
+  assert.equal(stagedCleanup.resource, 'cleanup');
+  assert.equal(stagedCleanup.slot.state, 'releasing');
+  assert.equal((await plan(stagedCleanup.slots, 102, 'b'.repeat(40))).result, 'RELEASE_OBSERVATION_PENDING');
+
+  const releasedIdentity = { environment_id: initial.environment_id, owner_issue: issue.number,
+    allocation_id: allocation, release_revision: revision };
+  function complete(manifest, job_uid, pod_uid, details) {
+    const job = structuredClone(manifest);
+    Object.assign(job.metadata, { name: manifest.metadata.name + suffix, namespace, uid: job_uid });
+    const template = job.spec.template;
+    template.spec.serviceAccountName += suffix;
+    const labels = { ...template.metadata.labels, 'batch.kubernetes.io/controller-uid': job_uid,
+      'batch.kubernetes.io/job-name': job.metadata.name };
+    template.metadata.labels = labels;
+    job.spec.selector = { matchLabels: { 'batch.kubernetes.io/controller-uid': job_uid } };
+    job.status = { succeeded: 1, conditions: [{ type: 'Complete', status: 'True' }] };
+    nativeJobs.set(job.metadata.name, job);
+    const container = template.spec.containers[0];
+    input.pods.push({
+      apiVersion: 'v1', kind: 'Pod',
+      metadata: { name: job.metadata.name + '-test', namespace, uid: pod_uid,
+        annotations: template.metadata.annotations, labels,
+        ownerReferences: [{ apiVersion: 'batch/v1', kind: 'Job', name: job.metadata.name, uid: job_uid, controller: true }] },
+      spec: { ...template.spec, nodeName: 'test-node' },
+      status: { phase: 'Succeeded', containerStatuses: [{ name: container.name, imageID: container.image,
+        restartCount: 0, state: { terminated: { exitCode: 0, reason: 'Completed',
+          message: JSON.stringify({ schema_version: 1, ...releasedIdentity, job_uid, pod_uid, ...details }) } } }] },
+    });
+    return { job, pod: input.pods.at(-1) };
+  }
+  const cleanup = complete(stagedCleanup.job, 'job-cln', 'pod-cln', {
+    kind: 'nession_issue_environment_cleanup', server_data_empty: true, claude_home_empty: true,
+  });
+  cleanup.job.status = { failed: 1, conditions: [{ type: 'Failed', status: 'True' }] };
+  const retry = await plan(stagedCleanup.slots, 102, 'b'.repeat(40));
+  assert.equal(retry.resource, 'cleanup');
+  assert.notEqual(retry.job.metadata.name, stagedCleanup.job.metadata.name);
+  assert.equal(retry.slot.release.revision, revision);
+  cleanup.job.status = { succeeded: 1, conditions: [{ type: 'Complete', status: 'True' }] };
+
+  const stagedCredential = await plan(stagedCleanup.slots, 103, 'c'.repeat(40));
+  assert.equal(stagedCredential.resource, 'credential');
+  assert.equal(stagedCredential.slot.release.cleanup.job_uid, 'job-cln');
+  assert.equal((await plan(stagedCredential.slots, 104, 'd'.repeat(40))).result, 'RELEASE_OBSERVATION_PENDING');
+  const credential_transition_id = stagedCredential.job.metadata.annotations['nession.dev/credential-transition-id'];
+  const proof = complete(stagedCredential.job, 'job-crd', 'pod-crd', {
+    kind: 'nession_issue_environment_credential_proof', credential_transition_id,
+    cleanup_job_uid: 'job-cln', cleanup_pod_uid: 'pod-cln', access_revoked: true,
+  });
+  const final = await plan(stagedCredential.slots, 105, 'e'.repeat(40));
+  assert.equal(final.result, 'RELEASED');
+  assert.deepEqual(final.slots, [{ environment_id: topology.environment_id, state: 'free' }]);
+  assert.equal(final.receipt.release_revision, revision);
+  assert.equal(final.receipt.observed_gitops_revision, 'e'.repeat(40));
+  assert.equal(final.receipt.credential_pod_uid, 'pod-crd');
+  assert.deepEqual(final.receipt.retained_deployments, [historical]);
+  assert.equal((await plan(final.slots, 106)).result, 'NO_RELEASES');
+  proof.pod.metadata.uid = 'replaced-proof-pod';
+  await assert.rejects(plan(stagedCredential.slots, 107, 'e'.repeat(40)), /receipt/);
 });
 
 test('rejects an unbound/replaced claim, moved namespace, wrong PV or unsafe reclaim policy', () => {

@@ -58,9 +58,19 @@ export function validatePool(slots) {
         DIGEST.test(slot.revocation_digest) && slot.revocation_digest !== slot.credential_digest,
       'invalid Issue allocation revocation fence');
     }
+    if (slot.release !== undefined) {
+      check(slot.state === 'releasing' && DIGEST.test(slot.revocation_digest ?? ''),
+        'release checkpoints require a releasing allocation with a staged revocation');
+    }
     if (slot.intent != null) {
       check(validRequest(slot.intent.request) && SHA.test(slot.intent.source_sha ?? ''),
         'invalid deployment intent in slot inventory');
+    }
+    if (slot.applied_sources !== undefined) {
+      const sources = slot.applied_sources;
+      check(Array.isArray(sources) && sources.every(source => typeof source === 'string' && SHA.test(source)) &&
+        new Set(sources).size === sources.length && sources.includes(slot.desired?.source_sha),
+      'invalid applied source history in slot inventory');
     }
   }
 }
@@ -164,7 +174,9 @@ export function transitionPool(slots, command) {
           'deploy intent already applied a different snapshot');
           return unchanged(owned, 'ALREADY_APPLIED');
         }
-        return replace(owned, { ...owned, desired, desired_request_id: request.id }, 'APPLY');
+        const previousSources = owned.applied_sources ?? (owned.desired ? [owned.desired.source_sha] : []);
+        const applied_sources = [...new Set([...previousSources, sourceSha])];
+        return replace(owned, { ...owned, desired, desired_request_id: request.id, applied_sources }, 'APPLY');
       }
 
       if (owned.intent?.request.id === request.id) {

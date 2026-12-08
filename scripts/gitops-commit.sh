@@ -91,6 +91,37 @@ write_issue_environment() {
       git add -- "$overlay_path"
     done <<<"$targets"
   fi
+  if [[ "$operation" == release-step ]]; then
+    local new_resource archived_resources receipt resource
+    new_resource="$(jq -er '.added_release_resource // ""' "$transaction")"
+    archived_resources="$(jq -er '(.removed_release_resources // []) | join("\n")' "$transaction")"
+    receipt="$(jq -er '.retained_release_receipt // ""' "$transaction")"
+    if [[ -n "$new_resource" || -n "$receipt" ]]; then
+      env="$(jq -er '.slot.environment_id' "$transaction")"
+      overlay_path="$(node "$policy_script" snapshot-overlay-path "$env" "$SNAPSHOT_ISOLATED_LANE")"
+      (
+        cd "${overlay_path%/*}"
+        node "$policy_script" check-snapshot-route "$overlay_path" kustomization.yaml
+        if [[ -n "$new_resource" ]]; then
+          kustomize edit add resource "${new_resource##*/}"
+          kustomize build . | /usr/bin/python3 -c 'import json,sys,yaml; json.dump(list(yaml.safe_load_all(sys.stdin)), sys.stdout)' |
+            node "$script_dir/issue-environment-writer.mjs" "$tmp" verify-release-render "$transaction"
+        fi
+        if [[ -n "$receipt" ]]; then
+          while IFS= read -r resource; do
+            kustomize edit remove resource "${resource##*/}"
+          done <<<"$archived_resources"
+          kustomize build . >/dev/null
+        fi
+      )
+      if [[ -n "$new_resource" ]]; then git add -- "$new_resource"; fi
+      if [[ -n "$receipt" ]]; then
+        git add -- "$receipt"
+        while IFS= read -r resource; do git add -- "$resource"; done <<<"$archived_resources"
+      fi
+      git add -- "$overlay_path"
+    fi
+  fi
   if [[ "$operation" == apply && "$(jq -er '.result' "$transaction")" == APPLY ]]; then
     env="$(jq -er '.slot.environment_id' "$transaction")"
     artifact_id="$(jq -er '.slot.desired.manifest_artifact_id' "$transaction")"

@@ -98,6 +98,7 @@ test('an authenticated snapshot uses only the registered lane roles and replay k
   const apply = { ...facts, action: 'apply-deploy', snapshot };
   const applied = transition(requested.slots, apply);
   assert.equal(applied.slot.desired.source_sha, A);
+  assert.deepEqual(applied.slot.applied_sources, [A]);
   assert.equal(applied.slot.desired.manifest_artifact_id, snapshot.artifact_id);
   assert.deepEqual(Object.keys(applied.slot.desired.image_digests), ['agent', 'server', 'ui']);
   assert.equal(transition(applied.slots, apply).result, 'ALREADY_APPLIED');
@@ -111,6 +112,19 @@ test('an authenticated snapshot uses only the registered lane roles and replay k
   const releasing = transition(applied.slots, { ...closed, issue: issue(41, 'closed') });
   assert.equal(releasing.slot.desired, applied.slot.desired);
   assert.throws(() => transition(releasing.slots, apply), /requires an allocated slot/);
+
+  const nextBuild = buildIdentity(B, '96', '14');
+  const nextSnapshot = { ...snapshot, artifact_id: snapshot.artifact_id + 1,
+    manifest: { ...snapshot.manifest, ...nextBuild,
+      images: Object.fromEntries(ROLES.map(role => [role,
+        { ...snapshot.manifest.images[role], tag: snapshotTag(role, nextBuild) }])),
+    },
+  };
+  const nextFacts = { ...facts, source_sha: B, request: request(475, '05') };
+  const followup = transition(applied.slots, { ...nextFacts, action: 'request-deploy' });
+  const redeployed = transition(followup.slots, { ...nextFacts, action: 'apply-deploy', snapshot: nextSnapshot });
+  assert.deepEqual(redeployed.slot.applied_sources, [A, B]);
+  assert.equal(redeployed.slot.allocation_id, allocation_id);
 });
 
 test('reconciliation finds missed closes and rechecks the Issue and allocation before releasing', async () => {
