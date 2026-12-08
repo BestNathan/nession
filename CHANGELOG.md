@@ -1520,3 +1520,10 @@
 - Categories: architecture, agent, ci, security, workflows
 - Reason: Record the approved shared RWX slot, observed bootstrap and fenced release and exact-SHA boundaries
 - Source: https://github.com/BestNathan/nession/issues/5028
+
+## 2026-12-08T11:35:17Z | update | Nession GitHub Actions workflow domains and trust boundaries
+- Path: topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md
+- Topic: workflows
+- Categories: architecture, agent, ci, security, workflows
+- Reason: Record two verified dormant slots and clarify the bounded operator release proof
+- Source: https://github.com/BestNathan/nession/issues/5028
