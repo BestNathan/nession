@@ -14,8 +14,8 @@ pub mod token;
 pub mod types;
 
 pub use client::{
-    is_public_ip, ClientMetadata, ClientMetadataError, ClientMetadataFetcher, SsrfSafeCimdFetcher,
-    ValidatedClient,
+    is_public_ip, parse_cimd_blocked_cidrs, validate_cimd_proxy_url, ClientMetadata,
+    ClientMetadataError, ClientMetadataFetcher, IpCidr, SsrfSafeCimdFetcher, ValidatedClient,
 };
 pub use metadata::{AuthorizationServerMetadata, ProtectedResourceMetadata};
 pub use server::OAuthServer;

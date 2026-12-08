@@ -41,7 +41,66 @@ function nextState(state, record, parent) {
     validatePolicy(record.policy);
     if (record.health) validateBootstrapHealth(record.health,record.policy);
     return {active:record.policy,lastKnownGood:record.policy,healthy:true,reviews:new Set(),
+      stages:[], enrollment:null,
       ...(record.health && {bootstrapHealth:record.health})};
+  }
+  if (record.operation === 'enroll-automatic') {
+    assert.equal(state.enrollment,null,'automatic publication is already enrolled');
+    assert.equal(record.previous,parent,'enrollment does not bind Registry parent');
+    assert.match(record.control,sha);
+    validatePolicy(record.policy);
+    assert.equal(record.control,record.policy.revision,'enrollment must select protected Main');
+    assert.match(record.run,/^[1-9]\d*$/);
+    assert.match(record.qualificationDigest,digest);
+    return {...state,active:record.policy,lastKnownGood:state.healthy?state.active:state.lastKnownGood,healthy:false,
+      enrollment:{control:record.control,manifest:record.policy.manifest,run:record.run}};
+  }
+  if (record.operation === 'stage-automatic') {
+    assert.ok(state.enrollment,'automatic publication is not enrolled');
+    assert.equal(record.previous,parent,'staged qualification does not bind Registry parent');
+    assert.deepEqual(record.expectedActive,state.active,'stale staged baseline');
+    validatePolicy(record.policy);
+    assert.match(record.control,sha);
+    assert.match(record.qualificationDigest,digest);
+    assert.ok(Number.isFinite(Date.parse(record.qualifiedAt)),'invalid qualification time');
+    assert.match(record.artifactDigest,/^sha256:[0-9a-f]{64}$/);
+    for (const field of ['pr','run','attempt','artifact']) {
+      assert.ok(Number.isSafeInteger(record[field]) && record[field]>0,'invalid qualification '+field);
+    }
+    assert.ok(['receipt-order','strict-input-expansion','owner-review'].includes(record.classification),
+      'unknown Quality qualification class');
+    if (record.classification==='owner-review') {
+      const {approval}=record;
+      assert.equal(approval.source,record.policy.revision);
+      assert.ok(Number.isSafeInteger(approval.id) && approval.id>0);
+      assert.ok(Number.isSafeInteger(approval.actor) && approval.actor>0);
+      assert.ok(Number.isFinite(Date.parse(approval.reviewedAt)));
+    }
+    assert.ok(!state.stages.some(stage => stage.control===record.control &&
+      stage.policy.revision===record.policy.revision),'replayed automatic qualification');
+    return {...state,stages:[...state.stages,record]};
+  }
+  if (record.operation === 'discard-automatic') {
+    assert.equal(record.previous,parent,'rollback does not bind Registry parent');
+    assert.ok(state.enrollment,'rollback requires an enrolled Registry');
+    assert.match(record.control,sha);
+    assert.match(record.candidate,sha);
+    assert.match(record.run,/^[1-9][0-9]*$/);
+    assert.ok(state.stages.some(stage=>stage.policy.revision===record.candidate),'staged policy already discarded');
+    return {...state,stages:[],recovery:{control:record.control,revision:record.candidate}};
+  }
+  if (record.operation === 'activate-automatic') {
+    assert.equal(record.previous,parent,'automatic activation does not bind Registry parent');
+    const stage=state.stages.find(item=>item.control===record.control &&
+      item.policy.revision===record.policy.revision);
+    assert.ok(stage,'automatic activation has no prepared qualification');
+    assert.deepEqual(record.policy,stage.policy,'automatic activation manifest differs from qualification');
+    assert.deepEqual(stage.expectedActive,state.active,'stale automatic activation baseline');
+    validateBootstrapHealth(record.health,{revision:record.merge});
+    assert.match(record.merge,sha);
+    assert.equal(record.health.registry.commit,parent,'activation must bind the qualified Registry pin');
+    return {...state,active:record.policy,lastKnownGood:state.healthy?state.active:state.lastKnownGood,
+      healthy:true,stages:[],recovery:null};
   }
   if (record.operation === 'health') {
     assert.deepEqual(record.policy,state.active,'health does not match active policy');
@@ -79,7 +138,7 @@ function nextState(state, record, parent) {
   const lastKnownGood = request.operation === 'rollback'
     ? request.policy
     : state.healthy ? state.active : state.lastKnownGood;
-  return {...state,active:request.policy,lastKnownGood,healthy:false,reviews:new Set([...state.reviews,review.digest])};
+  return {...state,active:request.policy,lastKnownGood,healthy:false,stages:[],recovery:null,reviews:new Set([...state.reviews,review.digest])};
 }
 
 function moveRef(root, previous, parent, record) {
@@ -156,7 +215,26 @@ export function readProtectedRegistry(root, bootstrap, branch, pinned) {
   return {registryCommit:commit,active,lastKnownGood,healthy,bootstrapHealth};
 }
 
-export function pinQualityRun(root, {bootstrap,branch,identity,attempt,previous}) {
+// A staged policy applies only to its exact two-parent merge on protected Main.
+export function stagedPolicyOnMain(root,state,control) {
+  if (!state.stages.length) return null;
+  assert.match(control,sha);
+  const byParents=new Map(state.stages.map(stage=>[stage.control+' '+stage.policy.revision,stage]));
+  const merges=readGit(root,['log','--first-parent','--merges','--format=%H %P',state.enrollment.control+'..'+control]);
+  for (const line of merges.split('\n')) {
+    const [merge,...parents]=line.split(' ');
+    const stage=byParents.get(parents.join(' '));
+    if (stage) {
+      assert.equal(readGit(root,['rev-parse',merge+'^{tree}']),
+        readGit(root,['rev-parse',stage.policy.revision+'^{tree}']),'staged merge tree mismatch');
+      assert.equal(inspectBundle(root,stage.policy.revision).manifestDigest,stage.policy.manifest,'staged manifest mismatch');
+      return {stage,merge};
+    }
+  }
+  return null;
+}
+
+export function pinQualityRun(root, {bootstrap,branch,identity,attempt,previous,control}) {
   const {repository,event,source,runId} = identity;
   assert.equal(repository,'BestNathan/nession','unexpected Quality registry repository');
   assert.ok(['pull_request','push'].includes(event),'unexpected Quality registry event');
@@ -174,8 +252,12 @@ export function pinQualityRun(root, {bootstrap,branch,identity,attempt,previous}
   }
   const anchor = previous?.bootstrap ?? bootstrap;
   const {registryCommit,active} = readProtectedRegistry(root,anchor,branch,previous?.registryCommit);
+  const state=loadRegistry(root,anchor,registryCommit);
+  const protectedControl=previous?.control ?? (!previous && state.stages.length ? (event==='push'?source:control) : undefined);
+  const selected=protectedControl ? stagedPolicyOnMain(root,state,protectedControl) : null;
   const payload = {schemaVersion:1,kind:'quality-registry-pin',identity:sourceIdentity,
-    bootstrap:anchor,registryCommit,policy:active};
+    bootstrap:anchor,registryCommit,policy:selected?.stage.policy ?? active,
+    ...(selected && {control:protectedControl})};
   const pin = {...payload,pinDigest:sealPayload(payload)};
   if (previous) assert.deepEqual(pin,previous,'registry policy differs from original pin');
   return pin;
@@ -184,6 +266,11 @@ export function pinQualityRun(root, {bootstrap,branch,identity,attempt,previous}
 function appendRecord(root, bootstrap, expectedCommit, record) {
   const state = loadRegistry(root,bootstrap);
   assert.equal(state.commit,expectedCommit,'stale registry revision');
+  if (record.operation==='activate-automatic') {
+    const selected=stagedPolicyOnMain(root,state,record.merge);
+    assert.equal(selected?.merge,record.merge,'activation requires its exact staged merge');
+    assert.deepEqual(selected.stage.policy,record.policy,'activation differs from the staged merge policy');
+  }
   const next = nextState(state,record,state.commit);
   return {...next,commit:moveRef(root,state.commit,state.commit,record)};
 }
@@ -193,6 +280,11 @@ export function appendPolicyTransition(root, bootstrap, expectedCommit, evidence
   return appendRecord(root,bootstrap,expectedCommit,{
     schemaVersion:1, operation:review.request.operation, review, qualification,
   });
+}
+
+export function appendAutomaticRecord(root,bootstrap,expectedCommit,record) {
+  assert.ok(['enroll-automatic','stage-automatic','activate-automatic','discard-automatic'].includes(record.operation));
+  return appendRecord(root,bootstrap,expectedCommit,{...record,schemaVersion:1,previous:expectedCommit});
 }
 
 export function appendPolicyHealth(root, bootstrap, expectedCommit, health) {
@@ -208,9 +300,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       'usage: quality-policy-registry.mjs pin-run ROOT BRANCH_JSON BOOTSTRAP_SHA [PREVIOUS_JSON]');
     const branch = JSON.parse(fs.readFileSync(branchPath,'utf8'));
     const previous = previousPath ? JSON.parse(fs.readFileSync(previousPath,'utf8')) : undefined;
-    const {GITHUB_REPOSITORY:repository,GITHUB_EVENT_NAME:event,QUALITY_REGISTRY_SOURCE:source,
+    const {GITHUB_REPOSITORY:repository,GITHUB_EVENT_NAME:event,QUALITY_REGISTRY_SOURCE:source,REGISTRY_CONTROL:control,
       GITHUB_RUN_ID:runId,GITHUB_RUN_ATTEMPT:attempt} = process.env;
-    console.log(JSON.stringify(pinQualityRun(root,{bootstrap,branch,identity:{repository,event,source,runId},attempt,previous})));
+    console.log(JSON.stringify(pinQualityRun(root,{bootstrap,branch,identity:{repository,event,source,runId},attempt,previous,control})));
   } else if (process.argv[2] === 'read-protected') {
     const [, root, bootstrap, branchPath, pinned] = process.argv.slice(2);
     assert.ok([6,7].includes(process.argv.length),
@@ -220,7 +312,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   } else {
     assert.ok([4,5].includes(process.argv.length),'usage: quality-policy-registry.mjs ROOT BOOTSTRAP_SHA [PINNED_REGISTRY_SHA]');
     const [root, bootstrap, pinned] = process.argv.slice(2);
-    const {commit, active, lastKnownGood, healthy} = loadRegistry(root,bootstrap,pinned);
-    console.log(JSON.stringify({registryCommit:commit,active,lastKnownGood,healthy}));
+    const {commit, active, lastKnownGood, healthy, enrollment} = loadRegistry(root,bootstrap,pinned);
+    console.log(JSON.stringify({registryCommit:commit,active,lastKnownGood,healthy,automaticEnrolled:!!enrollment}));
   }
 }

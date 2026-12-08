@@ -108,6 +108,18 @@ fn build_oauth_host(
     allow_query_token: bool,
     state_config: OAuthStateConfig,
 ) -> (Arc<StandaloneHttpService>, AccessTokenSigner) {
+    build_oauth_host_with_fetcher(
+        allow_query_token,
+        state_config,
+        MockCimdFetcher::with_default_client(),
+    )
+}
+
+fn build_oauth_host_with_fetcher(
+    allow_query_token: bool,
+    state_config: OAuthStateConfig,
+    fetcher: MockCimdFetcher,
+) -> (Arc<StandaloneHttpService>, AccessTokenSigner) {
     let issuer = IssuerUri::parse(ISSUER).expect("valid issuer");
     let resource = issuer
         .derive_embedded_resource("/mcp")
@@ -124,7 +136,7 @@ fn build_oauth_host(
     let oauth_server = OAuthServer::new(
         oauth_config,
         Arc::new(StaticRootLoginResolver::new(verifier)),
-        Arc::new(MockCimdFetcher::with_default_client()),
+        Arc::new(fetcher),
         signer.clone(),
         OAuthState::new(state_config),
     );
@@ -1071,4 +1083,166 @@ async fn sc04_refresh_rotation_replay_concurrency_restart_and_no_secret_output()
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .contains("error=temporarily_unavailable"));
+}
+
+#[tokio::test]
+async fn codex_rfc8252_loopback_ephemeral_port_binds_exact_redirect_uri_at_token_exchange() {
+    let codex_client_id = "https://chatgpt.com/oauth/codex/client.json";
+    let requested_redirect = "http://127.0.0.1:49551/callback";
+    let mismatched_redirect = "http://127.0.0.1:49552/callback";
+
+    let mut fetcher = MockCimdFetcher::with_default_client();
+    fetcher.clients.insert(
+        codex_client_id.to_string(),
+        ClientMetadata {
+            client_id: codex_client_id.to_string(),
+            client_name: Some("Codex".to_string()),
+            redirect_uris: vec![
+                "http://127.0.0.1/callback".to_string(),
+                "http://localhost/callback".to_string(),
+            ],
+            grant_types: Some(vec![
+                "authorization_code".to_string(),
+                "refresh_token".to_string(),
+            ]),
+            response_types: Some(vec!["code".to_string()]),
+            token_endpoint_auth_method: Some("none".to_string()),
+        },
+    );
+    let (host, _) = build_oauth_host_with_fetcher(false, OAuthStateConfig::default(), fetcher);
+
+    let challenge = s256_challenge(PKCE_VERIFIER);
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("response_type", "code")
+        .append_pair("client_id", codex_client_id)
+        .append_pair("redirect_uri", requested_redirect)
+        .append_pair("scope", SCOPE_MCP)
+        .append_pair("resource", RESOURCE)
+        .append_pair("state", "codex-loopback-1")
+        .append_pair("code_challenge", &challenge)
+        .append_pair("code_challenge_method", "S256")
+        .finish();
+    let get_resp = host
+        .handle(empty_req(Method::GET, &format!("/oauth/authorize?{query}")))
+        .await;
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    let cookie = extract_csrf_cookie(&get_resp);
+    let html = body_text(get_resp).await;
+    let tx_id = extract_hidden_input(&html, "transaction_id");
+    let csrf = extract_hidden_input(&html, "csrf_token");
+
+    let form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("transaction_id", &tx_id)
+        .append_pair("csrf_token", &csrf)
+        .append_pair("token", INBOUND_TOKEN)
+        .append_pair("action", "approve")
+        .finish();
+    let post_req = Request::builder()
+        .method(Method::POST)
+        .uri("/oauth/authorize")
+        .header(HOST, "mcp-nession.bestnathan.top")
+        .header(ORIGIN, ISSUER)
+        .header(COOKIE, &cookie)
+        .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+        .body(Full::new(Bytes::from(form)))
+        .expect("post req");
+    let post_resp = host.handle(post_req).await;
+    assert_eq!(post_resp.status(), StatusCode::SEE_OTHER);
+    let location = post_resp
+        .headers()
+        .get(LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .expect("location");
+    assert!(location.starts_with("http://127.0.0.1:49551/callback?"));
+    let parsed_loc = url::Url::parse(location).expect("redirect url");
+    let code = parsed_loc
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.into_owned())
+        .expect("code");
+
+    // Token exchange with a DIFFERENT loopback port must fail closed (exact binding).
+    let wrong_port_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "authorization_code")
+        .append_pair("code", &code)
+        .append_pair("client_id", codex_client_id)
+        .append_pair("redirect_uri", mismatched_redirect)
+        .append_pair("code_verifier", PKCE_VERIFIER)
+        .append_pair("resource", RESOURCE)
+        .finish();
+    let bad_tok = host
+        .handle(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/oauth/token")
+                .header(HOST, "mcp-nession.bestnathan.top")
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Full::new(Bytes::from(wrong_port_form)))
+                .expect("bad token req"),
+        )
+        .await;
+    assert_eq!(bad_tok.status(), StatusCode::BAD_REQUEST);
+
+    // Fresh code exchanged with exact requested redirect_uri succeeds.
+    let get_resp2 = host
+        .handle(empty_req(Method::GET, &format!("/oauth/authorize?{query}")))
+        .await;
+    assert_eq!(get_resp2.status(), StatusCode::OK);
+    let cookie2 = extract_csrf_cookie(&get_resp2);
+    let html2 = body_text(get_resp2).await;
+    let form2 = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair(
+            "transaction_id",
+            &extract_hidden_input(&html2, "transaction_id"),
+        )
+        .append_pair("csrf_token", &extract_hidden_input(&html2, "csrf_token"))
+        .append_pair("token", INBOUND_TOKEN)
+        .append_pair("action", "approve")
+        .finish();
+    let post_resp2 = host
+        .handle(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/oauth/authorize")
+                .header(HOST, "mcp-nession.bestnathan.top")
+                .header(ORIGIN, ISSUER)
+                .header(COOKIE, &cookie2)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Full::new(Bytes::from(form2)))
+                .expect("post req 2"),
+        )
+        .await;
+    assert_eq!(post_resp2.status(), StatusCode::SEE_OTHER);
+    let loc2 = post_resp2
+        .headers()
+        .get(LOCATION)
+        .and_then(|v| v.to_str().ok())
+        .expect("location 2");
+    let code2 = url::Url::parse(loc2)
+        .expect("redirect url 2")
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.into_owned())
+        .expect("code 2");
+
+    let ok_tok_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("grant_type", "authorization_code")
+        .append_pair("code", &code2)
+        .append_pair("client_id", codex_client_id)
+        .append_pair("redirect_uri", requested_redirect)
+        .append_pair("code_verifier", PKCE_VERIFIER)
+        .append_pair("resource", RESOURCE)
+        .finish();
+    let ok_tok = host
+        .handle(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/oauth/token")
+                .header(HOST, "mcp-nession.bestnathan.top")
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Full::new(Bytes::from(ok_tok_form)))
+                .expect("ok token req"),
+        )
+        .await;
+    assert_eq!(ok_tok.status(), StatusCode::OK);
 }

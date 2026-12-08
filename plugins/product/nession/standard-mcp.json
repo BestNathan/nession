@@ -3,20 +3,7 @@
   "mcpServers": {
     "nession": {
       "type": "streamable-http",
-      "url": "https://mcp-nession.bestnathan.top/mcp",
-      "extensions": {
-        "com.openai": {
-          "auth": {
-            "type": "oauth",
-            "client": {
-              "mode": "cimd"
-            },
-            "baseScopes": [
-              "nession:mcp"
-            ]
-          }
-        }
-      }
+      "url": "https://mcp-nession.bestnathan.top/mcp"
     }
   }
 }

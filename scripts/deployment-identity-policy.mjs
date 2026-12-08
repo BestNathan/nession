@@ -10,7 +10,9 @@
 //   an observed ready workload (namespace, name, UID, generation, imageID)
 // so `source_sha -> image digests -> observed ready workloads` is one chain.
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { artifactName, GHCR, SNAPSHOT_WORKFLOW, snapshotTag, validateManifest } from './ci/snapshot-provenance.mjs';
+import { SHARED_RWX_STAGING_01 } from './development-environment-topology.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
@@ -42,10 +44,17 @@ export const LANE_CONTRACTS = Object.freeze({
   'staging-01': Object.freeze({
     required_roles: CORE_ROLES,
     core_overlay: 'environments/staging-01/nession/kustomization.yaml',
+    snapshot_route: SHARED_RWX_STAGING_01,
+    historical_snapshot_route: Object.freeze({
+      overlay_path: 'environments/staging-01/isolated/kustomization.yaml',
+      namespace: 'nession-staging-01',
+      name_suffix: '-staging-01',
+      env_label: 'staging-01',
+    }),
     supplemental: Object.freeze([]),
   }),
 });
-export const OVERLAY_PATH = /^environments\/([a-z][a-z0-9-]{0,62})\/nession\/kustomization\.yaml$/;
+export const OVERLAY_PATH = /^environments\/([a-z][a-z0-9-]{0,62})\/(nession|isolated|shared-rwx)\/kustomization\.yaml$/;
 const MCP_OVERLAY_PATH = /^environments\/([a-z][a-z0-9-]{0,62})\/mcp\/kustomization\.yaml$/;
 const MCP_DEPLOYMENT_PATH = /^environments\/([a-z][a-z0-9-]{0,62})\/mcp\/deployment\.yaml$/;
 const WORKLOAD_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
@@ -79,6 +88,20 @@ export function laneContract(environmentId) {
 
 export function requiredRolesForEnvironment(environmentId) {
   return [...laneContract(environmentId).required_roles];
+}
+
+export function snapshotEnvironmentOverlayPath(environmentId, approvedLane) {
+  if (environmentId === 'staging') return laneContract(environmentId).core_overlay;
+  const lane = laneContract(environmentId);
+  if (!lane.snapshot_route) fail('snapshot deployment lane is not registered');
+  if (approvedLane !== environmentId) fail('snapshot requires an approved isolated staging-01 lane');
+  return lane.snapshot_route.overlay_path;
+}
+
+function registeredSnapshotRoute(environmentId, path) {
+  const lane = LANE_CONTRACTS[environmentId];
+  return [lane?.snapshot_route, lane?.historical_snapshot_route]
+    .find(route => route?.overlay_path === path);
 }
 
 export function environmentOverlayPaths(environmentId) {
@@ -145,17 +168,26 @@ export function environmentOverlayPath(environmentId) {
 
 // The kustomize overlay is a small, trusted file. This intentionally parses
 // only the fields identity depends on; it is not a general YAML implementation.
-export function parseEnvironmentOverlay(path, text) {
+function parseOverlayFields(path, text) {
   const match = String(path ?? '').match(OVERLAY_PATH);
   if (!match) fail('overlay path is not a trusted environment kustomization');
   const environmentId = match[1];
+  const snapshotRoute = registeredSnapshotRoute(environmentId, path);
+  if (match[2] !== 'nession' && !snapshotRoute) {
+    fail('snapshot overlay is not the registered overlay for ' + environmentId);
+  }
   const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
   let namespace = null;
   let nameSuffix = '';
   let envLabel = null;
   const images = [];
+  const topologyFields = new Set();
   let section = null;
   let current = null;
+  const recordTopologyField = field => {
+    if (snapshotRoute && topologyFields.has(field)) fail('duplicate snapshot overlay ' + field);
+    topologyFields.add(field);
+  };
   for (const raw of lines) {
     if (!raw.trim() || raw.trim().startsWith('#')) continue;
     if (raw.includes('\t')) fail('overlay uses unsupported tab indentation');
@@ -164,13 +196,21 @@ export function parseEnvironmentOverlay(path, text) {
       section = top[1];
       current = null;
       const value = (top[2] ?? '').trim();
-      if (section === 'namespace') namespace = value;
-      else if (section === 'nameSuffix') nameSuffix = value;
+      if (section === 'namespace') {
+        recordTopologyField(section);
+        namespace = value;
+      } else if (section === 'nameSuffix') {
+        recordTopologyField(section);
+        nameSuffix = value;
+      }
       continue;
     }
-    if (section === 'commonLabels') {
+    if (section === 'commonLabels' || (snapshotRoute && section === 'labels')) {
       const label = raw.match(/^\s+([A-Za-z][A-Za-z0-9/._-]*):\s*(.*)$/);
-      if (label && label[1] === 'env') envLabel = label[2].trim();
+      if (label && label[1] === 'env') {
+        recordTopologyField(label[1]);
+        envLabel = label[2].trim();
+      }
       continue;
     }
     if (section === 'images') {
@@ -192,6 +232,15 @@ export function parseEnvironmentOverlay(path, text) {
     fail('overlay must declare a namespace');
   }
   if (nameSuffix && !/^-[a-z0-9-]+$/.test(nameSuffix)) fail('overlay nameSuffix is invalid');
+  if (snapshotRoute && (namespace !== snapshotRoute.namespace || nameSuffix !== snapshotRoute.name_suffix ||
+      envLabel !== snapshotRoute.env_label)) {
+    fail('snapshot overlay does not match its registered namespace, workload suffix and environment label');
+  }
+  return { environmentId, namespace, nameSuffix, envLabel, images };
+}
+
+export function parseEnvironmentOverlay(path, text) {
+  const { environmentId, namespace, nameSuffix, envLabel, images } = parseOverlayFields(path, text);
   const byRole = new Map();
   for (const image of images) {
     const base = String(image.name ?? '');
@@ -351,7 +400,7 @@ export function parseEnvironmentContract({
 }) {
   const core = parseEnvironmentOverlay(coreOverlayPath, coreOverlayText);
   const contract = laneContract(core.environment_id);
-  if (coreOverlayPath !== contract.core_overlay) {
+  if (coreOverlayPath !== contract.core_overlay && !registeredSnapshotRoute(core.environment_id, coreOverlayPath)) {
     fail('core overlay path is not the registered overlay for ' + core.environment_id);
   }
   if (!Array.isArray(supplementalOverlays)) fail('supplemental overlays must be an array');
@@ -513,6 +562,9 @@ export function validateRoleContract(contract, environmentId) {
   const expectedPaths = environmentOverlayPaths(id);
   if (!Array.isArray(contract.overlays) || contract.overlays.length !== expectedPaths.length) {
     fail('role contract overlays do not match the registered environment paths');
+  }
+  if (registeredSnapshotRoute(id, contract.overlays[0])) {
+    expectedPaths[0] = contract.overlays[0];
   }
   expectedPaths.forEach((path, index) => {
     if (contract.overlays[index] !== path) {
@@ -871,6 +923,10 @@ export function validateAttestation(receipt) {
   const build = schemaVersion === 2
     ? validateBuildSource(receipt.build, sourceSha, receipt.build?.provenance_sha256)
     : null;
+  const snapshotRoute = roleContract && registeredSnapshotRoute(environmentId, roleContract.overlays[0]);
+  if (snapshotRoute && (namespace !== snapshotRoute.namespace || build?.kind !== 'nession_snapshot_build_source')) {
+    fail('snapshot attestation requires the registered namespace and authenticated snapshot');
+  }
   const observedAt = singleLine(receipt.observed_at, 'attestation observation timestamp');
   if (!Number.isFinite(Date.parse(observedAt))) fail('attestation observation timestamp is not ISO-8601');
   if (!Array.isArray(receipt.images)) fail('attestation images must be an array');
@@ -912,6 +968,9 @@ export function validateAttestation(receipt) {
     if (workloads.has(roleName)) fail('attestation contains duplicate ' + roleName + ' workload');
     if (workload.namespace !== namespace) fail(roleName + ' workload namespace disagrees with attestation');
     const name = singleLine(workload.name, roleName + ' workload name');
+    if (snapshotRoute && name !== 'nession-' + roleName + snapshotRoute.name_suffix) {
+      fail(roleName + ' workload name disagrees with the registered snapshot route');
+    }
     const uid = singleLine(workload.uid, roleName + ' workload UID');
     const generation = workload.generation;
     const observedGeneration = workload.observed_generation;
@@ -1267,6 +1326,29 @@ function selfTest() {
   assert.equal(resolveEnvironment('staging-01', ['staging', 'staging-01']), 'staging-01');
   assert.throws(() => environmentOverlayPath('Staging_01'), /invalid/);
   assert.equal(environmentOverlayPath('staging-01'), 'environments/staging-01/nession/kustomization.yaml');
+  const isolatedPath = 'environments/staging-01/isolated/kustomization.yaml';
+  assert.equal(snapshotEnvironmentOverlayPath('staging-01', 'staging-01'), SHARED_RWX_STAGING_01.overlay_path);
+  assert.equal(snapshotEnvironmentOverlayPath('staging', 'staging-01'), environmentOverlayPath('staging'));
+  assert.throws(() => snapshotEnvironmentOverlayPath('staging-01', ''), /approved isolated staging-01/);
+  assert.throws(() => snapshotEnvironmentOverlayPath('staging-02', 'staging-01'), /registered/);
+  assert.throws(() => snapshotEnvironmentOverlayPath('production', 'staging-01'), /registered/);
+  const isolatedOverlay = overlayFixture({
+    environmentId: 'staging-01', namespace: 'nession-staging-01', suffix: '-staging-01',
+  });
+  const isolatedContract = parseEnvironmentContract({
+    coreOverlayPath: isolatedPath,
+    coreOverlayText: isolatedOverlay.text.replace('commonLabels:\n  env:', 'labels:\n  - pairs:\n      env:'),
+  });
+  assert.equal(isolatedContract.namespace, 'nession-staging-01');
+  assert.equal(isolatedContract.env_label, 'staging-01');
+  assert.deepEqual(validateRoleContract(isolatedContract.role_contract, 'staging-01').overlays, [isolatedPath]);
+  assert.throws(() => validateRoleContract(isolatedContract.role_contract, 'staging'), /registered staging role/);
+  assert.throws(() => parseEnvironmentContract({
+    coreOverlayPath: isolatedPath, coreOverlayText: isolatedOverlay.text.replace('namespace: nession-staging-01', 'namespace: nession'),
+  }), /registered namespace/);
+  assert.throws(() => parseEnvironmentContract({
+    coreOverlayPath: 'environments/staging/isolated/kustomization.yaml', coreOverlayText: isolatedOverlay.text,
+  }), /not the registered overlay/);
   assert.throws(() => parseEnvironmentOverlay('environments/staging/other.yaml', overlayFixtureObject.text),
     /not a trusted environment/);
   assert.throws(() => parseEnvironmentOverlay(overlayFixtureObject.path,
@@ -1344,6 +1426,9 @@ function selfTest() {
   assert.equal(fourReceipt.build.provenance_sha256, 'f'.repeat(64));
   const validatedFour = validateAttestation(fourReceipt);
   assert.deepEqual(validatedFour.role_contract.roles, ['agent', 'server', 'ui', 'mcp']);
+  assert.throws(() => validateAttestation({
+    ...fourReceipt, environment_id: 'staging-01', role_contract: isolatedContract.role_contract,
+  }), /requires the registered namespace and authenticated snapshot/);
   assert.equal(validatedFour.images.length, 4);
   assert.equal(validatedFour.workloads.length, 4);
   assert.equal(validatedFour.build.artifact_digest, fourReceipt.build.artifact_digest);
@@ -1478,10 +1563,35 @@ function selfTest() {
 }
 
 if (process.argv[1]?.endsWith('deployment-identity-policy.mjs')) {
-  if (process.argv[2] !== 'self-test') {
-    console.error('usage: deployment-identity-policy.mjs self-test');
-    process.exitCode = 2;
-  } else {
+  if (process.argv[2] === 'self-test') {
     selfTest();
+  } else if (process.argv[2] === 'snapshot-overlay-path' && process.argv.length === 5) {
+    try {
+      console.log(snapshotEnvironmentOverlayPath(process.argv[3], process.argv[4]));
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+  } else if (['check-snapshot-route', 'check-snapshot-overlay'].includes(process.argv[2]) && process.argv.length === 5) {
+    try {
+      const [, , command, path, file] = process.argv;
+      const environmentId = OVERLAY_PATH.exec(path)?.[1];
+      if (LANE_CONTRACTS[environmentId]?.snapshot_route?.overlay_path !== path) {
+        fail('snapshot write requires the current registered isolated overlay');
+      }
+      const text = readFileSync(file, 'utf8');
+      if (command === 'check-snapshot-route') {
+        parseOverlayFields(path, text);
+      } else {
+        const overlay = parseEnvironmentContract({ coreOverlayPath: path, coreOverlayText: text });
+        if (!snapshotOverlayReference(overlay, text)) fail('snapshot write requires an authenticated snapshot pin');
+      }
+    } catch (error) {
+      console.error(error.message);
+      process.exitCode = 1;
+    }
+  } else {
+    console.error('usage: deployment-identity-policy.mjs self-test | snapshot-overlay-path ENV APPROVED_LANE | check-snapshot-route OVERLAY FILE | check-snapshot-overlay OVERLAY FILE');
+    process.exitCode = 2;
   }
 }
