@@ -153,6 +153,10 @@ authenticates the downloaded archive bytes before reading the role
 digests. Expiration or a mismatch leaves observation Pending. Shared
 staging still requires its current four-role GHCR provenance.
 
+## Issue-owned development storage (#5028)
+
+The [shared PVC and directory-isolation contract](development-environment-storage.md) owns the target development-pool storage topology and supersedes the initial isolated-namespace bootstrap proposal. The Phase 1 lane description below records the bootstrap implementation; activating the revised topology requires the trusted writer and observer to agree on the registered target and verified storage boundaries.
+
 ## SHA-addressed snapshots (#5027)
 
 `Release / Snapshot Artifacts` is an owner-authorized dispatch on protected

@@ -24,15 +24,17 @@ GATE_INPUTS=(
   'scripts/deployment-identity-collect.mjs'
   'scripts/deployment-identity-policy.mjs'
   'scripts/deployment-identity-trigger.mjs'
+  'scripts/development-environment-topology.mjs'
   'scripts/e2e-regression-policy.mjs'
   'scripts/remote-staging-observe.mjs'
   'scripts/run-record-index-contract.mjs'
   'scripts/staging-lane-admission-state.mjs'
   'scripts/staging-lane-scheduler.mjs'
 )
-GATE_REQUIRES=('bash' 'linux' 'node')
+GATE_REQUIRES=('bash' 'jq' 'linux' 'node')
 gate_check() {
   gate_require_path '/proc/self/stat' 'Run this Gate on Linux with procfs mounted for the process ownership fixture.' || return $?
+  gate_require_command jq "Install jq to exercise the GitOps writer route fixture." || return $?
   gate_require_command node "Install Node.js to evaluate the deployment identity policy." || return $?
   gate_require_path './scripts/deployment-identity-policy.mjs' "Restore scripts/deployment-identity-policy.mjs." || return $?
   gate_require_path './scripts/deployment-identity-collect.mjs' "Restore scripts/deployment-identity-collect.mjs." || return $?
