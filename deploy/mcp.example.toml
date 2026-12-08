@@ -62,6 +62,10 @@ allowed_origins = []
 # [mcp.oauth]
 # enabled = true
 # endpoint = "https://mcp.example.com"
+# Optional CIMD-only outbound HTTPS CONNECT proxy (no global proxy env vars).
+# Must point to a fail-closed CIMD egress dialer enforcing global-routable IP
+# validation at the dialing point (no credentials, query, fragment, or path).
+# client_metadata_proxy = "http://192.168.2.98:18443"
 
 [backend.server]
 # REQUIRED: the real Nession Server WebSocket endpoint. This is the canonical

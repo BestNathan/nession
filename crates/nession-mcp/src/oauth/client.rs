@@ -63,10 +63,98 @@ pub struct ValidatedClient {
 }
 
 impl ValidatedClient {
-    /// Check exact string equality against the client's registered `redirect_uris`.
+    /// Check whether `redirect_uri` is allowed by the client's registered
+    /// `redirect_uris`.
+    ///
+    /// Non-loopback URIs require exact string equality. Native HTTP loopback
+    /// redirect URIs registered without an explicit port additionally permit an
+    /// ephemeral loopback port (`1..=65535`) per RFC 8252 §7.3 while requiring
+    /// exact scheme (`http`), canonical loopback host (`127.0.0.1`, `[::1]`, or
+    /// `localhost`), empty userinfo/fragment, and byte-exact path/query.
     pub fn allows_redirect_uri(&self, redirect_uri: &str) -> bool {
-        self.redirect_uris.iter().any(|uri| uri == redirect_uri)
+        self.redirect_uris
+            .iter()
+            .any(|registered| redirect_uri_matches(registered, redirect_uri))
     }
+}
+
+fn has_ambiguous_path_encoding(raw: &str) -> bool {
+    let lower = raw.to_ascii_lowercase();
+    lower.contains("%2f")
+        || lower.contains("%2e")
+        || lower.contains("%5c")
+        || raw.contains('\\')
+        || raw.contains("/../")
+        || raw.ends_with("/..")
+        || raw.contains("/./")
+        || raw.ends_with("/.")
+}
+
+/// Match `requested` against a `registered` redirect URI.
+///
+/// Exact string equality always matches. For RFC 8252 §7.3 native HTTP
+/// loopback redirect URIs registered without an explicit port, an ephemeral
+/// port `1..=65535` is permitted if and only if every other raw URI component
+/// (scheme, literal loopback host, path, query) matches identically.
+fn redirect_uri_matches(registered: &str, requested: &str) -> bool {
+    if registered == requested {
+        return true;
+    }
+    if requested.is_empty()
+        || requested.len() > 2048
+        || requested != requested.trim()
+        || has_ambiguous_path_encoding(registered)
+        || has_ambiguous_path_encoding(requested)
+    {
+        return false;
+    }
+    let (Ok(reg_url), Ok(req_url)) = (Url::parse(registered), Url::parse(requested)) else {
+        return false;
+    };
+    if reg_url.scheme() != "http" || req_url.scheme() != "http" {
+        return false;
+    }
+    if !reg_url.username().is_empty()
+        || reg_url.password().is_some()
+        || reg_url.fragment().is_some()
+        || !req_url.username().is_empty()
+        || req_url.password().is_some()
+        || req_url.fragment().is_some()
+    {
+        return false;
+    }
+    // Dynamic port matching applies ONLY when the registered loopback URI omits
+    // the port; an explicitly registered port requires exact string equality.
+    if reg_url.port().is_some() {
+        return false;
+    }
+    let Some(req_port) = req_url.port() else {
+        return false;
+    };
+    if req_port == 0 {
+        return false;
+    }
+    let Some(host) = reg_url.host_str() else {
+        return false;
+    };
+    if !matches!(host, "127.0.0.1" | "[::1]" | "localhost") || req_url.host_str() != Some(host) {
+        return false;
+    }
+    // Enforce exact raw authority & suffix syntax so obfuscated hosts
+    // (`0177.0.0.1`, `127.1`), leading-zero ports (`:049551`), userinfo, or
+    // path-normalization tricks are rejected fail-closed.
+    let reg_prefix = format!("http://{host}");
+    let req_prefix = format!("http://{host}:{req_port}");
+    let (Some(reg_rest), Some(req_rest)) = (
+        registered.strip_prefix(&reg_prefix),
+        requested.strip_prefix(&req_prefix),
+    ) else {
+        return false;
+    };
+    if !(reg_rest.is_empty() || reg_rest.starts_with('/') || reg_rest.starts_with('?')) {
+        return false;
+    }
+    reg_rest == req_rest
 }
 
 /// Why CIMD client resolution or validation failed.
@@ -310,12 +398,79 @@ struct CachedClient {
     expires_at: Instant,
 }
 
+/// Validate an optional controlled CIMD outbound HTTP CONNECT proxy URL.
+///
+/// The proxy MUST be an explicit `http://host:port` or `https://host:port`
+/// endpoint with no embedded credentials, query, fragment, or non-root path.
+/// Only `SsrfSafeCimdFetcher` consumes this URL; no global process proxy is
+/// ever configured.
+pub fn validate_cimd_proxy_url(raw: &str) -> Result<Url, String> {
+    if raw.is_empty() || raw.len() > 512 || raw != raw.trim() {
+        return Err("client_metadata_proxy must be a non-empty trimmed URL".to_string());
+    }
+    let url = Url::parse(raw).map_err(|error| format!("invalid client_metadata_proxy: {error}"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err("client_metadata_proxy must use http:// or https://".to_string());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("client_metadata_proxy must not embed credentials".to_string());
+    }
+    if url.host_str().is_none() {
+        return Err("client_metadata_proxy must include a host".to_string());
+    }
+    match url.port() {
+        Some(port) if port > 0 => {}
+        _ => {
+            return Err("client_metadata_proxy must include an explicit non-zero port".to_string())
+        }
+    }
+    if url.query().is_some() || url.fragment().is_some() {
+        return Err("client_metadata_proxy must not include a query or fragment".to_string());
+    }
+    if !matches!(url.path(), "" | "/") {
+        return Err("client_metadata_proxy must not include a path".to_string());
+    }
+    Ok(url)
+}
+
+/// Reject obviously private/local/IP-literal CIMD hostnames before sending a
+/// CONNECT request to a controlled CIMD egress proxy. The egress proxy itself
+/// MUST also enforce fail-closed global-routable IP validation at dial time.
+fn validate_proxied_cimd_target(host: &str, port: u16) -> Result<(), ClientMetadataError> {
+    if port != 443 {
+        return Err(ClientMetadataError::SsrfBlocked(
+            "proxied CIMD fetch only allows HTTPS port 443".to_string(),
+        ));
+    }
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    if bare.parse::<IpAddr>().is_ok() {
+        return Err(ClientMetadataError::SsrfBlocked(
+            "proxied CIMD fetch rejects IP-literal client_id hosts".to_string(),
+        ));
+    }
+    let lower = bare.trim_end_matches('.').to_ascii_lowercase();
+    if lower.is_empty()
+        || !lower.contains('.')
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+        || lower.ends_with(".arpa")
+    {
+        return Err(ClientMetadataError::SsrfBlocked(
+            "proxied CIMD fetch rejects non-public or local hostname".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 /// Production SSRF-safe CIMD fetcher with bounded in-memory cache.
 pub struct SsrfSafeCimdFetcher {
     timeout: Duration,
     max_bytes: usize,
     cache_ttl: Duration,
     max_cache_entries: usize,
+    proxy_url: Option<Url>,
     cache: Mutex<HashMap<String, CachedClient>>,
 }
 
@@ -326,14 +481,24 @@ impl Default for SsrfSafeCimdFetcher {
 }
 
 impl SsrfSafeCimdFetcher {
-    /// Create a fetcher with production security defaults.
+    /// Create a fetcher with production security defaults (direct SSRF-pinned fetch).
     pub fn new() -> Self {
         Self {
             timeout: DEFAULT_CIMD_TIMEOUT,
             max_bytes: MAX_CIMD_BYTES,
             cache_ttl: DEFAULT_CIMD_CACHE_TTL,
             max_cache_entries: DEFAULT_CIMD_CACHE_MAX_ENTRIES,
+            proxy_url: None,
             cache: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// Create a fetcher that routes CIMD HTTPS requests through a controlled,
+    /// fail-closed CIMD egress proxy (`[mcp.oauth].client_metadata_proxy`).
+    pub fn with_proxy(proxy_url: Url) -> Self {
+        Self {
+            proxy_url: Some(proxy_url),
+            ..Self::new()
         }
     }
 
@@ -385,52 +550,76 @@ impl ClientMetadataFetcher for SsrfSafeCimdFetcher {
             .ok_or_else(|| ClientMetadataError::InvalidClientId("missing host".to_string()))?;
         let port = url.port_or_known_default().unwrap_or(443);
 
-        // Reject literal non-public IPs immediately before DNS lookup.
-        if let Ok(literal_ip) = host
-            .trim_start_matches('[')
-            .trim_end_matches(']')
-            .parse::<IpAddr>()
-        {
-            if !is_public_ip(literal_ip) {
-                return Err(ClientMetadataError::SsrfBlocked(
-                    "client_id targets a non-public IP address".to_string(),
-                ));
-            }
-        }
-
-        // Resolve DNS once, validate EVERY returned IP is globally routable,
-        // and pin those exact SocketAddrs in the reqwest client to stop DNS rebinding.
-        let resolved: Vec<SocketAddr> =
-            tokio::time::timeout(self.timeout, tokio::net::lookup_host((host, port)))
-                .await
-                .map_err(|_| ClientMetadataError::FetchFailed("DNS lookup timed out".to_string()))?
-                .map_err(|error| {
-                    ClientMetadataError::SsrfBlocked(format!("DNS lookup failed: {error}"))
-                })?
-                .collect();
-
-        if resolved.is_empty() {
-            return Err(ClientMetadataError::SsrfBlocked(
-                "DNS returned no addresses".to_string(),
-            ));
-        }
-        for addr in &resolved {
-            if !is_public_ip(addr.ip()) {
-                return Err(ClientMetadataError::SsrfBlocked(
-                    "resolved address is not publicly routable".to_string(),
-                ));
-            }
-        }
-
-        let client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(self.timeout)
-            .connect_timeout(self.timeout)
-            .resolve_to_addrs(host, &resolved)
-            .build()
-            .map_err(|error| {
-                ClientMetadataError::FetchFailed(format!("could not build HTTP client: {error}"))
+        let client = if let Some(proxy_url) = &self.proxy_url {
+            validate_proxied_cimd_target(host, port)?;
+            let proxy = reqwest::Proxy::https(proxy_url.as_str()).map_err(|error| {
+                ClientMetadataError::FetchFailed(format!("invalid CIMD egress proxy: {error}"))
             })?;
+            reqwest::Client::builder()
+                .no_proxy()
+                .proxy(proxy)
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(self.timeout)
+                .connect_timeout(self.timeout)
+                .build()
+                .map_err(|error| {
+                    ClientMetadataError::FetchFailed(format!(
+                        "could not build proxied HTTP client: {error}"
+                    ))
+                })?
+        } else {
+            // Reject literal non-public IPs immediately before DNS lookup.
+            if let Ok(literal_ip) = host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<IpAddr>()
+            {
+                if !is_public_ip(literal_ip) {
+                    return Err(ClientMetadataError::SsrfBlocked(
+                        "client_id targets a non-public IP address".to_string(),
+                    ));
+                }
+            }
+
+            // Resolve DNS once, validate EVERY returned IP is globally routable,
+            // and pin those exact SocketAddrs in the reqwest client to stop DNS rebinding.
+            let resolved: Vec<SocketAddr> =
+                tokio::time::timeout(self.timeout, tokio::net::lookup_host((host, port)))
+                    .await
+                    .map_err(|_| {
+                        ClientMetadataError::FetchFailed("DNS lookup timed out".to_string())
+                    })?
+                    .map_err(|error| {
+                        ClientMetadataError::SsrfBlocked(format!("DNS lookup failed: {error}"))
+                    })?
+                    .collect();
+
+            if resolved.is_empty() {
+                return Err(ClientMetadataError::SsrfBlocked(
+                    "DNS returned no addresses".to_string(),
+                ));
+            }
+            for addr in &resolved {
+                if !is_public_ip(addr.ip()) {
+                    return Err(ClientMetadataError::SsrfBlocked(
+                        "resolved address is not publicly routable".to_string(),
+                    ));
+                }
+            }
+
+            reqwest::Client::builder()
+                .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(self.timeout)
+                .connect_timeout(self.timeout)
+                .resolve_to_addrs(host, &resolved)
+                .build()
+                .map_err(|error| {
+                    ClientMetadataError::FetchFailed(format!(
+                        "could not build HTTP client: {error}"
+                    ))
+                })?
+        };
 
         let response = client
             .get(url.as_str())
@@ -468,5 +657,126 @@ impl ClientMetadataFetcher for SsrfSafeCimdFetcher {
         let validated = validate_client_metadata(client_id, client_origin, doc)?;
         self.cache_insert(client_id.to_string(), validated.clone(), Instant::now());
         Ok(validated)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn codex_client() -> ValidatedClient {
+        let doc: ClientMetadata = serde_json::from_str(
+            r#"{
+                "client_id": "https://chatgpt.com/oauth/codex/client.json",
+                "client_name": "Codex",
+                "redirect_uris": [
+                    "http://127.0.0.1/callback",
+                    "http://localhost/callback",
+                    "http://[::1]/callback?mode=native",
+                    "http://127.0.0.1:8080/fixed",
+                    "https://chatgpt.com/connector_platform_oauth_redirect"
+                ],
+                "grant_types": ["authorization_code", "refresh_token"],
+                "response_types": ["code"],
+                "token_endpoint_auth_method": "none"
+            }"#,
+        )
+        .expect("valid Codex CIMD fixture");
+        validate_client_metadata(
+            "https://chatgpt.com/oauth/codex/client.json",
+            "https://chatgpt.com".to_string(),
+            doc,
+        )
+        .expect("Codex CIMD must validate")
+    }
+
+    #[test]
+    fn rfc8252_loopback_allows_ephemeral_port_for_native_codex_fixture() {
+        let client = codex_client();
+        assert!(client.allows_redirect_uri("http://127.0.0.1/callback"));
+        assert!(client.allows_redirect_uri("http://127.0.0.1:49551/callback"));
+        assert!(client.allows_redirect_uri("http://127.0.0.1:1/callback"));
+        assert!(client.allows_redirect_uri("http://127.0.0.1:65535/callback"));
+        assert!(client.allows_redirect_uri("http://localhost/callback"));
+        assert!(client.allows_redirect_uri("http://localhost:8787/callback"));
+        assert!(client.allows_redirect_uri("http://[::1]:51234/callback?mode=native"));
+        assert!(client.allows_redirect_uri("http://127.0.0.1:8080/fixed"));
+        assert!(client.allows_redirect_uri("https://chatgpt.com/connector_platform_oauth_redirect"));
+    }
+
+    #[test]
+    fn rfc8252_loopback_rejects_lookalikes_userinfo_fragments_and_path_drift() {
+        let client = codex_client();
+        for bad in [
+            // Non-loopback or lookalike hosts
+            "http://127.0.0.1.evil.com:49551/callback",
+            "http://localhost.evil.com:49551/callback",
+            "http://0177.0.0.1:49551/callback",
+            "http://127.1:49551/callback",
+            "http://127.0.0.1.:49551/callback",
+            "https://chatgpt.com:8443/connector_platform_oauth_redirect",
+            // Scheme mismatch
+            &format!("https://{}:{}/callback", "127.0.0.1", 49551),
+            &format!("https://{}:{}/callback", "localhost", 49551),
+            // Invalid or non-canonical ports
+            "http://127.0.0.1:0/callback",
+            "http://127.0.0.1:049551/callback",
+            "http://127.0.0.1:/callback",
+            "http://127.0.0.1:99999/callback",
+            // Explicitly registered port must NOT allow another port
+            "http://127.0.0.1:9090/fixed",
+            // Userinfo & fragment
+            "http://user@127.0.0.1:49551/callback",
+            "http://user:pass@localhost:49551/callback",
+            "http://127.0.0.1:49551/callback#frag",
+            // Path / query mismatch or ambiguous encodings
+            "http://127.0.0.1:49551/other",
+            "http://127.0.0.1:49551/callback/",
+            "http://127.0.0.1:49551/callback?extra=1",
+            "http://[::1]:51234/callback",
+            "http://[::1]:51234/callback?mode=other",
+            "http://127.0.0.1:49551/callback/%2e%2e/evil",
+            "http://127.0.0.1:49551/callback%2fextra",
+            "http://127.0.0.1:49551/callback\\evil",
+        ] {
+            assert!(
+                !client.allows_redirect_uri(bad),
+                "expected redirect_uri to be rejected: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_cimd_proxy_url_enforces_strict_origin_and_no_credentials() {
+        assert!(validate_cimd_proxy_url("http://192.168.2.98:18443").is_ok());
+        assert!(validate_cimd_proxy_url("https://egress.internal:18443/").is_ok());
+        for bad in [
+            "",
+            " http://192.168.2.98:18443 ",
+            "socks5://192.168.2.98:1080",
+            "http://192.168.2.98",
+            "http://192.168.2.98:0",
+            "http://user:pass@192.168.2.98:18443",
+            "http://192.168.2.98:18443/path",
+            "http://192.168.2.98:18443/?a=1",
+            "http://192.168.2.98:18443/#frag",
+        ] {
+            assert!(
+                validate_cimd_proxy_url(bad).is_err(),
+                "expected proxy URL to be rejected: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_proxied_cimd_target_rejects_local_ip_and_non_443() {
+        assert!(validate_proxied_cimd_target("chatgpt.com", 443).is_ok());
+        assert!(validate_proxied_cimd_target("chatgpt.com", 8443).is_err());
+        assert!(validate_proxied_cimd_target("127.0.0.1", 443).is_err());
+        assert!(validate_proxied_cimd_target("192.168.2.1", 443).is_err());
+        assert!(validate_proxied_cimd_target("localhost", 443).is_err());
+        assert!(validate_proxied_cimd_target("svc.cluster.local", 443).is_err());
+        assert!(validate_proxied_cimd_target("metadata.google.internal", 443).is_err());
+        assert!(validate_proxied_cimd_target("intranet", 443).is_err());
     }
 }
