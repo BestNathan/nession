@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "443528768a1cc2ef9532768b9fe92236f762a7bf0f98574503510a6389cdd0a0",
+  "run_id": 47990850035,
+  "run_attempt": 1,
+  "issue": 5027,
+  "criterion": "SC-03",
+  "criterion_text": "An authorized snapshot from a non-main commit is actually deployed to staging-01; Deployment Identity proves the full source SHA, intended GitOps revision, and ready workloads' expected role digests; branch movement does not change the pinned deployment.",
+  "stage": "post-merge",
+  "target_sha": "7679ccd0cc52a37f3bd02e72c17fb87681afdb6d",
+  "contract_sha256": "d10015b7f9b3f8e896413258fa34447e59513993c950caa3354f24dd196c1f05",
+  "case_revision": "7679ccd0cc52a37f3bd02e72c17fb87681afdb6d",
+  "case_tree_sha": "d2b9d6aa7dea9548d4d79a4f0378d124868be956",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-08T05:05:22.390Z",
+  "finished_at": "2026-12-08T05:05:28.362Z",
+  "duration_ms": 5972,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Trusted staging-01 readback matched the deployed snapshot and all registered ready workloads",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "agent ready with pinned index sha256:cb2498589d6bdced05476a9ae0636d5e19d4c5204fe0a4dd4f7644bfd5ac594d and runtime digest sha256:cb2498589d6bdced05476a9ae0636d5e19d4c5204fe0a4dd4f7644bfd5ac594d"
+        },
+        {
+          "type": "runtime",
+          "value": "server ready with pinned index sha256:b337991245ffc64deb8bdb8279d0708ba06b1be3a873534b9da81780e8f8968e and runtime digest sha256:b337991245ffc64deb8bdb8279d0708ba06b1be3a873534b9da81780e8f8968e"
+        },
+        {
+          "type": "runtime",
+          "value": "ui ready with pinned index sha256:99079f3e1b9bb1e2d10ca04d7272c2327eb032d68b2ed5e0a23686ceecf1ff58 and runtime digest sha256:99079f3e1b9bb1e2d10ca04d7272c2327eb032d68b2ed5e0a23686ceecf1ff58"
+        },
+        {
+          "type": "runtime",
+          "value": "staging-01 GitOps 7973d458cf2bbb8ebdacde25bcd405317d4fe448 attestation 0dafbb6455f3bff3917d186d149240d65510a23d910a9cb247cbf0d7ac99b99a for 7679ccd0cc52a37f3bd02e72c17fb87681afdb6d; snapshot 47961860577/1, manifest artifact 16124657372"
+        }
+      ],
+      "duration_ms": 42,
+      "exit_code": 0
+    }
+  ],
+  "deployment": {
+    "environment_id": "staging-01",
+    "deployed_source_sha": "7679ccd0cc52a37f3bd02e72c17fb87681afdb6d",
+    "attestation_execution_id": "0dafbb6455f3bff3917d186d149240d65510a23d910a9cb247cbf0d7ac99b99a",
+    "gitops_revision": "7973d458cf2bbb8ebdacde25bcd405317d4fe448",
+    "identity_schema": 2,
+    "roles": [
+      "agent",
+      "server",
+      "ui"
+    ],
+    "image_digests": {
+      "agent": "sha256:cb2498589d6bdced05476a9ae0636d5e19d4c5204fe0a4dd4f7644bfd5ac594d",
+      "server": "sha256:b337991245ffc64deb8bdb8279d0708ba06b1be3a873534b9da81780e8f8968e",
+      "ui": "sha256:99079f3e1b9bb1e2d10ca04d7272c2327eb032d68b2ed5e0a23686ceecf1ff58"
+    }
+  },
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 47990850035,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "4032ddc262d3593338c4d21756fd632c0df4ee85",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/47990850035",
+    "record_path": "runs/2026-12-08/47990850035-1/5027/SC-03.json",
+    "source_result_sha256": "bfb8fc6e244596dcff79864022eb8298f0e0b47d4aa01320f16cf0fcc89d001b"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-47990850035-1",
+    "sha256": "bfb8fc6e244596dcff79864022eb8298f0e0b47d4aa01320f16cf0fcc89d001b",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/47990850035",
+    "durability": "time-limited; object archival not configured"
+  }
+}
