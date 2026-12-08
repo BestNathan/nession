@@ -2038,7 +2038,7 @@
       "file": "crates/nession-mcp/src/oauth/client.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 745
+      "line": 801
     },
     {
       "file": "crates/nession-mcp/src/pending_mutation.rs",
@@ -15267,7 +15267,7 @@
     },
     {
       "file": "crates/nession-mcp/src/oauth/client.rs",
-      "line": 758,
+      "line": 814,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15276,7 +15276,7 @@
     },
     {
       "file": "crates/nession-mcp/src/oauth/client.rs",
-      "line": 779,
+      "line": 835,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15285,7 +15285,7 @@
     },
     {
       "file": "crates/nession-mcp/src/oauth/client.rs",
-      "line": 781,
+      "line": 837,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15294,7 +15294,7 @@
     },
     {
       "file": "crates/nession-mcp/src/oauth/client.rs",
-      "line": 783,
+      "line": 839,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15303,7 +15303,7 @@
     },
     {
       "file": "crates/nession-mcp/src/oauth/client.rs",
-      "line": 785,
+      "line": 841,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15312,7 +15312,7 @@
     },
     {
       "file": "crates/nession-mcp/src/oauth/client.rs",
-      "line": 805,
+      "line": 861,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15321,7 +15321,7 @@
     },
     {
       "file": "crates/nession-mcp/src/oauth/client.rs",
-      "line": 807,
+      "line": 863,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15330,7 +15330,7 @@
     },
     {
       "file": "crates/nession-mcp/src/oauth/client.rs",
-      "line": 809,
+      "line": 865,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15339,7 +15339,7 @@
     },
     {
       "file": "crates/nession-mcp/src/oauth/client.rs",
-      "line": 811,
+      "line": 867,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15348,7 +15348,7 @@
     },
     {
       "file": "crates/nession-mcp/src/oauth/client.rs",
-      "line": 812,
+      "line": 868,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15357,7 +15357,7 @@
     },
     {
       "file": "crates/nession-mcp/src/oauth/client.rs",
-      "line": 813,
+      "line": 869,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15366,7 +15366,7 @@
     },
     {
       "file": "crates/nession-mcp/src/oauth/client.rs",
-      "line": 815,
+      "line": 871,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15375,7 +15375,7 @@
     },
     {
       "file": "crates/nession-mcp/src/oauth/client.rs",
-      "line": 816,
+      "line": 872,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15384,7 +15384,7 @@
     },
     {
       "file": "crates/nession-mcp/src/oauth/client.rs",
-      "line": 817,
+      "line": 873,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15393,7 +15393,7 @@
     },
     {
       "file": "crates/nession-mcp/src/oauth/client.rs",
-      "line": 820,
+      "line": 876,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15402,7 +15402,7 @@
     },
     {
       "file": "crates/nession-mcp/src/oauth/client.rs",
-      "line": 821,
+      "line": 877,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15411,7 +15411,7 @@
     },
     {
       "file": "crates/nession-mcp/src/oauth/client.rs",
-      "line": 822,
+      "line": 878,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15420,7 +15420,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/oauth.rs",
-      "line": 305,
+      "line": 306,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15429,7 +15429,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/oauth.rs",
-      "line": 915,
+      "line": 916,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -15438,7 +15438,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/oauth.rs",
-      "line": 1091,
+      "line": 1092,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15447,7 +15447,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/oauth.rs",
-      "line": 1092,
+      "line": 1093,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15456,7 +15456,7 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/oauth.rs",
-      "line": 1156,
+      "line": 1158,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
