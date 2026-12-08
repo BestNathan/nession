@@ -19,6 +19,7 @@ function cleanupArgs(scope, deadline) {
     '  expected_inode=$3',
     '  test -d "$point" && test ! -L "$point" && test "$(stat -c %i "$point")" = "$expected_inode" || return 1',
     '  awk -v point="$point" -v leaf="$leaf" \'',
+    '    index($5, point "/") == 1 { nested++ }',
     '    $5 == point {',
     '      mounts++',
     '      for (i = 7; i <= NF && $i != "-"; i++) {}',
@@ -30,16 +31,16 @@ function cleanupArgs(scope, deadline) {
     '      leaf_root = ($4 == "/" leaf || $4 == "/mnt/share/k8s/" leaf)',
     '      if ((leaf_source && ($4 == "/" || leaf_root)) || (leaf_root && (source == "/" || source == "/mnt/share/k8s"))) valid++',
     '    }',
-    '    END { if (mounts != 1 || valid != 1) exit 1 }',
+    '    END { if (nested || mounts != 1 || valid != 1) exit 1 }',
     "  ' /proc/self/mountinfo",
     '}',
     ...scope.map(({ destination, subPath, inode }) => 'verify_leaf ' + destination + ' ' + subPath + ' ' + inode),
     ...scope.flatMap(({ destination }) => [
       ...(deadline === undefined ? [] : [
-        'remaining_seconds=$(( ' + deadline + ' - $(date -u +%s) ))',
+        'remaining_seconds=$(( ' + deadline + ' - $(date -u +%s) - 1 ))',
         'test "$remaining_seconds" -gt 0',
       ]),
-      (deadline === undefined ? '' : 'timeout --kill-after=1s "${remaining_seconds}s" ') +
+      (deadline === undefined ? '' : 'timeout -k 1 "$remaining_seconds" ') +
         'find ' + destination + ' -xdev -mindepth 1 -depth -delete',
       'remaining=$(find ' + destination + ' -mindepth 1 -maxdepth 1 -print -quit)',
       'test -z "$remaining"',
