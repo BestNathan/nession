@@ -1,0 +1,11 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: nession-staging-02-storage-bootstrap-deny
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  podSelector:
+    matchLabels:
+      nession.dev/storage-bootstrap: staging-02
+  policyTypes: [Ingress, Egress]

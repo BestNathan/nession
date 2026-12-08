@@ -1,0 +1,123 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: nession-staging-02-storage-bootstrap
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+    argocd.argoproj.io/sync-options: Prune=false
+    argocd.argoproj.io/compare-options: IgnoreExtraneous
+spec:
+  activeDeadlineSeconds: 240
+  backoffLimit: 0
+  completions: 1
+  parallelism: 1
+  template:
+    metadata:
+      labels:
+        nession.dev/storage-bootstrap: staging-02
+      annotations:
+        nession.dev/storage-claim-uid: 1db5c367-f619-4795-b7d8-70230c39c4f7
+        nession.dev/storage-volume-uid: 5bb28700-da22-4469-90d7-e304acd2e09e
+    spec:
+      restartPolicy: Never
+      serviceAccountName: nession-staging-02-storage-bootstrap
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      nodeSelector:
+        kubernetes.io/arch: amd64
+        kubernetes.io/os: linux
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: verify-storage
+          image: ghcr.io/bestnathan/nession@sha256:b558135c30be6070669fc1bbbfe89307e040509b11cec035f63b7a508e9dd4f8
+          imagePullPolicy: Always
+          resources:
+            requests:
+              cpu: 20m
+              memory: 16Mi
+            limits:
+              cpu: 250m
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          terminationMessagePolicy: File
+          env:
+            - name: BOOTSTRAP_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
+            - name: BOOTSTRAP_JOB_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.labels['batch.kubernetes.io/controller-uid']
+            - name: BOOTSTRAP_POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: BOOTSTRAP_CLAIM_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['nession.dev/storage-claim-uid']
+            - name: BOOTSTRAP_VOLUME_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.annotations['nession.dev/storage-volume-uid']
+          command: [/bin/sh, -ec]
+          args:
+            - |-
+              report_mount() {
+                leaf=$1
+                point="/verify/$leaf"
+                relative_root="/nession-issue-environments/staging-02/$leaf"
+                export_root='/mnt/share/k8s'
+                test -d "$point" && test ! -L "$point" || return 1
+                awk -v point="$point" -v leaf="$relative_root" -v export_root="$export_root" '
+                  index($5, point "/") == 1 { nested++ }
+                  $5 == point {
+                    mounts++
+                    for (i = 7; i <= NF && $i != "-"; i++) {}
+                    if (i + 2 > NF || ($(i+1) != "nfs" && $(i+1) != "nfs4") || $6 !~ /(^|,)ro(,|$)/) next
+                    if ($4 != "/" && $4 != leaf && $4 != export_root leaf) next
+                    separator = index($(i+2), ":/")
+                    if (separator > 0) {
+                      source_path = substr($(i+2), separator + 1)
+                      if (source_path == leaf || source_path == export_root leaf) valid++
+                    }
+                  }
+                  END { if (nested || mounts != 1 || valid != 1) exit 1 }
+                ' /proc/self/mountinfo || return 1
+                entry=$(find "$point" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null) || return 1
+                test -z "$entry" || return 1
+                inode=$(stat -c %i "$point" 2>/dev/null) || return 1
+                case "$inode" in ''|*[!0-9]*) return 1 ;; esac
+                printf '%s' "$inode"
+              }
+
+              test "$BOOTSTRAP_NAMESPACE" = nession
+              server_inode=$(report_mount server-data) || { echo 'server-data mount verification failed' >&2; exit 1; }
+              claude_inode=$(report_mount claude-home) || { echo 'claude-home mount verification failed' >&2; exit 1; }
+              test "$server_inode" != "$claude_inode"
+              printf '{"schema_version":1,"kind":"nession_staging02_storage_bootstrap","namespace":"%s","job_uid":"%s","pod_uid":"%s","claim_uid":"%s","volume_uid":"%s","source_scope":"exact-leaf","access":"ro","server_data_inode":"%s","claude_home_inode":"%s","server_data_empty":true,"claude_home_empty":true}\n' \
+                "$BOOTSTRAP_NAMESPACE" "$BOOTSTRAP_JOB_UID" "$BOOTSTRAP_POD_UID" "$BOOTSTRAP_CLAIM_UID" "$BOOTSTRAP_VOLUME_UID" "$server_inode" "$claude_inode" > /dev/termination-log
+          volumeMounts:
+            - name: shared-storage
+              mountPath: /verify/server-data
+              subPath: nession-issue-environments/staging-02/server-data
+              readOnly: true
+            - name: shared-storage
+              mountPath: /verify/claude-home
+              subPath: nession-issue-environments/staging-02/claude-home
+              readOnly: true
+      volumes:
+        # The kubelet prepares the two missing subPaths. The verifier sees read-only mounts.
+        - name: shared-storage
+          persistentVolumeClaim:
+            claimName: nession-server-data-staging
