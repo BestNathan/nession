@@ -185,6 +185,7 @@ export function executionIdentity(item, source) {
     // Keep legacy execution IDs byte-identical; only new observation-bearing
     // attestation runs extend the trusted immutable identity.
     ...(item.remote_observation ? { remote_observation: item.remote_observation } : {}),
+    ...(item.issue_deployment ? { issue_deployment: item.issue_deployment } : {}),
   }));
 }
 

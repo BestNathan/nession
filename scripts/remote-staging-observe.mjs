@@ -10,6 +10,7 @@ import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { attestFromObservations } from './deployment-identity-collect.mjs';
+import { issueDeploymentEvidence, issueDeploymentOwnership } from './issue-environment-contract.mjs';
 import {
   requiredRolesForEnvironment, validateAttestation, validateRemoteStagingObservation,
 } from './deployment-identity-policy.mjs';
@@ -83,7 +84,7 @@ export function boundedSample(attestation, observed, at, offsetMs) {
 
 export async function collectRemoteStaging({
   attestation, overlayPath, overlayText, supplementalOverlays = [],
-  gitopsRevision, provenance,
+  gitopsRevision, provenance, issueBinding = null,
   read = kubectlJSON, wait = sleep, clock = () => new Date().toISOString(),
   monotonic = () => performance.now(),
 }) {
@@ -91,6 +92,11 @@ export async function collectRemoteStaging({
   if (!['staging', 'staging-01'].includes(initial.environment_id) ||
       initial.remote_observation || !process.env.KUBECONFIG) {
     fail('remote-staging requires a fresh attested Staging identity and CI kubeconfig');
+  }
+  const ownership = issueBinding && issueDeploymentOwnership(issueBinding.pool, initial);
+  if (issueBinding && (!ownership || ownership.issue_number !== issueBinding.issue_number ||
+      ownership.allocation_id !== issueBinding.allocation_id || ownership.request_id !== issueBinding.request_id)) {
+    fail('Issue deployment probes require the exact allocated comment intent at the pinned GitOps revision');
   }
   const began = monotonic();
   const samples = [];
@@ -105,7 +111,7 @@ export async function collectRemoteStaging({
       provenanceSha256: initial.build?.provenance_sha256 ?? null,
       environmentId: initial.environment_id,
       clusterContext: initial.cluster_context, observedAt: timestamp,
-      deployments, pods,
+      deployments, pods, requireIssueProbes: ownership !== null,
     });
     samples.push(boundedSample(initial, live, timestamp,
       Math.max(0, Math.round(monotonic() - began))));
@@ -117,7 +123,12 @@ export async function collectRemoteStaging({
     gitops_revision: initial.gitops_revision,
     attestation_observed_at: initial.observed_at, samples,
   }, initial);
-  return validateAttestation({ ...initial, remote_observation: remote });
+  const observed = validateAttestation({ ...initial, remote_observation: remote });
+  if (!ownership) return observed;
+  const probes = samples.at(-1).workloads.map(({ role, uid, generation, digest, ready }) => ({
+    role, uid, generation, digest, ready, started: true, available: true,
+  }));
+  return validateAttestation({ ...observed, issue_deployment: issueDeploymentEvidence(observed, ownership, probes) });
 }
 
 function testFixture({ roles = ['agent', 'server', 'ui'], contract = null, build = null } = {}) {
@@ -252,6 +263,23 @@ async function main() {
       }
     }
   }
+  const issueKeys = ['issue-pool', 'issue-number', 'allocation-id', 'source-comment-id'];
+  const hasIssueBinding = issueKeys.some(key => optional(args, key) !== null);
+  let issueBinding = null;
+  if (hasIssueBinding) {
+    const issueNumber = required(args, 'issue-number');
+    const commentId = required(args, 'source-comment-id');
+    if (!/^[1-9][0-9]{0,15}$/.test(issueNumber) || !Number.isSafeInteger(Number(issueNumber)) ||
+        !/^[1-9][0-9]{0,15}$/.test(commentId) || !Number.isSafeInteger(Number(commentId))) {
+      fail('invalid exact Issue or source comment ID');
+    }
+    issueBinding = {
+      pool: jsonFile(required(args, 'issue-pool'), 'pinned GitOps Issue pool'),
+      issue_number: Number(issueNumber),
+      allocation_id: required(args, 'allocation-id'),
+      request_id: 'github:comment:' + commentId,
+    };
+  }
   const final = await collectRemoteStaging({
     attestation: initial,
     overlayPath: required(args, 'overlay-path'),
@@ -259,6 +287,7 @@ async function main() {
     supplementalOverlays,
     gitopsRevision: required(args, 'gitops-revision'),
     provenance: jsonFile(required(args, 'provenance'), 'provenance'),
+    issueBinding,
   });
   // Only the canonical, allowlisted projection reaches persistent storage.
   const temp = out + '.remote.tmp';

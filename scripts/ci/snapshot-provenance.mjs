@@ -91,11 +91,20 @@ export function validateManifest(value) {
 
 export function verifyProducer(manifest, run, jobs, artifact) {
   const { run_id, run_attempt, workflow_sha } = validateManifest(manifest).producer;
+  const validatedIssueDispatch = run?.actor?.id === 41898282 &&
+    run.triggering_actor?.id === 41898282 && run_attempt === 1 &&
+    /^Snapshot [a-f0-9]{40} issue-comment:[1-9][0-9]{0,15}$/.test(run.display_title ?? '') &&
+    run.display_title.startsWith('Snapshot ' + manifest.source_sha + ' ') &&
+    jobs?.jobs?.filter(job => job.name === 'prepare' && job.run_id === run_id &&
+      job.run_attempt === run_attempt && job.conclusion === 'success' &&
+      job.steps?.filter(step => step.name === 'Authenticate Issue snapshot request' &&
+        step.status === 'completed' && step.conclusion === 'success').length === 1).length === 1;
+  const ownerDispatch = run?.actor?.id === OWNER_ID &&
+    (run.triggering_actor == null || run.triggering_actor.id === OWNER_ID);
   requireThat(run?.id === run_id && run.run_attempt === run_attempt && run.head_sha === workflow_sha &&
     run.path?.split('@')[0] === SNAPSHOT_WORKFLOW && run.head_branch === 'main' &&
     run.event === 'workflow_dispatch' && run.repository?.full_name === REPOSITORY &&
-    run.head_repository?.full_name === REPOSITORY && run.actor?.id === OWNER_ID &&
-    (run.triggering_actor == null || run.triggering_actor.id === OWNER_ID) &&
+    run.head_repository?.full_name === REPOSITORY && (ownerDispatch || validatedIssueDispatch) &&
     run.status === 'completed' && run.conclusion === 'success' && id(run.workflow_id), 'untrusted snapshot workflow attempt');
   requireThat(Array.isArray(jobs?.jobs) && jobs.jobs.length === jobs.total_count && jobs.total_count < 100,
     'invalid or truncated snapshot jobs');
@@ -208,7 +217,7 @@ function verifyRegistry(manifest) {
   }
 }
 
-function readReuse(identity) {
+export function readReuse(identity) {
   const inventory = gh('/actions/artifacts?per_page=100&name=' + artifactName(identity));
   requireThat(Array.isArray(inventory.artifacts) && inventory.artifacts.length === inventory.total_count &&
     inventory.total_count < 100, 'unbounded snapshot artifact inventory');
@@ -222,16 +231,29 @@ function readReuse(identity) {
   return authenticated.build;
 }
 
-function authenticatedDispatch() {
+export function stageAuthenticatedSnapshot(artifactId, directory, sourceSha) {
+  const { manifest, build, text } = authenticateArtifact(artifactId, sourceSha);
+  verifyRegistry(manifest);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, MANIFEST), text);
+  fs.writeFileSync(path.join(directory, 'build-source.json'), JSON.stringify(build));
+  return build;
+}
+
+function authenticatedDispatch(command) {
+  const owner = Number(process.env.GITHUB_ACTOR_ID) === OWNER_ID &&
+    process.env.GITHUB_TRIGGERING_ACTOR === 'BestNathan';
+  const issue = ['prepare', 'emit'].includes(command) && process.env.SNAPSHOT_ISSUE_SOURCE === 'authorized' &&
+    process.env.GITHUB_WORKFLOW_REF === REPOSITORY + '/' + SNAPSHOT_WORKFLOW + '@refs/heads/main' &&
+    process.env.GITHUB_RUN_ATTEMPT === '1' && process.env.GITHUB_ACTOR === 'github-actions[bot]' &&
+    process.env.GITHUB_TRIGGERING_ACTOR === 'github-actions[bot]';
   requireThat(process.env.GITHUB_REPOSITORY === REPOSITORY &&
     process.env.GITHUB_REF === 'refs/heads/main' && process.env.GITHUB_EVENT_NAME === 'workflow_dispatch' &&
-    Number(process.env.GITHUB_ACTOR_ID) === OWNER_ID &&
-    process.env.GITHUB_TRIGGERING_ACTOR === 'BestNathan' &&
-    exact(process.env.GITHUB_SHA, SHA), 'snapshot requires an owner-authorized main dispatch');
+    (owner || issue) && exact(process.env.GITHUB_SHA, SHA), 'snapshot requires an owner-authorized main dispatch');
 }
 
 function main([command, ...args]) {
-  authenticatedDispatch();
+  authenticatedDispatch(command);
   if (command === 'prepare') {
     const [source, cols, fontSize, file] = args;
     const identity = buildIdentity(source, cols, fontSize);
@@ -258,11 +280,7 @@ function main([command, ...args]) {
   } else if (command === 'read') {
     const [artifactId, directory, sourceSha] = args;
     requireThat(exact(artifactId, /^[1-9][0-9]{0,15}$/), 'invalid manifest artifact ID');
-    const { manifest, build, text } = authenticateArtifact(Number(artifactId), sourceSha);
-    verifyRegistry(manifest);
-    fs.mkdirSync(directory, { recursive: true });
-    fs.writeFileSync(path.join(directory, MANIFEST), text);
-    fs.writeFileSync(path.join(directory, 'build-source.json'), JSON.stringify(build));
+    const build = stageAuthenticatedSnapshot(Number(artifactId), directory, sourceSha);
     console.log('SNAPSHOT_AUTHENTICATED_V1 ' + JSON.stringify(build));
   } else if (command === 'mirror') {
     const [directory, output] = args;

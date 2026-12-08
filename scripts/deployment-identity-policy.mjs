@@ -12,6 +12,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { artifactName, GHCR, SNAPSHOT_WORKFLOW, snapshotTag, validateManifest } from './ci/snapshot-provenance.mjs';
+import { validateIssueDeploymentEvidence } from './issue-environment-contract.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
@@ -980,7 +981,7 @@ export function validateAttestation(receipt) {
   if (workloads.size !== roles.length) {
     fail('attestation contains a workload outside the role contract');
   }
-  return {
+  const item = {
     schema_version: schemaVersion,
     kind: 'nession_deployment_attestation',
     status: 'Attested',
@@ -1005,6 +1006,10 @@ export function validateAttestation(receipt) {
       }),
     }),
   };
+  if (receipt.issue_deployment !== undefined) {
+    item.issue_deployment = validateIssueDeploymentEvidence(receipt.issue_deployment, item);
+  }
+  return item;
 }
 
 function overlayFixture({ environmentId = 'staging', namespace = 'nession', suffix = '-staging', tags } = {}) {  const path = 'environments/' + environmentId + '/nession/kustomization.yaml';

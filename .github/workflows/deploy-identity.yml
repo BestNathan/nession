@@ -28,10 +28,20 @@ on:
         description: Exact GitOps revision emitted by the manual snapshot writer
         required: false
         type: string
+      issue_number:
+        description: Original Issue number for an Issue-owned deployment
+        type: string
+      source_comment_id:
+        description: Original owner deploy comment
+        type: string
+      allocation_id:
+        description: Exact allocation pinned by the Issue writer
+        type: string
 
 permissions:
   contents: read
   actions: read
+  issues: read
 
 concurrency:
   group: deploy-identity-${{ github.event.inputs.environment || 'staging' }}
@@ -93,6 +103,11 @@ jobs:
           SOURCE_RELEASE_SHA: ${{ github.event.workflow_run.head_sha || '' }}
           EXPECTED_GITOPS: ${{ inputs.gitops_revision || '' }}
           SNAPSHOT_ISOLATED_LANE: ${{ vars.NESSION_SNAPSHOT_ISOLATED_LANE }}
+          NESSION_ISSUE_ENVIRONMENT_POOL: ${{ vars.NESSION_ISSUE_ENVIRONMENT_POOL }}
+          ISSUE_NUMBER: ${{ inputs.issue_number }}
+          SOURCE_COMMENT_ID: ${{ inputs.source_comment_id }}
+          ALLOCATION_ID: ${{ inputs.allocation_id }}
+          GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -euo pipefail
@@ -104,6 +119,7 @@ jobs:
           git fetch --no-tags origin gitops
           OVERLAY_PATH="environments/$ENVIRONMENT/nession/kustomization.yaml"
           isolated_snapshot=false
+          issue_snapshot=false
           if [[ "$ENVIRONMENT" == staging-01 && -n "$EXPECTED_GITOPS" && "$SNAPSHOT_ISOLATED_LANE" == staging-01 ]]; then
             OVERLAY_PATH="$(node scripts/deployment-identity-policy.mjs snapshot-overlay-path "$ENVIRONMENT" "$SNAPSHOT_ISOLATED_LANE")"
             isolated_snapshot=true
@@ -145,10 +161,25 @@ jobs:
           if [[ "$snapshot" != null ]]; then
             FULL="$(jq -er .source_sha <<<"$snapshot")"
             MANIFEST_ID="$(jq -er .artifact_id <<<"$snapshot")"
-            [[ -n "$EXPECTED_GITOPS" && "$GITHUB_TRIGGERING_ACTOR" == BestNathan ]] ||
-              { echo "::error::snapshots require an owner-dispatched exact GitOps revision"; exit 1; }
+            [[ -n "$EXPECTED_GITOPS" ]] ||
+              { echo "::error::snapshots require an exact GitOps revision"; exit 1; }
+            if [[ -n "${ISSUE_NUMBER}${SOURCE_COMMENT_ID}${ALLOCATION_ID}" ]]; then
+              [[ "$isolated_snapshot" == true && "$NESSION_ISSUE_ENVIRONMENT_POOL" == enabled &&
+                 "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_RUN_ATTEMPT" == 1 &&
+                 "$GITHUB_ACTOR" == 'github-actions[bot]' && "$GITHUB_TRIGGERING_ACTOR" == 'github-actions[bot]' &&
+                 "$ISSUE_NUMBER" =~ ^[1-9][0-9]{0,15}$ && "$SOURCE_COMMENT_ID" =~ ^[1-9][0-9]{0,15}$ &&
+                 "$ALLOCATION_ID" =~ ^[a-f0-9-]{36}$ ]] ||
+                { echo "::error::untrusted Issue Identity dispatch"; exit 1; }
+              ISSUE_ENV_SOURCE_SHA="$FULL" node scripts/issue-environment-command.mjs verify-deploy
+              git show "$EXPECTED_GITOPS:environments/issue-pool.json" > "$RUNNER_TEMP/issue-pool.json"
+              issue_snapshot=true
+            elif [[ "$GITHUB_TRIGGERING_ACTOR" != BestNathan ]]; then
+              echo "::error::manual snapshots require the owner"
+              exit 1
+            fi
             SHORT="${FULL:0:7}"
           else
+            [[ -z "${ISSUE_NUMBER}${SOURCE_COMMENT_ID}${ALLOCATION_ID}" ]] || exit 1
             [[ "$isolated_snapshot" == false ]] ||
               { echo "::error::the isolated staging-01 overlay does not contain a pinned snapshot"; exit 1; }
             SHORT=$(awk '/newTag: server-/{sub(/.*server-/,""); print; exit}' "$RUNNER_TEMP/overlay.yaml")
@@ -179,6 +210,12 @@ jobs:
             echo "DEPLOYED_SHORT=$SHORT"
             echo "DEPLOYED_SHA=$FULL"
             echo "SNAPSHOT_MANIFEST_ID=$MANIFEST_ID"
+            if [[ "$issue_snapshot" == true ]]; then
+              echo "ISSUE_POOL_FILE=$RUNNER_TEMP/issue-pool.json"
+              echo "ISSUE_NUMBER=$ISSUE_NUMBER"
+              echo "SOURCE_COMMENT_ID=$SOURCE_COMMENT_ID"
+              echo "ALLOCATION_ID=$ALLOCATION_ID"
+            fi
             if [[ -n "$MCP_OVERLAY_PATH" ]]; then
               echo "MCP_OVERLAY_PATH=$MCP_OVERLAY_PATH"
               echo "MCP_DEPLOYMENT_PATH=$MCP_DEPLOYMENT_PATH"
@@ -192,7 +229,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           sudo apt-get update && sudo apt-get install -y skopeo
-          node scripts/ci/snapshot-provenance.mjs read "$SNAPSHOT_MANIFEST_ID" "$RUNNER_TEMP/provenance" "$DEPLOYED_SHA"
+          if [[ -n "${ISSUE_POOL_FILE:-}" ]]; then
+            NESSION_ISSUE_ENVIRONMENT_POOL=enabled ISSUE_ENV_SOURCE_SHA="$DEPLOYED_SHA" \
+              node scripts/issue-environment-snapshot.mjs stage "$RUNNER_TEMP/provenance" "$SNAPSHOT_MANIFEST_ID"
+          else
+            node scripts/ci/snapshot-provenance.mjs read "$SNAPSHOT_MANIFEST_ID" "$RUNNER_TEMP/provenance" "$DEPLOYED_SHA"
+          fi
           cp "$RUNNER_TEMP/provenance/build-source.json" "$RUNNER_TEMP/build-source.json"
 
       - name: Validate CI secret availability (values never printed)
@@ -417,6 +459,10 @@ jobs:
               --mcp-deployment-path "$MCP_DEPLOYMENT_PATH"
               --mcp-deployment "$RUNNER_TEMP/mcp-deployment.yaml"
             )
+          fi
+          if [[ -n "${ISSUE_POOL_FILE:-}" ]]; then
+            remote_args+=(--issue-pool "$ISSUE_POOL_FILE" --issue-number "$ISSUE_NUMBER"
+              --allocation-id "$ALLOCATION_ID" --source-comment-id "$SOURCE_COMMENT_ID")
           fi
           node scripts/remote-staging-observe.mjs run "${remote_args[@]}"
           # A remote observation is a zero-verdict identity/readiness fact, not

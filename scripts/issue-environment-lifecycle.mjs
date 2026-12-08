@@ -4,8 +4,9 @@ import { randomUUID } from 'node:crypto';
 import { GHCR, SHA, validateManifest } from './ci/snapshot-provenance.mjs';
 import { requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
 
-export const ISSUE_ENVIRONMENT_ID = /^staging-(?:0[1-9]|10)$/;
-export const ISSUE_ALLOCATION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+import { ISSUE_ENVIRONMENT_ID, ISSUE_ALLOCATION_ID } from './issue-environment-contract.mjs';
+
+export { ISSUE_ENVIRONMENT_ID, ISSUE_ALLOCATION_ID };
 const DIGEST = /^sha256:[a-f0-9]{64}$/;
 const REQUEST = /^github:(comment|run):([1-9][0-9]{0,15})$/;
 const TIME = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/;
@@ -22,12 +23,12 @@ function inputTimestamp(input) {
   return Number.isFinite(timestamp) ? new Date(timestamp).toISOString().replace('.000Z', 'Z') : null;
 }
 
-function validRequest(request) {
+export function validRequest(request) {
   return REQUEST.test(request?.id ?? '') && TIME.test(request?.created_at ?? '') &&
     inputTimestamp(request.created_at) === request.created_at;
 }
 
-function validatePool(slots) {
+export function validatePool(slots) {
   check(Array.isArray(slots) && slots.length <= 10, 'invalid slot inventory');
   const environments = new Set();
   const owners = new Set();
@@ -45,6 +46,10 @@ function validatePool(slots) {
       !allocations.has(slot.allocation_id), 'invalid or duplicate ownership in slot inventory');
     owners.add(slot.owner_issue);
     allocations.add(slot.allocation_id);
+    if (slot.issue_epoch != null) {
+      check(TIME.test(slot.issue_epoch) && inputTimestamp(slot.issue_epoch) === slot.issue_epoch,
+        'invalid Issue lifecycle epoch in slot inventory');
+    }
     if (slot.intent != null) {
       check(validRequest(slot.intent.request) && SHA.test(slot.intent.source_sha ?? ''),
         'invalid deployment intent in slot inventory');
@@ -52,13 +57,14 @@ function validatePool(slots) {
   }
 }
 
-function compareRequests(first, second) {
+export function compareRequests(first, second) {
   if (first.created_at !== second.created_at) {
     return first.created_at < second.created_at ? -1 : 1;
   }
   const [, firstType, firstId] = REQUEST.exec(first.id);
   const [, secondType, secondId] = REQUEST.exec(second.id);
   if (firstType !== secondType) return firstType < secondType ? -1 : 1;
+  if (firstId === secondId) return 0;
   return BigInt(firstId) > BigInt(secondId) ? 1 : -1;
 }
 
@@ -86,15 +92,16 @@ function snapshotIdentity(slot, sourceSha, snapshot) {
 
 // The scheduled/manual lane only plans candidates. The writer re-reads the
 // Issue and checks the captured allocation before transitioning or retrying.
-export async function planClosedIssueReleases(slots, readIssue) {
+export async function planClosedIssueReleases(slots, readIssue, readEpoch = async () => null) {
   validatePool(slots);
   const releases = [];
-  for (const { owner_issue, allocation_id, environment_id, state } of slots) {
+  for (const { owner_issue, allocation_id, environment_id, state, issue_epoch } of slots) {
     if (state === 'free') continue;
     const issue = await readIssue(owner_issue);
     check(issue?.number === owner_issue && ['open', 'closed'].includes(issue.state),
       'verified Issue is required for reconciliation');
-    if (issue.state === 'closed' || state === 'releasing') {
+    const epochChanged = (await readEpoch(owner_issue) ?? null) !== (issue_epoch ?? null);
+    if (issue.state === 'closed' || state === 'releasing' || epochChanged) {
       releases.push({ owner_issue, allocation_id, environment_id });
     }
   }
@@ -126,6 +133,7 @@ export function transitionPool(slots, command) {
       state: 'allocated',
       owner_issue: issue.number,
       allocation_id: newAllocationId,
+      issue_epoch: command.issue_epoch ?? null,
     }, 'ALLOCATED');
   }
 

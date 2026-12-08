@@ -165,3 +165,28 @@ test('the actual writer rejects staging-01 snapshots without the owner enablemen
     assert.doesNotMatch(result.stderr, /unexpected fixture Git operation/);
   }
 });
+
+test('protected bot snapshot producers must have the exact successful original-comment check', () => {
+  const bot = { id: 41898282 };
+  const routed = {
+    ...run, actor: bot, triggering_actor: bot, run_attempt: 1,
+    display_title: 'Snapshot ' + source + ' issue-comment:55',
+  };
+  const build = { ...manifest, producer: { ...manifest.producer, run_attempt: 1 } };
+  const dispatchedJobs = { total_count: 2, jobs: [
+    { ...jobs.jobs[0], run_attempt: 1 },
+    { name: 'prepare', run_id: run.id, run_attempt: 1, status: 'completed', conclusion: 'success',
+      steps: [{ name: 'Authenticate Issue snapshot request', status: 'completed', conclusion: 'success' }] },
+  ] };
+  assert.equal(verifyProducer(build, routed, dispatchedJobs, artifact).artifact_id, artifact.id);
+  for (const mutation of [
+    { triggering_actor: { id: 26139217 } },
+    { display_title: 'Snapshot ' + policy + ' issue-comment:55' },
+    { display_title: 'Snapshot ' + source },
+  ]) assert.throws(() => verifyProducer(build, { ...routed, ...mutation }, dispatchedJobs, artifact),
+    /untrusted snapshot/);
+
+  const failedAuthentication = structuredClone(dispatchedJobs);
+  failedAuthentication.jobs[1].steps[0].conclusion = 'skipped';
+  assert.throws(() => verifyProducer(build, routed, failedAuthentication, artifact), /untrusted snapshot/);
+});

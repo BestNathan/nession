@@ -1,0 +1,162 @@
+// Plans and stages one transaction inside the existing GitOps writer checkout.
+// Only gitops-commit.sh may commit or push it.
+import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
+import { ISSUE_ENVIRONMENT_ID, ISSUE_ALLOCATION_ID, compareRequests, planClosedIssueReleases, transitionPool, validatePool, validRequest } from './issue-environment-lifecycle.mjs';
+import { readIssueLifecycleEpoch, readNativeIssue, verifyIssueEnvironmentCommand } from './issue-environment-command.mjs';
+
+import { ISSUE_POOL_PATH } from './issue-environment-contract.mjs';
+
+function assertPool(value) {
+  if (value?.schema_version !== 1 || !Array.isArray(value.slots) || !value.slots.length)
+    throw new Error('explicit enabled GitOps slot inventory required');
+  for (const slot of value.slots) {
+    if (!ISSUE_ENVIRONMENT_ID.test(slot?.environment_id ?? '')) throw new Error('unregistered Issue slot');
+    requiredRolesForEnvironment(slot.environment_id);
+  }
+  validatePool(value.slots);
+  if (value.last_requests !== undefined) {
+    if (!value.last_requests || typeof value.last_requests !== 'object' || Array.isArray(value.last_requests))
+      throw new Error('invalid Issue request watermarks');
+    for (const [number, request] of Object.entries(value.last_requests)) {
+      if (!/^[1-9][0-9]{0,15}$/.test(number) || !validRequest(request) ||
+          !ISSUE_ALLOCATION_ID.test(request.allocation_id ?? '')) throw new Error('invalid Issue request watermark');
+    }
+  }
+}
+
+export function planCommentTransaction(slots, { plan, issue, issue_epoch }, execution = {}) {
+  const status = () => transitionPool(slots, { action: 'status', issue });
+  const acquire = () => transitionPool(slots, { action: 'acquire', issue, issue_epoch });
+  const owned = slots.find(slot => slot.owner_issue === issue.number);
+  if (owned?.state === 'allocated' && (owned.issue_epoch ?? null) !== (issue_epoch ?? null) &&
+      plan.action !== 'status') {
+    if (execution.snapshot) throw new Error('deployment belongs to a previous Issue lifecycle');
+    if (plan.action === 'release' && plan.allocation_id !== owned.allocation_id) {
+      throw new Error('stale allocation or wrong Issue');
+    }
+    return transitionPool(slots, { action: 'begin-release', issue, allocation_id: owned.allocation_id });
+  }
+  if (execution.snapshot) {
+    if (plan.action !== 'deploy') throw new Error('snapshot only allowed for an exact deploy command');
+    return transitionPool(slots, {
+      action: 'apply-deploy', issue, allocation_id: execution.allocation_id, source_sha: plan.target_sha,
+      request: { id: plan.request_id, created_at: plan.created_at }, snapshot: execution.snapshot,
+    });
+  }
+  switch (plan.action) {
+    case 'status':
+      return status();
+    case 'release':
+      return transitionPool(slots, { action: 'begin-release', issue, allocation_id: plan.allocation_id });
+    case 'acquire':
+      return acquire();
+    case 'deploy': {
+      const allocation = acquire();
+      if (!allocation.slot || allocation.slot.state !== 'allocated') return allocation;
+      return transitionPool(allocation.slots, {
+        action: 'request-deploy', issue, allocation_id: allocation.slot.allocation_id, source_sha: plan.target_sha,
+        request: { id: plan.request_id, created_at: plan.created_at },
+      });
+    }
+    default:
+      throw new Error('invalid Issue environment command');
+  }
+}
+
+// A watermark survives freeing a slot so an authentic old comment cannot
+// allocate again. Active replays still have to match their original fence.
+export function planBoundCommentTransaction(pool, input, execution = {}) {
+  const { plan, issue } = input;
+  if (execution.snapshot || plan.action === 'status') {
+    return { ...planCommentTransaction(pool.slots, input, execution), last_requests: pool.last_requests };
+  }
+  const request = { id: plan.request_id, created_at: plan.created_at };
+  if (!validRequest(request)) throw new Error('authenticated Issue comment identity required');
+  const previous = pool.last_requests?.[issue.number];
+  if (previous) {
+    const order = compareRequests(request, previous);
+    if (order < 0 || (order === 0 && !pool.slots.some(slot =>
+      slot.owner_issue === issue.number && slot.allocation_id === previous.allocation_id))) {
+      throw new Error('stale Issue environment command');
+    }
+  }
+  const result = planCommentTransaction(pool.slots, input);
+  if (!result.slot || (previous && compareRequests(request, previous) === 0))
+    return { ...result, last_requests: pool.last_requests };
+  return {
+    ...result, last_requests: { ...pool.last_requests, [issue.number]: {
+      ...request, allocation_id: result.slot.allocation_id,
+    } },
+  };
+}
+
+export async function planReconcileTransaction(slots, readIssue = readNativeIssue, readEpoch = async () => null) {
+  const candidates = await planClosedIssueReleases(slots, readIssue, readEpoch);
+  let next = slots;
+  for (const candidate of candidates) {
+    const issue = await readIssue(candidate.owner_issue);
+    if (issue?.number !== candidate.owner_issue) throw new Error('Issue changed during release verification');
+    const current = next.find(slot => slot.allocation_id === candidate.allocation_id);
+    const epochChanged = (await readEpoch(issue.number) ?? null) !== (current?.issue_epoch ?? null);
+    if (issue.state === 'open' && current?.state !== 'releasing' && !epochChanged) continue;
+    next = transitionPool(next, {
+      action: 'begin-release', issue, allocation_id: candidate.allocation_id, closed_issue_only: !epochChanged,
+    }).slots;
+  }
+  return { slots: next, result: candidates.length ? 'RELEASE_RECONCILED' : 'NO_RELEASES', slot: null };
+}
+
+function readSnapshot(directory) {
+  const source = JSON.parse(readFileSync(join(directory, 'build-source.json'), 'utf8'));
+  return {
+    artifact_id: source.artifact_id, artifact_digest: source.artifact_digest,
+    manifest: JSON.parse(readFileSync(join(directory, 'nession-build-provenance.json'), 'utf8')),
+  };
+}
+
+async function run() {
+  const [, , checkout, operation, output, directory] = process.argv;
+  const poolFile = join(checkout, ISSUE_POOL_PATH);
+  if (!lstatSync(poolFile).isFile()) throw new Error('slot inventory must be a regular GitOps file');
+  const pool = JSON.parse(readFileSync(poolFile, 'utf8'));
+  assertPool(pool);
+
+  let result;
+  let epoch = null;
+  if (operation === 'reconcile') {
+    result = await planReconcileTransaction(pool.slots, readNativeIssue, readIssueLifecycleEpoch);
+  } else if (['request', 'apply', 'verify'].includes(operation)) {
+    const request = await verifyIssueEnvironmentCommand({
+      issue_number: process.env.ISSUE_NUMBER, source_comment_id: process.env.SOURCE_COMMENT_ID,
+      action: process.env.ISSUE_ENV_ACTION, source_sha: process.env.ISSUE_ENV_SOURCE_SHA,
+      allocation_id: process.env.ISSUE_ENV_RELEASE_ID,
+    });
+    if (request.plan.action !== 'status') {
+      epoch = await readIssueLifecycleEpoch(request.issue.number) ?? null;
+      if (epoch && epoch >= request.plan.created_at) throw new Error('command predates the current Issue lifecycle');
+    }
+    if (operation === 'verify') {
+      if (JSON.parse(readFileSync(output, 'utf8')).issue_epoch !== epoch)
+        throw new Error('Issue lifecycle changed before GitOps write');
+      return;
+    }
+    result = planBoundCommentTransaction(pool, { ...request, issue_epoch: epoch }, operation === 'apply' ? {
+      snapshot: readSnapshot(directory), allocation_id: process.env.ISSUE_ENV_EXPECTED_ALLOCATION,
+    } : {});
+  } else {
+    throw new Error('unsupported Issue environment write operation');
+  }
+
+  const requests = result.last_requests ?? pool.last_requests;
+  if (result.slots !== pool.slots || requests !== pool.last_requests)
+    writeFileSync(poolFile, JSON.stringify({ schema_version: 1, slots: result.slots,
+      ...(requests ? { last_requests: requests } : {}),
+    }, null, 2) + '\n');
+  writeFileSync(output, JSON.stringify({ result: result.result, slot: result.slot, issue_epoch: epoch }));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+  await run();
