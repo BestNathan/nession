@@ -1,0 +1,78 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: nession-staging-01
+nameSuffix: -staging-01
+labels:
+  - pairs:
+      env: staging-01
+    includeTemplates: true
+
+resources:
+  - ../../../base/nession
+  - namespace.yaml
+  - access.yaml
+  - network.yaml
+  - storage.yaml
+  - sealed-auth.yaml
+
+# Reuse the running legacy lane's source as the bootstrap baseline.
+images:
+  - name: ghcr.io/bestnathan/nession-agent
+    newName: ghcr.io/bestnathan/nession
+    newTag: agent-ea22b03
+    digest: sha256:c3b37e2125b839049b8db2849c66339bcbb7ef6ccc59acf0b4dc5eb5207dd3d2
+  - name: ghcr.io/bestnathan/nession-server
+    newName: ghcr.io/bestnathan/nession
+    newTag: server-ea22b03
+    digest: sha256:6045bc0d31b09ac8dc572df05a2a4da30562756c8c73fec848a9e19043d6c676
+  - name: ghcr.io/bestnathan/nession-ui
+    newName: ghcr.io/bestnathan/nession
+    newTag: ui-ea22b03
+    digest: sha256:695be766af3ac7bdedc9c3999cf2acb450bf63b3f84ba6400148002cbf52867f
+
+patches:
+  - target:
+      kind: Secret
+      name: nession-secret
+    patch: |
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: nession-secret
+      $patch: delete
+  - target:
+      kind: Ingress
+    patch: |
+      apiVersion: networking.k8s.io/v1
+      kind: Ingress
+      metadata:
+        name: removed-by-isolated-overlay
+      $patch: delete
+  - target:
+      kind: Deployment
+    patch: |
+      - op: add
+        path: /spec/template/spec/serviceAccountName
+        value: nession-slot
+      - op: add
+        path: /spec/template/spec/automountServiceAccountToken
+        value: false
+      - op: add
+        path: /spec/template/spec/containers/0/securityContext
+        value:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop: [ALL]
+          seccompProfile:
+            type: RuntimeDefault
+      - op: add
+        path: /spec/template/spec/containers/0/startupProbe
+        value:
+          httpGet:
+            path: /health
+            port: http
+          failureThreshold: 30
+          periodSeconds: 2
+  - path: patch-agent.yaml
+  - path: patch-server.yaml

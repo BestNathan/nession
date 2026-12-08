@@ -1,0 +1,30 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: nession-slot
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: nession-slot-observer
+rules:
+  - apiGroups: [apps]
+    resources: [deployments, replicasets]
+    verbs: [get, list]
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: nession-slot-observer
+subjects:
+  - kind: ServiceAccount
+    name: github-ci-readonly
+    namespace: nession
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: nession-slot-observer

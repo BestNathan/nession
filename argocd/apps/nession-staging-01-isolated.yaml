@@ -1,0 +1,18 @@
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: nession-staging-01-isolated
+  namespace: argocd
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/BestNathan/nession.git
+    targetRevision: gitops
+    path: environments/staging-01/isolated
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: nession-staging-01
+  syncPolicy:
+    automated:
+      prune: false
+      selfHeal: true

@@ -1,0 +1,14 @@
+---
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
+metadata:
+  name: nession-slot-auth
+  namespace: nession-staging-01
+spec:
+  encryptedData:
+    auth-token: AgBzI19oRBJWJLKNRP03IE1RMZJA3r2845VrSfOFnvT80DlkXIguHFWZWwyWzRXBLgBD5A7zwdi3Nw9QvzNzWVnmqY+O6N3oAYuSoLfbzNJ+LVLfAXig+csTq96YdlgbgO40kORfodP2P+nGDYN7u3niNPLq1oiEci7EBSe+YmxHFDRpwGGvRC5F+g/0ZgGhttw3KkWgcwioB6RH2KhoZWoqxlxbJ7dXyQOYB3QOKtBm4lLV7ojqi9s/vuOJfTly6CifYFrGVFl1pd81I5S+SmdX/Wrhz+33bmbsy267S1t2CqE1scgkeZfCUwuDF1sPqyj8j2a+V6OZJtENGx07qYbMZVT/ngqHvava1SSkmCxzcQHmpERHgHSpSmEbTVJKJXlsZ4+6fT5mbP9VbVqq65Z/LKINcvYJkK8WjcYy1NLuSPqkzwZc0OEh/ox2YeZLEIdgSEbHo8MfafTNCahhDqv7FqDecOOobkRFFSFPed1wru716KIsdk/SU9PSSLwIopCx7au7LRNWSwZi/CvUXrjXChtPKgGNgkJi9V4gffDKwP/wg1hdAchtl6qsGBoCpHbTacTl2OY6dQmFQ8bbWSP9g8MOiwHLPjI97d8N7KICYeXN1+P3smYXqaY1dqxlCydFzfItAqNSEi/CjyxksdRUaroynBmxJUZpD8WLuz8APuVN3/CiAP7ze0cbRSi9OQQOWEUtpeETfzq7PG7B1yckG/CcCMWXaSjxJ9rr9XbwEOez2c4gnC0KZe+SGLsoNTSuzUSqh9fLv6c68y2wSQxc
+  template:
+    metadata:
+      name: nession-slot-auth-staging-01
+      namespace: nession-staging-01
+    type: Opaque

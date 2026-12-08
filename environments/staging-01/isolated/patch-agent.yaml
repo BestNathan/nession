@@ -1,0 +1,27 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nession-agent
+spec:
+  template:
+    spec:
+      containers:
+        - name: nession-agent
+          env:
+            - name: AGENT_ID
+              value: k8s-agent-staging-01
+            - name: AGENT_SERVER_URL
+              value: ws://nession-server-staging-01:18080
+            - name: AGENT_CONNECT_URL
+              value: ws://nession-agent-staging-01:10080/ws
+            - name: AGENT_ADVERTISE_URLS
+              value: ws://nession-agent-staging-01:10080/ws
+            - name: AGENT_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: nession-slot-auth-staging-01
+                  key: auth-token
+      volumes:
+        - name: claude-home
+          persistentVolumeClaim:
+            claimName: nession-claude-home
