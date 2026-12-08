@@ -51,6 +51,15 @@ test('a skipped matrix ancestor does not suppress required Quality lanes or Web 
   assert.ok(dist.includes('!cancelled()') && dist.includes("needs.web-check.result == 'success'"));
 });
 
+test('receipt authentication waits for native scheduling without replacing native qualification',() => {
+  const receipts = yaml.split('  atomic-receipts:\n')[1].split('    runs-on:')[0];
+  assert.match(receipts, /^    needs: \[scope, gate, native-macos-check\]$/m);
+  assert.ok(receipts.includes("!cancelled() && needs.scope.result == 'success'"));
+  const aggregate = yaml.split('  web-check:\n')[1].split('  web-dist:\n')[0];
+  assert.match(aggregate, /^    needs: \[.*native-macos-check\]$/m);
+  assert.ok(aggregate.includes('native:"native-macos-check"'));
+});
+
 test('the protected workload stages native plugin clients before disconnecting its network',() => {
   const shell = fs.readFileSync(path.join(root,'scripts/ci/quality-lightweight.sh'),'utf8');
   const workload = shell.split('  qualify-workload)\n')[1];
