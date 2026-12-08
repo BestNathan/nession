@@ -1,0 +1,142 @@
+import { spawnSync } from 'node:child_process';
+import {
+  attestDeployment, declaredImage, parseEnvironmentContract, requiredRolesForEnvironment,
+  snapshotOverlayReference, validateAttestation,
+} from '../deployment-identity-policy.mjs';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  artifactName, buildIdentity, indexIdentity, snapshotTag, validateManifest, verifyProducer, verifyPublicationLog,
+} from './snapshot-provenance.mjs';
+
+const source = 'a'.repeat(40);
+const policy = 'b'.repeat(40);
+const repository = 'BestNathan/nession';
+const path = '.github/workflows/release-snapshot.yml';
+const config = buildIdentity(source, '96', '14');
+const ghcr = 'ghcr.io/bestnathan/nession';
+const platformDigests = { amd64: 'sha256:' + '1'.repeat(64), arm64: 'sha256:' + '2'.repeat(64) };
+const images = Object.fromEntries(['agent', 'mcp', 'server', 'ui'].map((role) => [role, {
+  tag: snapshotTag(role, config),
+  digests: { [ghcr]: 'sha256:' + '3'.repeat(64) },
+  platform_digests: { [ghcr]: platformDigests },
+}]));
+const manifest = { schema_version: 2, kind: 'nession_build_provenance', repository,
+  ...config, producer: { workflow_sha: policy, run_id: 7, run_attempt: 2 }, images };
+const run = { id: 7, run_attempt: 2, workflow_id: 10, path, event: 'workflow_dispatch',
+  head_branch: 'main', head_sha: policy, repository: { full_name: repository },
+  head_repository: { full_name: repository }, actor: { id: 26139217 },
+  status: 'completed', conclusion: 'success' };
+const artifact = { id: 8, name: artifactName(config), expired: false, size_in_bytes: 2048,
+  digest: 'sha256:' + '4'.repeat(64), workflow_run: { id: 7, head_sha: policy } };
+const jobs = { total_count: 1, jobs: [{ name: 'publish', run_id: 7, run_attempt: 2,
+  conclusion: 'success', status: 'completed', steps: [{ name: 'Upload authenticated snapshot provenance',
+    conclusion: 'success', status: 'completed' }] }] };
+
+test('full source and config are part of the artifact identity', () => {
+  assert.throws(() => buildIdentity(source.slice(0, 7), '96', '14'));
+  assert.throws(() => buildIdentity(source, '96\nunsafe', '14'));
+  assert.notEqual(artifactName(config), artifactName(buildIdentity(source, '97', '14')));
+  assert.notEqual(artifactName(config), artifactName(buildIdentity('a'.repeat(39) + 'c', '96', '14')));
+  assert.deepEqual(validateManifest(manifest), manifest);
+  for (const modify of [
+    copy => { delete copy.images.mcp; },
+    copy => { delete copy.images.server.platform_digests[ghcr].arm64; },
+    copy => { copy.images.server.digests[ghcr] = 'mutable'; },
+    copy => { copy.images.server.tag = 'server-aaaaaaa'; },
+    copy => { copy.terminal_config.cols = 97; },
+    copy => { copy.source_sha = policy; },
+  ]) {
+    const copy = structuredClone(manifest);
+    modify(copy);
+    assert.throws(() => validateManifest(copy));
+  }
+});
+
+test('reusing or deploying a snapshot authenticates its workflow, attempt and artifact', () => {
+  assert.equal(verifyProducer(manifest, run, jobs, artifact).artifact_id, 8);
+  for (const changes of [{ head_sha: source }, { run_attempt: 1 }, { head_branch: 'staging' },
+    { conclusion: 'failure' }, { actor: { id: 1 } }, { path: '.github/workflows/release-staging.yml' }]) {
+    assert.throws(() => verifyProducer(manifest, { ...run, ...changes }, jobs, artifact));
+  }
+  assert.throws(() => verifyProducer(manifest, run, { ...jobs, jobs: [] }, artifact));
+  assert.throws(() => verifyProducer(manifest, run, jobs, { ...artifact, expired: true }));
+});
+
+test('snapshots admit only registered non-production environment role sets', () => {
+  assert.deepEqual(requiredRolesForEnvironment('staging-01'), ['agent', 'server', 'ui']);
+  assert.deepEqual(requiredRolesForEnvironment('staging'), ['agent', 'server', 'ui', 'mcp']);
+  for (const env of ['production', '../staging', 'staging-02', 'staging\n']) {
+    assert.throws(() => requiredRolesForEnvironment(env));
+  }
+});
+
+test('publication receipt and OCI index authenticate the exact digest bytes', () => {
+  const build = verifyProducer(manifest, run, jobs, artifact);
+  const row = '2026-12-08T00:01:02.0000000Z SNAPSHOT_PUBLISHED_V1 ' +
+    JSON.stringify({ ...manifest, artifact_id: artifact.id, artifact_digest: artifact.digest });
+  verifyPublicationLog(row + '\n', manifest, build);
+  assert.throws(() => verifyPublicationLog(row + '\n' + row, manifest, build));
+  assert.throws(() => verifyPublicationLog(row.replace(artifact.digest, images.agent.digests[ghcr]), manifest, build));
+  const index = { schemaVersion: 2, mediaType: 'application/vnd.oci.image.index.v1+json',
+    manifests: Object.entries(platformDigests).map(([architecture, digest]) => ({
+      platform: { os: 'linux', architecture }, digest,
+    })) };
+  const first = indexIdentity(JSON.stringify(index));
+  assert.deepEqual(first.platforms, platformDigests);
+  assert.notEqual(indexIdentity(JSON.stringify(index, null, 2)).digest, first.digest);
+  index.manifests[0].platform.architecture = 'arm64';
+  assert.throws(() => indexIdentity(JSON.stringify(index)));
+});
+
+test('snapshot pins survive independently of the Git branch and validate observed child digests', () => {
+  const core = ['agent', 'server', 'ui'];
+  const overlayText = [
+    'namespace: nession-staging-01', 'nameSuffix: -staging-01',
+    'commonLabels:', '  env: staging-01', 'images:',
+    ...core.flatMap(role => [
+      '- digest: ' + manifest.images[role].digests[ghcr],
+      '  name: ' + ghcr + '-' + role,
+      '  newName: ' + ghcr,
+      '  newTag: ' + manifest.images[role].tag,
+    ]),
+    'commonAnnotations:', '  nession.dev/snapshot-artifact-id: "8"',
+  ].join('\n');
+  const overlay = parseEnvironmentContract({
+    coreOverlayPath: 'environments/staging-01/nession/kustomization.yaml', coreOverlayText: overlayText,
+  });
+  const hint = snapshotOverlayReference(overlay, overlayText);
+  assert.deepEqual(hint, { artifact_id: 8, source_sha: source, build_config_digest: config.build_config_digest });
+  const buildSource = verifyProducer(manifest, run, jobs, artifact);
+  const observation = { environment_id: 'staging-01', namespace: 'nession-staging-01',
+    cluster_context: 'snapshot-fixture', observed_at: '2026-12-08T00:01:02Z',
+    workloads: core.map(role => ({
+      role, name: 'nession-' + role + '-staging-01', namespace: 'nession-staging-01',
+      uid: 'fixture-' + role, generation: 2, observed_generation: 2, ready: true,
+      labels: { env: 'staging-01' }, image: declaredImage(overlay.images[role]),
+      image_id: ghcr + '@' + platformDigests.amd64,
+    })) };
+  const args = { overlay, provenance: manifest, gitopsRevision: 'c'.repeat(40),
+    buildSource, provenanceSha256: 'd'.repeat(64), observation };
+  const attestation = validateAttestation(attestDeployment(args));
+  assert.equal(attestation.source_sha, source);
+  assert.equal(attestation.images[0].pinned_digest, manifest.images.agent.digests[ghcr]);
+  assert.equal(attestation.workloads[0].digest, platformDigests.amd64);
+  const tampered = structuredClone(args);
+  tampered.observation.workloads[0].image_id = ghcr + '@sha256:' + 'f'.repeat(64);
+  assert.throws(() => attestDeployment(tampered), /immutable provenance digest/);
+  tampered.overlay.images.agent.digest = 'sha256:' + 'e'.repeat(64);
+  assert.throws(() => attestDeployment(tampered), /overlay digest/);
+  assert.throws(() => snapshotOverlayReference(overlay, overlayText.replace('id: "8"', 'id: "x"')));
+});
+
+test('the actual GitOps writer denies both forms of production snapshot input before mutation', () => {
+  for (const args of [['production', '/unused', '--snapshot'], ['production', source]]) {
+    const result = spawnSync('bash', ['scripts/gitops-commit.sh', ...args], {
+      encoding: 'utf8', env: { PATH: process.env.PATH, GITHUB_REPOSITORY_OWNER: 'BestNathan',
+        GITHUB_TOKEN: 'local-rejection-fixture' },
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /non-production deployment lane|non-semver tag/);
+  }
+});

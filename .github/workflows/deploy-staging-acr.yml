@@ -11,17 +11,22 @@ on:
       - '.github/**'
       - 'LICENSE'
   workflow_dispatch:
+    inputs:
+      snapshot_artifact_id:
+        description: Authenticated snapshot manifest artifact ID (main dispatch only)
+        required: false
+        type: string
 permissions:
   contents: read
   actions: read
 concurrency:
-  group: deploy-staging-acr-${{ github.sha }}
+  group: deploy-staging-acr-${{ inputs.snapshot_artifact_id || github.sha }}
   cancel-in-progress: false
 jobs:
   verify-source:
     if: >-
       github.repository == 'BestNathan/nession' &&
-      github.ref == 'refs/heads/staging' &&
+      github.ref == 'refs/heads/staging' && !inputs.snapshot_artifact_id &&
       (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-24.04
     timeout-minutes: 65
@@ -194,3 +199,50 @@ jobs:
           path: ${{ runner.temp }}/nession-build-provenance.json
           retention-days: 90
 
+
+  mirror-snapshot:
+    if: >-
+      github.repository == 'BestNathan/nession' &&
+      github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' &&
+      github.actor_id == '26139217' && github.triggering_actor == 'BestNathan' &&
+      inputs.snapshot_artifact_id != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    env:
+      ACR_REGISTRY: crpi-ck06yio90i1ttwlz.cn-beijing.personal.cr.aliyuncs.com
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Authenticate the exact GHCR snapshot manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MANIFEST_ID: ${{ inputs.snapshot_artifact_id }}
+        run: node scripts/ci/snapshot-provenance.mjs read "$MANIFEST_ID" "$RUNNER_TEMP/snapshot"
+      - uses: docker/setup-buildx-action@v3
+        with:
+          driver-opts: env.GODEBUG=http2client=0
+      - uses: ./.github/actions/install-regctl
+      - name: Log in to ACR with bounded transport retries
+        env:
+          ACR_USERNAME: ${{ secrets.ALIYUN_ACR_USERNAME }}
+          ACR_PASSWORD: ${{ secrets.ALIYUN_ACR_PASSWORD }}
+        run: bash scripts/ci/acr-registry-login.sh "$ACR_REGISTRY"
+      - name: Mirror immutable indexes and record ACR registry identities
+        run: node scripts/ci/snapshot-provenance.mjs mirror "$RUNNER_TEMP/snapshot" "$RUNNER_TEMP/nession-build-provenance.json"
+      - name: Upload snapshot mirror provenance
+        uses: actions/upload-artifact@v4
+        with:
+          name: nession-snapshot-mirror-provenance-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/nession-build-provenance.json
+          if-no-files-found: error
+          retention-days: 90

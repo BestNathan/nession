@@ -18,6 +18,8 @@ import {
   STAGING_ROLES,
   attestDeployment,
   parseEnvironmentContract,
+  declaredImage,
+  snapshotOverlayReference,
   parseEnvironmentOverlay,
   requiredRolesForEnvironment,
   validateProvenance,
@@ -336,9 +338,7 @@ function list(items, label) {
 }
 
 function workloadImage(container, overlay, roleName) {
-  const tag = overlay.images[roleName].tag;
-  const repository = overlay.images[roleName].repository;
-  const expected = repository + ':' + tag;
+  const expected = declaredImage(overlay.images[roleName]);
   if (container?.image !== expected) {
     fail(roleName + ' deployment image does not match the trusted overlay tag');
   }
@@ -504,6 +504,12 @@ export function attestFromObservations({
     coreOverlayText: overlayText,
     supplementalOverlays,
   });
+  const snapshot = snapshotOverlayReference(overlay, overlayText);
+  if (snapshot && (buildSource?.artifact_id !== snapshot.artifact_id ||
+      buildSource.source_sha !== snapshot.source_sha ||
+      buildSource.build_config_digest !== snapshot.build_config_digest)) {
+    fail('overlay snapshot does not match the authenticated manifest');
+  }
   const observation = observationFromKubernetes({
     overlay, environmentId, clusterContext, observedAt, deployments, pods,
   });
@@ -559,6 +565,17 @@ function supplementalArgs(args, environmentId) {
 function main(args) {
   if (args[0] === 'self-test') {
     selfTest();
+    return;
+  }
+  if (args[0] === 'snapshot-reference') {
+    const environmentId = arg(args, 'environment');
+    const overlayText = fs.readFileSync(arg(args, 'overlay'), 'utf8');
+    const overlay = parseEnvironmentContract({
+      coreOverlayPath: arg(args, 'overlay-path'),
+      coreOverlayText: overlayText,
+      supplementalOverlays: supplementalArgs(args, environmentId),
+    });
+    process.stdout.write(JSON.stringify(snapshotOverlayReference(overlay, overlayText)) + '\n');
     return;
   }
   if (args[0] !== 'attest') fail('usage: attest --overlay-path ... --overlay ... [--mcp-overlay-path ... --mcp-overlay ... --mcp-deployment-path ... --mcp-deployment ...] --gitops-revision ... --provenance ... [--build-source ...] --deployments ... --pods ... --cluster-context ... --observed-at ... [--out ...]');

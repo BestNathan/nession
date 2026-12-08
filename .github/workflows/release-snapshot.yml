@@ -1,0 +1,175 @@
+name: Release / Snapshot Artifacts
+run-name: Snapshot ${{ inputs.source_sha }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Full repository commit SHA authorized for non-production build
+        required: true
+        type: string
+
+permissions: {}
+
+# Serialize one identity so a second request finds the first published receipt.
+# This is GitHub's existing concurrency primitive, with no separate scheduler.
+concurrency:
+  group: release-snapshot-${{ inputs.source_sha }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' && github.actor_id == '26139217'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      actions: read
+      packages: read
+    outputs:
+      source_sha: ${{ steps.identity.outputs.source_sha }}
+      build_time: ${{ steps.identity.outputs.build_time }}
+      cols: ${{ steps.identity.outputs.cols }}
+      font_size: ${{ steps.identity.outputs.font_size }}
+      reuse: ${{ steps.identity.outputs.reuse }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Resolve source and check for an authenticated snapshot
+        id: identity
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          TERMINAL_COLS: ${{ vars.NESSION_TERMINAL_COLS || '96' }}
+          TERMINAL_FONT: ${{ vars.NESSION_TERMINAL_WEB_FONT_SIZE || '14' }}
+        run: node scripts/ci/snapshot-provenance.mjs prepare "$SOURCE_SHA" "$TERMINAL_COLS" "$TERMINAL_FONT" "$RUNNER_TEMP/build.json"
+      - uses: actions/upload-artifact@v4
+        if: steps.identity.outputs.reuse == ''
+        with:
+          name: snapshot-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/build.json
+          if-no-files-found: error
+          retention-days: 1
+
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.reuse == ''
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: policy
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          path: source
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@v3
+        with:
+          # Dockerfile RUN instructions must use BuildKit's default sandbox.
+          buildkitd-flags: --debug
+          cache-binary: false
+      - name: Compile and assemble OCI images inside isolated build containers
+        working-directory: policy
+        env:
+          SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
+          BUILD_TIME: ${{ needs.prepare.outputs.build_time }}
+          TERMINAL_COLS: ${{ needs.prepare.outputs.cols }}
+          TERMINAL_FONT: ${{ needs.prepare.outputs.font_size }}
+          ARCH: ${{ matrix.arch }}
+        run: bash scripts/ci/snapshot-build.sh "$GITHUB_WORKSPACE/source" "$RUNNER_TEMP/oci" "$ARCH"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snapshot-oci-${{ matrix.arch }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/oci/*.tar
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    needs: [prepare, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      actions: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Bound the exact attempt OCI artifact inventory
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" |
+            jq -e --arg attempt "$GITHUB_RUN_ATTEMPT" '
+              .total_count == (.artifacts | length) and .total_count < 100 and
+              ([.artifacts[] | select(.expired == false and
+                (.name == ("snapshot-oci-amd64-" + $attempt) or
+                 .name == ("snapshot-oci-arm64-" + $attempt)) and
+                .size_in_bytes > 0 and .size_in_bytes <= 5368709120) | .name] | sort) ==
+              ["snapshot-oci-amd64-" + $attempt, "snapshot-oci-arm64-" + $attempt]
+            ' >/dev/null
+      - uses: actions/download-artifact@v4
+        with:
+          name: snapshot-plan-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/plan
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: snapshot-oci-*-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/oci
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Verify OCI inputs and publish immutable indexes
+        id: publish
+        run: |
+          bash scripts/ci/snapshot-publish.sh "$RUNNER_TEMP/plan/build.json" "$RUNNER_TEMP/oci" "$RUNNER_TEMP/images.json"
+          node scripts/ci/snapshot-provenance.mjs emit "$RUNNER_TEMP/plan/build.json" "$RUNNER_TEMP/images.json" "$RUNNER_TEMP/nession-build-provenance.json"
+      - name: Upload authenticated snapshot provenance
+        id: provenance
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.publish.outputs.artifact_name }}
+          path: ${{ runner.temp }}/nession-build-provenance.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Record publication identity
+        shell: bash
+        env:
+          ARTIFACT_ID: ${{ steps.provenance.outputs.artifact-id }}
+          ARTIFACT_DIGEST: ${{ steps.provenance.outputs.artifact-digest }}
+        run: |
+          [[ "$ARTIFACT_ID" =~ ^[1-9][0-9]*$ && "${ARTIFACT_DIGEST#sha256:}" =~ ^[a-f0-9]{64}$ ]]
+          jq -c --arg id "$ARTIFACT_ID" --arg digest "sha256:${ARTIFACT_DIGEST#sha256:}" \
+            '. + {artifact_id: ($id | tonumber), artifact_digest: $digest}' \
+            "$RUNNER_TEMP/nession-build-provenance.json" | sed 's/^/SNAPSHOT_PUBLISHED_V1 /' | tee -a "$GITHUB_STEP_SUMMARY"

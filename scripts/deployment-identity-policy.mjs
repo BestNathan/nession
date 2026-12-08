@@ -10,6 +10,7 @@
 //   an observed ready workload (namespace, name, UID, generation, imageID)
 // so `source_sha -> image digests -> observed ready workloads` is one chain.
 import assert from 'node:assert/strict';
+import { artifactName, GHCR, SNAPSHOT_WORKFLOW, snapshotTag, validateManifest } from './ci/snapshot-provenance.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
@@ -88,6 +89,35 @@ export function environmentOverlayPaths(environmentId) {
   ];
 }
 
+export function declaredImage({ repository, tag, digest }) {
+  return repository + ':' + tag + (digest ? '@' + digest : '');
+}
+
+function declaredDigest(image, roleName) {
+  if (image.digest === undefined) return {};
+  if (!DIGEST.test(image.digest) || !image.newTag?.startsWith(roleName + '-snapshot-')) {
+    fail(roleName + ' overlay digest requires a valid snapshot role tag');
+  }
+  return { digest: image.digest };
+}
+
+export function snapshotOverlayReference(overlay, text) {
+  if (!Object.values(overlay.images).some(image => image.digest)) return null;
+  const artifact = [...text.matchAll(/^  nession\.dev\/snapshot-artifact-id: "([1-9][0-9]*)"$/gm)];
+  if (artifact.length !== 1 || !Number.isSafeInteger(Number(artifact[0][1]))) {
+    fail('digest-pinned overlay requires one snapshot artifact ID');
+  }
+  const images = Object.entries(overlay.images);
+  const matched = images.map(([roleName, image]) => image.tag.slice(roleName.length + 1)
+    .match(/^snapshot-([a-f0-9]{40})-([a-f0-9]{64})$/));
+  if (!images.every(([, image]) => image.digest && image.repository === GHCR) ||
+      matched.some(entry => !entry || entry[0] !== matched[0]?.[0])) {
+    fail('overlay does not pin one snapshot identity across the registered roles');
+  }
+  return { artifact_id: Number(artifact[0][1]), source_sha: matched[0][1],
+    build_config_digest: 'sha256:' + matched[0][2] };
+}
+
 // Caller-nominated environment names are never authority. The trusted GitOps
 // inventory is the allowlist.
 export function resolveEnvironment(requested, trustedEnvironments) {
@@ -152,7 +182,7 @@ export function parseEnvironmentOverlay(path, text) {
       }
       const field = raw.match(/^\s+([A-Za-z][A-Za-z0-9]*):\s*(.*)$/);
       if (field && current) {
-        if (field[1] === 'name' || field[1] === 'newName' || field[1] === 'newTag') {
+        if (field[1] === 'name' || field[1] === 'newName' || field[1] === 'newTag' || field[1] === 'digest') {
           current[field[1]] = field[2].trim();
         }
       }
@@ -174,7 +204,7 @@ export function parseEnvironmentOverlay(path, text) {
     const tag = singleLine(image.newTag, roleName + ' overlay tag');
     if (!TAG.test(tag)) fail(roleName + ' overlay tag is invalid');
     if (!tag.startsWith(roleName + '-')) fail(roleName + ' overlay tag is not role-scoped');
-    byRole.set(roleName, { repository, tag });
+    byRole.set(roleName, { repository, tag, ...declaredDigest(image, roleName) });
   }
   for (const roleName of ROLES) {
     if (!byRole.has(roleName)) fail('overlay is missing the ' + roleName + ' image');
@@ -275,7 +305,7 @@ export function parseMcpOverlay({
         continue;
       }
       const field = raw.match(/^\s+([A-Za-z][A-Za-z0-9]*):\s*(.*)$/);
-      if (field && current && ['name', 'newName', 'newTag'].includes(field[1])) {
+      if (field && current && ['name', 'newName', 'newTag', 'digest'].includes(field[1])) {
         current[field[1]] = field[2].trim();
       }
     }
@@ -291,7 +321,7 @@ export function parseMcpOverlay({
     const tag = singleLine(image.newTag, 'mcp overlay tag');
     if (!TAG.test(tag)) fail('mcp overlay tag is invalid');
     if (!tag.startsWith('mcp-')) fail('mcp overlay tag is not role-scoped');
-    byRole.set('mcp', { repository, tag });
+    byRole.set('mcp', { repository, tag, ...declaredDigest(image, 'mcp') });
   }
   if (!byRole.has('mcp')) fail('MCP overlay is missing the mcp image');
   const deployment = parseDeploymentIdentity(deploymentPath, deploymentText);
@@ -390,6 +420,7 @@ export function parseEnvironmentContract({
 // trusted release workflow). A short-SHA tag is only a naming convention, so it
 // is cross-checked against the full source SHA rather than trusted as proof.
 export function validateProvenance(provenance) {
+  if (provenance?.schema_version === 2) return validateManifest(provenance);
   if (!provenance || typeof provenance !== 'object' || Array.isArray(provenance)) {
     fail('build provenance must be an object');
   }
@@ -510,6 +541,25 @@ export function validateBuildSource(build, sourceSha, provenanceSha256) {
   if (!build || typeof build !== 'object' || Array.isArray(build)) {
     fail('build source must be an object');
   }
+  if (build.schema_version === 1 && build.kind === 'nession_snapshot_build_source') {
+    if (build.repository !== 'BestNathan/nession' || build.source_sha !== sourceSha ||
+        !SHA.test(sourceSha) || !SHA.test(build.head_sha) || !DIGEST.test(build.build_config_digest) ||
+        build.path !== SNAPSHOT_WORKFLOW || build.event !== 'workflow_dispatch' || build.head_branch !== 'main' ||
+        build.artifact_name !== artifactName(build) || !DIGEST.test(build.artifact_digest) ||
+        !HEX64.test(String(provenanceSha256 ?? ''))) {
+      fail('invalid authenticated snapshot build source identity');
+    }
+    for (const key of ['run_id', 'run_attempt', 'workflow_id', 'artifact_id']) {
+      positiveInt(build[key], 'snapshot build source ' + key);
+    }
+    return {
+      schema_version: 1, kind: build.kind, repository: build.repository, source_sha: build.source_sha,
+      build_config_digest: build.build_config_digest, head_sha: build.head_sha, event: build.event,
+      head_branch: build.head_branch, path: build.path, run_id: build.run_id, run_attempt: build.run_attempt,
+      workflow_id: build.workflow_id, artifact_id: build.artifact_id, artifact_name: build.artifact_name,
+      artifact_digest: build.artifact_digest, provenance_sha256: provenanceSha256,
+    };
+  }
   if (build.schema_version !== 1 || build.kind !== 'nession_staging_build_source') {
     fail('unsupported build source schema');
   }
@@ -583,12 +633,22 @@ export function attestDeployment({
       fail('build provenance is missing the ' + roleName + ' image');
     }
     const declared = overlay.images[roleName];
-    if (declared.tag !== binding.images[roleName].tag) {
+    const published = binding.images[roleName];
+    if (declared.tag !== published.tag) {
       fail(roleName + ' deployed tag disagrees with build provenance');
+    }
+    if (binding.schema_version === 2 ? !declared.digest || declared.digest !== published.digests[declared.repository] :
+      declared.digest !== undefined) {
+      fail(roleName + ' overlay digest disagrees with build provenance');
     }
   }
   const build = buildSource === null
     ? null : validateBuildSource(buildSource, binding.source_sha, provenanceSha256);
+  if (binding.schema_version === 2 && (build?.kind !== 'nession_snapshot_build_source' ||
+      build.build_config_digest !== binding.build_config_digest || build.head_sha !== binding.producer.workflow_sha ||
+      build.run_id !== binding.producer.run_id || build.run_attempt !== binding.producer.run_attempt)) {
+    fail('snapshot manifest disagrees with the authenticated producer');
+  }
   if (roleContract && !build) fail('a versioned deployment identity requires trusted build provenance');
   if (!observation || typeof observation !== 'object' || Array.isArray(observation)) {
     fail('cluster observation must be an object');
@@ -630,7 +690,7 @@ export function attestDeployment({
       fail(roleName + ' workload observed generation is stale');
     }
     const declared = overlay.images[roleName];
-    const expectedImage = declared.repository + ':' + declared.tag;
+    const expectedImage = declaredImage(declared);
     if (workload.image !== expectedImage) fail(roleName + ' workload image tag does not match the trusted overlay');
     const observedImageId = String(workload.image_id ?? '').match(/^(\S+)@(sha256:[0-9a-f]{64})$/);
     if (!observedImageId) fail(roleName + ' workload imageID is not an immutable registry digest');
@@ -641,7 +701,9 @@ export function attestDeployment({
     if (!Object.hasOwn(allowed, observedRepository)) {
       fail(roleName + ' workload imageID registry is not part of the trusted provenance');
     }
-    if (allowed[observedRepository] !== observedImageId[2]) {
+    const platforms = binding.images[roleName].platform_digests?.[observedRepository];
+    if (allowed[observedRepository] !== observedImageId[2] &&
+        !Object.values(platforms ?? {}).includes(observedImageId[2])) {
       fail(roleName + ' workload imageID does not match the immutable provenance digest');
     }
     workloads.set(roleName, {
@@ -677,6 +739,7 @@ export function attestDeployment({
     images: roles.map((roleName) => ({
       role: roleName,
       tag: overlay.images[roleName].tag,
+      ...(overlay.images[roleName].digest ? { pinned_digest: overlay.images[roleName].digest } : {}),
       declared_repository: overlay.images[roleName].repository,
       repository: workloads.get(roleName).repository,
       digest: workloads.get(roleName).digest,
@@ -825,7 +888,16 @@ export function validateAttestation(receipt) {
     if (!TAG.test(tag) || !tag.startsWith(roleName + '-')) fail(roleName + ' attestation tag is invalid');
     const digest = singleLine(image.digest, roleName + ' attestation digest');
     if (!DIGEST.test(digest)) fail(roleName + ' attestation digest is invalid');
-    images.set(roleName, { repository, declared_repository: declaredRepository, tag, digest });
+    const pinned = image.pinned_digest;
+    if (build?.kind === 'nession_snapshot_build_source') {
+      if (declaredRepository !== GHCR || !DIGEST.test(pinned) || tag !== snapshotTag(roleName, build)) {
+        fail(roleName + ' snapshot attestation has invalid pinned image identity');
+      }
+    } else if (pinned !== undefined) {
+      fail(roleName + ' legacy attestation has an unexpected pinned digest');
+    }
+    images.set(roleName, { repository, declared_repository: declaredRepository, tag, digest,
+      ...(pinned ? { pinned_digest: pinned } : {}) });
   }
   for (const roleName of roles) {
     if (!images.has(roleName)) fail('attestation is missing the ' + roleName + ' image');
@@ -851,7 +923,9 @@ export function validateAttestation(receipt) {
     }
     if (workload.ready !== true) fail(roleName + ' workload is not ready');
     const image = images.get(roleName);
-    if (workload.image !== image.declared_repository + ':' + image.tag) {
+    if (workload.image !== declaredImage({
+      repository: image.declared_repository, tag: image.tag, digest: image.pinned_digest,
+    })) {
       fail(roleName + ' workload image disagrees with attestation image');
     }
     if (workload.image_id !== image.repository + '@' + image.digest) {

@@ -293,6 +293,13 @@ export async function runCase({
         : process.env;
 
     const runtimeFile = path.join(runtime.home, 'runtime.json');
+    const env = deploymentBinding?.snapshot ? {
+      ...verifierEnv,
+      NESSION_DEPLOYMENT_SNAPSHOT: JSON.stringify({
+        ...deploymentRecord(deploymentBinding, targetSha),
+        ...deploymentBinding.snapshot,
+      }),
+    } : verifierEnv;
     for (const verifier of selected.manifest.verifiers) {
       verifierResults.push(await executeVerifier(verifier, {
         repoRoot,
@@ -303,7 +310,7 @@ export async function runCase({
         contractSha256: acceptanceContext.contract_sha256,
         issueNumber,
         criterion,
-        env: verifierEnv,
+        env,
       }));
     }
     result = aggregateVerifierResults(verifierResults, selected.manifest.result_policy);
