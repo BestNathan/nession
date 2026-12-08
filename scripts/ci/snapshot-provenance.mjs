@@ -118,7 +118,11 @@ export function verifyProducer(manifest, run, jobs, artifact) {
 }
 
 function gh(route, format = 'json') {
-  const output = execFileSync('gh', ['api', 'repos/' + REPOSITORY + route], {
+  const args = ['api', 'repos/' + REPOSITORY + route];
+  // GitHub logs contain ANSI markup. Only the publication receipt is parsed,
+  // and raw logs stay in the trusted process.
+  if (format === 'text') args.push('--allow-escape-sequences');
+  const output = execFileSync('gh', args, {
     maxBuffer: format === 'archive' ? MAX_ARCHIVE : 8 * 1024 * 1024, timeout: 30000,
   });
   if (format === 'archive') return output;
