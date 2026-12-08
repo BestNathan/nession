@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "trust": "untrusted-task-observation",
+  "provenance": "github-workflow-run-and-independent-exact-source",
+  "task_id": "5029-registry-fast-path-candidate",
+  "source_sha": "22eadc5c466699adba246c6a5a2cb4f5d9e14e5a",
+  "source_digest": "4f4f08b30dfa1b79376c374d73ecc979f1dfd974d3cc131603d874c533ac68f6",
+  "entry": "compile.mjs",
+  "workflow": {
+    "id": 48050681864,
+    "attempt": 1,
+    "url": "https://github.com/BestNathan/nession/actions/runs/48050681864",
+    "event": "push",
+    "branch": "task/5029-registry-fast-path-candidate",
+    "conclusion": "success"
+  },
+  "execution": {
+    "status": "Success",
+    "exit_code": 0,
+    "started_at": "2026-12-08T11:32:17.757Z",
+    "finished_at": "2026-12-08T11:33:29.363Z",
+    "result": {
+      "pull_request": 5134,
+      "requested": {
+        "base": "9ee6bed1b0fe64e99203e37fe7e5d7d033e57a92",
+        "head": "fc83dfe7cb26a1d262121e429960ea29a193fe4c",
+        "candidate": "2c721442703ac5a927f186f9b380353fde3130fc",
+        "tree": "8197dc9689928cac41ae2c2a43a876f193ccf63a"
+      },
+      "verifier_sha256": "62eea19127fc8679e64c746a7ff0397b6c2d43a80722844b00ef00f010f81cfe",
+      "receipts": [
+        {
+          "name": "rust-mcp-all-targets",
+          "command": "cargo",
+          "argv": [
+            "check",
+            "--locked",
+            "-p",
+            "nession-mcp",
+            "--all-targets"
+          ],
+          "status": 0,
+          "output_sha256": "e7b3edba345afc494a62ec43df57c137c6fab1e856fc6a58b1f80facf2d6efff",
+          "duration_ms": 60303
+        }
+      ],
+      "live_before": {
+        "base": "9ee6bed1b0fe64e99203e37fe7e5d7d033e57a92",
+        "head": "fc83dfe7cb26a1d262121e429960ea29a193fe4c",
+        "candidate": "2c721442703ac5a927f186f9b380353fde3130fc"
+      },
+      "stale": {
+        "pull_request": 5134,
+        "historical": {
+          "candidate": "fa689ff266802e0b9876232fbaff4315de1df4f1",
+          "base": "4db61113bc3981ad47610a6d041ad416087cd82d",
+          "head": "f21c46339c6b9b1daf897035b621b647e99eca51",
+          "tree": "7427005912db6cf144a367d885c58b7b64d68997"
+        },
+        "current_base": "9ee6bed1b0fe64e99203e37fe7e5d7d033e57a92",
+        "rejected": true
+      },
+      "checkout": {
+        "candidate": "2c721442703ac5a927f186f9b380353fde3130fc",
+        "base": "9ee6bed1b0fe64e99203e37fe7e5d7d033e57a92",
+        "head": "fc83dfe7cb26a1d262121e429960ea29a193fe4c",
+        "tree": "8197dc9689928cac41ae2c2a43a876f193ccf63a"
+      },
+      "wrong_tree_rejected": true,
+      "cargo": "cargo 1.96.0 (30a34c682 2026-05-25)",
+      "live_after": {
+        "base": "9ee6bed1b0fe64e99203e37fe7e5d7d033e57a92",
+        "head": "fc83dfe7cb26a1d262121e429960ea29a193fe4c",
+        "candidate": "2c721442703ac5a927f186f9b380353fde3130fc"
+      },
+      "current_after": true
+    }
+  },
+  "cleanup_on_success": false,
+  "acceptance_result": null,
+  "source_snapshot_path": "sources/22eadc5c466699adba246c6a5a2cb4f5d9e14e5a/5029-registry-fast-path-candidate.json"
+}
