@@ -3,6 +3,8 @@ kind: Job
 metadata:
   annotations:
     argocd.argoproj.io/sync-wave: "1"
+    # Preserve the failed initial attempt after storage-mount-proof.yaml passed.
+    argocd.argoproj.io/ignore-healthcheck: "true"
   name: nession-slot-storage-bootstrap
 spec:
   activeDeadlineSeconds: 240

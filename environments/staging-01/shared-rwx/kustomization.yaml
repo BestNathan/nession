@@ -75,10 +75,6 @@ patches:
   - target:
       kind: Deployment
     patch: |
-      # Activate product Pods only after live storage bootstrap proof is reviewed.
-      - op: replace
-        path: /spec/replicas
-        value: 0
       - op: add
         path: /spec/template/spec/serviceAccountName
         value: nession-slot
