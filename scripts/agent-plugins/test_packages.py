@@ -60,15 +60,6 @@ class ProductPackages(unittest.TestCase):
                                     "nession": {
                                         "type": "streamable-http",
                                         "url": "https://mcp-nession.bestnathan.top/mcp",
-                                        "extensions": {
-                                            "com.openai": {
-                                                "auth": {
-                                                    "type": "oauth",
-                                                    "client": {"mode": "cimd"},
-                                                    "baseScopes": ["nession:mcp"],
-                                                }
-                                            }
-                                        },
                                     }
                                 },
                             },
@@ -104,15 +95,15 @@ class ProductPackages(unittest.TestCase):
             # Staging or non-production URL forbidden
             mutated(("mcpServers", "nession", "url"), "https://staging-mcp-nession.bestnathan.top/mcp"),
             mutated(("mcpServers", "nession", "url"), "http://mcp-nession.bestnathan.top/mcp"),
-            # Unsupported auth type / non-CIMD / embedded client credentials
-            mutated(("mcpServers", "nession", "extensions", "com.openai", "auth", "type"), "api_key"),
-            mutated(("mcpServers", "nession", "extensions", "com.openai", "auth", "client"), {"mode": "dcr"}),
-            mutated(("mcpServers", "nession", "extensions", "com.openai", "auth", "client"), {"mode": "cimd", "clientId": "x"}),
-            # Duplicated OAuth discovery endpoints forbidden
-            mutated(("mcpServers", "nession", "extensions", "com.openai", "auth", "authorizationUrl"), "https://mcp-nession.bestnathan.top/oauth/authorize"),
-            # Wrong scopes
-            mutated(("mcpServers", "nession", "extensions", "com.openai", "auth", "baseScopes"), []),
-            mutated(("mcpServers", "nession", "extensions", "com.openai", "auth", "baseScopes"), ["admin:all"]),
+            # Userinfo / fragment in URL forbidden
+            mutated(("mcpServers", "nession", "url"), "https://user@mcp-nession.bestnathan.top/mcp"),
+            mutated(("mcpServers", "nession", "url"), "https://mcp-nession.bestnathan.top/mcp#frag"),
+            # Closed Agent Plugins 1.0.0 schema rejects unknown keys like extensions/auth/authorizationUrl
+            mutated(("mcpServers", "nession", "extensions"), {"com.openai": {"auth": {"type": "oauth"}}}),
+            mutated(("mcpServers", "nession", "auth"), {"type": "api_key"}),
+            mutated(("mcpServers", "nession", "authorizationUrl"), "https://mcp-nession.bestnathan.top/oauth/authorize"),
+            # Wrong transport type
+            mutated(("mcpServers", "nession", "type"), "sse"),
             # Wrong schema or embedded headers
             mutated(("$schema",), "https://example.com/other.json"),
             mutated(("mcpServers", "nession", "headers"), {"Authorization": "Bearer secret"}),
