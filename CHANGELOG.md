@@ -1499,3 +1499,10 @@
 - Categories: architecture, release, runtime, skills
 - Reason: Record the updated owner decision to retire the plugin Environment and reuse repository Publisher App configuration
 - Source: https://github.com/BestNathan/nession/issues/5087
+
+## 2026-12-08T00:50:44Z | update | Nession GitHub Actions workflow domains and trust boundaries
+- Path: topics/workflows/nession-github-actions-workflow-domains-and-trust-boundaries.md
+- Topic: workflows
+- Categories: architecture, agent, ci, security, workflows
+- Reason: Record SHA-addressed artifact and deployment ownership plus the outstanding staging-01 proof
+- Source: https://github.com/BestNathan/nession/issues/5027
