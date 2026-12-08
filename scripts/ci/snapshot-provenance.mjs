@@ -130,7 +130,7 @@ function gh(route, format = 'json') {
   return JSON.parse(output);
 }
 
-function readArtifact(artifact) {
+export function readProvenanceArchive(artifact) {
   requireThat(id(artifact?.id) && artifact.expired === false && exact(artifact.digest, DIGEST) &&
     id(artifact.size_in_bytes) && artifact.size_in_bytes <= MAX_ARCHIVE, 'invalid snapshot archive metadata');
   const bytes = gh('/actions/artifacts/' + artifact.id + '/zip', 'archive');
@@ -152,7 +152,7 @@ export function authenticateArtifact(artifactId, expectedSource) {
   requireThat(id(artifactId), 'invalid manifest artifact ID');
   const artifact = gh('/actions/artifacts/' + artifactId);
   requireThat(artifact.id === artifactId, 'snapshot artifact ID mismatch');
-  const text = readArtifact(artifact);
+  const text = readProvenanceArchive(artifact);
   const manifest = validateManifest(JSON.parse(text));
   requireThat(expectedSource == null || manifest.source_sha === expectedSource, 'snapshot source SHA mismatch');
   const { run_id, run_attempt } = manifest.producer;
