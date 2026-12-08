@@ -60,6 +60,8 @@ export function verifyCandidateCheckout(expected, checkout) {
     throw Error('EXACT_MERGE_CANDIDATE_CHECKOUT_REQUIRED');
   if (checkout.clean !== true || !checkSha(checkout.tree))
     throw Error('DIRTY_OR_UNVERIFIED_MERGE_CANDIDATE_CHECKOUT');
+  if (expected.tree !== undefined && expected.tree !== checkout.tree)
+    throw Error('UNEXPECTED_MERGE_CANDIDATE_TREE');
   return {...expected,tree:checkout.tree};
 }
 
@@ -214,6 +216,9 @@ function selfTest() {
   const tree = 'e'.repeat(40);
   const checkout = {...good.mergeCommit,tree,clean:true};
   assert.deepEqual(verifyCandidateCheckout(expected,checkout),{...expected,tree});
+  assert.deepEqual(verifyCandidateCheckout({...expected,tree},checkout),{...expected,tree});
+  assert.throws(()=>verifyCandidateCheckout({...expected,tree:'f'.repeat(40)},checkout),
+    /UNEXPECTED_MERGE_CANDIDATE_TREE/);
   assert.throws(()=>verifyCandidateCheckout(expected,{...checkout,clean:false}),
     /DIRTY_OR_UNVERIFIED_MERGE_CANDIDATE_CHECKOUT/);
   assert.throws(()=>verifyCandidateCheckout(expected,{...checkout,tree:undefined}),
@@ -266,8 +271,8 @@ function selfTest() {
 
 if (process.argv[1]?.endsWith('/protected-merge-audit.mjs')) {
   if (process.argv[2] === 'self-test') selfTest();
-  else if (process.argv[2] === 'verify-candidate-checkout' && process.argv.length === 6) {
-    const [candidate,base,head] = process.argv.slice(3);
+  else if (process.argv[2] === 'verify-candidate-checkout' && [6,7].includes(process.argv.length)) {
+    const [candidate,base,head,expectedTree] = process.argv.slice(3);
     const readGit = (...args) => execFileSync('git', args, {
       encoding:'utf8',
       env:{...process.env,GIT_NO_REPLACE_OBJECTS:'1',GIT_OPTIONAL_LOCKS:'0'},
@@ -279,7 +284,8 @@ if (process.argv[1]?.endsWith('/protected-merge-audit.mjs')) {
       .map(([,sha]) => ({sha}));
     const clean = readGit('status','--porcelain=v1','--untracked-files=all',
       '--ignored=matching','--ignore-submodules=none') === '';
-    const checked = verifyCandidateCheckout({candidate,base,head}, {sha,parents,tree,clean});
+    const expected = {candidate,base,head,tree:expectedTree};
+    const checked = verifyCandidateCheckout(expected, {sha,parents,tree,clean});
     console.log(JSON.stringify(checked));
   } else if (['audit','audit-candidate'].includes(process.argv[2]) &&
            /^[1-9][0-9]*$/.test(process.argv[3] ?? '')) {
@@ -294,5 +300,5 @@ if (process.argv[1]?.endsWith('/protected-merge-audit.mjs')) {
       process.exitCode=2;
     }
   } else throw Error('usage: self-test | audit PR_NUMBER | audit-candidate PR_NUMBER | '+
-    'verify-candidate-checkout CANDIDATE_SHA BASE_SHA PR_HEAD_SHA');
+    'verify-candidate-checkout CANDIDATE_SHA BASE_SHA PR_HEAD_SHA [TREE_SHA]');
 }
