@@ -22,6 +22,7 @@ const DOCKERFILE = 'Dockerfile.mcp.prebuilt';
 const COMPOSE = 'deploy/docker-compose.mcp.yml';
 const EXAMPLE = 'deploy/mcp.example.toml';
 const STAGING = '.github/workflows/release-staging.yml';
+const PREBUILT = 'scripts/ci/build-prebuilt-binaries.sh';
 const PRODUCTION = '.github/workflows/release-production.yml';
 const ACR = '.github/workflows/deploy-staging-acr.yml';
 const VERIFIER = 'scripts/ci/verify-staging-ghcr-source.mjs';
@@ -32,7 +33,7 @@ const DEV_COMPOSE = 'deploy/docker-compose.yml';
 const DOCS = 'docs/architecture/mcp.md';
 
 const SOURCES = [
-  DOCKERFILE, COMPOSE, EXAMPLE, STAGING, PRODUCTION, ACR,
+  DOCKERFILE, COMPOSE, EXAMPLE, STAGING, PREBUILT, PRODUCTION, ACR,
   VERIFIER, MIRROR, GITOPS, SEAL, DEV_COMPOSE, DOCS,
 ];
 
@@ -135,8 +136,14 @@ export function checkSources(files) {
   }
 
   // Staging: one source-pinned multi-arch release for the fourth role.
+  includes(PREBUILT, [
+    'cargo zigbuild --release --target "$target.2.31" --bin nession-server --bin nession-agent --bin nession-mcp',
+    'for role in server agent mcp; do',
+    'cp "target/$target/release/nession-$role" "$output/$role-bin/"',
+  ]);
   includes(STAGING, [
-    '--bin nession-server --bin nession-agent --bin nession-mcp',
+    'bash ' + PREBUILT + ' amd64 /tmp',
+    'bash ' + PREBUILT + ' arm64 /tmp',
     'name: mcp-bin-amd64',
     'name: mcp-bin-arm64',
     'docker-mcp-amd64:',
@@ -188,11 +195,13 @@ export function checkSources(files) {
   // Staging and production advance the fourth OCI role in a separate Argo
   // Application. Other environments must not acquire an implicit MCP workload.
   includes(GITOPS, [
-    'if [[ "${env}" == "staging" || "${env}" == "production" ]]; then\n  for img in server agent ui mcp; do',
+    'if [[ -z "$snapshot_manifest" && ( "$env" == staging || "$env" == production ) ]]; then\n  for img in server agent ui mcp; do',
     'for img in server agent ui; do',
     'if [[ "${env}" == "staging" || "${env}" == "production" ]]; then\n  mcp_overlay="${tmp}/environments/${env}/mcp"',
     'if [[ ! -f "${mcp_overlay}/kustomization.yaml" ]]; then',
-    '"ghcr.io/${OWNER}/nession-mcp=${TARGET_IMAGE}:mcp-${ref}"',
+    '  set_role_image mcp',
+    'local role="$1" tag="$1-$ref" expected=""',
+    'kustomize edit set image "ghcr.io/${OWNER}/nession-$role=$TARGET_IMAGE:$tag${expected:+@$expected}"',
     'if [[ "$repair" == "--repair-current" ]]; then',
     'grep -Fxq "  newTag: ${role}-${ref}" kustomization.yaml',
     'git push origin gitops',
@@ -251,6 +260,15 @@ function selfTest(files) {
     ['Dockerfile bakes a credential', DOCKERFILE,
       (t) => t + '\nENV MCP_AUTH_TOKEN=fixture\n',
       'must not bake a credential'],
+    ['Staging ARM publish path stops compiling the prebuilt binaries', STAGING,
+      (t) => replaceOnce(t, 'bash ' + PREBUILT + ' arm64 /tmp', 'true'),
+      'missing bash ' + PREBUILT + ' arm64 /tmp'],
+    ['shared prebuilt recipe stops compiling MCP', PREBUILT,
+      (t) => replaceOnce(t, ' --bin nession-mcp', ''),
+      'missing cargo zigbuild'],
+    ['shared prebuilt recipe stops staging the compiled MCP binary', PREBUILT,
+      (t) => replaceOnce(t, 'for role in server agent mcp; do', 'for role in server agent; do'),
+      'missing for role in server agent mcp; do'],
     ['staging loses the arm64 MCP image job', STAGING,
       (t) => t.replace(/\n  docker-mcp-arm64:\n/, '\n  docker-mcp-arm64-disabled:\n'),
       'missing docker-mcp-arm64:'],
@@ -272,9 +290,9 @@ function selfTest(files) {
     ['example carries a real token', EXAMPLE,
       (t) => replaceOnce(t, 'auth_token = ""\n\n# The authorities', 'auth_token = "fixture-secret"\n\n# The authorities'),
       'example must not carry a credential'],
-    ['Staging ACR verification drops MCP', GITOPS,
+    ['legacy GitOps registry verification drops MCP', GITOPS,
       (t) => replaceOnce(t, 'for img in server agent ui mcp; do', 'for img in server agent ui; do'),
-      'missing if [[ "${env}" == "staging" || "${env}" == "production" ]]; then'],
+      'for img in server agent ui mcp; do'],
     ['production MCP loses its guarded overlay', GITOPS,
       (t) => replaceOnce(t, 'if [[ "${env}" == "staging" || "${env}" == "production" ]]; then\n  mcp_overlay=', 'if [[ "${env}" == "staging" ]]; then\n  mcp_overlay='),
       'missing if [[ "${env}" == "staging" || "${env}" == "production" ]]; then'],
@@ -295,9 +313,15 @@ function selfTest(files) {
       (t) => replaceOnce(t, 'if [[ ! -f "${mcp_overlay}/kustomization.yaml" ]]; then',
         'if [[ "${env}" == "unused" ]]; then'),
       'missing if [[ ! -f "${mcp_overlay}/kustomization.yaml" ]]; then'],
-    ['Staging MCP loses source-pinned tag', GITOPS,
-      (t) => replaceOnce(t, 'mcp-${ref}"', 'mcp-latest"'),
-      'missing "ghcr.io/${OWNER}/nession-mcp=${TARGET_IMAGE}:mcp-${ref}"'],
+    ['MCP overlay stops updating its registered role', GITOPS,
+      (t) => replaceOnce(t, '  set_role_image mcp', '  set_role_image ui'),
+      'missing   set_role_image mcp'],
+    ['shared GitOps image writer loses the source-pinned legacy tag', GITOPS,
+      (t) => replaceOnce(t, 'tag="$1-$ref"', 'tag="$1-latest"'),
+      'missing local role="$1" tag="$1-$ref"'],
+    ['shared GitOps image writer loses the expected snapshot digest', GITOPS,
+      (t) => replaceOnce(t, '${expected:+@$expected}', ''),
+      'missing kustomize edit set image'],
     ['GitOps gains a generic MCP workload', GITOPS,
       (t) => t + '\nfor img in mcp; do :; done\n',
       'standalone MCP must not enter generic GitOps rollout'],

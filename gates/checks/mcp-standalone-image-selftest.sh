@@ -21,6 +21,7 @@ GATE_INPUTS=(
   '.github/workflows/release-production.yml'
   '.github/workflows/deploy-staging-acr.yml'
   '.github/workflows/deploy-seal-gitops-secret.yml'
+  'scripts/ci/build-prebuilt-binaries.sh'
   'scripts/ci/verify-staging-ghcr-source.mjs'
   'scripts/mirror-container-images.sh'
   'scripts/gitops-commit.sh'
