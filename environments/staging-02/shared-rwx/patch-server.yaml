@@ -1,0 +1,25 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nession-server
+spec:
+  template:
+    spec:
+      containers:
+        - name: nession-server
+          env:
+            - name: SERVER_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: nession-slot-auth-staging-02-isolated
+                  key: auth-token
+            - name: SERVER_ALLOWED_ORIGINS
+              value: http://nession-ui-staging-02-isolated
+          volumeMounts:
+            - name: data
+              mountPath: /data
+              subPath: nession-issue-environments/staging-02/server-data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: nession-server-data-staging
