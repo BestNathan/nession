@@ -4,125 +4,139 @@ kind: Kustomization
 namespace: nession
 nameSuffix: -staging-01-isolated
 labels:
-  - pairs:
-      env: staging-01-isolated
-    includeTemplates: true
+- includeTemplates: true
+  pairs:
+    env: staging-01-isolated
 
 resources:
-  - ../../../base/nession
-  - access.yaml
-  - network.yaml
-  - sealed-auth.yaml
-  - storage-bootstrap.yaml
-  - storage-mount-diagnostic.yaml
-  - storage-mount-proof.yaml
+- ../../../base/nession
+- access.yaml
+- network.yaml
+- sealed-auth.yaml
+- storage-bootstrap.yaml
+- storage-mount-diagnostic.yaml
+- storage-mount-proof.yaml
 
 # Reuse the running legacy lane's source as the bootstrap baseline.
 images:
-  - name: ghcr.io/bestnathan/nession-agent
-    newName: ghcr.io/bestnathan/nession
-    newTag: agent-ea22b03
-    digest: sha256:c3b37e2125b839049b8db2849c66339bcbb7ef6ccc59acf0b4dc5eb5207dd3d2
-  - name: ghcr.io/bestnathan/nession-server
-    newName: ghcr.io/bestnathan/nession
-    newTag: server-ea22b03
-    digest: sha256:6045bc0d31b09ac8dc572df05a2a4da30562756c8c73fec848a9e19043d6c676
-  - name: ghcr.io/bestnathan/nession-ui
-    newName: ghcr.io/bestnathan/nession
-    newTag: ui-ea22b03
-    digest: sha256:695be766af3ac7bdedc9c3999cf2acb450bf63b3f84ba6400148002cbf52867f
+- digest: sha256:cb2498589d6bdced05476a9ae0636d5e19d4c5204fe0a4dd4f7644bfd5ac594d
+  name: ghcr.io/bestnathan/nession-agent
+  newName: ghcr.io/bestnathan/nession
+  newTag: agent-snapshot-7679ccd0cc52a37f3bd02e72c17fb87681afdb6d-e23c0710adf756cff7e8d060fe3f98f6558a907901fb7899317670e31da2f1dd
+- digest: sha256:b337991245ffc64deb8bdb8279d0708ba06b1be3a873534b9da81780e8f8968e
+  name: ghcr.io/bestnathan/nession-server
+  newName: ghcr.io/bestnathan/nession
+  newTag: server-snapshot-7679ccd0cc52a37f3bd02e72c17fb87681afdb6d-e23c0710adf756cff7e8d060fe3f98f6558a907901fb7899317670e31da2f1dd
+- digest: sha256:99079f3e1b9bb1e2d10ca04d7272c2327eb032d68b2ed5e0a23686ceecf1ff58
+  name: ghcr.io/bestnathan/nession-ui
+  newName: ghcr.io/bestnathan/nession
+  newTag: ui-snapshot-7679ccd0cc52a37f3bd02e72c17fb87681afdb6d-e23c0710adf756cff7e8d060fe3f98f6558a907901fb7899317670e31da2f1dd
 
-patches:
   # Target workload and service selectors directly. The DNS peer belongs to kube-system.
-  - target:
-      kind: Deployment
-    patch: |
-      - op: add
-        path: /spec/selector/matchLabels/env
-        value: staging-01-isolated
-      - op: add
-        path: /spec/selector/matchLabels/nession.dev~1slot-workload
-        value: "true"
-      - op: add
-        path: /spec/template/metadata/labels/nession.dev~1slot-workload
-        value: "true"
-  - target:
-      kind: Service
-    patch: |
-      - op: add
-        path: /spec/selector/env
-        value: staging-01-isolated
-      - op: add
-        path: /spec/selector/nession.dev~1slot-workload
-        value: "true"
-  - target:
-      kind: Secret
-      name: nession-secret
-    patch: |
-      apiVersion: v1
-      kind: Secret
-      metadata:
-        name: nession-secret
-      $patch: delete
-  - target:
-      kind: Ingress
-    patch: |
-      apiVersion: networking.k8s.io/v1
-      kind: Ingress
-      metadata:
-        name: removed-by-isolated-overlay
-      $patch: delete
-  - target:
-      kind: Deployment
-    patch: |
-      - op: add
-        path: /spec/template/spec/serviceAccountName
-        value: nession-slot
-      - op: add
-        path: /spec/template/spec/automountServiceAccountToken
-        value: false
-      - op: add
-        path: /spec/template/spec/enableServiceLinks
-        value: false
-      - op: add
-        path: /spec/template/spec/containers/0/securityContext
-        value:
-          allowPrivilegeEscalation: false
-          capabilities:
-            drop: [ALL]
             # The base images start nginx as root. It owns its temporary
             # directories and switches worker UID/GID during startup.
-            add: [CHOWN, SETGID, SETUID]
-          seccompProfile:
-            type: RuntimeDefault
-      - op: add
-        path: /spec/template/spec/containers/0/startupProbe
-        value:
-          httpGet:
-            path: /health
-            port: http
-          failureThreshold: 30
-          periodSeconds: 2
-  - target:
-      kind: Deployment
-      labelSelector: component in (agent,server)
-    patch: |
-      - op: add
-        path: /spec/template/spec/containers/0/command
-        value:
-          - /bin/sh
-          - -ec
-          - |
             # Debian's packaged log files require access beyond this Pod's capabilities.
-            ln -sfn /dev/stderr /var/log/nginx/error.log
-            ln -sfn /dev/stdout /var/log/nginx/access.log
-            exec /entrypoint.sh
-  - target:
-      kind: Deployment
-      name: nession-ui
-    patch: |
-      - op: add
-        path: /spec/template/spec/containers/0/securityContext/capabilities/add/-
-        value: NET_BIND_SERVICE
-  - path: patch-agent.yaml
-  - path: patch-server.yaml
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+patches:
+- patch: |
+    - op: add
+      path: /spec/selector/matchLabels/env
+      value: staging-01-isolated
+    - op: add
+      path: /spec/selector/matchLabels/nession.dev~1slot-workload
+      value: "true"
+    - op: add
+      path: /spec/template/metadata/labels/nession.dev~1slot-workload
+      value: "true"
+  target:
+    kind: Deployment
+- patch: |
+    - op: add
+      path: /spec/selector/env
+      value: staging-01-isolated
+    - op: add
+      path: /spec/selector/nession.dev~1slot-workload
+      value: "true"
+  target:
+    kind: Service
+- patch: |
+    apiVersion: v1
+    kind: Secret
+    metadata:
+      name: nession-secret
+    $patch: delete
+  target:
+    kind: Secret
+    name: nession-secret
+- patch: |
+    apiVersion: networking.k8s.io/v1
+    kind: Ingress
+    metadata:
+      name: removed-by-isolated-overlay
+    $patch: delete
+  target:
+    kind: Ingress
+- patch: |
+    - op: add
+      path: /spec/template/spec/serviceAccountName
+      value: nession-slot
+    - op: add
+      path: /spec/template/spec/automountServiceAccountToken
+      value: false
+    - op: add
+      path: /spec/template/spec/enableServiceLinks
+      value: false
+    - op: add
+      path: /spec/template/spec/containers/0/securityContext
+      value:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: [ALL]
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          add: [CHOWN, SETGID, SETUID]
+        seccompProfile:
+          type: RuntimeDefault
+    - op: add
+      path: /spec/template/spec/containers/0/startupProbe
+      value:
+        httpGet:
+          path: /health
+          port: http
+        failureThreshold: 30
+        periodSeconds: 2
+  target:
+    kind: Deployment
+- patch: |
+    - op: add
+      path: /spec/template/spec/containers/0/command
+      value:
+        - /bin/sh
+        - -ec
+        - |
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          ln -sfn /dev/stderr /var/log/nginx/error.log
+          ln -sfn /dev/stdout /var/log/nginx/access.log
+          exec /entrypoint.sh
+  target:
+    kind: Deployment
+    labelSelector: component in (agent,server)
+- patch: |
+    - op: add
+      path: /spec/template/spec/containers/0/securityContext/capabilities/add/-
+      value: NET_BIND_SERVICE
+  target:
+    kind: Deployment
+    name: nession-ui
+- path: patch-agent.yaml
+- path: patch-server.yaml
+commonAnnotations:
+  nession.dev/snapshot-artifact-id: "16124657372"
