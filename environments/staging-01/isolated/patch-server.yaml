@@ -1,0 +1,17 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nession-server
+spec:
+  template:
+    spec:
+      containers:
+        - name: nession-server
+          env:
+            - name: SERVER_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: nession-slot-auth-staging-01
+                  key: auth-token
+            - name: SERVER_ALLOWED_ORIGINS
+              value: http://nession-ui-staging-01
