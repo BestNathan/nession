@@ -914,3 +914,63 @@ test('hosted qualification requires every isolated Gate job on the same protecte
   assert.throws(()=>verifyQualificationJobs(record,{...run,head_sha:source},jobs),/control revision/);
   assert.throws(()=>verifyQualificationJobs({...record,selected:2},run,jobs),/unsealed/);
 });
+
+test('automatic policy stays staged until an exact protected merge and preserves prior pins',async t=>{
+  const {appendAutomaticRecord,bootstrapRegistry,loadRegistry,pinQualityRun}=await import('./quality-policy-registry.mjs');
+  const repository=fs.mkdtempSync(path.join(os.tmpdir(),'quality-automatic-'));
+  t.after(()=>fs.rmSync(repository,{recursive:true,force:true}));
+  git(repository,'clone','--bare','--shared',root,'.');
+  git(repository,'config','user.name','Registry Fixture');
+  git(repository,'config','user.email','fixture@example.invalid');
+  const policyAt=revision=>({revision,manifest:inspectBundle(repository,revision).manifestDigest});
+  const control=git(repository,'rev-parse','HEAD');
+  const active=policyAt(control);
+  const candidate=policyAt(git(repository,'commit-tree','HEAD^{tree}','-p',control,'-m','Candidate'));
+  const merge=git(repository,'commit-tree','HEAD^{tree}','-p',control,'-p',candidate.revision,'-m','Qualified merge');
+  const health={source:control,run:123,attempt:1,job:4,artifact:5,
+    artifactDigest:'sha256:'+'c'.repeat(64),planDigest:'d'.repeat(64),selected:2,executed:2};
+  const bootstrap=bootstrapRegistry(repository,active,health);
+  const deposit={operation:'stage-automatic',classification:'receipt-order',pr:1,
+    policy:candidate,expectedActive:active,control,run:100,attempt:1,artifact:2,
+    qualifiedAt:'2026-12-08T00:00:00Z',artifactDigest:health.artifactDigest,qualificationDigest:health.planDigest};
+  assert.throws(()=>appendAutomaticRecord(repository,bootstrap,bootstrap,deposit),/not enrolled/);
+  const enrolled=appendAutomaticRecord(repository,bootstrap,bootstrap,{operation:'enroll-automatic',control,
+    policy:active,run:'123',qualificationDigest:health.planDigest});
+  assert.throws(()=>appendAutomaticRecord(repository,bootstrap,bootstrap,deposit),/stale registry/);
+  const staged=appendAutomaticRecord(repository,bootstrap,enrolled.commit,deposit);
+  assert.throws(()=>appendAutomaticRecord(repository,bootstrap,staged.commit,deposit),/replayed/);
+  const branchAt=commit=>({name:'quality-policy-state',protected:true,commit:{sha:commit}});
+  const first={bootstrap,branch:branchAt(staged.commit),control,attempt:'1',
+    identity:{repository:'BestNathan/nession',event:'pull_request',source:candidate.revision,runId:'100'}};
+  const before=pinQualityRun(repository,first);
+  assert.deepEqual(before.policy,active);
+  const wrong=git(repository,'commit-tree','HEAD^{tree}','-p',control,'-m','A different merge');
+  const push={...first,identity:{...first.identity,event:'push',source:wrong,runId:'101'}};
+  assert.deepEqual(pinQualityRun(repository,push).policy,active);
+  const joined={...push,identity:{...push.identity,source:merge}};
+  const qualified=pinQualityRun(repository,joined);
+  assert.deepEqual(qualified.policy,candidate);
+  assert.equal(qualified.control,merge);
+  assert.deepEqual(pinQualityRun(repository,{...first,control:merge,attempt:'2',previous:before}),before);
+  const rollbackRepo=fs.mkdtempSync(path.join(os.tmpdir(),'quality-automatic-rollback-'));
+  t.after(()=>fs.rmSync(rollbackRepo,{recursive:true,force:true}));
+  git(rollbackRepo,'clone','--bare','--shared',repository,'.');
+  git(rollbackRepo,'config','user.name','Registry Fixture');
+  git(rollbackRepo,'config','user.email','fixture@example.invalid');
+  const rollback=appendAutomaticRecord(rollbackRepo,bootstrap,staged.commit,
+    {operation:'discard-automatic',control:merge,candidate:candidate.revision,run:'150'});
+  const rolledBack=pinQualityRun(rollbackRepo,{...joined,branch:branchAt(rollback.commit)});
+  assert.deepEqual(rolledBack.policy,active);
+  assert.deepEqual(pinQualityRun(rollbackRepo,{...joined,branch:branchAt(rollback.commit),attempt:'2',previous:qualified}),
+    qualified,'rollback must preserve an already archived attempt pin');
+  const activation={operation:'activate-automatic',control,policy:candidate,merge,
+    health:{...health,source:merge,registry:{commit:staged.commit}}};
+  assert.throws(()=>appendAutomaticRecord(repository,bootstrap,staged.commit,
+    {...activation,health:{...activation.health,executed:1}}),/incomplete bootstrap Gate execution/);
+  const published=appendAutomaticRecord(repository,bootstrap,staged.commit,activation);
+  const final=loadRegistry(repository,bootstrap);
+  assert.deepEqual(final.active,candidate);
+  assert.deepEqual(final.lastKnownGood,active);
+  assert.equal(final.healthy,true);
+  assert.deepEqual(pinQualityRun(repository,{...joined,branch:branchAt(published.commit),attempt:'2',previous:qualified}),qualified);
+});

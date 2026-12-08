@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {execFileSync,spawnSync} from 'node:child_process';
+import {isQualityPolicyFile} from './ci/quality-policy-eligibility.mjs';
 import {inspectQualityWorkflowPr} from './ci/quality-workflow-admission.mjs';
 
 export const QUALIFICATION_CONTEXT = 'nession/convergence-qualification';
@@ -107,6 +108,23 @@ async function qualifyPullRequestEvent(preflightResult) {
     const sameHead=open.filter(other=>other.number!==pr.number && other.head?.sha===pr.head.sha);
     try {
       const changes=(await Promise.all([pr,...sameHead].map(candidate=>inspectQualityWorkflowPr(candidate,read)))).filter(Boolean);
+      // This narrow additive route does not change the ordinary app PR path.
+      // The Registry preparation still classifies exact Git bytes and runs
+      // the same independent workload before obtaining any write credentials.
+      if (!changes.length && pr.base.ref==='main' && Number.isSafeInteger(pr.changed_files)) {
+        const files=[];
+        assert.ok(pr.changed_files<=3000,'unbounded PR policy file inventory');
+        for (let page=1;files.length<pr.changed_files;page++) {
+          const batch=await read('/repos/'+REPO+'/pulls/'+pr.number+'/files?per_page=100&page='+page);
+          assert.ok(batch.length>0,'incomplete PR policy file inventory');
+          files.push(...batch);
+        }
+        assert.equal(files.length,pr.changed_files,'PR file inventory changed');
+        if (files.some(file=>isQualityPolicyFile(file.filename) || isQualityPolicyFile(file.previous_filename??''))) {
+          const comparison=await read('/repos/'+REPO+'/compare/'+pr.base.sha+'...'+pr.head.sha+'?per_page=1&page=2');
+          changes.push({base:pr.base.sha,source:pr.head.sha,exerciseBase:comparison.merge_base_commit?.sha});
+        }
+      }
       if (changes.length) {
         const {base,source,exerciseBase}=changes[0];
         assert.equal(pr.base.ref,'main','Quality workflow changes qualify on protected Main');

@@ -110,8 +110,62 @@ jobs:
       exercise_source: ${{ needs.classify_pr.outputs.quality_source }}
       execute_gates: true
 
-  finish_quality_preflight:
+  stage_quality_policy:
     needs: [classify_pr, quality_preflight]
+    if: >-
+      github.event_name == 'pull_request_target' && github.repository == 'BestNathan/nession' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      vars.QUALITY_POLICY_REGISTRY_BOOTSTRAP != '' && needs.quality_preflight.result == 'success'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Prepare protected automatic Quality qualification
+        id: stage
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REGISTRY_BOOTSTRAP: ${{ vars.QUALITY_POLICY_REGISTRY_BOOTSTRAP }}
+          QUALITY_CANDIDATE: ${{ needs.classify_pr.outputs.quality_source }}
+        run: |
+          set -euo pipefail
+          bash scripts/ci/prepare-quality-registry-automation.sh stage "$RUNNER_TEMP/quality-registry.git" \
+            > "$RUNNER_TEMP/quality-automatic.json"
+          echo "write=$(jq -r '. != null' "$RUNNER_TEMP/quality-automatic.json")" >> "$GITHUB_OUTPUT"
+      - name: Mint scoped Registry writer for a qualified transition
+        if: steps.stage.outputs.write == 'true'
+        id: registry_app
+        uses: actions/create-github-app-token@fee1f7d63c2ff003460e3d139729b119787bc349 # v2
+        with:
+          app-id: ${{ vars.RUN_STORE_WRITER_APP_ID }}
+          private-key: ${{ secrets.RUN_STORE_WRITER_APP_PRIVATE_KEY }}
+          repositories: nession
+          permission-contents: write
+      - name: Stage and read back the qualified Registry transition
+        if: steps.stage.outputs.write == 'true'
+        env:
+          GH_TOKEN: ${{ steps.registry_app.outputs.token }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: bash scripts/ci/publish-quality-registry-update.sh "$RUNNER_TEMP/quality-registry.git" "$RUNNER_TEMP/quality-automatic.json"
+      - name: Preserve the staged Quality Registry receipt
+        if: steps.stage.outputs.write == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: quality-registry-stage-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/quality-automatic.json
+          if-no-files-found: error
+
+  finish_quality_preflight:
+    needs: [classify_pr, quality_preflight, stage_quality_policy]
     if: always() && needs.classify_pr.result == 'success' && needs.classify_pr.outputs.quality_source != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -132,7 +186,9 @@ jobs:
         env:
           READ_GITHUB_TOKEN: ${{ github.token }}
           STATUS_GITHUB_TOKEN: ${{ github.token }}
-          PREFLIGHT_RESULT: ${{ needs.quality_preflight.result }}
+          PREFLIGHT_RESULT: ${{
+            contains(fromJSON('["skipped","success"]'), needs.stage_quality_policy.result) &&
+            needs.quality_preflight.result || 'failure' }}
         run: node scripts/staging-convergence-automerge.mjs finish-quality-preflight
 
   converge:

@@ -395,10 +395,15 @@ export async function readRegistryPublication({runId,attempt,reviewRun,commit,ex
   assert.equal(run.head_sha,request.control);
   assert.equal(run.status,'completed');
   assert.equal(run.conclusion,'success');
-  const job = only(jobs.filter(item=>item.name==='publish'),'registry publication job');
+  const job = only(jobs.filter(item=>['publish','automatic'].includes(item.name) && item.conclusion==='success'),
+    'registry publication job');
   successfulJob(job,run);
-  for (const step of ['Prepare the reviewed append-only transition','Mint the scoped registry writer token',
-    'Publish and verify the exact registry transition','Preserve the verified registry publication']) completedStep(job,step);
+  const steps=job.name==='publish'
+    ? ['Prepare the reviewed append-only transition','Mint the scoped registry writer token',
+      'Publish and verify the exact registry transition','Preserve the verified registry publication']
+    : ['Authenticate exact enrollment or ordinary Main health','Mint scoped Registry writer for the authenticated record',
+      'Publish and read back the automatic Registry record','Preserve the enrolled exception publication'];
+  for (const step of steps) completedStep(job,step);
   const artifact = verifyJobArtifact(artifacts,'quality-registry-publication-'+runId+'-'+attempt,job,run,{head:request.control});
   const publication = await readArtifact(artifact,'quality-publication.json');
   assert.equal(publication.run,runId);
@@ -473,7 +478,8 @@ export function verifyRegistryHealthPin({pin,scope,run,publication}) {
   assert.deepEqual(pin.policy,publication.active,'health run pinned a different policy');
   assert.deepEqual(payload,{schemaVersion:1,kind:'quality-registry-pin',
     identity:{repository:repo,event:'push',source:run.head_sha,runId:String(run.id)},
-    bootstrap:pin.bootstrap,registryCommit:publication.commit,policy:publication.active});
+    bootstrap:pin.bootstrap,registryCommit:publication.commit,policy:publication.active,
+    ...(publication.control && {control:publication.control})});
   assert.ok(Date.parse(run.created_at) >= Date.parse(publication.publishedAt),
     'health run began before registry publication');
   completedStep(scope,'Bind protected registry pin ['+pinDigest+']');
@@ -530,6 +536,12 @@ export async function readMainPolicyHealth({head,runId,attempt}, get, readArtifa
   const {base,run,api} = await readProtectedMainAttempt({head,runId,attempt},get);
   const expected = {repo,event:'push',head,base,policySha:head,runId,attempt};
   return {head,base,policy:head,health:await verifyMainQualityExecution(expected,run,api,readArtifact)};
+}
+
+export async function readPinnedMainQuality({head,runId,attempt,publication},get,readArtifact=readQualityArtifact) {
+  const {base,run,api} = await readProtectedMainAttempt({head,runId,attempt},get);
+  const expected={repo,event:'push',head,base,policySha:publication.active.revision,runId,attempt};
+  return verifyMainQualityExecution(expected,run,api,readArtifact,publication);
 }
 
 export async function readRegistryBootstrapHealth(locator,bootstrap,get,readArtifact=readQualityArtifact) {
