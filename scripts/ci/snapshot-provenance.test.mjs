@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import {
   attestDeployment, declaredImage, parseEnvironmentContract, requiredRolesForEnvironment,
-  snapshotOverlayReference, validateAttestation,
+  snapshotEnvironmentOverlayPath, snapshotOverlayReference, validateAttestation,
 } from '../deployment-identity-policy.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -92,11 +92,14 @@ test('publication receipt and OCI index authenticate the exact digest bytes', ()
   assert.throws(() => indexIdentity(JSON.stringify(index)));
 });
 
-test('snapshot pins survive independently of the Git branch and validate observed child digests', () => {
+const sharedRoute = 'environments/staging-01/shared-rwx/kustomization.yaml';
+const historicalRoute = 'environments/staging-01/isolated/kustomization.yaml';
+
+function snapshotOverlayText({ namespace, suffix, env }) {
   const core = ['agent', 'server', 'ui'];
-  const overlayText = [
-    'namespace: nession-staging-01', 'nameSuffix: -staging-01',
-    'commonLabels:', '  env: staging-01', 'images:',
+  return [
+    'namespace: ' + namespace, 'nameSuffix: ' + suffix,
+    'labels:', '  - pairs:', '      env: ' + env, '    includeTemplates: true', 'images:',
     ...core.flatMap(role => [
       '- digest: ' + manifest.images[role].digests[ghcr],
       '  name: ' + ghcr + '-' + role,
@@ -105,18 +108,45 @@ test('snapshot pins survive independently of the Git branch and validate observe
     ]),
     'commonAnnotations:', '  nession.dev/snapshot-artifact-id: "8"',
   ].join('\n');
+}
+
+const sharedIdentity = { namespace: 'nession', suffix: '-staging-01-isolated', env: 'staging-01-isolated' };
+const historicalIdentity = { namespace: 'nession-staging-01', suffix: '-staging-01', env: 'staging-01' };
+
+test('staging-01 snapshots route only to the approved shared RWX overlay', () => {
+  assert.equal(snapshotEnvironmentOverlayPath('staging-01', 'staging-01'), sharedRoute);
+  assert.equal(snapshotEnvironmentOverlayPath('staging', ''), 'environments/staging/nession/kustomization.yaml');
+  assert.throws(() => snapshotEnvironmentOverlayPath('staging-01', ''), /approved isolated staging-01/);
+  assert.throws(() => parseEnvironmentContract({ coreOverlayPath: 'environments/staging/shared-rwx/kustomization.yaml',
+    coreOverlayText: snapshotOverlayText(sharedIdentity) }), /registered overlay/);
+  for (const field of Object.keys(sharedIdentity)) {
+    const wrong = { ...sharedIdentity, [field]: historicalIdentity[field] };
+    assert.throws(() => parseEnvironmentContract({ coreOverlayPath: sharedRoute,
+      coreOverlayText: snapshotOverlayText(wrong) }), /registered namespace, workload suffix and environment label/);
+  }
+});
+
+test('current and historical isolated snapshot receipts validate exact workload identities and child digests', () => {
+  for (const [route, identity] of [[sharedRoute, sharedIdentity], [historicalRoute, historicalIdentity]]) {
+    verifySnapshotReceipt(route, identity);
+  }
+});
+
+function verifySnapshotReceipt(route, { namespace, suffix, env }) {
+  const core = ['agent', 'server', 'ui'];
+  const overlayText = snapshotOverlayText({ namespace, suffix, env });
   const overlay = parseEnvironmentContract({
-    coreOverlayPath: 'environments/staging-01/nession/kustomization.yaml', coreOverlayText: overlayText,
+    coreOverlayPath: route, coreOverlayText: overlayText,
   });
   const hint = snapshotOverlayReference(overlay, overlayText);
   assert.deepEqual(hint, { artifact_id: 8, source_sha: source, build_config_digest: config.build_config_digest });
   const buildSource = verifyProducer(manifest, run, jobs, artifact);
-  const observation = { environment_id: 'staging-01', namespace: 'nession-staging-01',
+  const observation = { environment_id: 'staging-01', namespace,
     cluster_context: 'snapshot-fixture', observed_at: '2026-12-08T00:01:02Z',
     workloads: core.map(role => ({
-      role, name: 'nession-' + role + '-staging-01', namespace: 'nession-staging-01',
+      role, name: 'nession-' + role + suffix, namespace,
       uid: 'fixture-' + role, generation: 2, observed_generation: 2, ready: true,
-      labels: { env: 'staging-01' }, image: declaredImage(overlay.images[role]),
+      labels: { env }, image: declaredImage(overlay.images[role]),
       image_id: ghcr + '@' + platformDigests.amd64,
     })) };
   const args = { overlay, provenance: manifest, gitopsRevision: 'c'.repeat(40),
@@ -125,13 +155,16 @@ test('snapshot pins survive independently of the Git branch and validate observe
   assert.equal(attestation.source_sha, source);
   assert.equal(attestation.images[0].pinned_digest, manifest.images.agent.digests[ghcr]);
   assert.equal(attestation.workloads[0].digest, platformDigests.amd64);
+  const wrongName = structuredClone(attestation);
+  wrongName.workloads[0].name = 'nession-agent-staging';
+  assert.throws(() => validateAttestation(wrongName), /workload name/);
   const tampered = structuredClone(args);
   tampered.observation.workloads[0].image_id = ghcr + '@sha256:' + 'f'.repeat(64);
   assert.throws(() => attestDeployment(tampered), /immutable provenance digest/);
   tampered.overlay.images.agent.digest = 'sha256:' + 'e'.repeat(64);
   assert.throws(() => attestDeployment(tampered), /overlay digest/);
   assert.throws(() => snapshotOverlayReference(overlay, overlayText.replace('id: "8"', 'id: "x"')));
-});
+}
 
 test('the actual GitOps writer denies both forms of production snapshot input before mutation', () => {
   for (const args of [['production', '/unused', '--snapshot'], ['production', source]]) {
@@ -164,4 +197,45 @@ test('the actual writer rejects staging-01 snapshots without the owner enablemen
     assert.match(result.stderr, /approved isolated staging-01/);
     assert.doesNotMatch(result.stderr, /unexpected fixture Git operation/);
   }
+});
+
+test('the writer validates the shared RWX topology before any Kustomize mutation', t => {
+  const fixture = mkdtempSync(join(tmpdir(), 'nession-snapshot-shared-rwx-'));
+  t.after(() => rmSync(fixture, { recursive: true, force: true }));
+  writeFileSync(join(fixture, 'build-source.json'), JSON.stringify({ artifact_id: 8 }));
+  writeFileSync(join(fixture, 'nession-build-provenance.json'), JSON.stringify(manifest));
+  writeFileSync(join(fixture, 'git'), `#!/bin/sh
+case "$1" in
+  clone)
+    for destination do :; done
+    mkdir -p "$destination/environments/staging-01/shared-rwx"
+    cp "$ROUTE_FIXTURE" "$destination/${sharedRoute}" ;;
+  rev-parse) printf '%s\\n' "$SNAPSHOT_EXPECTED_GITOPS_SHA" ;;
+  *) exit 90 ;;
+esac
+`, { mode: 0o700 });
+  writeFileSync(join(fixture, 'kustomize'), `#!/bin/sh
+printf '%s\\n' "mutation fixture: $PWD" >&2
+exit 91
+`, { mode: 0o700 });
+  const fixtureOverlay = join(fixture, 'overlay.yaml');
+  const attempt = identity => {
+    const baseline = snapshotOverlayText(identity).replace(/(newTag: \w+)-snapshot-[a-f0-9-]+/g, '$1-ea22b03');
+    writeFileSync(fixtureOverlay, baseline);
+    return spawnSync('bash', ['scripts/gitops-commit.sh', 'staging-01', fixture, '--snapshot'], {
+      encoding: 'utf8', env: {
+        PATH: fixture + delimiter + process.env.PATH,
+        ROUTE_FIXTURE: fixtureOverlay,
+        GITHUB_REPOSITORY: repository, GITHUB_REPOSITORY_OWNER: 'BestNathan', GITHUB_TOKEN: 'local-route-fixture',
+        SNAPSHOT_EXPECTED_GITOPS_SHA: policy, SNAPSHOT_ISOLATED_LANE: 'staging-01', SNAPSHOT_SOURCE_ON_MAIN: 'false',
+      },
+    });
+  };
+  const wrong = attempt({ ...sharedIdentity, env: 'staging' });
+  assert.equal(wrong.status, 1);
+  assert.match(wrong.stderr, /registered namespace, workload suffix and environment label/);
+  assert.doesNotMatch(wrong.stderr, /mutation fixture/);
+  const valid = attempt(sharedIdentity);
+  assert.equal(valid.status, 91);
+  assert.match(valid.stderr, /mutation fixture: .*\/environments\/staging-01\/shared-rwx/);
 });
