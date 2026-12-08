@@ -1,4 +1,7 @@
 import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import {
   attestDeployment, declaredImage, parseEnvironmentContract, requiredRolesForEnvironment,
   snapshotOverlayReference, validateAttestation,
@@ -138,5 +141,27 @@ test('the actual GitOps writer denies both forms of production snapshot input be
     });
     assert.equal(result.status, 1);
     assert.match(result.stderr, /non-production deployment lane|non-semver tag/);
+  }
+});
+
+test('the actual writer rejects staging-01 snapshots without the owner enablement before Git operations', t => {
+  const snapshot = mkdtempSync(join(tmpdir(), 'nession-snapshot-route-'));
+  t.after(() => rmSync(snapshot, { recursive: true, force: true }));
+  writeFileSync(join(snapshot, 'build-source.json'), JSON.stringify({ artifact_id: 8 }));
+  writeFileSync(join(snapshot, 'nession-build-provenance.json'), JSON.stringify(manifest));
+  writeFileSync(join(snapshot, 'git'), '#!/bin/sh\nprintf "%s\\n" "unexpected fixture Git operation" >&2\nexit 90\n', { mode: 0o700 });
+  for (const enablement of ['', 'staging']) {
+    const result = spawnSync('bash', ['scripts/gitops-commit.sh', 'staging-01', snapshot, '--snapshot'], {
+      encoding: 'utf8',
+      env: {
+        PATH: snapshot + delimiter + process.env.PATH,
+        GITHUB_REPOSITORY_OWNER: 'BestNathan', GITHUB_TOKEN: 'local-rejection-fixture',
+        SNAPSHOT_EXPECTED_GITOPS_SHA: policy, SNAPSHOT_ISOLATED_LANE: enablement,
+        SNAPSHOT_SOURCE_ON_MAIN: 'true',
+      },
+    });
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /approved isolated staging-01/);
+    assert.doesNotMatch(result.stderr, /unexpected fixture Git operation/);
   }
 });
