@@ -141,6 +141,14 @@ patches:
 commonAnnotations:
   nession.dev/snapshot-artifact-id: "16124657372"
 
+replicas:
+- count: 0
+  name: nession-agent
+- count: 0
+  name: nession-server
+- count: 0
+  name: nession-ui
+
 # The snapshot annotation is added by the writer. Remove it from immutable
 # storage Job templates after Kustomize applies the common annotations.
 transformers:
