@@ -143,6 +143,16 @@ No activation flag can silently restore the old artifact-only predicate.
   qualification and Acceptance evidence `Pending`; it is never inferred from a
   merge or a workflow success.
 
+### Retained staging-01 baseline
+
+Manual staging-01 observation can read the original three-role release
+archive for the retained October baseline. The verifier pins the full
+source SHA, producer workflow, run, attempt, artifact ID and archive
+digest, and checks the original producer and upload steps. The observer
+authenticates the downloaded archive bytes before reading the role
+digests. Expiration or a mismatch leaves observation Pending. Shared
+staging still requires its current four-role GHCR provenance.
+
 ## SHA-addressed snapshots (#5027)
 
 `Release / Snapshot Artifacts` is an owner-authorized dispatch on protected
