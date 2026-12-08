@@ -669,7 +669,8 @@ jobs:
       # END generated isolated Gate steps
 
   atomic-receipts:
-    needs: [scope, gate]
+    # GitHub can keep the attempt queued while the selected macOS runner is waiting.
+    needs: [scope, gate, native-macos-check]
     if: ${{ !cancelled() && needs.scope.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
