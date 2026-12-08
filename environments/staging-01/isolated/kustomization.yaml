@@ -64,6 +64,9 @@ patches:
           allowPrivilegeEscalation: false
           capabilities:
             drop: [ALL]
+            # The base images start nginx as root. It owns its temporary
+            # directories and switches worker UID/GID during startup.
+            add: [CHOWN, SETGID, SETUID]
           seccompProfile:
             type: RuntimeDefault
       - op: add
