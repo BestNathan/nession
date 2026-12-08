@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "trust": "untrusted-task-observation",
+  "provenance": "github-workflow-run-and-independent-exact-source",
+  "task_id": "5029-candidate-compile",
+  "source_sha": "2ea0327f99346f196cddba13a1b76416faa782d4",
+  "source_digest": "5853a7270e4e8a924f016f1c251a019b9e6920f32ad88e23c48333a2df5531de",
+  "entry": "compile.mjs",
+  "workflow": {
+    "id": 47993098817,
+    "attempt": 1,
+    "url": "https://github.com/BestNathan/nession/actions/runs/47993098817",
+    "event": "push",
+    "branch": "task/5029-candidate-compile",
+    "conclusion": "failure"
+  },
+  "execution": {
+    "status": "Failed",
+    "exit_code": 1,
+    "started_at": "2026-12-08T05:18:27.064Z",
+    "finished_at": "2026-12-08T05:18:27.098Z",
+    "result": {
+      "pull_request": 5144,
+      "requested": {
+        "base": "6abcff57b4a17186a456a8dcc6864a0157b3c997",
+        "head": "9aac5278e4baa158c28638efb64c306c73a4726e",
+        "candidate": "55648f2eb98ebb96768efac362ea385fb23e3d8f",
+        "tree": "a2900b314e1af088d6f9af24f225b956dc7d6643"
+      },
+      "verifier_sha256": "c7f9b13e19ae4ea2c0e84943c9111682dd1da6ac29457d01cc9c4f6ef6be0f35",
+      "receipts": [],
+      "error": "The input did not match the regular expression /^[a-f0-9]{40}$/. Input:\n\n'75a5d87cd71de4b8e621fbfa8cd30291c4a81'\n"
+    }
+  },
+  "cleanup_on_success": false,
+  "acceptance_result": null,
+  "source_snapshot_path": "sources/2ea0327f99346f196cddba13a1b76416faa782d4/5029-candidate-compile.json"
+}
