@@ -1520,3 +1520,10 @@
 - Categories: architecture, agent, ci, security, workflows
 - Reason: Record the approved shared RWX slot, observed bootstrap and fenced release and exact-SHA boundaries
 - Source: https://github.com/BestNathan/nession/issues/5028
+
+## 2026-12-08T10:05:20Z | update | Nession CI, E2E and acceptance qualification timing
+- Path: topics/workflows/nession-ci-e2e-and-acceptance-qualification-timing.md
+- Topic: workflows
+- Categories: acceptance, ci, e2e, release
+- Reason: Record protected Quality Registry qualification, Main policy activation and partial-publication readback
+- Source: https://github.com/BestNathan/nession/issues/5137
