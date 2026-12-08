@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {fileURLToPath,pathToFileURL} from 'node:url';
 import {execFile,execFileSync} from 'node:child_process';
 import {promisify} from 'node:util';
 import test from 'node:test';
@@ -919,11 +919,13 @@ test('automatic policy stays staged until an exact protected merge and preserves
   const {appendAutomaticRecord,bootstrapRegistry,loadRegistry,pinQualityRun}=await import('./quality-policy-registry.mjs');
   const repository=fs.mkdtempSync(path.join(os.tmpdir(),'quality-automatic-'));
   t.after(()=>fs.rmSync(repository,{recursive:true,force:true}));
-  git(repository,'clone','--bare','--shared',root,'.');
+  git(repository,'clone','--bare','--depth=1','--no-tags',pathToFileURL(root).href,'.');
+  assert.equal(git(repository,'rev-parse','--is-shallow-repository'),'true');
   git(repository,'config','user.name','Registry Fixture');
   git(repository,'config','user.email','fixture@example.invalid');
   const policyAt=revision=>({revision,manifest:inspectBundle(repository,revision).manifestDigest});
-  const control=git(repository,'rev-parse','HEAD');
+  // Use the checkout's policy tree without inheriting its shallow history.
+  const control=git(repository,'commit-tree','HEAD^{tree}','-m','Fixture control');
   const active=policyAt(control);
   const candidate=policyAt(git(repository,'commit-tree','HEAD^{tree}','-p',control,'-m','Candidate'));
   const merge=git(repository,'commit-tree','HEAD^{tree}','-p',control,'-p',candidate.revision,'-m','Qualified merge');
@@ -973,7 +975,14 @@ test('automatic policy stays staged until an exact protected merge and preserves
   assert.deepEqual(pinQualityRun(repository,{...first,control:merge,attempt:'2',previous:before}),before);
   const rollbackRepo=fs.mkdtempSync(path.join(os.tmpdir(),'quality-automatic-rollback-'));
   t.after(()=>fs.rmSync(rollbackRepo,{recursive:true,force:true}));
-  git(rollbackRepo,'clone','--bare','--shared',repository,'.');
+  // Transfer both histories explicitly. A shared clone of a shallow source
+  // cannot be relied on to see the unreferenced synthetic Main merge.
+  git(repository,'update-ref','refs/heads/fixture-main',merge);
+  git(rollbackRepo,'init','--bare','-q');
+  git(rollbackRepo,'fetch','--no-tags',pathToFileURL(repository).href,
+    'refs/heads/fixture-main:refs/heads/fixture-main',
+    'refs/heads/quality-policy-state:refs/heads/quality-policy-state');
+  assert.equal(git(rollbackRepo,'rev-parse','--is-shallow-repository'),'false');
   git(rollbackRepo,'config','user.name','Registry Fixture');
   git(rollbackRepo,'config','user.email','fixture@example.invalid');
   const rollback=appendAutomaticRecord(rollbackRepo,bootstrap,staged.commit,
