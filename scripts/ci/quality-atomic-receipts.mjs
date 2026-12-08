@@ -14,7 +14,7 @@ import {workflow} from './quality-impact.mjs';
 import {automaticWorkflowReceipt} from '../evidence/quality-preflight.mjs';
 // The owner review reader consumes these receipt exports. Load the dependency
 // before the CLI starts awaiting validation to avoid a re-entrant module load.
-import {inspectQualityWorkflowPr,reviewQualityWorkflowPr} from './quality-workflow-admission.mjs';
+import {inspectQualityWorkflowProducerPr,reviewQualityWorkflowPr} from './quality-workflow-admission.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
 const gitHubId = /^[1-9]\d*$/;
@@ -248,7 +248,7 @@ export async function authenticateLiveWorkflowChange({expected,run,pr,workflowSh
   assert.equal(pr.head.sha,expected.head,'workflow producer PR head differs');
   assert.equal(pr.base.sha,matching.base.sha,'workflow producer PR base differs');
   const prefix='/repos/'+expected.repo+'/';
-  const change=await inspectQualityWorkflowPr(pr,path=>{
+  const change=await inspectQualityWorkflowProducerPr(pr,path=>{
     assert.ok(path.startsWith(prefix),'foreign workflow producer repository');
     return read(path.slice(prefix.length));
   });
@@ -276,7 +276,7 @@ function readWorkflowForRun(expected,run,read) {
         assert.ok(path.startsWith(prefix),'foreign workflow producer repository');
         return read(path.slice(prefix.length));
       };
-      const change=await inspectQualityWorkflowPr(pr,get);
+      const change=await inspectQualityWorkflowProducerPr(pr,get);
       if (!change) return null;
       if (await automaticWorkflowReceipt(expected,pr,read)) return {change};
       assert.equal(pr.base.sha,expected.base,'historic producer review requires the exact current base');
