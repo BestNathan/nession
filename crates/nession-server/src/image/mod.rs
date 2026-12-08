@@ -663,6 +663,13 @@ impl ImageBuildBackend for UnavailableBackend {
     }
 }
 
+impl ImageManagerOptions {
+    pub(crate) fn open_build_store(&self) -> Result<BuildStore> {
+        BuildStore::open(&self.build_root, self.build_log_max_bytes)
+            .map_err(|error| anyhow::anyhow!("image build storage is unusable: {error:#}"))
+    }
+}
+
 impl ImageManager {
     /// Build a manager whose backend refuses builds. Test/support only.
     ///
@@ -689,9 +696,18 @@ impl ImageManager {
         blobs: FsBlobStore,
         options: ImageManagerOptions,
     ) -> Result<Self> {
-        let store = BuildStore::open(&options.build_root, options.build_log_max_bytes)
-            .map_err(|error| anyhow::anyhow!("image build storage is unusable: {error:#}"))?;
-        Ok(Self::assemble(
+        let store = options.open_build_store()?;
+        Ok(Self::with_build_store(db, builder, blobs, options, store))
+    }
+
+    pub(crate) fn with_build_store(
+        db: Arc<Database>,
+        builder: Arc<dyn ImageBuildBackend>,
+        blobs: FsBlobStore,
+        options: ImageManagerOptions,
+        store: BuildStore,
+    ) -> Self {
+        Self::assemble(
             db,
             builder,
             blobs,
@@ -700,7 +716,7 @@ impl ImageManager {
             options.build_stage_timeout,
             options.build_retention_secs,
             options.source_root,
-        ))
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

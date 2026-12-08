@@ -10,13 +10,11 @@
 //! environment overrides are theirs — but does not re-specify the graph.
 
 use anyhow::Context;
-use std::sync::Arc;
 use tracing::{error, info};
 
 use nession_common::config::ServerConfig;
 use nession_common::readiness::Readiness;
 
-use crate::db::Database;
 use crate::server::WebSocketServer;
 
 /// Start the Server runtime and run it until it stops.
@@ -69,14 +67,7 @@ pub async fn run(config: ServerConfig, ready: Readiness) -> anyhow::Result<()> {
     nession_common::paths::ensure_component_dirs()
         .context("failed to create nession component directories")?;
 
-    // Initialize database
-    info!("Initializing database at {}", config.db_path);
-    let database = Database::new(&config.db_path).await?;
-    info!("Database initialized successfully");
-
-    // Create and run WebSocket server
-    info!("Creating WebSocket server");
-    let mut server = WebSocketServer::new(config, Arc::new(database)).await?;
+    let mut server = WebSocketServer::open(config).await?;
 
     info!("Starting WebSocket server");
     if let Err(e) = server.run(ready).await {

@@ -361,6 +361,9 @@ impl McpConfig {
     }
 }
 
+/// HTTP readiness on the Server's Rust API listener.
+pub const SERVER_READINESS_PATH: &str = "/api/ready";
+
 impl ServerConfig {
     /// Apply the runtime environment overrides owned by the deployment
     /// pipeline (#2487 SC-08).
@@ -427,6 +430,9 @@ impl ServerConfig {
         self.validate_exposure()?;
         validate_origin_allowlist(&self.allowed_origins, "allowed_origins")?;
         self.mcp.validate_for_host(&self.auth_token, "auth_token")?;
+        if self.mcp.enabled && self.mcp.path.trim_end_matches('/') == SERVER_READINESS_PATH {
+            anyhow::bail!("[mcp] path is reserved for Server readiness: {SERVER_READINESS_PATH}");
+        }
         Ok(())
     }
 
@@ -658,6 +664,20 @@ mod tests {
             "tls_cert_path = \"\"\ntls_key_path = \"\"\n{body}"
         ))
         .expect("parse server config")
+    }
+
+    #[test]
+    fn embedded_server_mcp_cannot_claim_the_readiness_route() {
+        for path in [
+            SERVER_READINESS_PATH.to_string(),
+            format!("{SERVER_READINESS_PATH}/"),
+        ] {
+            let config = parse_server(&format!(
+                "listen_address = \"127.0.0.1:0\"\nauth_token = \"test-token\"\n[mcp]\nenabled = true\npath = {path:?}\n"
+            ));
+            let error = config.validate().unwrap_err();
+            assert!(error.to_string().contains("reserved for Server readiness"));
+        }
     }
 
     #[test]

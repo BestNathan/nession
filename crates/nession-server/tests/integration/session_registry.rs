@@ -194,7 +194,7 @@ async fn test_remove_nonexistent_session_is_noop() {
 #[tokio::test]
 async fn test_session_recovery_empty_db() {
     let registry = make_registry().await.unwrap();
-    registry.load_from_db().await;
+    registry.load_from_db().await.unwrap();
     assert!(registry.list().await.is_empty());
 }
 
@@ -212,7 +212,7 @@ async fn test_load_from_db_with_populated_data() {
 
     // Create registry and load from DB
     let registry = SessionRegistry::new(db);
-    registry.load_from_db().await;
+    registry.load_from_db().await.unwrap();
 
     // Verify sessions were loaded
     let sessions = registry.list().await;
@@ -252,7 +252,7 @@ async fn test_load_from_db_status_mapping() {
     db.insert_session(&base, "recovering").await.unwrap();
 
     let registry = SessionRegistry::new(db);
-    registry.load_from_db().await;
+    registry.load_from_db().await.unwrap();
 
     assert_eq!(
         registry.get("a:s").await.unwrap().status,
@@ -287,7 +287,7 @@ async fn test_load_from_db_preserves_window_count_and_clients() {
     db.insert_session(&session, "active").await.unwrap();
 
     let registry = SessionRegistry::new(db);
-    registry.load_from_db().await;
+    registry.load_from_db().await.unwrap();
 
     let loaded = registry.get("a:s").await.unwrap();
     assert_eq!(loaded.window_count, 5);

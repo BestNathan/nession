@@ -25,7 +25,7 @@ use crate::server::execution::{
 };
 use crate::server::outbound::WsMessageSender;
 use crate::server::web_client_registry::WebClientRegistry;
-use nession_common::config::ServerConfig;
+use nession_common::config::{ServerConfig, SERVER_READINESS_PATH};
 use nession_common::readiness::Readiness;
 use nession_protocol::contracts::env::v1::EnvSnapshot;
 use nession_protocol::ProtocolMessage;
@@ -64,6 +64,17 @@ pub struct WebSocketServer {
 
 impl WebSocketServer {
     pub async fn new(config: ServerConfig, db: Arc<Database>) -> anyhow::Result<Self> {
+        Self::with_builtin_catalog(config, Some(db)).await
+    }
+
+    pub(crate) async fn open(config: ServerConfig) -> anyhow::Result<Self> {
+        Self::with_builtin_catalog(config, None).await
+    }
+
+    async fn with_builtin_catalog(
+        config: ServerConfig,
+        db: Option<Arc<Database>>,
+    ) -> anyhow::Result<Self> {
         let canonical = nession_mcp::canonical::CanonicalOwnerCatalog::builtin()
             .context("the built-in canonical owner-contract inventory is invalid")?;
         Self::with_canonical(config, db, canonical).await
@@ -89,12 +100,12 @@ impl WebSocketServer {
             .map_err(|error| {
                 anyhow::anyhow!("the supplied owner-contract inventory is invalid: {error}")
             })?;
-        Self::with_canonical(config, db, canonical).await
+        Self::with_canonical(config, Some(db), canonical).await
     }
 
     async fn with_canonical(
         config: ServerConfig,
-        db: Arc<Database>,
+        db: Option<Arc<Database>>,
         canonical: nession_mcp::canonical::CanonicalOwnerCatalog,
     ) -> anyhow::Result<Self> {
         // The bind is the exposed boundary: validate the effective config here
@@ -103,6 +114,26 @@ impl WebSocketServer {
         // plane (#4066 SC-01).
         config.validate()?;
         let listener = TcpListener::bind(&config.listen_address).await?;
+        let image_options = ImageManagerOptions {
+            max_concurrent_builds: config.image_max_concurrent_builds,
+            build_root: std::path::PathBuf::from(&config.image_build_dir),
+            source_root: (!config.image_source_root.trim().is_empty())
+                .then(|| std::path::PathBuf::from(config.image_source_root.trim())),
+            build_stage_timeout: (config.image_build_stage_timeout_secs > 0)
+                .then(|| std::time::Duration::from_secs(config.image_build_stage_timeout_secs)),
+            build_log_max_bytes: config.image_build_log_max_bytes,
+            build_retention_secs: config.image_build_retention_secs,
+        };
+        // Refuse an occupied root before opening SQLite or running migrations.
+        // Transfer this same guard to the manager without unlocking in between.
+        let build_store = image_options.open_build_store()?;
+        let db = match db {
+            Some(db) => db,
+            None => {
+                info!("Initializing database at {}", config.db_path);
+                Arc::new(Database::new(&config.db_path).await?)
+            }
+        };
         let agent_registry = Arc::new(AgentRegistry::new(
             config.heartbeat_timeout_secs,
             Arc::clone(&db),
@@ -112,8 +143,14 @@ impl WebSocketServer {
         // Load persisted agents + sessions from the database. Agents come back
         // Offline (probe status Unknown) until they reconnect; sessions show as
         // "recovering" until their agent reconnects and confirms them.
-        agent_registry.load_from_db().await;
-        session_registry.load_from_db().await;
+        agent_registry
+            .load_from_db()
+            .await
+            .context("restore Agent registry")?;
+        session_registry
+            .load_from_db()
+            .await
+            .context("restore Session registry")?;
 
         let command_broker = Arc::new(CommandBroker::new());
         // One owner for Extension-contributed MCP Tool manifests (#3778):
@@ -180,21 +217,13 @@ impl WebSocketServer {
             &config.image_build_dir,
         )
         .context("failed to open the image build workspace")?;
-        let image_manager = Arc::new(ImageManager::new(
+        let image_manager = Arc::new(ImageManager::with_build_store(
             Arc::clone(&db),
             Arc::new(image_builder),
             blob_store,
-            ImageManagerOptions {
-                max_concurrent_builds: config.image_max_concurrent_builds,
-                build_root: std::path::PathBuf::from(&config.image_build_dir),
-                source_root: (!config.image_source_root.trim().is_empty())
-                    .then(|| std::path::PathBuf::from(config.image_source_root.trim())),
-                build_stage_timeout: (config.image_build_stage_timeout_secs > 0)
-                    .then(|| std::time::Duration::from_secs(config.image_build_stage_timeout_secs)),
-                build_log_max_bytes: config.image_build_log_max_bytes,
-                build_retention_secs: config.image_build_retention_secs,
-            },
-        )?);
+            image_options,
+            build_store,
+        ));
         let image_http = Arc::new(ImageHttpService::new(
             Arc::clone(&image_manager),
             nession_protocol::TokenVerifier::new(config.auth_token.clone()),
@@ -740,7 +769,10 @@ fn http_router(
         slot: slot.clone(),
         pending_auth,
     };
-    let mut router = Router::new().route("/ws", get(ws_upgrade));
+    let mut router = Router::new().route("/ws", get(ws_upgrade)).route(
+        SERVER_READINESS_PATH,
+        get(|| async { StatusCode::NO_CONTENT }),
+    );
     // The credential-free reachability probe (#4618), reserved ahead of the
     // upgrade fallback. Config validation refuses an MCP path that claims it;
     // this guard keeps a misconfigured listener starting (probe omitted) rather
@@ -5111,6 +5143,42 @@ mod tests {
         let mut ctx = sc03_context(manager, auth, false).await;
         ctx.allowed_origins = Arc::new(allowed_origins);
         (ctx, dir)
+    }
+
+    #[tokio::test]
+    async fn runtime_refuses_an_owned_build_root_before_touching_sqlite() {
+        let dir = tempfile::tempdir().unwrap();
+        let build_root = dir.path().join("builds");
+        let db_path = dir.path().join("server.db");
+        let config = ServerConfig {
+            listen_address: "127.0.0.1:0".into(),
+            db_path: db_path.display().to_string(),
+            image_blob_dir: dir.path().join("blobs").display().to_string(),
+            image_build_dir: build_root.display().to_string(),
+            ..Default::default()
+        };
+        let owner =
+            crate::image::BuildStore::open(&build_root, config.image_build_log_max_bytes).unwrap();
+
+        let error = match WebSocketServer::open(config).await {
+            Ok(_) => panic!("a second runtime must refuse the occupied build root"),
+            Err(error) => error,
+        };
+        assert!(format!("{error:#}").contains("another Server process owns"));
+        assert!(!db_path.exists());
+        drop(owner);
+    }
+
+    #[tokio::test]
+    async fn rust_ingress_has_an_exact_readiness_endpoint() {
+        let (ctx, _dir) = probe_context(Vec::new()).await;
+        let router = http_router(ctx, sc03_slot(), Arc::new(tokio::sync::Semaphore::new(8)));
+        let (status, _, body) = probe_send(&router, Method::GET, "/api/ready", &[]).await;
+        assert_eq!(status, StatusCode::NO_CONTENT);
+        assert!(body.is_empty());
+
+        let (status, _, _) = probe_send(&router, Method::GET, "/api/ready/extra", &[]).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
     }
 
     #[tokio::test]

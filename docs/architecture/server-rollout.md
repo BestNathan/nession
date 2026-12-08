@@ -1,0 +1,94 @@
+# Server rollout and ownership
+
+[#5169](https://github.com/BestNathan/nession/issues/5169) tracks the change from
+one Server pod replaced with Recreate to one Server pod with a single surge
+replica and no planned unavailability. Production v1.4.2 recorded a Server pod
+image pull of 2m28.094s and 7m33.613s including wait. MCP reported repeated
+connection refusals to the internal Server service. The Pod event measures
+image acquisition, and no end-to-end availability timeline was captured.
+
+## Current ownership
+
+| State | Current owner | Consequence for overlap |
+| --- | --- | --- |
+| Durable Image Builder | `BuildStore` holds `.owner.lock` for the lifetime of the manager. Build workers use directory state and verified snapshot recovery. The explicit unlock from #5161 releases the open file description on drop. | Preserve the same lock and build directory. Only the owner runs recovery, publication and build cleanup. Confirm child processes and blocking work have stopped before transfer. |
+| SQLite and EROFS catalog | `Database::new` enables WAL and runs SeaORM and catalog migrations. Server startup imports legacy Env files and may reconcile legacy image identities. Staging and production mount existing shared data from NFS. | A second process opening the database can change it before it serves. Cross-node concurrent WAL access is unsupported. RWX permits mounting the claim. It does not establish safe locking, cache coherence or available disk capacity. |
+| Agent and Session routing | `AgentRegistry`, `SessionRegistry` and `CommandBroker` are process-local. The DB records Agent and Session projections. The broker owns live Agent sockets, registration generations and pending requests. A restored Agent is offline until it registers again. | Two ready Service backends would split Agents and callers. A database lookup cannot reach the other Server's Agent socket or recover an in-flight reply. |
+| Relay and control | The Server holds relay sockets, client subscriptions and pending protocol requests. The Agent owns tmux, Session incarnation, control generation, input sequence and replayable output state. | Reconnect must re-establish the relay to the same Agent and Session incarnation, with the Agent deciding control and input admission. A lost reply is not authority to replay an input or mutation. |
+| Maintenance | Image transfer pins, GC and build cleanup, Agent liveness and offline grace, orphan Session sweeps, resource mutation lanes, and extension manifests use process-local coordination. | Run them only in the active runtime. A stale sweep must never reclaim resources after the next runtime has taken over. |
+| MCP and OAuth | Embedded MCP shares the Server services and mutation scheduler. Standalone MCP connects through the Server Service and owns its own ephemeral OAuth state (#5095). | Keep the standalone process outside the Server handoff. Existing token invalidation semantics apply to a restart of standalone MCP itself. MCP qualification must exercise a tool that actually reaches the Server. |
+
+The packaged Server exposes `GET /api/ready` on the Rust API listener after
+startup completes, including database migrations, registry restoration,
+Image Builder recovery and listener TLS setup. The existing nginx `/api`
+route forwards this probe. It reports startup readiness for the current
+single-Server topology. It cannot establish that a split Agent registry is
+routable. During the compatibility release, the runtime acquires the builder
+lock before opening the configured SQLite file, and an unsuccessful ownership
+claim does not run migrations.
+
+## Proposed handoff
+
+Use one active stateful runtime and route all public HTTP, WebSocket and MCP
+traffic through it during pod overlap. The candidate's forwarding path must
+speak to the actual current owner over an authenticated, revision-bound route.
+Kubernetes Service balancing, sticky sessions and a build-only lease cannot
+provide this behavior. Two active runtime replicas would require cross-server
+routing, storage and maintenance fencing, and migration of process-local
+authority. Keeping the stateful runtime exclusive avoids that expansion.
+
+1. Ship the overlap-aware ingress and owner lifecycle on both sides under
+   Recreate first. The current released runtime opens SQLite before taking the
+   builder lock and cannot participate in the new protocol.
+2. Start the candidate in forwarding mode without opening the live DB or
+   starting background writers. Validate its own startup prerequisites and
+   the active forwarding path before readiness. A successful health request
+   from nginx alone is insufficient.
+3. On handoff, stop admitting new mutations to the old owner. Allow admitted
+   work to settle, retire reconnectable sockets, and stop and join every
+   durable writer before transferring ownership. If the old process dies
+   during handoff, verify termination of the owner and its writer children
+   before opening the existing state. A lease timeout or a Kubernetes API
+   object disappearing does not prove a writer is fenced after a partition.
+4. Take the existing build lock, activate the candidate runtime, and restore
+   Agent routing. Keep the reconnect ingress reachable. Hold or explicitly
+   refuse Agent-dependent requests until a live route exists, with an
+   observable recovery bound. Never replay an already-dispatched mutation.
+   The implementation must prove that normal Service traffic cannot be
+   dispatched to a replica with an incomplete route.
+5. Rehearse forward and rollback with an exact pair of protected revisions and
+   a single unchanged PVC. Qualify the SeaORM migration ledger, catalog,
+   startup imports and mixed-version protocol in both directions on copied
+   test data before the real rollout. Any schema change in the window must be
+   readable and writable by the rollback version. Keep destructive migration
+   work outside that window.
+
+The lock is required even with lifecycle coordination. Before enabling the
+surge, prove exclusion and recovery using the actual staging NFS mount from
+two eligible nodes, including a held build, process death, sufficient storage
+and surge capacity. The inactive pod must never open the live SQLite file.
+A quarantined or unreachable owner must remain fenced before another writer
+opens it.
+
+## Acceptance
+
+- **SC-01** uses exact-PR-head CI and read-only Agent evaluation. Cover the
+  occupied root, stale owners, drain timeout, failed recovery, HTTP/WS/MCP
+  admission, Agent route continuity and both directions of schema and request
+  compatibility before treating the implementation as rollout-ready.
+- **SC-02** records a real cold staging pull alongside a healthy old pod, then
+  follows service endpoint membership, authenticated HTTP/WS/MCP operations,
+  live Agent and Session reads and writes, and a held build through handoff.
+  Correlate timestamped observations with the protected source SHA, GitOps
+  revision, pod UIDs, image digests and trusted Deploy Identity receipt.
+- **SC-03** repeats the probes through failed candidate readiness, successful
+  replacement, and rollback. Track Session incarnation, terminal input and
+  output markers, build attempt and publication counts, reconnect latency and
+  the longest sampled interruption. Run only in a coordinated staging lane
+  with trusted deployment evidence and preserve the normal production release
+  approval boundary.
+
+The staging-only GitOps probe change requires an image containing the Rust
+endpoint. Retain Recreate until forwarding, writer handoff and reconnect have
+passed their source and staging proofs. Production strategy adoption follows
+successful staging qualification through the normal authorized release.
