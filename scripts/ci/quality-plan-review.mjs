@@ -11,6 +11,7 @@ import {appendPolicyHealth,appendPolicyTransition,bootstrapRegistry,readProtecte
 import {createTrustedReadContext,readAttemptJobs} from '../evidence/reader.mjs';
 import {authenticatePolicy,completedStep,only,successfulJob,workflowSources} from '../evidence/quality-attempt.mjs';
 import {readQualityArtifact} from '../evidence/quality-artifact.mjs';
+import {approveAutomaticallyQualifiedWorkflow} from '../evidence/quality-preflight.mjs';
 import {verifyHistoricalSource} from '../evidence/quality-history.mjs';
 import {verifyJobArtifact} from './quality-impact-receipts.mjs';
 import {verifyCompletedAttempt,verifyInlineEvidence} from './quality-atomic-receipts.mjs';
@@ -108,6 +109,7 @@ export async function readInlineQuality(qualification,locator,get,readArtifact=r
   assert.equal(String(run.run_attempt),attempt);
   assert.equal(run.head_sha,head,'inline Quality source differs from qualification');
   let sources;
+  let mergedPr;
   if (run.event==='push') {
     assert.equal(locator.pr,undefined,'a main push cannot name a PR');
     sources = workflowSources(run);
@@ -126,6 +128,7 @@ export async function readInlineQuality(qualification,locator,get,readArtifact=r
     const lineage = await api('compare/'+merge.sha+'...main?per_page=1');
     assert.equal(lineage.merge_base_commit?.sha,merge.sha,'inline Quality PR merge is outside protected main');
     sources = [head,base,merge.sha];
+    mergedPr = pr;
   } else {
     sources = workflowSources(run);
     const pr=only(run.pull_requests.filter(item=>item.head?.sha===head),'inline Quality PR');
@@ -141,7 +144,12 @@ export async function readInlineQuality(qualification,locator,get,readArtifact=r
   const artifact=verifyJobArtifact(artifacts,'quality-impact-'+runId+'-'+attempt,scope,run,{head});
   const report=await readArtifact(artifact,'quality-impact.json');
   const expected={repo,event:run.event,head,base,runId,attempt,policySha:report.policySha,reportDigest:report.reportDigest};
-  await authenticatePolicy(expected,sources,(_,resource)=>api(resource));
+  const approveWorkflow=approveAutomaticallyQualifiedWorkflow(run,api,readArtifact,()=>mergedPr);
+  // Historical merges still authenticate the actual workflow blob. Their
+  // independently qualified candidate may authorize the byte-identical blob
+  // in the verified merge, never a different file at that revision.
+  await authenticatePolicy(expected,sources,(_,resource)=>api(resource),change=>
+    approveWorkflow(change.source===mergedPr?.merge_commit_sha ? {...change,source:head} : change));
   return verifyInlineEvidence({report,expected,run,jobs,artifacts},required);
 }
 

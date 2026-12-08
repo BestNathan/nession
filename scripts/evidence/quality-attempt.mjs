@@ -4,6 +4,9 @@ import {producerFiles,workflow} from '../ci/quality-impact.mjs';
 import {HISTORICAL_QUALITY_PR_SOURCES} from './bindings.mjs';
 import {readAttemptJobs} from './reader.mjs';
 import {approveAutomaticallyQualifiedWorkflow} from './quality-preflight.mjs';
+import {readQualityArtifact} from './quality-artifact.mjs';
+import {verifyJobArtifact} from '../ci/quality-impact-receipts.mjs';
+import {verifyCompletedAttempt} from '../ci/quality-atomic-receipts.mjs';
 
 const sha = /^[a-f0-9]{40}$/;
 const positive = value => Number.isSafeInteger(value) && value > 0;
@@ -263,7 +266,73 @@ function requireLegacyPolicy(request,run) {
   return then(base, revision => inspect(revision,['scripts','ci','quality-plan.mjs']));
 }
 
-export function readQualityAttemptJobs(request,run,firstUrl,reviewed=HISTORICAL_QUALITY_PR_SOURCES, approveWorkflow) {
+// GitHub may clear a merged PR's Actions mapping. Recover only from its
+// exact head association and a protected two-parent merge of that same head.
+async function readCurrentMergedPr(run,read) {
+  assert.equal(run.event,'pull_request');
+  assert.equal(run.status,'completed');
+  assert.equal(run.conclusion,'success');
+  const repo=run.repository.full_name;
+  assert.equal(run.head_repository?.full_name,repo);
+  const head=run.head_sha;
+  assert.match(head,sha);
+  const associated=await read('commits/'+head+'/pulls?per_page=100');
+  assert.ok(Array.isArray(associated) && associated.length<100,'incomplete merged PR associations');
+  const match=only(associated.filter(pr=>pr.state==='closed' && pr.merged_at &&
+    pr.head?.sha===head && pr.head.ref===run.head_branch && pr.head.repo?.full_name===repo &&
+    pr.base?.repo?.full_name===repo && ['main','staging'].includes(pr.base.ref)),'exact merged PR association');
+  assert.ok(positive(match.number));
+  const pr=await read('pulls/'+match.number);
+  assert.equal(pr.number,match.number);
+  assert.equal(pr.state,'closed');
+  assert.equal(pr.merged_at,match.merged_at);
+  assert.equal(pr.merge_commit_sha,match.merge_commit_sha);
+  assert.equal(pr.head.repo.full_name,repo);
+  assert.equal(pr.head.sha,head);
+  assert.equal(pr.head.ref,run.head_branch);
+  assert.equal(pr.base.repo.full_name,repo);
+  assert.equal(pr.base.sha,match.base.sha);
+  assert.equal(pr.base.ref,match.base.ref);
+  assert.match(pr.merge_commit_sha,sha);
+  const base=pr.base.sha;
+  const [merge,source,branch,headIncludesBase]=await Promise.all([
+    read('git/commits/'+pr.merge_commit_sha),
+    read('git/commits/'+head),
+    read('branches/'+pr.base.ref),
+    hasExactMergeBase(read,base,head),
+  ]);
+  assert.equal(merge.sha,pr.merge_commit_sha);
+  assert.equal(source.sha,head);
+  assert.match(source.tree.sha,sha);
+  assert.equal(merge.tree.sha,source.tree.sha,'protected merge tree differs from the reviewed head');
+  assert.deepEqual(merge.parents.map(parent=>parent.sha),[base,head],'merged Quality parents differ');
+  assert.equal(branch.name,pr.base.ref);
+  assert.equal(branch.protected,true,'unprotected merged Quality target');
+  assert.ok(headIncludesBase && await hasExactMergeBase(read,pr.merge_commit_sha,branch.commit.sha),
+    'Quality source is outside protected exact merge lineage');
+  const created=Date.parse(run.created_at);
+  assert.ok(Date.parse(pr.created_at)<=created && created<=Date.parse(pr.merged_at),
+    'Quality run is outside the merged PR lifetime');
+  return pr;
+}
+
+async function verifyMergedQualityAttempt(run,jobs,identity,pr,read,readArtifact) {
+  const repo=run.repository.full_name;
+  const expected={repo,event:run.event,head:run.head_sha,base:pr.base.sha,policySha:identity.policySha,
+    runId:String(run.id),attempt:String(run.run_attempt),reportDigest:identity.digest};
+  const artifacts=await read('actions/runs/'+run.id+'/artifacts?per_page=100');
+  const artifact=verifyJobArtifact(artifacts,'quality-impact-'+run.id+'-'+run.run_attempt,
+    identity.scope,run,expected);
+  const report=await readArtifact(artifact,'quality-impact.json');
+  const receipt=verifyCompletedAttempt({report,expected,run,jobs,artifacts});
+  const verifier=only(jobs.filter(job=>job.id===receipt.verifierId),'merged Quality verifier');
+  assert.ok(Date.parse(verifier.completed_at)<=Date.parse(pr.merged_at),
+    'Quality attempt finished after the merge');
+  return [run.head_sha,pr.base.sha];
+}
+
+export function readQualityAttemptJobs(request,run,firstUrl,reviewed=HISTORICAL_QUALITY_PR_SOURCES,
+  {approveWorkflow,recoverMerged}={}) {
   return then(readAttemptJobs(request,firstUrl), payload => {
     const identity = scopeIdentity(payload.jobs);
     if (!identity) return then(requireLegacyPolicy(request,run), () => payload);
@@ -271,11 +340,15 @@ export function readQualityAttemptJobs(request,run,firstUrl,reviewed=HISTORICAL_
     assert.equal(run.path,workflow);
     successfulJob(identity.scope,run);
     const expected = {repo,head:run.head_sha,policySha:identity.policySha};
-    const sources = run.event==='pull_request' && Array.isArray(run.pull_requests) && !run.pull_requests.length
-      ? readHistoricalPrSources(run,identity,resource=>request('/repos/'+repo+'/'+resource),reviewed)
+    const read=resource=>request('/repos/'+repo+'/'+resource);
+    const mappingMissing=run.event==='pull_request' && Array.isArray(run.pull_requests) && !run.pull_requests.length;
+    const bound=reviewed.some(entry=>entry.repo===repo && entry.runId===run.id &&
+      entry.attempt===run.run_attempt && entry.head===run.head_sha);
+    const sources = mappingMissing
+      ? recoverMerged && !bound ? recoverMerged(payload.jobs,identity) : readHistoricalPrSources(run,identity,read,reviewed)
       : workflowSources(run);
-    return then(then(sources, revisions=>authenticatePolicy(expected,revisions,(repository,resource)=>
-      request('/repos/'+repository+'/'+resource),approveWorkflow)), () => {
+    return then(then(sources, revisions=>authenticatePolicy(expected,revisions,
+      (_,resource)=>read(resource),approveWorkflow)), () => {
       verifiedJobLists.set(payload.jobs,{repo,runId:run.id,attempt:run.run_attempt,head:run.head_sha,
         policySha:identity.policySha,digest:identity.digest});
       return payload;
@@ -283,10 +356,14 @@ export function readQualityAttemptJobs(request,run,firstUrl,reviewed=HISTORICAL_
   });
 }
 
-export function readQualifiedQualityAttemptJobs(request,run,firstUrl) {
+export function readQualifiedQualityAttemptJobs(request,run,firstUrl,readArtifact=readQualityArtifact) {
   const read=resource=>request('/repos/'+run.repository.full_name+'/'+resource);
-  return readQualityAttemptJobs(request,run,firstUrl,HISTORICAL_QUALITY_PR_SOURCES,
-    approveAutomaticallyQualifiedWorkflow(run,read));
+  let mergedPr;
+  const readMergedPr=()=>mergedPr??=readCurrentMergedPr(run,read);
+  return readQualityAttemptJobs(request,run,firstUrl,HISTORICAL_QUALITY_PR_SOURCES,{
+    approveWorkflow:approveAutomaticallyQualifiedWorkflow(run,read,readArtifact,readMergedPr),
+    recoverMerged:async (jobs,identity)=>verifyMergedQualityAttempt(run,jobs,identity,await readMergedPr(),read,readArtifact),
+  });
 }
 
 export function observedAtomicGateJobs(run,jobs) {

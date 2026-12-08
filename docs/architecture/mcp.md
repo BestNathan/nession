@@ -1071,6 +1071,59 @@ agent_id = "agent-…"
   TLS; public deployments should use TLS or a TLS-terminating proxy.
 - `SIGINT`/`SIGTERM` stops accepting and drops in-flight connection tasks.
 
+#### Embedded OAuth 2.1 Authorization Server (`#5095`)
+
+Standalone `nession-mcp` optionally hosts an embedded OAuth 2.1 Authorization
+Server and server-rendered token login/consent page so native OAuth MCP clients
+(such as ChatGPT and Codex) can connect without manual API-key entry:
+
+```toml
+[mcp.oauth]
+enabled = true
+endpoint = "https://mcp-nession.bestnathan.top"
+```
+
+- **Disabled by default.** When enabled, `endpoint` must be an exact canonical
+  HTTPS origin-only URL (no path, trailing slash, userinfo, query, or fragment).
+  Issuer (`IssuerUri`) and protected resource (`ResourceUri`, derived as
+  `<endpoint><mcp.path>`) are modeled as distinct typed values so a future
+  independent Auth Server can configure them separately. Request-derived public
+  origins (`Host`/`Forwarded`) are never used.
+- **Exact allowlisted endpoints:** `GET /.well-known/oauth-protected-resource<mcp.path>`
+  (plus root fallback `GET /.well-known/oauth-protected-resource`),
+  `GET /.well-known/oauth-authorization-server`, `GET`/`POST /oauth/authorize`,
+  and `POST /oauth/token`. No `/userinfo`, `/register`, JWKS, or fake stateless
+  JWT revocation endpoint is exposed.
+- **Credential separation and identity:** Only the existing Standalone inbound
+  MCP token is accepted as the super-administrator login credential in this MVP
+  (`root` / `root_system` / `mcp:super_admin`). Login resolution is separate
+  from bearer access verification; raw credentials never enter `AuthContext`,
+  JWT claims, redirects, cookies, or logs. Access tokens cannot re-login,
+  refresh tokens and authorization codes never access `/mcp`, and backend
+  Server/Agent tokens are never accepted as OAuth login credentials. OAuth JWTs
+  are never accepted via `?token=` query parameters.
+- **Standards and SSRF defense:** Public clients authenticate via Client ID
+  Metadata Documents (CIMD, `client_id_metadata_document_supported: true`),
+  PKCE `S256`, exact registered `redirect_uris`, RFC 8707 `resource` binding,
+  RFC 9207 `iss` authorization response parameter, and same-origin CSRF
+  protection. CIMD fetching validates every resolved IP as globally routable,
+  pins the validated socket addresses to prevent DNS rebinding, disables
+  redirects, and bounds time, bytes, and cache entries. Legacy stateful MCP
+  sessions (`Mcp-Session-Id`) bind to the verified caller identity
+  (`principal_id`, `credential_id`, `client_id`, `grant_id`).
+- **Ephemeral signing key and revocation limitation:** On every startup, the
+  process generates a fresh 256-bit HS256 signing key from the OS CSPRNG
+  (never persisted, configured, or logged). Access tokens are self-contained
+  `at+jwt` tokens verified statelessly without any token or grant lookup.
+  Refresh tokens are opaque random secrets stored hashed in bounded in-memory
+  state with atomic rotation and family-wide replay revocation. **Per-access-token
+  immediate revocation is intentionally unavailable**: existing access tokens
+  survive refresh-family revocation until expiry (default 3600 s) or process
+  restart. Restarting the process destroys all pending transactions, codes,
+  refresh tokens, and the signing key — clients must reauthorize after 401 and
+  failed refresh, while legacy static bearer credentials remain valid. Keep one
+  active OAuth-serving replica (including during rollouts).
+
 ### Server embedded
 
 ```toml

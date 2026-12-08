@@ -53,6 +53,16 @@ allowed_origins = []
 # tls_cert_path = "/etc/nession/tls/tls.crt"
 # tls_key_path = "/etc/nession/tls/tls.key"
 
+# Optional embedded OAuth 2.1 Authorization Server for Standalone MCP (#5095).
+# Disabled by default. When enabled, `endpoint` MUST be the exact canonical
+# HTTPS origin-only public base URL (no path, query, fragment, or userinfo).
+# Derived OAuth tokens and pending transactions use a fresh process-local
+# 256-bit HS256 signing key on every startup and intentionally become invalid
+# on restart; static bearer credentials remain valid. Keep one active replica.
+# [mcp.oauth]
+# enabled = true
+# endpoint = "https://mcp.example.com"
+
 [backend.server]
 # REQUIRED: the real Nession Server WebSocket endpoint. This is the canonical
 # route for Server-owned Tools and, by default, for Agent-owned Session Tools.
