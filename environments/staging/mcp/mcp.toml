@@ -22,6 +22,9 @@ allowed_origins = []
 [mcp.oauth]
 enabled = true
 endpoint = "https://staging-mcp-nession.bestnathan.top"
+# Controlled CIMD-only HTTPS CONNECT egress (nsible#8: hk-cimd-egress on proxy:18443)
+# enforces DoH resolution, fail-closed public-IP checks, and validated-IP dialing.
+client_metadata_proxy = "http://192.168.2.98:18443"
 
 [backend.server]
 endpoint = "ws://nession-server-staging:18080"
