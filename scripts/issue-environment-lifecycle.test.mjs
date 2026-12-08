@@ -1,0 +1,129 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { GHCR, REPOSITORY, ROLES, buildIdentity, snapshotTag } from './ci/snapshot-provenance.mjs';
+import {
+  ISSUE_ALLOCATION_ID, planClosedIssueReleases as plan, transitionPool as transition,
+} from './issue-environment-lifecycle.mjs';
+const A = 'a'.repeat(40);
+const B = 'b'.repeat(40);
+const issue = (number, state = 'open') => ({ number, state });
+const free = environment_id => ({ environment_id, state: 'free' });
+const request = (id, second) => ({
+  id: 'github:comment:' + id,
+  created_at: '2026-12-08T02:01:' + second + 'Z',
+});
+
+const acquire = (slots, number) => transition(slots, { action: 'acquire', issue: issue(number) });
+
+test('two Issues get the first enabled slots in order, while repeated and full requests preserve ownership', () => {
+  const pool = [free('staging-02'), free('staging-01')];
+  const first = acquire(pool, 41);
+  assert.equal(first.slot.environment_id, 'staging-01');
+  assert.match(first.slot.allocation_id, ISSUE_ALLOCATION_ID);
+  assert.equal(acquire(first.slots, 41).slot, first.slot);
+  const second = acquire(first.slots, 42);
+  assert.equal(second.slot.environment_id, 'staging-02');
+  assert.equal(acquire(second.slots, 43).result, 'POOL_FULL');
+  assert.deepEqual(pool, [free('staging-02'), free('staging-01')]);
+});
+
+test('closed Issues and invalid, duplicated or shared slots fail closed', () => {
+  const slot = free('staging-01');
+  assert.throws(() => transition([slot], {
+    action: 'acquire', issue: issue(41, 'closed'),
+  }), /open Issue/);
+  for (const slots of [[slot, slot], [free('production')], [free('staging')], [free('staging-11')]]) {
+    assert.throws(() => acquire(slots, 41), /slot inventory/);
+  }
+});
+
+test('only the latest exact deploy intent may write, even when a SHA is requested again', () => {
+  const first = acquire([free('staging-01')], 41);
+  const deploy = { action: 'request-deploy', issue: issue(41), allocation_id: first.slot.allocation_id };
+  const initial = transition(first.slots, { ...deploy, source_sha: A, request: request(471, '01') });
+  const newer = transition(initial.slots, { ...deploy, source_sha: B, request: request(472, '02') });
+  const repeated = transition(newer.slots, { ...deploy, source_sha: A, request: request(473, '03') });
+  const apply = { ...deploy, action: 'apply-deploy', source_sha: A, request: request(471, '01') };
+  assert.throws(() => transition(repeated.slots, apply), /stale deployment intent/);
+  assert.throws(() => transition(repeated.slots, { ...deploy, source_sha: A, request: request(471, '01') }), /stale deployment intent/);
+  assert.throws(() => transition(repeated.slots, { ...deploy, source_sha: B, request: request(473, '03') }), /request identity/);
+  assert.throws(() => transition(repeated.slots, { ...apply, issue: issue(41, 'closed') }), /open Issue/);
+  assert.equal(transition(repeated.slots, { ...deploy, source_sha: A, request: request(473, '03') }).slot, repeated.slot);
+  const requireArtifact = { ...apply, request: request(473, '03') };
+  assert.throws(() => transition(repeated.slots, requireArtifact), /authenticated snapshot/);
+});
+
+test('failed cleanup retains ownership and completed cleanup is fenced across reuse', () => {
+  const first = acquire([free('staging-01')], 41);
+  const oldAllocation = first.slot.allocation_id;
+  const release = { action: 'begin-release', issue: issue(41, 'closed'), allocation_id: oldAllocation };
+  const releasing = transition(first.slots, release);
+  assert.equal(releasing.slot.state, 'releasing');
+  assert.equal(transition(releasing.slots, release).slot, releasing.slot);
+  assert.equal(acquire(releasing.slots, 42).result, 'POOL_FULL');
+  const complete = { ...release, action: 'complete-release', cleanup: {
+    environment_id: 'staging-01', allocation_id: oldAllocation, owner_issue: 41,
+    workloads_removed: true, data_reset: true, access_revoked: false, evidence_retained: true,
+  } };
+  assert.throws(() => transition(releasing.slots, complete), /verified cleanup/);
+  assert.equal(releasing.slot.state, 'releasing');
+  const done = { ...complete, cleanup: { ...complete.cleanup, access_revoked: true } };
+  const empty = transition(releasing.slots, done);
+  assert.equal(empty.slot.state, 'free');
+  const reopened = transition(empty.slots, { action: 'acquire', issue: issue(41), allocation_id: oldAllocation });
+  assert.throws(() => transition(reopened.slots, done), /stale allocation/);
+  assert.throws(() => transition(reopened.slots, release), /stale allocation/);
+  assert.notEqual(reopened.slot.allocation_id, oldAllocation);
+});
+
+test('an authenticated snapshot uses only the registered lane roles and replay keeps the desired state', () => {
+  const acquired = acquire([free('staging-01')], 41);
+  const allocation_id = acquired.slot.allocation_id;
+  const facts = { issue: issue(41), allocation_id, source_sha: A, request: request(474, '04') };
+  const requested = transition(acquired.slots, { ...facts, action: 'request-deploy' });
+  const build = buildIdentity(A, '96', '14');
+  const snapshot = {
+    artifact_id: 8152,
+    artifact_digest: 'sha256:' + '4'.repeat(64),
+    manifest: {
+      schema_version: 2, kind: 'nession_build_provenance', repository: REPOSITORY, ...build,
+      producer: { workflow_sha: B, run_id: 2, run_attempt: 1 },
+      images: Object.fromEntries(ROLES.map((role, index) => [role, {
+        tag: snapshotTag(role, build),
+        digests: { [GHCR]: 'sha256:' + String(index + 5).repeat(64) },
+        platform_digests: { [GHCR]: { amd64: 'sha256:' + 'a'.repeat(64), arm64: 'sha256:' + 'b'.repeat(64) } },
+      }])),
+    },
+  };
+  const apply = { ...facts, action: 'apply-deploy', snapshot };
+  const applied = transition(requested.slots, apply);
+  assert.equal(applied.slot.desired.source_sha, A);
+  assert.equal(applied.slot.desired.manifest_artifact_id, snapshot.artifact_id);
+  assert.deepEqual(Object.keys(applied.slot.desired.image_digests), ['agent', 'server', 'ui']);
+  assert.equal(transition(applied.slots, apply).result, 'ALREADY_APPLIED');
+  const competing = { ...snapshot, artifact_id: snapshot.artifact_id + 1 };
+  assert.throws(() => transition(applied.slots, { ...apply, snapshot: competing }), /different snapshot/);
+  const malformed = structuredClone(snapshot);
+  delete malformed.manifest.images.agent;
+  assert.throws(() => transition(requested.slots, { ...apply, snapshot: malformed }), /every image role/);
+  const closed = { action: 'begin-release', issue: issue(41), allocation_id, closed_issue_only: true };
+  assert.throws(() => transition(applied.slots, closed), /requires a closed Issue/);
+  const releasing = transition(applied.slots, { ...closed, issue: issue(41, 'closed') });
+  assert.equal(releasing.slot.desired, applied.slot.desired);
+  assert.throws(() => transition(releasing.slots, apply), /requires an allocated slot/);
+});
+
+test('reconciliation finds missed closes and rechecks the Issue and allocation before releasing', async () => {
+  const first = acquire([free('staging-01'), free('staging-02')], 41);
+  const second = acquire(first.slots, 42);
+  const { allocation_id } = first.slot;
+  const [release] = await plan(second.slots, async number => issue(number, number === 41 ? 'closed' : 'open'));
+  assert.deepEqual(release, { owner_issue: 41, allocation_id, environment_id: 'staging-01' });
+  const action = { action: 'begin-release', allocation_id: release.allocation_id, closed_issue_only: true };
+  assert.throws(() => transition(second.slots, { ...action, issue: issue(41) }), /requires a closed Issue/);
+  const releasing = transition(second.slots, { ...action, issue: issue(41, 'closed') });
+  assert.deepEqual(await plan(releasing.slots, async number => issue(number, number === 41 ? 'closed' : 'open')), [release]);
+  assert.deepEqual(await plan(releasing.slots, async number => issue(number)), [release]);
+  assert.equal(transition(releasing.slots, { ...action, issue: issue(41) }).slot, releasing.slot);
+  await assert.rejects(() => plan(second.slots, async () => issue(999, 'closed')), /verified Issue/);
+});
