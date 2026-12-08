@@ -17,6 +17,13 @@ test "$(git -C "$objects" rev-parse "$ref")" = "$commit"
 test "$(git -C "$objects" show -s --format=%P "$commit")" = "$previous"
 test "$(gh api "repos/$repo/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
 test "$(gh api "repos/$repo/git/ref/heads/quality-policy-state" --jq .object.sha)" = "$previous"
+if [[ "$(jq -r .operation "$record")" == stage-automatic ]]; then
+  pr="$(jq -er '.pr | select(type == "number" and . > 0)' "$record")"
+  candidate="$(jq -er .policy.revision "$record")"
+  control="$(jq -er .control "$record")"
+  gh api "repos/$repo/pulls/$pr" | jq -e --arg pr_head "$candidate" --arg base "$control" \
+    '.state == "open" and .draft == false and .base.ref == "main" and .base.sha == $base and .head.sha == $pr_head' >/dev/null
+fi
 git -C "$objects" -c credential.helper= -c 'credential.helper=!gh auth git-credential' \
   push origin "$commit:$ref"
 test "$(gh api "repos/$repo/git/ref/heads/quality-policy-state" --jq .object.sha)" = "$commit"
