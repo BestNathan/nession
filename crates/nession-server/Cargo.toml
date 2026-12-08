@@ -1,4 +1,5 @@
 [package]
+# Source marker for the controlled #5028 staging canary, first revision.
 name = "nession-server"
 version.workspace = true
 edition.workspace = true
