@@ -5,7 +5,7 @@
 //! (with atomic rotation and replay family revocation). Never logs secrets,
 //! codes, verifiers, or tokens.
 
-use http::header::{CACHE_CONTROL, CONTENT_TYPE, PRAGMA};
+use http::header::{AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, PRAGMA};
 use http::{Request, Response, StatusCode};
 use http_body::Body as HttpBody;
 use serde::Serialize;
@@ -57,6 +57,14 @@ where
         );
     }
 
+    if request.headers().contains_key(AUTHORIZATION) {
+        return oauth_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_client",
+            "Authorization header is not accepted for token_endpoint_auth_method none",
+        );
+    }
+
     let content_type_ok = request
         .headers()
         .get(CONTENT_TYPE)
@@ -102,6 +110,17 @@ where
         );
     };
     let form = parse_urlencoded(body_str);
+
+    if form.contains_key("client_secret")
+        || form.contains_key("client_assertion")
+        || form.contains_key("client_assertion_type")
+    {
+        return oauth_error(
+            StatusCode::BAD_REQUEST,
+            "invalid_client",
+            "client credentials or assertions are not accepted for token_endpoint_auth_method none",
+        );
+    }
 
     let Some(grant_type) = form.get("grant_type").map(String::as_str) else {
         return oauth_error(
