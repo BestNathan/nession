@@ -259,8 +259,8 @@ jobs:
         run: |
           set -euo pipefail
           REPO="$GITHUB_REPOSITORY"
-          # Only trusted GHCR build provenance can authorize deployed digests.
-          # ACR copy provenance remains an independent mirror-only receipt.
+          # Select the original staging build. Its authenticated archive
+          # authorizes the digests, independently of any later mirror run.
           sources=(release-staging.yml)
           RUN_ID=""
           for source_workflow in "${sources[@]}"; do
@@ -284,11 +284,10 @@ jobs:
           # Independently authenticate the selected source run's workflow,
           # merge/provenance jobs and exactly one unexpired artifact before its
           # bytes are allowed to authorize any image digest (#4798).
-          node scripts/deployment-identity-trigger.mjs verify-provenance \
-            "$RUN_ID" "$DEPLOYED_SHA" "$RUNNER_TEMP/build-source.json"
           mkdir -p "$RUNNER_TEMP/provenance"
-          gh run download "$RUN_ID" -R "$REPO" -n nession-build-provenance -D "$RUNNER_TEMP/provenance"
-          echo "Downloaded provenance from trusted run $RUN_ID (attempt identity is in the run URL)."
+          node scripts/deployment-identity-trigger.mjs verify-provenance \
+            "$RUN_ID" "$DEPLOYED_SHA" "$RUNNER_TEMP/build-source.json" \
+            "$RUNNER_TEMP/provenance/nession-build-provenance.json"
 
       - name: Wait boundedly for reconciled Staging workload identity
         shell: bash
