@@ -4,8 +4,8 @@
   "issue": 4597,
   "summary": {
     "crates": 19,
-    "entries": 2089,
-    "references": 1209,
+    "entries": 2090,
+    "references": 1229,
     "unresolved": 0
   },
   "crates": [
@@ -2035,6 +2035,12 @@
       "line": 138
     },
     {
+      "file": "crates/nession-mcp/src/oauth/client.rs",
+      "owner": "scripts/test-runtime.sh",
+      "disposition": "harness-owned-context",
+      "line": 663
+    },
+    {
       "file": "crates/nession-mcp/src/pending_mutation.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
@@ -2074,7 +2080,7 @@
       "file": "crates/nession-mcp/src/standalone.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 840
+      "line": 858
     },
     {
       "file": "crates/nession-mcp/src/tool.rs",
@@ -15255,8 +15261,161 @@
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
+      "file": "crates/nession-mcp/src/oauth/client.rs",
+      "line": 676,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "\"http://127.0.0.1:8080/fixed\",",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/client.rs",
+      "line": 697,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "assert!(client.allows_redirect_uri(\"http://127.0.0.1:49551/callback\"));",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/client.rs",
+      "line": 699,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "assert!(client.allows_redirect_uri(\"http://127.0.0.1:65535/callback\"));",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/client.rs",
+      "line": 701,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "assert!(client.allows_redirect_uri(\"http://localhost:8787/callback\"));",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/client.rs",
+      "line": 703,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "assert!(client.allows_redirect_uri(\"http://127.0.0.1:8080/fixed\"));",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/client.rs",
+      "line": 723,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "\"http://127.0.0.1:049551/callback\",",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/client.rs",
+      "line": 725,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "\"http://127.0.0.1:99999/callback\",",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/client.rs",
+      "line": 727,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "\"http://127.0.0.1:9090/fixed\",",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/client.rs",
+      "line": 729,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "\"http://user@127.0.0.1:49551/callback\",",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/client.rs",
+      "line": 730,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "\"http://user:pass@localhost:49551/callback\",",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/client.rs",
+      "line": 731,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "\"http://127.0.0.1:49551/callback#frag\",",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/client.rs",
+      "line": 733,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "\"http://127.0.0.1:49551/other\",",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/client.rs",
+      "line": 734,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "\"http://127.0.0.1:49551/callback/\",",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/client.rs",
+      "line": 735,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "\"http://127.0.0.1:49551/callback?extra=1\",",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/client.rs",
+      "line": 738,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "\"http://127.0.0.1:49551/callback/%2e%2e/evil\",",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/client.rs",
+      "line": 739,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "\"http://127.0.0.1:49551/callback%2fextra\",",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/src/oauth/client.rs",
+      "line": 740,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "\"http://127.0.0.1:49551/callback\\\\evil\",",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
       "file": "crates/nession-mcp/tests/integration/oauth.rs",
-      "line": 293,
+      "line": 305,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
@@ -15265,12 +15424,39 @@
     },
     {
       "file": "crates/nession-mcp/tests/integration/oauth.rs",
-      "line": 903,
+      "line": 915,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "handles.push(tokio::spawn(",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-mcp/tests/integration/oauth.rs",
+      "line": 1091,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "let requested_redirect = \"http://127.0.0.1:49551/callback\";",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/tests/integration/oauth.rs",
+      "line": 1092,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "let mismatched_redirect = \"http://127.0.0.1:49552/callback\";",
+      "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-mcp/tests/integration/oauth.rs",
+      "line": 1156,
+      "kind": "fixed-port",
+      "effect": "resolve/read",
+      "disposition": "path-string-fixture",
+      "reference": "assert!(location.starts_with(\"http://127.0.0.1:49551/callback?\"));",
+      "replacement": "serialized path string, not a resolved host resource"
     },
     {
       "file": "crates/nession-mcp/tests/integration/protocol.rs",
