@@ -15,6 +15,7 @@ resources:
   - sealed-auth.yaml
   - storage-bootstrap.yaml
   - storage-mount-diagnostic.yaml
+  - storage-mount-proof.yaml
 
 # Reuse the running legacy lane's source as the bootstrap baseline.
 images:
