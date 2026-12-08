@@ -2,19 +2,6 @@
   "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
   "mcpServers": {
     "nession": {
-      "extensions": {
-        "com.openai": {
-          "auth": {
-            "baseScopes": [
-              "nession:mcp"
-            ],
-            "client": {
-              "mode": "cimd"
-            },
-            "type": "oauth"
-          }
-        }
-      },
       "type": "streamable-http",
       "url": "https://mcp-nession.bestnathan.top/mcp"
     }
