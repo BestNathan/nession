@@ -14,7 +14,7 @@ import { verifyIssueEnvironmentSource } from './issue-environment-source.mjs';
 import { githubFetcher } from './lib/agent/github-read.mjs';
 
 import { ISSUE_POOL_PATH } from './issue-environment-contract.mjs';
-import { SHARED_RWX_STAGING_01 as releaseTopology, requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
+import { requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
 import { CLEANUP_FENCE, verifyIssueCleanupEgress } from './issue-environment-cleanup-observe.mjs';
 
 export function assertIssueEnvironmentPool(value) {
@@ -175,9 +175,10 @@ async function readRetainedIssueDeployments(slot, get) {
   return retained;
 }
 
-function releaseJobPath(resource) {
+function releaseJobPath(resource, environmentId) {
+  const topology = requireIssueEnvironmentTopology(environmentId);
   if (!['cleanup', 'credential'].includes(resource)) throw new Error('invalid Issue release resource');
-  return dirname(releaseTopology.overlay_path) + '/issue-environment-' + resource + '.json';
+  return dirname(topology.overlay_path) + '/issue-environment-' + resource + '.json';
 }
 
 function verifyStagedReleaseJob(file, slot) {
@@ -192,22 +193,34 @@ function verifyStagedReleaseJob(file, slot) {
 }
 
 function archiveReleaseJob(checkout, resource, slot) {
-  const path = releaseJobPath(resource);
+  const path = releaseJobPath(resource, slot.environment_id);
   const file = join(checkout, path);
   verifyStagedReleaseJob(file, slot);
   unlinkSync(file);
   return path;
 }
 
-async function advanceNativeRelease(checkout, pool) {
+async function advanceNativeRelease(checkout, pool, operatorProof) {
   const { planIssueEnvironmentReleaseStep } = await import('./issue-environment-release.mjs');
   const { readIssueEnvironmentReleaseObservations } = await import('./issue-environment-release-observe.mjs');
   const credentials = await import('./issue-environment-credential-proof.mjs');
   const get = githubFetcher(process.env.GH_TOKEN || process.env.GITHUB_TOKEN);
   const gitopsRevision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: checkout, encoding: 'utf8' }).trim();
-  const result = await planIssueEnvironmentReleaseStep({ pool, gitopsRevision,
+  let environmentId;
+  let readPlatformScope;
+  let platformProof;
+  if (operatorProof) {
+    const platform = await import('./issue-environment-platform-receipt.mjs');
+    const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+    environmentId = platform.selectIssueEnvironmentPlatformReceiptEnvironment(event);
+    readPlatformScope = async expected => {
+      platformProof ??= await platform.authenticateIssueEnvironmentPlatformReceipt({ event, expected, get });
+      return platformProof;
+    };
+  }
+  const result = await planIssueEnvironmentReleaseStep({ pool, gitopsRevision, environmentId,
     attemptId: Number(process.env.GITHUB_RUN_ID) }, {
-    observe: readIssueEnvironmentReleaseObservations,
+    observe: expected => readIssueEnvironmentReleaseObservations(expected, { readPlatformScope }),
     readIssue: readNativeIssue,
     readRetention: slot => readRetainedIssueDeployments(slot, get),
     credentialProof: {
@@ -217,8 +230,14 @@ async function advanceNativeRelease(checkout, pool) {
       transitionId: credentials.issueEnvironmentCredentialTransitionId,
     },
   });
+  if ((result.job || result.receipt) && !platformProof) {
+    throw new Error('Issue release mutation requires the authenticated operator receipt');
+  }
+  if (result.job || result.receipt) {
+    result.platformProof = { observed_at: platformProof.scope.observed_at, dispatched_at: platformProof.source.dispatched_at };
+  }
   if (result.job) {
-    const path = releaseJobPath(result.resource);
+    const path = releaseJobPath(result.resource, result.slot.environment_id);
     const file = join(checkout, path);
     const job = result.job;
     if (lstatSync(file, { throwIfNoEntry: false })) verifyStagedReleaseJob(file, result.slot);
@@ -243,19 +262,21 @@ async function advanceNativeRelease(checkout, pool) {
 
 async function verifyRenderedRelease(checkout, pool, transaction) {
   const { slot, added_release_resource: path } = transaction;
-  if (![releaseJobPath('cleanup'), releaseJobPath('credential')].includes(path) ||
-      slot.environment_id !== releaseTopology.environment_id || slot.state !== 'releasing') {
+  const topology = requireIssueEnvironmentTopology(slot.environment_id);
+  const cleanupPath = releaseJobPath('cleanup', slot.environment_id);
+  const credentialPath = releaseJobPath('credential', slot.environment_id);
+  if (![cleanupPath, credentialPath].includes(path) || slot.state !== 'releasing') {
     throw new Error('render requires an exact staged Issue release Job');
   }
   const staged = JSON.parse(readFileSync(join(checkout, path), 'utf8'));
   const documents = JSON.parse(readFileSync(0, 'utf8'));
-  const namespace = releaseTopology.namespace;
-  const name = staged.metadata.name + releaseTopology.name_suffix;
+  const namespace = topology.namespace;
+  const name = staged.metadata.name + topology.name_suffix;
   const matches = documents.filter(item => item?.kind === 'Job' && item.metadata?.name === name && item.metadata.namespace === namespace);
   assert.equal(matches.length, 1, 'require exactly one isolated release Job in the Kustomize overlay');
   const [job] = matches;
   const expectedSpec = structuredClone(staged.spec);
-  expectedSpec.template.spec.serviceAccountName += releaseTopology.name_suffix;
+  expectedSpec.template.spec.serviceAccountName += topology.name_suffix;
   assert.deepEqual(job.spec.template.spec, expectedSpec.template.spec, 'Kustomize altered the isolated release Job Pod spec');
   for (const key of Object.values(CLEANUP_FENCE)) {
     assert.equal(job.metadata.annotations?.[key], staged.metadata.annotations[key]);
@@ -269,7 +290,7 @@ async function verifyRenderedRelease(checkout, pool, transaction) {
   }
   const networkPolicies = documents.filter(item => item?.kind === 'NetworkPolicy');
   verifyIssueCleanupEgress(networkPolicies, { metadata: { namespace, labels: job.spec.template.metadata.labels } });
-  if (path === releaseJobPath('credential')) {
+  if (path === credentialPath) {
     const { verifyIssueEnvironmentCredentialProofManifest } = await import('./issue-environment-credential-proof.mjs');
     const { issueEnvironmentReleaseFence, releaseIdentity } = await import('./issue-environment-release.mjs');
     const fence = issueEnvironmentReleaseFence(slot, slot.release.revision);
@@ -288,6 +309,12 @@ async function run() {
   if (!lstatSync(poolFile).isFile()) throw new Error('slot inventory must be a regular GitOps file');
   const pool = JSON.parse(readFileSync(poolFile, 'utf8'));
   assertIssueEnvironmentPool(pool);
+  if (operation === 'verify-release-freshness') {
+    const { assertIssueEnvironmentPlatformReceiptFresh } = await import('./issue-environment-platform-receipt.mjs');
+    const proof = JSON.parse(readFileSync(output, 'utf8')).platform_proof;
+    assertIssueEnvironmentPlatformReceiptFresh({ scope: proof, source: proof });
+    return;
+  }
   if (operation === 'verify-release-render') {
     await verifyRenderedRelease(checkout, pool, JSON.parse(readFileSync(output, 'utf8')));
     return;
@@ -298,8 +325,8 @@ async function run() {
   let considerQuiescence = operation === 'reconcile';
   if (operation === 'reconcile') {
     result = await planReconcileTransaction(pool.slots, readNativeIssue, readIssueLifecycleEpoch);
-  } else if (operation === 'release-step') {
-    result = await advanceNativeRelease(checkout, pool);
+  } else if (['release-step', 'release-proof'].includes(operation)) {
+    result = await advanceNativeRelease(checkout, pool, operation === 'release-proof');
   } else if (['request', 'apply', 'verify'].includes(operation)) {
     const request = await verifyIssueEnvironmentSource();
     if (request.plan.action !== 'status') {
@@ -357,7 +384,7 @@ async function run() {
     result: result.result, slot: result.slot, issue_epoch: epoch, quiesce, credential, revocations,
     pending_release: result.slots.some(slot => slot.state === 'releasing'),
     added_release_resource: result.addedReleaseResource, removed_release_resources: result.removedReleaseResources,
-    retained_release_receipt: result.retainedReleaseReceipt,
+    retained_release_receipt: result.retainedReleaseReceipt, platform_proof: result.platformProof,
   }));
 }
 

@@ -3,7 +3,7 @@
 import { readFileSync } from 'node:fs';
 import { posix } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { SHARED_RWX_STAGING_01 as topology } from './development-environment-topology.mjs';
+import { requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
 import { ISSUE_ALLOCATION_ID } from './issue-environment-contract.mjs';
 import { requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
 
@@ -17,10 +17,6 @@ export const CLEANUP_FENCE = Object.freeze({
   allocation_id: 'nession.dev/allocation-id',
   release_revision: 'nession.dev/release-revision',
 });
-const MOUNTS = {
-  '/scope/server-data': topology.subpaths.server_data,
-  '/scope/claude-home': topology.subpaths.claude_home,
-};
 const MOUNT_FIELDS = new Set(['name', 'mountPath', 'subPath', 'readOnly']);
 const CONTAINERS = ['containers', 'initContainers', 'ephemeralContainers'];
 const TERMINAL = new Set(['Succeeded', 'Failed']);
@@ -85,7 +81,7 @@ function binding(claim, volume) {
     ref.name === cm.name && ref.uid === cm.uid, 'Bound PVC/PV identities disagree');
 }
 
-function approvedStorage(input) {
+function approvedStorage(input, topology) {
   const { expected, claim, volume } = input;
   check(expected?.environment_id === topology.environment_id && positive(expected.owner_issue) &&
     ISSUE_ALLOCATION_ID.test(expected.allocation_id ?? '') && SHA.test(expected.release_revision ?? '') &&
@@ -113,7 +109,7 @@ function approvedStorage(input) {
   };
 }
 
-function quiescedWorkloads(deployments) {
+function quiescedWorkloads(deployments, topology) {
   const names = requiredRolesForEnvironment(topology.environment_id).map(role => 'nession-' + role + topology.name_suffix);
   const index = namedInventory(deployments, 'Deployment', claimKey, 1024);
   for (const name of names) {
@@ -165,7 +161,7 @@ function ownedNfsPaths(mounts, nfs, storage) {
   }
 }
 
-function assertDisjointConsumers(pods, claims, volumes, workloads, storage) {
+function assertDisjointConsumers(pods, claims, volumes, workloads, storage, topology) {
   const claimIndex = namedInventory(claims, 'PVC', claimKey, 4096);
   const volumeIndex = namedInventory(volumes, 'PV', volumeKey, 4096);
   const shared = claimIndex.get(topology.namespace + '/' + topology.claim);
@@ -210,10 +206,11 @@ function assertDisjointConsumers(pods, claims, volumes, workloads, storage) {
 }
 
 export function verifyIssueEnvironmentQuiescence(input) {
-  const storage = approvedStorage(input);
-  const workloads = quiescedWorkloads(input.deployments);
+  const topology = requireIssueEnvironmentTopology(input?.expected?.environment_id);
+  const storage = approvedStorage(input, topology);
+  const workloads = quiescedWorkloads(input.deployments, topology);
   const pods = namedInventory(input.pods, 'Pod', claimKey, 4096);
-  assertDisjointConsumers(pods.values(), input.claims, input.volumes, workloads, storage);
+  assertDisjointConsumers(pods.values(), input.claims, input.volumes, workloads, storage, topology);
   const { environment_id, owner_issue, allocation_id } = input.expected;
   return { environment_id, owner_issue, allocation_id, workloads_removed: true };
 }
@@ -245,7 +242,11 @@ function exactArray(actual, expected) {
     actual.every((value, index) => value === expected[index]);
 }
 
-function allowedPodSpec(spec, expected) {
+function allowedPodSpec(spec, expected, topology) {
+  const mountsByDestination = {
+    '/scope/server-data': topology.subpaths.server_data,
+    '/scope/claude-home': topology.subpaths.claude_home,
+  };
   check(spec?.automountServiceAccountToken === false && spec.serviceAccountName === expected.service_account &&
     spec.restartPolicy === 'Never' && !spec.hostNetwork && !spec.hostPID && !spec.hostIPC && !spec.shareProcessNamespace &&
     empty(spec.initContainers) && empty(spec.ephemeralContainers) && spec.containers?.length === 1 &&
@@ -268,8 +269,8 @@ function allowedPodSpec(spec, expected) {
   check(NAME.test(volume.name ?? '') && Object.keys(volume).length === 2 &&
     volume.persistentVolumeClaim?.claimName === topology.claim && !volume.persistentVolumeClaim.readOnly &&
     Object.keys(volume.persistentVolumeClaim).every(field => ['claimName', 'readOnly'].includes(field)) &&
-    Array.isArray(mounts) && mounts.length === Object.keys(MOUNTS).length &&
-    Object.entries(MOUNTS).every(([destination, source]) => mounts.filter(mount =>
+    Array.isArray(mounts) && mounts.length === Object.keys(mountsByDestination).length &&
+    Object.entries(mountsByDestination).every(([destination, source]) => mounts.filter(mount =>
       mount?.mountPath === destination && mount.subPath === source && mount.name === volume.name &&
       !mount.readOnly && Object.keys(mount).every(field => MOUNT_FIELDS.has(field))).length === 1),
   'cleanup Job and Pod must mount only the two exact writable slot subPaths');
@@ -310,7 +311,7 @@ export function verifyIssueCleanupEgress(policies, pod) {
     'cleanup Pod does not have effective deny-all egress');
 }
 
-function jobSucceeded(job, expected) {
+function jobSucceeded(job, expected, topology) {
   check(NAME.test(expected.job_name ?? '') && UID.test(expected.job_uid ?? '') &&
     NAME.test(expected.service_account ?? '') && IMAGE.test(expected.image ?? '') &&
     Array.isArray(expected.command) && expected.command.length > 0 && Array.isArray(expected.args) &&
@@ -326,10 +327,10 @@ function jobSucceeded(job, expected) {
     job.status.conditions.some(condition => condition.type === 'Complete' && condition.status === 'True') &&
     !job.status.conditions.some(condition => ['Failed', 'FailureTarget'].includes(condition.type) &&
       condition.status === 'True'), 'cleanup Job did not complete for the exact allocation');
-  allowedPodSpec(job.spec.template.spec, expected);
+  allowedPodSpec(job.spec.template.spec, expected, topology);
 }
 
-function completedPod(pods, expected) {
+function completedPod(pods, expected, topology) {
   const found = pods.filter(pod => pod?.metadata?.namespace === topology.namespace &&
     (pod.metadata.ownerReferences ?? []).some(owner => owner.kind === 'Job' &&
       (owner.name === expected.job_name || owner.uid === expected.job_uid)));
@@ -341,7 +342,7 @@ function completedPod(pods, expected) {
     owners.length === 1 && owners[0].apiVersion === 'batch/v1' && owners[0].kind === 'Job' &&
     owners[0].name === expected.job_name && owners[0].uid === expected.job_uid && owners[0].controller === true &&
     pod.status?.phase === 'Succeeded', 'no unique successful cleanup Pod for the exact Job UID and allocation');
-  allowedPodSpec(pod.spec, expected);
+  allowedPodSpec(pod.spec, expected, topology);
   return pod;
 }
 
@@ -375,8 +376,9 @@ function terminatedReceipt(pod, expected) {
 
 export function verifyIssueEnvironmentCleanup(input) {
   const quiescence = verifyIssueEnvironmentQuiescence(input);
-  jobSucceeded(input.job, input.expected);
-  const pod = completedPod(input.pods, input.expected);
+  const topology = requireIssueEnvironmentTopology(quiescence.environment_id);
+  jobSucceeded(input.job, input.expected, topology);
+  const pod = completedPod(input.pods, input.expected, topology);
   verifyIssueCleanupEgress(input.networkPolicies, pod);
   return { ...quiescence, data_reset: true, ...terminatedReceipt(pod, input.expected) };
 }

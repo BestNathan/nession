@@ -12,6 +12,8 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 
+import { lookupIssueEnvironmentTopology } from './development-environment-topology.mjs';
+
 import {
   CORE_ROLES,
   ROLES,
@@ -26,6 +28,8 @@ import {
   validateRoleContract,
 } from './deployment-identity-policy.mjs';
 
+class MissingIssueDeployment extends Error {}
+
 // The live runner may observe an ordinary rolling Deployment before the new
 // pod is ready. The canonical observer still requires all three immutable
 // identities to match; only known readiness/mid-rollout states are retryable.
@@ -33,7 +37,8 @@ import {
 // mismatched registry digests, ambiguous authority or hostile inputs.
 export function deploymentReadinessRetryable(error) {
   const message = String(error instanceof Error ? error.message : error ?? '');
-  return /^(agent|server|ui|mcp) (deployment observed generation is stale|deployment is not Available|deployment has no available replica|deployment rollout has not converged to the desired template|deployment image does not match the trusted overlay tag|pod is not Running|pod container is not ready|pods disagree on the running imageID)$/.test(message) ||
+  return error instanceof MissingIssueDeployment ||
+    /^(agent|server|ui|mcp) (deployment observed generation is stale|deployment is not Available|deployment has no available replica|deployment rollout has not converged to the desired template|deployment image does not match the trusted overlay tag|pod is not Running|pod container is not ready|pods disagree on the running imageID)$/.test(message) ||
     /^missing running pod for (agent|server|ui|mcp) deployment$/.test(message) ||
     /^no ready pod reports the (agent|server|ui|mcp) deployment image$/.test(message) ||
     /^missing (agent|server|ui|mcp) deployment nession-(agent|server|ui|mcp)-(staging|staging-01)$/.test(message);
@@ -77,7 +82,8 @@ const WITHHELD_REJECTION_MESSAGE = 'unclassified deployment identity rejection';
 function safeRejectionMessage(error) {
   const message = String(error instanceof Error ? error.message : error ?? '');
   if (!SAFE_REJECTION_MESSAGE.test(message)) return null;
-  return SAFE_REJECTION_PREFIXES.some((pattern) => pattern.test(message)) ? message : null;
+  return error instanceof MissingIssueDeployment ||
+    SAFE_REJECTION_PREFIXES.some((pattern) => pattern.test(message)) ? message : null;
 }
 
 function rejectionClass(message, retryable) {
@@ -348,7 +354,15 @@ function workloadImage(container, overlay, roleName) {
 function deploymentFor(overlay, roleName, deployments, requireIssueProbes, verifyStorage) {
   const expectedName = overlay.expected_workloads[roleName];
   const matches = deployments.filter((deployment) => deployment?.metadata?.name === expectedName);
-  if (matches.length === 0) fail('missing ' + roleName + ' deployment ' + expectedName);
+  if (matches.length === 0) {
+    const message = 'missing ' + roleName + ' deployment ' + expectedName;
+    const topology = lookupIssueEnvironmentTopology(overlay.environment_id);
+    if (topology && overlay.core_overlay_path === topology.overlay_path && CORE_ROLES.includes(roleName) &&
+        expectedName === 'nession-' + roleName + topology.name_suffix) {
+      throw new MissingIssueDeployment(message);
+    }
+    fail(message);
+  }
   if (matches.length > 1) fail('duplicate ' + roleName + ' deployment ' + expectedName);
   const deployment = matches[0];
   if (deployment.metadata.namespace !== overlay.namespace) {

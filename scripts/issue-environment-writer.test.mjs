@@ -14,10 +14,13 @@ const original = {
 };
 const free = () => [{ environment_id: 'staging-01', state: 'free' }];
 
-test('an inactive or unknown environment cannot enter the trusted writer inventory', () => {
+test('only measured environments can enter the trusted writer inventory', () => {
   assert.doesNotThrow(() => assertIssueEnvironmentPool({ schema_version: 1, slots: free() }));
-  assert.throws(() => assertIssueEnvironmentPool({ schema_version: 1, slots: [
+  assert.doesNotThrow(() => assertIssueEnvironmentPool({ schema_version: 1, slots: [
     ...free(), { environment_id: 'staging-02', state: 'free' },
+  ] }));
+  assert.throws(() => assertIssueEnvironmentPool({ schema_version: 1, slots: [
+    ...free(), { environment_id: 'staging-03', state: 'free' },
   ] }), /no approved Issue topology/);
 });
 

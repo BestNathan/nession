@@ -163,6 +163,13 @@ test('cleanup manifests are stable, constrained to the current releasing allocat
   assert.deepEqual(container.volumeMounts.map(mount => mount.subPath).sort(), Object.values(subpaths).sort());
   assert.match(container.image, /@sha256:[a-f0-9]{64}$/);
   execFileSync('sh', ['-n'], { input: container.args[0] });
+  const timed = renderIssueEnvironmentCleanupJob({ ...input, cleanup_deadline: 1796730240 });
+  const command = timed.spec.template.spec.containers[0].args[0];
+  assert.match(command, /remaining_seconds=\$\(\( 1796730240 - \$\(date -u \+%s\)/);
+  assert.match(command, /test "\$remaining_seconds" -gt 0\ntimeout --kill-after=1s "\$\{remaining_seconds\}s" find/);
+  assert.equal((command.match(/timeout --kill-after=1s/g) ?? []).length, 2);
+  execFileSync('sh', ['-n'], { input: command });
+  assert.throws(() => renderIssueEnvironmentCleanupJob({ ...input, cleanup_deadline: 'injected' }), /valid platform observation deadline/);
   const retry = renderIssueEnvironmentCleanupJob({ ...input, cleanup_attempt_id: 76124 });
   assert.notEqual(retry.metadata.name, job.metadata.name);
   assert.deepEqual(retry.metadata.annotations, job.metadata.annotations);

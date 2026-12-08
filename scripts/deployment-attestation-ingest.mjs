@@ -7,15 +7,16 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 
-import { validateAttestation } from './deployment-identity-policy.mjs';
+import {
+  isDeploymentIdentityEnvironment, isIssueOnlyDeploymentIdentityEnvironment, validateAttestation,
+} from './deployment-identity-policy.mjs';
 import { validateRunIndex } from './run-record-index-contract.mjs';
 
 export const REPOSITORY = 'BestNathan/nession';
 export const WORKFLOW_NAME = 'Deploy / Identity';
 export const WORKFLOW_PATH = '.github/workflows/deploy-identity.yml';
 export const ARTIFACT_PREFIX = 'nession-deployment-attestation-';
-const IDENTITY_RUN_NAME = /^Deploy \/ Identity \((staging|staging-01)\)$/;
-const IDENTITY_ENVIRONMENTS = Object.freeze(['staging', 'staging-01']);
+const IDENTITY_RUN_NAME = /^Deploy \/ Identity \(([a-z][a-z0-9-]{0,62})\)$/;
 const SHA = /^[0-9a-f]{40}$/;
 const HEX64 = /^[0-9a-f]{64}$/;
 const ENVIRONMENT = /^[a-z][a-z0-9-]{0,62}$/;
@@ -29,7 +30,7 @@ export function identityRunEnvironment(runName) {
   const name = String(runName ?? '');
   if (name === WORKFLOW_NAME) return null;
   const match = IDENTITY_RUN_NAME.exec(name);
-  if (!match || !IDENTITY_ENVIRONMENTS.includes(match[1])) {
+  if (!match || !isDeploymentIdentityEnvironment(match[1])) {
     fail('unexpected deployment identity workflow name: ' + name);
   }
   return match[1];
@@ -37,7 +38,7 @@ export function identityRunEnvironment(runName) {
 
 export function isIdentityWorkflowRunName(runName) {
   const name = String(runName ?? '');
-  return name === WORKFLOW_NAME || IDENTITY_RUN_NAME.test(name);
+  return name === WORKFLOW_NAME || isDeploymentIdentityEnvironment(IDENTITY_RUN_NAME.exec(name)?.[1]);
 }
 
 function fail(message) {
@@ -93,6 +94,11 @@ export function sourceRunIdentity(event, repository = REPOSITORY) {
   if (!['workflow_dispatch', 'workflow_run'].includes(eventName)) {
     throw new Error('deployment identity requires a trusted manual or native release source');
   }
+  if (isIssueOnlyDeploymentIdentityEnvironment(runEnvironment) &&
+      (eventName !== 'workflow_dispatch' || run.run_attempt !== 1 ||
+        run.actor?.id !== 41898282 || run.triggering_actor?.id !== 41898282)) {
+    fail('Issue-only Identity source must be the first protected bot dispatch');
+  }
   return {
     repository,
     run_id: positiveInt(run.id, 'workflow_run.id'),
@@ -119,12 +125,20 @@ export function assertArtifactBoundReceipt(receipt, artifactName, source = null)
     throw new Error('artifact environment disagrees with the attestation receipt');
   }
   if (source !== null) {
-    const verified = validateVerifiedSource(source);
-    if (verified.run_environment && verified.run_environment !== item.environment_id) {
-      throw new Error('source run-name environment disagrees with the attestation receipt');
-    }
+    assertSourceEnvironment(item, validateVerifiedSource(source));
   }
   return item;
+}
+
+function assertSourceEnvironment(item, source) {
+  if (source.run_environment && source.run_environment !== item.environment_id) {
+    fail('source run-name environment disagrees with the attestation receipt');
+  }
+  if (isIssueOnlyDeploymentIdentityEnvironment(item.environment_id) &&
+      (!item.issue_deployment || source.run_environment !== item.environment_id ||
+        source.event !== 'workflow_dispatch' || source.run_attempt !== 1)) {
+    fail('Issue-only Identity requires allocation evidence from the exact named source run');
+  }
 }
 
 function validateVerifiedSource(source, repository = REPOSITORY) {
@@ -138,7 +152,7 @@ function validateVerifiedSource(source, repository = REPOSITORY) {
   if (branch !== 'main') fail('verified source branch must be main');
   let runEnvironment = null;
   if (source.run_environment !== undefined && source.run_environment !== null) {
-    if (!IDENTITY_ENVIRONMENTS.includes(source.run_environment)) {
+    if (!isDeploymentIdentityEnvironment(source.run_environment)) {
       fail('verified source run environment is invalid');
     }
     runEnvironment = source.run_environment;
@@ -209,9 +223,7 @@ export function indexPath(item, source) {
 export function enrichReceipt(receipt, { source, workflowUrl, recordPath: durablePath }) {
   const item = validateAttestation(receipt);
   const verified = validateVerifiedSource(source);
-  if (verified.run_environment && verified.run_environment !== item.environment_id) {
-    fail('source run-name environment disagrees with the attestation receipt');
-  }
+  assertSourceEnvironment(item, verified);
   const path = singleLine(durablePath, 'record path');
   if (path !== recordPath(item, verified)) fail('record path differs from the canonical path');
   return {
@@ -231,6 +243,7 @@ export function validateStoredRecord(record) {
   const provenance = record?.provenance;
   if (!provenance || typeof provenance !== 'object') fail('stored record provenance is missing');
   const source = validateVerifiedSource(provenance.verified_source);
+  assertSourceEnvironment(item, source);
   singleLine(provenance.workflow_url, 'workflow_url');
   const path = singleLine(provenance.record_path, 'record path');
   if (path !== recordPath(item, source)) fail('stored record path differs from the canonical path');
@@ -578,6 +591,11 @@ function readJson(path, label) {
 function main() {
   const command = process.argv[2];
   if (command === 'self-test') return selfTest();
+  if (command === 'verify-source') {
+    const verified = sourceRunIdentity(readJson(process.argv[3], 'event'));
+    process.stdout.write(JSON.stringify(verified) + '\n');
+    return;
+  }
   if (command === 'validate') {
     const record = validateStoredRecord(readJson(process.argv[3], 'record'));
     process.stdout.write(JSON.stringify(record) + '\n');
@@ -612,7 +630,7 @@ function main() {
     process.stdout.write(indexPath(validateStoredRecord(record).item, validateStoredRecord(record).source) + '\n');
     return;
   }
-  fail('usage: node scripts/deployment-attestation-ingest.mjs <self-test|validate FILE|attest RECEIPT ARTIFACT EVENT|enrich RECEIPT ARTIFACT OUT WORKFLOW_URL RECORD_PATH EVENT|index RECORD OUTPUT>');
+  fail('usage: node scripts/deployment-attestation-ingest.mjs <self-test|verify-source EVENT|validate FILE|attest RECEIPT ARTIFACT EVENT|enrich RECEIPT ARTIFACT OUT WORKFLOW_URL RECORD_PATH EVENT|index RECORD OUTPUT>');
 }
 
 if (import.meta.url === 'file://' + process.argv[1]) {

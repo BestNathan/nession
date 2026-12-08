@@ -3,6 +3,8 @@ import test from 'node:test';
 
 import { SHARED_RWX_STAGING_01 as slot } from './development-environment-topology.mjs';
 import { readIssueEnvironmentReleaseObservations } from './issue-environment-release-observe.mjs';
+import { buildIssueEnvironmentPlatformReceiptInput } from './issue-environment-platform-receipt.mjs';
+import { verifyIssueEnvironmentQuiescence } from './issue-environment-cleanup-observe.mjs';
 
 const allocationId = '3236778c-21ba-4e72-80b1-1978f7fa0a74';
 const slotCredential = 'n-auth-' + allocationId.replaceAll('-', '') + slot.name_suffix;
@@ -155,4 +157,54 @@ test('rejects stale native overlap, a partial native list, a replaced volume and
   unrelated.expected.job_name = 'other-staging-workload';
   await assert.rejects(readIssueEnvironmentReleaseObservations(unrelated.expected, { kubectl: unrelated.kubectl, readPlatformScope: unrelated.platform }), /Job selector/);
   assert.deepEqual(unrelated.calls, []);
+});
+
+test('real adapter shape preserves a consistent sanitized NFS identity through the quiescence verifier', async () => {
+  const f = fixture();
+  const host = 'private-nas.example.test';
+  Object.assign(f.claim, {
+    spec: { accessModes: ['ReadWriteMany'], volumeName: slot.volume_name },
+    status: { phase: 'Bound', accessModes: ['ReadWriteMany'] },
+  });
+  Object.assign(f.volume, {
+    spec: {
+      accessModes: ['ReadWriteMany'], persistentVolumeReclaimPolicy: 'Retain',
+      claimRef: { name: slot.claim, namespace: slot.namespace, uid: slot.claim_uid },
+      nfs: { server: host, path: '/mnt/share/k8s' },
+    },
+    status: { phase: 'Bound' },
+  });
+  const local = f.localPod;
+  local.spec = { volumes: [], containers: [{ name: 'fixture' }] };
+  local.status = { phase: 'Running' };
+  f.changeObject(([, resource, name]) => resource === 'deployments.apps' ? {
+    ...object('Deployment', name, slot.namespace),
+    metadata: { ...object('Deployment', name, slot.namespace).metadata, generation: 1 },
+    spec: {
+      replicas: 0, selector: { matchLabels: { env: slot.env_label } },
+      template: { metadata: { labels: { env: slot.env_label } } },
+    },
+    status: { observedGeneration: 1 },
+  } : undefined);
+  const policy = { ...object('NetworkPolicy', 'no-egress', slot.namespace), spec: {
+    podSelector: { matchLabels: { env: slot.env_label } }, policyTypes: ['Egress'],
+  } };
+  const readPlatformScope = async fence => {
+    const proof = JSON.parse(buildIssueEnvironmentPlatformReceiptInput({
+      fence, observed_at: new Date().toISOString(),
+      coverage: { nfs_aliases: true, volume_bindings: true, pod_consumers: true, namespace_network_policies: true },
+      pods: [local], claims: [f.claim], volumes: [f.volume], networkPolicies: [policy], nfs_server_aliases: [host],
+    }));
+    return { source: { run_id: 12 }, jobs: {}, scope: { ...fence, complete: true, observed_at: proof.observed_at, ...proof.scope } };
+  };
+  const read = () => readIssueEnvironmentReleaseObservations(checkpoint, { kubectl: f.kubectl, readPlatformScope });
+  const observed = await read();
+  assert.notEqual(observed.volume.spec.nfs.server, host);
+  assert.equal(observed.volume.spec.nfs.server, observed.volumes[0].spec.nfs.server);
+  assert.equal(verifyIssueEnvironmentQuiescence(observed).workloads_removed, true);
+
+  local.spec.volumes.push({ name: 'alias', nfs: { server: host, path: '/mnt/share/k8s' } });
+  local.spec.containers[0].volumeMounts = [{ name: 'alias', mountPath: '/alias', subPath: slot.subpaths.server_data }];
+  const overlap = await read();
+  assert.throws(() => verifyIssueEnvironmentQuiescence(overlap), /overlapping slot storage mount/);
 });

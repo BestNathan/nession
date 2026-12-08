@@ -10,11 +10,13 @@ import { performance } from 'node:perf_hooks';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 import { attestFromObservations } from './deployment-identity-collect.mjs';
+import { requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
 import {
   issueDeploymentEvidence, issueDeploymentOwnership, verifyIssueStorageClaim, verifyIssueWorkloadCredential,
   verifyIssueWorkloadStorage,
 } from './issue-environment-contract.mjs';
 import {
+  isDeploymentIdentityEnvironment, isIssueOnlyDeploymentIdentityEnvironment,
   requiredRolesForEnvironment, validateAttestation, validateRemoteStagingObservation,
 } from './deployment-identity-policy.mjs';
 
@@ -92,26 +94,28 @@ export async function collectRemoteStaging({
   monotonic = () => performance.now(),
 }) {
   const initial = validateAttestation(attestation);
-  if (!['staging', 'staging-01'].includes(initial.environment_id) ||
+  if (!isDeploymentIdentityEnvironment(initial.environment_id) ||
       initial.remote_observation || !process.env.KUBECONFIG) {
     fail('remote-staging requires a fresh attested Staging identity and CI kubeconfig');
   }
   const ownership = issueBinding && issueDeploymentOwnership(issueBinding.pool, initial);
-  if (issueBinding && (!ownership || ownership.issue_number !== issueBinding.issue_number ||
-      ownership.allocation_id !== issueBinding.allocation_id || ownership.request_id !== issueBinding.request_id)) {
+  if ((isIssueOnlyDeploymentIdentityEnvironment(initial.environment_id) && !ownership) ||
+      (issueBinding && (!ownership || ownership.issue_number !== issueBinding.issue_number ||
+      ownership.allocation_id !== issueBinding.allocation_id || ownership.request_id !== issueBinding.request_id))) {
     fail('Issue deployment probes require the exact allocated comment intent at the pinned GitOps revision');
   }
+  const topology = ownership && requireIssueEnvironmentTopology(initial.environment_id);
   const began = monotonic();
   const samples = [];
   const verifyStorage = ownership && ((spec, container, role) => {
-    verifyIssueWorkloadStorage(spec, container, role);
-    verifyIssueWorkloadCredential(container, role, ownership.allocation_id);
+    verifyIssueWorkloadStorage(spec, container, role, topology);
+    verifyIssueWorkloadCredential(container, role, ownership.allocation_id, topology);
   });
   for (let index = 0; index < 2; index++) {
     if (index) await wait(600);
     const deployments = await read(initial.namespace, 'deployments');
     const pods = await read(initial.namespace, 'pods');
-    if (ownership) verifyIssueStorageClaim(await read(initial.namespace, 'persistentvolumeclaims'));
+    if (ownership) verifyIssueStorageClaim(await read(initial.namespace, 'persistentvolumeclaims'), topology);
     const timestamp = clock();
     const live = attestFromObservations({
       overlayPath, overlayText, supplementalOverlays, gitopsRevision, provenance,

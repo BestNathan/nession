@@ -107,21 +107,12 @@ jobs:
               continue
             fi
             run="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}")"
-            jq -e --arg repo "${GITHUB_REPOSITORY}" --arg attempt "${run_attempt}" '
-              .repository.full_name == $repo and
-              .head_repository.full_name == $repo and
-              (.name == "Deploy / Identity" or
-               .name == "Deploy / Identity (staging)" or
-               .name == "Deploy / Identity (staging-01)") and
-              (.path | split("@")[0]) == ".github/workflows/deploy-identity.yml" and
-              (.event == "workflow_dispatch" or .event == "workflow_run") and
-              .head_branch == "main" and
-              .status == "completed" and
-              .conclusion == "success" and
-              (.run_attempt | tostring) == $attempt
-            ' <<< "${run}" >/dev/null || {
-              echo "::error::listed source run is not a trusted completed Deploy / Identity run"; exit 1; }
             jq -n --argjson run "${run}" '{workflow_run: $run}' > "$RUNNER_TEMP/source-event.json"
+            verified="$(node trusted/scripts/deployment-attestation-ingest.mjs verify-source "$RUNNER_TEMP/source-event.json")"
+            jq -e --arg id "$run_id" --arg attempt "$run_attempt" '
+              (.run_id | tostring) == $id and (.run_attempt | tostring) == $attempt
+            ' <<< "$verified" >/dev/null || {
+              echo "::error::listed source run changed before ingestion"; exit 1; }
             resolve "${run_id}" "${run_attempt}" "${run_url}"
             break
           done

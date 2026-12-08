@@ -4,7 +4,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { getTarget } from './ci/seal-gitops-secret.mjs';
-import { SHARED_RWX_STAGING_01 as topology } from './development-environment-topology.mjs';
+import { requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
 import { CLEANUP_FENCE, verifyIssueCleanupEgress } from './issue-environment-cleanup-observe.mjs';
 import { ISSUE_ALLOCATION_ID, issueSlotCredentialBaseName } from './issue-environment-contract.mjs';
 import { validatePool } from './issue-environment-lifecycle.mjs';
@@ -18,7 +18,7 @@ const SERVICE_ACCOUNT = 'nession-slot';
 const CONTAINER = 'credential-proof';
 const MOUNT = '/run/issue-credential';
 const POLICY_LABEL = 'nession.dev/credential-proof';
-const PROOF_LABELS = { env: topology.env_label, [POLICY_LABEL]: topology.environment_id };
+const proofLabels = topology => ({ env: topology.env_label, [POLICY_LABEL]: topology.environment_id });
 const CONTROLLER_UID = 'batch.kubernetes.io/controller-uid';
 const FENCE = {
   ...CLEANUP_FENCE,
@@ -38,7 +38,8 @@ function requireProof(condition, message) {
 
 function releaseTransition(input) {
   const { expected, pool, gitops_revision, cleanup } = input;
-  requireProof(expected?.environment_id === topology.environment_id && positive(expected.owner_issue) &&
+  const topology = requireIssueEnvironmentTopology(expected?.environment_id);
+  requireProof(positive(expected.owner_issue) &&
     ISSUE_ALLOCATION_ID.test(expected.allocation_id ?? '') && SHA.test(expected.release_revision ?? '') &&
     gitops_revision === expected.release_revision && pool?.schema_version === 1 &&
     Array.isArray(pool.slots), 'require the exact pinned GitOps release and allocation');
@@ -55,6 +56,7 @@ function releaseTransition(input) {
     cleanup.job_uid !== cleanup.pod_uid, 'require authenticated cleanup for this exact release before credential verification');
   const facts = { ...scope, cleanup_job_uid: cleanup.job_uid, cleanup_pod_uid: cleanup.pod_uid };
   return {
+    topology,
     digest: slot.revocation_digest,
     facts: {
       ...facts,
@@ -78,6 +80,7 @@ function plan(input) {
     transition.facts.release_revision,
     input.credential_attempt_id,
   ])).slice('sha256:'.length);
+  const { topology } = transition;
   const target = getTarget(topology.environment_id, 'NESSION_ISSUE_SLOT_AUTH');
   return {
     ...transition,
@@ -127,7 +130,7 @@ function commandFor(secretKey) {
 function desiredPod(context, rendered) {
   return {
     restartPolicy: 'Never',
-    serviceAccountName: SERVICE_ACCOUNT + (rendered ? topology.name_suffix : ''),
+    serviceAccountName: SERVICE_ACCOUNT + (rendered ? context.topology.name_suffix : ''),
     automountServiceAccountToken: false,
     enableServiceLinks: false,
     nodeSelector: { 'kubernetes.io/arch': 'amd64', 'kubernetes.io/os': 'linux' },
@@ -158,8 +161,8 @@ function desiredPod(context, rendered) {
   };
 }
 
-function verifyNetwork(policies, labels) {
-  requireProof(Object.entries(PROOF_LABELS).every(([key, value]) => labels?.[key] === value) &&
+function verifyNetwork(policies, labels, topology) {
+  requireProof(Object.entries(proofLabels(topology)).every(([key, value]) => labels?.[key] === value) &&
     labels?.['nession.dev/slot-workload'] === undefined,
   'Job and Pod require the registered credential selector without the workload label');
   const pod = { metadata: { namespace: topology.namespace, labels } };
@@ -182,8 +185,9 @@ export function renderIssueEnvironmentCredentialProofJob(input) {
   const context = plan(input);
   const annotations = Object.fromEntries(Object.entries(FENCE)
     .map(([field, key]) => [key, String(context.facts[field])]));
-  const labels = { ...PROOF_LABELS };
-  verifyNetwork(input.networkPolicies, labels);
+  const { topology } = context;
+  const labels = proofLabels(topology);
+  verifyNetwork(input.networkPolicies, labels, topology);
   return {
     apiVersion: 'batch/v1', kind: 'Job', metadata: { name: context.name, namespace: topology.namespace, annotations },
     spec: {
@@ -237,6 +241,7 @@ function matchFence(metadata, context) {
 
 function assertManifest(input, context, native = false) {
   const job = input.job;
+  const { topology } = context;
   const namespace = topology.namespace;
   const name = context.name + topology.name_suffix;
   requireProof(job?.apiVersion === 'batch/v1' && job.kind === 'Job' &&
@@ -249,7 +254,7 @@ function assertManifest(input, context, native = false) {
   'Job is not the exact bounded credential proof attempt');
   requireProof(isDeepStrictEqual(normalPod(template.spec, false), desiredPod(context, true)),
     'Job template does not match the exact credential proof Pod spec');
-  verifyNetwork(input.networkPolicies, template.metadata.labels);
+  verifyNetwork(input.networkPolicies, template.metadata.labels, topology);
   return name;
 }
 
@@ -259,6 +264,7 @@ export function verifyIssueEnvironmentCredentialProofManifest(input) {
 
 function successfulPod(input, context, jobName) {
   const { job, pods, expected } = input;
+  const { topology } = context;
   const jobUid = expected.job_uid;
   requireProof(UID.test(jobUid ?? '') && job.metadata.uid === jobUid &&
     isDeepStrictEqual(job.spec.selector, { matchLabels: { [CONTROLLER_UID]: jobUid } }) &&
@@ -286,7 +292,7 @@ function successfulPod(input, context, jobName) {
   'no unique successful Pod matches the exact Job and current credential proof fence');
   requireProof(NODE.test(pod.spec?.nodeName ?? '') && isDeepStrictEqual(normalPod(pod.spec, true), desiredPod(context, true)),
     'live Pod does not match the exact credential proof Pod spec');
-  verifyNetwork(input.networkPolicies, meta.labels);
+  verifyNetwork(input.networkPolicies, meta.labels, topology);
   return pod;
 }
 

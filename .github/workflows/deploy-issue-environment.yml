@@ -1,12 +1,12 @@
 name: Deploy / Issue Environment
 run-name: >-
-  ${{ inputs.source_comment_id && format('Comment Issue Environment #{0} comment:{1}', inputs.issue_number, inputs.source_comment_id) || inputs.source_publisher && format('Publisher Issue Environment #{0}', inputs.issue_number) || 'Reconcile Issue Environments' }}
+  ${{ inputs.source_comment_id && format('Comment Issue Environment #{0} comment:{1}', inputs.issue_number, inputs.source_comment_id) || inputs.source_publisher && format('Publisher Issue Environment #{0}', inputs.issue_number) || inputs.action == 'release-proof' && 'Verify Issue Environment Release' || 'Reconcile Issue Environments' }}
 
 on:
   workflow_dispatch:
     inputs:
       action:
-        description: Verified comment action or owner reconciliation
+        description: Verified comment action, owner reconciliation, or owner release proof
         required: true
         type: string
       issue_number:
@@ -29,6 +29,9 @@ on:
         type: string
       pull_request_head:
         description: Exact current PR HEAD for read-only admission evaluation
+        type: string
+      platform_receipt:
+        description: Compact bounded release receipt from the authorized platform operator
         type: string
   issues:
     types: [closed]
@@ -53,6 +56,7 @@ jobs:
     if: >-
       github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' &&
       vars.NESSION_ISSUE_ENVIRONMENT_POOL == 'enabled' && vars.NESSION_SNAPSHOT_ISOLATED_LANE == 'staging-01' &&
+      inputs.platform_receipt == '' &&
       (github.event_name == 'issues' || github.event_name == 'schedule' ||
        (github.actor_id == '26139217' && github.triggering_actor == 'BestNathan' &&
         inputs.action == 'reconcile' && inputs.issue_number == '' && inputs.source_comment_id == '' &&
@@ -154,6 +158,68 @@ jobs:
           set -euo pipefail
           bash scripts/gitops-commit.sh --issue-environment release-step "$RUNNER_TEMP/release-transaction.json"
           jq -r '.result' "$RUNNER_TEMP/release-transaction.json" >> "$GITHUB_STEP_SUMMARY"
+
+  release-proof:
+    if: >-
+      github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && github.actor_id == '26139217' &&
+      github.triggering_actor == 'BestNathan' && github.run_attempt == 1 &&
+      vars.NESSION_ISSUE_ENVIRONMENT_POOL == 'enabled' && vars.NESSION_SNAPSHOT_ISOLATED_LANE == 'staging-01' &&
+      inputs.action == 'release-proof' && inputs.platform_receipt != '' &&
+      inputs.issue_number == '' && inputs.source_comment_id == '' && inputs.source_publisher == '' &&
+      inputs.source_sha == '' && inputs.allocation_id == '' && inputs.pull_request == '' && inputs.pull_request_head == ''
+    runs-on: ubuntu-24.04
+    environment:
+      name: nession-staging-identity
+    timeout-minutes: 5
+    concurrency:
+      group: gitops-writer
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install the existing API-only tunnel client
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/gost.tgz" https://github.com/go-gost/gost/releases/download/v3.0.0/gost_3.0.0_linux_amd64.tar.gz
+          tar -xzf "$RUNNER_TEMP/gost.tgz" -C "$RUNNER_TEMP" gost
+          chmod +x "$RUNNER_TEMP/gost"
+          command -v kubectl >/dev/null
+          kustomize version
+      - name: Establish the read-only Kubernetes observer tunnel
+        env:
+          GOST_RELAY_URL: ${{ secrets.GOST_RELAY_URL }}
+        run: bash scripts/ci/deploy-identity-tunnel.sh start
+      - name: Verify the operator receipt and advance only its releasing allocation
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          KUBE_CONFIG_CI: ${{ secrets.KUBE_CONFIG_CI }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "${KUBE_CONFIG_CI:-}"
+          export KUBECONFIG="$RUNNER_TEMP/nession-ci-kubeconfig"
+          if [[ "$KUBE_CONFIG_CI" == *'apiVersion:'* ]]; then
+            printf '%s\n' "$KUBE_CONFIG_CI" > "$KUBECONFIG"
+          else
+            printf '%s' "$KUBE_CONFIG_CI" | base64 -d > "$KUBECONFIG"
+          fi
+          unset KUBE_CONFIG_CI
+          bash scripts/gitops-commit.sh --issue-environment release-proof "$RUNNER_TEMP/release-transaction.json"
+          jq -r '.result' "$RUNNER_TEMP/release-transaction.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove only job-owned tunnel and kubeconfig
+        if: always()
+        run: bash scripts/ci/deploy-identity-tunnel.sh cleanup
 
   snapshot:
     needs: request

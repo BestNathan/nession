@@ -1,5 +1,5 @@
 // Shared Issue-slot identity and the optional Deploy / Identity receipt extension.
-import { SHARED_RWX_STAGING_01 } from './development-environment-topology.mjs';
+import { SHARED_RWX_STAGING_01, lookupIssueEnvironmentTopology } from './development-environment-topology.mjs';
 
 export const ISSUE_ENVIRONMENT_ID = /^staging-(?:0[1-9]|10)$/;
 export const ISSUE_ALLOCATION_ID = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
@@ -69,8 +69,8 @@ export function verifyIssueWorkloadStorage(spec, container, role, topology = SHA
 }
 
 export function isIssueDeploymentTopology(item) {
-  const topology = SHARED_RWX_STAGING_01;
-  return item?.environment_id === topology.environment_id &&
+  const topology = lookupIssueEnvironmentTopology(item?.environment_id);
+  return Boolean(topology) &&
     item.schema_version === 2 && item.namespace === topology.namespace &&
     item.role_contract?.overlays?.[0] === topology.overlay_path &&
     item.build?.kind === 'nession_snapshot_build_source';
@@ -92,7 +92,7 @@ export function issueDeploymentOwnership(pool, item) {
   const owners = new Set();
   const allocations = new Set();
   for (const slot of pool.slots) {
-    check(typeof slot?.environment_id === 'string' && ISSUE_ENVIRONMENT_ID.test(slot.environment_id) &&
+    check(lookupIssueEnvironmentTopology(slot?.environment_id) &&
       !environments.has(slot.environment_id), 'invalid Issue deployment pool inventory');
     environments.add(slot.environment_id);
     if (slot.state === 'free') {

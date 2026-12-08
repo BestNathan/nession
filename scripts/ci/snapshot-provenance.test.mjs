@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import {
-  attestDeployment, declaredImage, parseEnvironmentContract, requiredRolesForEnvironment,
+  attestDeployment, declaredImage, deploymentIdentityRoute, issueEnvironmentOverlayPath,
+  parseEnvironmentContract, requiredRolesForEnvironment,
   snapshotEnvironmentOverlayPath, snapshotOverlayReference, validateAttestation,
 } from '../deployment-identity-policy.mjs';
 import assert from 'node:assert/strict';
@@ -69,7 +70,7 @@ test('reusing or deploying a snapshot authenticates its workflow, attempt and ar
 test('snapshots admit only registered non-production environment role sets', () => {
   assert.deepEqual(requiredRolesForEnvironment('staging-01'), ['agent', 'server', 'ui']);
   assert.deepEqual(requiredRolesForEnvironment('staging'), ['agent', 'server', 'ui', 'mcp']);
-  for (const env of ['production', '../staging', 'staging-02', 'staging\n']) {
+  for (const env of ['production', '../staging', 'staging-99', 'constructor', 'staging\n']) {
     assert.throws(() => requiredRolesForEnvironment(env));
   }
 });
@@ -94,6 +95,13 @@ test('publication receipt and OCI index authenticate the exact digest bytes', ()
 
 const sharedRoute = 'environments/staging-01/shared-rwx/kustomization.yaml';
 const historicalRoute = 'environments/staging-01/isolated/kustomization.yaml';
+const issueDispatch = {
+  ENVIRONMENT: 'staging-01', EXPECTED_GITOPS: policy, SNAPSHOT_ISOLATED_LANE: 'staging-01',
+  NESSION_ISSUE_ENVIRONMENT_POOL: 'enabled', ISSUE_NUMBER: '5028', SOURCE_COMMENT_ID: '90',
+  ALLOCATION_ID: '12345678-1234-4abc-8234-123456789abc', GITHUB_EVENT_NAME: 'workflow_dispatch',
+  GITHUB_RUN_ATTEMPT: '1', GITHUB_ACTOR_ID: '41898282', GITHUB_ACTOR: 'github-actions[bot]',
+  GITHUB_TRIGGERING_ACTOR: 'github-actions[bot]',
+};
 
 function snapshotOverlayText({ namespace, suffix, env }) {
   const core = ['agent', 'server', 'ui'];
@@ -124,6 +132,101 @@ test('staging-01 snapshots route only to the approved shared RWX overlay', () =>
     assert.throws(() => parseEnvironmentContract({ coreOverlayPath: sharedRoute,
       coreOverlayText: snapshotOverlayText(wrong) }), /registered namespace, workload suffix and environment label/);
   }
+});
+
+test('Issue Identity selects a dedicated route only for a pinned protected dispatch', () => {
+  assert.equal(issueEnvironmentOverlayPath('staging-01'), sharedRoute);
+  assert.deepEqual(deploymentIdentityRoute(issueDispatch), { mode: 'issue', overlay_path: sharedRoute });
+  assert.deepEqual(deploymentIdentityRoute({ ...issueDispatch, SOURCE_COMMENT_ID: '',
+    ISSUE_ENV_PUBLISHER: '90:5127' }), { mode: 'issue', overlay_path: sharedRoute });
+  for (const bad of [
+    { NESSION_ISSUE_ENVIRONMENT_POOL: '' }, { ENVIRONMENT: 'staging' }, { ENVIRONMENT: 'staging-99' },
+    { GITHUB_EVENT_NAME: 'workflow_run' }, { GITHUB_ACTOR_ID: '1' }, { GITHUB_RUN_ATTEMPT: '2' },
+    { GITHUB_TRIGGERING_ACTOR: 'BestNathan' }, { EXPECTED_GITOPS: '' }, { EXPECTED_GITOPS: policy.slice(1) },
+    { SNAPSHOT_ISOLATED_LANE: '' }, { SOURCE_COMMENT_ID: '' }, { ISSUE_ENV_PUBLISHER: '90:5127' },
+    { ISSUE_NUMBER: '0' }, { ALLOCATION_ID: issueDispatch.ALLOCATION_ID.replace('-4abc-', '-5abc-') },
+  ]) assert.throws(() => deploymentIdentityRoute({ ...issueDispatch, ...bad }));
+  assert.throws(() => issueEnvironmentOverlayPath('staging'));
+  assert.throws(() => issueEnvironmentOverlayPath('staging-99'));
+  assert.throws(() => deploymentIdentityRoute({ ENVIRONMENT: 'staging-02', EXPECTED_GITOPS: policy,
+    SNAPSHOT_ISOLATED_LANE: 'staging-01', GITHUB_TRIGGERING_ACTOR: 'BestNathan' }));
+  assert.deepEqual(deploymentIdentityRoute({ ENVIRONMENT: 'staging-01', EXPECTED_GITOPS: policy,
+    SNAPSHOT_ISOLATED_LANE: 'staging-01', GITHUB_TRIGGERING_ACTOR: 'BestNathan' }),
+  { mode: 'manual-snapshot', overlay_path: sharedRoute });
+  assert.deepEqual(deploymentIdentityRoute({ ENVIRONMENT: 'staging' }),
+    { mode: 'legacy', overlay_path: 'environments/staging/nession/kustomization.yaml' });
+});
+
+test('an additional registered Issue slot uses only its own topology and native Run source', () => {
+  const topology = {
+    environment_id: 'staging-02', namespace: 'nession', name_suffix: '-staging-02-isolated',
+    env_label: 'staging-02-isolated', overlay_path: 'environments/staging-02/shared-rwx/kustomization.yaml',
+  };
+  const text = snapshotOverlayText({ namespace: topology.namespace, suffix: topology.name_suffix, env: topology.env_label });
+  const registry = new URL('../development-environment-topology.mjs', import.meta.url).href;
+  const original = JSON.stringify(registry + '?native');
+  // The extra topology exists only inside this child test process. The
+  // production registry must wait for real, approved storage measurements.
+  const fixture = `
+    import * as native from ${original};
+    export * from ${original};
+    const additional = ${JSON.stringify(topology)};
+    export function lookupIssueEnvironmentTopology(id) {
+      return id === additional.environment_id ? additional : native.lookupIssueEnvironmentTopology(id);
+    }
+    export function requireIssueEnvironmentTopology(id) {
+      return id === additional.environment_id ? additional : native.requireIssueEnvironmentTopology(id);
+    }
+  `;
+  const sourceRun = {
+    ...run, actor: { id: 41898282 }, triggering_actor: { id: 41898282 }, run_attempt: 1,
+    path: '.github/workflows/deploy-identity.yml', name: 'Deploy / Identity (staging-02)',
+  };
+  const child = spawnSync(process.execPath, ['--input-type=module'], { encoding: 'utf8', input: `
+    import assert from 'node:assert/strict';
+    import { registerHooks } from 'node:module';
+    registerHooks({ resolve(specifier, context, nextResolve) {
+      const result = nextResolve(specifier, context);
+      if (result.url !== ${JSON.stringify(registry)}) return result;
+      return { url: 'data:text/javascript,' + encodeURIComponent(${JSON.stringify(fixture)}), shortCircuit: true };
+    } });
+    const policy = await import(${JSON.stringify(new URL('../deployment-identity-policy.mjs', import.meta.url).href)});
+    const ingester = await import(${JSON.stringify(new URL('../deployment-attestation-ingest.mjs', import.meta.url).href)});
+    const collector = await import(${JSON.stringify(new URL('../deployment-identity-collect.mjs', import.meta.url).href)});
+    const dispatch = ${JSON.stringify({ ...issueDispatch, ENVIRONMENT: topology.environment_id })};
+    const path = ${JSON.stringify(topology.overlay_path)};
+    const text = ${JSON.stringify(text)};
+    assert.deepEqual(policy.deploymentIdentityRoute(dispatch), { mode: 'issue', overlay_path: path });
+    assert.equal(policy.issueEnvironmentOverlayPath('staging-02'), path);
+    assert.deepEqual(policy.requiredRolesForEnvironment('staging-02'), ['agent', 'server', 'ui']);
+    assert.throws(() => policy.snapshotEnvironmentOverlayPath('staging-02', 'staging-01'), /manual use/);
+    const overlay = policy.parseEnvironmentContract({ coreOverlayPath: path, coreOverlayText: text });
+    assert.deepEqual(policy.snapshotOverlayReference(overlay, text), ${JSON.stringify({
+      artifact_id: 8, source_sha: source, build_config_digest: config.build_config_digest,
+    })});
+    assert.throws(() => policy.parseEnvironmentContract({ coreOverlayPath: path,
+      coreOverlayText: text.replaceAll('staging-02-isolated', 'staging-01-isolated') }), /registered namespace/);
+    assert.throws(() => collector.attestFromObservations({
+      overlayPath: path, overlayText: text, environmentId: 'staging-02',
+      buildSource: ${JSON.stringify(verifyProducer(manifest, run, jobs, artifact))},
+      deployments: { items: [] }, pods: { items: [] },
+    }), error => {
+      const rejection = collector.deploymentIdentityRejection(error);
+      assert.equal(rejection.retryable, true);
+      assert.equal(rejection.class, 'readiness');
+      assert.equal(rejection.message, 'missing agent deployment nession-agent-staging-02-isolated');
+      return true;
+    });
+    assert.equal(collector.deploymentReadinessRetryable(
+      new Error('missing agent deployment nession-agent-staging-99-isolated')), false);
+    const run = ${JSON.stringify(sourceRun)};
+    assert.equal(ingester.sourceRunIdentity({ workflow_run: run }).run_environment, 'staging-02');
+    for (const changed of [{ actor: { id: 26139217 } }, { triggering_actor: { id: 26139217 } },
+      { run_attempt: 2 }, { event: 'workflow_run' }, { name: 'Deploy / Identity (staging-99)' }]) {
+      assert.throws(() => ingester.sourceRunIdentity({ workflow_run: { ...run, ...changed } }));
+    }
+  ` });
+  assert.equal(child.status, 0, child.stderr);
 });
 
 test('current and historical isolated snapshot receipts validate exact workload identities and child digests', () => {

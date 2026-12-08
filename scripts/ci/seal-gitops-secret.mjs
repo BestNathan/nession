@@ -6,19 +6,9 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { X509Certificate, createPrivateKey } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
-import { SHARED_RWX_STAGING_01 as issueSlot } from '../development-environment-topology.mjs';
+import { lookupIssueEnvironmentTopology } from '../development-environment-topology.mjs';
 
 const TARGETS = Object.freeze({
-  'staging-01': Object.freeze({
-    NESSION_ISSUE_SLOT_AUTH: Object.freeze({
-      namespace: issueSlot.namespace,
-      name: 'nession-slot-auth' + issueSlot.name_suffix,
-      key: 'auth-token',
-      type: 'Opaque',
-      resource: 'environments/staging-01/shared-rwx/sealed-auth.yaml',
-      kustomization: issueSlot.overlay_path,
-    }),
-  }),
   production: Object.freeze({
     NESSION_MCP_INBOUND_TOKEN: Object.freeze({
       namespace: 'nession',
@@ -96,7 +86,11 @@ export function getRequiredSecrets(environment) {
 }
 
 export function getTarget(environment, secretName) {
-  const target = TARGETS[environment]?.[secretName];
+  const slot = secretName === 'NESSION_ISSUE_SLOT_AUTH' ? lookupIssueEnvironmentTopology(environment) : undefined;
+  const target = slot ? {
+    namespace: slot.namespace, name: 'nession-slot-auth' + slot.name_suffix, key: 'auth-token', type: 'Opaque',
+    resource: path.posix.join(path.posix.dirname(slot.overlay_path), 'sealed-auth.yaml'), kustomization: slot.overlay_path,
+  } : TARGETS[environment]?.[secretName];
   if (!target) throw new Error('unregistered GitOps environment and Secret pairing');
   if (!target.resource.startsWith('environments/' + environment + '/') ||
       !target.kustomization.startsWith('environments/' + environment + '/')) {

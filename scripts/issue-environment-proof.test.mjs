@@ -12,7 +12,7 @@ import {
   ISSUE_POOL_PATH, issueDeploymentEvidence, issueDeploymentOwnership, issueSlotCredentialBaseName,
   verifyIssueStorageClaim, verifyIssueWorkloadCredential, verifyIssueWorkloadStorage,
 } from './issue-environment-contract.mjs';
-import { issueEnvironmentFeedback, readIssueEnvironmentFeedback } from './issue-environment-feedback.mjs';
+import { issueEnvironmentFeedback, readIssueEnvironmentFeedback, readIssueEnvironmentReallocation } from './issue-environment-feedback.mjs';
 import { githubFetcher } from './lib/agent/github-read.mjs';
 import { selectFreshDeploymentBinding } from './deployment-binding-lookup.mjs';
 import { evaluateTrustedIssueEnvironmentAdmission, readTrustedIssueDeployments } from './issue-environment-proof.mjs';
@@ -362,4 +362,59 @@ test('native comparison passed through canonical GitHub read boundary uses full 
   await assert.rejects(() => get('compare/main...' + gitopsHead + '?per_page=1'), /invalid GitHub read endpoint/);
   await assert.rejects(() => get('contents/../gitops'), /invalid GitHub read endpoint/);
   assert.deepEqual(endpoints, ['https://api.github.com/repos/' + repository + '/' + exact]);
+});
+
+test('deployed reuse binds closed ownership, native proof, exact archive and retained deployment', async () => {
+  const prior = {
+    issue_number: 5027, environment_id: environment, allocation_id: allocation, execution_id: 'a'.repeat(64),
+    source_sha: 'b'.repeat(40), gitops_revision: 'c'.repeat(40), result: 'success', observed_at: '2026-12-08T01:00:00Z',
+  };
+  const current = {
+    issue_number: issueNumber, environment_id: environment, allocation_id: '7506c2cb-6239-42e8-9708-e6b8c965751a',
+    gitops_revision: 'd'.repeat(40), result: 'success', observed_at: '2026-12-08T02:00:00Z',
+  };
+  const actor = { id: 26139217 };
+  const run = {
+    id: 123, run_attempt: 1, workflow_id: 321, path: '.github/workflows/deploy-issue-environment.yml',
+    event: 'workflow_dispatch', actor, triggering_actor: actor, head_sha: 'e'.repeat(40), head_branch: 'main',
+    repository: { full_name: repository }, head_repository: { full_name: repository }, status: 'completed', conclusion: 'success',
+  };
+  const archived = {
+    schema_version: 1, kind: 'nession_issue_environment_release', environment_id: environment,
+    owner_issue: prior.issue_number, allocation_id: prior.allocation_id, claim_uid: topology.claim_uid,
+    volume_name: topology.volume_name, volume_uid: topology.volume_uid,
+    release_revision: 'f'.repeat(40), observed_gitops_revision: '1'.repeat(40),
+    credential_transition_id: 'sha256:' + '9'.repeat(64),
+    workloads_removed: true, data_reset: true, access_revoked: true, evidence_retained: true,
+    cleanup_job_uid: 'cleanup-job', cleanup_pod_uid: 'cleanup-pod',
+    credential_job_uid: 'credential-job', credential_pod_uid: 'credential-pod',
+    retained_deployments: [{ execution_id: prior.execution_id, source_sha: prior.source_sha, gitops_revision: prior.gitops_revision }],
+    platform_proof: { repository, run_id: run.id, run_attempt: 1, workflow_id: run.workflow_id,
+      head_sha: run.head_sha, actor_id: actor.id, observed_at: '2026-12-08T01:31:00Z', receipt_sha256: '2'.repeat(64) },
+  };
+  const path = 'environments/issue-environment-releases/' + prior.allocation_id + '.json';
+  const closed = { number: prior.issue_number, state: 'closed', closed_at: '2026-12-08T01:30:00Z' };
+  const routes = {
+    ['contents/' + path + '?ref=' + current.gitops_revision]: () => contents(path, archived),
+    ['issues/' + prior.issue_number]: () => closed,
+    ['actions/runs/' + run.id + '/attempts/1']: () => run,
+  };
+  const get = async endpoint => {
+    assert.ok(Object.hasOwn(routes, endpoint), 'unexpected exact deployed Case read');
+    return routes[endpoint]();
+  };
+  const result = await readIssueEnvironmentReallocation(prior, current, get);
+  assert.equal(result.archive_path, path);
+  assert.equal(result.retained_execution_id, prior.execution_id);
+  assert.equal(result.replacement_allocation, current.allocation_id);
+  for (const [target, field, wrong] of [
+    [archived, 'data_reset', false], [archived, 'allocation_id', current.allocation_id],
+    [archived, 'credential_job_uid', archived.cleanup_job_uid], [archived, 'retained_deployments', []],
+    [closed, 'state', 'open'], [run, 'conclusion', 'failure'], [run, 'triggering_actor', { id: 17 }],
+  ]) {
+    const correct = target[field];
+    target[field] = wrong;
+    assert.equal(await readIssueEnvironmentReallocation(prior, current, get), null);
+    target[field] = correct;
+  }
 });

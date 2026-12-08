@@ -45,6 +45,15 @@ function previousIssueDeployment(chosen, candidates) {
   return { previous_issue_deployment: issueDeploymentOf(newestDeploymentCandidate(issue.environment_id, earlier)) };
 }
 
+function priorIssueAllocation(chosen, candidates) {
+  const issue = chosen.item.issue_deployment;
+  const earlier = candidates.filter(candidate => candidate.overlay === chosen.overlay &&
+    candidate.observedAt < chosen.observedAt && candidate.item.issue_deployment &&
+    candidate.item.issue_deployment.issue_number !== issue.issue_number &&
+    candidate.item.issue_deployment.allocation_id !== issue.allocation_id);
+  return earlier.length ? issueDeploymentOf(newestDeploymentCandidate(issue.environment_id, earlier)) : undefined;
+}
+
 function bindingOf(chosen, candidates = []) {
   return {
     environment_id: chosen.item.environment_id,
@@ -55,6 +64,7 @@ function bindingOf(chosen, candidates = []) {
     gitops_revision: chosen.item.gitops_revision,
     image_digests: Object.fromEntries(
       chosen.item.images.map((image) => [image.role, image.pinned_digest ?? image.digest])),
+    ...(chosen.item.issue_deployment ? { prior_issue_allocation: priorIssueAllocation(chosen, candidates) } : {}),
     ...(chosen.item.build?.kind === 'nession_snapshot_build_source' ? {
       snapshot: {
         producer: { ...chosen.item.build },

@@ -12,8 +12,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { artifactName, GHCR, SNAPSHOT_WORKFLOW, snapshotTag, validateManifest } from './ci/snapshot-provenance.mjs';
-import { SHARED_RWX_STAGING_01 } from './development-environment-topology.mjs';
-import { validateIssueDeploymentEvidence } from './issue-environment-contract.mjs';
+import { lookupIssueEnvironmentTopology, requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
+import { ISSUE_ALLOCATION_ID, validateIssueDeploymentEvidence } from './issue-environment-contract.mjs';
 
 const SHA = /^[0-9a-f]{40}$/;
 const DIGEST = /^sha256:[0-9a-f]{64}$/;
@@ -45,7 +45,6 @@ export const LANE_CONTRACTS = Object.freeze({
   'staging-01': Object.freeze({
     required_roles: CORE_ROLES,
     core_overlay: 'environments/staging-01/nession/kustomization.yaml',
-    snapshot_route: SHARED_RWX_STAGING_01,
     historical_snapshot_route: Object.freeze({
       overlay_path: 'environments/staging-01/isolated/kustomization.yaml',
       namespace: 'nession-staging-01',
@@ -79,29 +78,71 @@ function role(value, label) {
 // The registered lane contract is the only source of a lane's required roles
 // and supplemental overlay paths. Callers cannot widen a lane by supplying an
 // extra workload role.
+export function isIssueOnlyDeploymentIdentityEnvironment(environmentId) {
+  return !Object.hasOwn(LANE_CONTRACTS, environmentId) && Boolean(lookupIssueEnvironmentTopology(environmentId));
+}
+
+export function isDeploymentIdentityEnvironment(environmentId) {
+  return typeof environmentId === 'string' && (Object.hasOwn(LANE_CONTRACTS, environmentId) ||
+    isIssueOnlyDeploymentIdentityEnvironment(environmentId));
+}
+
 export function laneContract(environmentId) {
   const id = String(environmentId ?? '');
   if (!ENVIRONMENT.test(id)) fail('environment id is invalid');
-  const contract = LANE_CONTRACTS[id];
-  if (!contract) fail('environment ' + id + ' has no registered deployment identity role contract');
-  return contract;
+  if (Object.hasOwn(LANE_CONTRACTS, id)) return LANE_CONTRACTS[id];
+  const topology = lookupIssueEnvironmentTopology(id);
+  if (!topology) fail('environment ' + id + ' has no registered deployment identity role contract');
+  return { required_roles: CORE_ROLES, core_overlay: topology.overlay_path, supplemental: [] };
 }
 
 export function requiredRolesForEnvironment(environmentId) {
   return [...laneContract(environmentId).required_roles];
 }
 
+export function issueEnvironmentOverlayPath(environmentId) {
+  return requireIssueEnvironmentTopology(environmentId).overlay_path;
+}
+
 export function snapshotEnvironmentOverlayPath(environmentId, approvedLane) {
   if (environmentId === 'staging') return laneContract(environmentId).core_overlay;
-  const lane = laneContract(environmentId);
-  if (!lane.snapshot_route) fail('snapshot deployment lane is not registered');
-  if (approvedLane !== environmentId) fail('snapshot requires an approved isolated staging-01 lane');
-  return lane.snapshot_route.overlay_path;
+  if (environmentId !== 'staging-01') fail('snapshot deployment lane is not registered for manual use');
+  if (approvedLane !== 'staging-01') fail('snapshot requires an approved isolated staging-01 lane');
+  return issueEnvironmentOverlayPath(environmentId);
+}
+
+export function deploymentIdentityRoute({
+  ENVIRONMENT: environmentId, EXPECTED_GITOPS: revision = '', SNAPSHOT_ISOLATED_LANE: approvedLane,
+  NESSION_ISSUE_ENVIRONMENT_POOL: pool, ISSUE_NUMBER: issue, SOURCE_COMMENT_ID: comment,
+  ISSUE_ENV_PUBLISHER: publisher, ALLOCATION_ID: allocation, GITHUB_EVENT_NAME: event,
+  GITHUB_RUN_ATTEMPT: attempt, GITHUB_ACTOR_ID: actorId, GITHUB_ACTOR: actor,
+  GITHUB_TRIGGERING_ACTOR: triggeringActor,
+}) {
+  if (revision && !SHA.test(revision)) fail('Identity requires an exact GitOps revision');
+  if (issue || comment || publisher || allocation) {
+    const positiveId = /^[1-9][0-9]{0,15}$/;
+    const developerPublisher = /^[1-9][0-9]{0,15}:[1-9][0-9]{0,15}$/;
+    if (!revision || approvedLane !== 'staging-01' || pool !== 'enabled' ||
+        event !== 'workflow_dispatch' || attempt !== '1' || actorId !== '41898282' ||
+        actor !== 'github-actions[bot]' || triggeringActor !== actor ||
+        !positiveId.test(issue ?? '') || !ISSUE_ALLOCATION_ID.test(allocation ?? '') ||
+        (publisher ? comment || !developerPublisher.test(publisher) : !positiveId.test(comment ?? ''))) {
+      fail('untrusted Issue Identity dispatch');
+    }
+    return { mode: 'issue', overlay_path: issueEnvironmentOverlayPath(environmentId) };
+  }
+  if (!Object.hasOwn(LANE_CONTRACTS, environmentId)) fail('environment is not approved for non-Issue Identity');
+  if (environmentId === 'staging-01' && revision && approvedLane === 'staging-01') {
+    if (triggeringActor !== 'BestNathan') fail('manual snapshots require the owner');
+    return { mode: 'manual-snapshot', overlay_path: snapshotEnvironmentOverlayPath(environmentId, approvedLane) };
+  }
+  return { mode: 'legacy', overlay_path: laneContract(environmentId).core_overlay };
 }
 
 function registeredSnapshotRoute(environmentId, path) {
-  const lane = LANE_CONTRACTS[environmentId];
-  return [lane?.snapshot_route, lane?.historical_snapshot_route]
+  const historical = Object.hasOwn(LANE_CONTRACTS, environmentId)
+    ? LANE_CONTRACTS[environmentId].historical_snapshot_route : undefined;
+  return [lookupIssueEnvironmentTopology(environmentId), historical]
     .find(route => route?.overlay_path === path);
 }
 
@@ -824,7 +865,7 @@ export function validateRemoteStagingObservation(raw, attestation) {
       raw.evaluation !== null) {
     fail('remote-staging observation must be observation-only');
   }
-  if (!['staging', 'staging-01'].includes(attestation.environment_id) ||
+  if (!isDeploymentIdentityEnvironment(attestation.environment_id) ||
       raw.environment_id !== attestation.environment_id ||
       raw.source_sha !== attestation.source_sha ||
       raw.gitops_revision !== attestation.gitops_revision ||
@@ -1332,7 +1373,7 @@ function selfTest() {
   assert.throws(() => environmentOverlayPath('Staging_01'), /invalid/);
   assert.equal(environmentOverlayPath('staging-01'), 'environments/staging-01/nession/kustomization.yaml');
   const isolatedPath = 'environments/staging-01/isolated/kustomization.yaml';
-  assert.equal(snapshotEnvironmentOverlayPath('staging-01', 'staging-01'), SHARED_RWX_STAGING_01.overlay_path);
+  assert.equal(snapshotEnvironmentOverlayPath('staging-01', 'staging-01'), issueEnvironmentOverlayPath('staging-01'));
   assert.equal(snapshotEnvironmentOverlayPath('staging', 'staging-01'), environmentOverlayPath('staging'));
   assert.throws(() => snapshotEnvironmentOverlayPath('staging-01', ''), /approved isolated staging-01/);
   assert.throws(() => snapshotEnvironmentOverlayPath('staging-02', 'staging-01'), /registered/);
@@ -1570,9 +1611,18 @@ function selfTest() {
 if (process.argv[1]?.endsWith('deployment-identity-policy.mjs')) {
   if (process.argv[2] === 'self-test') {
     selfTest();
-  } else if (process.argv[2] === 'snapshot-overlay-path' && process.argv.length === 5) {
+  } else if (['snapshot-overlay-path', 'issue-environment-overlay-path', 'identity-route'].includes(process.argv[2])) {
     try {
-      console.log(snapshotEnvironmentOverlayPath(process.argv[3], process.argv[4]));
+      const [, , command, environmentId, approvedLane] = process.argv;
+      if (command === 'snapshot-overlay-path' && process.argv.length === 5) {
+        console.log(snapshotEnvironmentOverlayPath(environmentId, approvedLane));
+      } else if (command === 'issue-environment-overlay-path' && process.argv.length === 4) {
+        console.log(issueEnvironmentOverlayPath(environmentId));
+      } else if (command === 'identity-route' && process.argv.length === 3) {
+        console.log(JSON.stringify(deploymentIdentityRoute(process.env)));
+      } else {
+        fail('invalid route command arguments');
+      }
     } catch (error) {
       console.error(error.message);
       process.exitCode = 1;
@@ -1581,7 +1631,7 @@ if (process.argv[1]?.endsWith('deployment-identity-policy.mjs')) {
     try {
       const [, , command, path, file] = process.argv;
       const environmentId = OVERLAY_PATH.exec(path)?.[1];
-      if (LANE_CONTRACTS[environmentId]?.snapshot_route?.overlay_path !== path) {
+      if (lookupIssueEnvironmentTopology(environmentId)?.overlay_path !== path) {
         fail('snapshot write requires the current registered isolated overlay');
       }
       const text = readFileSync(file, 'utf8');
@@ -1596,7 +1646,7 @@ if (process.argv[1]?.endsWith('deployment-identity-policy.mjs')) {
       process.exitCode = 1;
     }
   } else {
-    console.error('usage: deployment-identity-policy.mjs self-test | snapshot-overlay-path ENV APPROVED_LANE | check-snapshot-route OVERLAY FILE | check-snapshot-overlay OVERLAY FILE');
+    console.error('usage: deployment-identity-policy.mjs self-test | snapshot-overlay-path ENV APPROVED_LANE | issue-environment-overlay-path ENV | identity-route | check-snapshot-route OVERLAY FILE | check-snapshot-overlay OVERLAY FILE');
     process.exitCode = 2;
   }
 }

@@ -1,19 +1,19 @@
 import { spawnSync } from 'node:child_process';
 
-import { SHARED_RWX_STAGING_01 as topology } from './development-environment-topology.mjs';
+import { requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
 import { ISSUE_ALLOCATION_ID, issueSlotCredentialBaseName } from './issue-environment-contract.mjs';
 import { requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
+import {
+  ISSUE_ENVIRONMENT_PLATFORM_RECEIPT_MAX_AGE, verifyIssueEnvironmentPlatformNativeReadback,
+} from './issue-environment-platform-receipt.mjs';
 
 const SHA = /^[a-f0-9]{40}$/;
 const NAME = /^[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
 const UID = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
 const ALIAS = /^[a-zA-Z0-9.:-]{1,253}$/;
 const UTC = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{3})?Z$/;
-const JOB = new RegExp('^n-(?:cln|crd)-[a-f0-9]{32}' + topology.name_suffix + '$');
 const LIMITS = Object.freeze({ timeout: 12000, maxBuffer: 8 * 1024 * 1024 });
 const MAX_OBJECTS = 4096;
-const MAX_SCOPE_AGE_MS = 120000;
-const NAMESPACE = ['--namespace', topology.namespace];
 const CLUSTER = ['--all-namespaces'];
 
 const matches = (pattern, value) => typeof value === 'string' && pattern.test(value);
@@ -55,12 +55,13 @@ async function authorize(kubectl, verb, resource, flags, allowed) {
   }
 }
 
-async function verifyAuthority(kubectl, deploymentNames, credentialName, jobName) {
+async function verifyAuthority(kubectl, topology, deploymentNames, credentialName, jobName) {
+  const namespace = ['--namespace', topology.namespace];
   await authorize(kubectl, 'get', 'persistentvolumes/' + topology.volume_name, CLUSTER, true);
-  await authorize(kubectl, 'get', 'persistentvolumeclaims/' + topology.claim, NAMESPACE, true);
-  for (const name of deploymentNames) await authorize(kubectl, 'get', 'deployments.apps/' + name, NAMESPACE, true);
-  await authorize(kubectl, 'list', 'pods', NAMESPACE, true);
-  if (jobName) await authorize(kubectl, 'get', 'jobs.batch/' + jobName, NAMESPACE, true);
+  await authorize(kubectl, 'get', 'persistentvolumeclaims/' + topology.claim, namespace, true);
+  for (const name of deploymentNames) await authorize(kubectl, 'get', 'deployments.apps/' + name, namespace, true);
+  await authorize(kubectl, 'list', 'pods', namespace, true);
+  if (jobName) await authorize(kubectl, 'get', 'jobs.batch/' + jobName, namespace, true);
 
   for (const name of ['nession-data', 'nession-claude-home']) {
     await authorize(kubectl, 'get', 'persistentvolumes/' + name, CLUSTER, false);
@@ -69,15 +70,15 @@ async function verifyAuthority(kubectl, deploymentNames, credentialName, jobName
   for (const verb of ['get', 'list', 'watch']) {
     await authorize(kubectl, verb, 'persistentvolumes', CLUSTER, false);
     for (const resource of ['secrets', 'sealedsecrets.bitnami.com']) {
-      await authorize(kubectl, verb, resource, NAMESPACE, false);
-      await authorize(kubectl, verb, resource + '/' + credentialName, NAMESPACE, false);
-      await authorize(kubectl, verb, resource + '/' + bootstrapCredential, NAMESPACE, false);
+      await authorize(kubectl, verb, resource, namespace, false);
+      await authorize(kubectl, verb, resource + '/' + credentialName, namespace, false);
+      await authorize(kubectl, verb, resource + '/' + bootstrapCredential, namespace, false);
     }
   }
   await authorize(kubectl, 'list', 'pods', CLUSTER, false);
   await authorize(kubectl, 'list', 'persistentvolumeclaims', CLUSTER, false);
-  await authorize(kubectl, 'create', 'jobs.batch', NAMESPACE, false);
-  await authorize(kubectl, 'create', 'pods', [...NAMESPACE, '--subresource=exec'], false);
+  await authorize(kubectl, 'create', 'jobs.batch', namespace, false);
+  await authorize(kubectl, 'create', 'pods', [...namespace, '--subresource=exec'], false);
 }
 
 async function get(kubectl, resource, args) {
@@ -98,7 +99,7 @@ function metadata(item, kind, namespaced) {
 }
 
 async function named(kubectl, resource, kind, name, namespace, uid, allowMissing = false) {
-  const flags = [name, ...(namespace ? NAMESPACE : []), ...(allowMissing ? ['--ignore-not-found'] : [])];
+  const flags = [name, ...(namespace ? ['--namespace', namespace] : []), ...(allowMissing ? ['--ignore-not-found'] : [])];
   let item;
   if (allowMissing) {
     const result = await native(kubectl, ['get', resource, ...flags, '-o', 'json']);
@@ -128,9 +129,9 @@ function inventory(items, kind, namespaced, limit = MAX_OBJECTS) {
   return objects;
 }
 
-function combine(platform, live, kind, namespaceCovered = false) {
+function combine(platform, live, kind, namespace) {
   for (const [key, item] of platform) {
-    if (namespaceCovered && item.metadata.namespace === topology.namespace && !live.has(key)) {
+    if (namespace && item.metadata.namespace === namespace && !live.has(key)) {
       fail('platform and native ' + kind + ' scope drift');
     }
   }
@@ -146,20 +147,21 @@ function combine(platform, live, kind, namespaceCovered = false) {
 }
 
 async function authenticateScope(readPlatformScope, checkpoint) {
-  let scope;
-  try { scope = await readPlatformScope(checkpoint); }
+  let proof;
+  try { proof = await readPlatformScope(checkpoint); }
   catch { throw new IssueEnvironmentPlatformScopePending('consumer and network scope is unavailable'); }
+  const { scope = proof } = proof ?? {};
   const at = Date.parse(scope?.observed_at);
   const age = Date.now() - at;
   if (scope?.complete !== true || !matches(UTC, scope.observed_at) || !Number.isFinite(at) ||
-      age < 0 || age > MAX_SCOPE_AGE_MS || Object.entries(checkpoint).some(([key, value]) => scope[key] !== value)) {
+      age < 0 || age > ISSUE_ENVIRONMENT_PLATFORM_RECEIPT_MAX_AGE || Object.entries(checkpoint).some(([key, value]) => scope[key] !== value)) {
     throw new IssueEnvironmentPlatformScopePending('consumer and network scope is stale, incomplete or mismatched');
   }
   const aliases = scope.nfs_server_aliases;
   if (!Array.isArray(aliases) || aliases.length > 16 || aliases.some(alias => !matches(ALIAS, alias))) {
     throw new IssueEnvironmentPlatformScopePending('NFS alias inventory is unavailable');
   }
-  return scope;
+  return { scope, proof };
 }
 
 // The enclosing protected GitOps workflow authenticates the caller and pins
@@ -172,39 +174,72 @@ export async function readIssueEnvironmentReleaseObservations(expected, { kubect
   }
   const { environment_id, owner_issue, allocation_id, release_revision, gitops_revision,
     claim_uid, volume_name, volume_uid, job_name, job_uid } = expected ?? {};
-  if (environment_id !== topology.environment_id || !Number.isSafeInteger(owner_issue) || owner_issue <= 0 ||
+  const topology = requireIssueEnvironmentTopology(environment_id);
+  const namespace = ['--namespace', topology.namespace];
+  const releaseJob = new RegExp('^n-(?:cln|crd)-[a-f0-9]{32}' + topology.name_suffix + '$');
+  if (!Number.isSafeInteger(owner_issue) || owner_issue <= 0 ||
       !matches(ISSUE_ALLOCATION_ID, allocation_id) || !matches(SHA, release_revision) || !matches(SHA, gitops_revision) ||
       claim_uid !== topology.claim_uid || volume_name !== topology.volume_name || volume_uid !== topology.volume_uid)
     fail('invalid registered release checkpoint');
-  if ((job_name !== undefined && !matches(JOB, job_name)) ||
+  if ((job_name !== undefined && !matches(releaseJob, job_name)) ||
       (job_uid !== undefined && (!job_name || !matches(UID, job_uid)))) fail('invalid exact release Job selector');
+
+  const checkpoint = Object.freeze({ environment_id, owner_issue, allocation_id, release_revision, gitops_revision,
+    claim_uid, volume_name, volume_uid });
+  const { scope, proof } = await authenticateScope(readPlatformScope, checkpoint);
+  const jobRole = job_name ? (job_name.startsWith('n-cln-') ? 'cleanup' : 'credential') : undefined;
+  const jobFence = proof.jobs?.[jobRole];
+  if (proof.source && (jobRole ? jobFence && jobFence.name !== job_name : Object.keys(proof.jobs).length !== 0)) {
+    throw new IssueEnvironmentPlatformScopePending('receipt does not identify the exact release Job');
+  }
 
   const deploymentNames = requiredRolesForEnvironment(environment_id).map(role => 'nession-' + role + topology.name_suffix);
   const credentialName = issueSlotCredentialBaseName(allocation_id) + topology.name_suffix;
-  await verifyAuthority(kubectl, deploymentNames, credentialName, job_name);
+  await verifyAuthority(kubectl, topology, deploymentNames, credentialName, job_name);
 
   const claim = await named(kubectl, 'persistentvolumeclaims', 'PersistentVolumeClaim', topology.claim, topology.namespace, claim_uid);
   const volume = await named(kubectl, 'persistentvolumes', 'PersistentVolume', topology.volume_name, undefined, volume_uid);
   const deployments = [];
   for (const name of deploymentNames) deployments.push(await named(kubectl, 'deployments.apps', 'Deployment', name, topology.namespace));
-  const list = await get(kubectl, 'pods', [...NAMESPACE, '--chunk-size=0']);
+  const list = await get(kubectl, 'pods', [...namespace, '--chunk-size=0']);
   if (!['List', 'PodList'].includes(list?.kind) || list.metadata?.continue || (list.metadata?.remainingItemCount ?? 0) !== 0) {
     fail('partial native Pod inventory');
   }
   const pods = inventory(list.items, 'Pod', true);
   if ([...pods.values()].some(pod => pod.metadata.namespace !== topology.namespace)) fail('native Pod inventory escaped its namespace');
-  const job = job_name && await named(kubectl, 'jobs.batch', 'Job', job_name, topology.namespace, job_uid, !job_uid);
-
-  const checkpoint = Object.freeze({ environment_id, owner_issue, allocation_id, release_revision, gitops_revision,
-    claim_uid, volume_name, volume_uid });
-  const scope = await authenticateScope(readPlatformScope, checkpoint);
+  const exactJobUid = jobFence?.uid ?? job_uid;
+  const job = job_name && await named(kubectl, 'jobs.batch', 'Job', job_name, topology.namespace, exactJobUid, !exactJobUid);
+  if (proof.source && job && !jobFence) {
+    throw new IssueEnvironmentPlatformScopePending('receipt lacks the native release Job identity');
+  }
+  let matchedVolume = volume;
+  let matchedPods = pods;
+  if (proof.source) {
+    const complete = job?.status?.conditions?.some(condition => condition.type === 'Complete' && condition.status === 'True');
+    if (complete && !jobFence?.pod_uid) {
+      throw new IssueEnvironmentPlatformScopePending('receipt lacks the completed release Pod UID');
+    }
+    try {
+      const verified = verifyIssueEnvironmentPlatformNativeReadback(
+        proof, { claim, volume, pods: [...pods.values()], job, job_role: job ? jobRole : undefined },
+      );
+      matchedVolume = verified.volume;
+      matchedPods = inventory(verified.pods, 'Pod', true);
+    } catch {
+      throw new IssueEnvironmentPlatformScopePending('native resource identities changed since the operator observation');
+    }
+  }
+  if (Date.now() - Date.parse(scope.observed_at) > ISSUE_ENVIRONMENT_PLATFORM_RECEIPT_MAX_AGE) {
+    throw new IssueEnvironmentPlatformScopePending('receipt expired during native readback');
+  }
   const networkPolicies = [...inventory(scope.networkPolicies, 'NetworkPolicy', true, 512).values()];
   if (networkPolicies.some(policy => policy.metadata.namespace !== topology.namespace)) fail('platform NetworkPolicy inventory escaped its namespace');
   return {
-    expected: { ...expected, nfs_server_aliases: [...scope.nfs_server_aliases] }, claim, volume, deployments, networkPolicies,
-    pods: combine(inventory(scope.pods, 'Pod', true), pods, 'Pod', true),
+    expected: { ...expected, nfs_server_aliases: [...scope.nfs_server_aliases] }, claim, volume: matchedVolume, deployments, networkPolicies,
+    pods: combine(inventory(scope.pods, 'Pod', true), matchedPods, 'Pod', topology.namespace),
     claims: combine(inventory(scope.claims, 'PersistentVolumeClaim', true), inventory([claim], 'PersistentVolumeClaim', true), 'PVC'),
-    volumes: combine(inventory(scope.volumes, 'PersistentVolume', false), inventory([volume], 'PersistentVolume', false), 'PV'),
+    volumes: combine(inventory(scope.volumes, 'PersistentVolume', false), inventory([matchedVolume], 'PersistentVolume', false), 'PV'),
     ...(job ? { job } : {}),
+    ...(proof.source ? { platformSource: { ...proof.source, observed_at: scope.observed_at } } : {}),
   };
 }

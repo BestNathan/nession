@@ -3,20 +3,16 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
-import { SHARED_RWX_STAGING_01 as topology } from './development-environment-topology.mjs';
+import { requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
 import {
   CLEANUP_FENCE, CLEANUP_FIELD_REFS, verifyIssueCleanupEgress, verifyIssueEnvironmentQuiescence,
 } from './issue-environment-cleanup-observe.mjs';
 import { validatePool } from './issue-environment-lifecycle.mjs';
 
 const image = 'ghcr.io/bestnathan/nession@sha256:b558135c30be6070669fc1bbbfe89307e040509b11cec035f63b7a508e9dd4f8';
-const scope = [
-  { destination: '/scope/server-data', subPath: topology.subpaths.server_data, inode: topology.subpath_inodes.server_data },
-  { destination: '/scope/claude-home', subPath: topology.subpaths.claude_home, inode: topology.subpath_inodes.claude_home },
-];
 const cleanupCommand = ['/bin/sh', '-ec'];
-const cleanupArgs = [
-  [
+function cleanupArgs(scope, deadline) {
+  return [[
     'verify_leaf() {',
     '  point=$1',
     '  leaf=$2',
@@ -39,15 +35,20 @@ const cleanupArgs = [
     '}',
     ...scope.map(({ destination, subPath, inode }) => 'verify_leaf ' + destination + ' ' + subPath + ' ' + inode),
     ...scope.flatMap(({ destination }) => [
-      'find ' + destination + ' -xdev -mindepth 1 -depth -delete',
+      ...(deadline === undefined ? [] : [
+        'remaining_seconds=$(( ' + deadline + ' - $(date -u +%s) ))',
+        'test "$remaining_seconds" -gt 0',
+      ]),
+      (deadline === undefined ? '' : 'timeout --kill-after=1s "${remaining_seconds}s" ') +
+        'find ' + destination + ' -xdev -mindepth 1 -depth -delete',
       'remaining=$(find ' + destination + ' -mindepth 1 -maxdepth 1 -print -quit)',
       'test -z "$remaining"',
     ]),
     'printf \'{"schema_version":1,"kind":"nession_issue_environment_cleanup","environment_id":"%s","owner_issue":%s,"allocation_id":"%s","release_revision":"%s","job_uid":"%s","pod_uid":"%s","server_data_empty":true,"claude_home_empty":true}\\n\' \\',
     '  "$NESSION_CLEANUP_ENVIRONMENT_ID" "$NESSION_CLEANUP_OWNER_ISSUE" "$NESSION_CLEANUP_ALLOCATION_ID" \\',
     '  "$NESSION_CLEANUP_RELEASE_REVISION" "$NESSION_CLEANUP_JOB_UID" "$NESSION_CLEANUP_POD_UID" > /dev/termination-log',
-  ].join('\n'),
-];
+  ].join('\n')];
+}
 
 export function issueEnvironmentCleanupJobName(allocationId, attemptId) {
   if (!Number.isSafeInteger(attemptId) || attemptId < 1)
@@ -58,6 +59,11 @@ export function issueEnvironmentCleanupJobName(allocationId, attemptId) {
 
 export function renderIssueEnvironmentCleanupJob(input) {
   const facts = verifyIssueEnvironmentQuiescence(input);
+  const topology = requireIssueEnvironmentTopology(facts.environment_id);
+  const scope = [
+    { destination: '/scope/server-data', subPath: topology.subpaths.server_data, inode: topology.subpath_inodes.server_data },
+    { destination: '/scope/claude-home', subPath: topology.subpaths.claude_home, inode: topology.subpath_inodes.claude_home },
+  ];
   const expected = input.expected;
   validatePool(input.pool?.slots);
   const slot = input.pool.slots.find(entry => entry.environment_id === facts.environment_id);
@@ -67,6 +73,9 @@ export function renderIssueEnvironmentCleanupJob(input) {
   }
   if (expected.claim_uid !== topology.claim_uid || expected.volume_uid !== topology.volume_uid)
     throw new Error('registered cleanup storage identity changed');
+  const deadline = input.cleanup_deadline;
+  if (deadline !== undefined && (!Number.isSafeInteger(deadline) || deadline <= 0))
+    throw new Error('cleanup requires a valid platform observation deadline');
   const name = issueEnvironmentCleanupJobName(facts.allocation_id, input.cleanup_attempt_id);
   const annotations = Object.fromEntries(Object.entries(CLEANUP_FENCE)
     .map(([key, annotation]) => [annotation, String(expected[key])]));
@@ -83,7 +92,7 @@ export function renderIssueEnvironmentCleanupJob(input) {
           enableServiceLinks: false, nodeSelector: { 'kubernetes.io/arch': 'amd64', 'kubernetes.io/os': 'linux' },
           securityContext: { runAsUser: 0, runAsGroup: 0, seccompProfile: { type: 'RuntimeDefault' } },
           containers: [{
-            name: 'cleanup', image, command: cleanupCommand, args: cleanupArgs, terminationMessagePolicy: 'File',
+            name: 'cleanup', image, command: cleanupCommand, args: cleanupArgs(scope, deadline), terminationMessagePolicy: 'File',
             env: Object.entries(CLEANUP_FIELD_REFS)
               .map(([name, fieldPath]) => ({ name, valueFrom: { fieldRef: { fieldPath } } })),
             resources: {

@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
     inputs:
       environment:
-        description: 'registered staging lane under gitops/environments (staging or staging-01)'
+        description: 'registered staging environment (additional Issue slots require a protected allocation)'
         required: true
         default: staging
       gitops_revision:
@@ -117,19 +117,11 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          case "$ENVIRONMENT" in
-            staging|staging-01) ;;
-            *) echo "::error::unsupported environment: $ENVIRONMENT"; exit 1 ;;
-          esac
+          route="$(node scripts/deployment-identity-policy.mjs identity-route)"
+          OVERLAY_PATH="$(jq -er .overlay_path <<<"$route")"
+          route_mode="$(jq -er .mode <<<"$route")"
           git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
           git fetch --no-tags origin gitops
-          OVERLAY_PATH="environments/$ENVIRONMENT/nession/kustomization.yaml"
-          isolated_snapshot=false
-          issue_snapshot=false
-          if [[ "$ENVIRONMENT" == staging-01 && -n "$EXPECTED_GITOPS" && "$SNAPSHOT_ISOLATED_LANE" == staging-01 ]]; then
-            OVERLAY_PATH="$(node scripts/deployment-identity-policy.mjs snapshot-overlay-path "$ENVIRONMENT" "$SNAPSHOT_ISOLATED_LANE")"
-            isolated_snapshot=true
-          fi
           git cat-file -e "origin/gitops:$OVERLAY_PATH" 2>/dev/null \
             || { echo "::error::no such environment on gitops: $ENVIRONMENT"; exit 1; }
           git show "origin/gitops:$OVERLAY_PATH" > "$RUNNER_TEMP/overlay.yaml"
@@ -169,26 +161,18 @@ jobs:
             MANIFEST_ID="$(jq -er .artifact_id <<<"$snapshot")"
             [[ -n "$EXPECTED_GITOPS" ]] ||
               { echo "::error::snapshots require an exact GitOps revision"; exit 1; }
-            if [[ -n "${ISSUE_NUMBER}${SOURCE_COMMENT_ID}${ISSUE_ENV_PUBLISHER}${ALLOCATION_ID}" ]]; then
-              [[ "$isolated_snapshot" == true && "$NESSION_ISSUE_ENVIRONMENT_POOL" == enabled &&
-                 "$GITHUB_EVENT_NAME" == workflow_dispatch && "$GITHUB_RUN_ATTEMPT" == 1 &&
-                 "$GITHUB_ACTOR" == 'github-actions[bot]' && "$GITHUB_TRIGGERING_ACTOR" == 'github-actions[bot]' &&
-                 "$ISSUE_NUMBER" =~ ^[1-9][0-9]{0,15}$ &&
-                 "$ALLOCATION_ID" =~ ^[a-f0-9-]{36}$ ]] ||
-                { echo "::error::untrusted Issue Identity dispatch"; exit 1; }
+            if [[ "$route_mode" == issue ]]; then
               REQUEST_ID="$(ISSUE_ENV_SOURCE_SHA="$FULL" node scripts/issue-environment-source.mjs)"
               [[ "$REQUEST_ID" =~ ^github:(comment|run):[1-9][0-9]{0,15}$ ]]
               git show "$EXPECTED_GITOPS:environments/issue-pool.json" > "$RUNNER_TEMP/issue-pool.json"
-              issue_snapshot=true
             elif [[ "$GITHUB_TRIGGERING_ACTOR" != BestNathan ]]; then
               echo "::error::manual snapshots require the owner"
               exit 1
             fi
             SHORT="${FULL:0:7}"
           else
-            [[ -z "${ISSUE_NUMBER}${SOURCE_COMMENT_ID}${ISSUE_ENV_PUBLISHER}${ALLOCATION_ID}" ]] || exit 1
-            [[ "$isolated_snapshot" == false ]] ||
-              { echo "::error::the isolated staging-01 overlay does not contain a pinned snapshot"; exit 1; }
+            [[ "$route_mode" == legacy ]] ||
+              { echo "::error::the registered isolated overlay does not contain a pinned snapshot"; exit 1; }
             SHORT=$(awk '/newTag: server-/{sub(/.*server-/,""); print; exit}' "$RUNNER_TEMP/overlay.yaml")
             [[ "$SHORT" =~ ^[0-9a-f]{7,40}$ ]] ||
               { echo "::error::overlay server tag is not a commit prefix"; exit 1; }
@@ -217,7 +201,7 @@ jobs:
             echo "DEPLOYED_SHORT=$SHORT"
             echo "DEPLOYED_SHA=$FULL"
             echo "SNAPSHOT_MANIFEST_ID=$MANIFEST_ID"
-            if [[ "$issue_snapshot" == true ]]; then
+            if [[ "$route_mode" == issue ]]; then
               echo "ISSUE_POOL_FILE=$RUNNER_TEMP/issue-pool.json"
               echo "ISSUE_NUMBER=$ISSUE_NUMBER"
               echo "ISSUE_REQUEST_ID=$REQUEST_ID"

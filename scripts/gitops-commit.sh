@@ -61,7 +61,7 @@ write_issue_environment() {
   credential_path="$(jq -er '.credential.path // ""' "$transaction")"
   if [[ -n "$credential_path" ]]; then
     env="$(jq -er '.slot.environment_id' "$transaction")"
-    overlay_path="$(node "$policy_script" snapshot-overlay-path "$env" "$SNAPSHOT_ISOLATED_LANE")"
+    overlay_path="$(node "$policy_script" issue-environment-overlay-path "$env")"
     reference_path="$(jq -er '.credential.reference_path' "$transaction")"
     (
       cd "${overlay_path%/*}"
@@ -77,7 +77,7 @@ write_issue_environment() {
   targets="$(jq -er '.quiesce | join("\n")' "$transaction")"
   if [[ -n "$targets" ]]; then
     while IFS= read -r env; do
-      overlay_path="$(node "$policy_script" snapshot-overlay-path "$env" "$SNAPSHOT_ISOLATED_LANE")"
+      overlay_path="$(node "$policy_script" issue-environment-overlay-path "$env")"
       revocation_path="$(jq -er --arg env "$env" 'first(.revocations[] | select(.environment_id == $env) | .path) // ""' "$transaction")"
       (
         cd "${overlay_path%/*}"
@@ -91,14 +91,14 @@ write_issue_environment() {
       git add -- "$overlay_path"
     done <<<"$targets"
   fi
-  if [[ "$operation" == release-step ]]; then
+  if [[ "$operation" == release-step || "$operation" == release-proof ]]; then
     local new_resource archived_resources receipt resource
     new_resource="$(jq -er '.added_release_resource // ""' "$transaction")"
     archived_resources="$(jq -er '(.removed_release_resources // []) | join("\n")' "$transaction")"
     receipt="$(jq -er '.retained_release_receipt // ""' "$transaction")"
     if [[ -n "$new_resource" || -n "$receipt" ]]; then
       env="$(jq -er '.slot.environment_id' "$transaction")"
-      overlay_path="$(node "$policy_script" snapshot-overlay-path "$env" "$SNAPSHOT_ISOLATED_LANE")"
+      overlay_path="$(node "$policy_script" issue-environment-overlay-path "$env")"
       (
         cd "${overlay_path%/*}"
         node "$policy_script" check-snapshot-route "$overlay_path" kustomization.yaml
@@ -127,7 +127,7 @@ write_issue_environment() {
     artifact_id="$(jq -er '.slot.desired.manifest_artifact_id' "$transaction")"
     ref="$(jq -er '.slot.desired.source_sha' "$transaction")"
     snapshot_manifest="$directory/nession-build-provenance.json"
-    overlay_path="$(node "$policy_script" snapshot-overlay-path "$env" "$SNAPSHOT_ISOLATED_LANE")"
+    overlay_path="$(node "$policy_script" issue-environment-overlay-path "$env")"
     (
       cd "${overlay_path%/*}"
       node "$policy_script" check-snapshot-route "$overlay_path" kustomization.yaml
@@ -148,6 +148,9 @@ write_issue_environment() {
       node "$script_dir/issue-environment-writer.mjs" "$tmp" verify "$transaction"
     fi
     commit_gitops "deploy(issue-environment): $operation"
+    if [[ "$operation" == release-proof ]]; then
+      node "$script_dir/issue-environment-writer.mjs" "$tmp" verify-release-freshness "$transaction"
+    fi
     git push origin gitops
   fi
   head="$(git rev-parse HEAD)"

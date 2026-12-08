@@ -9,14 +9,14 @@ import { pathToFileURL } from 'node:url';
 import {
   createPlainSecret, getTarget, validatePublicCert, validateSealedTarget,
 } from './ci/seal-gitops-secret.mjs';
-import { SHARED_RWX_STAGING_01 as slot } from './development-environment-topology.mjs';
+import { requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
 import { parseYamlDocuments } from './gitops-storage-contract.mjs';
 import { issueSlotCredentialBaseName, verifyIssueWorkloadCredential } from './issue-environment-contract.mjs';
 
 const secretName = 'NESSION_ISSUE_SLOT_AUTH';
 const safeWriteFlags = constants.O_CREAT | constants.O_TRUNC | constants.O_WRONLY | constants.O_NOFOLLOW;
 
-function credentialTarget(allocationId) {
+function credentialTarget(slot, allocationId) {
   const registration = getTarget(slot.environment_id, secretName);
   return { ...registration, name: issueSlotCredentialBaseName(allocationId) + slot.name_suffix };
 }
@@ -40,10 +40,10 @@ function sealCredential(secret, certificate) {
 }
 
 export function stageIssueSlotCredential({ gitopsRoot, environmentId, allocationId, certificate, revokeDigest, seal = sealCredential }) {
-  if (environmentId !== slot.environment_id) throw new Error('unregistered Issue credential environment');
+  const slot = requireIssueEnvironmentTopology(environmentId);
   const baseName = issueSlotCredentialBaseName(allocationId);
   validatePublicCert(certificate);
-  const target = credentialTarget(allocationId);
+  const target = credentialTarget(slot, allocationId);
   const file = join(gitopsRoot, target.resource);
   try {
     if (!lstatSync(file).isFile()) throw new Error('registered Issue slot credential must be a regular GitOps file');
@@ -104,8 +104,9 @@ export function stageIssueSlotCredential({ gitopsRoot, environmentId, allocation
   return { path: target.resource, reference_path: referencePath, digest };
 }
 
-export function verifyIssueCredentialOverlay(yaml, allocationId, digest, { releasing = false } = {}) {
-  const target = credentialTarget(allocationId);
+export function verifyIssueCredentialOverlay(yaml, environmentId, allocationId, digest, { releasing = false } = {}) {
+  const slot = requireIssueEnvironmentTopology(environmentId);
+  const target = credentialTarget(slot, allocationId);
   const resources = parseYamlDocuments(yaml);
   const sealed = resources.filter(item => item.kind === 'SealedSecret');
   if (sealed.length !== 1 || !/^sha256:[a-f0-9]{64}$/.test(digest ?? ''))
@@ -129,7 +130,7 @@ export function verifyIssueCredentialOverlay(yaml, allocationId, digest, { relea
     const containers = workloads[0]?.spec?.template?.spec?.containers?.filter(container => container.name === 'nession-' + role);
     if (workloads.length !== 1 || containers?.length !== 1)
       throw new Error('rendered Issue credential role is missing or ambiguous');
-    verifyIssueWorkloadCredential(containers[0], role, allocationId);
+    verifyIssueWorkloadCredential(containers[0], role, allocationId, slot);
   }
 }
 
@@ -140,8 +141,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   if (environment) {
     const revoked = revocations.find(entry => entry.environment_id === environment);
     if (!revoked) throw new Error('require an exact staged revocation for the environment');
-    verifyIssueCredentialOverlay(readFileSync(0, 'utf8'), revoked.allocation_id, revoked.digest, { releasing: true });
+    verifyIssueCredentialOverlay(readFileSync(0, 'utf8'), environment, revoked.allocation_id, revoked.digest, { releasing: true });
   } else {
-    verifyIssueCredentialOverlay(readFileSync(0, 'utf8'), slot.allocation_id, slot.credential_digest);
+    verifyIssueCredentialOverlay(readFileSync(0, 'utf8'), slot.environment_id, slot.allocation_id, slot.credential_digest);
   }
 }

@@ -1,9 +1,10 @@
 // Advances one fenced release in the existing serialized GitOps writer.
-import { SHARED_RWX_STAGING_01 as topology } from './development-environment-topology.mjs';
+import { requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
 import { ISSUE_ALLOCATION_ID, transitionPool, validatePool } from './issue-environment-lifecycle.mjs';
 import { issueEnvironmentCleanupJobName, renderIssueEnvironmentCleanupJob } from './issue-environment-cleanup-job.mjs';
 import { verifyIssueEnvironmentCleanup } from './issue-environment-cleanup-observe.mjs';
 import { IssueEnvironmentPlatformScopePending } from './issue-environment-release-observe.mjs';
+import { ISSUE_ENVIRONMENT_PLATFORM_RECEIPT_MAX_AGE } from './issue-environment-platform-receipt.mjs';
 
 const SHA = /^[a-f0-9]{40}$/;
 const DIGEST = /^sha256:[a-f0-9]{64}$/;
@@ -24,7 +25,8 @@ function distinctIdentities(...values) {
 }
 
 export function issueEnvironmentReleaseFence(slot, gitopsRevision) {
-  check(slot?.environment_id === topology.environment_id && slot.state === 'releasing' &&
+  const topology = requireIssueEnvironmentTopology(slot?.environment_id);
+  check(slot.state === 'releasing' &&
     isPositive(slot.owner_issue) && ISSUE_ALLOCATION_ID.test(slot.allocation_id ?? '') &&
     SHA.test(gitopsRevision ?? '') && DIGEST.test(slot.credential_digest ?? '') &&
     DIGEST.test(slot.revocation_digest ?? '') && slot.credential_digest !== slot.revocation_digest,
@@ -32,6 +34,7 @@ export function issueEnvironmentReleaseFence(slot, gitopsRevision) {
   const checkpoint = slot.release;
   if (checkpoint) {
     check(SHA.test(checkpoint.revision ?? '') && isPositive(checkpoint.cleanup_attempt) &&
+      (checkpoint.cleanup_deadline === undefined || isPositive(checkpoint.cleanup_deadline)) &&
       (checkpoint.cleanup === undefined && checkpoint.credential_attempt === undefined ||
         distinctIdentities(checkpoint.cleanup?.job_uid, checkpoint.cleanup?.pod_uid) &&
         isPositive(checkpoint.credential_attempt)), 'invalid release checkpoint in GitOps');
@@ -58,7 +61,7 @@ export function bindIssueEnvironmentRelease(pool, issue, fence, proof) {
     ['open', 'closed'].includes(issue.state) && slot.release?.cleanup && slot.release.credential_attempt,
   'proof must target the current releasing allocation and checkpoint');
 
-  const { cleanup, credentials, expectedCredentialTransition, retained } = proof;
+  const { cleanup, credentials, expectedCredentialTransition, retained, platformSource } = proof;
   const identity = releaseIdentity(current);
   check(identitiesMatch(cleanup, { ...identity, ...slot.release.cleanup, workloads_removed: true, data_reset: true }),
     'cleanup receipt does not match the release checkpoint');
@@ -80,6 +83,7 @@ export function bindIssueEnvironmentRelease(pool, issue, fence, proof) {
     credential_job_uid: credentials.job_uid, credential_pod_uid: credentials.pod_uid,
     credential_transition_id: expectedCredentialTransition,
     workloads_removed: true, data_reset: true, access_revoked: true, evidence_retained: true,
+    ...(platformSource ? { platform_proof: platformSource } : {}),
     retained_deployments: retained.map(({ execution_id, source_sha, gitops_revision }) =>
       ({ execution_id, source_sha, gitops_revision })),
   };
@@ -105,12 +109,18 @@ function replaceRelease(pool, slot, checkpoint, job, resource) {
   };
 }
 
-export async function advanceIssueEnvironmentRelease({ pool, gitopsRevision, attemptId }, {
+function releasingSlot(slots, environmentId) {
+  return slots.find(slot => slot.state === 'releasing' &&
+    (environmentId === undefined || slot.environment_id === environmentId));
+}
+
+export async function advanceIssueEnvironmentRelease({ pool, gitopsRevision, attemptId, environmentId }, {
   observe, readIssue, readRetention, credentialProof,
 }) {
   validatePool(pool.slots);
-  const slot = pool.slots.find(candidate => candidate.state === 'releasing');
+  const slot = releasingSlot(pool.slots, environmentId);
   if (!slot) return { slots: pool.slots, slot: null, result: 'NO_RELEASES' };
+  const topology = requireIssueEnvironmentTopology(slot.environment_id);
   const fence = issueEnvironmentReleaseFence(slot, gitopsRevision);
   const issue = await readIssue(slot.owner_issue);
   check(issue?.number === slot.owner_issue && ['open', 'closed'].includes(issue.state), 'invalid native Issue');
@@ -121,15 +131,24 @@ export async function advanceIssueEnvironmentRelease({ pool, gitopsRevision, att
 
   const cleanupName = checkpoint && issueEnvironmentCleanupJobName(fence.allocation_id, checkpoint.cleanup_attempt);
   const observation = await observe({ ...fence, ...(cleanupName ? { job_name: cleanupName + topology.name_suffix } : {}) });
-  const cleanupState = jobCondition(observation.job);
+  const expiredMissingJob = checkpoint?.cleanup_deadline && !checkpoint.cleanup && !observation.job &&
+    observation.platformSource && Date.now() >= checkpoint.cleanup_deadline * 1000;
+  const cleanupState = expiredMissingJob ? 'failed' : jobCondition(observation.job);
   if (checkpoint && cleanupState === 'pending') return pending;
   if (!checkpoint || cleanupState === 'failed') {
     check(!checkpoint?.cleanup, 'completed cleanup proof changed after credential verification was staged');
     if (checkpoint?.cleanup_attempt === attemptId) return pending;
     const retained = await readRetention(slot);
     check(Array.isArray(retained), 'deployment evidence retention must be checked before cleanup');
-    const job = renderIssueEnvironmentCleanupJob({ ...observation, ...registry, cleanup_attempt_id: attemptId });
-    return replaceRelease(pool, slot, { revision: fence.release_revision, cleanup_attempt: attemptId }, job, 'cleanup');
+    const deadline = observation.platformSource && Math.floor(
+      (Date.parse(observation.platformSource.observed_at) + ISSUE_ENVIRONMENT_PLATFORM_RECEIPT_MAX_AGE) / 1000,
+    );
+    const job = renderIssueEnvironmentCleanupJob({
+      ...observation, ...registry, cleanup_attempt_id: attemptId, cleanup_deadline: deadline,
+    });
+    return replaceRelease(pool, slot, {
+      revision: fence.release_revision, cleanup_attempt: attemptId, ...(deadline ? { cleanup_deadline: deadline } : {}),
+    }, job, 'cleanup');
   }
 
   const credentialsInput = { ...registry, expected: releaseIdentity(fence), networkPolicies: observation.networkPolicies };
@@ -140,9 +159,12 @@ export async function advanceIssueEnvironmentRelease({ pool, gitopsRevision, att
       credential_attempt_id: checkpoint.credential_attempt,
     });
     credentialObservation = await observe({ ...fence, job_name: jobName + topology.name_suffix });
-    if (jobCondition(credentialObservation.job) === 'pending') return pending;
+    if (credentialObservation.job && jobCondition(credentialObservation.job) === 'pending') return pending;
+    if (!credentialObservation.job && !credentialObservation.platformSource) return pending;
   }
-  const cleanupJob = renderIssueEnvironmentCleanupJob({ ...observation, ...registry, cleanup_attempt_id: checkpoint.cleanup_attempt });
+  const cleanupJob = renderIssueEnvironmentCleanupJob({
+    ...observation, ...registry, cleanup_attempt_id: checkpoint.cleanup_attempt, cleanup_deadline: checkpoint.cleanup_deadline,
+  });
   const spec = cleanupJob.spec.template.spec;
   const container = spec.containers[0];
   const cleanup = verifyIssueEnvironmentCleanup({ ...observation, expected: {
@@ -150,7 +172,8 @@ export async function advanceIssueEnvironmentRelease({ pool, gitopsRevision, att
     service_account: spec.serviceAccountName + topology.name_suffix, image: container.image,
     command: container.command, args: container.args,
   } });
-  const credentialState = jobCondition(credentialObservation?.job);
+  const credentialState = credentialObservation?.platformSource && !credentialObservation.job
+    ? 'failed' : jobCondition(credentialObservation?.job);
   if (!checkpoint.credential_attempt || credentialState === 'failed') {
     if (checkpoint.credential_attempt === attemptId) return pending;
     check(!checkpoint.cleanup || identitiesMatch(cleanup, checkpoint.cleanup), 'credential retry cannot change the cleanup receipt');
@@ -165,6 +188,7 @@ export async function advanceIssueEnvironmentRelease({ pool, gitopsRevision, att
   const retained = await readRetention(slot);
   return bindIssueEnvironmentRelease(pool, issue, fence, {
     cleanup, credentials, expectedCredentialTransition: credentialProof.transitionId(inputs), retained,
+    platformSource: credentialObservation.platformSource,
   });
 }
 
@@ -174,6 +198,6 @@ export async function planIssueEnvironmentReleaseStep(inputs, services) {
   } catch (error) {
     if (!(error instanceof IssueEnvironmentPlatformScopePending)) throw error;
     const { slots } = inputs.pool;
-    return { slots, slot: slots.find(candidate => candidate.state === 'releasing'), result: 'RELEASE_QUARANTINED' };
+    return { slots, slot: releasingSlot(slots, inputs.environmentId), result: 'RELEASE_QUARANTINED' };
   }
 }

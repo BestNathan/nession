@@ -6,10 +6,16 @@ import { pathToFileURL } from 'node:url';
 import { parseContents } from './acceptance-staging-history-proof.mjs';
 import { githubFetcher } from './lib/agent/github-read.mjs';
 import { REPOSITORY, validateStoredRecord } from './deployment-attestation-ingest.mjs';
+import { ISSUE_ALLOCATION_ID } from './issue-environment-contract.mjs';
+import { requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
+import { ISSUE_ENVIRONMENT_PLATFORM_OPERATOR_ID } from './issue-environment-platform-receipt.mjs';
 
 const SHA = /^[a-f0-9]{40}$/;
 const RECORD_PATH = /^runs\/\d{4}-\d{2}-\d{2}\/\d+-\d+\/deployment\/[a-z][a-z0-9-]{0,62}\.json$/;
 const ACTIONS_BOT = 41898282;
+const RELEASE_WORKFLOW = '.github/workflows/deploy-issue-environment.yml';
+const EXECUTION = /^[a-f0-9]{64}$/;
+const UID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
 const positive = value => Number.isSafeInteger(value) && value > 0;
 const contentsAt = (path, sha) => 'contents/' + path + '?ref=' + sha;
 
@@ -86,6 +92,69 @@ export async function readIssueEnvironmentFeedback(record, { get, storeRevision 
   return matches[0] ?? null;
 }
 
+// The later deployment pins the trusted GitOps tree that already contains
+// the release receipt. Prior and current execution identities come from the
+// immutable Store. A missing witness remains Pending for the deployed Case.
+export async function readIssueEnvironmentReallocation(prior, current, get) {
+  if (!prior || !current || prior.environment_id !== current.environment_id || prior.issue_number === current.issue_number ||
+      !positive(prior.issue_number) || !positive(current.issue_number) ||
+      !ISSUE_ALLOCATION_ID.test(prior.allocation_id ?? '') || !ISSUE_ALLOCATION_ID.test(current.allocation_id ?? '') ||
+      prior.allocation_id === current.allocation_id || !EXECUTION.test(prior.execution_id ?? '') ||
+      !SHA.test(prior.source_sha ?? '') || !SHA.test(prior.gitops_revision ?? '') ||
+      !SHA.test(current.gitops_revision ?? '') || prior.result !== 'success' || current.result !== 'success' ||
+      !(Date.parse(prior.observed_at) < Date.parse(current.observed_at))) return null;
+
+  const path = 'environments/issue-environment-releases/' + prior.allocation_id + '.json';
+  let archived;
+  try { archived = parseContents(await get(contentsAt(path, current.gitops_revision)), path); }
+  catch (error) {
+    if (error.message?.endsWith(' (404)')) return null;
+    throw error;
+  }
+  const topology = requireIssueEnvironmentTopology(current.environment_id);
+  const source = archived?.platform_proof;
+  const identities = [archived?.cleanup_job_uid, archived?.cleanup_pod_uid,
+    archived?.credential_job_uid, archived?.credential_pod_uid];
+  if (archived?.schema_version !== 1 || archived.kind !== 'nession_issue_environment_release' ||
+      archived.environment_id !== current.environment_id || archived.owner_issue !== prior.issue_number ||
+      archived.allocation_id !== prior.allocation_id || archived.claim_uid !== topology.claim_uid ||
+      archived.volume_uid !== topology.volume_uid || archived.volume_name !== topology.volume_name ||
+      !SHA.test(archived.release_revision ?? '') || !SHA.test(archived.observed_gitops_revision ?? '') ||
+      !/^sha256:[a-f0-9]{64}$/.test(archived.credential_transition_id ?? '') ||
+      !identities.every(id => UID.test(id ?? '')) || new Set(identities).size !== identities.length ||
+      !['workloads_removed', 'data_reset', 'access_revoked', 'evidence_retained'].every(field => archived[field] === true) ||
+      !Array.isArray(archived.retained_deployments) || !archived.retained_deployments.some(item =>
+        item.execution_id === prior.execution_id && item.source_sha === prior.source_sha && item.gitops_revision === prior.gitops_revision) ||
+      source?.repository !== REPOSITORY || !positive(source.run_id) || !positive(source.workflow_id) ||
+      source.run_attempt !== 1 || !SHA.test(source.head_sha ?? '') || !EXECUTION.test(source.receipt_sha256 ?? '') ||
+      !(Date.parse(prior.observed_at) <= Date.parse(source.observed_at)) ||
+      !(Date.parse(source.observed_at) <= Date.parse(current.observed_at))) return null;
+
+  const [closed, run] = await Promise.all([
+    get('issues/' + prior.issue_number), get('actions/runs/' + source.run_id + '/attempts/1'),
+  ]);
+  if (closed?.number !== prior.issue_number || closed.state !== 'closed' || closed.pull_request ||
+      !(Date.parse(prior.observed_at) <= Date.parse(closed.closed_at)) ||
+      !(Date.parse(closed.closed_at) <= Date.parse(source.observed_at)) ||
+      run?.id !== source.run_id || run.run_attempt !== 1 || run.workflow_id !== source.workflow_id ||
+      run.path !== RELEASE_WORKFLOW || run.event !== 'workflow_dispatch' ||
+      source.actor_id !== ISSUE_ENVIRONMENT_PLATFORM_OPERATOR_ID || run.actor?.id !== source.actor_id ||
+      run.triggering_actor?.id !== source.actor_id || run.head_repository?.full_name !== REPOSITORY ||
+      run.head_sha !== source.head_sha || run.head_branch !== 'main' || run.repository?.full_name !== REPOSITORY ||
+      run.status !== 'completed' || run.conclusion !== 'success') return null;
+
+  return {
+    closed_issue: prior.issue_number, closed_at: closed.closed_at, released_allocation: prior.allocation_id,
+    retained_execution_id: prior.execution_id, reallocated_issue: current.issue_number,
+    replacement_allocation: current.allocation_id, release_revision: archived.release_revision,
+    observed_gitops_revision: archived.observed_gitops_revision,
+    archive_revision: current.gitops_revision, archive_path: path, release_run_id: source.run_id,
+    cleanup_job_uid: archived.cleanup_job_uid, cleanup_pod_uid: archived.cleanup_pod_uid,
+    credential_job_uid: archived.credential_job_uid, credential_pod_uid: archived.credential_pod_uid,
+    workloads_removed: true, data_reset: true, access_revoked: true, evidence_retained: true,
+  };
+}
+
 async function prepareBinding(file, storeRevision, env) {
   const binding = JSON.parse(readFileSync(file, 'utf8'));
   if (!binding.snapshot?.issue_deployment) return;
@@ -118,8 +187,13 @@ async function prepareBinding(file, storeRevision, env) {
   if (feedback) {
     binding.snapshot.issue_feedback = feedback;
     binding.snapshot.issue_source_outside_build_main = sourceOutsideBuildMain;
-    writeFileSync(file, JSON.stringify(binding, null, 2) + '\n');
   }
+  const reallocation = await readIssueEnvironmentReallocation(
+    binding.prior_issue_allocation, binding.snapshot.issue_deployment, get,
+  );
+  delete binding.prior_issue_allocation;
+  if (reallocation) binding.snapshot.issue_reallocation = reallocation;
+  writeFileSync(file, JSON.stringify(binding, null, 2) + '\n');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
