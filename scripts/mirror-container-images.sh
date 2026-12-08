@@ -215,6 +215,11 @@ destination_platform_digests() {
 for tag in "${tags[@]}"; do
   source_ref="${source_image}:${tag}"
   destination_ref="${destination_image}:${tag}"
+  if [[ -n "${NESSION_MIRROR_SOURCE_DIGEST:-}" ]]; then
+    [[ "$image_kind" != all && "$NESSION_MIRROR_SOURCE_DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]] ||
+      { echo "digest-pinned mirror requires one role and one immutable digest" >&2; exit 2; }
+    source_ref="${source_image}@${NESSION_MIRROR_SOURCE_DIGEST}"
+  fi
 
   # Buildx-created GHCR indexes can contain provenance/SBOM attestation
   # manifests (OCI empty configs with platform unknown/unknown). Alibaba ACR
@@ -229,6 +234,23 @@ for tag in "${tags[@]}"; do
 
   amd64_digest="$(jq -r '.[] | select(.arch == "amd64") | .digest' <<< "${source_platforms}")"
   arm64_digest="$(jq -r '.[] | select(.arch == "arm64") | .digest' <<< "${source_platforms}")"
+
+  if [[ -n "${NESSION_MIRROR_SOURCE_DIGEST:-}" ]]; then
+    diagnostic="$(mktemp)"
+    if bounded_inspect "$destination_ref" >/dev/null 2>"$diagnostic"; then
+      rm -f "$diagnostic"
+      current="$(destination_platform_digests "$destination_ref")"
+      [[ "$current" == "$source_platforms" ]] ||
+        { echo "existing snapshot mirror has different platform digests" >&2; exit 1; }
+      echo "Verified existing immutable ACR snapshot for $image_kind"
+      continue
+    elif ! grep -Eiq 'manifest unknown|manifest_unknown' "$diagnostic"; then
+      rm -f "$diagnostic"
+      echo "could not authenticate existing ACR snapshot state" >&2
+      exit 1
+    fi
+    rm -f "$diagnostic"
+  fi
 
   echo "Mirroring two platform manifests: ${source_ref} -> ${destination_ref}"
   # Fast path: no excessive wait when ACR already holds the shared blobs.
