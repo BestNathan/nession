@@ -9,7 +9,8 @@ import { artifactName, buildIdentity, snapshotTag } from './ci/snapshot-provenan
 import { enrichReceipt, indexPath, indexRecord, recordPath, sourceRunIdentity } from './deployment-attestation-ingest.mjs';
 import { SHARED_RWX_STAGING_01 } from './development-environment-topology.mjs';
 import {
-  ISSUE_POOL_PATH, issueDeploymentEvidence, issueDeploymentOwnership, verifyIssueStorageClaim, verifyIssueWorkloadStorage,
+  ISSUE_POOL_PATH, issueDeploymentEvidence, issueDeploymentOwnership, issueSlotCredentialBaseName,
+  verifyIssueStorageClaim, verifyIssueWorkloadCredential, verifyIssueWorkloadStorage,
 } from './issue-environment-contract.mjs';
 import { issueEnvironmentFeedback, readIssueEnvironmentFeedback } from './issue-environment-feedback.mjs';
 import { githubFetcher } from './lib/agent/github-read.mjs';
@@ -277,6 +278,12 @@ test('Issue workload readback requires the approved RWX claim and only registere
   assert.throws(() => verifyIssueWorkloadStorage(spec, { volumeMounts: [{ name: 'data', mountPath: '/data' }] }, 'server'),
     /registered claim and subPaths/);
   assert.throws(() => verifyIssueWorkloadStorage(spec, container, 'ui'), /registered claim and subPaths/);
+  const auth = { name: 'SERVER_AUTH_TOKEN', valueFrom: { secretKeyRef: {
+    name: issueSlotCredentialBaseName(allocation) + topology.name_suffix, key: 'auth-token',
+  } } };
+  verifyIssueWorkloadCredential({ env: [auth] }, 'server', allocation);
+  assert.throws(() => verifyIssueWorkloadCredential({ env: [auth] }, 'server',
+    'f085a332-f874-4e22-88f3-0e6e2fa9ad13'), /current allocation/);
 });
 
 test('altering recorded Issue probe evidence changes the immutable receipt', () => {

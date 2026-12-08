@@ -57,6 +57,22 @@ write_issue_environment() {
   node "$script_dir/issue-environment-writer.mjs" "$tmp" "$operation" "$transaction" "$directory"
   cd "$tmp"
   git add -- environments/issue-pool.json
+  local credential_path reference_path
+  credential_path="$(jq -er '.credential.path // ""' "$transaction")"
+  if [[ -n "$credential_path" ]]; then
+    env="$(jq -er '.slot.environment_id' "$transaction")"
+    overlay_path="$(node "$policy_script" snapshot-overlay-path "$env" "$SNAPSHOT_ISOLATED_LANE")"
+    reference_path="$(jq -er '.credential.reference_path' "$transaction")"
+    (
+      cd "${overlay_path%/*}"
+      node "$policy_script" check-snapshot-route "$overlay_path" kustomization.yaml
+      kustomize edit add resource "${credential_path##*/}"
+      kustomize edit add patch --path "${reference_path##*/}"
+      kustomize edit set replicas nession-server=0 nession-agent=0 nession-ui=0
+      kustomize build . | node "$script_dir/issue-environment-credential.mjs" "$transaction"
+    )
+    git add -- "$credential_path" "$reference_path" "$overlay_path"
+  fi
   local targets
   targets="$(jq -er '.quiesce | join("\n")' "$transaction")"
   if [[ -n "$targets" ]]; then
@@ -79,6 +95,7 @@ write_issue_environment() {
     (
       cd "${overlay_path%/*}"
       node "$policy_script" check-snapshot-route "$overlay_path" kustomization.yaml
+      kustomize build . | node "$script_dir/issue-environment-credential.mjs" "$transaction"
       kustomize edit add annotation --force "nession.dev/snapshot-artifact-id:$artifact_id"
       local role
       for role in server agent ui; do

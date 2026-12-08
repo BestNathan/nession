@@ -63,7 +63,7 @@ test('writer re-authenticates the original comment, current Issue and dispatch t
 });
 
 test('trusted downstream dispatch uses the API receipt Run ID and reauthenticates its identity', async () => {
-  const { dispatchIssueWorkflow, readIssueWorkflowRun } = await import('./issue-environment-command.mjs');
+  const { dispatchIssueWorkflow, readIssueWorkflowRun, wakeIssueDeploymentIngest } = await import('./issue-environment-command.mjs');
   const workflow = 'deploy-identity.yml';
   const input = { environment: 'staging-01' };
   const dispatch = async (route, opts) => {
@@ -73,6 +73,13 @@ test('trusted downstream dispatch uses the API receipt Run ID and reauthenticate
   };
   assert.equal(await dispatchIssueWorkflow(workflow, input, dispatch), 117);
   await assert.rejects(dispatchIssueWorkflow('deploy-manual.yml', input, dispatch), /unregistered/);
+  await assert.rejects(dispatchIssueWorkflow('deploy-identity-ingest.yml', input, dispatch), /unregistered/);
+  await wakeIssueDeploymentIngest(117, async (route, options) => {
+    assert.equal(route, '/repos/' + repository + '/dispatches');
+    assert.deepEqual(options, { method: 'POST', body: {
+      event_type: 'nession-issue-deployment-ingest', client_payload: { source_run_id: 117 },
+    } });
+  });
   const bot = { id: 41898282 };
   const repo = { full_name: repository };
   const run = { id: 117, repository: repo, head_repository: repo, head_branch: 'main',

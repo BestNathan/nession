@@ -86,11 +86,27 @@ jobs:
       - name: Check Kustomize for GitOps changes
         if: inputs.action != 'status'
         run: kustomize version
+      - name: Prepare pinned kubeseal for a newly acquired slot
+        if: inputs.action == 'acquire' || inputs.action == 'deploy'
+        run: |
+          set -euo pipefail
+          version=0.27.1
+          archive="kubeseal-${version}-linux-amd64.tar.gz"
+          base="https://github.com/bitnami/sealed-secrets/releases/download/v${version}"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "$base/$archive"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/kubeseal-checksums" "$base/sealed-secrets_${version}_checksums.txt"
+          (
+            cd "$RUNNER_TEMP"
+            checksum="$(grep -F "$archive" kubeseal-checksums | grep -Eo '[0-9a-f]{64}' | head -n1)"
+            printf '%s  %s\n' "$checksum" "$archive" | sha256sum -c -
+            tar -xzf "$archive" kubeseal
+          )
       - name: Verify current Issue and record the GitOps intent
         id: write
         env:
           GITHUB_TOKEN: ${{ github.token }}
           TRIGGER: ${{ github.event_name }}
+          ISSUE_ENV_SEAL_CERT_PEM: ${{ vars.NESSION_ISSUE_ENVIRONMENT_SEAL_CERT_PEM }}
         run: |
           operation=request
           if [[ "$TRIGGER" != workflow_dispatch || "$ISSUE_ENV_ACTION" == reconcile ]]; then operation=reconcile; fi
@@ -184,7 +200,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     permissions:
-      contents: read
+      contents: write
       issues: read
       actions: write
       pull-requests: read

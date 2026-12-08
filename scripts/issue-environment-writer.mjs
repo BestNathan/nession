@@ -6,6 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
 import { ISSUE_ENVIRONMENT_ID, ISSUE_ALLOCATION_ID, compareRequests, planClosedIssueReleases, transitionPool, validatePool, validRequest } from './issue-environment-lifecycle.mjs';
 import { ISSUE_ENVIRONMENT_REPO, readIssueLifecycleEpoch, readNativeIssue } from './issue-environment-command.mjs';
+import { stageIssueSlotCredential } from './issue-environment-credential.mjs';
 import { readTrustedIssueDeployments } from './issue-environment-proof.mjs';
 import { verifyIssueEnvironmentSource } from './issue-environment-source.mjs';
 import { githubFetcher } from './lib/agent/github-read.mjs';
@@ -18,6 +19,8 @@ function assertPool(value) {
   for (const slot of value.slots) {
     if (!ISSUE_ENVIRONMENT_ID.test(slot?.environment_id ?? '')) throw new Error('unregistered Issue slot');
     requiredRolesForEnvironment(slot.environment_id);
+    if (slot.state !== 'free' && !/^sha256:[a-f0-9]{64}$/.test(slot.credential_digest ?? ''))
+      throw new Error('owned Issue slot requires its allocation-specific credential');
   }
   validatePool(value.slots);
   if (value.last_requests !== undefined) {
@@ -116,12 +119,9 @@ export async function planQuiescence(slots, readDeployments) {
   const targets = [];
   for (const slot of slots) {
     if (slot.state !== 'releasing') continue;
-    if (slot.desired) {
-      const receipts = await readDeployments(slot);
-      if (!receipts.some(({ record, ownership }) => record.source_sha === slot.desired.source_sha &&
-          ownership.issue_number === slot.owner_issue && ownership.environment_id === slot.environment_id &&
-          ownership.allocation_id === slot.allocation_id && ownership.request_id === slot.desired_request_id)) continue;
-    }
+    // Authenticate retained proof before cleanup. A failed or interrupted
+    // deployment can have no successful receipt and still needs teardown.
+    if (slot.desired) await readDeployments(slot);
     targets.push(slot.environment_id);
   }
   return targets;
@@ -167,6 +167,17 @@ async function run() {
   }
 
   const requests = result.last_requests ?? pool.last_requests;
+  let credential = null;
+  if (operation === 'request' && result.slot?.state === 'allocated' &&
+      !pool.slots.some(slot => slot.allocation_id === result.slot.allocation_id)) {
+    credential = stageIssueSlotCredential({
+      gitopsRoot: checkout, allocationId: result.slot.allocation_id,
+      certificate: process.env.ISSUE_ENV_SEAL_CERT_PEM,
+    });
+    const previous = result.slot;
+    result.slot = { ...previous, credential_digest: credential.digest };
+    result.slots = result.slots.map(slot => slot === previous ? result.slot : slot);
+  }
   let quiesce = [];
   if (considerQuiescence) {
     const get = githubFetcher(process.env.GH_TOKEN || process.env.GITHUB_TOKEN);
@@ -179,7 +190,9 @@ async function run() {
     writeFileSync(poolFile, JSON.stringify({ schema_version: 1, slots: result.slots,
       ...(requests ? { last_requests: requests } : {}),
     }, null, 2) + '\n');
-  writeFileSync(output, JSON.stringify({ result: result.result, slot: result.slot, issue_epoch: epoch, quiesce }));
+  writeFileSync(output, JSON.stringify({
+    result: result.result, slot: result.slot, issue_epoch: epoch, quiesce, credential,
+  }));
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)

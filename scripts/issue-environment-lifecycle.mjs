@@ -50,6 +50,9 @@ export function validatePool(slots) {
       check(TIME.test(slot.issue_epoch) && inputTimestamp(slot.issue_epoch) === slot.issue_epoch,
         'invalid Issue lifecycle epoch in slot inventory');
     }
+    if (slot.credential_digest != null) {
+      check(DIGEST.test(slot.credential_digest), 'invalid Issue allocation credential digest');
+    }
     if (slot.intent != null) {
       check(validRequest(slot.intent.request) && SHA.test(slot.intent.source_sha ?? ''),
         'invalid deployment intent in slot inventory');

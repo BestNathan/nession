@@ -1,6 +1,8 @@
 import { setTimeout } from 'node:timers/promises';
 import { ISSUE_ALLOCATION_ID } from './issue-environment-contract.mjs';
-import { ISSUE_ENVIRONMENT_REPO, dispatchIssueWorkflow, readIssueWorkflowRun } from './issue-environment-command.mjs';
+import {
+  ISSUE_ENVIRONMENT_REPO, dispatchIssueWorkflow, readIssueWorkflowRun, wakeIssueDeploymentIngest,
+} from './issue-environment-command.mjs';
 import { sourceInputs, verifyIssueEnvironmentSource } from './issue-environment-source.mjs';
 
 const { TARGET_ENV: environment, GITOPS_REVISION: revision, ALLOCATION_ID: allocation } = process.env;
@@ -18,8 +20,8 @@ for (let attempt = 0; attempt < 55; attempt++) {
   const run = await readIssueWorkflowRun(workflow, runId);
   if (run.status === 'completed') {
     if (run.conclusion !== 'success') throw new Error('Issue Deployment Identity did not observe a successful rollout');
-    const ingest = await dispatchIssueWorkflow('deploy-identity-ingest.yml', { issue_source_run_id: String(runId) });
-    console.log('Requested trusted deployment ingestion in Run ' + ingest);
+    await wakeIssueDeploymentIngest(runId);
+    console.log('Requested trusted deployment ingestion for Identity Run ' + runId);
     process.exit(0);
   }
   await setTimeout(30000);

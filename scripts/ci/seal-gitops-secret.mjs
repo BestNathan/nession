@@ -6,8 +6,19 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { X509Certificate, createPrivateKey } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { SHARED_RWX_STAGING_01 as issueSlot } from '../development-environment-topology.mjs';
 
 const TARGETS = Object.freeze({
+  'staging-01': Object.freeze({
+    NESSION_ISSUE_SLOT_AUTH: Object.freeze({
+      namespace: issueSlot.namespace,
+      name: 'nession-slot-auth' + issueSlot.name_suffix,
+      key: 'auth-token',
+      type: 'Opaque',
+      resource: 'environments/staging-01/shared-rwx/sealed-auth.yaml',
+      kustomization: issueSlot.overlay_path,
+    }),
+  }),
   production: Object.freeze({
     NESSION_MCP_INBOUND_TOKEN: Object.freeze({
       namespace: 'nession',
@@ -233,7 +244,10 @@ export function validatePublicCert(pem) {
 }
 
 export function validateSealed(doc, environment, secretName) {
-  const target = getTarget(environment, secretName);
+  return validateSealedTarget(doc, getTarget(environment, secretName));
+}
+
+export function validateSealedTarget(doc, target) {
   if (doc?.apiVersion !== 'bitnami.com/v1alpha1' || doc?.kind !== 'SealedSecret' ||
       doc?.metadata?.namespace !== target.namespace ||
       doc?.metadata?.name !== target.name) {

@@ -68,7 +68,14 @@ export async function verifyIssueEnvironmentCommand(input, read = issueEnvironme
   return { plan, issue };
 }
 
-const DISPATCH_WORKFLOWS = new Set(['release-snapshot.yml', 'deploy-identity.yml', 'deploy-identity-ingest.yml']);
+const DISPATCH_WORKFLOWS = new Set(['release-snapshot.yml', 'deploy-identity.yml']);
+
+export async function wakeIssueDeploymentIngest(id, request = issueEnvironmentGitHub) {
+  await request(API + '/dispatches', {
+    method: 'POST',
+    body: { event_type: 'nession-issue-deployment-ingest', client_payload: { source_run_id: positiveId(id) } },
+  });
+}
 
 export async function dispatchIssueWorkflow(workflow, inputs, request = issueEnvironmentGitHub) {
   if (!DISPATCH_WORKFLOWS.has(workflow)) throw new Error('unregistered Issue environment workflow');

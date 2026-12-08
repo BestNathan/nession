@@ -1,4 +1,5 @@
 name: Deploy / Identity Ingest
+run-name: ${{ github.event_name == 'repository_dispatch' && format('Issue Deployment Identity Ingest {0}', github.event.client_payload.source_run_id) || 'Deploy / Identity Ingest' }}
 
 # Main-owned write boundary for deployment identity receipts (#1616/#2323).
 # The read-only source workflow never receives store-write authority.
@@ -6,12 +7,8 @@ on:
   workflow_run:
     workflows: ["Deploy / Identity"]
     types: [completed]
-  workflow_dispatch:
-    inputs:
-      issue_source_run_id:
-        description: Exact successful Issue Deployment Identity Run
-        required: true
-        type: string
+  repository_dispatch:
+    types: [nession-issue-deployment-ingest]
   # Backstop for a source run that a GITHUB_TOKEN-triggered dispatch created
   # (GitHub suppresses its downstream workflow_run events). Both fallbacks are
   # unattended, so a privileged Store writer still has no arbitrary
@@ -36,12 +33,13 @@ concurrency:
 jobs:
   ingest:
     if: >-
-      github.event_name == 'schedule' || github.event_name == 'push' ||
-      github.event.workflow_run.conclusion == 'success' ||
-      (github.event_name == 'workflow_dispatch' && github.repository == 'BestNathan/nession' &&
-       github.ref == 'refs/heads/main' && vars.NESSION_ISSUE_ENVIRONMENT_POOL == 'enabled' &&
-       ((github.actor == 'github-actions[bot]' && github.triggering_actor == 'github-actions[bot]') ||
-        (github.actor == 'BestNathan' && github.actor_id == '26139217' && github.triggering_actor == 'BestNathan')))
+      github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'push' ||
+       github.event.workflow_run.conclusion == 'success' ||
+       (github.event_name == 'repository_dispatch' &&
+        github.event.action == 'nession-issue-deployment-ingest' &&
+        github.actor == 'github-actions[bot]' && github.event.sender.id == 41898282 &&
+        github.event.sender.login == 'github-actions[bot]' && vars.NESSION_ISSUE_ENVIRONMENT_POOL == 'enabled'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -60,7 +58,7 @@ jobs:
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
-          ISSUE_SOURCE_RUN_ID: ${{ inputs.issue_source_run_id }}
+          ISSUE_SOURCE_RUN_ID: ${{ github.event.client_payload.source_run_id }}
         run: |
           set -euo pipefail
           # Step outputs drive later `if:` guards; the env file only feeds the
@@ -86,7 +84,7 @@ jobs:
               "${{ github.event.workflow_run.html_url }}"
             exit 0
           fi
-          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+          if [[ "$GITHUB_EVENT_NAME" == repository_dispatch ]]; then
             run="$(node trusted/scripts/issue-environment-command.mjs read-identity "$ISSUE_SOURCE_RUN_ID")"
             jq -n --argjson run "$run" '{workflow_run:$run}' > "$RUNNER_TEMP/source-event.json"
             resolve "$(jq -er .id <<<"$run")" "$(jq -er .run_attempt <<<"$run")" "$(jq -er .html_url <<<"$run")"
@@ -174,6 +172,9 @@ jobs:
             # identity and artifact environment have been attested.
             durable_path="$(node trusted/scripts/deployment-attestation-ingest.mjs attest \
               "$receipt" "$artifact_name" "$SOURCE_EVENT_PATH")"
+            if [[ "$GITHUB_EVENT_NAME" == repository_dispatch ]]; then
+              jq -e '.issue_deployment.kind == "nession_issue_deployment_evidence"' "$receipt" >/dev/null
+            fi
             printf '%s\t%s\t%s\n' "$receipt" "$artifact_name" "$durable_path" \
               >> "${RUNNER_TEMP}/records-to-ingest.tsv"
             count=$((count + 1))

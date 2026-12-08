@@ -87,9 +87,10 @@
         {
           "workflow": ".github/workflows/deploy-identity-ingest.yml",
           "source": "github-actions GITHUB_TOKEN (legacy) or scoped GitHub App installation token (app rollout)",
-          "execution": "main-owned workflow_run",
+          "execution": "main-owned workflow_run or authenticated Issue Deployment Identity wake",
           "depends_on": [
-            ".github/workflows/deploy-identity.yml"
+            ".github/workflows/deploy-identity.yml",
+            ".github/workflows/deploy-issue-environment.yml"
           ],
           "permissions": [
             "contents: write"

@@ -16,6 +16,20 @@ function check(condition, message) {
   if (!condition) throw new Error(message);
 }
 
+export function issueSlotCredentialBaseName(allocationId) {
+  check(ISSUE_ALLOCATION_ID.test(allocationId ?? ''), 'credential needs the exact Issue allocation fence');
+  return 'n-auth-' + allocationId.replaceAll('-', '');
+}
+
+export function verifyIssueWorkloadCredential(container, role, allocationId, topology = SHARED_RWX_STAGING_01) {
+  if (role === 'ui') return;
+  const name = issueSlotCredentialBaseName(allocationId) + topology.name_suffix;
+  const auth = container.env?.filter(entry => entry.name === role.toUpperCase() + '_AUTH_TOKEN');
+  check(auth?.length === 1 && auth[0].value === undefined && !auth[0].valueFrom?.secretKeyRef?.optional &&
+    matches(auth[0].valueFrom?.secretKeyRef, { name, key: 'auth-token' }),
+  'Issue workload credential reference does not match the current allocation');
+}
+
 export function verifyIssueStorageClaim(claims, topology = SHARED_RWX_STAGING_01) {
   const matches = claims?.items?.filter(claim => claim.metadata?.name === topology.claim);
   const claim = matches?.[0];

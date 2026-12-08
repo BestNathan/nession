@@ -11,7 +11,8 @@ import { setTimeout as sleep } from 'node:timers/promises';
 
 import { attestFromObservations } from './deployment-identity-collect.mjs';
 import {
-  issueDeploymentEvidence, issueDeploymentOwnership, verifyIssueStorageClaim, verifyIssueWorkloadStorage,
+  issueDeploymentEvidence, issueDeploymentOwnership, verifyIssueStorageClaim, verifyIssueWorkloadCredential,
+  verifyIssueWorkloadStorage,
 } from './issue-environment-contract.mjs';
 import {
   requiredRolesForEnvironment, validateAttestation, validateRemoteStagingObservation,
@@ -102,6 +103,10 @@ export async function collectRemoteStaging({
   }
   const began = monotonic();
   const samples = [];
+  const verifyStorage = ownership && ((spec, container, role) => {
+    verifyIssueWorkloadStorage(spec, container, role);
+    verifyIssueWorkloadCredential(container, role, ownership.allocation_id);
+  });
   for (let index = 0; index < 2; index++) {
     if (index) await wait(600);
     const deployments = await read(initial.namespace, 'deployments');
@@ -115,7 +120,7 @@ export async function collectRemoteStaging({
       environmentId: initial.environment_id,
       clusterContext: initial.cluster_context, observedAt: timestamp,
       deployments, pods, requireIssueProbes: ownership !== null,
-      verifyStorage: ownership ? verifyIssueWorkloadStorage : undefined,
+      verifyStorage,
     });
     samples.push(boundedSample(initial, live, timestamp,
       Math.max(0, Math.round(monotonic() - began))));

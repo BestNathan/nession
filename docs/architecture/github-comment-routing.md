@@ -255,6 +255,6 @@ record together. A release must name the observed allocation ID. Reconciliation
 can recover a close and reopen between runs. The slot remains releasing until
 trusted cleanup proof authorizes reuse. Identity Ingest reports observed startup
 and health only after retaining the immutable record. If posting that feedback
-fails, the owner can dispatch Deploy / Identity Ingest on main with the original
-successful Identity run ID to verify the identical record and retry the comment.
+fails, rerunning the existing default-branch ingest Run verifies the identical
+record and retries the comment for the same successful Identity Run.
 Global PR enforcement has its own rollout.

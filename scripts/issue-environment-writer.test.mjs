@@ -71,7 +71,7 @@ test('close and reopen between sweeps fences the prior allocation until cleanup'
   assert.equal(next.slot.issue_epoch, reopened.issue_epoch);
 });
 
-test('release can quiesce only its own slot after preserving its exact desired deployment', async () => {
+test('release verifies retained proof and can quiesce a failed or interrupted deployment', async () => {
   const { slot } = planCommentTransaction(free(), original);
   const pending = { ...slot, state: 'releasing', desired: { source_sha: sha }, desired_request_id: original.plan.request_id };
   const receipt = {
@@ -81,11 +81,9 @@ test('release can quiesce only its own slot after preserving its exact desired d
       allocation_id: slot.allocation_id, request_id: original.plan.request_id,
     },
   };
-  assert.deepEqual(await planQuiescence([pending], async () => []), []);
-  assert.deepEqual(await planQuiescence([pending], async () => [{
-    ...receipt, ownership: { ...receipt.ownership, allocation_id: 'stale' },
-  }]), []);
+  assert.deepEqual(await planQuiescence([pending], async () => []), [slot.environment_id]);
   assert.deepEqual(await planQuiescence([pending], async () => [receipt]), [slot.environment_id]);
+  await assert.rejects(planQuiescence([pending], async () => { throw new Error('unverified Store'); }), /unverified Store/);
   assert.deepEqual(await planQuiescence([slot, { ...pending, desired: undefined }],
     async () => assert.fail('no deployment should require evidence')), [slot.environment_id]);
 });
