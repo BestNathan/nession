@@ -244,7 +244,8 @@ for tag in "${tags[@]}"; do
         { echo "existing snapshot mirror has different platform digests" >&2; exit 1; }
       echo "Verified existing immutable ACR snapshot for $image_kind"
       continue
-    elif ! grep -Eiq 'manifest unknown|manifest_unknown' "$diagnostic"; then
+    elif ! grep -Fxq "ERROR: $destination_ref: not found" "$diagnostic" &&
+         ! grep -Eiq 'manifest unknown|manifest_unknown' "$diagnostic"; then
       rm -f "$diagnostic"
       echo "could not authenticate existing ACR snapshot state" >&2
       exit 1

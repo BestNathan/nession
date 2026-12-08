@@ -15,7 +15,7 @@ function executable(dir,name,content){
   const file=path.join(dir,name);
   fs.writeFileSync(file,'#!/usr/bin/env node\n'+content,{mode:0o755});
 }
-function fixture(mode='fast',kind='agent'){
+function fixture(mode='fast',kind='agent',snapshot=false){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nession-mirror-deadline-'));
   const events=path.join(dir,'events.log');
   executable(dir,'timeout',`
@@ -25,7 +25,8 @@ function fixture(mode='fast',kind='agent'){
     if(a[0]!=='--signal=TERM'||a[1]!=='--kill-after=15s'||
       !['90s','360s'].includes(a[2]))process.exit(90);
     fs.appendFileSync(process.env.MIRROR_TEST_EVENTS,a[2]+' '+a.slice(3).join(' ')+'\\n');
-    if(process.env.MIRROR_TEST_MODE!=='fast'&&a.includes('imagetools')&&a.includes('create'))process.exit(124);
+    if(!['fast','snapshot-missing'].includes(process.env.MIRROR_TEST_MODE)&&
+      a.includes('imagetools')&&a.includes('create'))process.exit(124);
     const child=spawnSync(a[3],a.slice(4),{encoding:'utf8'});
     process.stdout.write(child.stdout||'');
     process.stderr.write(child.stderr||'');
@@ -44,6 +45,10 @@ function fixture(mode='fast',kind='agent'){
           (mode==='readback-reset-once' && destAttempts===1))){
         console.error('failed to fetch oauth token: Post "https://auth.invalid/SECRET-TOKEN": read: connection reset by peer');
         process.exit(4);
+      }
+      if(dest && mode==='snapshot-missing' && destAttempts===1){
+        console.error('ERROR: '+a[a.length-1]+': not found');
+        process.exit(1);
       }
       if(dest && mode==='readback-auth'){
         console.error('unauthorized HTTP 403: Post "https://auth.invalid/SECRET-TOKEN"');
@@ -100,7 +105,8 @@ function fixture(mode='fast',kind='agent'){
     }else process.exit(2);
   `);
   const env={...process.env,PATH:dir+path.delimiter+process.env.PATH,
-    MIRROR_TEST_EVENTS:events,MIRROR_TEST_MODE:mode};
+    MIRROR_TEST_EVENTS:events,MIRROR_TEST_MODE:mode,
+    NESSION_MIRROR_SOURCE_DIGEST:snapshot?'sha256:'+'1'.repeat(64):''};
   const run=spawnSync('bash',[mirror,source,target,'0123456','0123456',kind],{
     env,encoding:'utf8',timeout:10000
   });
@@ -245,5 +251,26 @@ test('every mirror workflow installs the shared pinned regctl before invoking th
     const invoke=y.indexOf('bash scripts/mirror-container-images.sh');
     assert.ok(install>=0,wf+' must install pinned regctl via the shared action under the credentials condition');
     assert.ok(invoke>install,wf+' must install regctl before invoking the mirror script');
+  }
+});
+
+test('an exact Buildx absent-tag response permits one immutable snapshot copy',()=>{
+  const {run,log}=fixture('snapshot-missing','agent',true);
+  assert.equal(run.status,0,run.stderr);
+  assert.ok(log.includes(source+'@sha256:'+'1'.repeat(64)));
+  assert.equal((log.match(/90s docker buildx imagetools create/g)||[]).length,1);
+  assert.match(run.stdout,/Verified both linux/);
+});
+
+test('snapshot copy preserves existing bytes and refuses auth or transport errors',()=>{
+  const existing=fixture('fast','agent',true);
+  assert.equal(existing.run.status,0,existing.run.stderr);
+  assert.match(existing.run.stdout,/Verified existing immutable ACR snapshot/);
+  assert.doesNotMatch(existing.log,/imagetools create|regctl image copy/);
+  for(const mode of ['mismatch','readback-auth','readback-reset-always']){
+    const {run,log}=fixture(mode,'agent',true);
+    assert.equal(run.status,1,run.stderr);
+    assert.doesNotMatch(log,/imagetools create|regctl image copy/);
+    assert.doesNotMatch(run.stdout+run.stderr,/SECRET-TOKEN/);
   }
 });
