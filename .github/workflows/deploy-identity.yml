@@ -92,6 +92,7 @@ jobs:
           ENVIRONMENT: ${{ github.event.inputs.environment || 'staging' }}
           SOURCE_RELEASE_SHA: ${{ github.event.workflow_run.head_sha || '' }}
           EXPECTED_GITOPS: ${{ inputs.gitops_revision || '' }}
+          SNAPSHOT_ISOLATED_LANE: ${{ vars.NESSION_SNAPSHOT_ISOLATED_LANE }}
         shell: bash
         run: |
           set -euo pipefail
@@ -102,6 +103,11 @@ jobs:
           git fetch --no-tags origin '+refs/heads/*:refs/remotes/origin/*'
           git fetch --no-tags origin gitops
           OVERLAY_PATH="environments/$ENVIRONMENT/nession/kustomization.yaml"
+          isolated_snapshot=false
+          if [[ "$ENVIRONMENT" == staging-01 && -n "$EXPECTED_GITOPS" && "$SNAPSHOT_ISOLATED_LANE" == staging-01 ]]; then
+            OVERLAY_PATH="$(node scripts/deployment-identity-policy.mjs snapshot-overlay-path "$ENVIRONMENT" "$SNAPSHOT_ISOLATED_LANE")"
+            isolated_snapshot=true
+          fi
           git cat-file -e "origin/gitops:$OVERLAY_PATH" 2>/dev/null \
             || { echo "::error::no such environment on gitops: $ENVIRONMENT"; exit 1; }
           git show "origin/gitops:$OVERLAY_PATH" > "$RUNNER_TEMP/overlay.yaml"
@@ -143,6 +149,8 @@ jobs:
               { echo "::error::snapshots require an owner-dispatched exact GitOps revision"; exit 1; }
             SHORT="${FULL:0:7}"
           else
+            [[ "$isolated_snapshot" == false ]] ||
+              { echo "::error::the isolated staging-01 overlay does not contain a pinned snapshot"; exit 1; }
             SHORT=$(awk '/newTag: server-/{sub(/.*server-/,""); print; exit}' "$RUNNER_TEMP/overlay.yaml")
             [[ "$SHORT" =~ ^[0-9a-f]{7,40}$ ]] ||
               { echo "::error::overlay server tag is not a commit prefix"; exit 1; }
