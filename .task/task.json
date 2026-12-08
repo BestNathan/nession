@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "id": "5029-candidate-compile",
+  "runtime": "node24",
+  "entry": "compile.mjs",
+  "timeout_minutes": 30,
+  "cleanup_on_success": false,
+  "args": {
+    "issue": 5029,
+    "pull_request": 5144,
+    "base": "6abcff57b4a17186a456a8dcc6864a0157b3c997",
+    "head": "9aac5278e4baa158c28638efb64c306c73a4726e",
+    "candidate": "55648f2eb98ebb96768efac362ea385fb23e3d8f",
+    "tree": "a2900b314e1af088d6f9af24f225b956dc7d6643",
+    "stale_pull_request": 5134,
+    "stale_base": "4032ddc262d3593338c4d21756fd632c0df4ee85",
+    "stale_head": "0d091a4b7f13826d417e3cc8bb32c7b9258c4dea",
+    "stale_candidate": "8e51b0c139abeb7273e85c0dc9a2c02621f957af",
+    "stale_tree": "75a5d87cd71de4b8e621fbfa8cd30291c4a81"
+  }
+}
