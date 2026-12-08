@@ -262,6 +262,18 @@ pub struct BuildStore {
     log_max_bytes: u64,
 }
 
+impl Drop for BuildStore {
+    fn drop(&mut self) {
+        // Explicitly unlock the open file description before closing the FD.
+        // On POSIX, `flock(2)` stays held until every duplicated reference to
+        // the open file description closes — including a sibling thread's
+        // transient `fork()`-to-`execve()` window — so relying on `close(fd)`
+        // alone can race an immediate reopen in concurrent tests or fast
+        // restarts.
+        let _ = self._owner_lock.unlock();
+    }
+}
+
 impl std::fmt::Debug for BuildStore {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -747,5 +759,42 @@ mod tests {
             descriptor.attempts[0].diagnostic.as_deref(),
             Some("mkfs.erofs failed: disk full")
         );
+    }
+
+    #[test]
+    fn dropping_build_store_unlocks_open_file_description_even_with_cloned_fd() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = BuildStore::open(dir.path(), 1024).unwrap();
+
+        // While the first owner is alive, a second owner is strictly refused.
+        let err = BuildStore::open(dir.path(), 1024)
+            .expect_err("second active BuildStore must be refused");
+        assert!(
+            format!("{err:#}").contains("another Server process"),
+            "{err:#}"
+        );
+
+        // Simulate a concurrently forked child process that inherited the open
+        // file description before execve() closes O_CLOEXEC descriptors.
+        let inherited_fd = first._owner_lock.try_clone().unwrap();
+
+        drop(first);
+
+        // Dropping BuildStore must explicitly unlock the open file description
+        // so an immediate reopen succeeds even if a transient fork() reference
+        // still exists.
+        let second = BuildStore::open(dir.path(), 1024)
+            .expect("dropping BuildStore must release the exclusive lock immediately");
+
+        // Exclusive ownership remains enforced while the new owner is alive.
+        let err_second = BuildStore::open(dir.path(), 1024)
+            .expect_err("second active BuildStore after reopen must still be refused");
+        assert!(
+            format!("{err_second:#}").contains("another Server process"),
+            "{err_second:#}"
+        );
+
+        drop(inherited_fd);
+        drop(second);
     }
 }
