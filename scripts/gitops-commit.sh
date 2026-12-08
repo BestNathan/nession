@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # gitops-commit.sh <env> <ref> [--repair-current]
+# gitops-commit.sh <env> <authenticated-manifest-directory> --snapshot
 #
 # All environments deploy GHCR images {server,agent,ui}-<ref> (#4032).
 # Staging and production also advance their independently owned MCP overlay
@@ -16,25 +17,41 @@ set -euo pipefail
 env=$1
 ref=$2
 repair=${3:-}
-if [[ -n "$repair" && ( "$repair" != "--repair-current" || "$env" != "production" ) ]]; then
+case "$env" in
+  staging|staging-01|preprod|staging-ocicdn|production) ;;
+  *) echo "unregistered GitOps environment" >&2; exit 1 ;;
+esac
+if [[ "$repair" == "--snapshot" ]]; then
+  [[ "$env" == staging || "$env" == staging-01 ]] ||
+    { echo "snapshots require a registered non-production deployment lane" >&2; exit 1; }
+elif [[ -n "$repair" && ( "$repair" != "--repair-current" || "$env" != "production" ) ]]; then
   echo "invalid GitOps repair mode" >&2
   exit 1
 fi
+# Production only ever ships released versions — the gitops-guard CI enforces
+# this post-push; refuse pre-push so a bad commit never lands at all.
+if [ "$env" = "production" ]; then
+  echo "$ref" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' \
+    || { echo "refusing to write non-semver tag to production: $ref" >&2; exit 1; }
+fi
+
 OWNER="${GITHUB_REPOSITORY_OWNER,,}"
 TOKEN="${GITHUB_TOKEN:?gitops-commit.sh needs GITHUB_TOKEN}"
 SOURCE_IMAGE="ghcr.io/${OWNER}/nession"
 TARGET_IMAGE="${SOURCE_IMAGE}"
 
-# Production only ever ships released versions — the gitops-guard CI enforces
-# this post-push; refuse pre-push so a bad commit never lands at all.
-if [ "$env" = "production" ]; then
-  echo "$ref" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$' \
-    || { echo "refusing to write non-semver tag to production: $ref"; exit 1; }
+snapshot_manifest=""
+if [[ "$repair" == "--snapshot" ]]; then
+  snapshot_manifest="$ref/nession-build-provenance.json"
+  snapshot_artifact="$(jq -er '.artifact_id | numbers | select(. > 0)' "$ref/build-source.json")"
+  ref="$(jq -er '.source_sha | select(test("^[0-9a-f]{40}$"))' "$snapshot_manifest")"
+  [[ "${SNAPSHOT_EXPECTED_GITOPS_SHA:-}" =~ ^[a-f0-9]{40}$ ]] ||
+    { echo "snapshot deployment requires the reviewed GitOps revision" >&2; exit 1; }
 fi
 
 # Staging and production must not advance until every role has both platforms
 # remotely readable from GHCR. This includes repair of an existing release.
-if [[ "${env}" == "staging" || "${env}" == "production" ]]; then
+if [[ -z "$snapshot_manifest" && ( "$env" == staging || "$env" == production ) ]]; then
   for img in server agent ui mcp; do
     tag="${img}-${ref}"
     # GHCR can return HTTP 401 to raw curl manifest requests while the Docker
@@ -60,6 +77,18 @@ trap 'rm -rf "$tmp"' EXIT
 git clone --quiet --branch gitops --depth 1 \
   "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$tmp"
 cd "$tmp/environments/$env/nession"
+if [[ -n "$snapshot_manifest" ]]; then
+  [[ "$(git rev-parse HEAD)" == "$SNAPSHOT_EXPECTED_GITOPS_SHA" ]] ||
+    { echo "GitOps advanced since the reviewed snapshot deployment revision" >&2; exit 1; }
+  if [[ "${SNAPSHOT_SOURCE_ON_MAIN:-}" != true ]]; then
+    [[ "$env" == staging-01 && "${SNAPSHOT_ISOLATED_LANE:-}" == staging-01 &&
+       "$(awk '/^namespace:/{print $2}' kustomization.yaml)" == nession-staging-01 ]] ||
+      { echo "Pending: feature source requires an approved isolated staging-01 lane" >&2; exit 1; }
+  fi
+  kustomize edit add annotation --force "nession.dev/snapshot-artifact-id:$snapshot_artifact"
+elif grep -q '^  nession.dev/snapshot-artifact-id:' kustomization.yaml; then
+  kustomize edit remove annotation nession.dev/snapshot-artifact-id
+fi
 
 # Recovery is not a new release or a rollback. Re-check the actual cloned
 # desired state under the shared writer lock before making any changes.
@@ -72,9 +101,18 @@ if [[ "$repair" == "--repair-current" ]]; then
   done
 fi
 
+set_role_image() {
+  local role="$1" tag="$1-$ref" expected=""
+  if [[ -n "$snapshot_manifest" ]]; then
+    tag="$(jq -er --arg role "$role" '.images[$role].tag' "$snapshot_manifest")"
+    expected="$(jq -er --arg role "$role" --arg repo "$TARGET_IMAGE" \
+      '.images[$role].digests[$repo] | select(test("^sha256:[0-9a-f]{64}$"))' "$snapshot_manifest")"
+  fi
+  kustomize edit set image "ghcr.io/${OWNER}/nession-$role=$TARGET_IMAGE:$tag${expected:+@$expected}"
+}
+
 for img in server agent ui; do
-  kustomize edit set image \
-    "ghcr.io/${OWNER}/nession-${img}=${TARGET_IMAGE}:${img}-${ref}"
+  set_role_image "$img"
 done
 
 # Staging and production host a separate Argo CD Application for MCP.
@@ -87,13 +125,16 @@ if [[ "${env}" == "staging" || "${env}" == "production" ]]; then
     exit 1
   fi
   cd "${mcp_overlay}"
-  kustomize edit set image \
-    "ghcr.io/${OWNER}/nession-mcp=${TARGET_IMAGE}:mcp-${ref}"
+  set_role_image mcp
 fi
 cd "${tmp}"
 
 if git diff --quiet; then
-  echo "no tag change for $env @ $ref — nothing to commit"
+  echo "no image change for $env @ $ref — nothing to commit"
+  if [[ -n "$snapshot_manifest" ]]; then
+    printf 'GITOPS_SNAPSHOT_V1 environment=%s source_sha=%s gitops_revision=%s artifact_id=%s\n' \
+      "$env" "$ref" "$(git rev-parse HEAD)" "$snapshot_artifact"
+  fi
   exit 0
 fi
 
@@ -101,6 +142,15 @@ git add -A
 git -c user.name="github-actions[bot]" \
     -c user.email="github-actions[bot]@users.noreply.github.com" \
     commit -m "$msg"
+
+# A guarded snapshot update is a compare-and-swap against the reviewed
+# GitOps revision. Retrying requires reading a fresh revision and lane state.
+if [[ -n "$snapshot_manifest" ]]; then
+  git push origin gitops
+  printf 'GITOPS_SNAPSHOT_V1 environment=%s source_sha=%s gitops_revision=%s artifact_id=%s\n' \
+    "$env" "$ref" "$(git rev-parse HEAD)" "$snapshot_artifact"
+  exit 0
+fi
 
 # A repair must never be rebased onto a different desired-state version.
 # A concurrent GitOps writer makes this fast-forward push fail; rerun to

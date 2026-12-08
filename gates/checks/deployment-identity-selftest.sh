@@ -4,7 +4,7 @@ GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 source "${GATE_DIR}/../lib/common.sh"
 GATE_ID='deployment-identity-selftest'
 GATE_NAME='Deployment identity attestation policy and observer'
-GATE_COMMAND='node scripts/deployment-identity-policy.mjs self-test && node scripts/deployment-identity-collect.mjs self-test && node scripts/remote-staging-observe.mjs self-test && node scripts/ci/staging-rollout-diagnostics.mjs self-test && bash scripts/ci/deploy-identity-tunnel.sh self-test && node scripts/deployment-identity-trigger.mjs self-test && node scripts/deployment-attestation-ingest.mjs self-test && node scripts/deployment-binding-lookup.mjs self-test && node e2e/acceptance/shared/deployment-identity-proof.cjs self-test && node scripts/staging-lane-scheduler.mjs self-test && node scripts/staging-lane-admission-state.mjs self-test'
+GATE_COMMAND='node --test scripts/ci/snapshot-provenance.test.mjs && node scripts/deployment-identity-policy.mjs self-test && node scripts/deployment-identity-collect.mjs self-test && node scripts/remote-staging-observe.mjs self-test && node scripts/ci/staging-rollout-diagnostics.mjs self-test && bash scripts/ci/deploy-identity-tunnel.sh self-test && node scripts/deployment-identity-trigger.mjs self-test && node scripts/deployment-attestation-ingest.mjs self-test && node scripts/deployment-binding-lookup.mjs self-test && node e2e/acceptance/shared/deployment-identity-proof.cjs self-test && node scripts/staging-lane-scheduler.mjs self-test && node scripts/staging-lane-admission-state.mjs self-test'
 GATE_SUCCESS='Owned GOST PID/alias cleanup and bounded remote-staging observation, GitOps tags, immutable digests, ready workloads, deployed Case source/digest negatives, store ingestion, binding selection and lane admission bind one source SHA fail-closed'
 GATE_FAILURE='the identity chain accepted missing, stale, cross-lane, ambiguous or mismatched deployment or store evidence'
 GATE_REPAIR='repair the deployment identity policy/collector/ingester/lookup; keep every negative fixture fail-closed'
@@ -14,6 +14,10 @@ GATE_INPUTS=(
   'e2e/acceptance/shared/deployment-identity-proof.cjs'
   'e2e/acceptance/shared/mcp-cases.cjs'
   'scripts/ci/deploy-identity-tunnel.sh'
+  'scripts/ci/snapshot-build.sh'
+  'scripts/ci/snapshot-provenance.mjs'
+  'scripts/ci/snapshot-provenance.test.mjs'
+  'scripts/gitops-commit.sh'
   'scripts/ci/staging-rollout-diagnostics.mjs'
   'scripts/deployment-attestation-ingest.mjs'
   'scripts/deployment-binding-lookup.mjs'
@@ -41,6 +45,7 @@ gate_check() {
   gate_require_path './e2e/acceptance/shared/deployment-identity-proof.cjs' "Restore deployed Case identity verifier." || return $?
   gate_require_path './scripts/staging-lane-scheduler.mjs' "Restore scripts/staging-lane-scheduler.mjs." || return $?
   gate_require_path './scripts/staging-lane-admission-state.mjs' "Restore scripts/staging-lane-admission-state.mjs." || return $?
+  gate_run_invariant node --test scripts/ci/snapshot-provenance.test.mjs || return $?
   gate_run_invariant node scripts/deployment-identity-policy.mjs self-test || return $?
   gate_run_invariant node scripts/deployment-identity-collect.mjs self-test || return $?
   gate_run_invariant node scripts/remote-staging-observe.mjs self-test || return $?

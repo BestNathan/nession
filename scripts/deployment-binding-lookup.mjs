@@ -30,7 +30,15 @@ function bindingOf(chosen) {
     roles: chosen.item.role_contract?.roles ?? ['agent', 'server', 'ui'],
     gitops_revision: chosen.item.gitops_revision,
     image_digests: Object.fromEntries(
-      chosen.item.images.map((image) => [image.role, image.digest])),
+      chosen.item.images.map((image) => [image.role, image.pinned_digest ?? image.digest])),
+    ...(chosen.item.build?.kind === 'nession_snapshot_build_source' ? {
+      snapshot: {
+        producer: { ...chosen.item.build },
+        observed_workloads: chosen.item.workloads.map(({ role, uid, ready, generation, observed_generation, digest }) =>
+          ({ role, uid, ready, generation, observed_generation, digest })),
+        remote_samples: chosen.item.remote_observation?.samples?.length ?? 0,
+      },
+    } : {}),
     source_sha: chosen.item.source_sha,
     attestation_path: chosen.path,
   };

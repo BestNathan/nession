@@ -3,62 +3,114 @@ on:
   workflow_dispatch:
     inputs:
       environment:
-        description: 'environment directory under gitops/environments/ (e.g. staging-01; production is release-lane only and will be rejected)'
+        description: Registered non-production GitOps environment
         required: true
+        type: string
       sha:
-        description: 'full commit SHA to deploy (must have built images on ghcr — merge to staging builds them)'
-        required: true
+        description: Full source SHA for the legacy staging artifact path
+        required: false
+        type: string
+      manifest_artifact_id:
+        description: Authenticated snapshot manifest artifact ID
+        required: false
+        type: string
+      expected_gitops_revision:
+        description: Reviewed GitOps head (snapshot deployments only)
+        required: false
+        type: string
 
-# All gitops writers share one concurrency group across workflows — a deploy
-# never races a staging auto-deploy or a release promotion.
+# Preserve the existing writer serialization across staging and release.
 concurrency:
   group: gitops-writer
   cancel-in-progress: false
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   deploy:
+    if: github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' && github.actor_id == '26139217' && github.triggering_actor == 'BestNathan'
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      actions: read
+      packages: read
+    env:
+      TARGET_ENV: ${{ inputs.environment }}
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
-      # The shared GitOps writer verifies GHCR multi-arch manifests when
-      # targeting staging; other environments keep their existing GHCR path.
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: sudo apt-get update && sudo apt-get install -y skopeo
       - uses: docker/setup-buildx-action@v3
-        if: ${{ github.event.inputs.environment == 'staging' }}
-
-      # Two lanes (owner model 2026-09-05): the staging lane deploys ANY
-      # commit whose images exist (a commit merged to staging has them — the
-      # quality gate already ran there). Production is release-lane only:
-      # gitops-commit.sh refuses non-SemVer refs for it, so a manual deploy
-      # to production fails with a clear message — use the release flow.
-      - name: validate environment, sha, and images
-        run: |
-          git ls-tree origin/gitops "environments/${{ github.event.inputs.environment }}/nession/kustomization.yaml" >/dev/null \
-            || { echo "no such environment on gitops: ${{ github.event.inputs.environment }}"; exit 1; }
-          sha="${{ github.event.inputs.sha }}"
-          git cat-file -e "$sha^{commit}" || { echo "not a commit: $sha"; exit 1; }
-          short="${sha:0:7}"
-          TOKEN=$(curl -s "https://ghcr.io/token?scope=repository:${GITHUB_REPOSITORY_OWNER,,}/nession:pull" \
-            | python3 -c 'import sys, json; print(json.load(sys.stdin)["token"])')
-          roles=(server agent ui)
-          if [[ "${{ github.event.inputs.environment }}" == "staging" ]]; then
-            roles+=(mcp)
-          fi
-          for p in "${roles[@]}"; do
-            code=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $TOKEN" \
-              -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
-              "https://ghcr.io/v2/${GITHUB_REPOSITORY_OWNER,,}/nession/manifests/${p}-${short}")
-            [ "$code" = "200" ] || { echo "image ${p}-${short} missing on ghcr (HTTP $code) — merge the commit to staging first (release-staging.yml builds sha images)"; exit 1; }
-          done
-
-      - name: write gitops deploy commit
+      - name: Check Kustomize
+        run: kustomize version
+      - name: Authenticate requested non-production target and image source
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.sha }}
+          MANIFEST_ID: ${{ inputs.manifest_artifact_id }}
+          EXPECTED_GITOPS: ${{ inputs.expected_gitops_revision }}
         shell: bash
         run: |
-          sha="${{ github.event.inputs.sha }}"
-          ./scripts/gitops-commit.sh "${{ github.event.inputs.environment }}" "${sha:0:7}"
+          set -euo pipefail
+          case "$TARGET_ENV" in
+            staging|staging-01|preprod|staging-ocicdn) ;;
+            *) echo "::error::manual deployment requires a registered non-production environment"; exit 1 ;;
+          esac
+          git cat-file -e "origin/gitops:environments/$TARGET_ENV/nession/kustomization.yaml"
+          if [[ -n "$MANIFEST_ID" ]]; then
+            case "$TARGET_ENV" in
+              staging|staging-01) ;;
+              *) echo "::error::snapshot deployment lane is not registered"; exit 1 ;;
+            esac
+            [[ -z "$SOURCE_SHA" && "$MANIFEST_ID" =~ ^[1-9][0-9]{0,15}$ &&
+               "$EXPECTED_GITOPS" =~ ^[a-f0-9]{40}$ ]]
+            node scripts/ci/snapshot-provenance.mjs read "$MANIFEST_ID" "$RUNNER_TEMP/snapshot"
+            resolved="$(jq -er .source_sha "$RUNNER_TEMP/snapshot/nession-build-provenance.json")"
+            # Use the exact protected workflow commit's history, never resolve
+            # a feature branch tip or run its code on the deployment runner.
+            protected=false
+            if git merge-base --is-ancestor "$resolved" "$GITHUB_SHA" 2>/dev/null; then
+              protected=true
+            fi
+            echo "source_on_main=$protected" >> "$GITHUB_OUTPUT"
+          else
+            [[ -z "$EXPECTED_GITOPS" && "$SOURCE_SHA" =~ ^[a-f0-9]{40}$ &&
+               "$(git rev-parse --verify "$SOURCE_SHA^{commit}")" == "$SOURCE_SHA" ]]
+            # Legacy staging rollout retains the established staging producer,
+            # including historical releases whose short tag already exists.
+            short="${SOURCE_SHA:0:7}"
+            [[ "$(git rev-parse --verify "$short^{commit}")" == "$SOURCE_SHA" ]]
+            roles=(server agent ui)
+            if [[ "$TARGET_ENV" == staging ]]; then roles+=(mcp); fi
+            for role in "${roles[@]}"; do
+              node scripts/ci/verify-staging-ghcr-source.mjs verify-mirror "$SOURCE_SHA" "$role"
+              skopeo inspect --raw "docker://ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/nession:$role-$short" >/dev/null
+            done
+            echo "legacy_ref=$short" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Write digest-pinned GitOps snapshot
+        if: inputs.manifest_artifact_id != ''
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
+          SNAPSHOT_SOURCE_ON_MAIN: ${{ steps.source.outputs.source_on_main }}
+          SNAPSHOT_EXPECTED_GITOPS_SHA: ${{ inputs.expected_gitops_revision }}
+          # Operator enables this after credentials, network, storage and
+          # service-account isolation have been reviewed for the lane.
+          SNAPSHOT_ISOLATED_LANE: ${{ vars.NESSION_SNAPSHOT_ISOLATED_LANE }}
+        run: bash scripts/gitops-commit.sh "$TARGET_ENV" "$RUNNER_TEMP/snapshot" --snapshot
+
+      - name: Write legacy GitOps deploy commit
+        if: inputs.manifest_artifact_id == ''
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          LEGACY_REF: ${{ steps.source.outputs.legacy_ref }}
+        run: bash scripts/gitops-commit.sh "$TARGET_ENV" "$LEGACY_REF"

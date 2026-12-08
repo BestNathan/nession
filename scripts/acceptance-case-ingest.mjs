@@ -903,8 +903,8 @@ export function verifyDeployedProof(item, deploymentRecords) {
     throw new Error('deployed Case legacy binding cannot use a versioned role contract');
   }
   for (const role of roles) {
-    const digest = receipt.images.find((image) => image.role === role)?.digest;
-    if (digest !== item.deployment.image_digests[role]) {
+    const image = receipt.images.find((entry) => entry.role === role);
+    if ((image?.pinned_digest ?? image?.digest) !== item.deployment.image_digests[role]) {
       throw new Error(role + ' deployed Case digest disagrees with the attestation');
     }
   }

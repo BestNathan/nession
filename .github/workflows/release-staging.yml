@@ -200,11 +200,7 @@ jobs:
           # head_commit is absent on workflow_dispatch — fall back to run start.
           BUILD_TIME: ${{ github.event.head_commit.timestamp || github.event.repository.pushed_at }}
         run: |
-          cargo zigbuild --release --target x86_64-unknown-linux-gnu.2.31 --bin nession-server --bin nession-agent --bin nession-mcp
-          mkdir -p /tmp/server-bin /tmp/agent-bin /tmp/mcp-bin
-          cp target/x86_64-unknown-linux-gnu/release/nession-server /tmp/server-bin/
-          cp target/x86_64-unknown-linux-gnu/release/nession-agent /tmp/agent-bin/
-          cp target/x86_64-unknown-linux-gnu/release/nession-mcp /tmp/mcp-bin/
+          bash scripts/ci/build-prebuilt-binaries.sh amd64 /tmp
 
       - uses: actions/upload-artifact@v4
         with:
@@ -260,11 +256,7 @@ jobs:
           # head_commit is absent on workflow_dispatch — fall back to run start.
           BUILD_TIME: ${{ github.event.head_commit.timestamp || github.event.repository.pushed_at }}
         run: |
-          cargo zigbuild --release --target aarch64-unknown-linux-gnu.2.31 --bin nession-server --bin nession-agent --bin nession-mcp
-          mkdir -p /tmp/server-bin /tmp/agent-bin /tmp/mcp-bin
-          cp target/aarch64-unknown-linux-gnu/release/nession-server /tmp/server-bin/
-          cp target/aarch64-unknown-linux-gnu/release/nession-agent /tmp/agent-bin/
-          cp target/aarch64-unknown-linux-gnu/release/nession-mcp /tmp/mcp-bin/
+          bash scripts/ci/build-prebuilt-binaries.sh arm64 /tmp
 
       - uses: actions/upload-artifact@v4
         with:

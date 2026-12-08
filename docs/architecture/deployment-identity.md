@@ -142,3 +142,48 @@ No activation flag can silently restore the old artifact-only predicate.
 - A missing trusted staging provider lane leaves the corresponding
   qualification and Acceptance evidence `Pending`; it is never inferred from a
   merge or a workflow success.
+
+## SHA-addressed snapshots (#5027)
+
+`Release / Snapshot Artifacts` is an owner-authorized dispatch on protected
+`main`. Its `source_sha` names a retrievable repository commit. The build job
+verifies the detached checkout and uses the existing prebuilt Dockerfiles
+and native compiler recipe for `linux/amd64` and `linux/arm64`. Branch build
+hooks run in containers without repository write credentials, registry or
+GitOps login, or trusted cache access. The publisher checks and copies the
+resulting OCI archives on a separate runner.
+
+Snapshot provenance extends the existing `nession-build-provenance.json`
+format to version 2. It records the repository, full source SHA, build
+profile, recipe and build-config digests, terminal settings, platform
+list, and all four roles. Each role has a full-identity tag plus its
+registry index and platform digests. The producer binds the separate
+protected workflow SHA, GitHub Run and Attempt. Artifact ID and archive
+digest are authenticated against the publication job receipt. A repeat
+with the same source and build config verifies the existing published
+receipt and digest readbacks before skipping the build. The ACR mirror
+starts from the authenticated GHCR digests and records its own index
+digests and run identity independently.
+
+`Deploy / Manual` takes a registered `environment`, the verified snapshot
+`manifest_artifact_id`, and the inspected `expected_gitops_revision`. The
+GitOps writer advances the lane by fast-forward only, pins each registered
+role to `repository:tag@digest`, and reports the written GitOps revision.
+Feature SHA deployments require an exclusively coordinated and separately
+reviewed staging-01 lane with isolated credentials, storage and network.
+The writer additionally checks the isolated namespace and the owner
+enablement variable `NESSION_SNAPSHOT_ISOLATED_LANE`. Approval of a build
+request grants no rollout authority.
+
+Use the writer's exact revision with `Deploy / Identity`. The observer
+reads the GitOps snapshot artifact ID, authenticates the build manifest,
+and verifies the declared index and the ready workloads' index or platform
+digests. The existing ingest publishes the receipt to `acceptance-results`.
+The deployed Case uses that stored binding and retains the source SHA even
+if the development branch moves. Snapshot Actions artifacts are retained
+for 90 days. The GitOps digest pins and ingested deployment records retain
+their identities independently of the Actions archive.
+
+The existing staging release and automatic deployment path retains its
+version 1 provenance. Production remains in the qualified, versioned
+release flow and the snapshot writer rejects it before any GitOps change.
