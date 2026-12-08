@@ -163,10 +163,11 @@ cd "$tmp/${overlay_path%/*}"
 if [[ -n "$snapshot_manifest" ]]; then
   [[ "$(git rev-parse HEAD)" == "$SNAPSHOT_EXPECTED_GITOPS_SHA" ]] ||
     { echo "GitOps advanced since the reviewed snapshot deployment revision" >&2; exit 1; }
-  if [[ "$env" == staging-01 || "${SNAPSHOT_SOURCE_ON_MAIN:-}" != true ]]; then
-    [[ "$env" == staging-01 && "${SNAPSHOT_ISOLATED_LANE:-}" == staging-01 &&
-       "$(awk '/^namespace:/{print $2}' kustomization.yaml)" == nession-staging-01 ]] ||
-      { echo "Pending: feature source requires an approved isolated staging-01 lane" >&2; exit 1; }
+  if [[ "$env" == staging-01 ]]; then
+    node "$policy_script" check-snapshot-route "$overlay_path" kustomization.yaml
+  elif [[ "${SNAPSHOT_SOURCE_ON_MAIN:-}" != true ]]; then
+    echo "Pending: feature source requires an approved isolated staging-01 lane" >&2
+    exit 1
   fi
   kustomize edit add annotation --force "nession.dev/snapshot-artifact-id:$snapshot_artifact"
 elif grep -q '^  nession.dev/snapshot-artifact-id:' kustomization.yaml; then
