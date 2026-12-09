@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   assertIssueEnvironmentPool, planBoundCommentTransaction, planCommentTransaction, planQuiescence, planReconcileTransaction,
-  stageReleaseCredentialRevocations,
+  retryingGithubReader, stageReleaseCredentialRevocations,
 } from './issue-environment-writer.mjs';
 import { bindIssueEnvironmentRelease, issueEnvironmentReleaseFence, planIssueEnvironmentReleaseStep } from './issue-environment-release.mjs';
 import { readIssueEnvironmentReleaseObservations } from './issue-environment-release-observe.mjs';
@@ -185,4 +185,33 @@ test('release stages one revocation for the current allocation and retains both 
   assert.throws(() => stageReleaseCredentialRevocations([slot], [slot.environment_id], stage), /exact releasing/);
   assert.throws(() => stageReleaseCredentialRevocations([releasing], [slot.environment_id],
     () => ({ ...staged, digest: credential_digest })), /fresh placeholder/);
+});
+
+test('release reads retry only bounded fetch transport failures', async () => {
+  const transient = () => new TypeError('fetch failed');
+  const seen = [];
+  const recovered = retryingGithubReader(async endpoint => {
+    seen.push(endpoint);
+    if (seen.length < 3) throw transient();
+    return { endpoint };
+  });
+  assert.deepEqual(await recovered('git/ref/heads/gitops'), { endpoint: 'git/ref/heads/gitops' });
+  assert.equal(seen.length, 3);
+
+  let attempts = 0;
+  await assert.rejects(() => retryingGithubReader(async () => {
+    attempts += 1;
+    throw transient();
+  })('issues/5028'), /fetch failed/);
+  assert.equal(attempts, 3);
+
+  attempts = 0;
+  await assert.rejects(() => retryingGithubReader(async () => {
+    attempts += 1;
+    throw new Error('GitHub read failed: issues/5028 (404)');
+  })('issues/5028'), /\(404\)/);
+  assert.equal(attempts, 1);
+
+  assert.throws(() => retryingGithubReader('not a reader'), /retry policy/);
+  assert.throws(() => retryingGithubReader(async () => {}, { attempts: 0 }), /retry policy/);
 });
