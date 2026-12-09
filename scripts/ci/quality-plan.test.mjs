@@ -15,6 +15,7 @@ import {classifyPolicyCandidate,classifyPolicyEdits} from './quality-policy-elig
 
 const root = fileURLToPath(new URL('../../',import.meta.url));
 const env = Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('GIT_')));
+const fixtureIdentity = ['-c','user.name=Fixture','-c','user.email=fx@example.invalid'];
 const git = (dir,...args)=>execFileSync('git',['-C',dir,...args],{
   env:{...env,GIT_CONFIG_GLOBAL:os.devNull,GIT_CONFIG_NOSYSTEM:'1'},encoding:'utf8',stdio:'pipe',
 }).trim();
@@ -33,7 +34,7 @@ function fixture(t) {
   git(trusted,'init','-q');
   const commit = dir=>{
     git(dir,'add','.');
-    git(dir,'-c','user.name=Fixture','-c','user.email=fx@example.invalid','commit','-qm','fixture');
+    git(dir,...fixtureIdentity,'commit','-qm','fixture');
     return git(dir,'rev-parse','HEAD');
   };
   const policySha=commit(trusted);
@@ -268,7 +269,7 @@ test('only an exact read-only new Gate and append-only existing Quality suite qu
   const blob=git(source,'rev-parse',control+':'+fixtureFile);
   const row=Buffer.concat([Buffer.from('100644 blob '+blob+'\t'),Buffer.from([0xff,0])]);
   const unreadable=repositoryGit(source,['mktree','-z'],Buffer.concat([rootTree,row])).toString().trim();
-  const malformed=git(source,'commit-tree',unreadable,'-p',control,'-m','Unverifiable pathname');
+  const malformed=git(source,...fixtureIdentity,'commit-tree',unreadable,'-p',control,'-m','Unverifiable pathname');
   assert.throws(()=>classifyPolicyCandidate(source,active,control,malformed),/encoded data|UTF-8/);
 });
 
