@@ -59,6 +59,7 @@ use nession_runtime::lifecycle::{CloseReason, ConnectionLifecycle, WriteFailure,
 use nession_runtime::outbound::{
     ClassLimits, ClassifiedLimits, FrameClass, OutboundReceiver, SubmitOutcome, WaitPolicy,
 };
+use tokio::sync::oneshot;
 use tracing::debug;
 
 use nession_runtime::outbound::Outbound;
@@ -219,8 +220,17 @@ impl P2pOutbound {
     ///
     /// It keeps the terminal stall policy — a finite wait — because a client
     /// that cannot drain its snapshot will not drain the session behind it.
-    pub async fn send_attach_response(&self, msg: WsFrame) -> Result<(), OutboundError> {
-        self.send_response_class(msg).await
+    pub async fn send_attach_response(
+        &self,
+        msg: WsFrame,
+    ) -> Result<oneshot::Receiver<()>, OutboundError> {
+        self.queue
+            .submit_with_receipt(
+                FrameClass::Response,
+                msg,
+                WaitPolicy::Finite(DEFAULT_TERMINAL_STALL_GRACE),
+            )
+            .await
     }
 
     /// Send a terminal-input acknowledgement before its request's `ok` reply.
@@ -305,7 +315,6 @@ impl P2pOutbound {
             OutboundStreamClass::FlowControl => self.send_input_ack(msg).await,
             // Attach history is a response to the attach, not live output; it
             // must be written before the attach `ok` (#321).
-            OutboundStreamClass::AttachHistory => self.send_attach_response(msg).await,
             OutboundStreamClass::LatestState => self.try_send_state(msg),
             OutboundStreamClass::Reply => self.send_reply(msg).await,
         }
@@ -401,13 +410,14 @@ where
                     outbound.metrics_identity(),
                 )
                 .await;
-                drop(charge);
                 if let Err(failure) = written {
+                    drop(charge);
                     // The peer is gone or unhealthy. Record why, and let the
                     // read loop's cancellation race end that half.
                     outbound.settle_write(&failure);
                     break;
                 }
+                charge.mark_written();
             }
         }
     }
@@ -468,10 +478,7 @@ mod tests {
             .await
             .expect("stream bookkeeping is queued");
         outbound
-            .send_for_class(
-                OutboundStreamClass::AttachHistory,
-                WsFrame::Text("history".to_owned()),
-            )
+            .send_attach_response(WsFrame::Text("history".to_owned()))
             .await
             .expect("attach history is queued");
         assert_eq!(outbound.snapshot().queued_frames, 4);

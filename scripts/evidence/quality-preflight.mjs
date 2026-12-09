@@ -21,6 +21,7 @@ export async function automaticWorkflowReceipt(expected,pr,read,readArtifact=rea
   assert.ok(status.target_url?.startsWith(path),'foreign preflight status target');
   const id=status.target_url.slice(path.length);
   assert.match(id,gitHubId,'invalid preflight run ID');
+  if (expected.preflightRun) assert.equal(id,expected.preflightRun,'reviewed historical preflight run differs');
   const [current, definition, main] = await Promise.all([
     read('actions/runs/'+id),
     read('actions/workflows/release-staging-convergence.yml'),
@@ -97,7 +98,7 @@ export async function automaticWorkflowReceipt(expected,pr,read,readArtifact=rea
 
 // The Acceptance reader only admits the same exact workflow objects that the
 // in-run verifier accepts through independent protected qualification.
-export function approveAutomaticallyQualifiedWorkflow(run,read,readArtifact,readMergedPr) {
+export function approveAutomaticallyQualifiedWorkflow(run,read,readArtifact,readMergedPr,preflightRun=()=>undefined) {
   let qualification;
   return async ({head,approved,actual,source}) => {
     if (run.event!=='pull_request') return false;
@@ -119,7 +120,8 @@ export function approveAutomaticallyQualifiedWorkflow(run,read,readArtifact,read
         assert.ok(route.startsWith(prefix),'foreign workflow producer repository');
         return read(route.slice(prefix.length));
       });
-      if (!change || !await automaticWorkflowReceipt({repo,head,base:change.exerciseBase},pr,read,readArtifact)) return null;
+      if (!change || !await automaticWorkflowReceipt({repo,head,base:change.exerciseBase,preflightRun:preflightRun()},
+        pr,read,readArtifact)) return null;
       return change;
     })();
     const change=await qualification;

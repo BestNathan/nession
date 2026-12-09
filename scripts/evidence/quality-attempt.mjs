@@ -148,7 +148,7 @@ export function workflowSources(run) {
   return [run.head_sha,pr.base.sha];
 }
 
-function readHistoricalPrSources(run, identity, get, reviewed) {
+function readHistoricalPrSources(run, identity, get, reviewed, recoverHistorical) {
   const repo = run.repository.full_name;
   const source = only(reviewed.filter(entry=>entry.repo===repo && entry.runId===run.id &&
     entry.attempt===run.run_attempt && entry.head===run.head_sha),'reviewed historical Quality source');
@@ -198,7 +198,7 @@ function readHistoricalPrSources(run, identity, get, reviewed) {
       assert.equal(branch.protected,true,'historical PR target is unprotected');
       return then(ancestor(merge.sha,branch.commit.sha), merged=>{
         assert.ok(merged,'historical PR merge is outside the protected target');
-        return [source.head,source.base];
+        return source.preflightRun && recoverHistorical ? recoverHistorical(pr,source) : [source.head,source.base];
       });
     });
   });
@@ -332,7 +332,7 @@ async function verifyMergedQualityAttempt(run,jobs,identity,pr,read,readArtifact
 }
 
 export function readQualityAttemptJobs(request,run,firstUrl,reviewed=HISTORICAL_QUALITY_PR_SOURCES,
-  {approveWorkflow,recoverMerged}={}) {
+  {approveWorkflow,recoverMerged,recoverHistorical}={}) {
   return then(readAttemptJobs(request,firstUrl), payload => {
     const identity = scopeIdentity(payload.jobs);
     if (!identity) return then(requireLegacyPolicy(request,run), () => payload);
@@ -345,7 +345,8 @@ export function readQualityAttemptJobs(request,run,firstUrl,reviewed=HISTORICAL_
     const bound=reviewed.some(entry=>entry.repo===repo && entry.runId===run.id &&
       entry.attempt===run.run_attempt && entry.head===run.head_sha);
     const sources = mappingMissing
-      ? recoverMerged && !bound ? recoverMerged(payload.jobs,identity) : readHistoricalPrSources(run,identity,read,reviewed)
+      ? recoverMerged && !bound ? recoverMerged(payload.jobs,identity) : readHistoricalPrSources(run,identity,read,reviewed,
+        recoverHistorical && ((pr,source)=>recoverHistorical(payload.jobs,identity,pr,source)))
       : workflowSources(run);
     return then(then(sources, revisions=>authenticatePolicy(expected,revisions,
       (_,resource)=>read(resource),approveWorkflow)), () => {
@@ -358,11 +359,19 @@ export function readQualityAttemptJobs(request,run,firstUrl,reviewed=HISTORICAL_
 
 export function readQualifiedQualityAttemptJobs(request,run,firstUrl,readArtifact=readQualityArtifact) {
   const read=resource=>request('/repos/'+run.repository.full_name+'/'+resource);
-  let mergedPr;
+  let mergedPr, historicalPreflight;
   const readMergedPr=()=>mergedPr??=readCurrentMergedPr(run,read);
   return readQualityAttemptJobs(request,run,firstUrl,HISTORICAL_QUALITY_PR_SOURCES,{
-    approveWorkflow:approveAutomaticallyQualifiedWorkflow(run,read,readArtifact,readMergedPr),
+    approveWorkflow:approveAutomaticallyQualifiedWorkflow(run,read,readArtifact,readMergedPr,()=>historicalPreflight),
     recoverMerged:async (jobs,identity)=>verifyMergedQualityAttempt(run,jobs,identity,await readMergedPr(),read,readArtifact),
+    recoverHistorical:async (jobs,identity,pr,source)=>{
+      // Reconstruct the reviewed old event only after checking the actual merged PR lineage.
+      const snapshot={...pr,head:{...pr.head,sha:source.head},base:{...pr.base,sha:source.base}};
+      const sources=await verifyMergedQualityAttempt(run,jobs,identity,snapshot,read,readArtifact);
+      mergedPr=snapshot;
+      historicalPreflight=source.preflightRun;
+      return sources;
+    },
   });
 }
 

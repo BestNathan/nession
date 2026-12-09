@@ -1132,7 +1132,7 @@ async function testSc04InventoryAndDiagnostics() {
 
   const stats = ledgerDiagnostics();
   assert.equal(stats.baseline_inventory_rows, 19);
-  assert.equal(stats.ledger_rows, 19 - 1 + stats.expanded_historical_issue_rows + 4); // Quality history and exact workflow jobs
+  assert.equal(stats.ledger_rows, 19 - 1 + stats.expanded_historical_issue_rows + 5); // Quality history and exact workflow jobs
   assert.equal(stats.expanded_historical_issue_rows, 50);
   assert.deepEqual(stats.grouped_issue_rows, []);
   assert.equal(stats.binding_rows, SOURCE_BINDINGS.length);
