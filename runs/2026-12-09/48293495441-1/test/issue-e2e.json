@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "da1322c0fe955ff4adfe992596fa979aa449255f",
+  "run_id": 48293495441,
+  "run_attempt": 1,
+  "plan_digest": "28f838da0eddddd3e89d35f207185d9073ffbc66bec2f9cd031ede84d865c3ea",
+  "artifact_digest": "sha256:98a686215b07e559ff8dcdba43514e6be87dcce57e55e840e0dfe3d06c3ec149",
+  "results": [
+    {
+      "id": "session-lifecycle",
+      "result": "Pass",
+      "discovered": 5,
+      "passed": 5,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 150
+    },
+    {
+      "id": "terminal-attach-bootstrap",
+      "result": "Pass",
+      "discovered": 3,
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 145
+    }
+  ]
+}
