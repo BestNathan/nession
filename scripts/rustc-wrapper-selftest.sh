@@ -86,11 +86,15 @@ count_contains() { # $1 file, $2 needle
 
 canonical_repo=$( cd "$repo" && pwd -P )
 
+# GitHub Actions exports CI=true and GITHUB_ACTIONS=true to every step; the
+# wrapper bypasses the cache there by design. Clear both so only the explicit
+# bypass cases below (whose assignments come later and win) can trigger it.
 run() { # remaining args are env assignments
   : >"$log"
   : >"$err"
   set +e
-  env PATH="$tmp/pathbin:/usr/bin:/bin" \
+  env CI= GITHUB_ACTIONS= \
+    PATH="$tmp/pathbin:/usr/bin:/bin" \
     NSESSION_BUILD_CACHE_WORKSPACE_ROOT="$repo" \
     NSESSION_BUILD_CACHE_HOME="$home" \
     NSESSION_BUILD_CACHE_SOCKET_DIR="$sockdir" \
@@ -151,14 +155,16 @@ contains "$log" "tool-called=" "the failure did not go through the pinned tool"
 rm -f "$tool"
 : >"$err"
 set +e
-env PATH="$tmp/pathbin:/usr/bin:/bin" \
+env CI= GITHUB_ACTIONS= \
+  PATH="$tmp/pathbin:/usr/bin:/bin" \
   NSESSION_BUILD_CACHE_WORKSPACE_ROOT="$repo" \
   NSESSION_BUILD_CACHE_HOME="$home" \
   NSESSION_BUILD_CACHE_SOCKET_DIR="$sockdir" \
   TMPDIR="$tmp" NSESSION_WRAPPER_TEST_LOG="$log" \
   "$wrapper" "$fake_rustc" --crate-name demo >/dev/null 2>>"$err"
 rc1=$?
-env PATH="$tmp/pathbin:/usr/bin:/bin" \
+env CI= GITHUB_ACTIONS= \
+  PATH="$tmp/pathbin:/usr/bin:/bin" \
   NSESSION_BUILD_CACHE_WORKSPACE_ROOT="$repo" \
   NSESSION_BUILD_CACHE_HOME="$home" \
   NSESSION_BUILD_CACHE_SOCKET_DIR="$sockdir" \
