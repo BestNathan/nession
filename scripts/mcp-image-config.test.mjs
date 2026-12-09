@@ -18,6 +18,11 @@ const envKeys = [
   'SERVER_ALLOWED_ORIGINS',
   'SERVER_ALLOW_INSECURE_REMOTE',
   'NESSION_HOME',
+  'NESSION_RUNTIME_HANDOFF_INSTANCE',
+  'NESSION_RUNTIME_HANDOFF_BOOTSTRAP',
+  'NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_LISTEN',
+  'NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_PEER_INSTANCE',
+  'NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_PEER_BACKEND',
 ];
 const cleanEnv = { ...process.env };
 for (const key of envKeys) delete cleanEnv[key];
@@ -104,6 +109,62 @@ try {
   refused(renderServer('server-invalid-exposure.toml', {
     SERVER_AUTH_TOKEN: token, SERVER_ALLOW_INSECURE_REMOTE: 'yes',
   }).result, /SERVER_ALLOW_INSECURE_REMOTE/, 'invalid Server exposure opt-in');
+
+  // #5169: cooperative handoff is an opt-in deployment projection. A missing
+  // instance keeps legacy startup; a named instance and its optional Agent
+  // ingress pair must render into the real config.toml. A partial pair is a
+  // deployment error, never a silent single-writer fallback.
+  const noHandoff = renderServer('server-no-handoff.toml', { SERVER_AUTH_TOKEN: token });
+  ok(noHandoff.result, 'Server without cooperative handoff');
+  assert.equal(noHandoff.output.includes('[runtime_handoff]'), false,
+    'legacy startup must not gain a handoff table');
+  const handoff = renderServer('server-handoff.toml', {
+    SERVER_AUTH_TOKEN: token,
+    NESSION_RUNTIME_HANDOFF_INSTANCE: '11111111-1111-4111-8111-111111111111',
+    NESSION_RUNTIME_HANDOFF_BOOTSTRAP: 'true',
+  });
+  ok(handoff.result, 'Server with cooperative handoff');
+  includes(handoff.output, [
+    '[runtime_handoff]',
+    'instance = "11111111-1111-4111-8111-111111111111"',
+    'bootstrap = true',
+  ], 'Server cooperative handoff instance');
+  assert.equal(handoff.output.includes('[runtime_handoff.agent_ingress]'), false,
+    'Agent ingress requires its own explicit pair');
+  const ingress = renderServer('server-handoff-ingress.toml', {
+    SERVER_AUTH_TOKEN: token,
+    NESSION_RUNTIME_HANDOFF_INSTANCE: '11111111-1111-4111-8111-111111111111',
+    NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_LISTEN: '0.0.0.0:18081',
+    NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_PEER_INSTANCE: '22222222-2222-4222-8222-222222222222',
+    NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_PEER_BACKEND: '10.0.0.7:18081',
+  });
+  ok(ingress.result, 'Server with cooperative Agent ingress');
+  includes(ingress.output, [
+    '[runtime_handoff.agent_ingress]',
+    'listen = "0.0.0.0:18081"',
+    'peer_instance = "22222222-2222-4222-8222-222222222222"',
+    'peer_backend = "10.0.0.7:18081"',
+  ], 'Server cooperative Agent ingress pair');
+  refused(renderServer('server-handoff-invalid.toml', {
+    SERVER_AUTH_TOKEN: token,
+    NESSION_RUNTIME_HANDOFF_INSTANCE: '11111111-1111-4111-8111-111111111111',
+    NESSION_RUNTIME_HANDOFF_BOOTSTRAP: 'yes',
+  }).result, /NESSION_RUNTIME_HANDOFF_BOOTSTRAP/, 'invalid cooperative bootstrap');
+  refused(renderServer('server-handoff-partial.toml', {
+    SERVER_AUTH_TOKEN: token,
+    NESSION_RUNTIME_HANDOFF_INSTANCE: '11111111-1111-4111-8111-111111111111',
+    NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_LISTEN: '0.0.0.0:18081',
+  }).result, /together/, 'partial Agent ingress pair rejected');
+  refused(renderServer('server-handoff-no-instance.toml', {
+    SERVER_AUTH_TOKEN: token,
+    NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_LISTEN: '0.0.0.0:18081',
+  }).result, /requires NESSION_RUNTIME_HANDOFF_INSTANCE/,
+  'Agent ingress without a handoff instance rejected');
+  refused(renderServer('server-handoff-bootstrap-no-instance.toml', {
+    SERVER_AUTH_TOKEN: token,
+    NESSION_RUNTIME_HANDOFF_BOOTSTRAP: 'true',
+  }).result, /requires NESSION_RUNTIME_HANDOFF_INSTANCE/,
+  'bootstrap without a handoff instance rejected');
 
   // Both embedded images use one config validator. Do not accidentally change
   // the Rust default, create a second MCP listener or synthesize a token.

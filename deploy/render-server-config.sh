@@ -28,11 +28,50 @@ SERVER_HEARTBEAT_INTERVAL="${SERVER_HEARTBEAT_INTERVAL:-10}"
 SERVER_HEARTBEAT_TIMEOUT="${SERVER_HEARTBEAT_TIMEOUT:-30}"
 NESSION_TERMINAL_COLS="${NESSION_TERMINAL_COLS:-96}"
 NESSION_TERMINAL_WEB_FONT_SIZE="${NESSION_TERMINAL_WEB_FONT_SIZE:-14}"
+# #5169: opt-in cooperative handoff for a private, shared build root. The
+# deployment supplies one instance UUID per revision; both revisions of a
+# pair name each other through the Agent ingress table. Absent variables keep
+# the legacy single-writer startup.
+RUNTIME_HANDOFF_INSTANCE="${NESSION_RUNTIME_HANDOFF_INSTANCE:-}"
+RUNTIME_HANDOFF_BOOTSTRAP="${NESSION_RUNTIME_HANDOFF_BOOTSTRAP:-}"
+AGENT_INGRESS_LISTEN="${NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_LISTEN:-}"
+AGENT_INGRESS_PEER_INSTANCE="${NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_PEER_INSTANCE:-}"
+AGENT_INGRESS_PEER_BACKEND="${NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_PEER_BACKEND:-}"
 
 case "$SERVER_ALLOW_INSECURE_REMOTE" in
   true|false) ;;
   *) echo "SERVER_ALLOW_INSECURE_REMOTE must be true or false" >&2; exit 1 ;;
 esac
+
+# A partially configured handoff is a deployment error, never a silent
+# fallback: an operator who names one side of the pair must name both.
+case "$RUNTIME_HANDOFF_BOOTSTRAP" in
+  ""|false) runtime_handoff_bootstrap=false ;;
+  true) runtime_handoff_bootstrap=true ;;
+  *)
+    echo "NESSION_RUNTIME_HANDOFF_BOOTSTRAP must be true or false" >&2
+    exit 1
+    ;;
+esac
+agent_ingress_fields=0
+if [ -n "$AGENT_INGRESS_LISTEN" ]; then
+  agent_ingress_fields=$((agent_ingress_fields + 1))
+fi
+if [ -n "$AGENT_INGRESS_PEER_INSTANCE" ]; then
+  agent_ingress_fields=$((agent_ingress_fields + 1))
+fi
+if [ -n "$AGENT_INGRESS_PEER_BACKEND" ]; then
+  agent_ingress_fields=$((agent_ingress_fields + 1))
+fi
+if [ -z "$RUNTIME_HANDOFF_INSTANCE" ]; then
+  if [ "$agent_ingress_fields" -ne 0 ] || [ "$runtime_handoff_bootstrap" = true ]; then
+    echo "cooperative handoff requires NESSION_RUNTIME_HANDOFF_INSTANCE" >&2
+    exit 1
+  fi
+elif [ "$agent_ingress_fields" -ne 0 ] && [ "$agent_ingress_fields" -ne 3 ]; then
+  echo "Agent ingress requires listen, peer_instance and peer_backend together" >&2
+  exit 1
+fi
 
 # Project the comma-separated browser-origin allowance into a TOML array.
 # Entries are written unvalidated, like every value in this projection: the
@@ -65,6 +104,27 @@ heartbeat_timeout_secs = ${SERVER_HEARTBEAT_TIMEOUT}
 terminal_cols = ${NESSION_TERMINAL_COLS}
 terminal_web_font_size = ${NESSION_TERMINAL_WEB_FONT_SIZE}
 TOML
+
+# The cooperative journal lives beside the build root; the instance identity
+# and its optional Agent ingress peer pair are deployment-pinned. The Rust
+# reader validates the UUIDs and socket addresses before any listener binds.
+if [ -n "$RUNTIME_HANDOFF_INSTANCE" ]; then
+  cat >> "$out" <<TOML
+
+[runtime_handoff]
+instance = "${RUNTIME_HANDOFF_INSTANCE}"
+bootstrap = ${runtime_handoff_bootstrap}
+TOML
+  if [ "$agent_ingress_fields" -eq 3 ]; then
+    cat >> "$out" <<TOML
+
+[runtime_handoff.agent_ingress]
+listen = "${AGENT_INGRESS_LISTEN}"
+peer_instance = "${AGENT_INGRESS_PEER_INSTANCE}"
+peer_backend = "${AGENT_INGRESS_PEER_BACKEND}"
+TOML
+  fi
+fi
 
 # One image-only default and fail-closed credential check shared with Agent.
 export SERVER_AUTH_TOKEN
