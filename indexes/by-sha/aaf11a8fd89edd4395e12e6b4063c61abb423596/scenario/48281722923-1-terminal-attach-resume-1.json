@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 48281722923,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "feat/5169-server-rolling-update",
+    "target_sha": "aaf11a8fd89edd4395e12e6b4063c61abb423596",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/48281722923",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "57c206080abf46cb56455f8a28dab89afbb7a1bc66a2a07269c0f32b77d9efc2"
+  },
+  "record": "runs/2026-12-09/48281722923-1/scenario/terminal-attach-resume-1.json",
+  "execution_id": "5d7c2996653aebb5c54b37c43a4d51d09d01252c78a614aae018ac7ff3bd3552"
+}
