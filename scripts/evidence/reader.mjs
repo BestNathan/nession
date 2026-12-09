@@ -6,23 +6,13 @@ import { execFileSync } from 'node:child_process';
 
 export const DEFAULT_REQUEST_TIMEOUT_MS = 20000;
 export const DEFAULT_MAX_JSON_CACHE_ENTRIES = 64;
-// A single GitHub Actions page carries full repository metadata per run.
-// Keep reads bounded while accommodating legitimate 100-run pages.
-const MAX_GITHUB_JSON_BYTES = 8 * 1024 * 1024;
 
 function defaultGithubJsonSync(apiPath, timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS) {
-  try {
-    return JSON.parse(execFileSync('gh', ['api', apiPath], {
-      encoding: 'utf8',
-      timeout: timeoutMs,
-      maxBuffer: MAX_GITHUB_JSON_BYTES,
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }));
-  } catch (error) {
-    const status = /^gh: .* \(HTTP ([45][0-9]{2})\)$/m.exec(String(error.stderr ?? ''))?.[1];
-    if (status) throw new Error('GitHub API ' + status + ' for ' + apiPath, {cause:error});
-    throw error;
-  }
+  return JSON.parse(execFileSync('gh', ['api', apiPath], {
+    encoding: 'utf8',
+    timeout: timeoutMs,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }));
 }
 
 async function defaultPublicActionsJson(apiPath, timeoutMs) {
