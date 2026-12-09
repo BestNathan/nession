@@ -60,6 +60,7 @@ pub struct WebSocketServer {
     web_client_registry: Arc<WebClientRegistry>,
     env_service: Arc<EnvService>,
     db: Arc<Database>,
+    owns_database: bool,
     /// The one mutation lane every connection of this Server dispatches into.
     /// Built here because the resources its keys name — the registries and the
     /// env store — are built here. See `server::execution::mutation_scheduler`.
@@ -147,6 +148,7 @@ impl WebSocketServer {
         // Refuse an occupied root before opening SQLite or running migrations.
         // Transfer this same guard to the manager without unlocking in between.
         let build_store = image_options.open_build_store()?;
+        let owns_database = db.is_none();
         let db = match db {
             Some(db) => db,
             None => {
@@ -307,6 +309,7 @@ impl WebSocketServer {
             web_client_registry,
             env_service,
             db,
+            owns_database,
             mutations,
             mcp,
             extension_tools,
@@ -637,6 +640,7 @@ impl WebSocketServer {
                 }
             }
         };
+        info!("Server drain started");
         drain.stop.cancel();
         drop(listener);
         // An accepted socket can still be between HTTP parsing and upgrade.
@@ -648,16 +652,30 @@ impl WebSocketServer {
             while let Some(result) = background.join_next().await {
                 result.context("background task during drain")?;
             }
+            if let Some(mcp) = &self.mcp {
+                mcp.quiesce().await;
+            }
+            debug!("Server drained HTTP connections and background jobs");
             drain.frontends.close();
             // Admitted browser and HTTP work may await an Agent reply over
             // the registration connection. Keep that connection alive until
             // the last frontend has finished before retiring the Agent legs.
             drain.frontends.wait().await;
+            debug!("Server drained frontend WebSockets");
             drain.stop_agents.cancel();
             drain.upgrades.close();
             offline_cleanups.close();
             tokio::join!(drain.upgrades.wait(), offline_cleanups.wait());
             self.image_manager.quiesce_workers().await;
+            if self.owns_database {
+                // Close SQLite's connections while the same root fence is
+                // still held. An embedding caller owns any pool it supplied.
+                self.db
+                    .connection()
+                    .close_by_ref()
+                    .await
+                    .context("close the drained Server SQLite pool")?;
+            }
             anyhow::ensure!(
                 !drain.relay_retirement_failed.load(Ordering::Relaxed),
                 "Agent did not confirm a retiring relay subscription"
@@ -666,6 +684,7 @@ impl WebSocketServer {
         })
         .await
         .context("Server drain exceeded its deadline")??;
+        info!("Server drain completed");
         result
     }
 
@@ -808,6 +827,7 @@ async fn handle_connection(
     slot: AdmissionSlot,
     pending_auth: Arc<tokio::sync::Semaphore>,
 ) -> anyhow::Result<()> {
+    let shutdown = ctx.drain.stop.clone();
     let router = http_router(ctx, slot.clone(), pending_auth);
     let identity = nession_runtime::metrics::MetricsIdentity::new(
         nession_runtime::metrics::RuntimeKind::Server,
@@ -818,13 +838,14 @@ async fn handle_connection(
             nession_runtime::metrics::TransportKind::Plain
         },
     );
-    ingress::serve(
+    ingress::serve_until(
         move || ingress::TcpOrTls::accept(tcp_stream, tls_acceptor),
         router,
         slot,
         DEFAULT_HANDSHAKE_TIMEOUT,
         ingress::HTTP_HEADER_READ_TIMEOUT,
         Some(identity),
+        shutdown.cancelled(),
     )
     .await?;
     Ok(())
@@ -1037,10 +1058,30 @@ async fn image_blob(
 
 /// The MCP endpoint, mounted only when configured.
 async fn mcp_http(State(state): State<HttpState>, request: axum::extract::Request) -> Response {
+    use futures_util::StreamExt;
+
     state.slot.release();
-    match state.ctx.mcp.as_ref() {
-        Some(mcp) => mcp.handle(request).await.into_response(),
-        None => StatusCode::NOT_FOUND.into_response(),
+    let Some(mcp) = state.ctx.mcp.as_ref() else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let notification_stream = request.method() == Method::GET;
+    let response = mcp.handle(request).await.into_response();
+    if notification_stream
+        && response
+            .headers()
+            .get(axum::http::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|content_type| content_type.starts_with("text/event-stream"))
+    {
+        // Idle legacy MCP notification streams have no natural end. Retire
+        // their bodies, while leaving admitted MCP tool POSTs time to settle.
+        let (head, body) = response.into_parts();
+        let stream = body
+            .into_data_stream()
+            .take_until(state.ctx.drain.stop.cancelled_owned());
+        Response::from_parts(head, axum::body::Body::from_stream(stream))
+    } else {
+        response
     }
 }
 
@@ -1771,16 +1812,20 @@ async fn handle_ws_stream(
     // explicit control Close.
     drop(handler);
     drop(sender);
-    if tokio::time::timeout(terminal_stall_grace, &mut relay_writer.0)
-        .await
-        .is_err()
-    {
-        warn!(
-            "outbound: writer still parked after {:?} with frames undelivered; \
-             aborting it so the connection can close",
-            terminal_stall_grace
-        );
+    let writer_settled = tokio::select! {
+        // A frontend already closed by its peer does not need its ordinary
+        // reconnect grace once the entire Server is draining.
+        _ = drain.stop.cancelled(), if close_reason != "server-draining" => false,
+        result = tokio::time::timeout(terminal_stall_grace, &mut relay_writer.0) => {
+            if result.is_err() {
+                warn!(?terminal_stall_grace, "outbound: writer could not finish before the deadline");
+            }
+            result.is_ok()
+        }
+    };
+    if !writer_settled {
         relay_writer.0.abort();
+        let _ = (&mut relay_writer.0).await;
     }
 
     // The reader's error is still the connection's outcome; the teardown above
@@ -5346,6 +5391,7 @@ mod tests {
     #[tokio::test]
     async fn shutdown_retires_an_idle_upgrade_before_releasing_the_build_fence() {
         use futures_util::StreamExt;
+        use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
         use tokio_tungstenite::tungstenite::Message;
 
         let dir = tempfile::tempdir().unwrap();
@@ -5353,13 +5399,17 @@ mod tests {
         let config = ServerConfig {
             listen_address: "127.0.0.1:0".into(),
             auth_token: SC03_TOKEN.into(),
+            db_path: dir.path().join("server.db").display().to_string(),
+            mcp: nession_common::config::McpConfig {
+                enabled: true,
+                ..Default::default()
+            },
             image_blob_dir: dir.path().join("blobs").display().to_string(),
             image_build_dir: build_root.display().to_string(),
             ..Default::default()
         };
         let log_bytes = config.image_build_log_max_bytes;
-        let database = Arc::new(Database::new(":memory:").await.unwrap());
-        let mut server = WebSocketServer::new(config, database).await.unwrap();
+        let mut server = WebSocketServer::open(config).await.unwrap();
         let addr = server.local_addr().unwrap();
         let (request_stop, shutdown) = tokio::sync::oneshot::channel();
         let serving = tokio::spawn(async move {
@@ -5375,6 +5425,42 @@ mod tests {
             .await
             .unwrap();
 
+        let mut http = tokio::net::TcpStream::connect(addr).await.unwrap();
+        http.write_all(b"GET /api/ready HTTP/1.1\r\nHost: local\r\n\r\n")
+            .await
+            .unwrap();
+        let mut response = [0; 12];
+        http.read_exact(&mut response).await.unwrap();
+        assert_eq!(&response, b"HTTP/1.1 204");
+
+        let initialize = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"drain-test","version":"1"}}}"#;
+        let mut mcp_init = tokio::net::TcpStream::connect(addr).await.unwrap();
+        mcp_init
+            .write_all(format!(
+                "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMCP-Protocol-Version: 2025-03-26\r\nAuthorization: Bearer {SC03_TOKEN}\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{initialize}",
+                initialize.len(),
+            ).as_bytes())
+            .await
+            .unwrap();
+        let mut initialization = String::new();
+        mcp_init.read_to_string(&mut initialization).await.unwrap();
+        assert!(
+            initialization.starts_with("HTTP/1.1 200"),
+            "{:?}",
+            initialization.lines().next()
+        );
+        let session = initialization
+            .lines()
+            .find_map(|line| line.strip_prefix("mcp-session-id: "))
+            .unwrap();
+        let mut mcp_stream = BufReader::new(tokio::net::TcpStream::connect(addr).await.unwrap());
+        mcp_stream.get_mut().write_all(format!(
+            "GET /mcp HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {SC03_TOKEN}\r\nAccept: text/event-stream\r\nMCP-Protocol-Version: 2025-03-26\r\nMcp-Session-Id: {session}\r\n\r\n"
+        ).as_bytes()).await.unwrap();
+        let mut status_line = String::new();
+        mcp_stream.read_line(&mut status_line).await.unwrap();
+        assert!(status_line.starts_with("HTTP/1.1 200"), "{status_line}");
+
         request_stop.send(()).unwrap();
         let close = tokio::time::timeout(Duration::from_secs(2), async {
             while let Some(Ok(frame)) = client.next().await {
@@ -5387,11 +5473,29 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(u16::from(close.code), 1012);
+        tokio::time::timeout(Duration::from_secs(2), http.read_to_end(&mut Vec::new()))
+            .await
+            .expect("idle HTTP keep-alive must close promptly on drain")
+            .unwrap();
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            mcp_stream.read_to_end(&mut Vec::new()),
+        )
+        .await
+        .expect("idle MCP notification stream must close promptly on drain")
+        .unwrap();
         let owner = tokio::time::timeout(Duration::from_secs(2), serving)
             .await
             .unwrap()
             .unwrap();
         assert!(TcpListener::bind(addr).await.is_ok());
+        use sea_orm::ConnectionTrait;
+        assert!(owner
+            .db
+            .connection()
+            .execute_unprepared("SELECT 1")
+            .await
+            .is_err());
         assert!(crate::image::BuildStore::open(&build_root, log_bytes).is_err());
         drop(owner);
         assert!(crate::image::BuildStore::open(&build_root, log_bytes).is_ok());

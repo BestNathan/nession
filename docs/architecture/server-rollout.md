@@ -28,11 +28,13 @@ lock before opening the configured SQLite file, and an unsuccessful ownership
 claim does not run migrations.
 
 On SIGINT or SIGTERM the Server stops admitting HTTP requests and WebSocket
-upgrades, withdraws readiness, and lets the admitted frontend work settle
-before closing registered Agent control connections. An active relay asks
+upgrades, withdraws readiness, closes idle HTTP keep-alive connections and MCP notification
+streams, and lets admitted frontend work settle before closing registered
+Agent control connections. An active relay asks
 the Agent to retire the subscription on its original socket. The Server
-waits for maintenance, image build and OCI pull workers within the same
-20-second drain budget. An interrupted build retains its durable attempt and
+waits for legacy MCP workers, maintenance, image builds and OCI pulls within
+the same 20-second drain budget. The runtime closes its SQLite pool while it
+still holds the build-root fence. An interrupted build retains its durable attempt and
 verified checkpoint for the next owner. A completed build can still publish
 while the old owner holds the fence. A timeout or missing relay retirement confirmation
 reports failure. A successful wait alone does not transfer the build lock.
