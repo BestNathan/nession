@@ -15,6 +15,8 @@ GATE_MATCH_MODE='loose'
 GATE_INPUTS=(
   'scripts/build-cache-verify-selftest.sh'
   'scripts/build-cache-verify.sh'
+  'scripts/build-cache-setup.sh'
+  'scripts/lib/local-build-cache.sh'
   'scripts/build-cache-*'
   '.claude/hooks/create-worktree.sh'
   '.cargo/**'

@@ -127,6 +127,12 @@ nession_test_runtime_export() {
             SCCACHE_DIR="${ORIGINAL_XDG_CACHE_HOME:-$NESSON_TEST_RUNTIME_ORIGINAL_HOME/.cache}/sccache"
         fi
     fi
+    if [ -z "${NSESSION_BUILD_CACHE_HOME:-}" ] && [ -n "${NESSON_TEST_RUNTIME_ORIGINAL_HOME:-}" ]; then
+        # The pinned private compiler cache is read-only build infrastructure too.
+        # Without this, the run-owned HOME would hide the pinned tool and every
+        # build would silently fall back to plain rustc.
+        NSESSION_BUILD_CACHE_HOME="$NESSON_TEST_RUNTIME_ORIGINAL_HOME/.nession/build-cache/nession"
+    fi
     : >"$root/gitconfig"
     : >"$root/gitconfig-system"
 
@@ -150,6 +156,7 @@ nession_test_runtime_export() {
     if [ -n "${CARGO_HOME:-}" ]; then export CARGO_HOME; fi
     if [ -n "${RUSTUP_HOME:-}" ]; then export RUSTUP_HOME; fi
     if [ -n "${SCCACHE_DIR:-}" ]; then export SCCACHE_DIR; fi
+    if [ -n "${NSESSION_BUILD_CACHE_HOME:-}" ]; then export NSESSION_BUILD_CACHE_HOME; fi
     # A test run must not reach the developer's live ssh-agent, askpass helper,
     # provider credentials or proxy endpoints. Cases that need a credential
     # declare their own explicit lane (#4597 SC-05).

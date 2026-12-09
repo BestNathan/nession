@@ -1,6 +1,8 @@
 # Local Cargo cache policy lives in .cargo/config.toml + scripts/rustc-wrapper.sh.
-# Do not export RUSTC_WRAPPER here: direct cargo and just must behave identically,
-# while GitHub Actions explicitly resets the wrapper to keep its rust-cache path.
+# The wrapper uses a pinned, project-private sccache daemon; install or check it
+# with `just build-cache-setup`. Do not export RUSTC_WRAPPER here: direct cargo
+# and just must behave identically, while GitHub Actions explicitly resets the
+# wrapper to keep its rust-cache path.
 
 # ── Canonical Gate interface ────────────────────────────────────────────────
 gate id:
@@ -41,8 +43,8 @@ coverage:
 quick:
     ./gates/run rust-format rust-clippy
 
-# Prove the repository rustc wrapper selects sccache only for local builds and
-# always falls back safely when sccache is unavailable or CI disables it.
+# Prove the repository rustc wrapper selects the pinned sccache only for local
+# builds, always falls back safely, and rejects missing/mismatched pinned tools.
 check-rustc-wrapper:
     ./gates/run rustc-wrapper
 
@@ -84,16 +86,26 @@ seed-worktree-target:
 seed-worktree-target-replace:
     bash ./scripts/seed-worktree-target.sh --replace
 
+# Install or check the pinned sccache used by the local Rust compiler cache.
+# This is the only command that downloads it; builds fall back to plain rustc
+# when it is absent. It never edits PATH, Homebrew or the global daemon.
+build-cache-setup:
+    bash ./scripts/build-cache-setup.sh
+
+build-cache-setup-check:
+    bash ./scripts/build-cache-setup.sh --check
+
 # Show the active local compiler-cache/worktree seed state, including the
-# dedicated base, its compatibility, and the resolved seed source.
+# dedicated base, its compatibility, the pinned daemon/store identity and the
+# resolved seed source. Read-only: it never starts or resets a daemon.
 build-cache-status:
     bash ./scripts/build-cache-status.sh
 
-# Measure what the local build cache actually does across worktrees: reports the
-# toolchain, whether the wrapper is active, sccache availability, that every
-# worktree keeps a private target, and — the part build-cache-status cannot tell
-# you — whether a second checkout really reuses the first one's compilations.
-# A diagnostic, not a gate (#986 §4).
+# Measure what the local build cache actually does across worktrees: private
+# targets, cross-checkout workspace-library hits with a same-path control,
+# path-sensitive and generated-input correctness, changed inputs, producer
+# removal, cargo clean, daemon restart, cached-vs-uncached equality and
+# concurrent builds. Private disposable store/socket; a diagnostic, not a gate.
 build-cache-verify:
     bash ./scripts/build-cache-verify.sh
 
