@@ -46,11 +46,18 @@ can still fail and relies on the Agent's retry. The dedicated
    `publishNotReadyAddresses: true`. Agents may reconnect through the
    candidate before its runtime is ready; the candidate ingress forwards to
    the incumbent writer. The normal frontend/MCP Service must stay
-   readiness-gated. Its selector is pinned to the lane's `env` and
+   readiness-gated. Add the file to the isolated overlay's `resources`; its
+   base name takes the overlay's `nameSuffix` (`…-<lane>`), so do not add a
+   suffix or a `namespace:` here, and do not apply it with `kubectl` while
+   ArgoCD self-heals the lane. Its selector is pinned to the lane's `env` and
    `nession.dev/slot-workload` labels: `app`/`component` alone also match the
    production, preprod and base staging Server pods in the shared namespace.
 3. The slot NetworkPolicy must admit the ingress port (18081) for the
-   slot's pods in both directions.
+   slot's pods in both directions. In the staging-01 shared-RWX overlay this
+   is `environments/staging-01/shared-rwx/network.yaml`: add `18081` to both
+   port lists of `nession-slot-network` (they currently admit 80, 10080,
+   18080 and 19090 only). Both directions are required — the Agent pod opens
+   the connection, and the Server pod accepts it under default-deny.
 4. A TLS Secret for the Server backend (certificate/key/CA). The handoff
    requires Server TLS and a Server token; the controller verifies the
    candidate front door with the CA and the certificate's server name.
@@ -111,6 +118,48 @@ not report zero downtime.
    force a rollback.
 
 The isolated lane writer still sets all three role images and scales
-`server`, `agent` and `ui` together; a server-only apply mode is a separate
-`#5028` follow-up. Until that exists, a rehearsal accepts the three-role
-rollout and must not claim it exercised a Server-only replacement.
+`server`, `agent` and `ui` together; a server-only apply mode does not exist
+in the trusted deploy scripts. The authenticated snapshot identity also
+requires one `snapshot-<sha>-<build digest>` identity across all three roles,
+so a mixed overlay (new Server, retained Agent) is rejected by the lane
+writer and the deployment-identity contract. A full-snapshot rollout proves
+the journal handoff but replaces the Agent pod, which destroys its tmux
+Sessions, so it cannot prove live Session continuity.
+
+A Server-only cold-pull rehearsal therefore needs an explicit,
+owner-authorized bounded experiment on the isolated lane (ArgoCD auto-sync
+disabled for the window, the Server Deployment patched alone, the Agent pod
+left running), or a future per-role snapshot-identity contract. It is not a
+normal deployment path and must be recorded as an experiment, not as a
+deployed-Case receipt or a production-ready apply mode.
+
+## Rehearsal measurements
+
+Capture all of the following from the isolated lane, with timestamps and
+exact pod/revision identities; never print tokens or Secret contents:
+
+- the incumbent and candidate Server pod UIDs, revision labels, instance
+  UUIDs and image digests, and the overlap duration;
+- the journal transitions `active(A, generation)` → `released(B)` →
+  `active(B, generation')`, and both controllers' `controller` records;
+- the image pull interval for the candidate relative to the overlap, so the
+  cold-pull wait is measured rather than inferred;
+- continuous frontend HTTP and WebSocket samples, MCP request outcomes, and
+  Agent reconnect outcomes across the transition, with the observed
+  non-2xx/non-success window. Report the measured interruption; do not claim
+  zero downtime;
+- a Session created before the rollout, proved after it to keep the same
+  Session id and instance id and to round-trip terminal input. This last
+  proof requires the Agent pod to stay in place.
+
+Inject and record these failures, each with the resulting journal:
+
+1. Candidate front door or ingress unreachable before publish: the
+   controller retracts, the incumbent keeps the writer, no request remains.
+2. Candidate ready but the rollout is reverted before release: the incumbent
+   stays active; a later template may retry the pair.
+3. Candidate killed while the incumbent is still active: same as (2).
+4. After a committed release, attempt to revert to the old revision: the old
+   instance must refuse to claim. Roll forward with the successor's pinned
+   instance, or obtain an owner-approved journal repair; never delete or
+   hand-edit the journal.

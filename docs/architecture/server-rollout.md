@@ -153,9 +153,11 @@ A handoff rollout is a coordinated pair, not a single image flip:
   name and the handoff timeout;
 - `bootstrap = true` is set only for the first revision that owns a fresh
   managed root; every later revision pairs with the journal it inherits.
-  After that first claim, a Recreate shutdown releases the journal to the
-  same instance, which a different revision cannot claim, so every later
-  replacement must keep the surge strategy.
+  The first revision also enters under `Recreate`: the pre-journal Server
+  never releases the writer, so a surge candidate could not become ready
+  while it waits for a release. After that first claim, a Recreate shutdown
+  releases the journal to the same instance, which a different revision
+  cannot claim, so every later replacement must keep the surge strategy.
 
 Keep this configuration disabled at the existing GitOps entrypoints until the
 isolated staging lane proves the pair, including the 503 window during drain

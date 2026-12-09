@@ -1,5 +1,11 @@
 # Dedicated Agent reconnect ingress for the cooperative Server handoff
-# (#5169). Not applied by this repository PR.
+# (#5169). Added to the isolated lane's kustomization as a resource, not
+# applied by this repository PR and not applied directly with kubectl.
+#
+# The name here is the base name: the lane overlay's `nameSuffix` renders
+# `nession-server-agent-ingress-<lane>`, which is the certificate SAN, the
+# Agent's AGENT_SERVER_URL host and NESSION_HANDOFF_INGRESS_SERVER_NAME.
+# Never hardcode that suffix in this file or add the suffix twice.
 #
 # Publishing not-ready addresses is deliberate: the candidate's ingress must
 # be reachable while its own Rust runtime is still waiting for the release.
@@ -9,15 +15,13 @@
 #
 # The selector is pinned to ONE lane. `app` and `component` alone also match
 # the production, preprod and base staging Server pods in the shared
-# `nession` namespace, so a Service that omits `env` (and the lane marker)
-# would send Agent traffic to an unrelated writer. Replace the lane labels
-# together with the Service name, the certificate SAN, the Agent's
-# AGENT_SERVER_URL and NESSION_HANDOFF_INGRESS_SERVER_NAME.
+# `nession` namespace. The overlay's Service patch supplies the same labels;
+# they are repeated here so a future non-overlay application cannot widen the
+# selector by omission.
 apiVersion: v1
 kind: Service
 metadata:
-  name: nession-server-agent-ingress-staging-01-isolated
-  namespace: nession
+  name: nession-server-agent-ingress
 spec:
   publishNotReadyAddresses: true
   selector:
