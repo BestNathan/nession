@@ -1,15 +1,24 @@
-apiVersion: bitnami.com/v1alpha1
-kind: SealedSecret
-metadata:
-  name: nession-slot-auth
-  namespace: nession
-  annotations:
-    argocd.argoproj.io/sync-wave: '-1'
-spec:
-  encryptedData:
-    auth-token: AgCBIGXgNtBOiVC4riLrat77yxi6Hnqn3+441DxtuMgkp/5nL2TaLP2f0UBI8NrHynBVQ+qpqytp8YXLrMAI6nLnGv3wnWHhuxZnBul30Ld2KJqNy5vIXRfE7NCZX3G6MIctiWSJlYNH4jWNhKdtGlQKOwvBB9t6xwiYH5ftAy24LDiWWDWNR9bgdEm6Ua+zDntSE+d8kM9leit1un3if999idGByaEMlEgLmo8rA7fVW+ZNcY+PrJgd1hIFLIvBx4CDlcP3mbVU8Hm1u1KgeGO+8VheymY0ntyotDKHPbWWe0EmRdAmfMshOm7PwrSAuAUMG6HKA7+bufsNF6ViBYLRV25WrSxx6LzPDQxsYQna0g2OApl1/14XbcM4Nzou83sxnrY/wvgGcBzSK14XrSETRWo2/sm9o6afzVo5lU097/2LbG+35TufCxyLh8Km1AdGKhmch/EffEBtjSL8QtaudRTNblI56/3EnM/tR/HAch3jRI/v8UXJ3Y3Wjvl3XLTDj6l40DnrzmhZSEvMniZp3bO+BSNnkinkD/oiJV8HYtn/mpCJHPOHZTU4+ZDMim14vcQA8MswLTAlr6QPxKLKDXR4WWyJ4PLt67V7VeS1DEdl6C1kLPvVl3QnKaOyzkfWAaLKgJ14Cnuq8MkTaB60spVhlNj8l9w2LJ9L2eesNyGT7diCax9YmxvKOaFvqGXdPKoMo0ei8QLfsEgEPECzh300BHrIIfuAo/NsYRn4Q4QwLJJ3tSwLhMASwkNaQiN1SLwLMtXYZ+lMIPLlpAPD
-  template:
-    metadata:
-      name: nession-slot-auth-staging-01-isolated
-      namespace: nession
-    type: Opaque
+{
+  "apiVersion": "bitnami.com/v1alpha1",
+  "kind": "SealedSecret",
+  "metadata": {
+    "name": "n-auth-a17e65e15ceb4ebe96f88e14a67682e9",
+    "namespace": "nession"
+  },
+  "spec": {
+    "encryptedData": {
+      "auth-token": "AgBiXLX89GYjsViRSVUR5d31l03ywupiiaBXY2psGNrKh1Ply6SMgHWiaab8qNjdM3C3LmsPInCUgWxOHD6v1Bg6cSR8gLmi9waKrNQsUDl5+5fTC+YwxIYcaZZVBM0gUKg1C/HE0OegiPdqR3OtiQP6N4dJLhRo/ygX7ZzAZlykvO2h4wkMoE45xi/E7aKgJGXfzvL7NnU8m/i23DDKiPyIauZSEQtY9rlp7/VFY+09ZQVN9NZ9GMpVWth9X8i5tAnNJXH5y2m00/M7vfivK2GDveLQrpSb8BfDVs+X/3cLF08FY3dOTpxorS3p+Q+66nDmshvZBg8qgihrrdxjC+WW9pwXIL0IAUC800jmcDGFml/hS7yYc/SfEUFc8okbZO1V3Te3i4YbQbBPMTnMB8cyWtScVuWSJXQ9DKHt2skM03qj6DPntNBrDwmSIXPB8oM2B8BU7M3s+o4eWjqeTDEK62aNbV3dltTOdTVNKwFvEE3QeCpK9NCx7SzoBXa0LwBUuCGBDwI1i5i3/2uIPUrDjiIYL1UfUcqkFQKSM3F05+I4GsUwRWdUpkRNWqjAqj2Uzbo1qnDxm26iKanZjnKuUFTsiEFBiKuVrdfQCQGubc929yNscLlgkWmG7MRIYV16KGXBsYiAayWYHOSmMvlhskah+fHgLat6cVWMr4skEdcknyn5zC9OwiU19osWUoDaHQMOpjg0I8KGF+MCDwQSdMLafxA4aTyrGEUlvFoasETEA+Dci6+SON/AKtNgZJQIFQgMGrai5rBA6QnYv1Ra"
+    },
+    "template": {
+      "type": "Opaque",
+      "metadata": {
+        "name": "n-auth-a17e65e15ceb4ebe96f88e14a67682e9-staging-01-isolated",
+        "namespace": "nession",
+        "annotations": {
+          "nession.dev/allocation-id": "a17e65e1-5ceb-4ebe-96f8-8e14a67682e9",
+          "nession.dev/credential-digest": "sha256:cd7d058b5ac7214d11740e20c92b208523a3ec48f8df7860b1436738323a7430"
+        }
+      }
+    }
+  }
+}
