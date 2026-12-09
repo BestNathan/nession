@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "kind": "e2e_scenario_observation",
+  "mode": "scenario",
+  "scenario": "terminal-attach-resume",
+  "target_sha": "ecf7b7d345901dbfdfb5689aa29572d31a51cf96",
+  "scenario_revision": "ecf7b7d345901dbfdfb5689aa29572d31a51cf96",
+  "run_id": 48336307114,
+  "run_attempt": 1,
+  "run_index": 1,
+  "status": "Completed",
+  "evaluation": null,
+  "started_at": "2026-12-09T15:30:13.905Z",
+  "finished_at": "2026-12-09T15:30:28.091Z",
+  "config_sha256": "02570e8ea79bef27b3596233d77e63cada084f43a56f2e11df811513f96f8826",
+  "config": {
+    "generated_lines": 240,
+    "samples_max": 12,
+    "transport": "Relay",
+    "reload": true
+  },
+  "observation_count": 3,
+  "observations": [
+    {
+      "at": "2026-12-09T15:30:22.254Z",
+      "stage": "before-reload",
+      "browser": {
+        "mounted": true,
+        "marker_count": 241,
+        "viewport": {
+          "baseY": 212,
+          "viewportY": 212
+        }
+      },
+      "backend": {
+        "marker_count": 240,
+        "sha256": "0c8dc9a6a0e8bd7e766e6a4d3e45c9f26d9f1ef92bc8e07a2b279e6b655ced96",
+        "bytes": 9572
+      }
+    },
+    {
+      "at": "2026-12-09T15:30:22.521Z",
+      "stage": "after-reload",
+      "browser": {
+        "mounted": true,
+        "marker_count": 0,
+        "viewport": {
+          "baseY": 0,
+          "viewportY": 0
+        }
+      },
+      "backend": {
+        "marker_count": 240,
+        "sha256": "0c8dc9a6a0e8bd7e766e6a4d3e45c9f26d9f1ef92bc8e07a2b279e6b655ced96",
+        "bytes": 9572
+      }
+    },
+    {
+      "at": "2026-12-09T15:30:23.005Z",
+      "stage": "after-reload",
+      "browser": {
+        "mounted": true,
+        "marker_count": 241,
+        "viewport": {
+          "baseY": 212,
+          "viewportY": 212
+        }
+      },
+      "backend": {
+        "marker_count": 240,
+        "sha256": "0c8dc9a6a0e8bd7e766e6a4d3e45c9f26d9f1ef92bc8e07a2b279e6b655ced96",
+        "bytes": 9572
+      }
+    }
+  ],
+  "privacy": "whitelisted counters/timestamps/digests only; no terminal bytes",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 48336307114,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "feat/5169-handoff-controller",
+    "target_sha": "ecf7b7d345901dbfdfb5689aa29572d31a51cf96",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/48336307114",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "87b7b23655fd102b8f8fed15727b6484a72668c5d998dd5bfd55556a443f25be"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "scenario",
+    "provider": "github-actions-artifact",
+    "artifact_name": "e2e-terminal-scenario-48336307114-1",
+    "sha256": "87b7b23655fd102b8f8fed15727b6484a72668c5d998dd5bfd55556a443f25be",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 14,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/48336307114",
+    "durability": "time-limited; object archival not configured"
+  },
+  "execution_id": "6f3af2b156683821199693c5f26c91091cc5c8ab46c697c1486620fcb7493c75"
+}
