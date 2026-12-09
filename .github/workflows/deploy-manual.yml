@@ -106,6 +106,7 @@ jobs:
           # Operator enables this after credentials, network, storage and
           # service-account isolation have been reviewed for the lane.
           SNAPSHOT_ISOLATED_LANE: ${{ vars.NESSION_SNAPSHOT_ISOLATED_LANE }}
+          NESSION_ISSUE_ENVIRONMENT_POOL: ${{ vars.NESSION_ISSUE_ENVIRONMENT_POOL }}
         run: bash scripts/gitops-commit.sh "$TARGET_ENV" "$RUNNER_TEMP/snapshot" --snapshot
 
       - name: Write legacy GitOps deploy commit

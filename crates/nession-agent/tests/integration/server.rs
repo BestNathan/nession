@@ -1667,12 +1667,15 @@ async fn a_second_attach_on_the_same_connection_is_answered() {
     handle.shutdown().await.ok();
 }
 
-/// #321 SC4: Plain PTY `already_attached` must deliver a marked bootstrap on
-/// the wire before the attach answer when the client asks for one.
+/// #321 SC4: a fresh subscriber to an already-attached Plain PTY receives
+/// the requested bootstrap before its reply and live output.
 #[tokio::test]
 async fn a_plain_second_attach_sends_bootstrap_before_ok_when_asked() {
-    let (addr, handle, auth) = start_server(0).await.unwrap();
+    use base64::Engine;
+    use nession_agent::server::websocket::Message;
+    use nession_protocol::contracts::terminal::v1::TerminalOutputPayload;
 
+    let (addr, handle, auth) = start_server(0).await.unwrap();
     let tmux = SessionManager::new();
     let session = TestSession::new("plain-sub");
     let session_name = session.name().to_string();
@@ -1680,124 +1683,193 @@ async fn a_plain_second_attach_sends_bootstrap_before_ok_when_asked() {
         .await
         .unwrap();
 
-    let (mut sink, mut stream) = connect(&auth, addr).await.unwrap();
-
-    let first = new_message(
-        msg_types::CLIENT_ATTACH,
-        ClientAttachPayload {
-            session_name: session_name.clone(),
-            width: 80,
-            height: 24,
-            size_known: None,
-            env_snapshots: Vec::new(),
-            needs_bootstrap: Some(false),
-            subscription_id: None,
-        },
-    );
-    let resp: nession_agent::server::websocket::Message<ClientAttachResponse> =
-        round_trip(&mut sink, &mut stream, &first).await.unwrap();
-    assert_eq!(resp.msg_type, msg_types::OK);
-
-    let marker = "PLAIN-SUB-MARKER";
-    TmuxDep::global()
-        .ops()
-        .send_keys(&session_name, &format!("echo {marker}\n"))
+    let attach = |needs_bootstrap| {
+        new_message(
+            msg_types::CLIENT_ATTACH,
+            ClientAttachPayload {
+                session_name: session_name.clone(),
+                width: 80,
+                height: 24,
+                size_known: None,
+                env_snapshots: Vec::new(),
+                needs_bootstrap: Some(needs_bootstrap),
+                subscription_id: None,
+            },
+        )
+    };
+    let (mut first_sink, mut first_stream) = connect_as(&auth, addr, Some("first")).await.unwrap();
+    let first = attach(false);
+    first_sink
+        .send(WsMessage::Text(serde_json::to_string(&first).unwrap()))
         .await
         .unwrap();
-    // The session shell is started by tmux, so its readiness depends on load;
-    // a fixed sleep raced the instrumented coverage suite on a busy host. Wait
-    // for the marker to actually reach the pane instead of assuming it has.
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let pane = TmuxDep::global()
-            .ops()
-            .capture_pane(&session_name, 200)
-            .await
-            .unwrap();
-        let produced = pane
-            .as_deref()
-            .map(|bytes| String::from_utf8_lossy(bytes).contains(marker))
-            .unwrap_or(false);
-        if produced {
-            break;
+    let mut previous = Vec::new();
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let raw = next_message(&mut first_stream).await;
+            if raw.id == first.id {
+                assert_eq!(raw.msg_type, msg_types::OK);
+                break;
+            }
+            if raw.msg_type == msg_types::TERMINAL_OUTPUT {
+                previous.push(live_frame(serde_json::from_value(raw.payload).unwrap()));
+            }
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the session shell never produced {marker}: {pane:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(100)).await;
+    })
+    .await
+    .expect("missing attach response for bootstrap opt-out");
+
+    // The marker is absent from the typed command. Seeing it on the wire
+    // proves the producer recorded it, which also establishes the ring cut
+    // for the upcoming subscription. No quiet window on the first socket
+    // can prove that further redraws will not reach it.
+    let send_marker = |index| {
+        let name = session_name.clone();
+        async move {
+            TmuxDep::global()
+                .ops()
+                .send_keys(
+                    &name,
+                    &format!("printf 'plain-marker-%s\\n' $(({index}+500))\n"),
+                )
+                .await
+                .unwrap();
+        }
+    };
+    async fn next_message(stream: &mut WsStream) -> Message<serde_json::Value> {
+        loop {
+            let frame = stream
+                .next()
+                .await
+                .expect("socket ended")
+                .expect("socket error");
+            if let WsMessage::Text(text) = frame {
+                return serde_json::from_str(&text).unwrap();
+            }
+        }
     }
 
-    // Drop anything the first attach's forwarder still had on the socket, so
-    // only the second attach's ordering is under test.
-    while let Ok(Some(Ok(WsMessage::Text(_)))) =
-        tokio::time::timeout(Duration::from_millis(150), stream.next()).await
-    {}
+    fn live_frame(payload: TerminalOutputPayload) -> (u64, u64, Vec<u8>) {
+        assert!(
+            payload.bootstrap.is_none(),
+            "unexpected bootstrap in a live stream"
+        );
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(payload.data)
+            .unwrap();
+        (
+            payload.stream_epoch.unwrap(),
+            payload.stream_seq.unwrap(),
+            bytes,
+        )
+    }
 
-    let second = new_message(
-        msg_types::CLIENT_ATTACH,
-        ClientAttachPayload {
-            session_name: session_name.clone(),
-            width: 80,
-            height: 24,
-            size_known: None,
-            env_snapshots: Vec::new(),
-            needs_bootstrap: Some(true),
-            subscription_id: None,
-        },
-    );
-    sink.send(WsMessage::Text(serde_json::to_string(&second).unwrap()))
-        .await
-        .unwrap();
-
-    let mut bootstrap: Option<serde_json::Value> = None;
-    let mut live_before_bootstrap = false;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(8);
-    loop {
-        let frame = tokio::time::timeout(Duration::from_secs(2), stream.next())
-            .await
-            .expect("timeout waiting for the second attach response")
-            .expect("stream ended")
-            .expect("error reading the second attach response");
-        let WsMessage::Text(text) = frame else {
-            continue;
-        };
-        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
-        match parsed["msg_type"].as_str().unwrap_or("") {
-            msg_types::OK => break,
-            msg_types::TERMINAL_OUTPUT => {
-                if parsed["payload"].get("bootstrap").is_some() {
-                    bootstrap = Some(parsed["payload"].clone());
-                } else if bootstrap.is_none() {
-                    live_before_bootstrap = true;
+    async fn output_through(stream: &mut WsStream, marker: &str) -> Vec<(u64, u64, Vec<u8>)> {
+        tokio::time::timeout(Duration::from_secs(10), async {
+            let mut frames = Vec::new();
+            let mut observed = Vec::new();
+            loop {
+                let raw = next_message(stream).await;
+                if raw.msg_type != msg_types::TERMINAL_OUTPUT {
+                    continue;
+                }
+                let frame = live_frame(serde_json::from_value(raw.payload).unwrap());
+                observed.extend_from_slice(&frame.2);
+                frames.push(frame);
+                if observed
+                    .windows(marker.len())
+                    .any(|window| window == marker.as_bytes())
+                {
+                    return frames;
                 }
             }
-            _ => {}
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "timed out waiting for ok, bootstrap={bootstrap:?}"
-        );
+        })
+        .await
+        .unwrap_or_else(|_| panic!("socket never delivered {marker}"))
     }
 
-    assert!(
-        !live_before_bootstrap,
-        "unmarked live output reached the client before its bootstrap (#321 SC4)"
-    );
-    let bootstrap = bootstrap.expect("the second attach sent no bootstrap");
-    use base64::Engine;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(
-            bootstrap["data"]
-                .as_str()
-                .expect("bootstrap data is base64"),
-        )
-        .expect("bootstrap payload is valid base64");
-    assert!(
-        String::from_utf8_lossy(&bytes).contains(marker),
-        "bootstrap did not carry live-produced context: {:?}",
-        String::from_utf8_lossy(&bytes)
-    );
+    send_marker(0).await;
+    previous.extend(output_through(&mut first_stream, "plain-marker-500").await);
+
+    for round in 1..=3 {
+        let client_id = format!("fresh-{round}");
+        let (mut sink, mut stream) = connect_as(&auth, addr, Some(&client_id)).await.unwrap();
+        let request = attach(true);
+        sink.send(WsMessage::Text(serde_json::to_string(&request).unwrap()))
+            .await
+            .unwrap();
+
+        // This connection has no previous subscription. Every terminal frame
+        // here belongs to the attach under test, even if the first socket has
+        // unread output. Do not skip or drain an unmarked frame.
+        let mut live = Vec::new();
+        let (epoch, through_seq) = tokio::time::timeout(Duration::from_secs(8), async {
+            let mut cut = None;
+            loop {
+                let raw = next_message(&mut stream).await;
+                if raw.msg_type == msg_types::TERMINAL_OUTPUT {
+                    let payload: TerminalOutputPayload =
+                        serde_json::from_value(raw.payload).unwrap();
+                    let Some(bootstrap) = &payload.bootstrap else {
+                        assert!(cut.is_some(), "unmarked output before bootstrap");
+                        live.push(live_frame(payload));
+                        continue;
+                    };
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(payload.data)
+                        .unwrap();
+                    let marker = format!("plain-marker-{}", 499 + round);
+                    assert!(
+                        String::from_utf8_lossy(&bytes).contains(&marker),
+                        "bootstrap omitted {marker}"
+                    );
+                    assert!(
+                        cut.replace((
+                            bootstrap.stream_epoch.unwrap(),
+                            bootstrap.through_seq.unwrap()
+                        ))
+                        .is_none(),
+                        "duplicate bootstrap"
+                    );
+                } else if raw.id == request.id {
+                    assert_eq!(raw.msg_type, msg_types::OK);
+                    let reply: ClientAttachResponse = serde_json::from_value(raw.payload).unwrap();
+                    let (epoch, through) = cut.expect("attach succeeded before its bootstrap");
+                    assert_eq!(reply.stream_epoch, Some(epoch));
+                    assert_eq!(reply.stream_cursor, Some(through));
+                    break (epoch, through);
+                }
+            }
+        })
+        .await
+        .expect("missing attach response");
+
+        send_marker(round).await;
+        let marker = format!("plain-marker-{}", 500 + round);
+        let (new_frames, old_frames) = tokio::join!(
+            output_through(&mut stream, &marker),
+            output_through(&mut first_stream, &marker),
+        );
+        previous.extend(old_frames);
+        live.extend(new_frames);
+        assert_eq!(
+            live.first().map(|(epoch, seq, _)| (*epoch, *seq)),
+            Some((epoch, through_seq + 1)),
+            "fresh live output must start at the next sequence after the bootstrap",
+        );
+        assert!(live
+            .windows(2)
+            .all(|frames| frames[0].0 == frames[1].0 && frames[0].1 + 1 == frames[1].1));
+        assert_eq!(
+            live,
+            previous
+                .into_iter()
+                .filter(|(_, seq, _)| *seq > through_seq)
+                .collect::<Vec<_>>(),
+            "both peers must see the same live frames after the cut",
+        );
+        previous = Vec::new();
+    }
 
     tmux.kill_session(&session_name).await.ok();
     handle.shutdown().await.ok();
@@ -3294,6 +3366,7 @@ fn release_parked_fifo(path: std::path::PathBuf) {
 /// for the case where the test never gets there.
 struct ParkedFifo {
     path: std::path::PathBuf,
+    writer: Option<std::fs::File>,
     released: bool,
 }
 
@@ -3302,8 +3375,35 @@ impl ParkedFifo {
         make_fifo(&path)?;
         Ok(Self {
             path,
+            writer: None,
             released: false,
         })
+    }
+
+    /// A write-only nonblocking open succeeds only after the reader has
+    /// reached the FIFO. Keep the writer so assertion failures can release
+    /// that reader by closing it, with no helper thread to join.
+    #[cfg(unix)]
+    async fn connect_writer(&mut self, deadline: tokio::time::Instant) -> anyhow::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let writer = tokio::time::timeout_at(deadline, async {
+            loop {
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&self.path)
+                {
+                    Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    result => return result,
+                }
+            }
+        })
+        .await??;
+        self.writer = Some(writer);
+        Ok(())
     }
 
     /// Let the parked read finish, now.
@@ -3315,7 +3415,9 @@ impl ParkedFifo {
         if std::mem::replace(&mut self.released, true) {
             return;
         }
-        release_parked_fifo(self.path.clone());
+        if self.writer.take().is_none() {
+            release_parked_fifo(self.path.clone());
+        }
     }
 }
 
@@ -3500,6 +3602,7 @@ async fn a_blocked_file_read_no_longer_holds_the_peer_connection() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_saturated_request_lane_does_not_delay_control_or_terminal_input() {
+    use nession_agent::server::execution::DEFAULT_QUERY_CONCURRENCY;
     use std::time::{Duration, Instant};
 
     let (addr, handle, root, auth) = start_server_with_file_root().await.unwrap();
@@ -3510,28 +3613,44 @@ async fn a_saturated_request_lane_does_not_delay_control_or_terminal_input() {
         .await
         .unwrap();
 
-    let fifo = root.path().join("mixed.fifo");
-    make_fifo(&fifo).unwrap();
-    let writer = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&fifo)
-        .expect("hold the fifo open for writing");
-
     let (mut sink, mut stream) = connect(&auth, addr).await.unwrap();
 
-    // Saturate the ordinary Request lane with parked reads. Excess requests
-    // are refused explicitly; the parked ones keep the lane spent.
-    for _ in 0..24 {
-        let read = new_message(
+    // Each parked read owns its EOF. On macOS closing the last writer of one
+    // FIFO with multiple blocked readers can wake just one of them (#5195).
+    let mut parks = Vec::new();
+    let mut parked_reads = std::collections::HashSet::new();
+    for index in 0..DEFAULT_QUERY_CONCURRENCY {
+        let name = format!("mixed-{index}.fifo");
+        parks.push(ParkedFifo::new(root.path().join(&name)).unwrap());
+        let read = new_message(msg_types::FILE_READ, serde_json::json!({ "path": name }));
+        parked_reads.insert(read.id.clone());
+        sink.send(WsMessage::Text(serde_json::to_string(&read).unwrap()))
+            .await
+            .expect("send a parked read");
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    for park in &mut parks {
+        park.connect_writer(deadline)
+            .await
+            .expect("each admitted read must reach its own FIFO");
+    }
+
+    // Refused requests deliberately have no blocking backend. If one is
+    // incorrectly admitted, it completes and the overload assertion fails.
+    std::fs::write(root.path().join("ordinary.txt"), "ordinary request").unwrap();
+    let ordinary_read = || {
+        new_message(
             msg_types::FILE_READ,
-            serde_json::json!({ "path": "mixed.fifo" }),
-        );
-        sink.send(WsMessage::Text(
-            serde_json::to_value(&read).unwrap().to_string(),
-        ))
-        .await
-        .expect("send the parked read");
+            serde_json::json!({ "path": "ordinary.txt" }),
+        )
+    };
+    let mut excess = std::collections::HashSet::new();
+    for _ in DEFAULT_QUERY_CONCURRENCY..24 {
+        let read = ordinary_read();
+        excess.insert(read.id.clone());
+        sink.send(WsMessage::Text(serde_json::to_string(&read).unwrap()))
+            .await
+            .expect("send an excess read");
     }
 
     // In the same window: control, attach and terminal input.
@@ -3556,7 +3675,8 @@ async fn a_saturated_request_lane_does_not_delay_control_or_terminal_input() {
         && !(answered.contains(&attach.id)
             && answered.contains(&input.id)
             && answered.contains(&ping.id)
-            && output_seen)
+            && output_seen
+            && excess.is_empty())
     {
         let Some(frame) = next_frame_within(&mut stream, Duration::from_secs(1))
             .await
@@ -3565,12 +3685,27 @@ async fn a_saturated_request_lane_does_not_delay_control_or_terminal_input() {
             continue;
         };
         if let Some(id) = frame["id"].as_str() {
+            assert!(
+                !parked_reads.contains(id),
+                "parked read answered before release: {frame:?}"
+            );
+            if excess.remove(id) {
+                assert_eq!(
+                    frame["payload"]["code"], "overloaded",
+                    "excess request must be refused: {frame:?}"
+                );
+            }
             answered.insert(id.to_string());
         }
         if frame["msg_type"] == serde_json::json!(msg_types::TERMINAL_OUTPUT) {
             output_seen = true;
         }
     }
+    assert!(
+        excess.is_empty(),
+        "{} excess reads did not reply",
+        excess.len()
+    );
     assert!(
         answered.contains(&attach.id),
         "the attach was not answered while ordinary requests were saturated"
@@ -3590,10 +3725,7 @@ async fn a_saturated_request_lane_does_not_delay_control_or_terminal_input() {
 
     // The ordinary lane is still spent: a further request is refused
     // explicitly rather than queued forever.
-    let refused = new_message(
-        msg_types::FILE_READ,
-        serde_json::json!({ "path": "mixed.fifo" }),
-    );
+    let refused = ordinary_read();
     sink.send(WsMessage::Text(
         serde_json::to_value(&refused).unwrap().to_string(),
     ))
@@ -3608,9 +3740,29 @@ async fn a_saturated_request_lane_does_not_delay_control_or_terminal_input() {
         "the saturated ordinary lane did not refuse explicitly: {refusal:?}"
     );
 
-    // Release the parked reads and settle.
-    drop(writer);
-    handle.shutdown().await.ok();
+    // Close the writers while the connection still owns the requests. Each
+    // reply proves its blocking worker returned before shutdown can abort it.
+    drop(parks);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !parked_reads.is_empty() {
+            let raw = next_answer_within(&mut stream, Duration::from_secs(10))
+                .await
+                .unwrap()
+                .expect("every admitted FIFO read must reply after release");
+            let id = raw["id"].as_str().expect("a reply carries its request ID");
+            assert!(
+                parked_reads.remove(id),
+                "unexpected or duplicate reply: {raw:?}"
+            );
+            assert_eq!(raw["msg_type"], msg_types::OK, "FIFO read failed: {raw:?}");
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{} admitted FIFO reads never finished", parked_reads.len()));
+    handle.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), handle.wait_closed())
+        .await
+        .expect("listener, connections and terminal backends must settle");
 }
 
 // ---------------------------------------------------------------------------

@@ -12,6 +12,8 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 
+import { lookupIssueEnvironmentTopology } from './development-environment-topology.mjs';
+
 import {
   CORE_ROLES,
   ROLES,
@@ -26,6 +28,8 @@ import {
   validateRoleContract,
 } from './deployment-identity-policy.mjs';
 
+class MissingIssueDeployment extends Error {}
+
 // The live runner may observe an ordinary rolling Deployment before the new
 // pod is ready. The canonical observer still requires all three immutable
 // identities to match; only known readiness/mid-rollout states are retryable.
@@ -33,7 +37,8 @@ import {
 // mismatched registry digests, ambiguous authority or hostile inputs.
 export function deploymentReadinessRetryable(error) {
   const message = String(error instanceof Error ? error.message : error ?? '');
-  return /^(agent|server|ui|mcp) (deployment observed generation is stale|deployment is not Available|deployment has no available replica|deployment rollout has not converged to the desired template|deployment image does not match the trusted overlay tag|pod is not Running|pod container is not ready|pods disagree on the running imageID)$/.test(message) ||
+  return error instanceof MissingIssueDeployment ||
+    /^(agent|server|ui|mcp) (deployment observed generation is stale|deployment is not Available|deployment has no available replica|deployment rollout has not converged to the desired template|deployment image does not match the trusted overlay tag|pod is not Running|pod container is not ready|pods disagree on the running imageID)$/.test(message) ||
     /^missing running pod for (agent|server|ui|mcp) deployment$/.test(message) ||
     /^no ready pod reports the (agent|server|ui|mcp) deployment image$/.test(message) ||
     /^missing (agent|server|ui|mcp) deployment nession-(agent|server|ui|mcp)-(staging|staging-01)$/.test(message);
@@ -77,7 +82,8 @@ const WITHHELD_REJECTION_MESSAGE = 'unclassified deployment identity rejection';
 function safeRejectionMessage(error) {
   const message = String(error instanceof Error ? error.message : error ?? '');
   if (!SAFE_REJECTION_MESSAGE.test(message)) return null;
-  return SAFE_REJECTION_PREFIXES.some((pattern) => pattern.test(message)) ? message : null;
+  return error instanceof MissingIssueDeployment ||
+    SAFE_REJECTION_PREFIXES.some((pattern) => pattern.test(message)) ? message : null;
 }
 
 function rejectionClass(message, retryable) {
@@ -345,10 +351,18 @@ function workloadImage(container, overlay, roleName) {
   return expected;
 }
 
-function deploymentFor(overlay, roleName, deployments) {
+function deploymentFor(overlay, roleName, deployments, requireIssueProbes, verifyStorage) {
   const expectedName = overlay.expected_workloads[roleName];
   const matches = deployments.filter((deployment) => deployment?.metadata?.name === expectedName);
-  if (matches.length === 0) fail('missing ' + roleName + ' deployment ' + expectedName);
+  if (matches.length === 0) {
+    const message = 'missing ' + roleName + ' deployment ' + expectedName;
+    const topology = lookupIssueEnvironmentTopology(overlay.environment_id);
+    if (topology && overlay.core_overlay_path === topology.overlay_path && CORE_ROLES.includes(roleName) &&
+        expectedName === 'nession-' + roleName + topology.name_suffix) {
+      throw new MissingIssueDeployment(message);
+    }
+    fail(message);
+  }
   if (matches.length > 1) fail('duplicate ' + roleName + ' deployment ' + expectedName);
   const deployment = matches[0];
   if (deployment.metadata.namespace !== overlay.namespace) {
@@ -362,7 +376,12 @@ function deploymentFor(overlay, roleName, deployments) {
   if (roleContainers.length !== 1) {
     fail(roleName + ' deployment must have exactly one role container');
   }
-  const image = workloadImage(roleContainers[0], overlay, roleName);
+  const roleContainer = roleContainers[0];
+  if (verifyStorage) verifyStorage(deployment.spec.template.spec, roleContainer, roleName);
+  if (requireIssueProbes && (!roleContainer.startupProbe || !roleContainer.readinessProbe)) {
+    fail(roleName + ' deployment is missing its startup or readiness probe');
+  }
+  const image = workloadImage(roleContainer, overlay, roleName);
   const generation = deployment.metadata?.generation;
   const observedGeneration = deployment.status?.observedGeneration;
   if (!Number.isSafeInteger(generation) || generation < 1) fail(roleName + ' deployment generation is invalid');
@@ -400,7 +419,7 @@ function deploymentFor(overlay, roleName, deployments) {
   };
 }
 
-function imageIdFor(overlay, roleName, deploymentName, containerName, desiredReplicas, pods) {
+function imageIdFor(overlay, roleName, deploymentName, containerName, desiredReplicas, pods, requireIssueProbes, verifyStorage) {
   // The trusted Deployment spec names the precise role container and pins
   // its image repository/tag. Match this container by Kubernetes status.name,
   // NOT by status.image: containerd/registry mirrors may render that display
@@ -443,6 +462,13 @@ function imageIdFor(overlay, roleName, deploymentName, containerName, desiredRep
       fail(roleName + ' pod has duplicate role container statuses');
     }
     const status = matchingStatuses[0];
+    if (requireIssueProbes || verifyStorage) {
+      const container = (pod.spec?.containers ?? []).find(item => item?.name === containerName);
+      if (requireIssueProbes && (!container?.startupProbe || !container.readinessProbe || status?.started !== true)) {
+        fail(roleName + ' pod has no successful startup and readiness probe identity');
+      }
+      if (verifyStorage) verifyStorage(pod.spec, container, roleName);
+    }
     if (status && status.ready !== true) fail(roleName + ' pod container is not ready');
     if (!status) continue;
     const imageId = nonEmptyLine(status.imageID, roleName + ' pod imageID');
@@ -459,7 +485,8 @@ function imageIdFor(overlay, roleName, deploymentName, containerName, desiredRep
 // observation shape. Every field is derived from the exact deployment/pod the
 // trusted overlay names; no caller-supplied workload identity is trusted.
 export function observationFromKubernetes({
-  overlay, environmentId, clusterContext, observedAt, deployments, pods,
+  overlay, environmentId, clusterContext, observedAt, deployments, pods, requireIssueProbes = false,
+  verifyStorage,
 }) {
   if (environmentId !== overlay.environment_id) {
     fail('observation environment does not match the trusted overlay');
@@ -468,10 +495,10 @@ export function observationFromKubernetes({
   const podItems = list(pods?.items, 'pod items');
   const roles = Array.isArray(overlay.roles) ? overlay.roles : CORE_ROLES;
   const workloads = roles.map((roleName) => {
-    const selected = deploymentFor(overlay, roleName, deploymentItems);
+    const selected = deploymentFor(overlay, roleName, deploymentItems, requireIssueProbes, verifyStorage);
     const imageId = imageIdFor(
       overlay, roleName, selected.deployment.metadata.name, selected.containerName,
-      selected.replicas, podItems);
+      selected.replicas, podItems, requireIssueProbes, verifyStorage);
     return {
       role: roleName,
       name: selected.deployment.metadata.name,
@@ -497,7 +524,7 @@ export function observationFromKubernetes({
 export function attestFromObservations({
   overlayPath, overlayText, supplementalOverlays = [], gitopsRevision, provenance,
   buildSource = null, provenanceSha256 = null, environmentId,
-  clusterContext, observedAt, deployments, pods,
+  clusterContext, observedAt, deployments, pods, requireIssueProbes = false, verifyStorage,
 }) {
   const overlay = parseEnvironmentContract({
     coreOverlayPath: overlayPath,
@@ -511,7 +538,7 @@ export function attestFromObservations({
     fail('overlay snapshot does not match the authenticated manifest');
   }
   const observation = observationFromKubernetes({
-    overlay, environmentId, clusterContext, observedAt, deployments, pods,
+    overlay, environmentId, clusterContext, observedAt, deployments, pods, requireIssueProbes, verifyStorage,
   });
   return attestDeployment({
     overlay, provenance, gitopsRevision, observation, buildSource, provenanceSha256,
@@ -774,6 +801,30 @@ function selfTest() {
     clusterContext: 'home-k8s',
     observedAt: '2026-10-24T16:00:00Z',
   };
+  const probe = { tcpSocket: { port: 8080 } };
+  const issueProbeFixtures = kubernetesFixtures({
+    mutateDeployments: ({ items }) => {
+      for (const { spec } of items) Object.assign(spec.template.spec.containers[0],
+        { startupProbe: probe, readinessProbe: probe });
+    },
+    mutatePods: ({ items }) => {
+      for (const pod of items) {
+        const status = pod.status.containerStatuses[0];
+        pod.spec = { containers: [{ name: status.name, startupProbe: probe, readinessProbe: probe }] };
+        status.started = true;
+      }
+    },
+  });
+  const issueProbe = () => attestFromObservations({ ...base, ...issueProbeFixtures, requireIssueProbes: true });
+  assert.ok(issueProbe().workloads.every(workload => workload.ready));
+  issueProbeFixtures.pods.items[0].status.containerStatuses[0].started = false;
+  assert.throws(issueProbe, /no successful startup and readiness probe/);
+  issueProbeFixtures.pods.items[0].status.containerStatuses[0].started = true;
+  delete issueProbeFixtures.pods.items[0].spec.containers[0].readinessProbe;
+  assert.throws(issueProbe, /no successful startup and readiness probe/);
+  issueProbeFixtures.pods.items[0].spec.containers[0].readinessProbe = probe;
+  delete issueProbeFixtures.deployments.items[0].spec.template.spec.containers[0].startupProbe;
+  assert.throws(issueProbe, /missing its startup or readiness probe/);
   const positive = attestFromObservations({ ...base, ...kubernetesFixtures() });
   const stagingOverlay = parseEnvironmentContract({
     coreOverlayPath: OVERLAY_PATH,

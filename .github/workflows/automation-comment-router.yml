@@ -9,6 +9,9 @@ on:
 permissions:
   contents: read
 
+env:
+  NESSION_ISSUE_ENVIRONMENT_POOL: ${{ vars.NESSION_ISSUE_ENVIRONMENT_POOL }}
+
 concurrency:
   group: automation-comment-${{ github.event.comment.id || github.run_id }}
   cancel-in-progress: false
@@ -33,6 +36,7 @@ jobs:
       comment_id: ${{ steps.route.outputs.comment_id }}
       target_sha: ${{ steps.route.outputs.target_sha }}
       target_ref: ${{ steps.route.outputs.target_ref }}
+      allocation_id: ${{ steps.route.outputs.allocation_id }}
       criterion: ${{ steps.route.outputs.criterion }}
       stage: ${{ steps.route.outputs.stage }}
       environment: ${{ steps.route.outputs.environment }}
@@ -88,6 +92,7 @@ jobs:
           EXPECTED_COMMENT: ${{ needs.resolve.outputs.comment_id }}
           EXPECTED_SHA: ${{ needs.resolve.outputs.target_sha }}
           EXPECTED_REF: ${{ needs.resolve.outputs.target_ref }}
+          EXPECTED_ALLOCATION_ID: ${{ needs.resolve.outputs.allocation_id }}
           EXPECTED_CRITERION: ${{ needs.resolve.outputs.criterion }}
           EXPECTED_STAGE: ${{ needs.resolve.outputs.stage }}
           EXPECTED_ENVIRONMENT: ${{ needs.resolve.outputs.environment }}
@@ -107,6 +112,7 @@ jobs:
           EXPECTED_COMMENT: ${{ needs.resolve.outputs.comment_id }}
           EXPECTED_SHA: ${{ needs.resolve.outputs.target_sha }}
           EXPECTED_REF: ${{ needs.resolve.outputs.target_ref }}
+          EXPECTED_ALLOCATION_ID: ${{ needs.resolve.outputs.allocation_id }}
           EXPECTED_CRITERION: ${{ needs.resolve.outputs.criterion }}
           EXPECTED_STAGE: ${{ needs.resolve.outputs.stage }}
           EXPECTED_ENVIRONMENT: ${{ needs.resolve.outputs.environment }}
