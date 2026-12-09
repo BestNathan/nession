@@ -34,7 +34,7 @@
     },
     {
       "environment_id": "staging-02",
-      "state": "allocated",
+      "state": "releasing",
       "owner_issue": 5176,
       "allocation_id": "311d2632-c5b4-43d8-8195-7fd8e30ddb13",
       "issue_epoch": null,
@@ -60,7 +60,8 @@
       "desired_request_id": "github:comment:7558801792",
       "applied_sources": [
         "7390fba9315d86ef810f3cedca477d766bf4970b"
-      ]
+      ],
+      "revocation_digest": "sha256:6412b36d1d78ffa331110a61b5d118e050bad3e5d8bd7e0c6739a3124f66359c"
     }
   ],
   "last_requests": {
