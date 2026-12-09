@@ -44,9 +44,14 @@ pub struct ClientMetadata {
     /// Optional response types; if present, must include `"code"`.
     #[serde(default)]
     pub response_types: Option<Vec<String>>,
-    /// Optional token endpoint auth method; if present, must be `"none"`.
+    /// Optional preferred token endpoint auth method (RFC 7591 singular).
     #[serde(default)]
     pub token_endpoint_auth_method: Option<String>,
+    /// Optional supported token endpoint auth methods (CIMD/MCP negotiation array).
+    /// When present, takes precedence over the singular preference; Nession
+    /// supports only `"none"` (public client with PKCE S256).
+    #[serde(default)]
+    pub token_endpoint_auth_methods_supported: Option<Vec<String>>,
 }
 
 /// Validated CIMD client bound to an authorization transaction.
@@ -256,13 +261,10 @@ pub fn validate_client_metadata(
     for uri in &doc.redirect_uris {
         validate_registered_redirect_uri(uri)?;
     }
-    if let Some(auth_method) = &doc.token_endpoint_auth_method {
-        if auth_method != "none" {
-            return Err(ClientMetadataError::InvalidMetadata(format!(
-                "unsupported token_endpoint_auth_method {auth_method:?}; only \"none\" is supported"
-            )));
-        }
-    }
+    negotiate_token_endpoint_auth_method(
+        doc.token_endpoint_auth_method.as_deref(),
+        doc.token_endpoint_auth_methods_supported.as_deref(),
+    )?;
     if let Some(grants) = &doc.grant_types {
         if !grants.iter().any(|grant| grant == "authorization_code") {
             return Err(ClientMetadataError::InvalidMetadata(
@@ -291,6 +293,60 @@ pub fn validate_client_metadata(
         client_name,
         redirect_uris: doc.redirect_uris,
     })
+}
+
+fn validate_auth_method_token(raw: &str, field: &str) -> Result<(), ClientMetadataError> {
+    if raw.is_empty() || raw.len() > 64 || raw != raw.trim() {
+        return Err(ClientMetadataError::InvalidMetadata(format!(
+            "{field} contains an empty, oversized, or untrimmed value"
+        )));
+    }
+    Ok(())
+}
+
+/// Negotiate the token endpoint authentication method against Nession's sole
+/// supported method (`"none"` with mandatory PKCE S256).
+///
+/// Rules:
+/// - If `token_endpoint_auth_method` (singular) is present, it must be a valid
+///   non-empty trimmed token.
+/// - If `token_endpoint_auth_methods_supported` (plural) is present, it takes
+///   precedence for negotiation: it must be a non-empty bounded list of valid
+///   tokens and MUST include `"none"` (e.g. ChatGPT's
+///   `token_endpoint_auth_method = "private_key_jwt"` with
+///   `token_endpoint_auth_methods_supported = ["none", "private_key_jwt"]`).
+/// - If `token_endpoint_auth_methods_supported` is absent (legacy CIMD/RFC 7591),
+///   `token_endpoint_auth_method` must be absent or `"none"`.
+fn negotiate_token_endpoint_auth_method(
+    singular: Option<&str>,
+    supported: Option<&[String]>,
+) -> Result<&'static str, ClientMetadataError> {
+    if let Some(method) = singular {
+        validate_auth_method_token(method, "token_endpoint_auth_method")?;
+    }
+    if let Some(methods) = supported {
+        if methods.is_empty() || methods.len() > 16 {
+            return Err(ClientMetadataError::InvalidMetadata(
+                "token_endpoint_auth_methods_supported must contain between 1 and 16 entries"
+                    .to_string(),
+            ));
+        }
+        for method in methods {
+            validate_auth_method_token(method, "token_endpoint_auth_methods_supported")?;
+        }
+        if methods.iter().any(|method| method == "none") {
+            return Ok("none");
+        }
+        return Err(ClientMetadataError::InvalidMetadata(format!(
+            "unsupported token_endpoint_auth_methods_supported {methods:?}; only \"none\" is supported"
+        )));
+    }
+    match singular {
+        None | Some("none") => Ok("none"),
+        Some(other) => Err(ClientMetadataError::InvalidMetadata(format!(
+            "unsupported token_endpoint_auth_method {other:?}; only \"none\" is supported"
+        ))),
+    }
 }
 
 fn validate_registered_redirect_uri(raw: &str) -> Result<(), ClientMetadataError> {
@@ -915,5 +971,75 @@ mod tests {
                 "expected invalid CIDR to fail closed: {bad}"
             );
         }
+    }
+
+    #[test]
+    fn chatgpt_and_legacy_token_endpoint_auth_method_negotiation() {
+        // 1. Real ChatGPT production CIMD fixture: singular private_key_jwt + plural [none, private_key_jwt]
+        let chatgpt_json = r#"{
+            "client_id": "https://chatgpt.com/oauth/client.json",
+            "client_name": "ChatGPT",
+            "redirect_uris": ["https://chatgpt.com/connector_platform_oauth_redirect"],
+            "token_endpoint_auth_method": "private_key_jwt",
+            "token_endpoint_auth_methods_supported": ["none", "private_key_jwt"],
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"]
+        }"#;
+        let chatgpt_doc: ClientMetadata =
+            serde_json::from_str(chatgpt_json).expect("parse real ChatGPT CIMD");
+        let validated = validate_client_metadata(
+            "https://chatgpt.com/oauth/client.json",
+            "https://chatgpt.com".to_string(),
+            chatgpt_doc,
+        )
+        .expect("plural [none, private_key_jwt] must negotiate public-client none");
+        assert!(
+            validated.allows_redirect_uri("https://chatgpt.com/connector_platform_oauth_redirect")
+        );
+        assert!(!validated.allows_redirect_uri("https://chatgpt.com/other"));
+
+        // 2. Real Codex CIMD fixture: singular none + plural [none]
+        assert_eq!(
+            negotiate_token_endpoint_auth_method(Some("none"), Some(&["none".to_string()])),
+            Ok("none")
+        );
+
+        // 3. Legacy CIMD without plural array: omitted or singular "none" allowed
+        assert_eq!(negotiate_token_endpoint_auth_method(None, None), Ok("none"));
+        assert_eq!(
+            negotiate_token_endpoint_auth_method(Some("none"), None),
+            Ok("none")
+        );
+
+        // 4. Negative / fail-closed cases
+        assert!(negotiate_token_endpoint_auth_method(Some("private_key_jwt"), None).is_err());
+        assert!(negotiate_token_endpoint_auth_method(Some("client_secret_basic"), None).is_err());
+        assert!(negotiate_token_endpoint_auth_method(Some("client_secret_post"), None).is_err());
+        assert!(negotiate_token_endpoint_auth_method(
+            Some("none"),
+            Some(&["private_key_jwt".to_string()])
+        )
+        .is_err());
+        assert!(negotiate_token_endpoint_auth_method(
+            None,
+            Some(&[
+                "private_key_jwt".to_string(),
+                "client_secret_basic".to_string()
+            ])
+        )
+        .is_err());
+        assert!(negotiate_token_endpoint_auth_method(Some("none"), Some(&[])).is_err());
+        assert!(negotiate_token_endpoint_auth_method(Some(""), None).is_err());
+        assert!(negotiate_token_endpoint_auth_method(Some(" none "), None).is_err());
+        assert!(negotiate_token_endpoint_auth_method(
+            Some("private_key_jwt"),
+            Some(&["none".to_string(), "".to_string()])
+        )
+        .is_err());
+        assert!(negotiate_token_endpoint_auth_method(
+            Some("private_key_jwt"),
+            Some(&[" none ".to_string()])
+        )
+        .is_err());
     }
 }
