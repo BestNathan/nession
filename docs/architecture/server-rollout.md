@@ -27,6 +27,17 @@ routable. During the compatibility release, the runtime acquires the builder
 lock before opening the configured SQLite file, and an unsuccessful ownership
 claim does not run migrations.
 
+On SIGINT or SIGTERM the Server stops admitting HTTP requests and WebSocket
+upgrades, withdraws readiness, and lets the admitted frontend work settle
+before closing registered Agent control connections. An active relay asks
+the Agent to retire the subscription on its original socket. The Server
+waits for maintenance, image build and OCI pull workers within the same
+20-second drain budget. A timeout or missing relay retirement confirmation
+reports failure. A successful wait alone does not transfer the build lock.
+The container termination grace still bounds shutdown when a subprocess
+cannot be joined, and the next runtime uses the existing durable build
+recovery.
+
 ## Proposed handoff
 
 Use one active stateful runtime and route all public HTTP, WebSocket and MCP
@@ -40,22 +51,21 @@ authority. Keeping the stateful runtime exclusive avoids that expansion.
 1. Ship the overlap-aware ingress and owner lifecycle on both sides under
    Recreate first. The current released runtime opens SQLite before taking the
    builder lock and cannot participate in the new protocol.
-2. Start the candidate in forwarding mode without opening the live DB or
-   starting background writers. Validate its own startup prerequisites and
-   the active forwarding path before readiness. A successful health request
-   from nginx alone is insufficient.
-3. On handoff, stop admitting new mutations to the old owner. Allow admitted
-   work to settle, retire reconnectable sockets, and stop and join every
-   durable writer before transferring ownership. If the old process dies
-   during handoff, verify termination of the owner and its writer children
-   before opening the existing state. A lease timeout or a Kubernetes API
-   object disappearing does not prove a writer is fenced after a partition.
-4. Take the existing build lock, activate the candidate runtime, and restore
-   Agent routing. Keep the reconnect ingress reachable. Hold or explicitly
-   refuse Agent-dependent requests until a live route exists, with an
-   observable recovery bound. Never replay an already-dispatched mutation.
-   The implementation must prove that normal Service traffic cannot be
-   dispatched to a replica with an incomplete route.
+2. Warm the candidate outside the public Service, with live SQLite and
+   background writers still closed. Verify the peer connection as a warm-up
+   check. Readiness requires the candidate's activated Rust runtime and
+   usable Agent routes.
+3. Keep the old pod and reconnect ingress available while draining its
+   stateful runtime. Join durable writers before transferring ownership.
+   If the owner dies during handoff, verify termination of the owner and
+   its writers before opening existing state. A lease timeout or a missing
+   Kubernetes API object cannot establish fencing after a partition.
+4. Activate the candidate behind the reconnect ingress. Restore Agent
+   routes before admitting Agent-dependent traffic. Bound the retry while
+   routes recover, and never replay an already-dispatched mutation. Allow
+   the old ingress to reach the new active runtime until Kubernetes retires
+   the old pod. A candidate failure during activation requires proving its
+   writers stopped before the old runtime can regain ownership.
 5. Rehearse forward and rollback with an exact pair of protected revisions and
    a single unchanged PVC. Qualify the SeaORM migration ledger, catalog,
    startup imports and mixed-version protocol in both directions on copied

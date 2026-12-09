@@ -67,15 +67,41 @@ pub async fn run(config: ServerConfig, ready: Readiness) -> anyhow::Result<()> {
     nession_common::paths::ensure_component_dirs()
         .context("failed to create nession component directories")?;
 
+    let shutdown = shutdown_signal()?;
     let mut server = WebSocketServer::open(config).await?;
 
     info!("Starting WebSocket server");
-    if let Err(e) = server.run(ready).await {
+    if let Err(e) = server.run_until(ready, shutdown).await {
         error!("Server error: {}", e);
         return Err(e);
     }
 
     Ok(())
+}
+
+#[cfg(unix)]
+fn shutdown_signal() -> anyhow::Result<impl std::future::Future<Output = anyhow::Result<()>>> {
+    use tokio::signal::unix::{signal, SignalKind};
+
+    let mut interrupt = signal(SignalKind::interrupt()).context("install Server SIGINT handler")?;
+    let mut terminate =
+        signal(SignalKind::terminate()).context("install Server SIGTERM handler")?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+        Ok(())
+    })
+}
+
+#[cfg(not(unix))]
+fn shutdown_signal() -> anyhow::Result<impl std::future::Future<Output = anyhow::Result<()>>> {
+    Ok(async {
+        tokio::signal::ctrl_c()
+            .await
+            .context("wait for Server shutdown")
+    })
 }
 
 /// Attach a bounded startup-capture outcome to a pre-logging failure.

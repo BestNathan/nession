@@ -1,8 +1,15 @@
 use anyhow::Context;
-use nession_runtime::frame::WsFrame;
+use nession_runtime::frame::{WsCloseFrame, WsFrame};
+use std::future::Future;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
+use tokio_util::{
+    sync::CancellationToken,
+    task::{task_tracker::TaskTrackerToken, TaskTracker},
+};
 use tracing::{debug, error, info, warn};
 
 use axum::extract::{FromRequestParts, Path, State, WebSocketUpgrade};
@@ -30,6 +37,19 @@ use nession_common::readiness::Readiness;
 use nession_protocol::contracts::env::v1::EnvSnapshot;
 use nession_protocol::ProtocolMessage;
 use nession_runtime::lane::{AdmitError, KeyedLane};
+
+const SERVER_DRAIN_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// Axum transfers upgraded sockets to separate tasks. Track them from the
+/// upgrade decision so a drain also waits for handshakes in that transition.
+#[derive(Clone, Default)]
+struct ServerDrain {
+    stop: CancellationToken,
+    stop_agents: CancellationToken,
+    upgrades: TaskTracker,
+    frontends: TaskTracker,
+    relay_retirement_failed: Arc<AtomicBool>,
+}
 
 pub struct WebSocketServer {
     config: ServerConfig,
@@ -298,6 +318,14 @@ impl WebSocketServer {
     }
 
     pub async fn run(&mut self, ready: Readiness) -> anyhow::Result<()> {
+        self.run_until(ready, std::future::pending()).await
+    }
+
+    pub(crate) async fn run_until(
+        &mut self,
+        ready: Readiness,
+        shutdown: impl Future<Output = anyhow::Result<()>>,
+    ) -> anyhow::Result<()> {
         // Hard process-wide outbound ceilings (#4504), derived from the class
         // limits this Server serves over a bounded connection count. Installed
         // before any connection exists so the first Outbound sees them.
@@ -329,6 +357,9 @@ impl WebSocketServer {
         // (#1016). Everything from this point to the accept loop is `spawn`,
         // which cannot fail.
         ready.announce();
+        let drain = ServerDrain::default();
+        let mut background = tokio::task::JoinSet::new();
+        let offline_cleanups = TaskTracker::new();
 
         // Background sweep: bounded image GC (#3180). The interval and the
         // per-sweep candidate/byte bounds are configuration; a sweep that hits
@@ -341,11 +372,16 @@ impl WebSocketServer {
                 max_candidates: self.config.image_gc_max_candidates,
                 ..Default::default()
             };
-            tokio::spawn(async move {
+            let stop = drain.stop.clone();
+            background.spawn(async move {
                 let mut ticker = tokio::time::interval(interval);
                 ticker.tick().await; // consume the immediate first tick
                 loop {
-                    ticker.tick().await;
+                    tokio::select! {
+                        biased;
+                        _ = stop.cancelled() => break,
+                        _ = ticker.tick() => {}
+                    }
                     match image_manager.gc_bounded(limits).await {
                         Ok(report) => info!(
                             removed_images = report.removed_images,
@@ -390,11 +426,17 @@ impl WebSocketServer {
             // Sweep at the heartbeat cadence (min 1s) so detection latency stays
             // close to the configured timeout.
             let sweep_period = std::time::Duration::from_secs(heartbeat_interval_secs.max(1));
-            tokio::spawn(async move {
+            let offline_cleanups = offline_cleanups.clone();
+            let stop = drain.stop.clone();
+            background.spawn(async move {
                 let mut ticker = tokio::time::interval(sweep_period);
                 ticker.tick().await; // consume the immediate first tick
                 loop {
-                    ticker.tick().await;
+                    tokio::select! {
+                        biased;
+                        _ = stop.cancelled() => break,
+                        _ = ticker.tick() => {}
+                    }
                     let offline = agent_registry.check_offline_agents().await;
                     for transition in offline {
                         let agent_id = transition.agent_id;
@@ -413,14 +455,17 @@ impl WebSocketServer {
                         // grace expires, the cleanup stands down; if a later
                         // offline interval begins, this task cannot remove its
                         // Sessions (#2997).
-                        tokio::spawn(super::offline_grace::schedule_expired_offline_cleanup(
-                            Arc::clone(&agent_registry),
-                            Arc::clone(&session_registry),
-                            Arc::clone(&env_service),
-                            Arc::clone(&web_client_registry),
-                            agent_id,
-                            transition.offline_generation,
-                        ));
+                        offline_cleanups.spawn(
+                            super::offline_grace::schedule_expired_offline_cleanup(
+                                Arc::clone(&agent_registry),
+                                Arc::clone(&session_registry),
+                                Arc::clone(&env_service),
+                                Arc::clone(&web_client_registry),
+                                agent_id,
+                                transition.offline_generation,
+                                stop.clone(),
+                            ),
+                        );
                     }
                 }
             });
@@ -439,11 +484,16 @@ impl WebSocketServer {
             let db = Arc::clone(&self.db);
             // Run every hour — orphan cleanup is not latency-sensitive.
             let sweep_period = std::time::Duration::from_secs(3600);
-            tokio::spawn(async move {
+            let stop = drain.stop.clone();
+            background.spawn(async move {
                 let mut ticker = tokio::time::interval(sweep_period);
                 ticker.tick().await; // consume the immediate first tick
                 loop {
-                    ticker.tick().await;
+                    tokio::select! {
+                        biased;
+                        _ = stop.cancelled() => break,
+                        _ = ticker.tick() => {}
+                    }
                     match super::orphan_sweep::select_stale_recovering(
                         &db,
                         super::orphan_sweep::RECOVERING_RETENTION,
@@ -479,7 +529,10 @@ impl WebSocketServer {
         // Background probe: periodically TCP-dial every agent's advertised P2P
         // addresses (issue #43) so the attach response carries fresh
         // reachability, letting clients skip dead endpoints.
-        crate::probe::spawn_probe_task(Arc::clone(&self.agent_registry));
+        background.spawn(crate::probe::run_probe_task(
+            Arc::clone(&self.agent_registry),
+            drain.stop.clone(),
+        ));
 
         // The pre-authentication admission budget (#3439). One slot per
         // accepted socket that has not yet completed an HTTP request; an
@@ -501,10 +554,23 @@ impl WebSocketServer {
         let server_auth = nession_protocol::TokenVerifier::new(self.config.auth_token.clone());
         let mut connections = tokio::task::JoinSet::new();
 
-        loop {
+        tokio::pin!(shutdown);
+        let result = loop {
             tokio::select! {
+                biased;
+                shutdown = &mut shutdown => break shutdown,
+                // Reap finished connections so a long-lived Server does not
+                // accumulate one completed entry per socket.
+                Some(result) = connections.join_next(), if !connections.is_empty() => {
+                    if let Err(e) = result {
+                        error!("Connection task failed: {}", e);
+                    }
+                }
                 accepted = listener.accept() => {
-                    let (tcp_stream, addr) = accepted?;
+                    let (tcp_stream, addr) = match accepted {
+                        Ok(socket) => socket,
+                        Err(error) => break Err(error.into()),
+                    };
                     info!("New connection from: {}", addr);
 
                     let Ok(slot) = Arc::clone(&handshake_slots).try_acquire_owned() else {
@@ -521,6 +587,7 @@ impl WebSocketServer {
                     };
 
                     let ctx = ServerContext {
+                        drain: drain.clone(),
                         agent_registry: Arc::clone(&self.agent_registry),
                         session_registry: Arc::clone(&self.session_registry),
                         command_broker: Arc::clone(&self.command_broker),
@@ -568,15 +635,38 @@ impl WebSocketServer {
                         }
                     });
                 }
-                // Reap finished connections so a long-lived Server does not
-                // accumulate one completed entry per socket.
-                Some(result) = connections.join_next(), if !connections.is_empty() => {
-                    if let Err(e) = result {
-                        error!("Connection task failed: {}", e);
-                    }
-                }
             }
-        }
+        };
+        drain.stop.cancel();
+        drop(listener);
+        // An accepted socket can still be between HTTP parsing and upgrade.
+        // Wait for those tasks and stop the sweeper before closing the trackers.
+        tokio::time::timeout(SERVER_DRAIN_TIMEOUT, async {
+            while let Some(result) = connections.join_next().await {
+                result.context("HTTP connection task during drain")?;
+            }
+            while let Some(result) = background.join_next().await {
+                result.context("background task during drain")?;
+            }
+            drain.frontends.close();
+            // Admitted browser and HTTP work may await an Agent reply over
+            // the registration connection. Keep that connection alive until
+            // the last frontend has finished before retiring the Agent legs.
+            drain.frontends.wait().await;
+            drain.stop_agents.cancel();
+            drain.upgrades.close();
+            offline_cleanups.close();
+            tokio::join!(drain.upgrades.wait(), offline_cleanups.wait());
+            self.image_manager.wait_for_workers().await;
+            anyhow::ensure!(
+                !drain.relay_retirement_failed.load(Ordering::Relaxed),
+                "Agent did not confirm a retiring relay subscription"
+            );
+            Ok::<(), anyhow::Error>(())
+        })
+        .await
+        .context("Server drain exceeded its deadline")??;
+        result
     }
 
     pub fn local_addr(&self) -> anyhow::Result<std::net::SocketAddr> {
@@ -615,6 +705,7 @@ fn build_tls_acceptor(cert_path: &str, key_path: &str) -> anyhow::Result<TlsAcce
 /// Shared, cheaply-cloneable state handed to each connection handler task.
 #[derive(Clone)]
 struct ServerContext {
+    drain: ServerDrain,
     agent_registry: Arc<AgentRegistry>,
     session_registry: Arc<SessionRegistry>,
     command_broker: Arc<CommandBroker>,
@@ -764,6 +855,7 @@ fn http_router(
     // merged below so its requests share the same admission-slot backstop as the
     // WebSocket and proprietary blob routes.
     let registry_router = ctx.image_registry.router();
+    let stop = ctx.drain.stop.clone();
     let state = HttpState {
         ctx,
         slot: slot.clone(),
@@ -796,6 +888,18 @@ fn http_router(
         .fallback(websocket_or_not_found)
         .with_state(state)
         .merge(registry_router)
+        .layer(axum::middleware::from_fn(
+            move |request, next: axum::middleware::Next| {
+                let stop = stop.clone();
+                async move {
+                    if stop.is_cancelled() {
+                        StatusCode::SERVICE_UNAVAILABLE.into_response()
+                    } else {
+                        next.run(request).await
+                    }
+                }
+            },
+        ))
         .layer(axum::middleware::from_fn_with_state(
             slot,
             ingress::release_after_response,
@@ -902,11 +1006,14 @@ fn finish_ws_upgrade(state: HttpState, ws: WebSocketUpgrade) -> Response {
     };
     state.slot.release();
     let ctx = state.ctx;
+    let upgrade = ctx.drain.upgrades.token();
+    let frontend = ctx.drain.frontends.token();
     ws.max_message_size(MAX_WS_MESSAGE_BYTES)
         .max_frame_size(MAX_WS_FRAME_BYTES)
         .on_upgrade(move |socket| async move {
+            let _upgrade = upgrade;
             if let Err(error) =
-                handle_ws_stream(AxumWebSocket::new(socket), ctx, pending_auth).await
+                handle_ws_stream(AxumWebSocket::new(socket), ctx, pending_auth, frontend).await
             {
                 error!("Connection error: {error:#}");
             }
@@ -941,10 +1048,12 @@ async fn handle_ws_stream(
     ws_stream: AxumWebSocket,
     ctx: ServerContext,
     pending_auth: tokio::sync::OwnedSemaphorePermit,
+    frontend: TaskTrackerToken,
 ) -> anyhow::Result<()> {
     use futures_util::StreamExt;
 
     let ServerContext {
+        drain,
         agent_registry,
         session_registry,
         command_broker,
@@ -1047,6 +1156,7 @@ async fn handle_ws_stream(
                             // await; a plain `..` destructure dropped them
                             // before the write (#4434).
                             let (message, charge) = frame.into_write_parts();
+                            let is_drain_close = matches!(&message, WsFrame::Close(Some(close)) if close.code == 1012);
                             let written = nession_runtime::lifecycle::write_frame_with_identity(
                                 &mut write,
                                 message,
@@ -1065,6 +1175,9 @@ async fn handle_ws_stream(
                                         nession_runtime::lifecycle::CloseReason::WriteError
                                     }
                                 });
+                                break;
+                            }
+                            if is_drain_close {
                                 break;
                             }
                         }
@@ -1129,12 +1242,19 @@ async fn handle_ws_stream(
     // authenticated — a client auth or an authenticated Agent registration —
     // neither applies any more.
     let mut pending_auth = Some(pending_auth);
+    let mut frontend = Some(frontend);
     let auth_deadline = tokio::time::Instant::now() + ws_auth_timeout;
     let reader_result: anyhow::Result<()> = async {
         loop {
             if handler.is_authenticated() {
                 pending_auth.take();
             }
+            let stop = if handler.registered_agent_id().is_some() {
+                frontend.take();
+                &drain.stop_agents
+            } else {
+                &drain.stop
+            };
             // The reader races its own stream against the writer's settlement.
             // Without this, a reader parked on a frame that will never come
             // kept the connection (and its tasks and registry entry) alive
@@ -1142,6 +1262,11 @@ async fn handle_ws_stream(
             // (#4434; the same shape as #2179).
             let next = if handler.is_authenticated() {
                 tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => {
+                        close_reason = "server-draining";
+                        break;
+                    }
                     _ = lifecycle.wait_cancelled() => {
                         close_reason = "write-side-closed";
                         break;
@@ -1150,6 +1275,11 @@ async fn handle_ws_stream(
                 }
             } else {
                 match tokio::select! {
+                    biased;
+                    _ = stop.cancelled() => {
+                        close_reason = "server-draining";
+                        break;
+                    }
                     _ = lifecycle.wait_cancelled() => {
                         close_reason = "write-side-closed";
                         break;
@@ -1360,6 +1490,7 @@ async fn handle_ws_stream(
                         sender: &sender,
                         session_id: &session_id,
                         relay_request_id: &relay_request_id,
+                        stop: &drain.stop,
                     };
                     let outcome = relay_bidirectional_via_channel(
                         &mut read,
@@ -1391,6 +1522,13 @@ async fn handle_ws_stream(
                     // cleanup block below (WS-close path) doesn't double-free.
                     client_registry.unregister(&session_id, &client_id).await;
                     match outcome {
+                        Ok(RelayEnd::Draining { retired }) => {
+                            if !retired {
+                                drain.relay_retirement_failed.store(true, Ordering::Relaxed);
+                            }
+                            close_reason = "server-draining";
+                            break;
+                        }
                         Ok(RelayEnd::Unprepared) if tracked_begin.is_some() => {
                             uncommitted_relay = tracked_begin;
                             continue;
@@ -1524,11 +1662,23 @@ async fn handle_ws_stream(
 
     info!(close_reason, "WebSocket connection ended");
 
+    if close_reason == "server-draining" {
+        lanes.drain().await;
+        // The Close shares the FIFO reply lane with accepted mutations.
+        let _ = sender
+            .send_reply(WsFrame::Close(Some(WsCloseFrame {
+                code: 1012,
+                reason: "server-draining".to_string(),
+            })))
+            .await;
+    }
+
     // Record the read half's verdict if the write half did not already. The
     // first observation wins, which is what keeps the close line, the write
     // deadline and a peer EOF from disagreeing about why this connection ended.
     if !lifecycle.is_settled() {
         lifecycle.settle(match close_reason {
+            "server-draining" => nession_runtime::lifecycle::CloseReason::Shutdown,
             "peer-closed" | "client-close" => nession_runtime::lifecycle::CloseReason::PeerClosed,
             "outbound-closed" => nession_runtime::lifecycle::CloseReason::LocalClose,
             "write-side-closed" => nession_runtime::lifecycle::CloseReason::Aborted,
@@ -1688,6 +1838,8 @@ async fn claim_agent_channel(
 /// connection it ran on (#961).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum RelayEnd {
+    /// The Server stopped accepting frontend input and retired this relay.
+    Draining { retired: bool },
     /// No Agent connection opened, so this begin cannot have sent an attach.
     Unprepared,
     /// The relay stopped for an ordinary reason: the client detached or asked
@@ -2509,6 +2661,13 @@ where
         }
     };
 
+    if matches!(client_outcome, Some(ClientToAgent::Draining)) {
+        // Detach the exact Agent subscription on this socket, rather than
+        // dialing a second connection that could race a resumed browser.
+        let retired =
+            retire_relay_subscription(&mut agent_write, &mut agent_read, session_name).await;
+        return Ok(RelayEnd::Draining { retired });
+    }
     if let Some(ClientToAgent::Retire { request_id }) = client_outcome {
         if retire_relay_subscription(&mut agent_write, &mut agent_read, session_name).await {
             let _ = send_relay_end_receipt(
@@ -3112,11 +3271,14 @@ where
 /// Why the client → agent half of the relay stopped.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ClientToAgent {
+    Draining,
     /// The client asked for it: `server.session.relay.end`. The frame that said
     /// so is not forwarded to the agent.
     ClientRequested,
     /// The browser asks for a receipt tied to this relay's original begin.
-    Retire { request_id: String },
+    Retire {
+        request_id: String,
+    },
     /// The client stream ended, or a frame could not be forwarded.
     Ended,
 }
@@ -3148,6 +3310,7 @@ struct RelayDispatch<'a> {
     sender: &'a WsMessageSender,
     session_id: &'a str,
     relay_request_id: &'a str,
+    stop: &'a CancellationToken,
 }
 
 type RelayScope = (String, String);
@@ -3243,8 +3406,18 @@ where
     let mut probe_ticker = tokio::time::interval(agent_probe_interval);
     probe_ticker.tick().await; // consume the immediate first tick
 
+    let stop = dispatch.as_ref().map(|dispatch| dispatch.stop);
     'forward: loop {
+        if stop.is_some_and(CancellationToken::is_cancelled) {
+            return ClientToAgent::Draining;
+        }
         let msg = tokio::select! {
+            _ = async {
+                match stop {
+                    Some(stop) => stop.cancelled().await,
+                    None => std::future::pending().await,
+                }
+            } => return ClientToAgent::Draining,
             next = client_read.next() => {
                 // A browser Ping/Pong acknowledges only its own WebSocket.
                 // It is NOT Agent-leg liveness and must never postpone the
@@ -5047,6 +5220,7 @@ mod tests {
         let image_registry =
             crate::image::registry::build_registry(&manager, auth.clone()).unwrap();
         ServerContext {
+            drain: ServerDrain::default(),
             agent_registry,
             session_registry,
             command_broker,
@@ -5167,6 +5341,75 @@ mod tests {
         assert!(format!("{error:#}").contains("another Server process owns"));
         assert!(!db_path.exists());
         drop(owner);
+    }
+
+    #[tokio::test]
+    async fn shutdown_retires_an_idle_upgrade_before_releasing_the_build_fence() {
+        use futures_util::StreamExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let dir = tempfile::tempdir().unwrap();
+        let build_root = dir.path().join("builds");
+        let config = ServerConfig {
+            listen_address: "127.0.0.1:0".into(),
+            auth_token: SC03_TOKEN.into(),
+            image_blob_dir: dir.path().join("blobs").display().to_string(),
+            image_build_dir: build_root.display().to_string(),
+            ..Default::default()
+        };
+        let log_bytes = config.image_build_log_max_bytes;
+        let database = Arc::new(Database::new(":memory:").await.unwrap());
+        let mut server = WebSocketServer::new(config, database).await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let (request_stop, shutdown) = tokio::sync::oneshot::channel();
+        let serving = tokio::spawn(async move {
+            server
+                .run_until(Readiness::Unwatched, async {
+                    shutdown.await.map_err(anyhow::Error::from)
+                })
+                .await
+                .unwrap();
+            server
+        });
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{addr}/ws"))
+            .await
+            .unwrap();
+
+        request_stop.send(()).unwrap();
+        let close = tokio::time::timeout(Duration::from_secs(2), async {
+            while let Some(Ok(frame)) = client.next().await {
+                if let Message::Close(Some(close)) = frame {
+                    return close;
+                }
+            }
+            panic!("Server did not announce its drain");
+        })
+        .await
+        .unwrap();
+        assert_eq!(u16::from(close.code), 1012);
+        let owner = tokio::time::timeout(Duration::from_secs(2), serving)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(TcpListener::bind(addr).await.is_ok());
+        assert!(crate::image::BuildStore::open(&build_root, log_bytes).is_err());
+        drop(owner);
+        assert!(crate::image::BuildStore::open(&build_root, log_bytes).is_ok());
+    }
+
+    #[tokio::test]
+    async fn draining_server_refuses_requests_on_existing_http_connections() {
+        let (ctx, _dir) = probe_context(Vec::new()).await;
+        let drain = ctx.drain.clone();
+        let router = http_router(ctx, sc03_slot(), Arc::new(tokio::sync::Semaphore::new(8)));
+
+        let (before, _, _) = probe_send(&router, Method::GET, "/api/ready", &[]).await;
+        assert_eq!(before, StatusCode::NO_CONTENT);
+        drain.stop.cancel();
+        for path in ["/api/ready", "/probe", "/ws"] {
+            let (status, _, _) = probe_send(&router, Method::GET, path, &[]).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        }
     }
 
     #[tokio::test]

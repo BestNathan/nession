@@ -622,6 +622,7 @@ fn protocol_stage(stage: Stage) -> ImageBuildStage {
 
 /// Server-owned image manager.
 pub struct ImageManager {
+    workers: tokio_util::task::TaskTracker,
     db: Arc<Database>,
     builder: Arc<dyn ImageBuildBackend>,
     blobs: FsBlobStore,
@@ -731,6 +732,7 @@ impl ImageManager {
         source_root: Option<PathBuf>,
     ) -> Self {
         Self {
+            workers: tokio_util::task::TaskTracker::new(),
             db,
             builder,
             blobs,
@@ -748,6 +750,14 @@ impl ImageManager {
             submit_lock: tokio::sync::Mutex::new(()),
             pull_manager: pull::ImagePullManager::from_env(),
         }
+    }
+
+    /// Wait for work that was accepted before the Server closed admission.
+    /// The build lock stays owned throughout this wait. A timeout at the
+    /// caller does not authorize releasing a live writer.
+    pub(crate) async fn wait_for_workers(&self) {
+        self.workers.close();
+        self.workers.wait().await;
     }
 
     /// Access the Server-owned OCI Registry Pull manager (#4887).
@@ -1310,7 +1320,7 @@ impl ImageManager {
         let runner = Arc::clone(&run);
         let finished = Arc::clone(&run.finished);
         let worker_state = state;
-        tokio::spawn(async move {
+        self.workers.spawn(async move {
             let manager = worker_manager;
             manager.run_build(worker_state, runner, resume).await;
             drop(manager);

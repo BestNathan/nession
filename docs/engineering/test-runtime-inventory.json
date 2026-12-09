@@ -5,7 +5,7 @@
   "summary": {
     "crates": 19,
     "entries": 2091,
-    "references": 1229,
+    "references": 1230,
     "unresolved": 0
   },
   "crates": [
@@ -2614,7 +2614,7 @@
       "file": "crates/nession-server/src/image/pull.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 874
+      "line": 875
     },
     {
       "file": "crates/nession-server/src/image/registry.rs",
@@ -2632,7 +2632,7 @@
       "file": "crates/nession-server/src/probe.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 192
+      "line": 196
     },
     {
       "file": "crates/nession-server/src/protocol/mod.rs",
@@ -2968,7 +2968,7 @@
       "file": "crates/nession-server/src/server/websocket.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 3550
+      "line": 3723
     },
     {
       "file": "crates/nession-server/tests/integration/agent_address_update_race.rs",
@@ -16140,16 +16140,16 @@
     },
     {
       "file": "crates/nession-server/src/image/mod.rs",
-      "line": 1313,
+      "line": 1323,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
-      "reference": "tokio::spawn(async move {",
+      "reference": "self.workers.spawn(async move {",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
       "file": "crates/nession-server/src/image/mod.rs",
-      "line": 3589,
+      "line": 3599,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -16158,7 +16158,7 @@
     },
     {
       "file": "crates/nession-server/src/image/mod.rs",
-      "line": 5101,
+      "line": 5111,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -16221,11 +16221,20 @@
     },
     {
       "file": "crates/nession-server/src/server/websocket.rs",
-      "line": 5109,
+      "line": 5283,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
       "reference": "let handle = tokio::spawn(async move {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-server/src/server/websocket.rs",
+      "line": 5365,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let serving = tokio::spawn(async move {",
       "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {

@@ -309,7 +309,15 @@ async fn submission_returns_a_durable_record_before_the_build_finishes() {
     assert_eq!(page.total, 1);
     assert_eq!(page.builds[0].build_id, submitted.build_id);
 
+    let settle = manager.wait_for_workers();
+    tokio::pin!(settle);
+    assert!(futures_util::poll!(&mut settle).is_pending());
+    assert!(BuildStore::open(dir.path().join("builds"), DEFAULT_BUILD_LOG_MAX_BYTES).is_err());
+
     backend.gate.release();
+    tokio::time::timeout(Duration::from_secs(10), settle)
+        .await
+        .unwrap();
     let done = manager.wait_terminal(&submitted.build_id).await.unwrap();
     assert_eq!(done.status, ImageBuildStatus::Succeeded);
     assert!(done.digest.is_some());
