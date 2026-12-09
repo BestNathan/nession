@@ -164,7 +164,7 @@ function summarizePayload(item) {
       executed_gate_count: p.executed_gate_ids?.length ?? 0,
     };
   }
-  if (item.producer === 'ci-actions/production-release' &&
+  if (item.producer === 'artifact-provenance/production-release' &&
       p.observation_type === 'release_publication') {
     return { ...p, assets: p.assets?.slice(0, 3) ?? [] };
   }

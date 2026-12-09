@@ -1045,6 +1045,7 @@ async function testHistoricalArtifactIsolation() {
     issue: { number: 4921, body: '' },
     requestJson: async (route) => {
       requests.push(route);
+      if (route.endsWith('/commits/' + SHA_OTHER + '/pulls?per_page=10')) return [];
       if (route.includes('/compare/')) return { merge_base_commit: { sha: SHA_ANCESTOR } };
       if (/\/(pulls\/\d+|actions\/runs\/\d+\/attempts\/1)$/.test(route)) return {};
       throw Error('target timeline unavailable');

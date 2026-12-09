@@ -3,7 +3,6 @@
 // E2E/acceptance receipts derived from those runs, and CI command-line/quality
 // historical bindings. It never branches on an Issue number.
 
-import { readIssueReleaseMerge, readProductionRelease } from '../production-release.mjs';
 import { buildEvidence } from '../contract.mjs';
 import { automaticPreflightWorkflow, automaticWorkflowReceipt } from '../quality-preflight.mjs';
 import { bindingsFor } from '../bindings.mjs';
@@ -85,36 +84,6 @@ export function createCiActionsProvider() {
       const intake = await collectFullFailureIntakeFacts(query, reader, context.directRuns);
       const evidence = [...intake.evidence];
       const errors = [...bound.errors, ...intake.errors];
-
-      if (query.stage === 'post-merge' && context.pulls.some(pull =>
-        pull.merge_commit_sha === query.target_sha && /^chore\(release\): bump version to /.test(pull.title))) {
-        try {
-          const repository = query.repository;
-          const sha = query.target_sha;
-          const get = context.get;
-          const merge = await readIssueReleaseMerge({repository, sha, get});
-          const receipt = merge
-            ? await readProductionRelease({repository, sha, tag:merge.tag, get}) : null;
-          if (receipt) evidence.push(buildEvidence({
-            kind: 'source.observation',
-            subject: {repository, sha, kind:'commit', id:sha},
-            producer: 'ci-actions/production-release',
-            source: {kind:'github.api', locator:{repository,
-              endpoint:'/repos/' + repository + '/actions/runs/' + receipt.run_id +
-                '/attempts/' + receipt.run_attempt}},
-            relation: {kind:'exact_target', target_sha:sha},
-            observed_at: (reader.now?.() ?? new Date()).toISOString(),
-            authoritative: true,
-            query,
-            payload: {observation_type:'release_publication', status:'verified',
-              version:receipt.tag, run_id:receipt.run_id, run_attempt:receipt.run_attempt,
-              release_pr:merge.pr_number, release_pr_head:merge.source_sha,
-              assets:receipt.assets, plugin_distribution:receipt.plugin_distribution},
-          }));
-        } catch (error) {
-          errors.push('Production release publication: ' + error.message);
-        }
-      }
 
       for (const pull of context.pulls) {
         if (!context.pullRunsBySha.get(pull.head.sha)?.some(run=>
