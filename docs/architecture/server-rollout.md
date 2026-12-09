@@ -107,7 +107,12 @@ runtime, and leave existing streams on their original backend until it
 drains them. While the journal names a `Released` successor, the successor's
 own ingress targets its local runtime and a retiring ingress keeps forwarding
 to the nominated peer backend until Kubernetes retires the pod; that is what
-lets a reconnect caught in the transition still reach the winner. End-to-end
+lets a reconnect caught in the transition still reach the winner once the
+successor's runtime is ready. Between the release and that moment the peer
+Service has no ready endpoint, so a reconnect that lands on the retiring
+ingress can still fail and is left to the Agent's own retry; the dedicated
+`publishNotReadyAddresses` ingress Service is the continuous reconnect path.
+End-to-end
 Server TLS and normal Agent authentication still apply. The two runtimes
 must present certificates trusted for the Agent ingress hostname.
 The Agent listener is separate from the runtime readiness listener.

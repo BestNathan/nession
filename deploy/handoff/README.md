@@ -24,7 +24,11 @@ pod receives the new template. Pin both sides of the pair:
 `peer_backend` is the stable Server Service `host:port`, not a pod IP. The
 ingress resolves it once at startup. During the overlap the candidate is not
 ready, so the Service still routes to the incumbent; after release the
-candidate's local backend serves new connections.
+candidate's local backend serves new connections. That Service has a
+no-ready-endpoint window between release and the successor's runtime being
+ready; a reconnect that lands on the *retiring* pod's ingress in that window
+can still fail and relies on the Agent's retry. The dedicated
+`publishNotReadyAddresses` ingress Service is the continuous reconnect path.
 
 ## Required pieces
 
