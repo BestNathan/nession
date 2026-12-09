@@ -14,6 +14,20 @@ spec:
     spec:
       containers:
         - name: nession-server
+          # Requires a Server image implementing GET /api/ready (#5169).
+          # Use the Rust listener directly so the UI proxy cannot answer.
+          startupProbe:
+            httpGet:
+              path: /api/ready
+              port: server-ws
+            periodSeconds: 2
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /api/ready
+              port: server-ws
+            initialDelaySeconds: 0
+            periodSeconds: 2
           env:
             - name: SERVER_ALLOWED_ORIGINS
               value: "http://staging.nession.nhome.local,http://staging.ui.nession.nhome.local,http://staging.nession.bestnathan.top,https://staging.nession.bestnathan.top,http://staging.ui.nession.bestnathan.top,https://staging.ui.nession.bestnathan.top,https://staging-nession.bestnathan.top,https://staging-ui-nession.bestnathan.top"
