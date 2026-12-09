@@ -11,6 +11,8 @@
 //! and forwarded as `terminal.resize` messages.
 
 use std::io::{self, Write};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
 use crossterm::{
@@ -24,7 +26,7 @@ use crossterm::{
 };
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpStream;
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 use tokio_tungstenite::{
     tungstenite::protocol::Message as WsMessage, MaybeTlsStream, WebSocketStream,
 };
@@ -369,6 +371,70 @@ impl TerminalTransport for WebSocketTransport {
     }
 }
 
+const INPUT_QUEUE_CAPACITY: usize = 64;
+const INPUT_POLL_INTERVAL: Duration = Duration::from_millis(100);
+
+/// The sole crossterm reader for one raw terminal lifetime.
+struct TerminalInput {
+    events: mpsc::Receiver<io::Result<Event>>,
+    worker: Option<JoinHandle<()>>,
+}
+
+impl TerminalInput {
+    fn start() -> io::Result<Self> {
+        Self::spawn(|| {
+            // crossterm buffers the event that made poll ready. With one
+            // consumer, read cannot wait for another event.
+            if term_poll(INPUT_POLL_INTERVAL)? {
+                return term_read().map(Some);
+            }
+            Ok(None)
+        })
+    }
+
+    fn spawn(
+        mut read: impl FnMut() -> io::Result<Option<Event>> + Send + 'static,
+    ) -> io::Result<Self> {
+        let (sender, events) = mpsc::channel(INPUT_QUEUE_CAPACITY);
+        let worker = thread::Builder::new()
+            .name("terminal-input".into())
+            .spawn(move || {
+                while !sender.is_closed() {
+                    let event = match read() {
+                        Ok(Some(event)) => Ok(event),
+                        Ok(None) => continue,
+                        Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(error) => Err(error),
+                    };
+                    let failed = event.is_err();
+                    if sender.blocking_send(event).is_err() || failed {
+                        break;
+                    }
+                }
+            })?;
+        Ok(Self {
+            events,
+            worker: Some(worker),
+        })
+    }
+}
+
+impl Drop for TerminalInput {
+    fn drop(&mut self) {
+        // Closing the queue wakes a worker blocked in send. A worker polling
+        // an idle terminal checks closure within one poll interval. Join even
+        // when the async caller drops its future, before raw mode is restored.
+        self.events.close();
+        if self
+            .worker
+            .take()
+            .is_some_and(|worker| worker.join().is_err())
+        {
+            warn!("terminal input reader panicked");
+        }
+    }
+}
+
 impl<T: TerminalTransport> TerminalSession<T> {
     pub fn new(session_name: String, transport: T, cancel: watch::Receiver<bool>) -> Self {
         Self {
@@ -413,112 +479,71 @@ impl<T: TerminalTransport> TerminalSession<T> {
         // full sequence arrives.
         let mut pending_detach: Vec<u8> = Vec::new();
 
+        let mut input = TerminalInput::start().context("start terminal input reader")?;
         let result = self
-            .forward_loop(&mut raw, detach_buf, &mut pending_detach)
+            .forward_loop(&mut input.events, detach_buf, &mut pending_detach)
             .await;
 
-        // Always restore the terminal, even on error.
+        drop(input);
         raw.deactivate();
         result
     }
 
     async fn forward_loop(
         &mut self,
-        _raw: &mut RawTerminal,
+        input: &mut mpsc::Receiver<io::Result<Event>>,
         detach_buf: Vec<u8>,
         pending_detach: &mut Vec<u8>,
     ) -> Result<()> {
         loop {
+            if *self.cancel.borrow() {
+                debug!("terminal session cancelled");
+                return Ok(());
+            }
             tokio::select! {
-                // Cancellation (e.g. ctrl-c).
-                _ = self.cancel.changed() => {
-                    if *self.cancel.borrow() {
-                        debug!("terminal session cancelled");
+                changed = self.cancel.changed() => {
+                    if changed.is_err() {
                         return Ok(());
                     }
                 }
 
-                // Keyboard / resize input.
-                input = tokio::task::spawn_blocking(|| {
-                    // Block until an event is available; crossterm's poll uses
-                    // a small internal timeout internally, so this is
-                    // interruptible by tokio's blocking pool.
-                    match term_poll(std::time::Duration::from_millis(100)) {
-                        Ok(true) => term_read().map(Some).map_err(anyhow::Error::from),
-                        Ok(false) => Ok(None), // timeout, no event
-                        Err(e) => Err(anyhow::Error::from(e)),
-                    }
-                }) => {
-                    match input {
-                        Ok(Ok(Some(Event::Key(kev)))) => {
+                event = input.recv() => {
+                    let event = event.context("terminal input reader stopped")?
+                        .context("terminal input read failed")?;
+                    match event {
+                        Event::Key(kev) => {
                             // #4872: consume the interactive Ctrl+D intent
                             // before encoding or touching the detach buffer.
-                            // Repeated presses are separate key events and
-                            // take the same branch.
                             if is_interactive_ctrl_d(&kev) {
                                 trace!("interactive Ctrl+D consumed by client policy");
                                 continue;
                             }
-                            let bytes = match key_event_to_bytes(&kev) {
-                                Some(b) => b,
-                                None => continue,
+                            let Some(bytes) = key_event_to_bytes(&kev) else {
+                                continue;
                             };
-                            // Detach-key handling: hold bytes back until the
-                            // sequence is confirmed or broken.
-                            if !detach_buf.is_empty() {
-                                let flushed =
-                                    feed_detach(&bytes, &detach_buf, pending_detach);
-                                if flushed.is_detach() {
-                                    debug!("detach key pressed, ending session");
-                                    return Ok(());
-                                }
-                                if !flushed.bytes_to_send.is_empty() {
-                                    if let Err(e) = self
-                                        .transport
-                                        .send_text(build_terminal_input_message(
-                                            &self.session_name,
-                                            &flushed.bytes_to_send,
-                                        ))
-                                        .await
-                                    {
-                                        return Err(e).context("terminal.input send failed");
-                                    }
-                                }
-                                if flushed.is_detach() {
-                                    return Ok(());
-                                }
-                            } else {
-                                if let Err(e) = self
-                                    .transport
+                            let flushed = feed_detach(&bytes, &detach_buf, pending_detach);
+                            if flushed.is_detach() {
+                                debug!("detach key pressed, ending session");
+                                return Ok(());
+                            }
+                            if !flushed.bytes_to_send.is_empty() {
+                                self.transport
                                     .send_text(build_terminal_input_message(
                                         &self.session_name,
-                                        &bytes,
+                                        &flushed.bytes_to_send,
                                     ))
                                     .await
-                                {
-                                    return Err(e).context("terminal.input send failed");
-                                }
+                                    .context("terminal.input send failed")?;
                             }
                         }
-                        Ok(Ok(Some(Event::Resize(w, h)))) => {
+                        Event::Resize(w, h) => {
                             trace!("resize: {w}x{h}");
-                            if let Err(e) = self
-                                .transport
+                            self.transport
                                 .send_text(build_terminal_resize_message(&self.session_name, w, h))
                                 .await
-                            {
-                                return Err(e).context("terminal.resize send failed");
-                            }
+                                .context("terminal.resize send failed")?;
                         }
-                        Ok(Ok(Some(_))) => { /* mouse / focus / paste — ignore */ }
-                        Ok(Ok(None)) => { /* poll timeout */ }
-                        Ok(Err(e)) => {
-                            warn!("input read error: {e:#}");
-                            // Don't hard-fail on transient input errors; loop.
-                        }
-                        Err(e) => {
-                            return Err(anyhow::Error::from(e)).context("input blocking task failed");
-                        }
+                        _ => { /* mouse / focus / paste — ignore */ }
                     }
                 }
 
@@ -612,6 +637,39 @@ fn feed_detach(incoming: &[u8], detach_buf: &[u8], pending: &mut Vec<u8>) -> Det
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn terminal_input_teardown_unblocks_a_full_queue() {
+        let (full, was_full) = tokio::sync::oneshot::channel();
+        let mut full = Some(full);
+        let mut sequence = 0;
+        let input = TerminalInput::spawn(move || {
+            sequence += 1;
+            if sequence == INPUT_QUEUE_CAPACITY + 1 {
+                let _ = full.take().expect("one backpressure signal").send(());
+            }
+            Ok(Some(Event::Resize(80, 24)))
+        })
+        .expect("start input worker");
+
+        tokio::time::timeout(Duration::from_secs(2), was_full)
+            .await
+            .expect("worker did not reach backpressure")
+            .expect("worker stopped before filling the queue");
+        assert_eq!(input.events.len(), INPUT_QUEUE_CAPACITY);
+
+        // Closing a full queue must release the worker without a consumer.
+        let (joined, stopped) = tokio::sync::oneshot::channel();
+        thread::spawn(move || {
+            drop(input);
+            let _ = joined.send(());
+        });
+        tokio::time::timeout(Duration::from_secs(2), stopped)
+            .await
+            .expect("worker did not stop after closing the queue")
+            .expect("worker shutdown thread panicked");
+    }
+
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     #[test]

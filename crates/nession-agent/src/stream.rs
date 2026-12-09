@@ -100,9 +100,6 @@ pub enum OutboundStreamClass {
     /// Non-dropping stream bookkeeping that must precede its request's reply
     /// (terminal input ACK, lease-change notice).
     FlowControl,
-    /// One-off attach history (bootstrap capture, atomic output prefix): a
-    /// response to attach, ordered before its `ok`, not steady output.
-    AttachHistory,
     /// A reply the peer is waiting for; waits for room and never drops.
     Reply,
 }

@@ -106,6 +106,53 @@ export function exactOwnerReview(reviews,owner,source) {
   return {id:review.id,actor:review.user.id,source,reviewedAt:review.submitted_at};
 }
 
+// A committed stage is a recovery receipt, not authorization for another write.
+export async function recoverCommittedStage({root,state,stage,pr,event,control,manifest},read,
+  {review=readOwnerStageReview,preflight=protectedStageProof}={}) {
+  assert.deepEqual(stage.policy,{revision:pr.head.sha,manifest},'different stage candidate');
+  assert.equal(stage.control,control,'different stage control');
+  assert.equal(stage.pr,pr.number,'different staged pull request');
+  assert.deepEqual(stage.expectedActive,state.active,'different staged active policy');
+  assert.equal(stage.classification,'owner-review');
+  const parent=git(root,'show','-s','--format=%P',state.commit);
+  assert.deepEqual(JSON.parse(git(root,'show',state.commit+':quality-policy.json')),stage,
+    'recovery requires the exact staged Registry tip');
+  assert.match(parent,sha,'the staged Registry tip must have one parent');
+  assert.equal(stage.previous,parent,'stage does not bind its Registry parent');
+  assert.ok(Number.isSafeInteger(stage.approval.id) && stage.approval.id>0,'invalid original owner review ID');
+  const assertLocator=live=>{
+    const locators=[...String(live.body??'').matchAll(/^Quality policy exception review: ([1-9][0-9]*)$/gm)];
+    assert.deepEqual(locators.map(match=>match[1]),[String(stage.approval.id)],
+      'recovery requires the original owner review locator');
+  };
+  assertLocator(pr);
+  const [approval,proof]=await Promise.all([
+    review(String(stage.approval.id),{control,active:state.active.revision,policy:pr.head.sha,
+      source:pr.head.sha,manifest,registryCommit:parent},route=>scoped(read,route)),
+    preflight({pr,event,control,manifest,runId:String(stage.run),attempt:String(stage.attempt)},read),
+  ]);
+  assert.deepEqual(stage.approval,approval,'staged owner review differs from authenticated receipt');
+  const {artifact,artifactDigest,qualificationDigest,qualifiedAt}=stage;
+  assert.deepEqual({artifact,artifactDigest,qualificationDigest,qualifiedAt},proof,
+    'staged qualification differs from protected workload receipt');
+
+  const [reviews,current,live,registry]=await Promise.all([
+    read('pulls/'+pr.number+'/reviews?per_page=100'),read('branches/main'),
+    read('pulls/'+pr.number),read('branches/quality-policy-state'),
+  ]);
+  assert.ok(Array.isArray(reviews) && reviews.length<100,'unbounded owner review history');
+  assert.ok(!reviews.some(item=>item.user?.id===approval.actor &&
+    ['CHANGES_REQUESTED','DISMISSED'].includes(item.state) &&
+    !(Date.parse(item.submitted_at)<Date.parse(approval.reviewedAt))),
+    'stage review was superseded by an owner decision');
+  verifyQueueIdentity({pr:live,event,main:current,control});
+  assertLocator(live);
+  assert.equal(registry.name,'quality-policy-state');
+  assert.equal(registry.protected,true,'unprotected Registry');
+  assert.equal(registry.commit?.sha,state.commit,'Registry advanced during stage recovery');
+  return null;
+}
+
 async function prepareStage(root,state,event,current,env,read) {
   if (!state.enrollment) return null;
   assert.equal(state.healthy,true,'the active Quality policy needs ordinary Main health');
@@ -123,6 +170,10 @@ async function prepareStage(root,state,event,current,env,read) {
       'recovery must restore the exact active policy components');
   }
   const manifest=candidate.manifestDigest;
+  const previous=state.stages.find(item=>item.control===env.GITHUB_SHA && item.policy.revision===pr.head.sha);
+  if (previous?.classification==='owner-review' && previous.approval.artifact!==undefined) {
+    return recoverCommittedStage({root,state,stage:previous,pr,event,control:env.GITHUB_SHA,manifest},read);
+  }
   let approval;
   if (!['receipt-order','strict-input-expansion'].includes(classification)) {
     const locators=[...String(pr.body??'').matchAll(/^Quality policy exception review: ([1-9][0-9]*)$/gm)];
@@ -138,7 +189,6 @@ async function prepareStage(root,state,event,current,env,read) {
       approval=exactOwnerReview(reviews,repository.owner,pr.head.sha);
     }
   }
-  const previous=state.stages.find(item=>item.control===env.GITHUB_SHA && item.policy.revision===pr.head.sha);
   if (previous) {
     assert.equal(previous.policy.manifest,manifest);
     return null;

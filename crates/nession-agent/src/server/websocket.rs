@@ -70,7 +70,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::Duration;
 use tokio::net::TcpListener;
-use tokio::sync::{mpsc, watch, Mutex, Semaphore};
+use tokio::sync::{mpsc, oneshot, watch, Mutex, Semaphore};
 use tokio::task::JoinSet;
 use tracing::{debug, error, info, warn};
 
@@ -117,95 +117,101 @@ async fn connection_client_id(client_id: &Arc<Mutex<Option<String>>>) -> String 
 ///
 /// It used to be one task per subscriber inline in the attach arms, twice, and
 /// the only difference between the two was which names the locals had.
-fn spawn_output_forwarder(
+async fn forward_output(
     mut rx: mpsc::Receiver<SubscriberEvent>,
     outbound: P2pOutbound,
     session_name: String,
     detached_for_not_draining: Arc<AtomicBool>,
     queued_bytes: Arc<AtomicUsize>,
     issued_flow: Arc<StdMutex<SubscriberIssuedFlow>>,
+    bootstrap_written: Option<oneshot::Receiver<()>>,
 ) {
-    tokio::spawn(async move {
-        while let Some(event) = rx.recv().await {
-            // The one FIFO protects both event types from overtaking a
-            // preceding xterm write. Only output uses the byte budget;
-            // authoritative resize still consumes a bounded queue slot.
-            release_subscriber_bytes(&queued_bytes, event.queued_bytes());
-            let (epoch, seq) = match &event {
-                SubscriberEvent::Output((_, epoch, seq)) => (*epoch, *seq),
-                SubscriberEvent::Resize {
-                    stream_epoch,
-                    stream_seq,
-                    ..
-                } => (*stream_epoch, *stream_seq),
-            };
-            // Issue before offering to the writer; dequeue is not xterm parse.
-            let issued = issued_flow
-                .lock()
-                .map(|mut flow| flow.issue(epoch, seq, event.queued_bytes()).is_ok())
-                .unwrap_or(false);
-            if !issued {
-                outbound.close();
-                return;
-            }
-            let json = match event {
-                SubscriberEvent::Output((bytes, stream_epoch, stream_seq)) => {
-                    use base64::Engine;
-                    let output = TerminalOutputPayload {
-                        session_name: session_name.clone(),
-                        data: base64::engine::general_purpose::STANDARD.encode(&bytes),
-                        stream_epoch: Some(stream_epoch),
-                        stream_seq: Some(stream_seq),
-                        bootstrap: None,
-                    };
-                    serde_json::to_string(&new_message(msg_types::TERMINAL_OUTPUT, output)).ok()
-                }
-                SubscriberEvent::Resize {
-                    cols,
-                    rows,
-                    stream_epoch,
-                    stream_seq,
-                    control_generation,
-                } => terminal_resize_frame(
-                    &session_name,
-                    cols,
-                    rows,
-                    Some((stream_epoch, stream_seq)),
-                    control_generation,
-                ),
-            };
-            if let Some(json) = json {
-                // Both output and sequenced resize use the non-dropping terminal
-                // lane, unlike legacy unsequenced/level resize.
-                // Terminal output goes on the terminal lane, which waits for
-                // room and gives up at the stall grace. A verdict there is not
-                // this forwarder's to act on twice — another session's
-                // forwarder may reach it first — so the connection is closed
-                // and this task ends with it.
-                match outbound
-                    .send_for_class(OutboundStreamClass::OrderedOutput, WsFrame::Text(json))
-                    .await
-                {
-                    Ok(()) => {}
-                    Err(OutboundError::Stalled) => {
-                        outbound.close();
-                        return;
-                    }
-                    Err(_) => return,
-                }
-            }
+    // Response and Stream are separate writer queues, so accepting the
+    // bootstrap into Response does not guarantee it beats a live frame.
+    if let Some(written) = bootstrap_written {
+        if written.await.is_err() {
+            return;
         }
-
-        if detached_for_not_draining.load(Ordering::Acquire) {
-            info!(
-                "session {session_name}: subscriber was detached for not draining its terminal; \
-                 closing the connection"
-            );
+    }
+    while let Some(event) = rx.recv().await {
+        // The one FIFO protects both event types from overtaking a
+        // preceding xterm write. Only output uses the byte budget;
+        // authoritative resize still consumes a bounded queue slot.
+        release_subscriber_bytes(&queued_bytes, event.queued_bytes());
+        let (epoch, seq) = match &event {
+            SubscriberEvent::Output((_, epoch, seq)) => (*epoch, *seq),
+            SubscriberEvent::Resize {
+                stream_epoch,
+                stream_seq,
+                ..
+            } => (*stream_epoch, *stream_seq),
+        };
+        // Issue before offering to the writer; dequeue is not xterm parse.
+        let issued = issued_flow
+            .lock()
+            .map(|mut flow| flow.issue(epoch, seq, event.queued_bytes()).is_ok())
+            .unwrap_or(false);
+        if !issued {
             outbound.close();
             return;
         }
-        info!("terminal output for session {session_name} ended");
-    });
+        let json = match event {
+            SubscriberEvent::Output((bytes, stream_epoch, stream_seq)) => {
+                use base64::Engine;
+                let output = TerminalOutputPayload {
+                    session_name: session_name.clone(),
+                    data: base64::engine::general_purpose::STANDARD.encode(&bytes),
+                    stream_epoch: Some(stream_epoch),
+                    stream_seq: Some(stream_seq),
+                    bootstrap: None,
+                };
+                serde_json::to_string(&new_message(msg_types::TERMINAL_OUTPUT, output)).ok()
+            }
+            SubscriberEvent::Resize {
+                cols,
+                rows,
+                stream_epoch,
+                stream_seq,
+                control_generation,
+            } => terminal_resize_frame(
+                &session_name,
+                cols,
+                rows,
+                Some((stream_epoch, stream_seq)),
+                control_generation,
+            ),
+        };
+        if let Some(json) = json {
+            // Both output and sequenced resize use the non-dropping terminal
+            // lane, unlike legacy unsequenced/level resize.
+            // Terminal output goes on the terminal lane, which waits for
+            // room and gives up at the stall grace. A verdict there is not
+            // this forwarder's to act on twice — another session's
+            // forwarder may reach it first — so the connection is closed
+            // and this task ends with it.
+            match outbound
+                .send_for_class(OutboundStreamClass::OrderedOutput, WsFrame::Text(json))
+                .await
+            {
+                Ok(()) => {}
+                Err(OutboundError::Stalled) => {
+                    outbound.close();
+                    return;
+                }
+                Err(_) => return,
+            }
+        }
+    }
+
+    if detached_for_not_draining.load(Ordering::Acquire) {
+        info!(
+            "session {session_name}: subscriber was detached for not draining its terminal; \
+                 closing the connection"
+        );
+        outbound.close();
+        return;
+    }
+    info!("terminal output for session {session_name} ended");
 }
 
 // ---------------------------------------------------------------------------
@@ -576,11 +582,9 @@ async fn capture_for_bootstrap(
 /// construction. It carries no epoch or seq for the same reason — see
 /// `TerminalOutputPayload::bootstrap`.
 ///
-/// Returns `false` once the connection is over. **A missing capture is not
-/// that**: `None` is a capture that failed, came back empty, or was never
-/// requested — a client with no history is a client with an empty screen,
-/// which is the state every attach was in before this existed. No frame is
-/// sent and the attach proceeds.
+/// Returns a write receipt for a queued snapshot. If the capture failed,
+/// was empty, or was never requested, no frame is sent and the attach
+/// proceeds without a receipt.
 /// `capture-pane` always projects text/modes, never a full VT checkpoint.
 ///
 /// A capture whose caret could not be restored is **partial**: the text and
@@ -628,25 +632,20 @@ async fn send_atomic_output_prefix(
     outbound: &P2pOutbound,
     session_name: &str,
     prefix: &AtomicOutputPrefix,
-) -> bool {
+) -> Result<oneshot::Receiver<()>, OutboundError> {
     let msg = new_message(
         msg_types::TERMINAL_OUTPUT,
         atomic_prefix_payload(session_name, prefix),
     );
-    let Ok(json) = serde_json::to_string(&msg) else {
-        return false;
-    };
-    match outbound
-        .send_for_class(OutboundStreamClass::AttachHistory, WsFrame::Text(json))
-        .await
-    {
-        Ok(()) => true,
+    let json = serde_json::to_string(&msg).map_err(|_| OutboundError::Closed)?;
+    match outbound.send_attach_response(WsFrame::Text(json)).await {
+        Ok(written) => Ok(written),
         Err(OutboundError::Stalled) => {
             warn!("stream cut: client stalled on atomic prefix for {session_name}");
             outbound.close();
-            false
+            Err(OutboundError::Stalled)
         }
-        Err(_) => false,
+        Err(error) => Err(error),
     }
 }
 
@@ -724,9 +723,9 @@ async fn send_bootstrap(
     capture: Option<Vec<u8>>,
     cut: BootstrapCut,
     observing: bool,
-) -> bool {
+) -> Result<Option<oneshot::Receiver<()>>, OutboundError> {
     let Some(mut capture) = capture else {
-        return true;
+        return Ok(None);
     };
     // The pane's modes, prepended to the text — see
     // `bootstrap::mode_escapes` for what a capture cannot carry. A query that
@@ -837,22 +836,19 @@ async fn send_bootstrap(
     );
     let msg = new_message(msg_types::TERMINAL_OUTPUT, payload);
     let Ok(json) = serde_json::to_string(&msg) else {
-        return true;
+        return Ok(None);
     };
-    match outbound
-        .send_for_class(OutboundStreamClass::AttachHistory, WsFrame::Text(json))
-        .await
-    {
-        Ok(()) => true,
+    match outbound.send_attach_response(WsFrame::Text(json)).await {
+        Ok(written) => Ok(Some(written)),
         Err(OutboundError::Stalled) => {
             // The honest verdict, and the same one the live-output task takes:
             // a client that cannot drain a one-off snapshot is not going to
             // drain the session behind it.
             warn!("bootstrap: client stalled on the snapshot for {session_name}");
             outbound.close();
-            false
+            Err(OutboundError::Stalled)
         }
-        Err(_) => false,
+        Err(error) => Err(error),
     }
 }
 
@@ -2800,74 +2796,52 @@ p2p_routes! { ctx, msg_type, payload_value;
                     };
                     let atomic_prefix = subscribed.prefix.take();
 
-                        // The session's history, before the live forwarder
-                        // exists — `send_bootstrap` carries why that ordering is
-                        // the whole barrier.
-                        //
-                        // Asked of the **client**, because the agent cannot
-                        // answer it: this arm runs whenever the backend is
-                        // already attached, which is equally true of a page that
-                        // reattached over a surviving socket (its xterm still
-                        // holds the history, and re-sending would duplicate it
-                        // on screen) and of one whose xterm was rebuilt (it
-                        // holds nothing). Absent means "the backend is attached,
-                        // so no" — the behaviour an older client already has.
-                        if wants_bootstrap {
-                            if let Some(ref prefix) = atomic_prefix {
-                                // The queue was activated at precisely the
-                                // prefix's stream cursor; live chunks collected
-                                // while this await runs remain queued behind it.
-                                if !send_atomic_output_prefix(
-                                    ctx.outbound, &session_name, prefix,
-                                ).await {
-                                    return ctx.err(
-                                        "bootstrap_stalled",
-                                        "the client stalled while its ordered history was being sent",
-                                    );
-                                }
-                            } else {
-                                // No complete event-log prefix: external tmux
-                                // text capture is explicitly unverified, not an
-                                // atomic checkpoint. The bounded live queue was
-                                // activated BEFORE capture. Its post-registration
-                                // output drains only after the snapshot is sent,
-                                // possibly overlapping capture content (never
-                                // treat this as a parser-applied baseline).
-                                let bootstrap_tmux = target.tmux.clone();
-                                let capture = capture_for_bootstrap(
-                                    &bootstrap_tmux,
-                                    &native_name,
-                                    crate::tmux::HISTORY_LIMIT_LINES,
-                                    target.external,
-                                ).await;
-                                if !send_bootstrap(
-                                    ctx.outbound, &bootstrap_tmux, &native_name, &session_name,
-                                    capture, BootstrapCut::Unverified, target.external,
-                                ).await {
-                                    return ctx.err(
-                                        "bootstrap_stalled",
-                                        "the client stalled while its history was being sent",
-                                    );
-                                }
-                            }
-                        }
-
-                        spawn_output_forwarder(
-                            subscribed.events,
-                            ctx.outbound.clone(),
-                            session_name.clone(),
-                            subscribed.detached_for_not_draining,
-                            subscribed.queued_bytes,
-                            subscribed.issued_flow,
+                    // Install the subscriber at the cut before capture so live
+                    // events can collect without racing onto the socket.
+                    let bootstrap = if !wants_bootstrap {
+                        Ok(None)
+                    } else if let Some(ref prefix) = atomic_prefix {
+                        send_atomic_output_prefix(ctx.outbound, &session_name, prefix)
+                            .await
+                            .map(Some)
+                    } else {
+                        // External capture is unverified and may overlap the
+                        // post-registration queue. Only a ring prefix proves
+                        // exact contents at the cut.
+                        let capture = capture_for_bootstrap(
+                            &target.tmux,
+                            &native_name,
+                            crate::tmux::HISTORY_LIMIT_LINES,
+                            target.external,
+                        ).await;
+                        send_bootstrap(
+                            ctx.outbound, &target.tmux, &native_name, &session_name,
+                            capture, BootstrapCut::Unverified, target.external,
+                        ).await
+                    };
+                    let Ok(bootstrap_written) = bootstrap else {
+                        return ctx.err(
+                            "bootstrap_stalled",
+                            "the client stalled while its history was being sent",
                         );
+                    };
+                    tokio::spawn(forward_output(
+                        subscribed.events,
+                        ctx.outbound.clone(),
+                        session_name.clone(),
+                        subscribed.detached_for_not_draining,
+                        subscribed.queued_bytes,
+                        subscribed.issued_flow,
+                        bootstrap_written,
+                    ));
 
-                        return serde_json::to_string(&make_response(
-                            ctx.id,
-                            msg_types::OK,
-                            subscribed.response,
-                        ))
-                        .unwrap_or_default();
-                    }
+                    return serde_json::to_string(&make_response(
+                        ctx.id,
+                        msg_types::OK,
+                        subscribed.response,
+                    ))
+                    .unwrap_or_default();
+                }
 
                 if matches!(ctx.attach_mode, AttachMode::Plain) {
                     // ---- Plain PTY path (session-shared) ----
@@ -2978,28 +2952,29 @@ p2p_routes! { ctx, msg_type, payload_value;
                                 None
                             };
                             // A separate-process capture proves no stream cut.
-                            if !send_bootstrap(
+                            let Ok(bootstrap_written) = send_bootstrap(
                                 ctx.outbound, &bootstrap_tmux, &native_name, &session_name,
                                 capture, BootstrapCut::Unverified, target.external,
                             )
                                 .await
-                            {
+                            else {
                                 return ctx.err(
                                     "bootstrap_stalled",
                                     "the client stalled while its history was being sent",
                                 );
-                            }
+                            };
 
                             let stream_epoch = inserted.stream_epoch;
                             // Spawn forwarding task for the first subscriber.
-                            spawn_output_forwarder(
+                            tokio::spawn(forward_output(
                                 inserted.events,
                                 ctx.outbound.clone(),
                                 session_name.clone(),
                                 inserted.detached_for_not_draining,
                                 inserted.queued_bytes,
                                 inserted.issued_flow,
-                            );
+                                bootstrap_written,
+                            ));
 
                             // Spawn ONE broadcast task for this session.
                             // It reads from output_rx and fans out to ALL
@@ -3156,29 +3131,30 @@ p2p_routes! { ctx, msg_type, payload_value;
                             // exactly where this snapshot ends, so the marker
                             // can name the stream cut at position 0 (#2124).
                             let bootstrap_tmux = target.tmux.clone();
-                            if !send_bootstrap(
+                            let Ok(bootstrap_written) = send_bootstrap(
                                 ctx.outbound, &bootstrap_tmux, &native_name, &session_name,
                                 capture, BootstrapCut::AtomicEpochStart { stream_epoch },
                                 target.external,
                             )
                                 .await
-                            {
+                            else {
                                 return ctx.err(
                                     "bootstrap_stalled",
                                     "the client stalled while its history was being sent",
                                 );
-                            }
+                            };
 
                             // Control-mode output is a Session stream, never
                             // the possession of the socket that first attached.
-                            spawn_output_forwarder(
+                            tokio::spawn(forward_output(
                                 inserted.events,
                                 ctx.outbound.clone(),
                                 session_name.clone(),
                                 inserted.detached_for_not_draining,
                                 inserted.queued_bytes,
                                 inserted.issued_flow,
-                            );
+                                bootstrap_written,
+                            ));
                             let session_name_clone = session_name.clone();
                             let registry = Arc::clone(ctx.sessions);
                             tokio::spawn(async move {
@@ -7175,6 +7151,72 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_fresh_forwarder_waits_for_bootstrap_write() {
+        for write_succeeds in [true, false] {
+            let (outbound, mut writer) = P2pOutbound::new();
+            // Leave Response as the last class served. With both classes
+            // ready, the scheduler can now take Stream before Response.
+            outbound.send_reply(WsFrame::text("auth ok")).await.unwrap();
+            assert_eq!(writer.try_recv().unwrap().message, WsFrame::text("auth ok"));
+
+            let receipt = outbound
+                .send_attach_response(WsFrame::text("bootstrap"))
+                .await
+                .unwrap();
+            // A reattach on the same socket could already have old output
+            // queued. A fresh forwarder must contribute none until the write.
+            outbound
+                .send_terminal(WsFrame::text("old live"))
+                .await
+                .unwrap();
+            let (tx, rx) = mpsc::channel(1);
+            tx.try_send(SubscriberEvent::Output((b"live".to_vec(), 1, 1)))
+                .unwrap();
+            drop(tx);
+            let mut forward = std::pin::pin!(forward_output(
+                rx,
+                outbound.clone(),
+                "s1".to_string(),
+                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicUsize::new(4)),
+                Arc::new(StdMutex::new(SubscriberIssuedFlow::new())),
+                Some(receipt),
+            ));
+
+            assert!(futures_util::poll!(&mut forward).is_pending());
+            assert_eq!(outbound.snapshot().stream_frames, 1);
+            assert_eq!(
+                writer.try_recv().unwrap().message,
+                WsFrame::text("old live")
+            );
+            let (message, charge) = writer.try_recv().unwrap().into_write_parts();
+            assert_eq!(message, WsFrame::text("bootstrap"));
+            assert!(
+                futures_util::poll!(&mut forward).is_pending(),
+                "dequeue is not a socket write"
+            );
+
+            if write_succeeds {
+                charge.mark_written();
+            } else {
+                drop(charge);
+            }
+            assert!(futures_util::poll!(&mut forward).is_ready());
+            assert_eq!(
+                outbound.snapshot().stream_frames,
+                usize::from(write_succeeds)
+            );
+            if write_succeeds {
+                let frame = writer.try_recv().unwrap();
+                let output: Message<TerminalOutputPayload> =
+                    serde_json::from_str(frame.message.to_text().unwrap()).unwrap();
+                assert_eq!(output.payload.stream_seq, Some(1));
+            }
+            assert!(writer.try_recv().is_err());
+        }
+    }
+
+    #[tokio::test]
     async fn a_detached_subscriber_closes_the_connection() {
         let (outbound, mut outbound_rx) = P2pOutbound::new();
         // The socket writer is not this test's subject, but the forwarder
@@ -7200,14 +7242,15 @@ mod tests {
             queued_bytes: Arc::clone(&queued_bytes),
         }];
 
-        spawn_output_forwarder(
+        tokio::spawn(forward_output(
             rx,
             outbound.clone(),
             "s1".to_string(),
             detached_for_not_draining,
             queued_bytes,
             Arc::new(StdMutex::new(SubscriberIssuedFlow::new())),
-        );
+            None,
+        ));
 
         // Saturate the subscriber queue, then let one more chunk evict it —
         // the production trigger, not a re-enactment of it.
@@ -7286,14 +7329,15 @@ mod tests {
         let (outbound, _rx) = P2pOutbound::new();
         let (tx, rx) = mpsc::channel::<SubscriberEvent>(SUBSCRIBER_QUEUE_SLOTS);
 
-        spawn_output_forwarder(
+        tokio::spawn(forward_output(
             rx,
             outbound.clone(),
             "s1".to_string(),
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicUsize::new(0)),
             Arc::new(StdMutex::new(SubscriberIssuedFlow::new())),
-        );
+            None,
+        ));
 
         // `already_attached` drops the old peer's sender without setting the
         // flag — that is the whole of "replaced, not evicted".
@@ -7338,14 +7382,15 @@ mod tests {
         }
 
         let (tx, rx) = mpsc::channel::<SubscriberEvent>(SUBSCRIBER_QUEUE_SLOTS);
-        spawn_output_forwarder(
+        tokio::spawn(forward_output(
             rx,
             outbound.clone(),
             "s1".to_string(),
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicUsize::new(0)),
             Arc::new(StdMutex::new(SubscriberIssuedFlow::new())),
-        );
+            None,
+        ));
 
         tx.send(SubscriberEvent::Output((b"chunk".to_vec(), 1, 1)))
             .await
