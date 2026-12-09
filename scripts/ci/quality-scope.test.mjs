@@ -207,3 +207,39 @@ test('product plugin inputs select package and native Gates without Web fan-out'
   }
   assert.ok(selectImpact(declared, ['web/src/App.tsx']).every(gate => gate.decision !== 'required'));
 });
+
+test('only a trusted workflow with the standalone dispatcher isolates new lightweight Gates',async()=>{
+  const {approvedGroupSteps,scheduleGateJobs,supportsStandaloneGates}=await import('./quality-execution.mjs');
+  const yaml=fs.readFileSync(path.join(root,'.github/workflows/ci-quality.yml'),'utf8');
+  const registered=new Set(['ci-pr-routing-selftest']);
+  const groups=[
+    {os:'linux',requires:['bash','node'],ids:['new-node-check','ci-pr-routing-selftest']},
+    {os:'linux',requires:['cargo'],ids:['new-heavy-check']},
+  ];
+  const rows=text=>scheduleGateJobs(groups,registered,approvedGroupSteps(text),supportsStandaloneGates(text)).include;
+  const isolated=rows(yaml);
+  assert.deepEqual(isolated,[{
+    kind:'group',id:'isolated-new-node-check',ids:['new-node-check'],standalone:true,
+    requires:['bash','node'],runsOn:'ubuntu-24.04',
+  },{
+    kind:'gate',id:'ci-pr-routing-selftest',ids:['ci-pr-routing-selftest'],
+    requires:['bash','node'],runsOn:'ubuntu-24.04',
+  },{
+    kind:'gate',id:'new-heavy-check',ids:['new-heavy-check'],requires:['cargo'],runsOn:'ubuntu-24.04',
+  }]);
+  const previous=yaml.replace(/^      - name: Execute Gate \$\{\{ matrix.ids\[0\] \}\}\n(?: {8,}[^\n]+\n)+/m,'');
+  assert.equal(supportsStandaloneGates(previous),false);
+  assert.equal(rows(previous)[0].kind,'gate','prior workflows keep their receipt contract');
+  assert.throws(()=>supportsStandaloneGates(yaml.replace('execute "$GATE_ID"','execute wrong-gate')),/standalone Gate dispatcher/);
+
+  const {executedSteps}=await import('../evidence/quality-attempt.mjs');
+  const run={id:1,run_attempt:2,head_sha:'a'.repeat(40)};
+  const step=(name,number)=>({name,number,status:'completed',conclusion:'success',
+    started_at:'2026-12-09T00:00:00Z',completed_at:'2026-12-09T00:00:01Z'});
+  const job={id:3,run_id:1,run_attempt:2,head_sha:run.head_sha,status:'completed',conclusion:'success',
+    steps:[step('Prepare isolated Linux Gate environment',1),step('Execute Gate new-node-check',2)]};
+  assert.equal(executedSteps(job,run,isolated[0].kind)[0].id,'new-node-check');
+  assert.throws(()=>executedSteps({...job,steps:[step('Verify required execution capabilities',1),job.steps[1]]},
+    run,isolated[0].kind),/Prepare isolated Linux Gate environment/);
+  assert.throws(()=>executedSteps({...job,run_attempt:1},run,isolated[0].kind),/foreign attempt/);
+});

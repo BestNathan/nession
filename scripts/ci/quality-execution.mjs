@@ -13,6 +13,23 @@ const begin='      # BEGIN generated isolated Gate steps\n';
 const end='      # END generated isolated Gate steps';
 const idPattern=/^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 
+// Keep historical plans stable. The protected policy must carry the exact
+// dispatcher before it may schedule a dynamic lightweight Gate.
+const standaloneStep = [
+  '      - name: Execute Gate ${{ matrix.ids[0] }}',
+  "        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && matrix.standalone }}",
+  '        env:',
+  '          GATE_ID: ${{ matrix.ids[0] }}',
+  '        run: trusted/scripts/ci/quality-lightweight.sh execute "$GATE_ID"',
+  '',
+].join('\n');
+
+export function supportsStandaloneGates(dispatch) {
+  if (!dispatch.includes('matrix.standalone')) return false;
+  assert.equal(dispatch.split(standaloneStep).length,2,'invalid standalone Gate dispatcher');
+  return true;
+}
+
 function steps(ids) {
   return ids.map(id => {
     assert.match(id,idPattern);
@@ -32,14 +49,18 @@ export function approvedGroupSteps(text=fs.readFileSync(workflow,'utf8')) {
   return new Set(ids);
 }
 
-export function scheduleGateJobs(groups,registered,approved=approvedGroupSteps()) {
+export function scheduleGateJobs(groups,registered,approved=approvedGroupSteps(),standalone=false) {
   const include=[];
   let number=0;
   for (const group of groups) {
     const remaining=[];
     for (const id of group.ids) {
-      if (group.os==='linux' && group.requires.every(cap=>light.has(cap)) && registered.has(id) && approved.has(id)) {
+      const lightweight=group.os==='linux' && group.requires.every(cap=>light.has(cap));
+      if (lightweight && registered.has(id) && approved.has(id)) {
         remaining.push(id);
+      } else if (standalone && lightweight && !approved.has(id)) {
+        include.push({kind:'group',id:'isolated-'+id,ids:[id],standalone:true,
+          requires:group.requires,runsOn:'ubuntu-24.04'});
       } else {
         include.push({kind:'gate',id,ids:[id],requires:group.requires,
           runsOn:group.os==='macos-arm64'?'macos-latest':'ubuntu-24.04'});

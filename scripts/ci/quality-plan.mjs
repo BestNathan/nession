@@ -6,7 +6,7 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {changedPaths,digest,planFromTree,repositoryGit} from '../../gates/lib/impact.mjs';
 import {changedPolicyDefinitions,comparePolicies,loadQualityPolicy,inlineObligations,qualifyPlans,workflow} from './quality-impact.mjs';
-import {approvedGroupSteps,scheduleGateJobs} from './quality-execution.mjs';
+import {approvedGroupSteps,scheduleGateJobs,supportsStandaloneGates} from './quality-execution.mjs';
 import {qualityProfiles} from './quality-scope.mjs';
 import {producerScope,qualityFlags} from './quality-producers.mjs';
 
@@ -55,7 +55,7 @@ export function planFromRevisions({policyRoot,sourceRoot,policySha,base,head,rep
   const {selectedIds,groups} = qualifyPlans(baseline,candidate,comparison,target);
   const registered = new Set(qualityProfiles.flatMap(name=>original.suites[name]));
   const dispatch = git(policyRoot,'show',policySha+':'+workflow);
-  const matrix = scheduleGateJobs(groups,registered,approvedGroupSteps(dispatch));
+  const matrix = scheduleGateJobs(groups,registered,approvedGroupSteps(dispatch),supportsStandaloneGates(dispatch));
   assert.ok(matrix.include.length<=256,'plan exceeds GitHub matrix capacity');
   const emptyIntegration = baseline.decisions.some(d=>d.reason==='empty-integration-policy');
   const producers = producerScope(paths,emptyIntegration);

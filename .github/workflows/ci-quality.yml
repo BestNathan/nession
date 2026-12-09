@@ -362,6 +362,12 @@ jobs:
           [[ "$(git rev-parse HEAD)" == "$EXACT_HEAD" && "$GATE_ID" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]]
           ./gates/run "$GATE_ID"
 
+      - name: Execute Gate ${{ matrix.ids[0] }}
+        if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && matrix.standalone }}
+        env:
+          GATE_ID: ${{ matrix.ids[0] }}
+        run: trusted/scripts/ci/quality-lightweight.sh execute "$GATE_ID"
+
       # BEGIN generated isolated Gate steps
       - name: Execute Gate acceptance-admission-selftest
         if: ${{ !cancelled() && steps.isolated.outcome == 'success' && matrix.kind == 'group' && contains(matrix.ids, 'acceptance-admission-selftest') }}
