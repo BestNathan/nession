@@ -64,18 +64,18 @@
       "revocation_digest": "sha256:6412b36d1d78ffa331110a61b5d118e050bad3e5d8bd7e0c6739a3124f66359c",
       "release": {
         "revision": "f6cb8e38c9f4edf831ce0c7e711731ae794b73aa",
-        "cleanup_attempt": 48376300162,
-        "cleanup_deadline": 1796841632,
+        "cleanup_attempt": 48379969318,
+        "cleanup_deadline": 1796842732,
         "cleanup_platform_proof": {
           "repository": "BestNathan/nession",
           "workflow_id": 447117537,
-          "run_id": 48376300162,
+          "run_id": 48379969318,
           "run_attempt": 1,
           "actor_id": 26139217,
           "head_sha": "4c6f98a78f3350eda551acc19fbf5d5f31eb5f32",
-          "dispatched_at": "2026-12-09T18:38:34Z",
-          "receipt_sha256": "79c650ff6ad61bd07bdba1095a2591b79682f553cb7bfc8f00e283cb3b731217",
-          "observed_at": "2026-12-09T18:38:32Z"
+          "dispatched_at": "2026-12-09T18:56:54Z",
+          "receipt_sha256": "e2bb7eb9d34378f9d42b9f2ec2a3ebd9b34785e35fe4e67c9dec067bb248a60c",
+          "observed_at": "2026-12-09T18:56:52Z"
         }
       }
     }
