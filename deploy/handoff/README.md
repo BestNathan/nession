@@ -1,0 +1,91 @@
+# Cooperative Server handoff manifests (#5169)
+
+These manifests are the deployment-side half of the cooperative writer
+handoff. They are **prepared, not applied**: the existing GitOps entrypoints
+and production strategy stay unchanged until the isolated `staging-01`
+shared-RWX lane proves the pair and SC-02/SC-03 are accepted.
+
+The runtime contract is documented in
+[`docs/architecture/server-rollout.md`](../../docs/architecture/server-rollout.md).
+
+## Pair, not a single template
+
+A handoff rollout replaces one revision with the next revision of the same
+Deployment. The old pod keeps the environment it started with; only the new
+pod receives the new template. Pin both sides of the pair:
+
+| Template field | Old revision | New revision |
+| --- | --- | --- |
+| `NESSON_RUNTIME_HANDOFF_INSTANCE` | UUID `A` | UUID `B` |
+| `NESSON_RUNTIME_HANDOFF_AGENT_INGRESS_PEER_INSTANCE` | UUID `B` | UUID `A` |
+| `NESSON_RUNTIME_HANDOFF_BOOTSTRAP` | `true` only on the first managed root | `false` |
+| image | previous snapshot | new snapshot |
+
+`peer_backend` is the stable Server Service `host:port`, not a pod IP. The
+ingress resolves it once at startup. During the overlap the candidate is not
+ready, so the Service still routes to the incumbent; after release the
+candidate's local backend serves new connections.
+
+## Required pieces
+
+1. `server-handoff-patch.yaml` — Deployment strategy, Agent ingress port,
+   pinned controller inputs, `postStart` controller hook, TLS mount and a
+   backend-truthful readiness probe.
+2. `service-agent-ingress.yaml` — a dedicated Agent ingress Service with
+   `publishNotReadyAddresses: true`. Agents may reconnect through the
+   candidate before its runtime is ready; the candidate ingress forwards to
+   the incumbent writer. The normal frontend/MCP Service must stay
+   readiness-gated.
+3. The slot NetworkPolicy must admit the ingress port (18081) for the
+   slot's pods in both directions.
+4. A TLS Secret for the Server backend (certificate/key/CA). The handoff
+   requires Server TLS and a Server token; the controller verifies the
+   candidate front door with the CA and the certificate's server name.
+
+## Readiness and the 503 window
+
+The packaged nginx answers `/health` itself, so a `/health` readiness probe
+reports a pod that cannot reach its Rust runtime as ready and would let the
+Deployment retire the incumbent too early. The patch therefore probes
+`/api/ready` over HTTPS on the nginx TLS listener: it forwards to the Rust
+runtime and is truthful. Liveness and the startup probe stay on the local
+nginx `/health`; a candidate that is still waiting for the handoff must not
+be restarted.
+
+Enabling handoff also enables Server TLS, so HTTP port 10080 redirects to
+443. Frontend clients in the isolated lane must use the TLS listener. The
+slot's container securityContext drops all capabilities, so the Server
+container must also add `NET_BIND_SERVICE` (the UI overlay already does the
+same for port 443).
+
+This does not make normal frontend HTTP/WS/MCP seamless: during the drain and
+route recovery the successor answers 503 until its captured Agent/Session
+routes recover. The ingress protects Agent reconnects, not the frontend
+window. SC-02/SC-03 must measure the actual interruption; do not report
+zero downtime.
+
+## Rollout and rollback boundary
+
+1. Deploy revision `A` with `bootstrap = true` and no incumbent. Wait for it
+   to claim the writer and serve. This first managed deployment may still be
+   Recreate because there is no handoff peer yet. Once `A` owns a managed
+   root, every later replacement must be RollingUpdate: a graceful Recreate
+   shutdown releases the journal to `A` itself, which a different revision
+   may not claim.
+2. Change the template to revision `B` (`bootstrap = false`, peer `A`) and
+   apply. Kubernetes surges one candidate. Its ingress binds, the
+   controller proves the candidate front door reaches `A`, then publishes
+   the generation-bound request. `A` drains, releases to `B`, and keeps its
+   ingress forwarding to `B` until Kubernetes retires it.
+3. Failed prewarm or readiness: the controller retracts its request and `A`
+   keeps the writer. Revert the template; no journal repair is needed.
+4. A release is committed once the journal names `B`. After that point the
+   journal is authoritative: reverting to revision `A` cannot claim it. Roll
+   forward `B` (its pinned instance claims on restart), or obtain an
+   owner-approved journal repair. Never delete or hand-edit the journal to
+   force a rollback.
+
+The isolated lane writer still sets all three role images and scales
+`server`, `agent` and `ui` together; a server-only apply mode is a separate
+`#5028` follow-up. Until that exists, a rehearsal accepts the three-role
+rollout and must not claim it exercised a Server-only replacement.

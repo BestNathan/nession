@@ -8,6 +8,7 @@ mod command_broker;
 mod db;
 mod full_stack;
 mod handler;
+mod handoff;
 mod image_build_restart;
 mod mcp;
 mod mcp_release;

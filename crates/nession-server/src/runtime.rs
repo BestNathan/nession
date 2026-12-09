@@ -70,7 +70,8 @@ pub async fn run(config: ServerConfig, ready: Readiness) -> anyhow::Result<()> {
     let shutdown = shutdown_signal()?;
     if let Some(handoff) = &config.runtime_handoff {
         if let Some(ingress) = &handoff.agent_ingress {
-            let ingress = crate::agent_ingress::AgentIngress::new(&config, handoff, ingress)?;
+            let ingress =
+                crate::agent_ingress::AgentIngress::new(&config, handoff, ingress).await?;
             return ingress.run(config, ready, shutdown).await;
         }
     }

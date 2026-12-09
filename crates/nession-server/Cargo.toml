@@ -59,6 +59,9 @@ nession-agent = { path = "../nession-agent" }
 # #4090: drive the mounted `/v2/` Registry router in source-aligned adapter tests.
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+# A per-test TLS identity for the cooperative handoff pair; generated rather
+# than committed as PEM material (#5169).
+rcgen = "0.13"
 # #4250 SC-03: prove the legacy-route removal/rollback preserves the persistent
 # Agent cache and an active mount. Test-only feature unification; the production
 # Server build keeps its own `catalog` (+default) feature set unchanged.

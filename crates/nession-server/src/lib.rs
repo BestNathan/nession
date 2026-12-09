@@ -1,6 +1,7 @@
 mod agent_ingress;
 pub mod db;
 pub mod env;
+pub mod handoff_controller;
 pub mod image;
 pub mod probe;
 pub mod protocol;

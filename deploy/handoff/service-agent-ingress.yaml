@@ -1,0 +1,22 @@
+# Dedicated Agent reconnect ingress for the cooperative Server handoff
+# (#5169). Not applied by this repository PR.
+#
+# Publishing not-ready addresses is deliberate: the candidate's ingress must
+# be reachable while its own Rust runtime is still waiting for the release.
+# Its forwarding table comes from the durable writer journal, so a reconnect
+# caught in the transition lands on the active writer instead of being
+# dropped. The normal frontend/MCP Service stays readiness-gated.
+apiVersion: v1
+kind: Service
+metadata:
+  name: nession-server-agent-ingress
+spec:
+  publishNotReadyAddresses: true
+  selector:
+    app: nession
+    component: server
+  ports:
+    - name: agent-ingress
+      port: 18081
+      targetPort: 18081
+  type: ClusterIP
