@@ -74,7 +74,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use tokio::sync::{mpsc, Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{mpsc, oneshot, Notify, OwnedSemaphorePermit, Semaphore};
 use tracing::{debug, warn};
 
 use crate::frame::WsFrame;
@@ -344,6 +344,7 @@ pub struct QueuedFrame {
     /// Held only for its `Drop`, which releases the process counters.
     _process: ProcessCharge,
     marker: QueuedMarker,
+    written: Option<oneshot::Sender<()>>,
 }
 
 impl QueuedFrame {
@@ -367,6 +368,7 @@ impl QueuedFrame {
             budget,
             slot,
             _process,
+            written,
             ..
         } = self;
         (
@@ -375,6 +377,7 @@ impl QueuedFrame {
                 _budget: budget,
                 _slot: slot,
                 _process,
+                written,
             },
         )
     }
@@ -389,6 +392,17 @@ pub struct FrameCharge {
     _budget: OwnedSemaphorePermit,
     _slot: OwnedSemaphorePermit,
     _process: ProcessCharge,
+    written: Option<oneshot::Sender<()>>,
+}
+
+impl FrameCharge {
+    /// Complete an opted-in receipt after the socket write succeeds. Dropping
+    /// the frame or charge without completing it closes the receipt instead.
+    pub fn mark_written(mut self) {
+        if let Some(written) = self.written.take() {
+            let _ = written.send(());
+        }
+    }
 }
 
 /// What makes the in-channel count stop including a frame.
@@ -954,7 +968,8 @@ impl Outbound {
         message: WsFrame,
         wait: WaitPolicy,
     ) -> SubmitOutcome {
-        self.submit_inner(class, generation, message, wait).await
+        self.submit_inner(class, generation, message, wait, None)
+            .await
     }
 
     /// Submit under the connection's current generation.
@@ -965,7 +980,29 @@ impl Outbound {
         wait: WaitPolicy,
     ) -> SubmitOutcome {
         let generation = self.current_generation();
-        self.submit_inner(class, generation, message, wait).await
+        self.submit_inner(class, generation, message, wait, None)
+            .await
+    }
+
+    /// Submit a frame and obtain a receipt completed by the socket writer.
+    /// Use this when another class must wait for this frame to be written.
+    pub async fn submit_with_receipt(
+        &self,
+        class: FrameClass,
+        message: WsFrame,
+        wait: WaitPolicy,
+    ) -> Result<oneshot::Receiver<()>, OutboundError> {
+        let (written, receipt) = oneshot::channel();
+        self.submit_inner(
+            class,
+            self.current_generation(),
+            message,
+            wait,
+            Some(written),
+        )
+        .await
+        .into_result()?;
+        Ok(receipt)
     }
 
     /// Send a frame the peer is waiting for. Waits for room until the
@@ -1107,6 +1144,7 @@ impl Outbound {
         generation: u64,
         message: WsFrame,
         wait: WaitPolicy,
+        written: Option<oneshot::Sender<()>>,
     ) -> SubmitOutcome {
         if generation != self.current_generation() {
             self.inner
@@ -1172,6 +1210,7 @@ impl Outbound {
             budget,
             slot,
             charged: charge,
+            written,
             _process: process,
             marker: QueuedMarker {
                 counter: queued_counter,
@@ -1272,6 +1311,7 @@ impl Outbound {
             budget,
             slot,
             charged: charge,
+            written: None,
             _process: process,
             marker: QueuedMarker {
                 counter: queued_counter,

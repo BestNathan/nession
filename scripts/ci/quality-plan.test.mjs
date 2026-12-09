@@ -1121,3 +1121,77 @@ test('bootstrap enrollment cannot admit a replacement producer or foreign contro
   assert.throws(()=>verifyEnrollmentProducer(directory,base,tampered),/changed an already admitted Quality producer/);
   assert.throws(()=>verifyEnrollmentProducer(directory,base,foreign),/baseline is outside protected Main/);
 });
+
+test('committed owner-reviewed stages recover read-only after the original writer loses readback',async t=>{
+  const {recoverCommittedStage}=await import('./quality-registry-automation.mjs');
+  const repository=fs.mkdtempSync(path.join(os.tmpdir(),'quality-stage-readback-'));
+  t.after(()=>fs.rmSync(repository,{recursive:true,force:true}));
+  git(repository,'init','-q');
+  const repo='BestNathan/nession';
+  const control='a'.repeat(40), source='b'.repeat(40), manifest='c'.repeat(64);
+  const active={revision:'d'.repeat(40),manifest:'e'.repeat(64)};
+  const approval={id:456,actor:77,source,reviewedAt:'2026-12-08T18:35:12Z',artifact:12,digest:'1'.repeat(64)};
+  const qualification={artifact:34,qualificationDigest:'2'.repeat(64),
+    artifactDigest:'sha256:'+'3'.repeat(64),qualifiedAt:'2026-12-08T18:39:38Z'};
+  const write=record=>{
+    fs.writeFileSync(path.join(repository,'quality-policy.json'),JSON.stringify(record));
+    git(repository,'add','quality-policy.json');
+    git(repository,'-c','user.name=Fixture','-c','user.email=fx@example.invalid','commit','-qm','record');
+    return git(repository,'rev-parse','HEAD');
+  };
+  const parent=write({operation:'health'});
+  const stage={schemaVersion:1,operation:'stage-automatic',classification:'owner-review',
+    previous:parent,control,expectedActive:active,policy:{revision:source,manifest},
+    pr:5168,run:789,attempt:2,approval,...qualification};
+  const child=write(stage);
+  const advanced=write({operation:'health'});
+  const pr={number:5168,state:'open',draft:false,base:{ref:'main',sha:control,repo:{full_name:repo}},
+    head:{sha:source,repo:{full_name:repo}},body:'Quality policy exception review: 456'};
+  const event={number:5168,pull_request:{head:{sha:source}},sender:{id:101}};
+  const main={name:'main',protected:true,commit:{sha:control}};
+  const registry=commit=>({name:'quality-policy-state',protected:true,commit:{sha:commit}});
+  const input={root:repository,state:{commit:child,active},stage,pr,event,control,manifest};
+  const review=async(id,expected)=>{
+    assert.equal(id,'456');
+    assert.deepEqual(expected,{control,active:active.revision,policy:source,source,manifest,registryCommit:parent});
+    return approval;
+  };
+  const preflight=async({pr:live,event:original,runId,attempt})=>{
+    assert.deepEqual(live,pr);
+    assert.deepEqual(original,event);
+    assert.equal(runId,'789');
+    assert.equal(attempt,'2');
+    return qualification;
+  };
+  const read=async route=>{
+    if(route==='branches/main') return main;
+    if(route==='branches/quality-policy-state') return registry(child);
+    if(route==='pulls/5168') return pr;
+    if(route==='pulls/5168/reviews?per_page=100') return [];
+    assert.fail('unexpected read: '+route);
+  };
+  const recover=(change={},api=read,proofs={})=>recoverCommittedStage({...input,...change},api,
+    {review,preflight,...proofs});
+  // The old workflow attempt can fail after the push. Both invocations use
+  // that same staged Git object and proof, with no writes or new approval.
+  const before=git(repository,'show-ref');
+  assert.equal(await recover(),null);
+  assert.equal(await recover(),null);
+  assert.equal(git(repository,'show-ref'),before);
+  await assert.rejects(recover({state:{commit:parent,active}}),/exact staged Registry tip/);
+  await assert.rejects(recover({state:{commit:advanced,active}}),/exact staged Registry tip/);
+  await assert.rejects(recover({},route=>route==='branches/quality-policy-state'?registry(advanced):read(route)),
+    /Registry advanced/);
+  await assert.rejects(recover({},route=>route==='branches/main'?{...main,commit:{sha:source}}:read(route)),
+    /Main moved/);
+  await assert.rejects(recover({pr:{...pr,head:{...pr.head,sha:'f'.repeat(40)}}}),/stage candidate/);
+  await assert.rejects(recover({pr:{...pr,body:''}}),/original owner review locator/);
+  await assert.rejects(recover({stage:{...stage,qualificationDigest:'4'.repeat(64)}}),/exact staged Registry tip/);
+  await assert.rejects(recover({},read,{review:async()=>{throw Error('missing authenticated review');}}),
+    /missing authenticated review/);
+  await assert.rejects(recover({},read,{review:async()=>({...approval,actor:88})}),/staged owner review/);
+  await assert.rejects(recover({},read,{preflight:async()=>({...qualification,artifact:35})}),/staged qualification/);
+  await assert.rejects(recover({},route=>route.endsWith('/reviews?per_page=100')
+    ? [{user:{id:approval.actor},state:'CHANGES_REQUESTED',submitted_at:'2026-12-08T20:35:12Z'}] : read(route)),
+    /superseded by an owner decision/);
+});
