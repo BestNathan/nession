@@ -92,6 +92,7 @@ export const CATALOG = [
   ['release-toolchains', 'release-toolchains.yml', 'Release / Toolchains', 'release-toolchains.yml', 'Release / Toolchains', 'delivery'],
   ['release-toolchain-single', 'release-toolchain-one.yml', 'Release / Toolchain Single', 'release-toolchain-one.yml', 'Release / Toolchain Single', 'delivery'],
   ['deploy-manual', 'deploy.yml', 'Deploy', 'deploy-manual.yml', 'Deploy / Manual', 'delivery'],
+  ['deploy-issue-environment', 'deploy-issue-environment.yml', 'Deploy / Issue Environment', 'deploy-issue-environment.yml', 'Deploy / Issue Environment', 'delivery'],
   ['deploy-configure-site', 'deploy-configure-site.yml', 'Deploy / Configure Site', 'deploy-configure-site.yml', 'Deploy / Configure Site', 'delivery'],
   ['deploy-seal-gitops-secret', 'deploy-seal-gitops-secret.yml', 'Deploy / Seal GitOps Secret', 'deploy-seal-gitops-secret.yml', 'Deploy / Seal GitOps Secret', 'delivery'],
   ['deploy-identity', 'deploy-identity.yml', 'Deploy / Identity', 'deploy-identity.yml', 'Deploy / Identity', 'delivery'],

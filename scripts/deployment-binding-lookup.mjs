@@ -24,7 +24,37 @@ function fail(message) {
 // source SHA. A stale deployment (different SHA) or a tie between two distinct
 // executions is not a trustworthy binding.
 
-function bindingOf(chosen) {
+function issueDeploymentOf(candidate) {
+  return {
+    ...candidate.item.issue_deployment,
+    execution_id: candidate.execution_id,
+    observed_at: candidate.item.observed_at,
+    run_id: candidate.source.run_id,
+    run_attempt: candidate.source.run_attempt,
+  };
+}
+
+function previousIssueDeployment(chosen, candidates) {
+  const issue = chosen.item.issue_deployment;
+  const earlier = candidates.filter(candidate => candidate.overlay === chosen.overlay &&
+    candidate.observedAt < chosen.observedAt && candidate.item.source_sha !== chosen.item.source_sha &&
+    candidate.item.issue_deployment?.issue_number === issue.issue_number &&
+    candidate.item.issue_deployment.allocation_id === issue.allocation_id &&
+    candidate.item.issue_deployment.request_id !== issue.request_id);
+  if (!earlier.length) return {};
+  return { previous_issue_deployment: issueDeploymentOf(newestDeploymentCandidate(issue.environment_id, earlier)) };
+}
+
+function priorIssueAllocation(chosen, candidates) {
+  const issue = chosen.item.issue_deployment;
+  const earlier = candidates.filter(candidate => candidate.overlay === chosen.overlay &&
+    candidate.observedAt < chosen.observedAt && candidate.item.issue_deployment &&
+    candidate.item.issue_deployment.issue_number !== issue.issue_number &&
+    candidate.item.issue_deployment.allocation_id !== issue.allocation_id);
+  return earlier.length ? issueDeploymentOf(newestDeploymentCandidate(issue.environment_id, earlier)) : undefined;
+}
+
+function bindingOf(chosen, candidates = []) {
   return {
     environment_id: chosen.item.environment_id,
     attested: true,
@@ -34,12 +64,17 @@ function bindingOf(chosen) {
     gitops_revision: chosen.item.gitops_revision,
     image_digests: Object.fromEntries(
       chosen.item.images.map((image) => [image.role, image.pinned_digest ?? image.digest])),
+    ...(chosen.item.issue_deployment ? { prior_issue_allocation: priorIssueAllocation(chosen, candidates) } : {}),
     ...(chosen.item.build?.kind === 'nession_snapshot_build_source' ? {
       snapshot: {
         producer: { ...chosen.item.build },
         observed_workloads: chosen.item.workloads.map(({ role, uid, ready, generation, observed_generation, digest }) =>
           ({ role, uid, ready, generation, observed_generation, digest })),
         remote_samples: chosen.item.remote_observation?.samples?.length ?? 0,
+        ...(chosen.item.issue_deployment ? {
+          issue_deployment: issueDeploymentOf(chosen),
+          ...previousIssueDeployment(chosen, candidates),
+        } : {}),
       },
     } : {}),
     source_sha: chosen.item.source_sha,
@@ -104,7 +139,7 @@ export function latestDeploymentBinding({ environmentId, records }) {
 
 export function selectDeploymentBinding({ environmentId, sourceSha, records }) {
   const candidates = candidatesForEnvironment(environmentId, records);
-  return bindingOf(exactDeploymentCandidate(environmentId, sourceSha, candidates));
+  return bindingOf(exactDeploymentCandidate(environmentId, sourceSha, candidates), candidates);
 }
 
 // A newly dispatched deployed Case observes the selected overlay's current
@@ -119,7 +154,7 @@ export function selectFreshDeploymentBinding({ environmentId, sourceSha, records
       ' is stale: lane latest is ' + latest.item.source_sha +
       ', requested ' + sourceSha);
   }
-  return bindingOf(selected);
+  return bindingOf(selected, candidates);
 }
 
 const RECEIPT = {
