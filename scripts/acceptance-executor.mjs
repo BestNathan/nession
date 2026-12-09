@@ -129,6 +129,11 @@ export function buildAcceptanceContext(issue, stage, options = {}) {
   const criteria = [...contract.criteria.values()]
     .filter((criterion) => canonicalAcceptanceStage(contract.rows.get(criterion.id).stage) === normalizedStage)
     .filter((criterion) => eligible(contract.plan?.get(criterion.id)))
+    .filter((criterion) => options.skipAcceptedMergedCriteria !== true ||
+      normalizedStage !== 'post-merge' ||
+      !acceptedPrSourceRef(criterion, contract.rows.get(criterion.id)) ||
+      invalidatedConvergenceWriter4059Row(issue.number, criterion.id,
+        contract.rows.get(criterion.id).evidence))
     // An independently accepted PR-stage SC is pinned to its original
     // implementing PR head. A later linked PR must not re-evaluate or
     // overwrite that receipt unless an explicit trusted supersession exists.
@@ -1150,6 +1155,7 @@ async function prepareCommand(issueNumber, stage, targetRef, outFile, deployment
     // Only a LIVE PR Agent evaluation skips previously source-accepted SCs.
     // Historical Case/CI readback must still see those original criteria.
     skipAcceptedPrCriteria: !replacement,
+    skipAcceptedMergedCriteria: !process.env.DETERMINISTIC_RESULT_JSON,
     runId: process.env.ACCEPTANCE_RUN_ID ?? process.env.GITHUB_RUN_ID,
   });
   context = recoverFailedQualityPrCriteria(issue, context);

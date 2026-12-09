@@ -19182,7 +19182,7 @@
     },
     {
       "file": "scripts/acceptance-postrun-waker-selftest.mjs",
-      "line": 130,
+      "line": 131,
       "kind": "temp-dir",
       "effect": "resolve/read",
       "disposition": "tooling-owned-root",
@@ -19191,7 +19191,7 @@
     },
     {
       "file": "scripts/acceptance-postrun-waker-selftest.mjs",
-      "line": 132,
+      "line": 133,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "tooling-owned-root",
@@ -19200,7 +19200,7 @@
     },
     {
       "file": "scripts/acceptance-postrun-waker-selftest.mjs",
-      "line": 145,
+      "line": 146,
       "kind": "delete",
       "effect": "delete",
       "disposition": "tooling-owned-root",
