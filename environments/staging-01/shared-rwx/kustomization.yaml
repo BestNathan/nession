@@ -69,6 +69,21 @@ images:
           # The base images start nginx as root. It owns its temporary
           # directories and switches worker UID/GID during startup.
           # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
 patches:
 - patch: |
     - op: add
