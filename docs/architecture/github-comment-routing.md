@@ -15,6 +15,7 @@ admission, Gate results, provenance, and independent Acceptance projection.
 | `/accept` | open native Issue | current Issue → Acceptance / Manual Request | same; recovery request only |
 | `/develop dev-qwen-01` | open, unclaimed native Bug Issue | current Bug → trusted Controller → agent-store → Qwen Developer | **BestNathan OWNER only**, exact unedited comment, no in-progress status or linked open PR |
 | `/case SC-NN` | open native Requirement/Bug Issue | trusted associated merged SHA → Acceptance / Cases | OWNER/MEMBER/COLLABORATOR; Case-method SC only |
+| `/env acquire`, `/env status`, `/env deploy <full-sha>`, `/env release <allocation-id>` | open native Issue | Issue-owned isolated staging slot → Deploy / Issue Environment | verified repository owner comment and explicit pool activation |
 | `/e2e full` | open same-repository PR | exact current PR HEAD SHA + branch → E2E / Full Regression | repo owner or collaborator with write+ |
 | `/site-config <action> <environment> <site> [--plan-run <numeric-id>]` | open native Issue or open same-repository PR | current comment context → Deploy / Configure Site on trusted `main` | read-only `plan`/`verify`/`plan-delete`: repository write+; `apply`/`reconcile`/`delete`/`ssl-apply`/`issue-tls`: repository owner |
 
@@ -239,3 +240,21 @@ uploads its source-bound receipt and wakes the existing Publisher. The
 Publisher authenticates the `Qwen Developer Ingest worker:<run_id>` Run name
 against the exact receipt before PR publication; no Worker/model credentials
 are extended.
+
+## Issue-owned environment requests
+
+The comment router sends the Issue and original comment ID to the protected
+environment workflow. The writer independently reads both GitHub objects.
+The owner can also submit an exact trusted Developer publication for an Issue
+with an explicit grant. The environment workflow checks the Publisher Run,
+protected Store record, and current PR head with the same deployment fence.
+Deployment records an exact Issue-owned intent before requesting a snapshot.
+Build and observation wait outside the existing GitOps writer lock. Apply
+checks the allocation and intent again, then commits the digest pins and slot
+record together. A release must name the observed allocation ID. Reconciliation
+can recover a close and reopen between runs. The slot remains releasing until
+trusted cleanup proof authorizes reuse. Identity Ingest reports observed startup
+and health only after retaining the immutable record. If posting that feedback
+fails, rerunning the existing default-branch ingest Run verifies the identical
+record and retries the comment for the same successful Identity Run.
+Global PR enforcement has its own rollout.

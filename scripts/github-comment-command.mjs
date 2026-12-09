@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { ISSUE_ALLOCATION_ID } from './issue-environment-lifecycle.mjs';
 
 const REPO = 'BestNathan/nession';
 const SHA = /^[a-f0-9]{40}$/;
@@ -51,6 +52,20 @@ export const COMMANDS = Object.freeze({
   '/e2e full': Object.freeze({ kind: 'pull_request', handler: 'e2e-full', workflow: 'e2e-full-regression.yml' }),
 });
 const CASE_COMMAND = Object.freeze({ kind: 'issue', handler: 'case', workflow: 'acceptance-cases.yml' });
+function parseIssueEnvironment(body) {
+  if (/[\r\n]/.test(body)) return null;
+  const match = /^\/env (acquire|status|release|deploy)(?: ([a-f0-9-]+))?$/.exec(body);
+  if (!match) return null;
+  const [, action, value] = match;
+  if (action === 'deploy' ? !SHA.test(value ?? '') :
+      action === 'release' ? !ISSUE_ALLOCATION_ID.test(value ?? '') : value !== undefined) return null;
+  return {
+    kind: 'issue', handler: 'issue-environment', workflow: 'deploy-issue-environment.yml', action,
+    ...(action === 'deploy' ? { target_sha: value } : {}),
+    ...(action === 'release' ? { allocation_id: value } : {}),
+  };
+}
+
 // Mutation commands create or remove provider state, so they are owner-only;
 // read-only plans/verification still require actual write+ repository
 // permission. A plan receipt is mandatory exactly where the workflow consumes
@@ -82,7 +97,7 @@ export const parseCommand = (body) => {
     : pr ? {...COMMANDS['/accept'], target_pr_sha: pr[1]}
     : replace ? {...COMMANDS['/accept'], replacement_old_pr: Number(replace[1]),
         replacement_new_pr: Number(replace[2])}
-    : /^\/case SC-[0-9]{2,}$/.test(body) ? CASE_COMMAND : parseSiteConfig(body));
+    : /^\/case SC-[0-9]{2,}$/.test(body) ? CASE_COMMAND : parseSiteConfig(body) ?? parseIssueEnvironment(body));
 };
 
 export function safeRef(ref) {
@@ -138,6 +153,12 @@ export function commandPlan(event, comment, issue, pr, permission) {
       !issue.labels.some(label => label.name === 'status:in-progress')
     )) return null;
   if (!siteConfigAuthorized(def, comment, permission)) return null;
+  if (def.handler === 'issue-environment' && (
+      comment.user.login !== 'BestNathan' || comment.user.id !== 26139217 ||
+      comment.author_association !== 'OWNER' || typeof comment.created_at !== 'string' ||
+      !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.test(comment.created_at) ||
+      comment.created_at !== comment.updated_at
+  )) return null;
   if (Boolean(event.issue.pull_request) !== isPr ||
       (def.kind === 'issue' && isPr) ||
       (def.kind === 'pull_request' && !isPr)) return null;
@@ -156,6 +177,9 @@ export function commandPlan(event, comment, issue, pr, permission) {
     author,
     created_at: comment.created_at ?? '',
     ...siteConfig,
+  };
+  if (def.handler === 'issue-environment') return {
+    ...base, kind: 'issue', action: def.action, target_sha: def.target_sha, allocation_id: def.allocation_id,
   };
   if (!isPr) return { ...base, kind: 'issue', mode: def.mode ?? '',
     ...(def.handler === 'case' ? { criterion: event.comment.body.slice('/case '.length) } : {}),
@@ -177,6 +201,8 @@ export function siteConfigSourceKind(plan) {
   throw Error('site-config plan requires an Issue or PR source kind');
 }
 export function workflowTitle(plan) {
+  if (plan.handler === 'issue-environment')
+    return 'Comment Issue Environment #' + plan.issue_number + ' comment:' + plan.comment_id;
   if (plan.handler === 'audit') return 'Comment Audit #' + plan.issue_number + ' comment:' + plan.comment_id;
   if (plan.handler === 'accept') return 'Comment Accept #' + plan.issue_number + ' comment:' + plan.comment_id;
   if (plan.handler === 'develop-result') return 'Comment Develop Result #' +
@@ -193,6 +219,11 @@ export function dispatchInputs(plan) {
   switch (plan.handler) {
     case 'audit': case 'accept': case 'develop':
       return { issue_number: String(plan.issue_number), source_comment_id: String(plan.comment_id) };
+    case 'issue-environment':
+      return {
+        issue_number: String(plan.issue_number), source_comment_id: String(plan.comment_id),
+        action: plan.action, source_sha: plan.target_sha ?? '', allocation_id: plan.allocation_id ?? '',
+      };
     case 'case':
       return {
         issue_number: String(plan.issue_number), criterion: plan.criterion,

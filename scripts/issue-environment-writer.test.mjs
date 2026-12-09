@@ -1,0 +1,217 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  assertIssueEnvironmentPool, planBoundCommentTransaction, planCommentTransaction, planQuiescence, planReconcileTransaction,
+  retryingGithubReader, stageReleaseCredentialRevocations,
+} from './issue-environment-writer.mjs';
+import { bindIssueEnvironmentRelease, issueEnvironmentReleaseFence, planIssueEnvironmentReleaseStep } from './issue-environment-release.mjs';
+import { readIssueEnvironmentReleaseObservations } from './issue-environment-release-observe.mjs';
+
+const sha = 'a'.repeat(40);
+const original = {
+  plan: { action: 'deploy', target_sha: sha, request_id: 'github:comment:54', created_at: '2026-12-08T02:00:00Z' },
+  issue: { number: 5028, state: 'open' },
+};
+const free = () => [{ environment_id: 'staging-01', state: 'free' }];
+
+test('only measured environments can enter the trusted writer inventory', () => {
+  assert.doesNotThrow(() => assertIssueEnvironmentPool({ schema_version: 1, slots: free() }));
+  assert.doesNotThrow(() => assertIssueEnvironmentPool({ schema_version: 1, slots: [
+    ...free(), { environment_id: 'staging-02', state: 'free' },
+  ] }));
+  assert.throws(() => assertIssueEnvironmentPool({ schema_version: 1, slots: [
+    ...free(), { environment_id: 'staging-03', state: 'free' },
+  ] }), /no approved Issue topology/);
+});
+
+test('a missing platform scope quarantines the slot without cleanup, scanning, or reallocation', async () => {
+  const { slot } = planCommentTransaction(free(), original);
+  const releasing = { ...slot, state: 'releasing', credential_digest: 'sha256:' + 'a'.repeat(64),
+    revocation_digest: 'sha256:' + 'b'.repeat(64) };
+  const slots = [releasing];
+  const inputs = { pool: { schema_version: 1, slots }, gitopsRevision: sha, attemptId: 54 };
+  const services = {
+    observe: expected => readIssueEnvironmentReleaseObservations(expected, {
+      kubectl: () => assert.fail('do not scan Kubernetes without a platform scope source'),
+    }),
+    readIssue: async number => ({ number, state: 'closed' }),
+    readRetention: async () => assert.fail('no cleanup or evidence write while quarantined'),
+  };
+  const result = await planIssueEnvironmentReleaseStep(inputs, services);
+  assert.deepEqual(result, { slots, slot: releasing, result: 'RELEASE_QUARANTINED' });
+  assert.equal(result.slots, slots);
+  assert.equal(planCommentTransaction(slots, { ...original, issue: { number: 123, state: 'open' } }).result, 'POOL_FULL');
+  await assert.rejects(planIssueEnvironmentReleaseStep(inputs, {
+    ...services, observe: async () => { throw new Error('wrong PV identity'); },
+  }), /wrong PV identity/);
+});
+
+test('release retains an exact credential transition and cleanup receipt before freeing its slot', () => {
+  const { slot } = planCommentTransaction(free(), original);
+  const release = { ...slot, state: 'releasing', credential_digest: 'sha256:' + 'a'.repeat(64),
+    revocation_digest: 'sha256:' + 'b'.repeat(64), release: {
+      revision: sha, cleanup_attempt: 123, credential_attempt: 124,
+      cleanup: { job_uid: 'cleanup-job', pod_uid: 'cleanup-pod' },
+    } };
+  const current = { schema_version: 1, slots: [release] };
+  const fence = issueEnvironmentReleaseFence(release, 'c'.repeat(40));
+  assert.equal(fence.release_revision, sha);
+  assert.equal(fence.volume_name, 'nession-nfs-staging-server');
+  const identity = { environment_id: slot.environment_id, owner_issue: slot.owner_issue,
+    allocation_id: slot.allocation_id, release_revision: sha };
+  const cleanup = { ...identity, ...release.release.cleanup, workloads_removed: true, data_reset: true };
+  const transition = 'sha256:' + 'd'.repeat(64);
+  const credentials = { ...identity, credential_transition_id: transition, cleanup_job_uid: cleanup.job_uid,
+    cleanup_pod_uid: cleanup.pod_uid, job_uid: 'credential-job', pod_uid: 'credential-pod', access_revoked: true };
+  const issue = { number: slot.owner_issue, state: 'closed' };
+  const proof = { cleanup, credentials, expectedCredentialTransition: transition,
+    retained: [{ execution_id: 'e'.repeat(64), source_sha: sha, gitops_revision: 'f'.repeat(40) }] };
+  const completed = bindIssueEnvironmentRelease(current, issue, fence, proof);
+  assert.deepEqual(completed.slots, free());
+  assert.equal(completed.receipt.credential_transition_id, transition);
+  assert.equal(completed.receipt.credential_job_uid, credentials.job_uid);
+  assert.equal(completed.receipt.retained_deployments[0].execution_id, proof.retained[0].execution_id);
+  assert.throws(() => bindIssueEnvironmentRelease(current, issue, fence, {
+    ...proof, credentials: { ...credentials, cleanup_job_uid: 'another-job' },
+  }), /credential receipt/);
+  assert.throws(() => bindIssueEnvironmentRelease(current, issue, fence, {
+    ...proof, credentials: { ...credentials, credential_transition_id: 'sha256:' + '0'.repeat(64) },
+  }), /credential receipt/);
+  assert.throws(() => bindIssueEnvironmentRelease(current, issue, fence, {
+    ...proof, credentials: { ...credentials, job_uid: cleanup.job_uid },
+  }), /credential receipt/);
+  assert.throws(() => bindIssueEnvironmentRelease(current, issue, fence, {
+    ...proof, cleanup: { ...cleanup, release_revision: 'd'.repeat(40) },
+  }), /cleanup receipt/);
+  assert.throws(() => bindIssueEnvironmentRelease(current, issue, fence, { ...proof, retained: undefined }),
+    /retention receipt/);
+  assert.throws(() => bindIssueEnvironmentRelease({ ...current, slots: completed.slots }, issue, fence, proof),
+    /current releasing allocation/);
+});
+
+test('deploy reserves and fences one allocation before artifact work and replay', () => {
+  const result = planCommentTransaction(free(), original);
+  assert.equal(result.result, 'REQUESTED');
+  assert.equal(result.slot.environment_id, 'staging-01');
+  assert.equal(result.slot.intent.source_sha, sha);
+  assert.equal(planCommentTransaction(result.slots, original).slot, result.slot);
+  assert.equal(planCommentTransaction(result.slots, { ...original, issue: { number: 11, state: 'open' } }).result,
+    'POOL_FULL');
+  assert.throws(() => planCommentTransaction(result.slots, original, {
+    snapshot: {}, allocation_id: 'a8b199f9-8eef-4332-8bea-018090c5fe91',
+  }), /stale allocation/);
+});
+
+test('closed Issue recovery enters fenced release without making cleanup a success', async () => {
+  const result = planCommentTransaction(free(), original);
+  const closed = async number => ({ number, state: 'closed' });
+  const reconciled = await planReconcileTransaction(result.slots, closed);
+  assert.equal(reconciled.slots[0].state, 'releasing');
+  assert.equal(reconciled.slots[0].allocation_id, result.slot.allocation_id);
+  assert.equal((await planReconcileTransaction(reconciled.slots, closed)).slots, reconciled.slots);
+  assert.throws(() => planCommentTransaction(reconciled.slots, original, {
+    snapshot: {}, allocation_id: result.slot.allocation_id,
+  }), /requires an allocated slot/);
+  let reads = 0;
+  const reopened = async number => ({ number, state: ++reads === 1 ? 'closed' : 'open' });
+  assert.equal((await planReconcileTransaction(result.slots, reopened)).slots, result.slots);
+});
+
+test('released Issue ownership keeps a durable command watermark across slot reuse', () => {
+  const pool = { schema_version: 1, slots: free() };
+  const requested = planBoundCommentTransaction(pool, original);
+  assert.equal(planBoundCommentTransaction({ ...pool, ...requested }, original).slot, requested.slot);
+  const released = { ...pool, last_requests: requested.last_requests };
+  assert.throws(() => planBoundCommentTransaction(released, original), /stale/);
+  const later = { ...original, plan: { ...original.plan, request_id: 'github:comment:55' } };
+  const fresh = planBoundCommentTransaction(released, later);
+  assert.notEqual(fresh.slot.allocation_id, requested.slot.allocation_id);
+  assert.throws(() => planBoundCommentTransaction({ ...pool, ...fresh }, original), /stale/);
+});
+
+test('close and reopen between sweeps fences the prior allocation until cleanup', async () => {
+  const requested = planCommentTransaction(free(), original);
+  const reopened = {
+    ...original,
+    plan: { action: 'acquire', request_id: 'github:comment:55', created_at: '2026-12-08T04:01:00Z' },
+    issue_epoch: '2026-12-08T04:00:00Z',
+  };
+  assert.throws(() => planCommentTransaction(requested.slots, { ...original, issue_epoch: reopened.issue_epoch }, {
+    snapshot: {}, allocation_id: requested.slot.allocation_id,
+  }), /previous Issue lifecycle/);
+  assert.equal(planCommentTransaction(requested.slots, reopened).slot.state, 'releasing');
+  const reconciled = await planReconcileTransaction(requested.slots,
+    async number => ({ number, state: 'open' }), async () => reopened.issue_epoch);
+  assert.equal(reconciled.slots[0].allocation_id, requested.slot.allocation_id);
+  assert.equal(planCommentTransaction(reconciled.slots, reopened).result, 'RELEASING');
+  const next = planCommentTransaction(free(), reopened);
+  assert.notEqual(next.slot.allocation_id, requested.slot.allocation_id);
+  assert.equal(next.slot.issue_epoch, reopened.issue_epoch);
+});
+
+test('release verifies retained proof and can quiesce a failed or interrupted deployment', async () => {
+  const { slot } = planCommentTransaction(free(), original);
+  const pending = { ...slot, state: 'releasing', desired: { source_sha: sha }, desired_request_id: original.plan.request_id };
+  const receipt = {
+    record: { source_sha: sha },
+    ownership: {
+      issue_number: slot.owner_issue, environment_id: slot.environment_id,
+      allocation_id: slot.allocation_id, request_id: original.plan.request_id,
+    },
+  };
+  assert.deepEqual(await planQuiescence([pending], async () => []), [slot.environment_id]);
+  assert.deepEqual(await planQuiescence([pending], async () => [receipt]), [slot.environment_id]);
+  await assert.rejects(planQuiescence([pending], async () => { throw new Error('unverified Store'); }), /unverified Store/);
+  assert.deepEqual(await planQuiescence([slot, { ...pending, desired: undefined }],
+    async () => assert.fail('no deployment should require evidence')), [slot.environment_id]);
+});
+
+test('release stages one revocation for the current allocation and retains both credential fences', () => {
+  const { slot } = planCommentTransaction(free(), original);
+  const credential_digest = 'sha256:' + 'a'.repeat(64);
+  const revocation_digest = 'sha256:' + 'b'.repeat(64);
+  const releasing = { ...slot, state: 'releasing', credential_digest };
+  const staged = { path: 'sealed-auth.yaml', digest: revocation_digest };
+  const stage = options => {
+    assert.deepEqual(options, { environmentId: slot.environment_id, allocationId: slot.allocation_id, revokeDigest: credential_digest });
+    return staged;
+  };
+  const prepared = stageReleaseCredentialRevocations([releasing], [slot.environment_id], stage);
+  assert.deepEqual(prepared.slots, [{ ...releasing, revocation_digest }]);
+  assert.deepEqual(prepared.revocations, [{ ...staged, environment_id: slot.environment_id,
+    allocation_id: slot.allocation_id }]);
+  assert.equal(stageReleaseCredentialRevocations(prepared.slots, [slot.environment_id],
+    () => assert.fail('retry must preserve the existing staged revocation')).slots, prepared.slots);
+  assert.throws(() => stageReleaseCredentialRevocations([slot], [slot.environment_id], stage), /exact releasing/);
+  assert.throws(() => stageReleaseCredentialRevocations([releasing], [slot.environment_id],
+    () => ({ ...staged, digest: credential_digest })), /fresh placeholder/);
+});
+
+test('release reads retry only bounded fetch transport failures', async () => {
+  const transient = () => new TypeError('fetch failed');
+  const seen = [];
+  const recovered = retryingGithubReader(async endpoint => {
+    seen.push(endpoint);
+    if (seen.length < 3) throw transient();
+    return { endpoint };
+  });
+  assert.deepEqual(await recovered('git/ref/heads/gitops'), { endpoint: 'git/ref/heads/gitops' });
+  assert.equal(seen.length, 3);
+
+  let attempts = 0;
+  await assert.rejects(() => retryingGithubReader(async () => {
+    attempts += 1;
+    throw transient();
+  })('issues/5028'), /fetch failed/);
+  assert.equal(attempts, 3);
+
+  attempts = 0;
+  await assert.rejects(() => retryingGithubReader(async () => {
+    attempts += 1;
+    throw new Error('GitHub read failed: issues/5028 (404)');
+  })('issues/5028'), /\(404\)/);
+  assert.equal(attempts, 1);
+
+  assert.throws(() => retryingGithubReader('not a reader'), /retry policy/);
+  assert.throws(() => retryingGithubReader(async () => {}, { attempts: 0 }), /retry policy/);
+});

@@ -314,8 +314,38 @@ function reportUnresolved(inventory) {
 // pure two-parent composition with no authored regeneration commit, so its
 // catalog can never contain the union tree's new rows. On such a merge commit
 // the committed file must be exactly current for one parent branch that owns
-// it, and the composed tree must still introduce no unresolved reference.
-// Authored single-parent commits keep the original exact-equality rule.
+// it, or — when both parents regenerated their own catalog — carry the composed
+// tree's exact catalog body, and the composed tree must still introduce no
+// unresolved reference. The summary counters are derived from the catalog body,
+// so a textual merge of two generated parents can leave them at a parent's
+// value; they are not part of the catalog identity and are corrected by the
+// next authored regeneration. Authored single-parent commits keep the original
+// exact-equality rule.
+function composedCatalogCurrent(committed, inventory) {
+  let parsed;
+  try {
+    parsed = JSON.parse(committed);
+  } catch {
+    return false;
+  }
+  // A textual merge must leave the generated serialization canonical; any other
+  // byte difference is tampering, not derived-summary drift.
+  if (JSON.stringify(parsed, null, 2) + '\n' !== committed) return false;
+  // The lagging derived summary must still be well formed and must not claim
+  // unresolved references; only its counters may differ from a fresh run.
+  const summary = parsed.summary;
+  if (!summary || typeof summary !== 'object' ||
+      !['crates', 'entries', 'references', 'unresolved'].every((key) =>
+        Number.isSafeInteger(summary[key]) && summary[key] >= 0) ||
+      summary.unresolved !== 0) return false;
+  const catalogBody = (entry) => {
+    const body = {...entry};
+    delete body.summary;
+    return JSON.stringify(body);
+  };
+  return catalogBody(parsed) === catalogBody(inventory);
+}
+
 function checkInventory() {
   const inventory = collect(ROOT);
   const text = JSON.stringify(inventory, null, 2) + '\n';
@@ -324,7 +354,9 @@ function checkInventory() {
   const parents = committed === text ? [] : headParents();
   let ownerParent = null;
   let unavailableParent = null;
-  if (parents.length >= 2) {
+  const composedCurrent = committed !== text && parents.length >= 2 &&
+    composedCatalogCurrent(committed, inventory);
+  if (parents.length >= 2 && !composedCurrent) {
     for (const parent of parents) {
       const dir = extractCommitTree(parent);
       if (dir === null) {
@@ -341,7 +373,7 @@ function checkInventory() {
       }
     }
   }
-  if (committed !== text && !ownerParent) {
+  if (committed !== text && !ownerParent && !composedCurrent) {
     console.error('[test-runtime-inventory] the committed inventory is stale; run `node ' +
       OUTPUT.replace('docs/engineering/test-runtime-inventory.json',
         'scripts/test-runtime-inventory.mjs') + '`');
@@ -368,16 +400,23 @@ function checkInventory() {
     console.log('[test-runtime-inventory] merge head: the committed inventory is current for ' +
       'owner parent ' + ownerParent + '; the composed tree has ' +
       inventory.summary.unresolved + ' unresolved reference(s)');
+  } else if (composedCurrent) {
+    console.log('[test-runtime-inventory] merge head: the committed catalog body is exactly ' +
+      'current for the composed tree; the derived summary is stale until the next authored ' +
+      'regeneration; the composed tree has ' + inventory.summary.unresolved +
+      ' unresolved reference(s)');
   }
-  if ((committed !== text && !ownerParent) || inventory.summary.unresolved > 0) {
+  if ((committed !== text && !ownerParent && !composedCurrent) ||
+      inventory.summary.unresolved > 0) {
     process.exitCode = 1;
   }
 }
 
 // ── Merge-head contract self-test ───────────────────────────────────────────
 // A tiny git fixture proves the authored, merge-owner-parent, composed-
-// unresolved and tampered-head cases. The checker copy runs from the fixture
-// repository so its ROOT is the fixture, exactly like a real checkout.
+// unresolved, both-parents-regenerated and tampered-head cases. The checker
+// copy runs from the fixture repository so its ROOT is the fixture, exactly
+// like a real checkout.
 
 function fixtureEnv() {
   const env = { ...process.env };
@@ -521,7 +560,7 @@ function selfTest() {
     }
   }
 
-  // 5. A merge head whose catalog matches no parent tree fails closed.
+  // 5. A tampered merge head fails closed.
   {
     const { root, base } = fixtureRepo();
     try {
@@ -545,7 +584,36 @@ function selfTest() {
     }
   }
 
-  console.log('[test-runtime-inventory] merge-head contract self-test: 5 fixtures passed');
+  // 6. A merge head whose parents both regenerated their own catalog passes
+  //    when the textual merge carries the composed tree's exact catalog body
+  //    and only the derived summary counters stay at a parent's value.
+  {
+    const { root } = fixtureRepo();
+    try {
+      // Base rows keep each side's addition in a distinct region so the pure
+      // two-parent composition merges cleanly, exactly like the real sync head.
+      for (const name of ['b', 'd', 'f', 'h']) fixtureWriteCase(root, name);
+      fixtureRun(root);
+      const base = fixtureCommit(root, 'base catalog');
+      fixtureGit(root, ['checkout', '-q', '-b', 'stage-side', base]);
+      fixtureWriteCase(root, 'c');
+      fixtureRun(root);
+      fixtureCommit(root, 'stage inventory');
+      fixtureGit(root, ['checkout', '-q', '-b', 'main-side', base]);
+      fixtureWriteCase(root, 'g');
+      fixtureRun(root);
+      fixtureCommit(root, 'main inventory');
+      fixtureGit(root, ['checkout', '-q', 'stage-side']);
+      fixtureGit(root, ['merge', '-q', '--no-ff', 'main-side', '-m', 'integration']);
+      const run = fixtureRun(root, ['--check']);
+      assert.equal(run.status, 0, 'a composed-tree current catalog must pass: ' + run.output);
+      assert.match(run.output, /composed tree/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  }
+
+  console.log('[test-runtime-inventory] merge-head contract self-test: 6 fixtures passed');
 }
 
 function main() {

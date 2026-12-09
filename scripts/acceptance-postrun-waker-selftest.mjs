@@ -29,7 +29,7 @@ assert.match(yaml,/target_ref: \$\{\{ needs\.select\.outputs\.target_sha \}\}/);
 assert.match(yaml,/types: \[completed\]/);
 assert.match(yaml,/workflow_run:\s*\n(?:[^\n]*\n)*?\s+branches: \[main\]/,
   'subscribe only to main upstream runs, not PR completion events');
-assert.match(yaml,/workflows: \["Acceptance \/ Orchestrator", "CI \/ Run Store Fixture Evidence", "CI \/ Run Store Signed Checkpoint", "CI \/ Run Store Integrity Audit", "E2E \/ Tests", "E2E \/ Full Regression", "Deploy \/ Public Pages", "Deploy \/ Identity Ingest"\]/);
+assert.match(yaml,/workflows: \["Acceptance \/ Orchestrator", "CI \/ Run Store Fixture Evidence", "CI \/ Run Store Signed Checkpoint", "CI \/ Run Store Integrity Audit", "E2E \/ Tests", "E2E \/ Full Regression", "Deploy \/ Public Pages", "Deploy \/ Identity Ingest", "Release \/ Production"\]/);
 assert.ok(selectGuard.includes("github.event.workflow_run.name != 'Deploy / Identity Ingest'"),
   "an ingester event must not be allowed through the existing merged-Main source path");
 assert.match(yaml,/select-staging:\s*\n\s*if: >-[\s\S]*?github\.event\.workflow_run\.name == 'Deploy \/ Identity Ingest'/);
@@ -59,6 +59,7 @@ const sources=[
   ['E2E / Tests','.github/workflows/e2e-tests.yml'],
   ['E2E / Full Regression','.github/workflows/e2e-full-regression.yml'],
   ['Deploy / Public Pages','.github/workflows/deploy-pages.yml'],
+  ['Release / Production','.github/workflows/release-production.yml'],
 ];
 function source(name,route) {
   return {id:123456,run_attempt:2,name,path:route,

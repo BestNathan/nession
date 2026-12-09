@@ -19,6 +19,13 @@ const STAGING_OR_POST = Object.freeze(['staging', 'post-merge']);
 // merge. The reader still authenticates the merge lineage and the original
 // producer, policy, plan and attempt before accepting these locators.
 export const HISTORICAL_QUALITY_PR_SOURCES = Object.freeze([
+  // Original Quality artifact 16095441886 and its independently protected preflight.
+  Object.freeze({
+    repo:'BestNathan/nession', target:'main', prNumber:5098, runId:47897745886, attempt:1,
+    head:'60f274b228c3e1fd65c402c9874c8e9439354e84', base:'ee4b4bb416aaef3569ca58620975ed62af07f37e',
+    policySha:'595b11a1d01cb05e6591fb343f69f490b1bdb536', preflightRun:'47897744591',
+    digest:'e2f1338760bba7be6570a30495dafbab785d4afb4e1009b3ffa29174f487c67e',
+  }),
   // Original version PR attempt plan: GitHub Actions artifact 16037613590.
   Object.freeze({
     repo:'BestNathan/nession', target:'main', prNumber:5078, runId:47770730622, attempt:1,
@@ -237,6 +244,24 @@ export const SOURCE_BINDINGS = Object.freeze([
         manifest: '64a8ac2656a63c4f2f9c16f30a69af79824735bdd0639ab2c22d0ecae29f16ed',
         preflightRun: '47257762102', preflightAttempt: '1',
       },
+    },
+  }),
+  issueBinding({
+    id: 'automatic-quality-activation-5137', family: 'artifact.provenance', provider: 'artifact.provenance',
+    owner: 'scripts/evidence/quality-registry-history.mjs', stages: POST, issues: [5137],
+    codec: 'quality-registry-history', field: 'verified_quality_activation_health',
+    observation: {
+      merge: 'b56d5bc5dacfdc0e35d32f3503d41c5350e3912a', prNumber: 5098,
+      control: 'bcc301e466b98a5b7c91321451e4c9f8bbff21ee', qualityRun: '48033913762',
+      stage: '43f34b18e895525a696317adc7be13c02b0e5d53',
+      policy: {revision: '4b0792178ce3eaed705c7602bd2fb2107711db7a',
+        manifest: 'ff14fc3a9d04f0560e7ed9ea134cfd18950a574ec4e9c350f196fa8b0cb70d8e'},
+      enrollment: {runId: 48017067261, head: 'bac4462dabe3ea18e62ecf7c6b2346096a2f4c79',
+        event: 'workflow_dispatch', operation: 'enroll-automatic',
+        commit: 'f6065ab4cf544f8bc18f3da16f01fd04d72c7e1a', previous: 'b275c8267cc726aa9e11b86db1abf16eb9d72071'},
+      activation: {runId: 48036909665, head: 'b56d5bc5dacfdc0e35d32f3503d41c5350e3912a',
+        event: 'workflow_run', operation: 'activate-automatic',
+        commit: 'b1362c33d9d0b9a4484a5537119fc237eac1ba16', previous: '43f34b18e895525a696317adc7be13c02b0e5d53'},
     },
   }),
   // ---------------------------------------------------------------- PR stage

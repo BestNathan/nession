@@ -191,8 +191,12 @@ jobs:
           path: ~/.cargo/bin/cargo-zigbuild
           key: cargo-zigbuild-0.8-x86_64
       - name: Install cargo-zigbuild
-        if: steps.cache-zigbuild-amd64.outputs.cache-hit != 'true'
-        run: cargo install cargo-zigbuild --locked
+        run: |
+          if ! command -v cargo-zigbuild >/dev/null 2>&1; then
+            cargo install cargo-zigbuild --locked
+          fi
+          command -v cargo-zigbuild
+          cargo-zigbuild --version
 
       - name: cargo zigbuild (release)
         env:
@@ -247,8 +251,12 @@ jobs:
           path: ~/.cargo/bin/cargo-zigbuild
           key: cargo-zigbuild-0.8-aarch64
       - name: Install cargo-zigbuild
-        if: steps.cache-zigbuild-arm64.outputs.cache-hit != 'true'
-        run: cargo install cargo-zigbuild --locked
+        run: |
+          if ! command -v cargo-zigbuild >/dev/null 2>&1; then
+            cargo install cargo-zigbuild --locked
+          fi
+          command -v cargo-zigbuild
+          cargo-zigbuild --version
 
       - name: cargo zigbuild (release)
         env:

@@ -8,7 +8,7 @@ import path from 'node:path';
 
 export function readQualityArtifact(artifact,filename) {
   assert.ok(['quality-impact.json','quality-preflight.json','quality-review.json','quality-planner-qualification.json',
-    'quality-publication.json','quality-bootstrap-publication.json','registry.json'].includes(filename),
+    'quality-publication.json','quality-bootstrap-publication.json','quality-automatic.json','registry.json'].includes(filename),
     'unsupported Quality artifact');
   const zip = execFileSync('gh',['api','repos/BestNathan/nession/actions/artifacts/'+artifact.id+'/zip'],
     {maxBuffer:1024*1024,timeout:30000,stdio:['ignore','pipe','pipe']});
