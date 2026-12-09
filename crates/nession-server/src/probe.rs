@@ -170,23 +170,27 @@ pub async fn run_probe_sweep_with<D: ProbeDialer>(
     report
 }
 
-/// Spawn the periodic probe task. Sweeps every [`PROBE_INTERVAL`]; the first
-/// sweep runs one interval after startup (agents need time to register).
-pub fn spawn_probe_task(registry: Arc<AgentRegistry>) {
-    tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(PROBE_INTERVAL);
-        ticker.tick().await; // consume the immediate first tick
-        loop {
-            ticker.tick().await;
-            let report = run_probe_sweep(&registry).await;
-            tracing::debug!(
-                probed = report.probed,
-                applied = report.applied,
-                stale = report.stale,
-                "address probe sweep complete"
-            );
+/// Sweep every [`PROBE_INTERVAL`] once Agents have had time to register.
+pub async fn run_probe_task(
+    registry: Arc<AgentRegistry>,
+    stop: tokio_util::sync::CancellationToken,
+) {
+    let mut ticker = tokio::time::interval(PROBE_INTERVAL);
+    ticker.tick().await;
+    loop {
+        tokio::select! {
+            biased;
+            _ = stop.cancelled() => break,
+            _ = ticker.tick() => {}
         }
-    });
+        let report = run_probe_sweep(&registry).await;
+        tracing::debug!(
+            probed = report.probed,
+            applied = report.applied,
+            stale = report.stale,
+            "address probe sweep complete"
+        );
+    }
 }
 
 #[cfg(test)]

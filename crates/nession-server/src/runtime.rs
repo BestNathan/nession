@@ -10,13 +10,11 @@
 //! environment overrides are theirs — but does not re-specify the graph.
 
 use anyhow::Context;
-use std::sync::Arc;
 use tracing::{error, info};
 
 use nession_common::config::ServerConfig;
 use nession_common::readiness::Readiness;
 
-use crate::db::Database;
 use crate::server::WebSocketServer;
 
 /// Start the Server runtime and run it until it stops.
@@ -69,22 +67,47 @@ pub async fn run(config: ServerConfig, ready: Readiness) -> anyhow::Result<()> {
     nession_common::paths::ensure_component_dirs()
         .context("failed to create nession component directories")?;
 
-    // Initialize database
-    info!("Initializing database at {}", config.db_path);
-    let database = Database::new(&config.db_path).await?;
-    info!("Database initialized successfully");
-
-    // Create and run WebSocket server
-    info!("Creating WebSocket server");
-    let mut server = WebSocketServer::new(config, Arc::new(database)).await?;
+    let shutdown = shutdown_signal()?;
+    if let Some(handoff) = &config.runtime_handoff {
+        if let Some(ingress) = &handoff.agent_ingress {
+            let ingress = crate::agent_ingress::AgentIngress::new(&config, handoff, ingress)?;
+            return ingress.run(config, ready, shutdown).await;
+        }
+    }
+    let mut server = WebSocketServer::open(config).await?;
 
     info!("Starting WebSocket server");
-    if let Err(e) = server.run(ready).await {
+    if let Err(e) = server.run_until(ready, shutdown).await {
         error!("Server error: {}", e);
         return Err(e);
     }
 
     Ok(())
+}
+
+#[cfg(unix)]
+fn shutdown_signal() -> anyhow::Result<impl std::future::Future<Output = anyhow::Result<()>>> {
+    use tokio::signal::unix::{signal, SignalKind};
+
+    let mut interrupt = signal(SignalKind::interrupt()).context("install Server SIGINT handler")?;
+    let mut terminate =
+        signal(SignalKind::terminate()).context("install Server SIGTERM handler")?;
+    Ok(async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+        }
+        Ok(())
+    })
+}
+
+#[cfg(not(unix))]
+fn shutdown_signal() -> anyhow::Result<impl std::future::Future<Output = anyhow::Result<()>>> {
+    Ok(async {
+        tokio::signal::ctrl_c()
+            .await
+            .context("wait for Server shutdown")
+    })
 }
 
 /// Attach a bounded startup-capture outcome to a pre-logging failure.

@@ -242,6 +242,32 @@ pub struct ServerConfig {
     /// standalone-only and are ignored by an embedding host.
     #[serde(default)]
     pub mcp: McpConfig,
+    /// Explicit cooperative handoff mode for a private, shared build root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_handoff: Option<RuntimeHandoffConfig>,
+}
+
+/// Cooperative runtime ownership configuration supplied for one instance.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeHandoffConfig {
+    /// UUID unique to this deployed instance.
+    pub instance: String,
+    /// Permit first use of an unclaimed root.
+    #[serde(default)]
+    pub bootstrap: bool,
+    /// Stable Agent ingress, separate from the runtime's local readiness listener.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_ingress: Option<AgentIngressConfig>,
+}
+
+/// Deployment-pinned addresses for a pair of cooperating Server instances.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentIngressConfig {
+    pub listen: std::net::SocketAddr,
+    pub peer_instance: String,
+    pub peer_backend: std::net::SocketAddr,
 }
 
 /// The `[mcp]` section (`#565`).
@@ -361,6 +387,9 @@ impl McpConfig {
     }
 }
 
+/// HTTP readiness on the Server's Rust API listener.
+pub const SERVER_READINESS_PATH: &str = "/api/ready";
+
 impl ServerConfig {
     /// Apply the runtime environment overrides owned by the deployment
     /// pipeline (#2487 SC-08).
@@ -427,6 +456,9 @@ impl ServerConfig {
         self.validate_exposure()?;
         validate_origin_allowlist(&self.allowed_origins, "allowed_origins")?;
         self.mcp.validate_for_host(&self.auth_token, "auth_token")?;
+        if self.mcp.enabled && self.mcp.path.trim_end_matches('/') == SERVER_READINESS_PATH {
+            anyhow::bail!("[mcp] path is reserved for Server readiness: {SERVER_READINESS_PATH}");
+        }
         Ok(())
     }
 
@@ -563,6 +595,7 @@ impl Default for ServerConfig {
             terminal_web_font_size: default_terminal_web_font_size(),
             logging: LoggingConfig::default(),
             mcp: McpConfig::default(),
+            runtime_handoff: None,
         }
     }
 }
@@ -658,6 +691,20 @@ mod tests {
             "tls_cert_path = \"\"\ntls_key_path = \"\"\n{body}"
         ))
         .expect("parse server config")
+    }
+
+    #[test]
+    fn embedded_server_mcp_cannot_claim_the_readiness_route() {
+        for path in [
+            SERVER_READINESS_PATH.to_string(),
+            format!("{SERVER_READINESS_PATH}/"),
+        ] {
+            let config = parse_server(&format!(
+                "listen_address = \"127.0.0.1:0\"\nauth_token = \"test-token\"\n[mcp]\nenabled = true\npath = {path:?}\n"
+            ));
+            let error = config.validate().unwrap_err();
+            assert!(error.to_string().contains("reserved for Server readiness"));
+        }
     }
 
     #[test]

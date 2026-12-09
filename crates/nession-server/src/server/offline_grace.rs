@@ -17,6 +17,7 @@
 //! to the episode it was scheduled for.
 
 use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 use tracing::info;
 
 use crate::env::EnvService;
@@ -38,8 +39,13 @@ pub async fn schedule_expired_offline_cleanup(
     web_client_registry: Arc<WebClientRegistry>,
     agent_id: String,
     offline_generation: u64,
+    stop: CancellationToken,
 ) {
-    tokio::time::sleep(OFFLINE_GRACE).await;
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => return,
+        _ = tokio::time::sleep(OFFLINE_GRACE) => {}
+    }
     clean_up_expired_offline_agent(
         &agent_registry,
         &session_registry,

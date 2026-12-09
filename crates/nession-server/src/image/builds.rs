@@ -254,6 +254,10 @@ pub struct BuildCleanupReport {
     pub deferred_active: u64,
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("another Server process owns the image build directory {0}")]
+pub(crate) struct BuildRootBusy(PathBuf);
+
 /// The build directory root and its exclusive owner lock.
 pub struct BuildStore {
     root: PathBuf,
@@ -319,12 +323,7 @@ impl BuildStore {
             .with_context(|| format!("failed to open {}", lock_path.display()))?;
         match owner_lock.try_lock() {
             Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => {
-                anyhow::bail!(
-                    "another Server process owns the image build directory {}",
-                    root.display()
-                );
-            }
+            Err(std::fs::TryLockError::WouldBlock) => return Err(BuildRootBusy(root).into()),
             Err(std::fs::TryLockError::Error(error)) => {
                 return Err(error).with_context(|| {
                     format!("failed to lock image build directory {}", root.display())
