@@ -16,6 +16,7 @@ import { planStage, validateAcceptancePlan, canonicalAcceptanceStage } from './a
 import {verifyQualityLifecycleClosure} from './acceptance-quality-lifecycle.mjs';
 import {collectPrRequiredQualityAsync, validPrRequiredQualityReceipt}
   from './acceptance-pr-web-quality-receipt.mjs';
+import { parseReleaseLink, readIssueReleaseMerge, readProductionRelease } from './evidence/production-release.mjs';
 import { parseCommand } from './github-comment-command.mjs';
 import {collectToolchain4241} from './acceptance-toolchain-4241-evidence.mjs';
 import {invalidatedConvergenceWriter4059Row,collectConvergenceWriter4059,
@@ -583,7 +584,12 @@ function repoParts(repository) {
   return { owner: match[1], name: match[2], prefix: '/repos/' + repository };
 }
 
-async function relatedPulls(repository, issueNumber, token, includePr = null, request = githubRequest) {
+function releaseIssueLink(pr, issueNumber) {
+  const link = parseReleaseLink(pr?.title);
+  return link?.issues.includes(issueNumber) ? link.tag : null;
+}
+
+async function relatedPulls(repository, issueNumber, token, includePr = null, request = githubRequest, includeReleases = false) {
   const { owner, name, prefix } = repoParts(repository);
   const query = encodeURIComponent('repo:' + repository + ' is:pr ' + issueNumber);
   const found = await request('/search/issues?q=' + query + '&per_page=100', { token });
@@ -606,7 +612,8 @@ async function relatedPulls(repository, issueNumber, token, includePr = null, re
     // #4160: only explicit implementing/closing PRs may participate in Issue
     // completion. A `Refs #N` catalog/fixture PR is evidence, not an
     // implementation relation; it must not block closure by target branch.
-    if (explicitlyImplementsIssue(pr, issueNumber, owner, name)) {
+    if (explicitlyImplementsIssue(pr, issueNumber, owner, name) ||
+        (includeReleases && releaseIssueLink(pr, issueNumber))) {
       prs.push(pr);
     }
   }
@@ -691,6 +698,22 @@ export async function verifyManualPostMergeTarget(repository, targetSha, prs,
   }
   if (!associated) throw Error('historical main target does not include Issue implementation');
   return targetSha; // Only the existing read-only Agent/Case projector may Pass.
+}
+
+// Reviewed release PRs explicitly link Issues. Authenticate the actual merge
+// and its second parent before reading settled exact-source publication.
+export async function verifyIssueReleaseTarget(repository, issueNumber, pr, token,
+  request = githubRequest) {
+  const tag = releaseIssueLink(pr, issueNumber);
+  const sha = pr?.merge_commit_sha;
+  if (!tag || !SHA.test(String(sha || '')) || !pr.merged_at ||
+      pr.base?.ref !== 'main' || pr.base?.repo?.full_name !== repository ||
+      pr.head?.repo?.full_name !== repository || !SHA.test(String(pr.head?.sha || ''))) return null;
+  const get = path => request(path, {token});
+  const merge = await readIssueReleaseMerge({repository, sha, get});
+  if (merge?.pr_number !== pr.number || merge.tag !== tag ||
+      !merge.issues.includes(issueNumber)) return null;
+  return readProductionRelease({repository, sha, tag, get});
 }
 
 export function hasUnrecoveredHumanReopen(events, comments) {
@@ -1283,12 +1306,26 @@ async function handleManual(event, repository, actor, token, request = githubReq
       agent_runs:[{stage:'post-merge',target_ref:proof.target_sha}],
       diagnostics:[],note:'only deterministic projector may update SCs'};
   }
-  const prs = await relatedPulls(repository, command.issueNumber, token, null, request);
+  const prs = await relatedPulls(repository, command.issueNumber, token, null, request, true);
   const sourcePrs = await verifiedManualSourcePulls(repository, command.issueNumber,
     prs, token, request);
-  const verifiedMainSha = command.targetMainSha
+  const releases = prs.filter(pr => pr.merged_at && pr.base?.ref === 'main' &&
+    releaseIssueLink(pr, command.issueNumber))
+    .sort((a,b) => String(b.merged_at).localeCompare(String(a.merged_at)) || b.number-a.number);
+  const releasePr = command.targetMainSha
+    ? releases.find(pr => pr.merge_commit_sha === command.targetMainSha)
+    : releases[0];
+  const release = releasePr
+    ? await verifyIssueReleaseTarget(repository, command.issueNumber, releasePr, token, request)
+    : null;
+  if ((releasePr && !release) || (command.targetMainSha && releases.length && !releasePr)) {
+    return {action:'pending',reason:'requested Issue release has no verified exact publication',
+      agent_runs:[]};
+  }
+  const verifiedMainSha = release?.source_sha ?? (command.targetMainSha
     ? await verifyManualPostMergeTarget(repository, command.targetMainSha, sourcePrs,
-      token, request) : null;
+      token, request) : null);
+  const evaluationSources = release ? [...sourcePrs, releasePr] : sourcePrs;
   // Do not trust caller-supplied SHA by itself. verifiedManualSourcePulls
   // already checks GitHub's exact commit→PR association and repository
   // identity; require a completed implementation merge as well.
@@ -1319,7 +1356,7 @@ async function handleManual(event, repository, actor, token, request = githubReq
   const diagnostics = [];
   if (!sourcePrs.length && prs.length)
     diagnostics.push('reference-only or unverified PR: no source-aligned implementation');
-  const directlySelected = selectManualAgentRuns(issue, sourcePrs,
+  const directlySelected = selectManualAgentRuns(issue, evaluationSources,
     { verifiedMainSha, verifiedPrSha, verifiedPrAnchors, diagnostics });
   // A historical model Pass from a FAILED exact-HEAD Quality run must not
   // permanently lock the same merged implementing PR after a green repair.
@@ -1337,7 +1374,7 @@ async function handleManual(event, repository, actor, token, request = githubReq
   const verifiedStagingSha = directlySelected.some(run => run.stage === 'staging')
     ? null : await verifiedStagingTargetForMainPR(repository, sourcePrs, token, request);
   const runs = verifiedStagingSha
-    ? selectManualAgentRuns(issue, sourcePrs,
+    ? selectManualAgentRuns(issue, evaluationSources,
       { verifiedStagingSha, verifiedMainSha, verifiedPrSha, verifiedPrAnchors, diagnostics })
     : directlySelected;
   const finalRuns = replacement
@@ -2043,6 +2080,14 @@ async function selfTest() {
   const stagedBody = body.replace('when: pr\n',
     'when: merged\n    branch: staging\n').replace('| Pass |', '| Pending |');
   const mainPr = { ...pr, base: { ref: 'main' } };
+  const releasePr = {title:'chore(release): bump version to 1.4.3 (#5095, #5096)',
+    body:'Refs #5095, #5096'};
+  assert.equal(releaseIssueLink(releasePr,5095),'v1.4.3');
+  assert.equal(releaseIssueLink(releasePr,5096),'v1.4.3');
+  assert.equal(releaseIssueLink({...releasePr,
+    title:'chore: related items (#5095, #5096)'},5096),null);
+  assert.equal(releaseIssueLink({...releasePr,
+    title:'chore(release): bump version to 1.4.3 (see #5096)'},5096),null);
   const stagingSha = 'b'.repeat(40);
   assert.deepEqual(selectManualAgentRuns({ ...issue, body: stagedBody }, [mainPr]), [],
     'main-only PR cannot authorize staging without GitHub ancestry');

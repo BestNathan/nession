@@ -15,7 +15,7 @@ on:
     # release-qualification SCs Pending with no later re-evaluation. A second
     # trigger cannot authorize Pass by itself; the evaluator re-reads the
     # completed Full evidence under the same trusted rules.
-    workflows: ["Acceptance / Orchestrator", "CI / Run Store Fixture Evidence", "CI / Run Store Signed Checkpoint", "CI / Run Store Integrity Audit", "E2E / Tests", "E2E / Full Regression", "Deploy / Public Pages", "Deploy / Identity Ingest"]
+    workflows: ["Acceptance / Orchestrator", "CI / Run Store Fixture Evidence", "CI / Run Store Signed Checkpoint", "CI / Run Store Integrity Audit", "E2E / Tests", "E2E / Full Regression", "Deploy / Public Pages", "Deploy / Identity Ingest", "Release / Production"]
     # Only successful main-push sources can authorize post-merge verification.
     # Filtering the event here prevents thousands of PR completion no-op runs,
     # rather than creating a downstream run solely to skip its select job.
@@ -94,7 +94,9 @@ jobs:
                 .name == ("Full Regression main@" + $sha)) and
                .path == ".github/workflows/e2e-full-regression.yml") or
               (.name == "Deploy / Public Pages" and
-               .path == ".github/workflows/deploy-pages.yml")
+               .path == ".github/workflows/deploy-pages.yml") or
+              (.name == "Release / Production" and
+               .path == ".github/workflows/release-production.yml")
             ) and
             .event == "push" and .head_branch == "main" and
             .head_sha == $sha and .status == "completed" and
@@ -138,10 +140,17 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TARGET_SHA: ${{ steps.verify.outputs.target_sha }}
+          SOURCE_WORKFLOW: ${{ github.event.workflow_run.name }}
         shell: bash
         run: |
           set -euo pipefail
           issue_numbers="$(node scripts/requirement-acceptance.mjs discover-ref "$TARGET_SHA")"
+          if [[ "$SOURCE_WORKFLOW" == 'Release / Production' ]]; then
+            # Re-running the waker is not a new evidence version. A newly
+            # completed producer attempt arrives as a distinct workflow event.
+            [[ "$GITHUB_RUN_ATTEMPT" == 1 ]] || exit 0
+            issue_numbers="$(node scripts/select-merged-agents.mjs release-issues "$TARGET_SHA" "$RUNNER_TEMP/source.json" "$issue_numbers")"
+          fi
           echo "issue_numbers=$issue_numbers" >> "$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/postrun-contracts"
           jq -r '.[]' <<< "$issue_numbers" | while read -r number; do
