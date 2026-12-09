@@ -93,9 +93,15 @@ case "${1:-}" in
     # Git is also required to materialize the exact source and its history.
     # The builder has an empty context and sees no candidate files.
     context="$(mktemp -d "$RUNNER_TEMP/quality-image.XXXXXX")"
-    trap 'rmdir "$context"' EXIT
-    docker build --quiet --iidfile "$image_file" --build-arg "PACKAGES=$packages" \
-      --build-arg "TMUX_WORKLOAD=$tmux_workload" -f - "$context" <<'DOCKERFILE'
+    job="$(mktemp -d "$RUNNER_TEMP/quality-prepare.XXXXXX")"
+    log="$job/build.log"
+    trap 'rm -rf "$context" "$job"' EXIT
+    # Publish an image ID only after a successful build. A failed preparation
+    # must never leave a stale receipt that a later step could execute.
+    rm -f "$image_file"
+    result=0
+    docker build --iidfile "$job/image-id" --build-arg "PACKAGES=$packages" \
+      --build-arg "TMUX_WORKLOAD=$tmux_workload" -f - "$context" >"$log" 2>&1 <<'DOCKERFILE' || result=$?
 FROM ubuntu:24.04@sha256:168a88cc61bdd95c8f871e3903d4e0a525e340c2b28a70dadd6d1503ecc7c391
 ARG PACKAGES
 ARG TMUX_WORKLOAD
@@ -105,6 +111,19 @@ RUN if [ "$TMUX_WORKLOAD" = true ]; then usermod --home /work/home --shell /bin/
 # Seed anonymous workload volumes with the unprivileged user's ownership.
 RUN install -d -o 65534 -g 65534 -m 0700 /work && install -o 65534 -g 65534 -m 0600 /dev/null /work/.volume-owner
 DOCKERFILE
+    if ((result != 0)); then
+      # Docker's quiet output drops the apt diagnostic. Keep the build log
+      # private and emit a fixed byte-bounded final excerpt with Actions
+      # command parsing disabled; the original build status stays authoritative.
+      marker="$(openssl rand -hex 24)"
+      printf '::stop-commands::%s\n' "$marker"
+      tail -c 65536 "$log"
+      printf '\n::%s::\n' "$marker"
+      exit "$result"
+    fi
+    image="$(cat "$job/image-id")"
+    [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
+    printf '%s\n' "$image" > "$image_file"
     ;;
   execute)
     execute_light_gate "$GITHUB_WORKSPACE/source" "${EXACT_HEAD:?}" "${2:?Gate ID required}"

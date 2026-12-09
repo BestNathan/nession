@@ -119,6 +119,57 @@ test('ordinary and protected standalone light Gates use the same private executi
   }
 });
 
+test('the isolated image preparer preserves bounded package diagnostics and publishes only a successful receipt',t => {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'quality-prepare-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const bin=path.join(dir,'bin');
+  fs.mkdirSync(bin);
+  const image=path.join(dir,'quality-lightweight-image');
+  const script=path.join(root,'scripts/ci/quality-lightweight.sh');
+  const docker=lines=>{
+    fs.writeFileSync(path.join(bin,'docker'),[
+      '#!/bin/sh',
+      'printf "%s\\n" "$@" > "$RUNNER_TEMP/docker-arguments"',
+      'cat >/dev/null',
+      'iid=',
+      'while [ $# -gt 0 ]; do',
+      '  if [ "$1" = --iidfile ]; then iid=$2; shift 2; continue; fi',
+      '  shift',
+      'done',
+      ...lines,
+      '',
+    ].join('\n'),{mode:0o755});
+  };
+  const run=()=>execFileSync('bash',[script,'prepare'],{cwd:dir,encoding:'utf8',
+    env:{...process.env,PATH:bin+':'+process.env.PATH,RUNNER_TEMP:dir,REQUIRED_CAPABILITIES:'bash node'},
+    stdio:['ignore','pipe','pipe']});
+  const id='sha256:'+'a'.repeat(64);
+  docker(['printf "sha256:%s\\n" "'+'a'.repeat(64)+'" > "$iid"']);
+  assert.equal(run(),'');
+  assert.equal(fs.readFileSync(image,'utf8'),id+'\n');
+  const args=fs.readFileSync(path.join(dir,'docker-arguments'),'utf8');
+  assert.ok(args.includes('PACKAGES=git ca-certificates diffutils findutils grep sed gawk tar gzip\n'));
+  assert.ok(!args.includes('--quiet'));
+  docker([
+    'i=0',
+    'while [ "$i" -lt 2000 ]; do printf "step %s downloading and unpacking\\n" "$i"; i=$((i+1)); done',
+    "printf 'E: Failed to fetch http://archive.ubuntu.com/ubuntu/pool/main/g/git/git_2.43.0-1ubuntu7_amd64.deb  502  Bad Gateway\\n'",
+    "printf '::error::package output must stay data\\n'",
+    'exit 100',
+  ]);
+  let failure;
+  assert.throws(()=>run(),error=>{failure=error;return true;});
+  assert.equal(failure.status,100);
+  assert.match(failure.stdout,/E: Failed to fetch http:\/\/archive\.ubuntu\.com\/[^\n]*502  Bad Gateway/);
+  assert.match(failure.stdout,/::stop-commands::([0-9a-f]{48})\n[\s\S]*\n::\1::/);
+  const marker=failure.stdout.match(/::stop-commands::([0-9a-f]{48})/)[1];
+  const hostile=failure.stdout.indexOf('::error::');
+  assert.ok(hostile>failure.stdout.indexOf('::stop-commands::'+marker));
+  assert.ok(hostile<failure.stdout.indexOf('::'+marker+'::'));
+  assert.ok(failure.stdout.length<70000);
+  assert.ok(!fs.existsSync(image));
+});
+
 test('the atomic candidate inventory includes every live CI suite and direct invocation',() => {
   const ids=new Set(qualityProfiles.flatMap(name=>readSuite(root,name)));
   for (const id of ['instruction-contract','workflow-conventions','web-test-unit',
