@@ -1,0 +1,392 @@
+// Plans and stages one transaction inside the existing GitOps writer checkout.
+// Only gitops-commit.sh may commit or push it.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { constants, lstatSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { requiredRolesForEnvironment } from './deployment-identity-policy.mjs';
+import { ISSUE_ALLOCATION_ID, compareRequests, planClosedIssueReleases, transitionPool, validatePool, validRequest } from './issue-environment-lifecycle.mjs';
+import { ISSUE_ENVIRONMENT_REPO, readIssueLifecycleEpoch, readNativeIssue } from './issue-environment-command.mjs';
+import { stageIssueSlotCredential } from './issue-environment-credential.mjs';
+import { readTrustedIssueDeployments } from './issue-environment-proof.mjs';
+import { verifyIssueEnvironmentSource } from './issue-environment-source.mjs';
+import { githubFetcher } from './lib/agent/github-read.mjs';
+
+import { ISSUE_POOL_PATH } from './issue-environment-contract.mjs';
+import { requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
+import { CLEANUP_FENCE, verifyIssueCleanupEgress } from './issue-environment-cleanup-observe.mjs';
+
+export function assertIssueEnvironmentPool(value) {
+  if (value?.schema_version !== 1 || !Array.isArray(value.slots) || !value.slots.length)
+    throw new Error('explicit enabled GitOps slot inventory required');
+  for (const slot of value.slots) {
+    requireIssueEnvironmentTopology(slot?.environment_id);
+    requiredRolesForEnvironment(slot.environment_id);
+    if (slot.state !== 'free' && !/^sha256:[a-f0-9]{64}$/.test(slot.credential_digest ?? ''))
+      throw new Error('owned Issue slot requires its allocation-specific credential');
+  }
+  validatePool(value.slots);
+  if (value.last_requests !== undefined) {
+    if (!value.last_requests || typeof value.last_requests !== 'object' || Array.isArray(value.last_requests))
+      throw new Error('invalid Issue request watermarks');
+    for (const [number, request] of Object.entries(value.last_requests)) {
+      if (!/^[1-9][0-9]{0,15}$/.test(number) || !validRequest(request) ||
+          !ISSUE_ALLOCATION_ID.test(request.allocation_id ?? '')) throw new Error('invalid Issue request watermark');
+    }
+  }
+}
+
+export function planCommentTransaction(slots, { plan, issue, issue_epoch }, execution = {}) {
+  const status = () => transitionPool(slots, { action: 'status', issue });
+  const acquire = () => transitionPool(slots, { action: 'acquire', issue, issue_epoch });
+  const owned = slots.find(slot => slot.owner_issue === issue.number);
+  if (owned?.state === 'allocated' && (owned.issue_epoch ?? null) !== (issue_epoch ?? null) &&
+      plan.action !== 'status') {
+    if (execution.snapshot) throw new Error('deployment belongs to a previous Issue lifecycle');
+    if (plan.action === 'release' && plan.allocation_id !== owned.allocation_id) {
+      throw new Error('stale allocation or wrong Issue');
+    }
+    return transitionPool(slots, { action: 'begin-release', issue, allocation_id: owned.allocation_id });
+  }
+  if (execution.snapshot) {
+    if (plan.action !== 'deploy') throw new Error('snapshot only allowed for an exact deploy command');
+    return transitionPool(slots, {
+      action: 'apply-deploy', issue, allocation_id: execution.allocation_id, source_sha: plan.target_sha,
+      request: { id: plan.request_id, created_at: plan.created_at }, snapshot: execution.snapshot,
+    });
+  }
+  switch (plan.action) {
+    case 'status':
+      return status();
+    case 'release':
+      return transitionPool(slots, { action: 'begin-release', issue, allocation_id: plan.allocation_id });
+    case 'acquire':
+      return acquire();
+    case 'deploy': {
+      const allocation = acquire();
+      if (!allocation.slot || allocation.slot.state !== 'allocated') return allocation;
+      return transitionPool(allocation.slots, {
+        action: 'request-deploy', issue, allocation_id: allocation.slot.allocation_id, source_sha: plan.target_sha,
+        request: { id: plan.request_id, created_at: plan.created_at },
+      });
+    }
+    default:
+      throw new Error('invalid Issue environment command');
+  }
+}
+
+// A watermark survives freeing a slot so an authentic old comment cannot
+// allocate again. Active replays still have to match their original fence.
+export function planBoundCommentTransaction(pool, input, execution = {}) {
+  const { plan, issue } = input;
+  if (execution.snapshot || plan.action === 'status') {
+    return { ...planCommentTransaction(pool.slots, input, execution), last_requests: pool.last_requests };
+  }
+  const request = { id: plan.request_id, created_at: plan.created_at };
+  if (!validRequest(request)) throw new Error('authenticated Issue comment identity required');
+  const previous = pool.last_requests?.[issue.number];
+  if (previous) {
+    const order = compareRequests(request, previous);
+    if (order < 0 || (order === 0 && !pool.slots.some(slot =>
+      slot.owner_issue === issue.number && slot.allocation_id === previous.allocation_id))) {
+      throw new Error('stale Issue environment command');
+    }
+  }
+  const result = planCommentTransaction(pool.slots, input);
+  if (!result.slot || (previous && compareRequests(request, previous) === 0))
+    return { ...result, last_requests: pool.last_requests };
+  return {
+    ...result, last_requests: { ...pool.last_requests, [issue.number]: {
+      ...request, allocation_id: result.slot.allocation_id,
+    } },
+  };
+}
+
+export async function planReconcileTransaction(slots, readIssue = readNativeIssue, readEpoch = async () => null) {
+  const candidates = await planClosedIssueReleases(slots, readIssue, readEpoch);
+  let next = slots;
+  for (const candidate of candidates) {
+    const issue = await readIssue(candidate.owner_issue);
+    if (issue?.number !== candidate.owner_issue) throw new Error('Issue changed during release verification');
+    const current = next.find(slot => slot.allocation_id === candidate.allocation_id);
+    const epochChanged = (await readEpoch(issue.number) ?? null) !== (current?.issue_epoch ?? null);
+    if (issue.state === 'open' && current?.state !== 'releasing' && !epochChanged) continue;
+    next = transitionPool(next, {
+      action: 'begin-release', issue, allocation_id: candidate.allocation_id, closed_issue_only: !epochChanged,
+    }).slots;
+  }
+  return { slots: next, result: candidates.length ? 'RELEASE_RECONCILED' : 'NO_RELEASES', slot: null };
+}
+
+export async function planQuiescence(slots, readDeployments) {
+  const targets = [];
+  for (const slot of slots) {
+    if (slot.state !== 'releasing') continue;
+    // Authenticate retained proof before cleanup. A failed or interrupted
+    // deployment can have no successful receipt and still needs teardown.
+    if (slot.desired) await readDeployments(slot);
+    targets.push(slot.environment_id);
+  }
+  return targets;
+}
+
+// Stage fresh placeholders in the same transaction as desired quiescence.
+// The observer must still prove revocation on the deployed Secret.
+export function stageReleaseCredentialRevocations(slots, environments, stage) {
+  const revocations = [];
+  let next = slots;
+  for (const environment_id of environments) {
+    const slot = next.find(candidate => candidate.environment_id === environment_id);
+    if (slot?.state !== 'releasing' || !/^sha256:[a-f0-9]{64}$/.test(slot.credential_digest ?? ''))
+      throw new Error('credential revocation requires the exact releasing allocation');
+    if (slot.revocation_digest) continue;
+    const { allocation_id, credential_digest } = slot;
+    const replacement = stage({ environmentId: environment_id, allocationId: allocation_id, revokeDigest: credential_digest });
+    if (!/^sha256:[a-f0-9]{64}$/.test(replacement.digest ?? '') || replacement.digest === credential_digest)
+      throw new Error('credential revocation requires a fresh placeholder');
+    next = next.map(candidate => candidate === slot ? { ...slot, revocation_digest: replacement.digest } : candidate);
+    revocations.push({ ...replacement, environment_id, allocation_id });
+  }
+  return { slots: next, revocations };
+}
+
+function readSnapshot(directory) {
+  const source = JSON.parse(readFileSync(join(directory, 'build-source.json'), 'utf8'));
+  return {
+    artifact_id: source.artifact_id, artifact_digest: source.artifact_digest,
+    manifest: JSON.parse(readFileSync(join(directory, 'nession-build-provenance.json'), 'utf8')),
+  };
+}
+
+async function readRetainedIssueDeployments(slot, get) {
+  if (!slot.desired) return [];
+  const retained = [];
+  for (const source of slot.applied_sources ?? [slot.desired.source_sha]) {
+    const matches = await readTrustedIssueDeployments({
+      repository: ISSUE_ENVIRONMENT_REPO, headSha: source, issueNumber: slot.owner_issue, get,
+    });
+    for (const { ownership, observation } of matches) {
+      if (ownership.allocation_id === slot.allocation_id) retained.push({
+        execution_id: observation.execution_id, source_sha: observation.source_sha, gitops_revision: observation.gitops_revision,
+      });
+    }
+  }
+  return retained;
+}
+
+function releaseJobPath(resource, environmentId) {
+  const topology = requireIssueEnvironmentTopology(environmentId);
+  if (!['cleanup', 'credential'].includes(resource)) throw new Error('invalid Issue release resource');
+  return dirname(topology.overlay_path) + '/issue-environment-' + resource + '.json';
+}
+
+function verifyStagedReleaseJob(file, slot) {
+  if (!lstatSync(file).isFile()) throw new Error('expected a regular Issue release manifest');
+  const job = JSON.parse(readFileSync(file, 'utf8'));
+  if (job.kind !== 'Job' || job.metadata?.annotations?.['nession.dev/allocation-id'] !== slot.allocation_id ||
+      job.metadata.annotations['nession.dev/release-revision'] !== slot.release.revision ||
+      job.metadata.annotations['argocd.argoproj.io/sync-options'] !== 'Prune=false' ||
+      job.metadata.annotations['argocd.argoproj.io/compare-options'] !== 'IgnoreExtraneous') {
+    throw new Error('cannot replace or archive an unrelated or prunable Issue release Job');
+  }
+}
+
+function archiveReleaseJob(checkout, resource, slot) {
+  const path = releaseJobPath(resource, slot.environment_id);
+  const file = join(checkout, path);
+  verifyStagedReleaseJob(file, slot);
+  unlinkSync(file);
+  return path;
+}
+
+async function advanceNativeRelease(checkout, pool, operatorProof) {
+  const { planIssueEnvironmentReleaseStep } = await import('./issue-environment-release.mjs');
+  const { readIssueEnvironmentReleaseObservations } = await import('./issue-environment-release-observe.mjs');
+  const credentials = await import('./issue-environment-credential-proof.mjs');
+  const get = githubFetcher(process.env.GH_TOKEN || process.env.GITHUB_TOKEN);
+  const gitopsRevision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: checkout, encoding: 'utf8' }).trim();
+  let environmentId;
+  let readPlatformScope;
+  let platformProof;
+  if (operatorProof) {
+    const platform = await import('./issue-environment-platform-receipt.mjs');
+    const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
+    environmentId = platform.selectIssueEnvironmentPlatformReceiptEnvironment(event);
+    readPlatformScope = async expected => {
+      platformProof ??= await platform.authenticateIssueEnvironmentPlatformReceipt({ event, expected, get });
+      return platformProof;
+    };
+  }
+  const result = await planIssueEnvironmentReleaseStep({ pool, gitopsRevision, environmentId,
+    attemptId: Number(process.env.GITHUB_RUN_ID) }, {
+    observe: expected => readIssueEnvironmentReleaseObservations(expected, { readPlatformScope }),
+    readIssue: readNativeIssue,
+    readRetention: slot => readRetainedIssueDeployments(slot, get),
+    credentialProof: {
+      jobName: credentials.issueEnvironmentCredentialProofJobName,
+      renderJob: credentials.renderIssueEnvironmentCredentialProofJob,
+      verify: credentials.verifyIssueEnvironmentCredentialProof,
+      transitionId: credentials.issueEnvironmentCredentialTransitionId,
+    },
+  });
+  if ((result.job || result.receipt) && !platformProof) {
+    throw new Error('Issue release mutation requires the authenticated operator receipt');
+  }
+  if (result.job || result.receipt) {
+    result.platformProof = { observed_at: platformProof.scope.observed_at, dispatched_at: platformProof.source.dispatched_at };
+  }
+  if (result.job) {
+    const path = releaseJobPath(result.resource, result.slot.environment_id);
+    const file = join(checkout, path);
+    const job = result.job;
+    if (lstatSync(file, { throwIfNoEntry: false })) verifyStagedReleaseJob(file, result.slot);
+    job.metadata.annotations['argocd.argoproj.io/sync-options'] = 'Prune=false';
+    job.metadata.annotations['argocd.argoproj.io/compare-options'] = 'IgnoreExtraneous';
+    const flags = constants.O_WRONLY | constants.O_TRUNC | constants.O_CREAT | constants.O_NOFOLLOW;
+    writeFileSync(file, JSON.stringify(job, null, 2) + '\n', { flag: flags });
+    result.addedReleaseResource = path;
+  }
+  if (result.receipt) {
+    const current = pool.slots.find(slot => slot.allocation_id === result.receipt.allocation_id);
+    const path = 'environments/issue-environment-releases/' + current.allocation_id + '.json';
+    const directory = join(checkout, dirname(path));
+    mkdirSync(directory, { recursive: true });
+    if (!lstatSync(directory).isDirectory()) throw new Error('expected a regular Issue release archive directory');
+    writeFileSync(join(checkout, path), JSON.stringify(result.receipt, null, 2) + '\n', { flag: 'wx' });
+    result.retainedReleaseReceipt = path;
+    result.removedReleaseResources = ['cleanup', 'credential'].map(resource => archiveReleaseJob(checkout, resource, current));
+  }
+  return result;
+}
+
+async function verifyRenderedRelease(checkout, pool, transaction) {
+  const { slot, added_release_resource: path } = transaction;
+  const topology = requireIssueEnvironmentTopology(slot.environment_id);
+  const cleanupPath = releaseJobPath('cleanup', slot.environment_id);
+  const credentialPath = releaseJobPath('credential', slot.environment_id);
+  if (![cleanupPath, credentialPath].includes(path) || slot.state !== 'releasing') {
+    throw new Error('render requires an exact staged Issue release Job');
+  }
+  const staged = JSON.parse(readFileSync(join(checkout, path), 'utf8'));
+  const documents = JSON.parse(readFileSync(0, 'utf8'));
+  const namespace = topology.namespace;
+  const name = staged.metadata.name + topology.name_suffix;
+  const matches = documents.filter(item => item?.kind === 'Job' && item.metadata?.name === name && item.metadata.namespace === namespace);
+  assert.equal(matches.length, 1, 'require exactly one isolated release Job in the Kustomize overlay');
+  const [job] = matches;
+  const expectedSpec = structuredClone(staged.spec);
+  expectedSpec.template.spec.serviceAccountName += topology.name_suffix;
+  assert.deepEqual(job.spec.template.spec, expectedSpec.template.spec, 'Kustomize altered the isolated release Job Pod spec');
+  for (const key of Object.values(CLEANUP_FENCE)) {
+    assert.equal(job.metadata.annotations?.[key], staged.metadata.annotations[key]);
+    assert.equal(job.spec.template.metadata.annotations?.[key], staged.spec.template.metadata.annotations[key]);
+  }
+  for (const field of ['activeDeadlineSeconds', 'backoffLimit', 'completions', 'parallelism']) {
+    assert.equal(job.spec[field], expectedSpec[field], 'Kustomize altered the release Job execution limit');
+  }
+  for (const key of ['argocd.argoproj.io/sync-options', 'argocd.argoproj.io/compare-options']) {
+    assert.equal(job.metadata.annotations[key], staged.metadata.annotations[key], 'require retained release execution');
+  }
+  const networkPolicies = documents.filter(item => item?.kind === 'NetworkPolicy');
+  verifyIssueCleanupEgress(networkPolicies, { metadata: { namespace, labels: job.spec.template.metadata.labels } });
+  if (path === credentialPath) {
+    const { verifyIssueEnvironmentCredentialProofManifest } = await import('./issue-environment-credential-proof.mjs');
+    const { issueEnvironmentReleaseFence, releaseIdentity } = await import('./issue-environment-release.mjs');
+    const fence = issueEnvironmentReleaseFence(slot, slot.release.revision);
+    const expected = releaseIdentity(fence);
+    verifyIssueEnvironmentCredentialProofManifest({
+      pool, gitops_revision: fence.release_revision, expected, job, networkPolicies,
+      cleanup: { ...expected, ...slot.release.cleanup, workloads_removed: true, data_reset: true },
+      credential_attempt_id: slot.release.credential_attempt,
+    });
+  }
+}
+
+async function run() {
+  const [, , checkout, operation, output, directory] = process.argv;
+  const poolFile = join(checkout, ISSUE_POOL_PATH);
+  if (!lstatSync(poolFile).isFile()) throw new Error('slot inventory must be a regular GitOps file');
+  const pool = JSON.parse(readFileSync(poolFile, 'utf8'));
+  assertIssueEnvironmentPool(pool);
+  if (operation === 'verify-release-freshness') {
+    const { assertIssueEnvironmentPlatformReceiptFresh } = await import('./issue-environment-platform-receipt.mjs');
+    const proof = JSON.parse(readFileSync(output, 'utf8')).platform_proof;
+    assertIssueEnvironmentPlatformReceiptFresh({ scope: proof, source: proof });
+    return;
+  }
+  if (operation === 'verify-release-render') {
+    await verifyRenderedRelease(checkout, pool, JSON.parse(readFileSync(output, 'utf8')));
+    return;
+  }
+
+  let result;
+  let epoch = null;
+  let considerQuiescence = operation === 'reconcile';
+  if (operation === 'reconcile') {
+    result = await planReconcileTransaction(pool.slots, readNativeIssue, readIssueLifecycleEpoch);
+  } else if (['release-step', 'release-proof'].includes(operation)) {
+    result = await advanceNativeRelease(checkout, pool, operation === 'release-proof');
+  } else if (['request', 'apply', 'verify'].includes(operation)) {
+    const request = await verifyIssueEnvironmentSource();
+    if (request.plan.action !== 'status') {
+      epoch = await readIssueLifecycleEpoch(request.issue.number) ?? null;
+      if (epoch && epoch >= request.plan.created_at) throw new Error('command predates the current Issue lifecycle');
+    }
+    if (operation === 'verify') {
+      if (JSON.parse(readFileSync(output, 'utf8')).issue_epoch !== epoch)
+        throw new Error('Issue lifecycle changed before GitOps write');
+      return;
+    }
+    result = planBoundCommentTransaction(pool, { ...request, issue_epoch: epoch }, operation === 'apply' ? {
+      snapshot: readSnapshot(directory), allocation_id: process.env.ISSUE_ENV_EXPECTED_ALLOCATION,
+    } : {});
+    considerQuiescence = request.plan.action !== 'status' && result.slot?.state === 'releasing';
+  } else {
+    throw new Error('unsupported Issue environment write operation');
+  }
+
+  const requests = result.last_requests ?? pool.last_requests;
+  let credential = null;
+  if (operation === 'request' && result.slot?.state === 'allocated' &&
+      !pool.slots.some(slot => slot.allocation_id === result.slot.allocation_id)) {
+    credential = stageIssueSlotCredential({
+      gitopsRoot: checkout, environmentId: result.slot.environment_id, allocationId: result.slot.allocation_id,
+      certificate: process.env.ISSUE_ENV_SEAL_CERT_PEM,
+    });
+    const previous = result.slot;
+    result.slot = { ...previous, credential_digest: credential.digest };
+    result.slots = result.slots.map(slot => slot === previous ? result.slot : slot);
+  }
+  let quiesce = [];
+  let revocations = [];
+  if (considerQuiescence) {
+    const get = githubFetcher(process.env.GH_TOKEN || process.env.GITHUB_TOKEN);
+    const releaseCandidates = operation === 'reconcile' ? result.slots : [result.slot];
+    quiesce = await planQuiescence(releaseCandidates, slot => readTrustedIssueDeployments({
+      repository: ISSUE_ENVIRONMENT_REPO, headSha: slot.desired.source_sha, issueNumber: slot.owner_issue, get,
+    }));
+    const prepared = stageReleaseCredentialRevocations(result.slots, quiesce, options => stageIssueSlotCredential({
+      ...options, gitopsRoot: checkout, certificate: process.env.ISSUE_ENV_SEAL_CERT_PEM,
+    }));
+    result.slots = prepared.slots;
+    revocations = prepared.revocations;
+    if (result.slot) {
+      const environment = result.slot.environment_id;
+      result.slot = result.slots.find(slot => slot.environment_id === environment);
+    }
+  }
+  if (result.slots !== pool.slots || requests !== pool.last_requests)
+    writeFileSync(poolFile, JSON.stringify({ schema_version: 1, slots: result.slots,
+      ...(requests ? { last_requests: requests } : {}),
+    }, null, 2) + '\n');
+  writeFileSync(output, JSON.stringify({
+    result: result.result, slot: result.slot, issue_epoch: epoch, quiesce, credential, revocations,
+    pending_release: result.slots.some(slot => slot.state === 'releasing'),
+    added_release_resource: result.addedReleaseResource, removed_release_resources: result.removedReleaseResources,
+    retained_release_receipt: result.retainedReleaseReceipt, platform_proof: result.platformProof,
+  }));
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href)
+  await run();

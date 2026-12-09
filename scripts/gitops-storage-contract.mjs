@@ -134,6 +134,12 @@ function parseSequence(lines, index, indent) {
       }
       continue;
     }
+    if (content === '|' || content === '|-') {
+      const block = parseBlockScalar(lines, next + 1, indent);
+      items.push(block.value);
+      next = block.next;
+      continue;
+    }
     const first = content.match(/^([^:]+):(.*)$/);
     if (!first) {
       items.push(parseScalar(content));
@@ -778,6 +784,17 @@ function runFixture(mutator) {
 }
 
 export function selfTest() {
+  const [commandFixture] = parseYamlDocuments([
+    'command:',
+    '- /bin/sh',
+    '- |-',
+    '  check_mount() {',
+    '    test -d /scope',
+    '  }',
+    'image: fixture',
+  ].join('\n'));
+  if (commandFixture.command[1] !== 'check_mount() {\n  test -d /scope\n}' ||
+      commandFixture.image !== 'fixture') fail('sequence block scalar must keep the following mapping');
   const baseline = runFixture();
   if (baseline.errors.length) {
     fail('baseline fixture must pass: ' + baseline.errors.join('; '));

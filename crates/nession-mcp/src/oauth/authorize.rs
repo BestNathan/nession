@@ -406,6 +406,11 @@ fn render_authorize_page(
         .replace("{{TRANSACTION_ID}}", &html_escape(&pending.transaction_id))
         .replace("{{CSRF_TOKEN}}", &html_escape(&pending.csrf_token));
 
+    // Use `same-origin` (not `no-referrer`) on the HTML login document so real
+    // browsers serialize the exact issuer `Origin` header on native HTML
+    // `<form method="POST">` submissions (Fetch Standard: `no-referrer` causes
+    // browsers to send `Origin: null`, which our strict CSRF check rejects).
+    // Redirects and plain error responses retain `Referrer-Policy: no-referrer`.
     let mut builder = Response::builder()
         .status(status)
         .header(CONTENT_TYPE, "text/html; charset=utf-8")
@@ -414,7 +419,7 @@ fn render_authorize_page(
         .header("X-Content-Type-Options", "nosniff")
         .header(CACHE_CONTROL, "no-store")
         .header(PRAGMA, "no-cache")
-        .header(REFERRER_POLICY, "no-referrer");
+        .header(REFERRER_POLICY, "same-origin");
 
     if set_csrf_cookie {
         let cookie = format!(

@@ -1,4 +1,5 @@
 name: Deploy / Identity Ingest
+run-name: ${{ github.event_name == 'repository_dispatch' && format('Issue Deployment Identity Ingest {0}', github.event.client_payload.source_run_id) || 'Deploy / Identity Ingest' }}
 
 # Main-owned write boundary for deployment identity receipts (#1616/#2323).
 # The read-only source workflow never receives store-write authority.
@@ -6,6 +7,8 @@ on:
   workflow_run:
     workflows: ["Deploy / Identity"]
     types: [completed]
+  repository_dispatch:
+    types: [nession-issue-deployment-ingest]
   # Backstop for a source run that a GITHUB_TOKEN-triggered dispatch created
   # (GitHub suppresses its downstream workflow_run events). Both fallbacks are
   # unattended, so a privileged Store writer still has no arbitrary
@@ -20,6 +23,7 @@ on:
 permissions:
   actions: read
   contents: write
+  issues: write
 
 concurrency:
   # Shared with Acceptance / Case Ingest and the other trusted store writers.
@@ -28,7 +32,14 @@ concurrency:
 
 jobs:
   ingest:
-    if: github.event_name == 'schedule' || github.event_name == 'push' || github.event.workflow_run.conclusion == 'success'
+    if: >-
+      github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'push' ||
+       github.event.workflow_run.conclusion == 'success' ||
+       (github.event_name == 'repository_dispatch' &&
+        github.event.action == 'nession-issue-deployment-ingest' &&
+        github.actor == 'github-actions[bot]' && github.event.sender.id == 41898282 &&
+        github.event.sender.login == 'github-actions[bot]' && vars.NESSION_ISSUE_ENVIRONMENT_POOL == 'enabled'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -47,15 +58,18 @@ jobs:
         id: source
         env:
           GH_TOKEN: ${{ github.token }}
+          ISSUE_SOURCE_RUN_ID: ${{ github.event.client_payload.source_run_id }}
         run: |
           set -euo pipefail
           # Step outputs drive later `if:` guards; the env file only feeds the
           # shell commands, so a missing source can never skip the normal path.
           resolve() {
-            echo "run_id=$1" >> "$GITHUB_OUTPUT"
-            echo "run_attempt=$2" >> "$GITHUB_OUTPUT"
-            echo "workflow_url=$3" >> "$GITHUB_OUTPUT"
-            printf 'event_path=%s\n' "$RUNNER_TEMP/source-event.json" >> "$GITHUB_OUTPUT"
+            {
+              echo "run_id=$1"
+              echo "run_attempt=$2"
+              echo "workflow_url=$3"
+              printf 'event_path=%s\n' "$RUNNER_TEMP/source-event.json"
+            } >> "$GITHUB_OUTPUT"
             {
               echo "SOURCE_RUN_ID=$1"
               echo "SOURCE_RUN_ATTEMPT=$2"
@@ -68,6 +82,12 @@ jobs:
             resolve "${{ github.event.workflow_run.id }}" \
               "${{ github.event.workflow_run.run_attempt }}" \
               "${{ github.event.workflow_run.html_url }}"
+            exit 0
+          fi
+          if [[ "$GITHUB_EVENT_NAME" == repository_dispatch ]]; then
+            run="$(node trusted/scripts/issue-environment-command.mjs read-identity "$ISSUE_SOURCE_RUN_ID")"
+            jq -n --argjson run "$run" '{workflow_run:$run}' > "$RUNNER_TEMP/source-event.json"
+            resolve "$(jq -er .id <<<"$run")" "$(jq -er .run_attempt <<<"$run")" "$(jq -er .html_url <<<"$run")"
             exit 0
           fi
           ingested=''
@@ -87,21 +107,12 @@ jobs:
               continue
             fi
             run="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}")"
-            jq -e --arg repo "${GITHUB_REPOSITORY}" --arg attempt "${run_attempt}" '
-              .repository.full_name == $repo and
-              .head_repository.full_name == $repo and
-              (.name == "Deploy / Identity" or
-               .name == "Deploy / Identity (staging)" or
-               .name == "Deploy / Identity (staging-01)") and
-              (.path | split("@")[0]) == ".github/workflows/deploy-identity.yml" and
-              (.event == "workflow_dispatch" or .event == "workflow_run") and
-              .head_branch == "main" and
-              .status == "completed" and
-              .conclusion == "success" and
-              (.run_attempt | tostring) == $attempt
-            ' <<< "${run}" >/dev/null || {
-              echo "::error::listed source run is not a trusted completed Deploy / Identity run"; exit 1; }
             jq -n --argjson run "${run}" '{workflow_run: $run}' > "$RUNNER_TEMP/source-event.json"
+            verified="$(node trusted/scripts/deployment-attestation-ingest.mjs verify-source "$RUNNER_TEMP/source-event.json")"
+            jq -e --arg id "$run_id" --arg attempt "$run_attempt" '
+              (.run_id | tostring) == $id and (.run_attempt | tostring) == $attempt
+            ' <<< "$verified" >/dev/null || {
+              echo "::error::listed source run changed before ingestion"; exit 1; }
             resolve "${run_id}" "${run_attempt}" "${run_url}"
             break
           done
@@ -152,6 +163,9 @@ jobs:
             # identity and artifact environment have been attested.
             durable_path="$(node trusted/scripts/deployment-attestation-ingest.mjs attest \
               "$receipt" "$artifact_name" "$SOURCE_EVENT_PATH")"
+            if [[ "$GITHUB_EVENT_NAME" == repository_dispatch ]]; then
+              jq -e '.issue_deployment.kind == "nession_issue_deployment_evidence"' "$receipt" >/dev/null
+            fi
             printf '%s\t%s\t%s\n' "$receipt" "$artifact_name" "$durable_path" \
               >> "${RUNNER_TEMP}/records-to-ingest.tsv"
             count=$((count + 1))
@@ -275,6 +289,30 @@ jobs:
             count=$((count + 1))
           done
           echo "Read-only exact Git-byte receipts verified: ${count}; no independent signing/anchor claimed" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Report verified Issue deployment evidence
+        if: steps.source.outputs.run_id != '' && steps.records.outputs.count != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          revision="$(git -C results-repo rev-parse HEAD)"
+          while IFS= read -r durable_path; do
+            feedback="$(node trusted/scripts/issue-environment-feedback.mjs "results-repo/$durable_path" "$revision")"
+            [[ "$feedback" != null ]] || continue
+            issue="$(jq -er .issue_number <<<"$feedback")"
+            marker="$(jq -er .marker <<<"$feedback")"
+            since="$(jq -er .observed_at <<<"$feedback")"
+            comments="$(gh api --method GET "repos/$GITHUB_REPOSITORY/issues/$issue/comments" -f since="$since" -f per_page=100)"
+            if jq -e --arg marker "$marker" 'any(.user.id == 41898282 and (.body | endswith($marker)))' \
+                <<<"$comments" >/dev/null; then
+              continue
+            fi
+            jq -e 'type == "array" and length < 100' <<<"$comments" >/dev/null ||
+              { echo "::error::bounded feedback history exhausted"; exit 1; }
+            jq -er .body <<<"$feedback" > "$RUNNER_TEMP/issue-feedback.md"
+            gh issue comment "$issue" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/issue-feedback.md"
+          done < "$RUNNER_TEMP/persisted-records.txt"
 
       # Emit an event hint only AFTER the canonical ingester has verified its
       # immutable Store write. The downstream Acceptance waker revalidates the

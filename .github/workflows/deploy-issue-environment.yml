@@ -1,0 +1,362 @@
+name: Deploy / Issue Environment
+run-name: >-
+  ${{ inputs.source_comment_id && format('Comment Issue Environment #{0} comment:{1}', inputs.issue_number, inputs.source_comment_id) || inputs.source_publisher && format('Publisher Issue Environment #{0}', inputs.issue_number) || inputs.action == 'release-proof' && 'Verify Issue Environment Release' || 'Reconcile Issue Environments' }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: Verified comment action, owner reconciliation, or owner release proof
+        required: true
+        type: string
+      issue_number:
+        description: Original Issue number
+        type: string
+      source_comment_id:
+        description: Original Issue comment ID
+        type: string
+      source_publisher:
+        description: Original trusted Publisher Run and PR numbers, separated by a colon
+        type: string
+      source_sha:
+        description: Exact deploy source SHA
+        type: string
+      allocation_id:
+        description: Exact allocation for a release request
+        type: string
+      pull_request:
+        description: PR number for read-only admission evaluation
+        type: string
+      pull_request_head:
+        description: Exact current PR HEAD for read-only admission evaluation
+        type: string
+      platform_receipt:
+        description: Compact bounded release receipt from the authorized platform operator
+        type: string
+  issues:
+    types: [closed]
+  schedule:
+    - cron: '37 * * * *'
+
+permissions: {}
+
+env:
+  NESSION_ISSUE_ENVIRONMENT_POOL: ${{ vars.NESSION_ISSUE_ENVIRONMENT_POOL }}
+  SNAPSHOT_ISOLATED_LANE: ${{ vars.NESSION_SNAPSHOT_ISOLATED_LANE }}
+  ISSUE_NUMBER: ${{ inputs.issue_number }}
+  SOURCE_COMMENT_ID: ${{ inputs.source_comment_id }}
+  ISSUE_ENV_PUBLISHER: ${{ inputs.source_publisher }}
+  ISSUE_ENV_DEVELOPER_GRANT: ${{ vars.NESSION_ISSUE_ENVIRONMENT_DEVELOPER_GRANT }}
+  ISSUE_ENV_ACTION: ${{ inputs.action }}
+  ISSUE_ENV_SOURCE_SHA: ${{ inputs.source_sha }}
+  ISSUE_ENV_RELEASE_ID: ${{ inputs.allocation_id }}
+
+jobs:
+  request:
+    if: >-
+      github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' &&
+      vars.NESSION_ISSUE_ENVIRONMENT_POOL == 'enabled' && vars.NESSION_SNAPSHOT_ISOLATED_LANE == 'staging-01' &&
+      inputs.platform_receipt == '' &&
+      (github.event_name == 'issues' || github.event_name == 'schedule' ||
+       (github.actor_id == '26139217' && github.triggering_actor == 'BestNathan' &&
+        inputs.action == 'reconcile' && inputs.issue_number == '' && inputs.source_comment_id == '' &&
+        inputs.source_publisher == '' && inputs.source_sha == '' && inputs.allocation_id == '') ||
+       (github.actor_id == '26139217' && github.triggering_actor == 'BestNathan' && github.run_attempt == 1 &&
+        inputs.action == 'deploy' && inputs.issue_number != '' && inputs.source_comment_id == '' &&
+        inputs.source_publisher != '' && inputs.source_sha != '' && inputs.allocation_id == '') ||
+       (github.actor == 'github-actions[bot]' && github.triggering_actor == 'github-actions[bot]' &&
+        github.run_attempt == 1 && inputs.issue_number != '' && inputs.source_comment_id != '' && inputs.source_publisher == '' &&
+        contains(fromJSON('["acquire","status","release","deploy"]'), inputs.action)))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    concurrency:
+      group: gitops-writer
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+      issues: write
+      pull-requests: read
+    outputs:
+      allocation: ${{ steps.write.outputs.allocation }}
+      pending_release: ${{ steps.write.outputs.pending_release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Check Kustomize for GitOps changes
+        if: inputs.action != 'status'
+        run: kustomize version
+      - name: Prepare pinned kubeseal for allocation or release
+        if: inputs.action != 'status'
+        run: |
+          set -euo pipefail
+          version=0.27.1
+          archive="kubeseal-${version}-linux-amd64.tar.gz"
+          base="https://github.com/bitnami/sealed-secrets/releases/download/v${version}"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/$archive" "$base/$archive"
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/kubeseal-checksums" "$base/sealed-secrets_${version}_checksums.txt"
+          (
+            cd "$RUNNER_TEMP"
+            checksum="$(grep -F "$archive" kubeseal-checksums | grep -Eo '[0-9a-f]{64}' | head -n1)"
+            printf '%s  %s\n' "$checksum" "$archive" | sha256sum -c -
+            tar -xzf "$archive" kubeseal
+          )
+      - name: Verify current Issue and record the GitOps intent
+        id: write
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TRIGGER: ${{ github.event_name }}
+          ISSUE_ENV_SEAL_CERT_PEM: ${{ vars.NESSION_ISSUE_ENVIRONMENT_SEAL_CERT_PEM }}
+        run: |
+          operation=request
+          if [[ "$TRIGGER" != workflow_dispatch || "$ISSUE_ENV_ACTION" == reconcile ]]; then operation=reconcile; fi
+          bash scripts/gitops-commit.sh --issue-environment "$operation" "$RUNNER_TEMP/transaction.json"
+          jq -r '"pending_release=\(.pending_release)"' "$RUNNER_TEMP/transaction.json" >> "$GITHUB_OUTPUT"
+          if jq -e '.pending_release' "$RUNNER_TEMP/transaction.json" >/dev/null; then
+            echo 'Releasing slots remain held until their cleanup and current platform scope are verified.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "$ISSUE_ENV_ACTION" == deploy && "$operation" == request ]]; then
+            jq -r 'select(.result == "REQUESTED" or .result == "EXISTING_INTENT") | "allocation=\(.slot.allocation_id)"' \
+              "$RUNNER_TEMP/transaction.json" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Report allocation or desired state
+        if: inputs.issue_number != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/issue-environment-request-feedback.mjs "$RUNNER_TEMP/transaction.json"
+
+  release:
+    needs: request
+    if: needs.request.outputs.pending_release == 'true' && inputs.action == 'reconcile'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    concurrency:
+      group: gitops-writer
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Reconcile the held release without ambient cluster access
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          bash scripts/gitops-commit.sh --issue-environment release-step "$RUNNER_TEMP/release-transaction.json"
+          jq -r '.result' "$RUNNER_TEMP/release-transaction.json" >> "$GITHUB_STEP_SUMMARY"
+
+  release-proof:
+    if: >-
+      github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && github.actor_id == '26139217' &&
+      github.triggering_actor == 'BestNathan' && github.run_attempt == 1 &&
+      vars.NESSION_ISSUE_ENVIRONMENT_POOL == 'enabled' && vars.NESSION_SNAPSHOT_ISOLATED_LANE == 'staging-01' &&
+      inputs.action == 'release-proof' && inputs.platform_receipt != '' &&
+      inputs.issue_number == '' && inputs.source_comment_id == '' && inputs.source_publisher == '' &&
+      inputs.source_sha == '' && inputs.allocation_id == '' && inputs.pull_request == '' && inputs.pull_request_head == ''
+    runs-on: ubuntu-24.04
+    environment:
+      name: nession-staging-identity
+    timeout-minutes: 5
+    concurrency:
+      group: gitops-writer
+      cancel-in-progress: false
+    permissions:
+      actions: read
+      contents: write
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Install the existing API-only tunnel client
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/gost.tgz" https://github.com/go-gost/gost/releases/download/v3.0.0/gost_3.0.0_linux_amd64.tar.gz
+          tar -xzf "$RUNNER_TEMP/gost.tgz" -C "$RUNNER_TEMP" gost
+          chmod +x "$RUNNER_TEMP/gost"
+          command -v kubectl >/dev/null
+          kustomize version
+      - name: Establish the read-only Kubernetes observer tunnel
+        env:
+          GOST_RELAY_URL: ${{ secrets.GOST_RELAY_URL }}
+        run: bash scripts/ci/deploy-identity-tunnel.sh start
+      - name: Verify the operator receipt and advance only its releasing allocation
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          KUBE_CONFIG_CI: ${{ secrets.KUBE_CONFIG_CI }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "${KUBE_CONFIG_CI:-}"
+          export KUBECONFIG="$RUNNER_TEMP/nession-ci-kubeconfig"
+          if [[ "$KUBE_CONFIG_CI" == *'apiVersion:'* ]]; then
+            printf '%s\n' "$KUBE_CONFIG_CI" > "$KUBECONFIG"
+          else
+            printf '%s' "$KUBE_CONFIG_CI" | base64 -d > "$KUBECONFIG"
+          fi
+          unset KUBE_CONFIG_CI
+          bash scripts/gitops-commit.sh --issue-environment release-proof "$RUNNER_TEMP/release-transaction.json"
+          jq -r '.result' "$RUNNER_TEMP/release-transaction.json" >> "$GITHUB_STEP_SUMMARY"
+      - name: Remove only job-owned tunnel and kubeconfig
+        if: always()
+        run: bash scripts/ci/deploy-identity-tunnel.sh cleanup
+
+  snapshot:
+    needs: request
+    if: needs.request.outputs.allocation != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: write
+      issues: read
+      packages: read
+      pull-requests: read
+    outputs:
+      manifest: ${{ steps.ensure.outputs.manifest_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Ensure authenticated snapshot without holding the GitOps writer
+        id: ensure
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TERMINAL_COLS: ${{ vars.NESSION_TERMINAL_COLS || '96' }}
+          TERMINAL_FONT: ${{ vars.NESSION_TERMINAL_WEB_FONT_SIZE || '14' }}
+        run: node scripts/issue-environment-snapshot.mjs ensure "$RUNNER_TEMP/snapshot"
+
+  apply:
+    needs: [request, snapshot]
+    if: needs.snapshot.outputs.manifest != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: gitops-writer
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      actions: read
+      issues: write
+      packages: read
+      pull-requests: read
+    outputs:
+      revision: ${{ steps.apply.outputs.gitops_revision }}
+      environment: ${{ steps.apply.outputs.environment }}
+      allocation: ${{ steps.apply.outputs.allocation }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: sudo apt-get update && sudo apt-get install -y skopeo
+      - name: Reauthenticate the manifest and apply the exact current allocation
+        id: apply
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          MANIFEST_ID: ${{ needs.snapshot.outputs.manifest }}
+          ISSUE_ENV_EXPECTED_ALLOCATION: ${{ needs.request.outputs.allocation }}
+        run: |
+          node scripts/issue-environment-snapshot.mjs stage "$RUNNER_TEMP/snapshot" "$MANIFEST_ID"
+          bash scripts/gitops-commit.sh --issue-environment apply "$RUNNER_TEMP/transaction.json" "$RUNNER_TEMP/snapshot"
+          jq -r '["gitops_revision=" + .gitops_revision, "environment=" + .slot.environment_id, "allocation=" + .slot.allocation_id][]' \
+            "$RUNNER_TEMP/transaction.json" >> "$GITHUB_OUTPUT"
+      - name: Report applied desired state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/issue-environment-request-feedback.mjs "$RUNNER_TEMP/transaction.json"
+
+  observe:
+    needs: apply
+    if: needs.apply.outputs.revision != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: write
+      issues: read
+      actions: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Request trusted Identity and ingest its exact successful Run
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_ENV: ${{ needs.apply.outputs.environment }}
+          GITOPS_REVISION: ${{ needs.apply.outputs.revision }}
+          ALLOCATION_ID: ${{ needs.apply.outputs.allocation }}
+        run: node scripts/issue-environment-observe.mjs
+
+  admission:
+    if: >-
+      github.repository == 'BestNathan/nession' && github.ref == 'refs/heads/main' &&
+      github.event_name == 'workflow_dispatch' && github.actor_id == '26139217' &&
+      github.triggering_actor == 'BestNathan' && inputs.action == 'admission' &&
+      inputs.issue_number == '' && inputs.source_comment_id == '' && inputs.source_publisher == '' &&
+      inputs.source_sha == '' && inputs.allocation_id == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      actions: read
+      contents: read
+      issues: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Evaluate deployment admission for the exact current PR head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ inputs.pull_request }}
+          EXPECTED_HEAD: ${{ inputs.pull_request_head }}
+        run: |
+          set -euo pipefail
+          [[ "$PR" =~ ^[1-9][0-9]{0,15}$ && "$EXPECTED_HEAD" =~ ^[a-f0-9]{40}$ ]]
+          pr="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")"
+          base="$(jq -er --arg head "$EXPECTED_HEAD" --arg repo "$GITHUB_REPOSITORY" '
+            select(.state == "open" and .head.sha == $head and .base.repo.full_name == $repo)
+            | .base.sha | select(test("^[a-f0-9]{40}$"))
+          ' <<<"$pr")"
+          # Fetch commit objects only. The protected main checkout remains intact.
+          git fetch --no-tags origin "$base"
+          git fetch --no-tags origin "refs/pull/$PR/head"
+          [[ "$(git rev-parse FETCH_HEAD)" == "$EXPECTED_HEAD" ]]
+          node scripts/issue-environment-proof.mjs "$PWD" "$PR" "$EXPECTED_HEAD" | tee -a "$GITHUB_STEP_SUMMARY"

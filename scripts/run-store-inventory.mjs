@@ -472,10 +472,38 @@ export function checkInventory(manifest,workflows){
         workflows.get('.github/workflows/acceptance-cases.yml').includes('-f event_type=nession-comment-case-ingest')&&
         workflows.get('.github/workflows/acceptance-cases.yml').includes('-f "client_payload[source_run_id]=$GITHUB_RUN_ID"');
 
+      // The same default-branch wake model is used for an Issue deploy.
+      // Its GitHub-owned source run and Issue receipt are checked before
+      // minting the existing Store token. No ref-selectable writer input.
+      const identityJob=(body.split(/^  ingest:\s*$/m)[1]??'');
+      const identityGuard=identityJob.split(/^    runs-on:/m)[0];
+      const identityWake=writer.workflow==='.github/workflows/deploy-identity-ingest.yml'&&
+        writer.depends_on?.includes('.github/workflows/deploy-identity.yml')&&
+        writer.depends_on?.includes('.github/workflows/deploy-issue-environment.yml')&&
+        (triggers.match(/^  repository_dispatch:\s*$/gm)||[]).length===1&&
+        /^  repository_dispatch:\s*\n    types: \[nession-issue-deployment-ingest\]\s*$/m.test(triggers)&&
+        /^  workflow_run:\s*\n    workflows: \["Deploy \/ Identity"\]\s*$/m.test(triggers)&&
+        !/^  (pull_request|pull_request_target|issue_comment|workflow_dispatch):/m.test(triggers)&&
+        identityGuard.includes("github.repository == 'BestNathan/nession'")&&
+        identityGuard.includes("github.ref == 'refs/heads/main'")&&
+        identityGuard.includes("github.event_name == 'repository_dispatch'")&&
+        identityGuard.includes("github.event.action == 'nession-issue-deployment-ingest'")&&
+        identityGuard.includes("github.actor == 'github-actions[bot]' && github.event.sender.id == 41898282")&&
+        identityGuard.includes("github.event.sender.login == 'github-actions[bot]' && vars.NESSION_ISSUE_ENVIRONMENT_POOL == 'enabled'")&&
+        identityJob.includes('ISSUE_SOURCE_RUN_ID: ${{ github.event.client_payload.source_run_id }}')&&
+        identityJob.includes('node trusted/scripts/issue-environment-command.mjs read-identity "$ISSUE_SOURCE_RUN_ID"')&&
+        identityJob.includes('node trusted/scripts/deployment-attestation-ingest.mjs attest')&&
+        identityJob.includes('jq -e \'.issue_deployment.kind == "nession_issue_deployment_evidence"\'')&&
+        identityJob.indexOf('node trusted/scripts/issue-environment-command.mjs read-identity')<
+          identityJob.indexOf('actions/create-github-app-token@')&&
+        identityJob.indexOf('jq -e \'.issue_deployment.kind')<identityJob.indexOf('actions/create-github-app-token@')&&
+        identityJob.includes('run-store-cas-push.mjs acceptance-results')&&
+        workflows.get('.github/workflows/deploy-issue-environment.yml')?.includes('node scripts/issue-environment-observe.mjs');
+
       if(!/^on:\s*$/m.test(triggers)||
          !/^  (workflow_run|schedule):\s*$/m.test(triggers)||
          /^  workflow_dispatch:\s*$/m.test(triggers)||
-         (/^  repository_dispatch:\s*$/m.test(triggers)&&!reviewerWake&&!caseIngestWake))
+         (/^  repository_dispatch:\s*$/m.test(triggers)&&!reviewerWake&&!caseIngestWake&&!identityWake))
         fail('untrusted manual dispatch/trigger on privileged Store writer: '+writer.workflow);
       const trustedSource=(writer.workflow==='.github/workflows/metrics-repository.yml'||writer.workflow==='.github/workflows/metrics-repository-analytics.yml')
         ? body.includes('ref: ${{ github.sha }}')&&
@@ -746,6 +774,20 @@ function selfTest(){
     const invalid=new Map(sources);
     invalid.set(caseWakeWriter,changed(caseWakeSource));
     assert.notEqual(invalid.get(caseWakeWriter),caseWakeSource);
+    assert.throws(()=>checkInventory(manifest,invalid),/untrusted manual dispatch\/trigger/);
+  }
+  const identityWakeWriter='.github/workflows/deploy-identity-ingest.yml';
+  const identityWakeSource=sources.get(identityWakeWriter);
+  for(const changed of [
+    text=>text.replace('nession-issue-deployment-ingest','arbitrary-deploy-wake'),
+    text=>text.replace('read-identity "$ISSUE_SOURCE_RUN_ID"','trust-run "$ISSUE_SOURCE_RUN_ID"'),
+    text=>text.replace('github.event.sender.id == 41898282','github.event.sender.id > 0'),
+    text=>text.replace('nession_issue_deployment_evidence','arbitrary-evidence'),
+    text=>text.replace('  repository_dispatch:','  workflow_dispatch:'),
+  ]) {
+    const invalid=new Map(sources);
+    invalid.set(identityWakeWriter,changed(identityWakeSource));
+    assert.notEqual(invalid.get(identityWakeWriter),identityWakeSource);
     assert.throws(()=>checkInventory(manifest,invalid),/untrusted manual dispatch\/trigger/);
   }
   const unprivilegedWake=new Map(sources);
