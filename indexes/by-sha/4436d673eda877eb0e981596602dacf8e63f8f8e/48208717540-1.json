@@ -1,0 +1,8 @@
+{
+  "task_id": "quality-5137-runner-canary",
+  "source_sha": "4436d673eda877eb0e981596602dacf8e63f8f8e",
+  "run_id": 48208717540,
+  "run_attempt": 1,
+  "record_path": "runs/quality-5137-runner-canary/48208717540-1/record.json",
+  "source_path": "sources/4436d673eda877eb0e981596602dacf8e63f8f8e/quality-5137-runner-canary.json"
+}

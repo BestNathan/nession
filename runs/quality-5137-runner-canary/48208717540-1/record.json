@@ -1,0 +1,66 @@
+{
+  "schema_version": 1,
+  "trust": "untrusted-task-observation",
+  "provenance": "github-workflow-run-and-independent-exact-source",
+  "task_id": "quality-5137-runner-canary",
+  "source_sha": "4436d673eda877eb0e981596602dacf8e63f8f8e",
+  "source_digest": "a29b0c788d1f3f4e9f825859dbe2b16b2db921b7cc23f495c7ff1f0f1c3e7c33",
+  "entry": "verify.mjs",
+  "workflow": {
+    "id": 48208717540,
+    "attempt": 1,
+    "url": "https://github.com/BestNathan/nession/actions/runs/48208717540",
+    "event": "push",
+    "branch": "task/quality-5137-runner-canary",
+    "conclusion": "success"
+  },
+  "execution": {
+    "status": "Success",
+    "exit_code": 0,
+    "started_at": "2026-12-09T01:54:50.194Z",
+    "finished_at": "2026-12-09T01:55:07.775Z",
+    "result": {
+      "fixture": {
+        "sha": "2bfe0344a54a68fe4e7f1dce1bbbe084fe59f322",
+        "tree": "2cb098202850242e9434785d904140a0307c08d5"
+      },
+      "runnerSha256": "917c6d9f17219dd53987ab6e1dc29d03ef32f286329cd17ffc3dc6dfe668a478",
+      "image": "sha256:e007e0e53da107c72eeb4eeaa6ac341d0ae93f10edc80148eac8b4ac3bf9932e",
+      "observations": [
+        {
+          "lane": "ordinary",
+          "gate": "write-test-directory",
+          "exit": 0
+        },
+        {
+          "lane": "ordinary",
+          "gate": "expect-clean-directory",
+          "exit": 0
+        },
+        {
+          "lane": "ordinary",
+          "gate": "exit-unsuccessfully",
+          "exit": 1
+        },
+        {
+          "lane": "protected",
+          "gate": "write-test-directory",
+          "exit": 0
+        },
+        {
+          "lane": "protected",
+          "gate": "expect-clean-directory",
+          "exit": 0
+        },
+        {
+          "lane": "protected",
+          "gate": "exit-unsuccessfully",
+          "exit": 1
+        }
+      ]
+    }
+  },
+  "cleanup_on_success": true,
+  "acceptance_result": null,
+  "source_snapshot_path": "sources/4436d673eda877eb0e981596602dacf8e63f8f8e/quality-5137-runner-canary.json"
+}
