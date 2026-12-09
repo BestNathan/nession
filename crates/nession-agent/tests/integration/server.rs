@@ -3366,6 +3366,7 @@ fn release_parked_fifo(path: std::path::PathBuf) {
 /// for the case where the test never gets there.
 struct ParkedFifo {
     path: std::path::PathBuf,
+    writer: Option<std::fs::File>,
     released: bool,
 }
 
@@ -3374,8 +3375,35 @@ impl ParkedFifo {
         make_fifo(&path)?;
         Ok(Self {
             path,
+            writer: None,
             released: false,
         })
+    }
+
+    /// A write-only nonblocking open succeeds only after the reader has
+    /// reached the FIFO. Keep the writer so assertion failures can release
+    /// that reader by closing it, with no helper thread to join.
+    #[cfg(unix)]
+    async fn connect_writer(&mut self, deadline: tokio::time::Instant) -> anyhow::Result<()> {
+        use std::os::unix::fs::OpenOptionsExt;
+
+        let writer = tokio::time::timeout_at(deadline, async {
+            loop {
+                match std::fs::OpenOptions::new()
+                    .write(true)
+                    .custom_flags(libc::O_NONBLOCK)
+                    .open(&self.path)
+                {
+                    Err(error) if error.raw_os_error() == Some(libc::ENXIO) => {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                    result => return result,
+                }
+            }
+        })
+        .await??;
+        self.writer = Some(writer);
+        Ok(())
     }
 
     /// Let the parked read finish, now.
@@ -3387,7 +3415,9 @@ impl ParkedFifo {
         if std::mem::replace(&mut self.released, true) {
             return;
         }
-        release_parked_fifo(self.path.clone());
+        if self.writer.take().is_none() {
+            release_parked_fifo(self.path.clone());
+        }
     }
 }
 
@@ -3572,6 +3602,7 @@ async fn a_blocked_file_read_no_longer_holds_the_peer_connection() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_saturated_request_lane_does_not_delay_control_or_terminal_input() {
+    use nession_agent::server::execution::DEFAULT_QUERY_CONCURRENCY;
     use std::time::{Duration, Instant};
 
     let (addr, handle, root, auth) = start_server_with_file_root().await.unwrap();
@@ -3582,28 +3613,44 @@ async fn a_saturated_request_lane_does_not_delay_control_or_terminal_input() {
         .await
         .unwrap();
 
-    let fifo = root.path().join("mixed.fifo");
-    make_fifo(&fifo).unwrap();
-    let writer = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&fifo)
-        .expect("hold the fifo open for writing");
-
     let (mut sink, mut stream) = connect(&auth, addr).await.unwrap();
 
-    // Saturate the ordinary Request lane with parked reads. Excess requests
-    // are refused explicitly; the parked ones keep the lane spent.
-    for _ in 0..24 {
-        let read = new_message(
+    // Each parked read owns its EOF. On macOS closing the last writer of one
+    // FIFO with multiple blocked readers can wake just one of them (#5195).
+    let mut parks = Vec::new();
+    let mut parked_reads = std::collections::HashSet::new();
+    for index in 0..DEFAULT_QUERY_CONCURRENCY {
+        let name = format!("mixed-{index}.fifo");
+        parks.push(ParkedFifo::new(root.path().join(&name)).unwrap());
+        let read = new_message(msg_types::FILE_READ, serde_json::json!({ "path": name }));
+        parked_reads.insert(read.id.clone());
+        sink.send(WsMessage::Text(serde_json::to_string(&read).unwrap()))
+            .await
+            .expect("send a parked read");
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    for park in &mut parks {
+        park.connect_writer(deadline)
+            .await
+            .expect("each admitted read must reach its own FIFO");
+    }
+
+    // Refused requests deliberately have no blocking backend. If one is
+    // incorrectly admitted, it completes and the overload assertion fails.
+    std::fs::write(root.path().join("ordinary.txt"), "ordinary request").unwrap();
+    let ordinary_read = || {
+        new_message(
             msg_types::FILE_READ,
-            serde_json::json!({ "path": "mixed.fifo" }),
-        );
-        sink.send(WsMessage::Text(
-            serde_json::to_value(&read).unwrap().to_string(),
-        ))
-        .await
-        .expect("send the parked read");
+            serde_json::json!({ "path": "ordinary.txt" }),
+        )
+    };
+    let mut excess = std::collections::HashSet::new();
+    for _ in DEFAULT_QUERY_CONCURRENCY..24 {
+        let read = ordinary_read();
+        excess.insert(read.id.clone());
+        sink.send(WsMessage::Text(serde_json::to_string(&read).unwrap()))
+            .await
+            .expect("send an excess read");
     }
 
     // In the same window: control, attach and terminal input.
@@ -3628,7 +3675,8 @@ async fn a_saturated_request_lane_does_not_delay_control_or_terminal_input() {
         && !(answered.contains(&attach.id)
             && answered.contains(&input.id)
             && answered.contains(&ping.id)
-            && output_seen)
+            && output_seen
+            && excess.is_empty())
     {
         let Some(frame) = next_frame_within(&mut stream, Duration::from_secs(1))
             .await
@@ -3637,12 +3685,27 @@ async fn a_saturated_request_lane_does_not_delay_control_or_terminal_input() {
             continue;
         };
         if let Some(id) = frame["id"].as_str() {
+            assert!(
+                !parked_reads.contains(id),
+                "parked read answered before release: {frame:?}"
+            );
+            if excess.remove(id) {
+                assert_eq!(
+                    frame["payload"]["code"], "overloaded",
+                    "excess request must be refused: {frame:?}"
+                );
+            }
             answered.insert(id.to_string());
         }
         if frame["msg_type"] == serde_json::json!(msg_types::TERMINAL_OUTPUT) {
             output_seen = true;
         }
     }
+    assert!(
+        excess.is_empty(),
+        "{} excess reads did not reply",
+        excess.len()
+    );
     assert!(
         answered.contains(&attach.id),
         "the attach was not answered while ordinary requests were saturated"
@@ -3662,10 +3725,7 @@ async fn a_saturated_request_lane_does_not_delay_control_or_terminal_input() {
 
     // The ordinary lane is still spent: a further request is refused
     // explicitly rather than queued forever.
-    let refused = new_message(
-        msg_types::FILE_READ,
-        serde_json::json!({ "path": "mixed.fifo" }),
-    );
+    let refused = ordinary_read();
     sink.send(WsMessage::Text(
         serde_json::to_value(&refused).unwrap().to_string(),
     ))
@@ -3680,9 +3740,29 @@ async fn a_saturated_request_lane_does_not_delay_control_or_terminal_input() {
         "the saturated ordinary lane did not refuse explicitly: {refusal:?}"
     );
 
-    // Release the parked reads and settle.
-    drop(writer);
-    handle.shutdown().await.ok();
+    // Close the writers while the connection still owns the requests. Each
+    // reply proves its blocking worker returned before shutdown can abort it.
+    drop(parks);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !parked_reads.is_empty() {
+            let raw = next_answer_within(&mut stream, Duration::from_secs(10))
+                .await
+                .unwrap()
+                .expect("every admitted FIFO read must reply after release");
+            let id = raw["id"].as_str().expect("a reply carries its request ID");
+            assert!(
+                parked_reads.remove(id),
+                "unexpected or duplicate reply: {raw:?}"
+            );
+            assert_eq!(raw["msg_type"], msg_types::OK, "FIFO read failed: {raw:?}");
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("{} admitted FIFO reads never finished", parked_reads.len()));
+    handle.shutdown().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), handle.wait_closed())
+        .await
+        .expect("listener, connections and terminal backends must settle");
 }
 
 // ---------------------------------------------------------------------------
