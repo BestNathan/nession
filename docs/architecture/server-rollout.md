@@ -42,6 +42,24 @@ The container termination grace still bounds shutdown when a subprocess
 cannot be joined, and the next runtime uses the existing durable build
 recovery.
 
+## Cooperative writer release
+
+The opt-in `[runtime_handoff]` section takes a deployment instance UUID and
+an explicit one-time `bootstrap` flag for a fresh journal. Startup claims the
+existing build-root lock before creating or reading the writer journal, and
+must hold a release naming its own instance before opening SQLite. The active
+record has a fresh generation for each start. To request a transfer, the
+trusted deployment controller atomically installs
+`.runtime-handoff-request.json` in the private build root with `from`,
+`generation`, and `to` matching the active record and intended successor.
+
+The owner publishes the successor only after a successful drain, while still
+holding the lock. A successful ordinary shutdown authorizes the same instance
+to restart. A failed drain or an owner crash leaves the active journal in
+place and blocks automatic takeover. A writer started without cooperative
+configuration also refuses a managed root. Deploy the protocol on both sides
+before allocating a managed root to a rollout.
+
 ## Proposed handoff
 
 Use one active stateful runtime and route all public HTTP, WebSocket and MCP

@@ -242,6 +242,20 @@ pub struct ServerConfig {
     /// standalone-only and are ignored by an embedding host.
     #[serde(default)]
     pub mcp: McpConfig,
+    /// Explicit cooperative handoff mode for a private, shared build root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_handoff: Option<RuntimeHandoffConfig>,
+}
+
+/// Cooperative runtime ownership configuration supplied for one instance.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeHandoffConfig {
+    /// UUID unique to this deployed instance.
+    pub instance: String,
+    /// Permit first use of an unclaimed root.
+    #[serde(default)]
+    pub bootstrap: bool,
 }
 
 /// The `[mcp]` section (`#565`).
@@ -569,6 +583,7 @@ impl Default for ServerConfig {
             terminal_web_font_size: default_terminal_web_font_size(),
             logging: LoggingConfig::default(),
             mcp: McpConfig::default(),
+            runtime_handoff: None,
         }
     }
 }

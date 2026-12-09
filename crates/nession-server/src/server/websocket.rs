@@ -1,3 +1,4 @@
+use crate::runtime_handoff::RuntimeHandoff;
 use anyhow::Context;
 use nession_runtime::frame::{WsCloseFrame, WsFrame};
 use std::future::Future;
@@ -61,6 +62,7 @@ pub struct WebSocketServer {
     env_service: Arc<EnvService>,
     db: Arc<Database>,
     owns_database: bool,
+    runtime_handoff: Option<RuntimeHandoff>,
     /// The one mutation lane every connection of this Server dispatches into.
     /// Built here because the resources its keys name — the registries and the
     /// env store — are built here. See `server::execution::mutation_scheduler`.
@@ -149,6 +151,11 @@ impl WebSocketServer {
         // Transfer this same guard to the manager without unlocking in between.
         let build_store = image_options.open_build_store()?;
         let owns_database = db.is_none();
+        anyhow::ensure!(
+            owns_database || config.runtime_handoff.is_none(),
+            "cooperative handoff requires Server-owned SQLite"
+        );
+        let runtime_handoff = RuntimeHandoff::claim(&build_store, config.runtime_handoff.as_ref())?;
         let db = match db {
             Some(db) => db,
             None => {
@@ -310,6 +317,7 @@ impl WebSocketServer {
             env_service,
             db,
             owns_database,
+            runtime_handoff,
             mutations,
             mcp,
             extension_tools,
@@ -558,10 +566,18 @@ impl WebSocketServer {
         let mut connections = tokio::task::JoinSet::new();
 
         tokio::pin!(shutdown);
-        let result = loop {
+        let request = async {
+            match &self.runtime_handoff {
+                Some(owner) => owner.wait_request().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(request);
+        let (result, successor) = loop {
             tokio::select! {
                 biased;
-                shutdown = &mut shutdown => break shutdown,
+                shutdown = &mut shutdown => break (shutdown, None),
+                successor = &mut request => break (Ok(()), Some(successor)),
                 // Reap finished connections so a long-lived Server does not
                 // accumulate one completed entry per socket.
                 Some(result) = connections.join_next(), if !connections.is_empty() => {
@@ -572,7 +588,7 @@ impl WebSocketServer {
                 accepted = listener.accept() => {
                     let (tcp_stream, addr) = match accepted {
                         Ok(socket) => socket,
-                        Err(error) => break Err(error.into()),
+                        Err(error) => break (Err(error.into()), None),
                     };
                     info!("New connection from: {}", addr);
 
@@ -684,8 +700,16 @@ impl WebSocketServer {
         })
         .await
         .context("Server drain exceeded its deadline")??;
+        result?;
+        if let Some(owner) = &self.runtime_handoff {
+            let store = self
+                .image_manager
+                .build_store()
+                .context("missing Server writer fence")?;
+            owner.release(store, successor.unwrap_or(owner.instance))?;
+        }
         info!("Server drain completed");
-        result
+        Ok(())
     }
 
     pub fn local_addr(&self) -> anyhow::Result<std::net::SocketAddr> {
@@ -5362,6 +5386,66 @@ mod tests {
         let mut ctx = sc03_context(manager, auth, false).await;
         ctx.allowed_origins = Arc::new(allowed_origins);
         (ctx, dir)
+    }
+
+    #[tokio::test]
+    async fn runtime_handoff_requires_the_nominated_successor_and_a_successful_drain() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("builds");
+        let db_path = dir.path().join("server.db");
+        let make_config = |id: u128, bootstrap| ServerConfig {
+            listen_address: "127.0.0.1:0".into(),
+            db_path: db_path.display().to_string(),
+            image_blob_dir: dir.path().join("blobs").display().to_string(),
+            image_build_dir: root.display().to_string(),
+            runtime_handoff: Some(nession_common::config::RuntimeHandoffConfig {
+                instance: uuid::Uuid::from_u128(id).to_string(),
+                bootstrap,
+            }),
+            ..Default::default()
+        };
+        assert!(WebSocketServer::open(make_config(2, false)).await.is_err());
+        assert!(!db_path.exists());
+        let first = WebSocketServer::open(make_config(1, true)).await.unwrap();
+        assert!(WebSocketServer::open(make_config(2, true)).await.is_err());
+
+        let generation = first.runtime_handoff.as_ref().unwrap().generation;
+        let serve = tokio::spawn(async move {
+            let mut first = first;
+            first.run(Readiness::Unwatched).await.unwrap();
+        });
+        let request = crate::runtime_handoff::HandoffRequest {
+            from: uuid::Uuid::from_u128(3),
+            generation,
+            to: uuid::Uuid::from_u128(2),
+        };
+        let pending = root.join("request.tmp");
+        let destination = root.join(crate::runtime_handoff::REQUEST_FILE);
+        std::fs::write(&pending, serde_json::to_vec(&request).unwrap()).unwrap();
+        std::fs::rename(&pending, &destination).unwrap();
+        assert!(WebSocketServer::open(make_config(2, false)).await.is_err());
+
+        let request = crate::runtime_handoff::HandoffRequest {
+            from: uuid::Uuid::from_u128(1),
+            generation,
+            to: uuid::Uuid::from_u128(2),
+        };
+        std::fs::write(&pending, serde_json::to_vec(&request).unwrap()).unwrap();
+        std::fs::rename(&pending, &destination).unwrap();
+        tokio::time::timeout(Duration::from_secs(5), serve)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(WebSocketServer::open(make_config(3, true)).await.is_err());
+        assert!(WebSocketServer::open(make_config(1, true)).await.is_err());
+        let second = WebSocketServer::open(make_config(2, false)).await.unwrap();
+        assert!(db_path.exists());
+        drop(second); // A crash leaves Active even though the OS released the lock.
+        assert!(WebSocketServer::open(make_config(2, false)).await.is_err());
+        assert!(WebSocketServer::open(make_config(1, true)).await.is_err());
+        let mut legacy = make_config(1, true);
+        legacy.runtime_handoff = None;
+        assert!(WebSocketServer::open(legacy).await.is_err());
     }
 
     #[tokio::test]

@@ -784,6 +784,10 @@ impl ImageManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(notifier);
     }
 
+    pub(crate) fn build_store(&self) -> Option<&BuildStore> {
+        self.builds.as_deref()
+    }
+
     pub fn build_root(&self) -> Option<&Path> {
         self.builds.as_ref().map(|store| store.root())
     }
