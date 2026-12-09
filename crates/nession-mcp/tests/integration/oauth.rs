@@ -433,7 +433,7 @@ async fn sc02_login_identity_credential_separation_and_legacy_compat() {
             .headers()
             .get("referrer-policy")
             .and_then(|v| v.to_str().ok()),
-        Some("no-referrer")
+        Some("same-origin")
     );
     let html = body_text(get_resp).await;
     assert!(html.contains("https://chatgpt.com"));
@@ -1408,4 +1408,124 @@ async fn chatgpt_cimd_plural_auth_method_negotiates_none_and_rejects_assertions(
         )
         .await;
     assert_eq!(ok_tok.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn authorize_form_referrer_policy_is_same_origin_while_redirects_and_errors_are_no_referrer()
+{
+    let (host, _) = build_oauth_host(false, OAuthStateConfig::default());
+    let challenge = s256_challenge(PKCE_VERIFIER);
+    let query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("response_type", "code")
+        .append_pair("client_id", CLIENT_ID)
+        .append_pair("redirect_uri", REDIRECT_URI)
+        .append_pair("scope", SCOPE_MCP)
+        .append_pair("resource", RESOURCE)
+        .append_pair("state", "ref-policy-1")
+        .append_pair("code_challenge", &challenge)
+        .append_pair("code_challenge_method", "S256")
+        .finish();
+
+    // 1. Login HTML page uses `same-origin` so real browsers send exact issuer `Origin` on POST.
+    let get_resp = host
+        .handle(empty_req(Method::GET, &format!("/oauth/authorize?{query}")))
+        .await;
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    assert_eq!(
+        get_resp
+            .headers()
+            .get("referrer-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("same-origin")
+    );
+    let cookie = extract_csrf_cookie(&get_resp);
+    let html = body_text(get_resp).await;
+    let tx_id = extract_hidden_input(&html, "transaction_id");
+    let csrf = extract_hidden_input(&html, "csrf_token");
+
+    let valid_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("transaction_id", &tx_id)
+        .append_pair("csrf_token", &csrf)
+        .append_pair("token", INBOUND_TOKEN)
+        .append_pair("action", "approve")
+        .finish();
+
+    // 2. Null Origin and cross-origin Origin MUST still be rejected with 403 + `no-referrer`.
+    for bad_origin in ["null", "https://evil.example"] {
+        let resp = host
+            .handle(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/oauth/authorize")
+                    .header(HOST, "mcp-nession.bestnathan.top")
+                    .header(ORIGIN, bad_origin)
+                    .header("sec-fetch-site", "same-origin")
+                    .header(COOKIE, &cookie)
+                    .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(Full::new(Bytes::from(valid_form.clone())))
+                    .expect("bad origin req"),
+            )
+            .await;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN, "origin={bad_origin}");
+        assert_eq!(
+            resp.headers()
+                .get("referrer-policy")
+                .and_then(|v| v.to_str().ok()),
+            Some("no-referrer")
+        );
+    }
+
+    // 3. Invalid token re-render keeps `same-origin` so user retry from the error page also works.
+    let bad_tok_form = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("transaction_id", &tx_id)
+        .append_pair("csrf_token", &csrf)
+        .append_pair("token", "wrong-token")
+        .append_pair("action", "approve")
+        .finish();
+    let retry_resp = host
+        .handle(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/oauth/authorize")
+                .header(HOST, "mcp-nession.bestnathan.top")
+                .header(ORIGIN, ISSUER)
+                .header("sec-fetch-site", "same-origin")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Full::new(Bytes::from(bad_tok_form)))
+                .expect("retry req"),
+        )
+        .await;
+    assert_eq!(retry_resp.status(), StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        retry_resp
+            .headers()
+            .get("referrer-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("same-origin")
+    );
+
+    // 4. Successful approval redirect retains `Referrer-Policy: no-referrer`.
+    let ok_resp = host
+        .handle(
+            Request::builder()
+                .method(Method::POST)
+                .uri("/oauth/authorize")
+                .header(HOST, "mcp-nession.bestnathan.top")
+                .header(ORIGIN, ISSUER)
+                .header("sec-fetch-site", "same-origin")
+                .header(COOKIE, &cookie)
+                .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .body(Full::new(Bytes::from(valid_form)))
+                .expect("ok req"),
+        )
+        .await;
+    assert_eq!(ok_resp.status(), StatusCode::SEE_OTHER);
+    assert_eq!(
+        ok_resp
+            .headers()
+            .get("referrer-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-referrer")
+    );
 }
