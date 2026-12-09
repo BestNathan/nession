@@ -636,6 +636,9 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+    use std::fs;
+    use std::net::TcpListener;
+
     use crate::image::BuildStore;
     use crate::runtime_handoff::{read_request, RouteSnapshot, RuntimeHandoff};
     use nession_common::config::RuntimeHandoffConfig;
@@ -822,5 +825,254 @@ mod tests {
             loopback("[::]:18081".parse().unwrap()),
             "[::1]:18081".parse().unwrap()
         );
+    }
+
+    /// A per-test CA plus leaf; nothing here is committed PEM material.
+    fn write_tls_identity(dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+        let ca_key = rcgen::KeyPair::generate().unwrap();
+        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).unwrap();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = ca_params.self_signed(&ca_key).unwrap();
+        let leaf_key = rcgen::KeyPair::generate().unwrap();
+        let mut leaf_params =
+            rcgen::CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])
+                .unwrap();
+        leaf_params
+            .extended_key_usages
+            .push(rcgen::ExtendedKeyUsagePurpose::ServerAuth);
+        let leaf = leaf_params.signed_by(&leaf_key, &ca, &ca_key).unwrap();
+        let ca_pem = dir.join("unit-ca.pem");
+        let server_pem = dir.join("unit-server.pem");
+        let server_key = dir.join("unit-server.key");
+        fs::write(&ca_pem, ca.pem()).unwrap();
+        fs::write(&server_pem, format!("{}{}", leaf.pem(), ca.pem())).unwrap();
+        fs::write(&server_key, leaf_key.serialize_pem()).unwrap();
+        (ca_pem, server_pem, server_key)
+    }
+
+    /// Answer exactly one verified TLS handshake, as the candidate Agent
+    /// ingress would while it forwards to the serving writer.
+    fn spawn_tls_acceptor(listener: TcpListener, cert: &Path, key: &Path) {
+        let cert_pem = fs::read(cert).unwrap();
+        let certs = rustls_pemfile::certs(&mut cert_pem.as_slice())
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let key_pem = fs::read(key).unwrap();
+        let key = rustls_pemfile::private_key(&mut key_pem.as_slice())
+            .unwrap()
+            .unwrap();
+        let config = Arc::new(
+            rustls::ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(certs, key)
+                .unwrap(),
+        );
+        std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                if let Ok(connection) = rustls::ServerConnection::new(config) {
+                    let mut tls = rustls::StreamOwned::new(connection, stream);
+                    let mut buffer = [0_u8; 16];
+                    let _ = std::io::Read::read(&mut tls, &mut buffer);
+                }
+            }
+        });
+    }
+
+    fn write_controller_config(
+        dir: &Path,
+        build: &Path,
+        listen: SocketAddr,
+        own: Uuid,
+        peer: Uuid,
+    ) -> PathBuf {
+        let path = dir.join("controller.toml");
+        let config = format!(
+            "listen_address = \"127.0.0.1:1\"\n\
+             auth_token = \"handoff-unit-token\"\n\
+             tls_cert_path = \"unused.pem\"\n\
+             tls_key_path = \"unused.key\"\n\
+             db_path = \"{}\"\n\
+             image_blob_dir = \"{}\"\n\
+             image_build_dir = \"{}\"\n\
+             image_gc_interval_secs = 0\n\
+             \n\
+             [runtime_handoff]\n\
+             instance = \"{own}\"\n\
+             bootstrap = false\n\
+             \n\
+             [runtime_handoff.agent_ingress]\n\
+             listen = \"{listen}\"\n\
+             peer_instance = \"{peer}\"\n\
+             peer_backend = \"127.0.0.1:1\"\n",
+            dir.join("controller.db").display(),
+            dir.join("blob").display(),
+            build.display(),
+        );
+        fs::write(&path, config).unwrap();
+        path
+    }
+
+    fn controller_args(config: PathBuf, ca: PathBuf, timeout: Duration) -> ControllerArgs {
+        ControllerArgs {
+            config_path: config,
+            timeout,
+            ingress_ca: ca,
+            ingress_server_name: "localhost".to_string(),
+            front_door: None,
+            pod_uid: "5169-unit-pod".to_string(),
+            revision: "rev-unit".to_string(),
+        }
+    }
+
+    fn claim(build: &Path, instance: Uuid) -> (BuildStore, RuntimeHandoff) {
+        let store = BuildStore::open(build, 4096).unwrap();
+        let owner = RuntimeHandoff::claim(&store, Some(&config(&instance.to_string(), true)))
+            .unwrap()
+            .unwrap();
+        (store, owner)
+    }
+
+    fn read_controller_record(root: &Path) -> serde_json::Value {
+        let text = fs::read_to_string(root.join(CONTROLLER_FILE)).unwrap();
+        serde_json::from_str(&text).unwrap()
+    }
+
+    fn active_instance(root: &Path) -> Option<Uuid> {
+        match read_ownership(root).unwrap()? {
+            Ownership::Active { instance, .. } => Some(instance),
+            _ => None,
+        }
+    }
+
+    fn closed_ingress() -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        address
+    }
+
+    #[tokio::test]
+    async fn a_candidate_without_a_reachable_ingress_aborts_and_keeps_the_incumbent() {
+        let dir = tempfile::tempdir().unwrap();
+        let build = dir.path().join("build");
+        fs::create_dir_all(&build).unwrap();
+        let peer = Uuid::from_u128(0x5169_0000_0000_3001);
+        let own = Uuid::from_u128(0x5169_0000_0000_3002);
+        let (_store, _owner) = claim(&build, peer);
+        let (ca, _cert, _key) = write_tls_identity(dir.path());
+        let config = write_controller_config(dir.path(), &build, closed_ingress(), own, peer);
+
+        run(controller_args(config, ca, Duration::from_secs(1)))
+            .await
+            .unwrap();
+
+        let record = read_controller_record(&build);
+        assert_eq!(record["outcome"], "aborted_writer_active");
+        assert!(
+            !build.join(".runtime-handoff-request.json").exists(),
+            "the candidate must not publish a request it cannot serve"
+        );
+        assert_eq!(active_instance(&build), Some(peer));
+    }
+
+    #[tokio::test]
+    async fn a_serving_candidate_records_completed_after_its_ingress_answers() {
+        let dir = tempfile::tempdir().unwrap();
+        let build = dir.path().join("build");
+        fs::create_dir_all(&build).unwrap();
+        let own = Uuid::from_u128(0x5169_0000_0000_3003);
+        let peer = Uuid::from_u128(0x5169_0000_0000_3004);
+        let (_store, _owner) = claim(&build, own);
+        let (ca, cert, key) = write_tls_identity(dir.path());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        spawn_tls_acceptor(listener, &cert, &key);
+        let config = write_controller_config(dir.path(), &build, address, own, peer);
+
+        run(controller_args(config, ca, Duration::from_secs(5)))
+            .await
+            .unwrap();
+
+        assert_eq!(read_controller_record(&build)["outcome"], "completed");
+    }
+
+    #[tokio::test]
+    async fn a_published_request_is_retracted_when_the_owner_never_releases() {
+        let dir = tempfile::tempdir().unwrap();
+        let build = dir.path().join("build");
+        fs::create_dir_all(&build).unwrap();
+        let peer = Uuid::from_u128(0x5169_0000_0000_3010);
+        let own = Uuid::from_u128(0x5169_0000_0000_3011);
+        let (_store, _owner) = claim(&build, peer);
+        let (ca, cert, key) = write_tls_identity(dir.path());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        spawn_tls_acceptor(listener, &cert, &key);
+        let config = write_controller_config(dir.path(), &build, address, own, peer);
+
+        run(controller_args(config, ca, Duration::from_secs(1)))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            read_controller_record(&build)["outcome"],
+            "aborted_writer_active"
+        );
+        assert!(
+            !build.join(".runtime-handoff-request.json").exists(),
+            "the controller must retract the exact request it published"
+        );
+        assert_eq!(active_instance(&build), Some(peer));
+    }
+
+    #[tokio::test]
+    async fn a_third_party_writer_blocks_the_controller() {
+        let dir = tempfile::tempdir().unwrap();
+        let build = dir.path().join("build");
+        fs::create_dir_all(&build).unwrap();
+        let third = Uuid::from_u128(0x5169_0000_0000_3005);
+        let own = Uuid::from_u128(0x5169_0000_0000_3006);
+        let peer = Uuid::from_u128(0x5169_0000_0000_3007);
+        let (_store, _owner) = claim(&build, third);
+        let (ca, _cert, _key) = write_tls_identity(dir.path());
+        let config = write_controller_config(dir.path(), &build, closed_ingress(), own, peer);
+
+        let error = run(controller_args(config, ca, Duration::from_secs(1)))
+            .await
+            .unwrap_err();
+
+        assert!(error.to_string().contains("third instance"), "{error:#}");
+        assert_eq!(read_controller_record(&build)["outcome"], "blocked");
+        assert_eq!(active_instance(&build), Some(third));
+    }
+
+    #[tokio::test]
+    async fn a_committed_release_is_never_rewritten_by_the_controller() {
+        let dir = tempfile::tempdir().unwrap();
+        let build = dir.path().join("build");
+        fs::create_dir_all(&build).unwrap();
+        let peer = Uuid::from_u128(0x5169_0000_0000_3008);
+        let own = Uuid::from_u128(0x5169_0000_0000_3009);
+        let (store, owner) = claim(&build, peer);
+        owner
+            .release(&store, own, RouteSnapshot::default())
+            .unwrap();
+        let (ca, _cert, _key) = write_tls_identity(dir.path());
+        let config = write_controller_config(dir.path(), &build, closed_ingress(), own, peer);
+
+        run(controller_args(config, ca, Duration::from_secs(1)))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            read_controller_record(&build)["outcome"],
+            "committed_unconfirmed"
+        );
+        assert_eq!(
+            read_ownership(&build).unwrap(),
+            Some(released(own)),
+            "a committed release must stay authoritative"
+        );
+        assert!(!build.join(".runtime-handoff-request.json").exists());
     }
 }

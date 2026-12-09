@@ -5,7 +5,7 @@
   "summary": {
     "crates": 19,
     "entries": 2095,
-    "references": 1249,
+    "references": 1250,
     "unresolved": 0
   },
   "crates": [
@@ -16191,12 +16191,21 @@
     },
     {
       "file": "crates/nession-server/src/handoff_controller.rs",
-      "line": 819,
+      "line": 822,
       "kind": "fixed-port",
       "effect": "resolve/read",
       "disposition": "path-string-fixture",
       "reference": "\"127.0.0.1:18081\".parse().unwrap()",
       "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-server/src/handoff_controller.rs",
+      "line": 870,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "std::thread::spawn(move || {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
       "file": "crates/nession-server/src/image/mod.rs",
