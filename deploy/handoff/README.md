@@ -119,19 +119,26 @@ not report zero downtime.
 
 The isolated lane writer still sets all three role images and scales
 `server`, `agent` and `ui` together; a server-only apply mode does not exist
-in the trusted deploy scripts. The authenticated snapshot identity also
-requires one `snapshot-<sha>-<build digest>` identity across all three roles,
-so a mixed overlay (new Server, retained Agent) is rejected by the lane
-writer and the deployment-identity contract. A full-snapshot rollout proves
-the journal handoff but replaces the Agent pod, which destroys its tmux
-Sessions, so it cannot prove live Session continuity.
+in the trusted deploy scripts. Two Server-only shapes are possible and they
+differ in what the identity contract accepts:
 
-A Server-only cold-pull rehearsal therefore needs an explicit,
-owner-authorized bounded experiment on the isolated lane (ArgoCD auto-sync
-disabled for the window, the Server Deployment patched alone, the Agent pod
-left running), or a future per-role snapshot-identity contract. It is not a
-normal deployment path and must be recorded as an experiment, not as a
-deployed-Case receipt or a production-ready apply mode.
+- Changing only the handoff instance pair in the Server template, with all
+  three image entries unchanged, keeps the single
+  `snapshot-<sha>-<build digest>` identity the lane requires. The Agent pod
+  is untouched, so a Session created before the roll can prove continuity.
+  This is an owner-reviewed overlay change, not a run the lane writer
+  produces; it does not exercise a cold pull.
+- Changing the Server image alone is a mixed overlay (new Server, retained
+  Agent). The lane writer and the deployment-identity contract reject it,
+  so it needs a future per-role snapshot-identity contract or an explicit,
+  owner-authorized bounded experiment (auto-sync disabled, Server Deployment
+  patched directly, Agent left running). It must be recorded as an
+  experiment, not as a deployed-Case receipt or a production-ready apply
+  mode.
+
+A full-snapshot rollout through the lane writer exercises the real cold pull
+and readiness timing, but it replaces the Agent pod, which destroys its tmux
+Sessions; do not use it to claim live Session continuity.
 
 ## Rehearsal measurements
 
