@@ -4,6 +4,7 @@
 //! requires positive release by its owner, even after the OS frees a dead
 //! process's lock. Only the trusted deployment controller writes requests.
 
+use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -18,13 +19,20 @@ use crate::image::BuildStore;
 
 pub(crate) const REQUEST_FILE: &str = ".runtime-handoff-request.json";
 const OWNER_FILE: &str = ".runtime-owner-v1.json";
-const MAX_RECORD_BYTES: u64 = 4096;
+const MAX_REQUEST_BYTES: u64 = 4096;
+const MAX_JOURNAL_BYTES: u64 = 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
 pub(crate) enum Ownership {
-    Active { instance: Uuid, generation: Uuid },
-    Released { successor: Uuid },
+    Active {
+        instance: Uuid,
+        generation: Uuid,
+    },
+    Released {
+        successor: Uuid,
+        routes: RouteSnapshot,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -35,10 +43,60 @@ pub(crate) struct HandoffRequest {
     pub(crate) to: Uuid,
 }
 
+/// The live command channels and exact Session incarnations to recover.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RouteSnapshot {
+    agents: BTreeSet<String>,
+    sessions: BTreeSet<(String, Option<String>)>,
+}
+
+impl RouteSnapshot {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.agents.is_empty() && self.sessions.is_empty()
+    }
+
+    pub(crate) fn covers(&self, expected: &Self) -> bool {
+        expected.agents.is_subset(&self.agents) && expected.sessions.is_subset(&self.sessions)
+    }
+
+    pub(crate) async fn observe(
+        agents: &crate::registry::AgentRegistry,
+        broker: &crate::server::command_broker::CommandBroker,
+        sessions: &crate::registry::SessionRegistry,
+    ) -> Self {
+        let mut live = BTreeSet::new();
+        for agent in agents.list().await {
+            if broker.active_generation(&agent.agent_id).await.is_some() {
+                live.insert(agent.agent_id);
+            }
+        }
+        let sessions = sessions
+            .list()
+            .await
+            .into_iter()
+            .filter(|session| {
+                live.contains(&session.agent_id)
+                    && matches!(
+                        session.status,
+                        crate::registry::SessionStatus::Active
+                            | crate::registry::SessionStatus::Detached
+                    )
+            })
+            .map(|session| (session.session_id, session.instance_id))
+            .collect();
+        Self {
+            agents: live,
+            sessions,
+        }
+    }
+}
+
 pub(crate) struct RuntimeHandoff {
     request_path: PathBuf,
     pub(crate) instance: Uuid,
     pub(crate) generation: Uuid,
+    pub(crate) routes: RouteSnapshot,
 }
 
 impl RuntimeHandoff {
@@ -57,15 +115,11 @@ impl RuntimeHandoff {
         };
         let instance = Uuid::parse_str(&config.instance).context("invalid Server instance ID")?;
         anyhow::ensure!(!instance.is_nil(), "invalid Server instance ID");
-        let allowed = match current {
-            None => config.bootstrap,
-            Some(Ownership::Released { successor }) => successor == instance,
-            Some(Ownership::Active { .. }) => false,
+        let routes = match current {
+            None if config.bootstrap => RouteSnapshot::default(),
+            Some(Ownership::Released { successor, routes }) if successor == instance => routes,
+            _ => anyhow::bail!("Server runtime has no cooperative release for this instance"),
         };
-        anyhow::ensure!(
-            allowed,
-            "Server runtime has no cooperative release for this instance"
-        );
         let generation = Uuid::new_v4();
         publish(
             store.root(),
@@ -78,6 +132,7 @@ impl RuntimeHandoff {
             request_path: store.root().join(REQUEST_FILE),
             instance,
             generation,
+            routes,
         }))
     }
 
@@ -89,11 +144,11 @@ impl RuntimeHandoff {
                 use tokio::io::AsyncReadExt;
                 let mut bytes = Vec::new();
                 if file
-                    .take(MAX_RECORD_BYTES + 1)
+                    .take(MAX_REQUEST_BYTES + 1)
                     .read_to_end(&mut bytes)
                     .await
                     .is_ok()
-                    && bytes.len() as u64 <= MAX_RECORD_BYTES
+                    && bytes.len() as u64 <= MAX_REQUEST_BYTES
                 {
                     if let Ok(request) = serde_json::from_slice::<HandoffRequest>(&bytes) {
                         if request.from == self.instance
@@ -110,7 +165,12 @@ impl RuntimeHandoff {
     }
 
     /// Called only after a successful runtime drain while its fence is held.
-    pub(crate) fn release(&self, store: &BuildStore, successor: Uuid) -> Result<()> {
+    pub(crate) fn release(
+        &self,
+        store: &BuildStore,
+        successor: Uuid,
+        routes: RouteSnapshot,
+    ) -> Result<()> {
         anyhow::ensure!(
             read_record(&store.root().join(OWNER_FILE))?
                 == Some(Ownership::Active {
@@ -119,8 +179,12 @@ impl RuntimeHandoff {
                 }),
             "Server writer journal changed during drain"
         );
-        publish(store.root(), &Ownership::Released { successor })
+        publish(store.root(), &Ownership::Released { successor, routes })
     }
+}
+
+pub(crate) fn read_ownership(root: &Path) -> Result<Option<Ownership>> {
+    read_record(&root.join(OWNER_FILE))
 }
 
 fn read_record<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
@@ -130,9 +194,9 @@ fn read_record<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
         Err(error) => return Err(error).context("open Server writer journal"),
     };
     let mut bytes = Vec::new();
-    file.take(MAX_RECORD_BYTES + 1).read_to_end(&mut bytes)?;
+    file.take(MAX_JOURNAL_BYTES + 1).read_to_end(&mut bytes)?;
     anyhow::ensure!(
-        bytes.len() as u64 <= MAX_RECORD_BYTES,
+        bytes.len() as u64 <= MAX_JOURNAL_BYTES,
         "Server writer journal is too large"
     );
     Ok(Some(
@@ -148,7 +212,12 @@ fn publish(root: &Path, record: &Ownership) -> Result<()> {
             .write(true)
             .create_new(true)
             .open(&pending)?;
-        file.write_all(&serde_json::to_vec(record)?)?;
+        let bytes = serde_json::to_vec(record)?;
+        anyhow::ensure!(
+            bytes.len() as u64 <= MAX_JOURNAL_BYTES,
+            "Server writer journal is too large"
+        );
+        file.write_all(&bytes)?;
         file.sync_all()?;
         fs::rename(&pending, &path)?;
         File::open(root)?.sync_all()?;
@@ -158,4 +227,25 @@ fn publish(root: &Path, record: &Ownership) -> Result<()> {
         let _ = fs::remove_file(&pending);
     }
     result.context("publish Server writer journal")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_reconnect_requires_the_current_agent_channel_and_session_incarnation() {
+        let expected = RouteSnapshot {
+            agents: BTreeSet::from(["agent".to_string()]),
+            sessions: BTreeSet::from([("agent:shell".into(), Some("old-instance".into()))]),
+        };
+        let mut live = RouteSnapshot::default();
+        assert!(!live.covers(&expected));
+        live.agents = expected.agents.clone();
+        assert!(!live.covers(&expected));
+        live.sessions
+            .insert(("agent:shell".into(), Some("new-instance".into())));
+        assert!(!live.covers(&expected));
+        live.sessions = expected.sessions.clone();
+        assert!(live.covers(&expected));
+    }
 }

@@ -256,6 +256,18 @@ pub struct RuntimeHandoffConfig {
     /// Permit first use of an unclaimed root.
     #[serde(default)]
     pub bootstrap: bool,
+    /// Stable Agent ingress, separate from the runtime's local readiness listener.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_ingress: Option<AgentIngressConfig>,
+}
+
+/// Deployment-pinned addresses for a pair of cooperating Server instances.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentIngressConfig {
+    pub listen: std::net::SocketAddr,
+    pub peer_instance: String,
+    pub peer_backend: std::net::SocketAddr,
 }
 
 /// The `[mcp]` section (`#565`).

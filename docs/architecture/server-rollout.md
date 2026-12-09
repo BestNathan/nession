@@ -60,6 +60,34 @@ place and blocks automatic takeover. A writer started without cooperative
 configuration also refuses a managed root. Deploy the protocol on both sides
 before allocating a managed root to a rollout.
 
+### Agent traffic during transfer
+
+An opt-in `[runtime_handoff.agent_ingress]` binds a dedicated TCP listener.
+Its configured peer instance UUID and backend address are supplied as an
+exact pair by the deployment controller. Both ingress instances look up
+the active owner before opening a connection to its runtime, and leave
+existing streams on their original backend until it drains them. End-to-end
+Server TLS and normal Agent authentication still apply. The two runtimes
+must present certificates trusted for the Agent ingress hostname.
+The Agent listener is separate from the runtime readiness listener.
+Reconnect traffic must be able to reach it while the candidate's runtime
+is unready, for example through a dedicated Kubernetes Service publishing
+the pair's ingress endpoints. Keep normal frontend and MCP endpoints on
+the runtime Service and point readiness at the local runtime port.
+
+The old runtime captures the live Agent channels and Session incarnations
+while draining. The successor opens only after taking the writer fence.
+Until the captured routes recover, the successor answers 503 on HTTP
+and permits only Agent registration as the first protocol message on
+the root or `/ws` upgrade. A new Agent registration alone is insufficient
+when the previous owner had known Session incarnations. There is no
+implicit fallback to a second writer when the journal or peer is unavailable.
+
+Fixed peer pairing, the trusted controller's request publication, Agent
+Service wiring, TLS and two-node NFS behavior still require a qualified
+staging deployment. Keep this runtime configuration disabled at the
+existing GitOps entrypoints until that proof exists.
+
 ## Proposed handoff
 
 Use one active stateful runtime and route all public HTTP, WebSocket and MCP

@@ -1,4 +1,4 @@
-use crate::runtime_handoff::RuntimeHandoff;
+use crate::runtime_handoff::{RouteSnapshot, RuntimeHandoff};
 use anyhow::Context;
 use nession_runtime::frame::{WsCloseFrame, WsFrame};
 use std::future::Future;
@@ -43,13 +43,27 @@ const SERVER_DRAIN_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// Axum transfers upgraded sockets to separate tasks. Track them from the
 /// upgrade decision so a drain also waits for handshakes in that transition.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct ServerDrain {
     stop: CancellationToken,
     stop_agents: CancellationToken,
     upgrades: TaskTracker,
     frontends: TaskTracker,
     relay_retirement_failed: Arc<AtomicBool>,
+    routes_ready: Arc<AtomicBool>,
+}
+
+impl Default for ServerDrain {
+    fn default() -> Self {
+        Self {
+            stop: CancellationToken::new(),
+            stop_agents: CancellationToken::new(),
+            upgrades: TaskTracker::new(),
+            frontends: TaskTracker::new(),
+            relay_retirement_failed: Arc::new(AtomicBool::new(false)),
+            routes_ready: Arc::new(AtomicBool::new(true)),
+        }
+    }
 }
 
 pub struct WebSocketServer {
@@ -367,8 +381,14 @@ impl WebSocketServer {
         // fails here, and announcing at the bind would report it as a success
         // (#1016). Everything from this point to the accept loop is `spawn`,
         // which cannot fail.
-        ready.announce();
         let drain = ServerDrain::default();
+        let expected = self.runtime_handoff.as_ref().map(|owner| &owner.routes);
+        let mut recovering = expected.is_some_and(|routes| !routes.is_empty());
+        drain.routes_ready.store(!recovering, Ordering::Release);
+        if !recovering {
+            ready.announce();
+        }
+        let mut recovery_tick = tokio::time::interval(Duration::from_millis(250));
         let mut background = tokio::task::JoinSet::new();
         let offline_cleanups = TaskTracker::new();
 
@@ -578,6 +598,16 @@ impl WebSocketServer {
                 biased;
                 shutdown = &mut shutdown => break (shutdown, None),
                 successor = &mut request => break (Ok(()), Some(successor)),
+                _ = recovery_tick.tick(), if recovering => {
+                    let live = RouteSnapshot::observe(
+                        &self.agent_registry, &self.command_broker, &self.session_registry
+                    ).await;
+                    if expected.is_some_and(|routes| live.covers(routes)) {
+                        recovering = false;
+                        drain.routes_ready.store(true, Ordering::Release);
+                        ready.announce();
+                    }
+                }
                 // Reap finished connections so a long-lived Server does not
                 // accumulate one completed entry per socket.
                 Some(result) = connections.join_next(), if !connections.is_empty() => {
@@ -661,7 +691,7 @@ impl WebSocketServer {
         drop(listener);
         // An accepted socket can still be between HTTP parsing and upgrade.
         // Wait for those tasks and stop the sweeper before closing the trackers.
-        tokio::time::timeout(SERVER_DRAIN_TIMEOUT, async {
+        let routes = tokio::time::timeout(SERVER_DRAIN_TIMEOUT, async {
             while let Some(result) = connections.join_next().await {
                 result.context("HTTP connection task during drain")?;
             }
@@ -678,6 +708,20 @@ impl WebSocketServer {
             // the last frontend has finished before retiring the Agent legs.
             drain.frontends.wait().await;
             debug!("Server drained frontend WebSockets");
+            let routes = if let Some(owner) = &self.runtime_handoff {
+                if recovering {
+                    owner.routes.clone()
+                } else {
+                    RouteSnapshot::observe(
+                        &self.agent_registry,
+                        &self.command_broker,
+                        &self.session_registry,
+                    )
+                    .await
+                }
+            } else {
+                RouteSnapshot::default()
+            };
             drain.stop_agents.cancel();
             drain.upgrades.close();
             offline_cleanups.close();
@@ -696,7 +740,7 @@ impl WebSocketServer {
                 !drain.relay_retirement_failed.load(Ordering::Relaxed),
                 "Agent did not confirm a retiring relay subscription"
             );
-            Ok::<(), anyhow::Error>(())
+            Ok::<_, anyhow::Error>(routes)
         })
         .await
         .context("Server drain exceeded its deadline")??;
@@ -706,7 +750,7 @@ impl WebSocketServer {
                 .image_manager
                 .build_store()
                 .context("missing Server writer fence")?;
-            owner.release(store, successor.unwrap_or(owner.instance))?;
+            owner.release(store, successor.unwrap_or(owner.instance), routes)?;
         }
         info!("Server drain completed");
         Ok(())
@@ -901,6 +945,7 @@ fn http_router(
     // WebSocket and proprietary blob routes.
     let registry_router = ctx.image_registry.router();
     let stop = ctx.drain.stop.clone();
+    let routes_ready = Arc::clone(&ctx.drain.routes_ready);
     let state = HttpState {
         ctx,
         slot: slot.clone(),
@@ -934,10 +979,18 @@ fn http_router(
         .with_state(state)
         .merge(registry_router)
         .layer(axum::middleware::from_fn(
-            move |request, next: axum::middleware::Next| {
+            move |request: axum::extract::Request, next: axum::middleware::Next| {
                 let stop = stop.clone();
+                let routes_ready = Arc::clone(&routes_ready);
                 async move {
-                    if stop.is_cancelled() {
+                    // Agents share the WS listener with frontends. Permit the
+                    // upgrade during recovery, then check the first envelope.
+                    let reconnect = matches!(request.uri().path(), "/" | "/ws")
+                        && ingress::looks_like_websocket_upgrade(
+                            request.method(),
+                            request.headers(),
+                        );
+                    if stop.is_cancelled() || !(routes_ready.load(Ordering::Acquire) || reconnect) {
                         StatusCode::SERVICE_UNAVAILABLE.into_response()
                     } else {
                         next.run(request).await
@@ -1408,6 +1461,13 @@ async fn handle_ws_stream(
                     return Err(error.into());
                 }
             };
+            if !drain.routes_ready.load(Ordering::Acquire)
+                && handler.registered_agent_id().is_none()
+                && msg.msg_type != "server.agent.register"
+            {
+                let _ = sender.send_control(WsFrame::Close(None));
+                break;
+            }
             if let Some((session, begin)) = uncommitted_relay.as_ref() {
                 if msg.msg_type == RELAY_END_WIRE && relay_scope_matches(&msg, (session, begin)) {
                     send_relay_end_receipt(&sender, &msg.id, (session, begin)).await?;
@@ -5401,6 +5461,7 @@ mod tests {
             runtime_handoff: Some(nession_common::config::RuntimeHandoffConfig {
                 instance: uuid::Uuid::from_u128(id).to_string(),
                 bootstrap,
+                agent_ingress: None,
             }),
             ..Default::default()
         };
@@ -5583,6 +5644,42 @@ mod tests {
         assert!(crate::image::BuildStore::open(&build_root, log_bytes).is_err());
         drop(owner);
         assert!(crate::image::BuildStore::open(&build_root, log_bytes).is_ok());
+    }
+
+    #[tokio::test]
+    async fn recovering_owner_refuses_frontend_http_and_websocket_auth() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let (ctx, _dir) = probe_context(Vec::new()).await;
+        ctx.drain.routes_ready.store(false, Ordering::Release);
+        let router = http_router(ctx, sc03_slot(), Arc::new(tokio::sync::Semaphore::new(8)));
+        let (status, _, _) = probe_send(&router, Method::GET, "/api/ready", &[]).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        let (status, _, _) = probe_send(
+            &router,
+            Method::GET,
+            "/api/ready",
+            &[("upgrade", "websocket")],
+        )
+        .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+        let (base, _server) = sc03_serve_loopback(router).await;
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws{}/ws", &base[4..]))
+            .await
+            .unwrap();
+        let auth =
+            ProtocolMessage::new("server.auth", "auth", 1, json!({"auth_token": SC03_TOKEN}));
+        ws.send(Message::Text(serde_json::to_string(&auth).unwrap()))
+            .await
+            .unwrap();
+        assert!(matches!(
+            tokio::time::timeout(Duration::from_secs(2), ws.next())
+                .await
+                .unwrap(),
+            Some(Ok(Message::Close(_))) | None
+        ));
     }
 
     #[tokio::test]

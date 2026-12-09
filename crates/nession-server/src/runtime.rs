@@ -68,6 +68,12 @@ pub async fn run(config: ServerConfig, ready: Readiness) -> anyhow::Result<()> {
         .context("failed to create nession component directories")?;
 
     let shutdown = shutdown_signal()?;
+    if let Some(handoff) = &config.runtime_handoff {
+        if let Some(ingress) = &handoff.agent_ingress {
+            let ingress = crate::agent_ingress::AgentIngress::new(&config, handoff, ingress)?;
+            return ingress.run(config, ready, shutdown).await;
+        }
+    }
     let mut server = WebSocketServer::open(config).await?;
 
     info!("Starting WebSocket server");

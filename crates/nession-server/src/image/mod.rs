@@ -29,7 +29,7 @@ pub use builds::{
 };
 pub use http::ImageHttpService;
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -668,7 +668,7 @@ impl ImageBuildBackend for UnavailableBackend {
 impl ImageManagerOptions {
     pub(crate) fn open_build_store(&self) -> Result<BuildStore> {
         BuildStore::open(&self.build_root, self.build_log_max_bytes)
-            .map_err(|error| anyhow::anyhow!("image build storage is unusable: {error:#}"))
+            .context("image build storage is unusable")
     }
 }
 

@@ -1,3 +1,4 @@
+mod agent_ingress;
 pub mod db;
 pub mod env;
 pub mod image;
