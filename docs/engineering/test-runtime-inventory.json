@@ -16140,7 +16140,7 @@
     },
     {
       "file": "crates/nession-server/src/image/mod.rs",
-      "line": 1323,
+      "line": 1337,
       "kind": "process-spawn",
       "effect": "execute",
       "disposition": "test-runtime-root",
@@ -16149,7 +16149,7 @@
     },
     {
       "file": "crates/nession-server/src/image/mod.rs",
-      "line": 3599,
+      "line": 3639,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",
@@ -16158,7 +16158,7 @@
     },
     {
       "file": "crates/nession-server/src/image/mod.rs",
-      "line": 5111,
+      "line": 5151,
       "kind": "delete",
       "effect": "delete",
       "disposition": "test-runtime-root",

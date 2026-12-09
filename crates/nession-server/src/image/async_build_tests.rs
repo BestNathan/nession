@@ -154,12 +154,22 @@ struct TestMkfs {
 enum TestMkfsBehavior {
     Success,
     FailOnce(String),
+    WaitForCancellation(tokio::sync::mpsc::UnboundedSender<()>),
 }
 
 impl MkfsRunner for TestMkfs {
-    fn run(&self, args: &[String], _control: &ProcessControl) -> Result<()> {
+    fn run(&self, args: &[String], control: &ProcessControl) -> Result<()> {
         let mut behavior = self.behavior.lock().unwrap();
         let image = Path::new(args.get(args.len() - 2).unwrap());
+        if let TestMkfsBehavior::WaitForCancellation(entered) = &*behavior {
+            std::fs::write(image, b"interrupted partial output")?;
+            entered.send(()).unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(4);
+            while !control.is_canceled() && std::time::Instant::now() < deadline {
+                std::thread::park_timeout(Duration::from_millis(10));
+            }
+            anyhow::bail!("mkfs was interrupted");
+        }
         if let TestMkfsBehavior::FailOnce(message) = &*behavior {
             let message = message.clone();
             *behavior = TestMkfsBehavior::Success;
@@ -309,7 +319,7 @@ async fn submission_returns_a_durable_record_before_the_build_finishes() {
     assert_eq!(page.total, 1);
     assert_eq!(page.builds[0].build_id, submitted.build_id);
 
-    let settle = manager.wait_for_workers();
+    let settle = manager.quiesce_workers();
     tokio::pin!(settle);
     assert!(futures_util::poll!(&mut settle).is_pending());
     assert!(BuildStore::open(dir.path().join("builds"), DEFAULT_BUILD_LOG_MAX_BYTES).is_err());
@@ -619,6 +629,66 @@ async fn restart_recovery_resumes_from_the_verified_snapshot() {
         blob.size(&digest).unwrap(),
         b"partial interrupted output".len() as u64
     );
+}
+
+#[tokio::test]
+async fn drain_checkpoints_a_running_build_for_the_next_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let source_path = source_tree(dir.path());
+    let (entered, mut packaging) = channel();
+    let holding = Arc::new(TestMkfs {
+        behavior: StdMutex::new(TestMkfsBehavior::WaitForCancellation(entered)),
+    });
+    let (first, db) = manager_with(dir.path(), real_builder(dir.path(), holding), 1).await;
+    let source = local(source_path.to_str().unwrap());
+    let job = first
+        .submit_build(&source, Some("handoff"), Some("handoff-request"))
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), packaging.recv())
+        .await
+        .unwrap()
+        .unwrap();
+
+    tokio::time::timeout(Duration::from_secs(2), first.quiesce_workers())
+        .await
+        .expect("drain interrupts and joins packaging");
+    assert!(matches!(
+        first.submit_build(&source, None, None).await,
+        Err(ImageError::Unavailable(_))
+    ));
+    let interrupted = first.get_build(&job.build_id).await.unwrap();
+    assert_eq!(interrupted.status, ImageBuildStatus::Running);
+    let contender = BuildStore::open(dir.path().join("builds"), DEFAULT_BUILD_LOG_MAX_BYTES);
+    assert!(
+        contender.is_err(),
+        "drain does not release writer ownership"
+    );
+    drop(first);
+    std::fs::remove_dir_all(source_path).unwrap();
+
+    let working = Arc::new(TestMkfs {
+        behavior: StdMutex::new(TestMkfsBehavior::Success),
+    });
+    let second = Arc::new(
+        ImageManager::new(
+            db,
+            real_builder(dir.path(), working),
+            FsBlobStore::new(dir.path().join("blobs")).unwrap(),
+            options(dir.path(), 1),
+        )
+        .unwrap(),
+    );
+    second.recover_builds().await.unwrap();
+    let result = second.wait_terminal(&job.build_id).await.unwrap();
+    assert!(result.recovered);
+    assert_eq!(result.attempt, job.attempt);
+    assert_eq!(result.status, ImageBuildStatus::Succeeded);
+    assert_eq!(
+        second.indexed_build("handoff-request").as_deref(),
+        Some(job.build_id.as_str())
+    );
+    assert_eq!(second.list_builds(0, 10).await.unwrap().total, 1);
 }
 
 /// SC-04: a second active owner of one build root is refused (the V1

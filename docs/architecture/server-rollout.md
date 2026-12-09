@@ -32,7 +32,9 @@ upgrades, withdraws readiness, and lets the admitted frontend work settle
 before closing registered Agent control connections. An active relay asks
 the Agent to retire the subscription on its original socket. The Server
 waits for maintenance, image build and OCI pull workers within the same
-20-second drain budget. A timeout or missing relay retirement confirmation
+20-second drain budget. An interrupted build retains its durable attempt and
+verified checkpoint for the next owner. A completed build can still publish
+while the old owner holds the fence. A timeout or missing relay retirement confirmation
 reports failure. A successful wait alone does not transfer the build lock.
 The container termination grace still bounds shutdown when a subprocess
 cannot be joined, and the next runtime uses the existing durable build

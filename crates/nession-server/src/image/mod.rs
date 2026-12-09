@@ -623,6 +623,7 @@ fn protocol_stage(stage: Stage) -> ImageBuildStage {
 /// Server-owned image manager.
 pub struct ImageManager {
     workers: tokio_util::task::TaskTracker,
+    suspend_builds: tokio_util::sync::CancellationToken,
     db: Arc<Database>,
     builder: Arc<dyn ImageBuildBackend>,
     blobs: FsBlobStore,
@@ -733,6 +734,7 @@ impl ImageManager {
     ) -> Self {
         Self {
             workers: tokio_util::task::TaskTracker::new(),
+            suspend_builds: tokio_util::sync::CancellationToken::new(),
             db,
             builder,
             blobs,
@@ -752,10 +754,14 @@ impl ImageManager {
         }
     }
 
-    /// Wait for work that was accepted before the Server closed admission.
-    /// The build lock stays owned throughout this wait. A timeout at the
-    /// caller does not authorize releasing a live writer.
-    pub(crate) async fn wait_for_workers(&self) {
+    /// Once admission is closed, pause durable builds and join image writers.
+    /// The next owner recovers queued and interrupted builds from their
+    /// existing records. OCI pulls finish under the existing write fence.
+    pub(crate) async fn quiesce_workers(&self) {
+        {
+            let _submit = self.submit_lock.lock().await;
+            self.suspend_builds.cancel();
+        }
         self.workers.close();
         self.workers.wait().await;
     }
@@ -868,6 +874,14 @@ impl ImageManager {
         }
     }
 
+    async fn admit_build_submission(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, ImageError> {
+        let submission = self.submit_lock.lock().await;
+        if self.suspend_builds.is_cancelled() {
+            return Err(ImageError::Unavailable("image builder is draining".into()));
+        }
+        Ok(submission)
+    }
+
     /// Create one durable asynchronous build and return its record promptly.
     ///
     /// Input validation, the durable state directory and the registry row are
@@ -878,7 +892,7 @@ impl ImageManager {
         alias: Option<&str>,
         client_request_id: Option<&str>,
     ) -> std::result::Result<ImageBuildDescriptor, ImageError> {
-        let _submit = self.submit_lock.lock().await;
+        let _submit = self.admit_build_submission().await?;
         let store = self.store()?.clone();
         let normalized = normalize_image_source(source)?;
         self.authorize_source(&normalized)?;
@@ -1507,6 +1521,7 @@ impl ImageManager {
         build_id: &str,
         expected_attempt: Option<u32>,
     ) -> std::result::Result<ImageBuildDescriptor, ImageError> {
+        let _submit = self.admit_build_submission().await?;
         let build_id = normalize_image_build_id(build_id)?;
         let store = self.store()?.clone();
         let state = store.try_read_state(&build_id).map_err(|e| {
@@ -1740,7 +1755,15 @@ impl ImageManager {
             self.release_runtime(&state.build_id);
             return;
         };
-        let permit = match self.semaphore.clone().acquire_owned().await {
+        let permit = tokio::select! {
+            biased;
+            _ = self.suspend_builds.cancelled() => {
+                self.release_runtime(&state.build_id);
+                return;
+            }
+            permit = self.semaphore.clone().acquire_owned() => permit,
+        };
+        let permit = match permit {
             Ok(permit) => permit,
             Err(_) => {
                 let _ = self
@@ -1824,7 +1847,19 @@ impl ImageManager {
             observer: observer_dyn,
         };
         let builder = Arc::clone(&self.builder);
-        let outcome = tokio::task::spawn_blocking(move || builder.execute(execution)).await;
+        let mut execution = tokio::task::spawn_blocking(move || builder.execute(execution));
+        let (suspended, outcome) = tokio::select! {
+            biased;
+            outcome = &mut execution => (false, outcome),
+            _ = self.suspend_builds.cancelled() => {
+                // A cancellation requested by a client still owns its
+                // terminal result. A shutdown leaves recoverable state only
+                // when shutdown was the cause of the interruption.
+                let suspended = !run.control.is_canceled();
+                run.control.cancel();
+                (suspended, execution.await)
+            }
+        };
         drop(permit);
         let observed = observer.snapshot();
         if let Some(error) = observer.storage_error() {
@@ -1836,6 +1871,11 @@ impl ImageManager {
         match outcome {
             Ok(Ok(built)) => {
                 self.finish_success(observed, built).await;
+            }
+            Ok(Err(_)) if suspended => {
+                // The blocking worker and its subprocess have settled. Keep
+                // the checkpoint, compose pins, and attempt for recovery.
+                self.release_runtime(&observed.build_id);
             }
             Ok(Err(error)) => {
                 let text = bounded_error(&format!("{error:#}"));

@@ -657,7 +657,7 @@ impl WebSocketServer {
             drain.upgrades.close();
             offline_cleanups.close();
             tokio::join!(drain.upgrades.wait(), offline_cleanups.wait());
-            self.image_manager.wait_for_workers().await;
+            self.image_manager.quiesce_workers().await;
             anyhow::ensure!(
                 !drain.relay_retirement_failed.load(Ordering::Relaxed),
                 "Agent did not confirm a retiring relay subscription"
