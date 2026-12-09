@@ -32,14 +32,23 @@ can still fail and relies on the Agent's retry. The dedicated
 
 ## Required pieces
 
-1. `server-handoff-patch.yaml` — Deployment strategy, Agent ingress port,
-   pinned controller inputs, `postStart` controller hook, TLS mount and a
+1. `server-handoff-bootstrap-patch.yaml` **then** `server-handoff-patch.yaml`
+   — the first handoff-enabled revision must be applied with `Recreate` and
+   `bootstrap = true` (phase 1); every later replacement uses the rolling
+   patch (`RollingUpdate`, `maxSurge: 1`, `maxUnavailable: 0`,
+   `bootstrap = false`). Applying the rolling patch first deadlocks: the old
+   Server predates the journal, so it never releases the writer, and the
+   candidate cannot become ready until it does. Both patches carry the Agent
+   ingress port, pinned controller inputs, `postStart` controller hook, TLS
+   mount, `NET_BIND_SERVICE` (nginx binds 443 after `drop: [ALL]`) and a
    backend-truthful readiness probe.
 2. `service-agent-ingress.yaml` — a dedicated Agent ingress Service with
    `publishNotReadyAddresses: true`. Agents may reconnect through the
    candidate before its runtime is ready; the candidate ingress forwards to
    the incumbent writer. The normal frontend/MCP Service must stay
-   readiness-gated.
+   readiness-gated. Its selector is pinned to the lane's `env` and
+   `nession.dev/slot-workload` labels: `app`/`component` alone also match the
+   production, preprod and base staging Server pods in the shared namespace.
 3. The slot NetworkPolicy must admit the ingress port (18081) for the
    slot's pods in both directions.
 4. A TLS Secret for the Server backend (certificate/key/CA). The handoff
@@ -79,17 +88,20 @@ not report zero downtime.
 
 ## Rollout and rollback boundary
 
-1. Deploy revision `A` with `bootstrap = true` and no incumbent. Wait for it
-   to claim the writer and serve. This first managed deployment may still be
-   Recreate because there is no handoff peer yet. Once `A` owns a managed
-   root, every later replacement must be RollingUpdate: a graceful Recreate
-   shutdown releases the journal to `A` itself, which a different revision
-   may not claim.
-2. Change the template to revision `B` (`bootstrap = false`, peer `A`) and
-   apply. Kubernetes surges one candidate. Its ingress binds, the
-   controller proves the candidate front door reaches `A`, then publishes
-   the generation-bound request. `A` drains, releases to `B`, and keeps its
-   ingress forwarding to `B` until Kubernetes retires it.
+1. Apply `server-handoff-bootstrap-patch.yaml` to revision `A`
+   (`bootstrap = true`, Recreate) with no incumbent. The old Server is
+   terminated first, then `A` claims the writer and serves. Once `A` owns a
+   managed root, every later replacement must be RollingUpdate: a graceful
+   Recreate shutdown releases the journal to `A` itself, which a different
+   revision may not claim.
+2. Change the template to revision `B` (`bootstrap = false`, peer `A`,
+   `RollingUpdate`) with `server-handoff-patch.yaml`. Kubernetes surges one
+   candidate. Its ingress binds, the controller proves the candidate front
+   door reaches `A`, then publishes the generation-bound request. `A`
+   drains, releases to `B`, and keeps its ingress forwarding to `B` until
+   Kubernetes retires it. Use a distinct image digest for `B` when measuring
+   cold-pull: reusing `A`'s digest proves the journal handoff but excludes
+   the pull from the overlap window.
 3. Failed prewarm or readiness: the controller retracts its request and `A`
    keeps the writer. Revert the template; no journal repair is needed.
 4. A release is committed once the journal names `B`. After that point the

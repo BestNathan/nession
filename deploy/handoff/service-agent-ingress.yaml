@@ -6,17 +6,28 @@
 # Its forwarding table comes from the durable writer journal, so a reconnect
 # caught in the transition lands on the active writer instead of being
 # dropped. The normal frontend/MCP Service stays readiness-gated.
+#
+# The selector is pinned to ONE lane. `app` and `component` alone also match
+# the production, preprod and base staging Server pods in the shared
+# `nession` namespace, so a Service that omits `env` (and the lane marker)
+# would send Agent traffic to an unrelated writer. Replace the lane labels
+# together with the Service name, the certificate SAN, the Agent's
+# AGENT_SERVER_URL and NESSION_HANDOFF_INGRESS_SERVER_NAME.
 apiVersion: v1
 kind: Service
 metadata:
-  name: nession-server-agent-ingress
+  name: nession-server-agent-ingress-staging-01-isolated
+  namespace: nession
 spec:
   publishNotReadyAddresses: true
   selector:
     app: nession
     component: server
+    env: staging-01-isolated
+    nession.dev/slot-workload: "true"
   ports:
     - name: agent-ingress
       port: 18081
       targetPort: 18081
+      protocol: TCP
   type: ClusterIP
