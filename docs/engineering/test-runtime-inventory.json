@@ -5,7 +5,7 @@
   "summary": {
     "crates": 19,
     "entries": 2091,
-    "references": 1232,
+    "references": 1234,
     "unresolved": 0
   },
   "crates": [
@@ -1084,7 +1084,7 @@
       "file": "crates/nession-cli/src/terminal/raw.rs",
       "owner": "scripts/test-runtime.sh",
       "disposition": "harness-owned-context",
-      "line": 612
+      "line": 637
     },
     {
       "file": "crates/nession-cli/src/update/cache.rs",
@@ -13302,6 +13302,24 @@
       "disposition": "path-string-fixture",
       "reference": "Some(\"/tmp/nession\"),",
       "replacement": "serialized path string, not a resolved host resource"
+    },
+    {
+      "file": "crates/nession-cli/src/terminal/raw.rs",
+      "line": 646,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "let input = TerminalInput::spawn(move || {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
+    },
+    {
+      "file": "crates/nession-cli/src/terminal/raw.rs",
+      "line": 663,
+      "kind": "process-spawn",
+      "effect": "execute",
+      "disposition": "test-runtime-root",
+      "reference": "thread::spawn(move || {",
+      "replacement": "run root from scripts/test-runtime.sh (HOME/NESION_HOME/NESION_RUNTIME_DIR/TMPDIR)"
     },
     {
       "file": "crates/nession-cli/src/update/config_check.rs",
