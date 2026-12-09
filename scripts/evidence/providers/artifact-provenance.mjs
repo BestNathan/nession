@@ -2,7 +2,7 @@
 // Owns immutable artifact, toolchain, independent-replacement and CI-cost
 // provenance receipts. All historical scoping comes from data bindings.
 
-import { parseReleaseLink, readIssueReleaseMerge, readProductionRelease } from '../production-release.mjs';
+import { parseReleaseLink, readIssueReleaseMerge, readProductionRelease, readReleasePublicationAtSha } from '../production-release.mjs';
 import { buildEvidence } from '../contract.mjs';
 import { bindingsFor } from '../bindings.mjs';
 import { executeBindings } from '../codecs.mjs';
@@ -30,8 +30,12 @@ export function createArtifactProvenanceProvider() {
           const pulls = await get('/repos/' + repository + '/commits/' + sha + '/pulls?per_page=10');
           const merge = pulls.some(pull => pull.merge_commit_sha === sha && parseReleaseLink(pull.title))
             ? await readIssueReleaseMerge({repository, sha, get, pulls}) : null;
+          // The PR title is the immutable Issue-lineage link; when a release
+          // PR does not carry Issue refs, the published tag at the exact
+          // commit still authenticates publication facts for this target.
           const receipt = merge
-            ? await readProductionRelease({repository, sha, tag:merge.tag, get}) : null;
+            ? await readProductionRelease({repository, sha, tag:merge.tag, get})
+            : await readReleasePublicationAtSha({repository, sha, get});
           if (receipt) evidence.push(buildEvidence({
             kind: 'source.observation',
             subject: {repository, sha, kind:'commit', id:sha},
@@ -45,7 +49,7 @@ export function createArtifactProvenanceProvider() {
             query,
             payload: {observation_type:'release_publication', status:'verified',
               version:receipt.tag, run_id:receipt.run_id, run_attempt:receipt.run_attempt,
-              release_pr:merge.pr_number, release_pr_head:merge.source_sha,
+              ...(merge ? {release_pr:merge.pr_number, release_pr_head:merge.source_sha} : {}),
               assets:receipt.assets, plugin_distribution:receipt.plugin_distribution},
           }));
         } catch (error) {

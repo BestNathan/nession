@@ -34,6 +34,26 @@ export async function readIssueReleaseMerge({ repository, sha, get, pulls }) {
     : null;
 }
 
+// Publication is a fact about the exact source revision, independent of any
+// Issue reference in the merge PR title. A lightweight release tag pointing at
+// the queried commit plus the settled Release/Production attempt and its
+// required jobs authenticates it. Issue linkage remains a selector concern.
+export async function readReleasePublicationAtSha({ repository, sha, get }) {
+  if (!SHA.test(sha)) return null;
+  const base = '/repos/' + repository;
+  for (let page = 1; page <= 3; page += 1) {
+    const tags = await get(base + '/tags?per_page=100&page=' + page);
+    if (!Array.isArray(tags) || tags.length === 0) return null;
+    for (const entry of tags) {
+      if (!RELEASE_TAG.test(String(entry?.name ?? '')) || entry?.commit?.sha !== sha) continue;
+      const receipt = await readProductionRelease({ repository, sha, tag: entry.name, get });
+      if (receipt) return receipt;
+    }
+    if (tags.length < 100) return null;
+  }
+  return null;
+}
+
 export function trustedProductionReleaseRun(run, repository, sha) {
   return run?.repository?.full_name === repository &&
     run.head_repository?.full_name === repository && run.path === RELEASE_WORKFLOW &&
