@@ -1,9 +1,17 @@
+import { setTimeout } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
 import { commandPlan } from './github-comment-command.mjs';
 
 export const ISSUE_ENVIRONMENT_REPO = 'BestNathan/nession';
 const API = '/repos/' + ISSUE_ENVIRONMENT_REPO;
+
+export class IssueEnvironmentGitHubError extends Error {
+  constructor(status) {
+    super('Issue environment GitHub request failed (' + status + ')');
+    this.status = status;
+  }
+}
 
 function positiveId(value) {
   const id = Number(value);
@@ -25,7 +33,7 @@ export async function issueEnvironmentGitHub(route, { method = 'GET', body } = {
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     signal: AbortSignal.timeout(30000),
   });
-  if (!response.ok) throw new Error('Issue environment GitHub request failed (' + response.status + ')');
+  if (!response.ok) throw new IssueEnvironmentGitHubError(response.status);
   return response.status === 204 ? null : response.json();
 }
 
@@ -101,6 +109,22 @@ export function requireIssueWorkflowRun(workflow, id, run) {
 export async function readIssueWorkflowRun(workflow, id, read = issueEnvironmentGitHub) {
   const number = positiveId(id);
   return requireIssueWorkflowRun(workflow, number, await read(API + '/actions/runs/' + number));
+}
+
+// A dispatch receipt can precede GitHub's read consistency for the new Run.
+// Tolerate only a bounded 404 for the exact dispatched Run; every successful
+// read still passes the full requireIssueWorkflowRun identity checks.
+export async function waitIssueWorkflowRun(workflow, id, {
+  read = issueEnvironmentGitHub, sleep = setTimeout, attempts = 6,
+} = {}) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await readIssueWorkflowRun(workflow, id, read);
+    } catch (error) {
+      if (!(error instanceof IssueEnvironmentGitHubError) || error.status !== 404 || attempt >= attempts) throw error;
+      await sleep(5000);
+    }
+  }
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
