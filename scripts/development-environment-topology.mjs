@@ -1,14 +1,39 @@
-// Approved slot topology. This registration does not activate the Argo CD Application.
-export const SHARED_RWX_STAGING_01 = Object.freeze({
-  environment_id: 'staging-01',
-  overlay_path: 'environments/staging-01/shared-rwx/kustomization.yaml',
+// Platform-measured storage registration. The GitOps inventory enables slots.
+const SHARED_RWX_CLAIM = Object.freeze({
   namespace: 'nession',
-  name_suffix: '-staging-01-isolated',
-  env_label: 'staging-01-isolated',
-  argo_app: 'nession-staging-01-shared-rwx',
   claim: 'nession-server-data-staging',
-  subpaths: Object.freeze({
-    server_data: 'nession-issue-environments/staging-01/server-data',
-    claude_home: 'nession-issue-environments/staging-01/claude-home',
-  }),
+  claim_uid: '1db5c367-f619-4795-b7d8-70230c39c4f7',
+  volume_name: 'nession-nfs-staging-server',
+  volume_uid: '5bb28700-da22-4469-90d7-e304acd2e09e',
 });
+
+function sharedRwxSlot(environmentId, inodes) {
+  const root = 'nession-issue-environments/' + environmentId;
+  const envLabel = environmentId + '-isolated';
+  return Object.freeze({
+    ...SHARED_RWX_CLAIM,
+    environment_id: environmentId,
+    overlay_path: 'environments/' + environmentId + '/shared-rwx/kustomization.yaml',
+    name_suffix: '-' + envLabel,
+    env_label: envLabel,
+    argo_app: 'nession-' + environmentId + '-shared-rwx',
+    subpath_inodes: Object.freeze(inodes),
+    subpaths: Object.freeze({ server_data: root + '/server-data', claude_home: root + '/claude-home' }),
+  });
+}
+
+export const SHARED_RWX_STAGING_01 = sharedRwxSlot('staging-01', { server_data: '179561', claude_home: '179562' });
+const SHARED_RWX_STAGING_02 = sharedRwxSlot('staging-02', { server_data: '229385', claude_home: '196318' });
+
+const ISSUE_ENVIRONMENT_TOPOLOGIES = new Map([SHARED_RWX_STAGING_01, SHARED_RWX_STAGING_02]
+  .map(topology => [topology.environment_id, topology]));
+
+export function lookupIssueEnvironmentTopology(environmentId) {
+  return ISSUE_ENVIRONMENT_TOPOLOGIES.get(environmentId);
+}
+
+export function requireIssueEnvironmentTopology(environmentId) {
+  const topology = lookupIssueEnvironmentTopology(environmentId);
+  if (!topology) throw new Error('no approved Issue topology for ' + String(environmentId));
+  return topology;
+}

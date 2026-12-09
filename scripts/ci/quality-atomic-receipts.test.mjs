@@ -85,6 +85,8 @@ test('automatic workflow readback requires the sealed exact-source protected pre
   const receipt=await automaticWorkflowReceipt(expected,pr,read,archive(proof));
   assert.deepEqual(receipt.executedIds,['alpha']);
   assert.equal(receipt.artifactDigest,artifact.digest);
+  await assert.rejects(automaticWorkflowReceipt({...expected,preflightRun:'101'},pr,read,archive(proof)),
+    /reviewed historical preflight run/);
   const query={stage:'post-merge',target_sha:merge,repository:expected.repo};
   const reader={getJson:route=>read(route.slice(('/repos/'+expected.repo+'/').length))};
   const merged=await mergedQualityPreflight(query,reader,pr,archive(proof));
@@ -409,6 +411,15 @@ test('historical PR readback authenticates only the reviewed exact attempt and m
     const payload=await readQualityAttemptJobs(request,f.run,route,[review]);
     assert.deepEqual(observedAtomicGateJobs(f.run,payload.jobs).gates.map(g=>g.id),['alpha','beta']);
   }
+  const bound = {...review,preflightRun:'101'};
+  let verified;
+  await readQualityAttemptJobs(get,f.run,route,[bound],{
+    recoverHistorical:(_jobs,_identity,verifiedPr,source)=>{
+      verified={verifiedPr,source};
+      return [source.head,source.base];
+    },
+  });
+  assert.deepEqual(verified,{verifiedPr:pr,source:bound});
   for (const entry of [[],[{...review,attempt:3}],[{...review,digest:'a'.repeat(64)}]]) {
     assert.throws(()=>readQualityAttemptJobs(get,f.run,route,entry),/historical Quality|plan digest/);
   }

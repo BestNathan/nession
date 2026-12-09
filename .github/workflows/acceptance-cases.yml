@@ -188,17 +188,20 @@ jobs:
             manual_criterion=""
             runtime_profile=""
           fi
-          echo "target_sha=${target_sha}" >> "${GITHUB_OUTPUT}"
-          echo "stage=${stage}" >> "${GITHUB_OUTPUT}"
-          echo "issues=${issues}" >> "${GITHUB_OUTPUT}"
-          echo "manual_criterion=${manual_criterion}" >> "${GITHUB_OUTPUT}"
-          echo "runtime_profile=${runtime_profile}" >> "${GITHUB_OUTPUT}"
-          echo "deployment_environment=${deployment_environment}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "target_sha=${target_sha}"
+            echo "stage=${stage}"
+            echo "issues=${issues}"
+            echo "manual_criterion=${manual_criterion}"
+            echo "runtime_profile=${runtime_profile}"
+            echo "deployment_environment=${deployment_environment}"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Resolve trusted deployment binding
         id: deployment
         if: steps.target.outputs.deployment_environment != ''
         env:
+          GH_TOKEN: ${{ github.token }}
           ENVIRONMENT: ${{ steps.target.outputs.deployment_environment }}
           TARGET_SHA: ${{ steps.target.outputs.target_sha }}
         run: |
@@ -214,6 +217,8 @@ jobs:
             "${ENVIRONMENT}" "${TARGET_SHA}" \
             "${RUNNER_TEMP}/deployment-records.json" \
             "${RUNNER_TEMP}/deployment-binding.json"
+          node trusted/scripts/issue-environment-feedback.mjs prepare \
+            "${RUNNER_TEMP}/deployment-binding.json" "$revision"
           echo "binding=${RUNNER_TEMP}/deployment-binding.json" >> "${GITHUB_OUTPUT}"
           echo "store_revision=${revision}" >> "${GITHUB_OUTPUT}"
           {
@@ -499,9 +504,11 @@ jobs:
           runtime="/run/user/$uid"
           if XDG_RUNTIME_DIR="$runtime" DBUS_SESSION_BUS_ADDRESS="unix:path=$runtime/bus" \
              systemctl --user show-environment >/dev/null 2>&1; then
-            echo "XDG_RUNTIME_DIR=$runtime" >> "$GITHUB_ENV"
-            echo "DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus" >> "$GITHUB_ENV"
-            echo 'NESION_ACCEPTANCE_ISOLATED_SERVICE_MANAGER=1' >> "$GITHUB_ENV"
+            {
+              echo "XDG_RUNTIME_DIR=$runtime"
+              echo "DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus"
+              echo 'NESION_ACCEPTANCE_ISOLATED_SERVICE_MANAGER=1'
+            } >> "$GITHUB_ENV"
           else
             echo 'No systemd user bus; native Case remains Pending'
           fi
@@ -796,17 +803,20 @@ jobs:
             manual_criterion=""
             runtime_profile=""
           fi
-          echo "target_sha=${target_sha}" >> "${GITHUB_OUTPUT}"
-          echo "stage=${stage}" >> "${GITHUB_OUTPUT}"
-          echo "issues=${issues}" >> "${GITHUB_OUTPUT}"
-          echo "manual_criterion=${manual_criterion}" >> "${GITHUB_OUTPUT}"
-          echo "runtime_profile=${runtime_profile}" >> "${GITHUB_OUTPUT}"
-          echo "deployment_environment=${deployment_environment}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "target_sha=${target_sha}"
+            echo "stage=${stage}"
+            echo "issues=${issues}"
+            echo "manual_criterion=${manual_criterion}"
+            echo "runtime_profile=${runtime_profile}"
+            echo "deployment_environment=${deployment_environment}"
+          } >> "${GITHUB_OUTPUT}"
 
       - name: Resolve trusted deployment binding
         id: deployment
         if: steps.target.outputs.deployment_environment != ''
         env:
+          GH_TOKEN: ${{ github.token }}
           ENVIRONMENT: ${{ steps.target.outputs.deployment_environment }}
           TARGET_SHA: ${{ steps.target.outputs.target_sha }}
         run: |
@@ -821,6 +831,8 @@ jobs:
             "${ENVIRONMENT}" "${TARGET_SHA}" \
             "${RUNNER_TEMP}/deployment-records.json" \
             "${RUNNER_TEMP}/deployment-binding.json"
+          node trusted/scripts/issue-environment-feedback.mjs prepare \
+            "${RUNNER_TEMP}/deployment-binding.json" "$revision"
           echo "binding=${RUNNER_TEMP}/deployment-binding.json" >> "${GITHUB_OUTPUT}"
           {
             echo "## Deployment binding"
