@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { X509Certificate, createPrivateKey } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import { lookupIssueEnvironmentTopology } from '../development-environment-topology.mjs';
 
 const TARGETS = Object.freeze({
   production: Object.freeze({
@@ -85,7 +86,11 @@ export function getRequiredSecrets(environment) {
 }
 
 export function getTarget(environment, secretName) {
-  const target = TARGETS[environment]?.[secretName];
+  const slot = secretName === 'NESSION_ISSUE_SLOT_AUTH' ? lookupIssueEnvironmentTopology(environment) : undefined;
+  const target = slot ? {
+    namespace: slot.namespace, name: 'nession-slot-auth' + slot.name_suffix, key: 'auth-token', type: 'Opaque',
+    resource: path.posix.join(path.posix.dirname(slot.overlay_path), 'sealed-auth.yaml'), kustomization: slot.overlay_path,
+  } : TARGETS[environment]?.[secretName];
   if (!target) throw new Error('unregistered GitOps environment and Secret pairing');
   if (!target.resource.startsWith('environments/' + environment + '/') ||
       !target.kustomization.startsWith('environments/' + environment + '/')) {
@@ -233,7 +238,10 @@ export function validatePublicCert(pem) {
 }
 
 export function validateSealed(doc, environment, secretName) {
-  const target = getTarget(environment, secretName);
+  return validateSealedTarget(doc, getTarget(environment, secretName));
+}
+
+export function validateSealedTarget(doc, target) {
   if (doc?.apiVersion !== 'bitnami.com/v1alpha1' || doc?.kind !== 'SealedSecret' ||
       doc?.metadata?.namespace !== target.namespace ||
       doc?.metadata?.name !== target.name) {

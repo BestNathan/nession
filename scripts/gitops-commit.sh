@@ -14,6 +14,156 @@
 # workflows; this rebase-retry loop is the second line against races.
 set -euo pipefail
 
+clone_gitops() {
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  git clone --quiet --branch gitops --depth 1 \
+    "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$tmp"
+}
+
+commit_gitops() {
+  git -c user.name="github-actions[bot]" \
+      -c user.email="github-actions[bot]@users.noreply.github.com" commit -m "$1"
+}
+
+set_role_image() {
+  local role="$1" tag="$1-$ref" expected=""
+  if [[ -n "$snapshot_manifest" ]]; then
+    tag="$(jq -er --arg role "$role" '.images[$role].tag' "$snapshot_manifest")"
+    expected="$(jq -er --arg role "$role" --arg repo "$TARGET_IMAGE" \
+      '.images[$role].digests[$repo] | select(test("^sha256:[0-9a-f]{64}$"))' "$snapshot_manifest")"
+  fi
+  kustomize edit set image "ghcr.io/${OWNER}/nession-$role=$TARGET_IMAGE:$tag${expected:+@$expected}"
+}
+
+
+write_issue_environment() {
+  local operation=$1 output=$2 directory=${3:-} script_dir policy_script transaction env overlay_path artifact_id head
+  local OWNER TOKEN TARGET_IMAGE ref snapshot_manifest
+  if [[ "${GITHUB_REPOSITORY:-}" != BestNathan/nession ||
+        "${GITHUB_WORKFLOW_REF:-}" != BestNathan/nession/.github/workflows/deploy-issue-environment.yml@refs/heads/main ||
+        "${NESSION_ISSUE_ENVIRONMENT_POOL:-}" != enabled ||
+        "${SNAPSHOT_ISOLATED_LANE:-}" != staging-01 ]]; then
+    echo "Issue environment write requires the enabled trusted-main owner workflow" >&2
+    return 1
+  fi
+  TOKEN="${GITHUB_TOKEN:?gitops-commit.sh needs GITHUB_TOKEN}"
+  OWNER=bestnathan
+  TARGET_IMAGE=ghcr.io/bestnathan/nession
+  script_dir="$(cd "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+  policy_script="$script_dir/deployment-identity-policy.mjs"
+  clone_gitops
+  transaction="$tmp/.git/issue-environment.json"
+  node "$script_dir/issue-environment-writer.mjs" "$tmp" "$operation" "$transaction" "$directory"
+  cd "$tmp"
+  git add -- environments/issue-pool.json
+  local credential_path reference_path
+  credential_path="$(jq -er '.credential.path // ""' "$transaction")"
+  if [[ -n "$credential_path" ]]; then
+    env="$(jq -er '.slot.environment_id' "$transaction")"
+    overlay_path="$(node "$policy_script" issue-environment-overlay-path "$env")"
+    reference_path="$(jq -er '.credential.reference_path' "$transaction")"
+    (
+      cd "${overlay_path%/*}"
+      node "$policy_script" check-snapshot-route "$overlay_path" kustomization.yaml
+      kustomize edit add resource "${credential_path##*/}"
+      kustomize edit add patch --path "${reference_path##*/}"
+      kustomize edit set replicas nession-server=0 nession-agent=0 nession-ui=0
+      kustomize build . | node "$script_dir/issue-environment-credential.mjs" "$transaction"
+    )
+    git add -- "$credential_path" "$reference_path" "$overlay_path"
+  fi
+  local targets revocation_path
+  targets="$(jq -er '.quiesce | join("\n")' "$transaction")"
+  if [[ -n "$targets" ]]; then
+    while IFS= read -r env; do
+      overlay_path="$(node "$policy_script" issue-environment-overlay-path "$env")"
+      revocation_path="$(jq -er --arg env "$env" 'first(.revocations[] | select(.environment_id == $env) | .path) // ""' "$transaction")"
+      (
+        cd "${overlay_path%/*}"
+        node "$policy_script" check-snapshot-route "$overlay_path" kustomization.yaml
+        kustomize edit set replicas nession-server=0 nession-agent=0 nession-ui=0
+        if [[ -n "$revocation_path" ]]; then
+          kustomize build . | node "$script_dir/issue-environment-credential.mjs" "$transaction" "$env"
+        fi
+      )
+      if [[ -n "$revocation_path" ]]; then git add -- "$revocation_path"; fi
+      git add -- "$overlay_path"
+    done <<<"$targets"
+  fi
+  if [[ "$operation" == release-step || "$operation" == release-proof ]]; then
+    local new_resource archived_resources receipt resource
+    new_resource="$(jq -er '.added_release_resource // ""' "$transaction")"
+    archived_resources="$(jq -er '(.removed_release_resources // []) | join("\n")' "$transaction")"
+    receipt="$(jq -er '.retained_release_receipt // ""' "$transaction")"
+    if [[ -n "$new_resource" || -n "$receipt" ]]; then
+      env="$(jq -er '.slot.environment_id' "$transaction")"
+      overlay_path="$(node "$policy_script" issue-environment-overlay-path "$env")"
+      (
+        cd "${overlay_path%/*}"
+        node "$policy_script" check-snapshot-route "$overlay_path" kustomization.yaml
+        if [[ -n "$new_resource" ]]; then
+          kustomize edit add resource "${new_resource##*/}"
+          kustomize build . | /usr/bin/python3 -c 'import json,sys,yaml; json.dump(list(yaml.safe_load_all(sys.stdin)), sys.stdout)' |
+            node "$script_dir/issue-environment-writer.mjs" "$tmp" verify-release-render "$transaction"
+        fi
+        if [[ -n "$receipt" ]]; then
+          while IFS= read -r resource; do
+            kustomize edit remove resource "${resource##*/}"
+          done <<<"$archived_resources"
+          kustomize build . >/dev/null
+        fi
+      )
+      if [[ -n "$new_resource" ]]; then git add -- "$new_resource"; fi
+      if [[ -n "$receipt" ]]; then
+        git add -- "$receipt"
+        while IFS= read -r resource; do git add -- "$resource"; done <<<"$archived_resources"
+      fi
+      git add -- "$overlay_path"
+    fi
+  fi
+  if [[ "$operation" == apply && "$(jq -er '.result' "$transaction")" == APPLY ]]; then
+    env="$(jq -er '.slot.environment_id' "$transaction")"
+    artifact_id="$(jq -er '.slot.desired.manifest_artifact_id' "$transaction")"
+    ref="$(jq -er '.slot.desired.source_sha' "$transaction")"
+    snapshot_manifest="$directory/nession-build-provenance.json"
+    overlay_path="$(node "$policy_script" issue-environment-overlay-path "$env")"
+    (
+      cd "${overlay_path%/*}"
+      node "$policy_script" check-snapshot-route "$overlay_path" kustomization.yaml
+      kustomize build . | node "$script_dir/issue-environment-credential.mjs" "$transaction"
+      kustomize edit add annotation --force "nession.dev/snapshot-artifact-id:$artifact_id"
+      local role
+      for role in server agent ui; do
+        set_role_image "$role"
+      done
+      kustomize edit set replicas nession-server=1 nession-agent=1 nession-ui=1
+      node "$policy_script" check-snapshot-overlay "$overlay_path" kustomization.yaml
+    )
+    git add -- "$overlay_path"
+  fi
+
+  if ! git diff --cached --quiet; then
+    if [[ "$operation" == request || "$operation" == apply ]]; then
+      node "$script_dir/issue-environment-writer.mjs" "$tmp" verify "$transaction"
+    fi
+    commit_gitops "deploy(issue-environment): $operation"
+    if [[ "$operation" == release-proof ]]; then
+      node "$script_dir/issue-environment-writer.mjs" "$tmp" verify-release-freshness "$transaction"
+    fi
+    git push origin gitops
+  fi
+  head="$(git rev-parse HEAD)"
+  [[ "$(git ls-remote origin refs/heads/gitops | cut -f1)" == "$head" ]] ||
+    { echo "GitOps state advanced before Issue environment readback" >&2; return 1; }
+  jq --arg revision "$head" '. + {gitops_revision:$revision}' "$transaction" > "$output"
+}
+
+if [[ "${1:-}" == --issue-environment ]]; then
+  write_issue_environment "${2:?operation required}" "${3:?output required}" "${4:-}"
+  exit
+fi
+
 env=$1
 ref=$2
 repair=${3:-}
@@ -22,6 +172,10 @@ case "$env" in
   *) echo "unregistered GitOps environment" >&2; exit 1 ;;
 esac
 if [[ "$repair" == "--snapshot" ]]; then
+  if [[ "$env" == staging-01 && "${NESSION_ISSUE_ENVIRONMENT_POOL:-}" == enabled ]]; then
+    echo "staging-01 snapshots require current Issue ownership while the pool is enabled" >&2
+    exit 1
+  fi
   [[ "$env" == staging || "$env" == staging-01 ]] ||
     { echo "snapshots require a registered non-production deployment lane" >&2; exit 1; }
 elif [[ -n "$repair" && ( "$repair" != "--repair-current" || "$env" != "production" ) ]]; then
@@ -75,10 +229,7 @@ if [[ -z "$snapshot_manifest" && ( "$env" == staging || "$env" == production ) ]
 fi
 
 msg="deploy($env): $ref"
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
-git clone --quiet --branch gitops --depth 1 \
-  "https://x-access-token:${TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "$tmp"
+clone_gitops
 cd "$tmp/${overlay_path%/*}"
 if [[ -n "$snapshot_manifest" ]]; then
   [[ "$(git rev-parse HEAD)" == "$SNAPSHOT_EXPECTED_GITOPS_SHA" ]] ||
@@ -105,15 +256,6 @@ if [[ "$repair" == "--repair-current" ]]; then
   done
 fi
 
-set_role_image() {
-  local role="$1" tag="$1-$ref" expected=""
-  if [[ -n "$snapshot_manifest" ]]; then
-    tag="$(jq -er --arg role "$role" '.images[$role].tag' "$snapshot_manifest")"
-    expected="$(jq -er --arg role "$role" --arg repo "$TARGET_IMAGE" \
-      '.images[$role].digests[$repo] | select(test("^sha256:[0-9a-f]{64}$"))' "$snapshot_manifest")"
-  fi
-  kustomize edit set image "ghcr.io/${OWNER}/nession-$role=$TARGET_IMAGE:$tag${expected:+@$expected}"
-}
 
 for img in server agent ui; do
   set_role_image "$img"
@@ -146,9 +288,7 @@ if git diff --quiet; then
 fi
 
 git add -A
-git -c user.name="github-actions[bot]" \
-    -c user.email="github-actions[bot]@users.noreply.github.com" \
-    commit -m "$msg"
+commit_gitops "$msg"
 
 # A guarded snapshot update is a compare-and-swap against the reviewed
 # GitOps revision. Retrying requires reading a fresh revision and lane state.

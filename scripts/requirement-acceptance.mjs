@@ -330,7 +330,13 @@ export function parseClosingIssueNumbers(body, owner, name) {
 function issueReferencePattern(owner, name) {
   const escapedOwner = owner.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
   const escapedName = name.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
-  return '(?:#(\\d+)|' + escapedOwner + '\\/' + escapedName + '#(\\d+)|https:\\/\\/github\\.com\\/' + escapedOwner + '\\/' + escapedName + '\\/issues\\/(\\d+))';
+  // Match complete local references, including slash-separated bare lists.
+  const end = '(?![\\w/-]|\\.[\\w])';
+  const bare = '(?<![\\w./#-])(#\\d+(?:/#\\d+)*)' + end;
+  const qualified = '(?<![\\w./-])' + escapedOwner + '\\/' + escapedName + '#(\\d+)' + end;
+  const url = '(?<![\\w./-])https:\\/\\/github\\.com\\/' + escapedOwner + '\\/' + escapedName +
+    '\\/issues\\/(\\d+)' + end;
+  return '(?:' + bare + '|' + qualified + '|' + url + ')';
 }
 
 function collectIssueReferences(text, owner, name) {
@@ -343,8 +349,8 @@ function collectIssueReferences(text, owner, name) {
     // Only explicit Issue associations may create release obligations.
     const preceding = source.slice(0, match.index);
     if (/\b(?:PRs?|pull[\s-]+requests?)\s*:?\s*$/i.test(preceding)) continue;
-    const value = match[1] ?? match[2] ?? match[3];
-    if (value) numbers.add(Number(value));
+    const values = match[1] ? match[1].split('/').map(value => value.slice(1)) : [match[2] ?? match[3]];
+    for (const value of values) numbers.add(Number(value));
   }
   return numbers;
 }
@@ -858,6 +864,16 @@ function runSelfTest() {
       'nession',
     ),
     [],
+  );
+  assert.deepEqual(
+    parsePreMergeIssueNumbers(
+      'Implements other/repo#50, Refs other/nession#51 and other-BestNathan/nession#52\n' +
+      'Implements BestNathan/nession#53, #54 and https://github.com/BestNathan/nession/issues/55\n' +
+      'Related to #57/#58, https://example.org/#59, #60-typo',
+      'BestNathan', 'nession', 'Follow-up (other/repo#56)',
+    ),
+    [53, 54, 55, 57, 58],
+    'a qualified Issue reference can name only its own repository',
   );
 
   // #3688: a historical PR reference and prose after an em dash must not

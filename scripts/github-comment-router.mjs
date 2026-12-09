@@ -37,7 +37,10 @@ function validEvent(event) {
     Number.isSafeInteger(event?.issue?.number) && event.issue.number > 0;
 }
 export async function resolve(event, read = api) {
-  if (!validEvent(event) || !parseCommand(event.comment.body)) return null;
+  if (!validEvent(event)) return null;
+  const command = parseCommand(event.comment.body);
+  if (!command || (command.handler === 'issue-environment' &&
+      process.env.NESSION_ISSUE_ENVIRONMENT_POOL !== 'enabled')) return null;
   const id = event.comment.id, number = event.issue.number;
   const [comment, issue] = await Promise.all([
     read('/repos/' + REPO + '/issues/comments/' + id),
@@ -45,7 +48,6 @@ export async function resolve(event, read = api) {
   ]);
   if (!['OWNER', 'MEMBER', 'COLLABORATOR'].includes(comment?.author_association)) return null;
   const isPr = Boolean(issue?.pull_request);
-  const command = parseCommand(event.comment.body);
   let pr = null, permission = null;
   if (isPr) {
     pr = await read('/repos/' + REPO + '/pulls/' + number);
@@ -73,6 +75,7 @@ function outputs(plan) {
   for (const [key, value] of Object.entries({
     handler: plan.handler, issue_number: plan.issue_number, comment_id: plan.comment_id,
     target_sha: plan.target_sha ?? '', target_ref: plan.target_ref ?? '',
+    allocation_id: plan.allocation_id ?? '',
     criterion: plan.criterion ?? '', stage: plan.stage ?? '',
     environment: plan.environment ?? '', action: plan.action ?? '', site: plan.site ?? '',
     plan_run_id: plan.plan_run_id ?? '',
@@ -89,6 +92,7 @@ function matchesPlan(plan) {
     String(plan.comment_id) === process.env.EXPECTED_COMMENT &&
     (plan.target_sha ?? '') === (process.env.EXPECTED_SHA ?? '') &&
     (plan.target_ref ?? '') === (process.env.EXPECTED_REF ?? '') &&
+    (plan.allocation_id ?? '') === (process.env.EXPECTED_ALLOCATION_ID ?? '') &&
     (plan.criterion ?? '') === (process.env.EXPECTED_CRITERION ?? '') &&
     (plan.stage ?? '') === (process.env.EXPECTED_STAGE ?? '') &&
     (plan.environment ?? '') === (process.env.EXPECTED_ENVIRONMENT ?? '') &&
