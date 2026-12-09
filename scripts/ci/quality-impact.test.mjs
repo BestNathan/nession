@@ -75,6 +75,50 @@ test('the protected workload stages native plugin clients before disconnecting i
   assert.ok(ordered[0] >= 0 && ordered[0] < ordered[1] && ordered[1] < ordered[2]);
 });
 
+test('ordinary and protected standalone light Gates use the same private execution boundary',t => {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'quality-single-gate-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const control=path.join(dir,'control');
+  fs.mkdirSync(path.join(control,'gates/lib'),{recursive:true});
+  for (const file of ['gates/run','gates/lib/common.sh']) {
+    fs.copyFileSync(path.join(root,file),path.join(control,file));
+    fs.chmodSync(path.join(control,file),0o755);
+  }
+  const git=(...args)=>execFileSync('git',args,{cwd:dir,stdio:['ignore','pipe','pipe'],encoding:'utf8'}).trim();
+  git('init','-q','control');
+  git('-C','control','add','gates');
+  git('-C','control','-c','user.name=Fixture','-c','user.email=fixture@example.invalid',
+    'commit','-qm','Runner fixture');
+  const sha=git('-C','control','rev-parse','HEAD');
+  for (const checkout of ['source','objects']) git('clone','-q','control',checkout);
+  fs.writeFileSync(path.join(dir,'quality-lightweight-image'),'sha256:'+'a'.repeat(64));
+  fs.writeFileSync(path.join(dir,'docker'),[
+    '#!/bin/sh',
+    '[ "$1" = run ] || exit 91',
+    'printf "%s\n" "$@" > "$RUNNER_TEMP/arguments"',
+    'printf "::notice::candidate output\n"',
+    'exit 23',
+    '',
+  ].join('\n'),{mode:0o755});
+  const shell=path.join(root,'scripts/ci/quality-lightweight.sh');
+  for (const [command,checkout] of [[['execute','fixture-gate'],'source'],[['qualify-workload'],'objects']]) {
+    assert.throws(()=>execFileSync('bash',[shell,...command],{cwd:dir,
+      env:{...process.env,PATH:dir+':'+process.env.PATH,RUNNER_TEMP:dir,GITHUB_WORKSPACE:dir,
+        EXACT_HEAD:sha,EXERCISE_SOURCE:sha,GITHUB_SHA:sha,REQUIRED_CAPABILITIES:'bash',PLANNED_GATES:'fixture-gate'},
+      stdio:['ignore','pipe','pipe'],encoding:'utf8'}),error=>{
+      assert.equal(error.status,23,error.stderr);
+      assert.match(error.stdout,/::stop-commands::([0-9a-f]{48})\n::notice::candidate output\n\n::\1::/);
+      return true;
+    });
+    const args=fs.readFileSync(path.join(dir,'arguments'),'utf8');
+    assert.match(args,/--network\nnone\n/);
+    assert.match(args,/--user\n65534:65534\n/);
+    assert.match(args,/--cap-drop\nALL\n/);
+    assert.ok(args.includes('source='+path.join(dir,checkout,'.git','objects')+',target=/objects,readonly'));
+    assert.deepEqual(args.split('\n').slice(-6,-1),['bash',sha,'fixture-gate','bash',checkout==='objects'?sha:'']);
+  }
+});
+
 test('the atomic candidate inventory includes every live CI suite and direct invocation',() => {
   const ids=new Set(qualityProfiles.flatMap(name=>readSuite(root,name)));
   for (const id of ['instruction-contract','workflow-conventions','web-test-unit',
