@@ -187,8 +187,10 @@ jobs:
           READ_GITHUB_TOKEN: ${{ github.token }}
           STATUS_GITHUB_TOKEN: ${{ github.token }}
           PREFLIGHT_RESULT: ${{
-            contains(fromJSON('["skipped","success"]'), needs.stage_quality_policy.result) &&
-            needs.quality_preflight.result || 'failure' }}
+            needs.quality_preflight.result == 'success' &&
+            (needs.quality_preflight.outputs.maintenance == 'true' ||
+             contains(fromJSON('["skipped","success"]'), needs.stage_quality_policy.result)) &&
+            'success' || 'failure' }}
         run: node scripts/staging-convergence-automerge.mjs finish-quality-preflight
 
   converge:
