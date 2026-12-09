@@ -4,7 +4,7 @@ import { identityRunEnvironment } from './deployment-attestation-ingest.mjs';
 import { requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
 import { ISSUE_ALLOCATION_ID } from './issue-environment-contract.mjs';
 import {
-  ISSUE_ENVIRONMENT_REPO, dispatchIssueWorkflow, readIssueWorkflowRun, wakeIssueDeploymentIngest,
+  ISSUE_ENVIRONMENT_REPO, dispatchIssueWorkflow, waitIssueWorkflowRun, wakeIssueDeploymentIngest,
 } from './issue-environment-command.mjs';
 import { sourceInputs, verifyIssueEnvironmentSource } from './issue-environment-source.mjs';
 
@@ -30,7 +30,7 @@ async function main() {
     ...sourceInputs(plan),
   });
   for (let attempt = 0; attempt < 55; attempt++) {
-    const run = await readIssueWorkflowRun(workflow, runId);
+    const run = await waitIssueWorkflowRun(workflow, runId);
     verifyIssueIdentityTarget(run, environment);
     if (run.status === 'completed') {
       if (run.conclusion !== 'success') throw new Error('Issue Deployment Identity did not observe a successful rollout');
