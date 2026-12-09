@@ -3,7 +3,7 @@
 import { appendFileSync } from 'node:fs';
 import { setTimeout } from 'node:timers/promises';
 import { buildIdentity, readReuse, stageAuthenticatedSnapshot } from './ci/snapshot-provenance.mjs';
-import { ISSUE_ENVIRONMENT_REPO, dispatchIssueWorkflow, readIssueWorkflowRun } from './issue-environment-command.mjs';
+import { ISSUE_ENVIRONMENT_REPO, dispatchIssueWorkflow, waitIssueWorkflowRun } from './issue-environment-command.mjs';
 import { sourceInputs, verifyIssueEnvironmentSource } from './issue-environment-source.mjs';
 
 const snapshot = 'release-snapshot.yml';
@@ -36,7 +36,7 @@ async function main() {
     const title = 'Snapshot ' + sha + ' issue-' +
       (plan.comment_id ? 'comment:' + plan.comment_id : 'publisher:' + plan.source_publisher);
     for (let attempt = 0; attempt < 210; attempt++) {
-      const run = await readIssueWorkflowRun(snapshot, id);
+      const run = await waitIssueWorkflowRun(snapshot, id);
       if (run.display_title !== title) throw new Error('snapshot Run does not bind the exact Issue request');
       if (run.status === 'completed') {
         if (run.conclusion !== 'success') throw new Error('Issue snapshot build failed');

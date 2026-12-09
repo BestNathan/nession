@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { digest as sealPayload, repositoryGit } from '../../gates/lib/impact.mjs';
 import { inspectBundle } from './quality-plan-bundle.mjs';
+import { automaticPolicyClasses } from './quality-policy-eligibility.mjs';
 
 const registryBranch = 'quality-policy-state';
 export const registryRef = 'refs/heads/' + registryBranch;
@@ -67,7 +68,7 @@ function nextState(state, record, parent) {
     for (const field of ['pr','run','attempt','artifact']) {
       assert.ok(Number.isSafeInteger(record[field]) && record[field]>0,'invalid qualification '+field);
     }
-    assert.ok(['receipt-order','strict-input-expansion','owner-review'].includes(record.classification),
+    assert.ok(automaticPolicyClasses.includes(record.classification) || record.classification==='owner-review',
       'unknown Quality qualification class');
     if (record.classification==='owner-review') {
       const {approval}=record;
