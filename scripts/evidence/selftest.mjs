@@ -47,6 +47,7 @@ import {
   laneAdmissionEvidence,
 } from './providers/deployment-lane.mjs';
 import { ancestryEvidence } from './providers/git-lineage.mjs';
+import { readReleasePublicationAtSha } from './production-release.mjs';
 import { sourceContext } from './source-context.mjs';
 
 import { executeBindings } from './codecs.mjs';
@@ -1045,6 +1046,10 @@ async function testHistoricalArtifactIsolation() {
     issue: { number: 4921, body: '' },
     requestJson: async (route) => {
       requests.push(route);
+      if (route.endsWith('/commits/' + SHA_OTHER + '/pulls?per_page=10')) return [];
+      // The target has no release tags; the unavailable target run listing is
+      // what must stay visible without preempting historical bindings.
+      if (route.endsWith('/tags?per_page=100&page=1')) return [];
       if (route.includes('/compare/')) return { merge_base_commit: { sha: SHA_ANCESTOR } };
       if (/\/(pulls\/\d+|actions\/runs\/\d+\/attempts\/1)$/.test(route)) return {};
       throw Error('target timeline unavailable');
@@ -1067,6 +1072,77 @@ async function testHistoricalArtifactIsolation() {
   for (const binding of history) {
     assert.ok(requests.includes('/repos/' + REPO + '/pulls/' + binding.observation.prNumber));
     assert.ok(!result.legacyCiEvidence[binding.field]);
+  }
+}
+
+// ============================================================================
+// A settled release publication is a fact about the exact commit even when
+// the release PR title carries no Issue refs. Tags are scanned in bounded
+// pages; every candidate still authenticates the tag ref, Release object and
+// the exact Release/Production attempt/jobs before it becomes evidence.
+async function testReleasePublicationAtSha() {
+  const repository = REPO;
+  const sha = SHA_4837;
+  const tag = 'v9.9.9';
+  const run = {
+    id: 48000000001, run_attempt: 1,
+    path: '.github/workflows/release-production.yml', event: 'push',
+    head_branch: 'main', head_sha: sha, status: 'completed', conclusion: 'success',
+    repository: {full_name: repository}, head_repository: {full_name: repository},
+  };
+  const jobs = ['reserve-release-source', 'promote-production', 'create-release',
+    'distribute-agent-plugins'].map(name => ({name, run_id: run.id, run_attempt: 1,
+      head_sha: sha, status: 'completed', conclusion: 'success'}));
+  const prefix = '/repos/' + repository;
+  const responses = new Map([
+    [prefix + '/tags?per_page=100&page=1', [{name: tag, commit: {sha}}]],
+    [prefix + '/git/ref/tags/' + tag,
+      {ref: 'refs/tags/' + tag, object: {type: 'commit', sha}}],
+    [prefix + '/releases/tags/' + tag,
+      {tag_name: tag, draft: false, prerelease: false,
+        assets: [{name: 'nession-plugin-9.9.9.zip', digest: 'sha256:' + 'a'.repeat(64)}]}],
+    [prefix + '/actions/workflows/release-production.yml/runs?head_sha=' + sha + '&per_page=50',
+      {workflow_runs: [run]}],
+    [prefix + '/actions/runs/' + run.id + '/attempts/1', run],
+    [prefix + '/actions/runs/' + run.id + '/attempts/1/jobs?per_page=100',
+      {total_count: jobs.length, jobs}],
+  ]);
+  const get = async path => {
+    if (!responses.has(path)) throw new Error('unexpected release publication read: ' + path);
+    return responses.get(path);
+  };
+  const receipt = await readReleasePublicationAtSha({repository, sha, get});
+  assert.equal(receipt?.tag, tag);
+  assert.equal(receipt?.run_id, run.id);
+  assert.equal(receipt?.run_attempt, 1);
+  assert.equal(receipt?.plugin_distribution, true);
+  assert.deepEqual(receipt?.assets, [{name: 'nession-plugin-9.9.9.zip',
+    digest: 'sha256:' + 'a'.repeat(64)}]);
+
+  // A tag on another commit is not this target's publication.
+  const otherTagGet = async path => {
+    assert.equal(path, prefix + '/tags?per_page=100&page=1');
+    return [{name: tag, commit: {sha: SHA_OTHER}}];
+  };
+  assert.equal(await readReleasePublicationAtSha({repository, sha, get: otherTagGet}), null);
+
+  // Draft/prerelease, a different tag commit or attempt, a failed run, or a
+  // missing required job never authorizes publication for the exact target.
+  for (const [path, tampered] of [
+    [prefix + '/releases/tags/' + tag, {tag_name: tag, draft: true, prerelease: false}],
+    [prefix + '/git/ref/tags/' + tag,
+      {ref: 'refs/tags/' + tag, object: {type: 'commit', sha: SHA_OTHER}}],
+    [prefix + '/actions/runs/' + run.id + '/attempts/1',
+      {...run, run_attempt: 2}],
+    [prefix + '/actions/runs/' + run.id + '/attempts/1/jobs?per_page=100',
+      {total_count: jobs.length, jobs: jobs.slice(1)}],
+    [prefix + '/actions/workflows/release-production.yml/runs?head_sha=' + sha + '&per_page=50',
+      {workflow_runs: [{...run, conclusion: 'failure'}]}],
+  ]) {
+    const original = responses.get(path);
+    responses.set(path, tampered);
+    assert.equal(await readReleasePublicationAtSha({repository, sha, get}), null, path);
+    responses.set(path, original);
   }
 }
 
@@ -1179,5 +1255,6 @@ await testSc02RegressionAndGenericCollection();
 await testSc02NativeMacosAttemptRegression();
 await testSc03CompatibilityAndAdversarialGuards();
 await testHistoricalArtifactIsolation();
+await testReleasePublicationAtSha();
 await testSc04InventoryAndDiagnostics();
 console.log('evidence infrastructure self-test: SC-01 contract, SC-02 #4837/generic dedup + native 30x attempt, SC-03 compatibility/adversarial, SC-04 inventory/diagnostics passed');
