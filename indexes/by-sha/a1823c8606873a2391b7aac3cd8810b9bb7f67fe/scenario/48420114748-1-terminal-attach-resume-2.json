@@ -1,0 +1,19 @@
+{
+  "schema_version": 1,
+  "mode": "scenario",
+  "source": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 378682095,
+    "run_id": 48420114748,
+    "run_attempt": 1,
+    "event": "pull_request",
+    "branch": "feat/5169-handoff-controller",
+    "target_sha": "a1823c8606873a2391b7aac3cd8810b9bb7f67fe",
+    "conclusion": "success",
+    "source_url": "https://github.com/BestNathan/nession/actions/runs/48420114748",
+    "scenario_tree_sha": "bdabf5e8e31f31a089a93927615d1bb3a3115318",
+    "original_sha256": "12ad762ef6920b3e5cc27494fd78a33d7db6d70a0ba84779ece008d924e9bcb1"
+  },
+  "record": "runs/2026-12-09/48420114748-1/scenario/terminal-attach-resume-2.json",
+  "execution_id": "53a2a3835d440ee1f13115ee21b474a675e001017eb03fa66e1a1726ec8f2bf7"
+}
