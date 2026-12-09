@@ -267,7 +267,12 @@ pub struct RuntimeHandoffConfig {
 pub struct AgentIngressConfig {
     pub listen: std::net::SocketAddr,
     pub peer_instance: String,
-    pub peer_backend: std::net::SocketAddr,
+    /// The serving peer's runtime backend as `host:port`.
+    ///
+    /// A stable Kubernetes Service name is allowed and resolved once before
+    /// the ingress binds; a literal socket address is also accepted. The
+    /// Server never guesses this from a load-balanced backend.
+    pub peer_backend: String,
 }
 
 /// The `[mcp]` section (`#565`).

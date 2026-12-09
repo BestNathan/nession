@@ -35,7 +35,7 @@ pub(crate) enum Ownership {
     },
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct HandoffRequest {
     pub(crate) from: Uuid,
@@ -121,12 +121,14 @@ impl RuntimeHandoff {
             _ => anyhow::bail!("Server runtime has no cooperative release for this instance"),
         };
         let generation = Uuid::new_v4();
-        publish(
+        publish_record(
             store.root(),
+            OWNER_FILE,
             &Ownership::Active {
                 instance,
                 generation,
             },
+            MAX_JOURNAL_BYTES,
         )?;
         Ok(Some(Self {
             request_path: store.root().join(REQUEST_FILE),
@@ -179,12 +181,47 @@ impl RuntimeHandoff {
                 }),
             "Server writer journal changed during drain"
         );
-        publish(store.root(), &Ownership::Released { successor, routes })
+        publish_record(
+            store.root(),
+            OWNER_FILE,
+            &Ownership::Released { successor, routes },
+            MAX_JOURNAL_BYTES,
+        )
     }
 }
 
 pub(crate) fn read_ownership(root: &Path) -> Result<Option<Ownership>> {
     read_record(&root.join(OWNER_FILE))
+}
+
+pub(crate) fn read_request(root: &Path) -> Result<Option<HandoffRequest>> {
+    read_record(&root.join(REQUEST_FILE))
+}
+
+/// Publish a generation-bound handoff request.
+///
+/// The request is written only by the trusted deployment controller, and only
+/// after the candidate ingress has proved it can reach the serving writer.
+/// Re-publishing the same request is idempotent: the owner either observes
+/// the matching generation or ignores it.
+pub(crate) fn publish_request(root: &Path, request: &HandoffRequest) -> Result<()> {
+    publish_record(root, REQUEST_FILE, request, MAX_REQUEST_BYTES)
+}
+
+/// Retract `request` only when the durable file still holds exactly it.
+///
+/// This is the controller's safe abort before release: the owner journal is
+/// never touched, so a request the owner has not acted on cannot start a
+/// later handoff. An already-changed request is left alone.
+pub(crate) fn withdraw_request(root: &Path, request: &HandoffRequest) -> Result<bool> {
+    if read_request(root)?.as_ref() != Some(request) {
+        return Ok(false);
+    }
+    match fs::remove_file(root.join(REQUEST_FILE)) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).context("withdraw Server handoff request"),
+    }
 }
 
 fn read_record<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
@@ -204,9 +241,14 @@ fn read_record<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     ))
 }
 
-fn publish(root: &Path, record: &Ownership) -> Result<()> {
-    let pending = root.join(format!("{OWNER_FILE}.{}", Uuid::new_v4()));
-    let path = root.join(OWNER_FILE);
+pub(crate) fn publish_record<T: Serialize + ?Sized>(
+    root: &Path,
+    name: &str,
+    record: &T,
+    max_bytes: u64,
+) -> Result<()> {
+    let pending = root.join(format!("{name}.{}", Uuid::new_v4()));
+    let path = root.join(name);
     let result = (|| -> Result<()> {
         let mut file = OpenOptions::new()
             .write(true)
@@ -214,8 +256,8 @@ fn publish(root: &Path, record: &Ownership) -> Result<()> {
             .open(&pending)?;
         let bytes = serde_json::to_vec(record)?;
         anyhow::ensure!(
-            bytes.len() as u64 <= MAX_JOURNAL_BYTES,
-            "Server writer journal is too large"
+            bytes.len() as u64 <= max_bytes,
+            "{name} is too large for the Server writer journal"
         );
         file.write_all(&bytes)?;
         file.sync_all()?;
@@ -226,7 +268,7 @@ fn publish(root: &Path, record: &Ownership) -> Result<()> {
     if result.is_err() {
         let _ = fs::remove_file(&pending);
     }
-    result.context("publish Server writer journal")
+    result.with_context(|| format!("publish {name}"))
 }
 
 #[cfg(test)]

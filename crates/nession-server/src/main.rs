@@ -19,6 +19,15 @@ async fn main() -> anyhow::Result<()> {
     // through the same canonical parser and validation the runtime uses,
     // without starting a database or a listener.
     let args: Vec<String> = std::env::args().collect();
+    // `--handoff-controller` is the deployment-side half of the cooperative
+    // writer handoff (#5169). It runs as the Server container's `postStart`
+    // hook, beside the Server process, and exits once the journal and its
+    // front door agree. It never takes the writer itself.
+    if let Some(index) = args.iter().position(|arg| arg == "--handoff-controller") {
+        nession_server::handoff_controller::run_from_args(args.get(index + 1..).unwrap_or(&[]))
+            .await?;
+        return Ok(());
+    }
     if let Some(index) = args.iter().position(|arg| arg == "--print-config") {
         let config_path = args
             .get(index + 1)

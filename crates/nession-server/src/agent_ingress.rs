@@ -27,7 +27,7 @@ pub(crate) struct AgentIngress {
 }
 
 impl AgentIngress {
-    pub(crate) fn new(
+    pub(crate) async fn new(
         config: &ServerConfig,
         handoff: &RuntimeHandoffConfig,
         ingress: &AgentIngressConfig,
@@ -55,19 +55,33 @@ impl AgentIngress {
         let own = Uuid::parse_str(&handoff.instance).context("invalid local instance ID")?;
         let peer = Uuid::parse_str(&ingress.peer_instance).context("invalid peer instance ID")?;
         anyhow::ensure!(
-            own != peer
-                && !own.is_nil()
-                && !peer.is_nil()
-                && ingress.peer_backend.port() != 0
-                && !ingress.peer_backend.ip().is_unspecified(),
+            own != peer && !own.is_nil() && !peer.is_nil(),
             "invalid cooperative Agent ingress peer"
+        );
+        // Resolve the pinned peer backend once, before binding the listener.
+        // A stable Service name is the deployment's routing pin; an address
+        // that does not resolve fails startup instead of silently dropping
+        // reconnects later.
+        let peer_backend = tokio::net::lookup_host(ingress.peer_backend.trim())
+            .await
+            .with_context(|| {
+                format!(
+                    "resolve cooperative Agent ingress peer backend {:?}",
+                    ingress.peer_backend
+                )
+            })?
+            .next()
+            .context("cooperative Agent ingress peer backend resolved to no address")?;
+        anyhow::ensure!(
+            peer_backend.port() != 0 && !peer_backend.ip().is_unspecified(),
+            "invalid cooperative Agent ingress peer backend"
         );
         Ok(Self {
             root: PathBuf::from(&config.image_build_dir),
             own,
             backend,
             peer,
-            peer_backend: ingress.peer_backend,
+            peer_backend,
         })
     }
 
@@ -79,6 +93,15 @@ impl AgentIngress {
         Ok(match self.current()? {
             Some(Ownership::Active { instance, .. }) if instance == self.own => Some(self.backend),
             Some(Ownership::Active { instance, .. }) if instance == self.peer => {
+                Some(self.peer_backend)
+            }
+            // A committed release outlives the winner's writer startup. Until
+            // the successor serves locally, keep forwarding to it so a client
+            // that reconnects through the retiring ingress is not dropped.
+            Some(Ownership::Released { successor, .. }) if successor == self.own => {
+                Some(self.backend)
+            }
+            Some(Ownership::Released { successor, .. }) if successor == self.peer => {
                 Some(self.peer_backend)
             }
             _ => None,
@@ -262,8 +285,12 @@ mod tests {
         owner
             .release(&test_store, second, RouteSnapshot::default())
             .unwrap();
-        assert!(exchange(addr_a).await.is_empty());
-        assert!(exchange(addr_b).await.is_empty());
+        // The release names the successor, so both ingresses keep serving:
+        // the retiring one forwards to the nominated backend until the
+        // successor's writer is open, and the successor already owns the route.
+        for address in [addr_a, addr_b] {
+            assert_eq!(exchange(address).await, [2, 42]);
+        }
         RuntimeHandoff::claim(
             &test_store,
             Some(&RuntimeHandoffConfig {

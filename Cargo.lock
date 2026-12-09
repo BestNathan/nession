@@ -2760,6 +2760,7 @@ dependencies = [
  "nession-runtime",
  "nession-tmux",
  "rand 0.8.7",
+ "rcgen",
  "rustls 0.22.4",
  "rustls-pemfile",
  "sea-orm",

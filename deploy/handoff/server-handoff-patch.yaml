@@ -1,0 +1,113 @@
+# Strategic-merge patch for the second and later revisions of the isolated
+# staging-01 Server pod (#5169).
+#
+# Not applied by this repository PR. Compose it into the shared-RWX overlay
+# only on an owner-authorized lane allocation, with the two pinned revision
+# instance UUIDs, the revision label and the TLS Secret name replaced. The
+# Service names are pinned to the staging-01-isolated lane; renaming the lane
+# means changing them together with the Agent patch, the ingress Service and
+# the certificate SAN.
+#
+# The FIRST handoff-enabled revision must use
+# server-handoff-bootstrap-patch.yaml instead: the running Server predates the
+# journal, so there is no incumbent that can release the writer, and a
+# RollingUpdate candidate would wait for a release forever while the old pod
+# waits for the candidate to become ready.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nession-server
+spec:
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    spec:
+      containers:
+        - name: nession-server
+          ports:
+            - containerPort: 18081
+              name: agent-ingress
+          # nginx must bind 443 after the slot's `drop: [ALL]` securityContext
+          # removed it; the UI container in the same lane carries the identical
+          # addition for port 80. Keep the existing caps so the merge does not
+          # narrow the entrypoint's chown/setuid path.
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              add:
+                - CHOWN
+                - SETGID
+                - SETUID
+                - NET_BIND_SERVICE
+              drop:
+                - ALL
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: TLS_CERT_PATH
+              value: /etc/nession/handoff-tls/tls.crt
+            - name: TLS_KEY_PATH
+              value: /etc/nession/handoff-tls/tls.key
+            # Pinned per revision; the old and new templates name each other.
+            - name: NESSION_RUNTIME_HANDOFF_INSTANCE
+              value: "<revision-instance-uuid>"
+            - name: NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_PEER_INSTANCE
+              value: "<peer-revision-instance-uuid>"
+            - name: NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_LISTEN
+              value: "0.0.0.0:18081"
+            # Stable Server Service, never a pod IP. Resolved once at startup.
+            - name: NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_PEER_BACKEND
+              value: "nession-server-staging-01-isolated:18080"
+            # true only for the first revision that owns a fresh managed root.
+            - name: NESSION_RUNTIME_HANDOFF_BOOTSTRAP
+              value: "false"
+            - name: NESSION_HANDOFF_INGRESS_CA
+              value: /etc/nession/handoff-tls/ca.crt
+            # The name the controller verifies through both the candidate
+            # ingress and the front door. It must be the SAN the certificate
+            # carries and the host the Agent dials; all three are the ingress
+            # Service host, never a pod name or IP.
+            - name: NESSION_HANDOFF_INGRESS_SERVER_NAME
+              value: "nession-server-agent-ingress-staging-01-isolated"
+            # The packaged nginx listener; a candidate that cannot serve it
+            # must not release the incumbent. Both front doors present the
+            # same certificate.
+            - name: NESSION_HANDOFF_FRONT_DOOR
+              value: "127.0.0.1:443"
+            - name: NESSION_HANDOFF_POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+            - name: NESSION_HANDOFF_REVISION
+              value: "<revision-label>"
+            - name: NESSION_HANDOFF_TIMEOUT_SECS
+              value: "300"
+          volumeMounts:
+            - name: handoff-tls
+              mountPath: /etc/nession/handoff-tls
+              readOnly: true
+          lifecycle:
+            postStart:
+              exec:
+                command:
+                  - /usr/local/bin/nession-server
+                  - --handoff-controller
+                  - --config
+                  - /etc/nession/config.toml
+          # The packaged /health stub cannot report a closed Rust backend.
+          # This probe goes through nginx TLS to /api/ready, which does.
+          readinessProbe:
+            httpGet:
+              path: /api/ready
+              port: 443
+              scheme: HTTPS
+            initialDelaySeconds: 1
+            periodSeconds: 2
+            failureThreshold: 2
+      volumes:
+        - name: handoff-tls
+          secret:
+            secretName: "<handoff-tls-secret>"

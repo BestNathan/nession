@@ -60,13 +60,59 @@ place and blocks automatic takeover. A writer started without cooperative
 configuration also refuses a managed root. Deploy the protocol on both sides
 before allocating a managed root to a rollout.
 
+### Handoff controller
+
+The trusted controller is `nession-server --handoff-controller`, run as the
+Server container's `postStart` hook so it shares the candidate pod's network
+namespace. It loads the same rendered `config.toml` as the Server, and records
+its deployment-pinned identity: pod UID, revision, instance UUID and peer
+instance UUID. `NESSON_HANDOFF_POD_UID` and `NESSON_HANDOFF_REVISION` are
+required; an invalid or circular instance pair fails closed.
+
+The controller reads the durable journal generation and performs a verified
+TLS handshake through the candidate's Agent ingress before it publishes
+anything. Until release, that ingress forwards the handshake to the serving
+Writer, so success proves the candidate ingress can reach the live owner. It
+also handshakes the packaged front door (nginx) when the deployment pins one;
+a candidate whose front end cannot serve must not trigger a release even
+though its Rust ingress already forwards.
+Only then does the controller atomically publish one request whose `from`,
+`generation` and `to` match the observed journal; a changed generation is
+retreated as a new request, and re-running the controller is idempotent.
+
+The wait is bounded by `NESSON_HANDOFF_TIMEOUT_SECS` (default 120). If the
+deadline expires while the journal still names the incumbent Active, the
+controller retracts exactly its own request and leaves the journal untouched;
+the incumbent keeps the writer and the candidate stays unready. This is the
+supported failed-readiness rollback point. Once the journal leaves the
+incumbent (`Released` or another `Active`), the controller never mutates it:
+only the nominated successor may claim, so a rollback that reverts the pod
+template after a committed release is not a supported recovery path. Roll
+forward the successor, or obtain an owner-approved journal repair.
+
+The controller exits successfully for every outcome that leaves the journal
+authoritative, including a pre-release abort. It exits non-zero only for an
+invalid or blocked deployment, which lets the kubelet replace the candidate
+container without touching the incumbent.
+
 ### Agent traffic during transfer
 
 An opt-in `[runtime_handoff.agent_ingress]` binds a dedicated TCP listener.
 Its configured peer instance UUID and backend address are supplied as an
-exact pair by the deployment controller. Both ingress instances look up
-the active owner before opening a connection to its runtime, and leave
-existing streams on their original backend until it drains them. End-to-end
+exact pair by the deployment controller. `peer_backend` accepts a
+`host:port`; a stable Kubernetes Service name is resolved once before the
+listener binds, and an unresolvable peer fails startup. Both ingress
+instances look up the active owner before opening a connection to its
+runtime, and leave existing streams on their original backend until it
+drains them. While the journal names a `Released` successor, the successor's
+own ingress targets its local runtime and a retiring ingress keeps forwarding
+to the nominated peer backend until Kubernetes retires the pod; that is what
+lets a reconnect caught in the transition still reach the winner once the
+successor's runtime is ready. Between the release and that moment the peer
+Service has no ready endpoint, so a reconnect that lands on the retiring
+ingress can still fail and is left to the Agent's own retry; the dedicated
+`publishNotReadyAddresses` ingress Service is the continuous reconnect path.
+End-to-end
 Server TLS and normal Agent authentication still apply. The two runtimes
 must present certificates trusted for the Agent ingress hostname.
 The Agent listener is separate from the runtime readiness listener.
@@ -74,6 +120,50 @@ Reconnect traffic must be able to reach it while the candidate's runtime
 is unready, for example through a dedicated Kubernetes Service publishing
 the pair's ingress endpoints. Keep normal frontend and MCP endpoints on
 the runtime Service and point readiness at the local runtime port.
+
+The candidate's readiness probe must observe the Rust runtime, not the nginx
+stub: the packaged front door answers `/health` even when `/api/ready` cannot
+reach a closed backend. With the handoff rollout, a candidate whose backend
+is still closed must stay unready so the Server Service keeps routing to the
+incumbent until the candidate actually serves. A readiness probe on `/health`
+would let the Deployment retire the incumbent before the handoff and deadlock
+the rollout.
+
+### Deployment preconditions
+
+A handoff rollout is a coordinated pair, not a single image flip:
+
+- the Server Deployment uses `RollingUpdate` with `replicas: 1`,
+  `maxSurge: 1`, `maxUnavailable: 0` and the existing shared data claim;
+- the Server mounts its TLS certificate/key and the controller's CA bundle,
+  and sets `peer_backend` to the stable Server Service address;
+- a dedicated Agent ingress Service selects the Server pods with
+  `publishNotReadyAddresses: true`, so reconnects can reach the candidate
+  before its runtime is ready; the normal frontend/MCP Service stays
+  readiness-gated;
+- the Agent dials that ingress Service over `wss://` and verifies the Server
+  certificate with a deployment-supplied CA bundle (`server_ca_path`,
+  `AGENT_SERVER_CA`); the certificate SAN must cover the ingress Service host,
+  which is also `NESSON_HANDOFF_INGRESS_SERVER_NAME`. An Agent left on the
+  runtime Service bypasses the ingress and has only its own retry window;
+- the NetworkPolicy admits the ingress port between the slot's pods;
+- the Server container runs `--handoff-controller --config
+  /etc/nession/config.toml` as `postStart`, with `NESSON_HANDOFF_POD_UID`
+  from the Downward API, the revision, the ingress CA path, the TLS server
+  name and the handoff timeout;
+- `bootstrap = true` is set only for the first revision that owns a fresh
+  managed root; every later revision pairs with the journal it inherits.
+  The first revision also enters under `Recreate`: the pre-journal Server
+  never releases the writer, so a surge candidate could not become ready
+  while it waits for a release. After that first claim, a Recreate shutdown
+  releases the journal to the same instance, which a different revision
+  cannot claim, so every later replacement must keep the surge strategy.
+
+Keep this configuration disabled at the existing GitOps entrypoints until the
+isolated staging lane proves the pair, including the 503 window during drain
+and route recovery. The ingress keeps the Agent reconnect path alive while
+the runtime is unready; it does not make normal frontend HTTP/WS/MCP
+seamless, so the measured interruption remains part of SC-02/SC-03.
 
 The old runtime captures the live Agent channels and Session incarnations
 while draining. The successor opens only after taking the writer fence.
