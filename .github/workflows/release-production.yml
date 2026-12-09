@@ -273,7 +273,7 @@ jobs:
 
       - name: Install cargo-zigbuild
         if: steps.cache-zigbuild-amd64.outputs.cache-hit != 'true'
-        run: cargo install cargo-zigbuild --locked
+        run: command -v cargo-zigbuild >/dev/null 2>&1 || cargo install cargo-zigbuild --locked
 
       - name: cargo zigbuild (release)
         run: |
@@ -359,7 +359,7 @@ jobs:
 
       - name: Install cargo-zigbuild
         if: steps.cache-zigbuild-arm64.outputs.cache-hit != 'true'
-        run: cargo install cargo-zigbuild --locked
+        run: command -v cargo-zigbuild >/dev/null 2>&1 || cargo install cargo-zigbuild --locked
 
       - name: cargo zigbuild (release)
         run: |
