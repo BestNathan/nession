@@ -38,7 +38,14 @@
       "owner_issue": 5176,
       "allocation_id": "311d2632-c5b4-43d8-8195-7fd8e30ddb13",
       "issue_epoch": null,
-      "credential_digest": "sha256:f6a1fc9b5740bb4acc23fb0e31512a9c7f5596e86587251565ed08cac50fce74"
+      "credential_digest": "sha256:f6a1fc9b5740bb4acc23fb0e31512a9c7f5596e86587251565ed08cac50fce74",
+      "intent": {
+        "source_sha": "7390fba9315d86ef810f3cedca477d766bf4970b",
+        "request": {
+          "id": "github:comment:7558801792",
+          "created_at": "2026-12-09T16:48:18Z"
+        }
+      }
     }
   ],
   "last_requests": {
@@ -48,8 +55,8 @@
       "allocation_id": "a17e65e1-5ceb-4ebe-96f8-8e14a67682e9"
     },
     "5176": {
-      "id": "github:comment:7558744146",
-      "created_at": "2026-12-09T16:46:22Z",
+      "id": "github:comment:7558801792",
+      "created_at": "2026-12-09T16:48:18Z",
       "allocation_id": "311d2632-c5b4-43d8-8195-7fd8e30ddb13"
     }
   }
