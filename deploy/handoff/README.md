@@ -45,6 +45,13 @@ can still fail and relies on the Agent's retry. The dedicated
 4. A TLS Secret for the Server backend (certificate/key/CA). The handoff
    requires Server TLS and a Server token; the controller verifies the
    candidate front door with the CA and the certificate's server name.
+5. `agent-ingress-patch.yaml` — point the Agent's `AGENT_SERVER_URL` at the
+   dedicated ingress Service over `wss://` and mount the same Secret for
+   `AGENT_SERVER_CA`. The ingress is TLS-transparent, so the Agent verifies
+   the Server's certificate end to end: its SAN must include the ingress
+   Service host, and `NESSON_HANDOFF_INGRESS_SERVER_NAME` must name that same
+   host. Without this, the Agent keeps using the readiness-gated Server
+   Service and the ingress protects nothing.
 
 ## Readiness and the 503 window
 
@@ -65,8 +72,10 @@ same for port 443).
 This does not make normal frontend HTTP/WS/MCP seamless: during the drain and
 route recovery the successor answers 503 until its captured Agent/Session
 routes recover. The ingress protects Agent reconnects, not the frontend
-window. SC-02/SC-03 must measure the actual interruption; do not report
-zero downtime.
+window. That protection exists only while the Agent dials the ingress Service
+(piece 5); an Agent pointed at the readiness-gated Service instead falls back
+to its own retry window. SC-02/SC-03 must measure the actual interruption; do
+not report zero downtime.
 
 ## Rollout and rollback boundary
 

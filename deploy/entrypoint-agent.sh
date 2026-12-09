@@ -18,6 +18,10 @@ AGENT_AUTH_TOKEN="${AGENT_AUTH_TOKEN:-}"
 # override. The Server Token above is outbound-only and never authorizes a
 # client to this Agent.
 AGENT_TOKEN="${AGENT_TOKEN:-}"
+# Optional PEM bundle that verifies the Server's outbound TLS certificate.
+# Empty keeps the compiled-in public roots. The cooperative handoff ingress is
+# a private-CA endpoint, so that deployment mounts its CA and sets this path.
+AGENT_SERVER_CA="${AGENT_SERVER_CA:-}"
 AGENT_CONNECT_URL="${AGENT_CONNECT_URL:-}"
 # Canonical advertised WebSocket endpoints (#4588): comma-separated ws/wss URLs
 # projected to [[advertise_addresses]] so a lane can advertise its canonical
@@ -76,6 +80,12 @@ heartbeat_interval_secs = 10
 session_poll_interval_secs = 5
 terminal_cols = ${AGENT_TERMINAL_COLS}
 TOML
+
+# Only pin a private Server CA if explicitly set. It must precede the
+# array-of-tables below, like every other top-level key.
+if [ -n "${AGENT_SERVER_CA}" ]; then
+    echo "server_ca_path = \"${AGENT_SERVER_CA}\"" >> "${NESSON_CONFIG_DIR}/agent-config.toml"
+fi
 
 # Only add connect_url if explicitly set
 if [ -n "${AGENT_CONNECT_URL}" ]; then

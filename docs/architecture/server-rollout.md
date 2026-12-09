@@ -141,6 +141,11 @@ A handoff rollout is a coordinated pair, not a single image flip:
   `publishNotReadyAddresses: true`, so reconnects can reach the candidate
   before its runtime is ready; the normal frontend/MCP Service stays
   readiness-gated;
+- the Agent dials that ingress Service over `wss://` and verifies the Server
+  certificate with a deployment-supplied CA bundle (`server_ca_path`,
+  `AGENT_SERVER_CA`); the certificate SAN must cover the ingress Service host,
+  which is also `NESSON_HANDOFF_INGRESS_SERVER_NAME`. An Agent left on the
+  runtime Service bypasses the ingress and has only its own retry window;
 - the NetworkPolicy admits the ingress port between the slot's pods;
 - the Server container runs `--handoff-controller --config
   /etc/nession/config.toml` as `postStart`, with `NESSON_HANDOFF_POD_UID`
