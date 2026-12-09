@@ -200,11 +200,30 @@ function archiveReleaseJob(checkout, resource, slot) {
   return path;
 }
 
+// The release readback makes a long native Kubernetes scan between GitHub
+// reads; a keep-alive socket the peer closed mid-response then fails the next
+// GET as an undici transport error. Re-issue only fetch-level transport
+// failures on a fresh connection, bounded, and never retry an HTTP result.
+export function retryingGithubReader(read, { attempts = 3 } = {}) {
+  if (typeof read !== 'function' || !Number.isSafeInteger(attempts) || attempts < 1)
+    throw new Error('invalid GitHub read retry policy');
+  const transient = error => error instanceof TypeError && error.message === 'fetch failed';
+  return async endpoint => {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await read(endpoint);
+      } catch (error) {
+        if (attempt >= attempts || !transient(error)) throw error;
+      }
+    }
+  };
+}
+
 async function advanceNativeRelease(checkout, pool, operatorProof) {
   const { planIssueEnvironmentReleaseStep } = await import('./issue-environment-release.mjs');
   const { readIssueEnvironmentReleaseObservations } = await import('./issue-environment-release-observe.mjs');
   const credentials = await import('./issue-environment-credential-proof.mjs');
-  const get = githubFetcher(process.env.GH_TOKEN || process.env.GITHUB_TOKEN);
+  const get = retryingGithubReader(githubFetcher(process.env.GH_TOKEN || process.env.GITHUB_TOKEN));
   const gitopsRevision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: checkout, encoding: 'utf8' }).trim();
   let environmentId;
   let readPlatformScope;
