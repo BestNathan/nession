@@ -206,6 +206,10 @@ jobs:
               echo "ISSUE_NUMBER=$ISSUE_NUMBER"
               echo "ISSUE_REQUEST_ID=$REQUEST_ID"
               echo "ALLOCATION_ID=$ALLOCATION_ID"
+              # Re-checked by the snapshot provenance stage below; forward the
+              # exact comment/publisher identity validated for this request.
+              echo "SOURCE_COMMENT_ID=$SOURCE_COMMENT_ID"
+              echo "ISSUE_ENV_PUBLISHER=$ISSUE_ENV_PUBLISHER"
             fi
             if [[ -n "$MCP_OVERLAY_PATH" ]]; then
               echo "MCP_OVERLAY_PATH=$MCP_OVERLAY_PATH"
