@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "55f489d9efc2f8a424c76e58f19fa58e42318be8b65d140750632e8b505089cb",
+  "run_id": 48353014566,
+  "run_attempt": 1,
+  "issue": 5028,
+  "criterion": "SC-02",
+  "criterion_text": "An authorized Issue comment on a development Issue deploys its non-main SHA to staging-01 via the real trusted build/deploy path; observed ready workload digests and startup probes match the requested artifact, and Issue feedback contains authenticated deployment evidence. Redeploying another SHA keeps the same allocation.",
+  "stage": "post-merge",
+  "target_sha": "7390fba9315d86ef810f3cedca477d766bf4970b",
+  "contract_sha256": "36953b5b7e8838874b6f69a60ad4bbb7d35483fce4d82c02ea0af3abc1739308",
+  "case_revision": "7390fba9315d86ef810f3cedca477d766bf4970b",
+  "case_tree_sha": "aec475ebd2fc1c1504c0d31efe3107e70e5cf1fa",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pending",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-09T16:49:37.247Z",
+  "finished_at": "2026-12-09T16:49:43.380Z",
+  "duration_ms": 6132,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pending",
+      "summary": "Awaiting trusted staging-01 Issue deployment history and authenticated completion feedback",
+      "evidence": [],
+      "duration_ms": 25,
+      "exit_code": 0
+    }
+  ],
+  "deployment": {
+    "environment_id": "staging-01",
+    "deployed_source_sha": "7390fba9315d86ef810f3cedca477d766bf4970b",
+    "attestation_execution_id": "22c61845eacf382bd8a60849d4cabe84a5200f6ea870036dd410cb482da7b283",
+    "gitops_revision": "d6fbfb757bb01f7a7a262f880b588f72ca5e6795",
+    "identity_schema": 2,
+    "roles": [
+      "agent",
+      "server",
+      "ui"
+    ],
+    "image_digests": {
+      "agent": "sha256:c8176199df50fa1642ccfaa7e016e914fa87968d97eff22c958f934cfb9fc45f",
+      "server": "sha256:f51a2b09547da5ac310ffc702a3b0d8163b8e151790de9744466585b7b958252",
+      "ui": "sha256:bac6bc098ecd581b5c35b2ac3af91c59cdb0b0f534a35effecd280802a50364d"
+    }
+  },
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 48353014566,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "816f192c0b8f4716cfc3d94d9bc6b2a211d4547c",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/48353014566",
+    "record_path": "runs/2026-12-09/48353014566-1/5028/SC-02.json",
+    "source_result_sha256": "4f636f28ac3a7d94c22891572d724ea7ccc1fc1911a1519b7d3e3c30043ca597"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-48353014566-1",
+    "sha256": "4f636f28ac3a7d94c22891572d724ea7ccc1fc1911a1519b7d3e3c30043ca597",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/48353014566",
+    "durability": "time-limited; object archival not configured"
+  }
+}
