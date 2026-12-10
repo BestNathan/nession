@@ -257,7 +257,6 @@ export function snapshotOverlayReference(overlay, text) {
     build_config_digest: primary.build_config_digest,
     updated_roles: [...updatedRoles],
     selective,
-    mixed: groups.size > 1,
     roles: Object.fromEntries(references),
   };
 }
@@ -2344,7 +2343,6 @@ function selfTest() {
   });
   const componentReference = snapshotOverlayReference(componentOverlay, componentOverlayObject.text);
   assert.equal(componentReference.selective, true);
-  assert.equal(componentReference.mixed, true);
   assert.deepEqual(componentReference.updated_roles, ['server']);
   assert.equal(componentReference.artifact_id, 900);
   assert.equal(componentReference.source_sha, sourceSha);
@@ -2376,9 +2374,10 @@ function selfTest() {
   assert.equal(validatedComponent.build.artifact_id, 900);
 
   // Rollback: the Server returns to the authenticated artifact the retained
-  // Agent/UI still hold. The overlay is still role-selective but no longer
-  // mixed, and the receipt records the Server's own prior component identity
-  // instead of inferring it from the retained Agent's source SHA.
+  // Agent/UI still hold. The overlay is still role-selective even though every
+  // role now pins one artifact, and the receipt records the Server's own prior
+  // component identity instead of inferring it from the retained Agent's
+  // source SHA.
   const rollbackOverlayObject = componentOverlayFixture({
     updatedSha: sourceSha, retainedSha, rollback: true,
   });
@@ -2391,7 +2390,6 @@ function selfTest() {
   });
   const rollbackReference = snapshotOverlayReference(rollbackOverlay, rollbackOverlayObject.text);
   assert.equal(rollbackReference.selective, true);
-  assert.equal(rollbackReference.mixed, false);
   assert.deepEqual(rollbackReference.updated_roles, ['server']);
   assert.equal(rollbackReference.artifact_id, 800);
   assert.equal(rollbackReference.source_sha, retainedSha);
