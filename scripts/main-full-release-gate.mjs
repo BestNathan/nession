@@ -5,12 +5,21 @@
 // is the deliberate release-proof act and is accepted alongside historical
 // push runs. Periodic schedule runs remain diagnostic-only (#3465) and are
 // never release admission. Every job/step/artifact attestation is unchanged.
+// #4580 SC-05: for a dispatch run, head_sha is only the dispatch ref tip. The
+// receipt is the target the run actually pinned, and the trusted run-name
+// template is the only Run field that declares it. A dispatch therefore counts
+// only when it says `Manual Admission main@<sha>` or `Convergence Full
+// main@<sha>` with <sha> equal to the release SHA. A staging-targeted
+// Convergence Full shares head_sha and must never authorize — or poison — a
+// Main release receipt.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 
 const REPO = 'BestNathan/nession';
 const WORKFLOW = '.github/workflows/e2e-full-regression.yml';
 const SHA = /^[0-9a-f]{40}$/;
+const DISPATCH_TARGET_TITLE =
+  /^(Manual Admission main@([0-9a-f]{40})|Convergence Full main@([0-9a-f]{40}))$/;
 const REQUIRED_STEPS = [
   'Resolve immutable branch/SHA target',
   'Run full canonical Playwright suite at pinned SHA',
@@ -18,8 +27,16 @@ const REQUIRED_STEPS = [
   'Preserve full regression report',
 ];
 
+function dispatchPinnedTarget(run) {
+  const title = run?.display_title;
+  if (typeof title !== 'string') return null;
+  const match = DISPATCH_TARGET_TITLE.exec(title);
+  return match ? match[2] ?? match[3] : null;
+}
+
 function canonicalRun(run, sha) {
-  return run?.path?.replace(/@refs\/[^\s]+$/, '') === WORKFLOW &&
+  const identity =
+    run?.path?.replace(/@refs\/[^\s]+$/, '') === WORKFLOW &&
     run.repository?.full_name === REPO &&
     run.head_repository?.full_name === REPO &&
     run.head_branch === 'main' &&
@@ -27,6 +44,8 @@ function canonicalRun(run, sha) {
     ['push', 'workflow_dispatch'].includes(run.event) &&
     Number.isSafeInteger(run.id) && run.id > 0 &&
     Number.isSafeInteger(run.run_attempt) && run.run_attempt > 0;
+  if (!identity) return false;
+  return run.event === 'push' || dispatchPinnedTarget(run) === sha;
 }
 
 function canonicalFull(job, run) {
@@ -131,12 +150,31 @@ async function selfTest(){
   assert.equal(v({runs:[{...run,head_sha:old}]}).decision,'PENDING');
   assert.equal(v({runs:[{...run,event:'schedule'}]}).decision,'PENDING');
   // #4576: exact-SHA dispatch is accepted; identity negatives stay rejected.
-  assert.equal(v({runs:[{...run,event:'workflow_dispatch'}]}).decision,'PASS');
-  assert.equal(v({runs:[{...run,event:'workflow_dispatch',head_sha:old}]}).decision,'PENDING');
-  assert.equal(v({runs:[{...run,event:'workflow_dispatch',head_branch:'staging'}]}).decision,'PENDING');
+  const admission={...run,event:'workflow_dispatch',display_title:'Manual Admission main@'+sha};
+  const manual={...run,event:'workflow_dispatch',display_title:'Convergence Full main@'+sha};
+  assert.equal(v({runs:[admission]}).decision,'PASS');
+  assert.equal(v({runs:[manual]}).decision,'PASS');
+  assert.equal(v({runs:[{...admission,head_sha:old}]}).decision,'PENDING');
+  assert.equal(v({runs:[{...admission,head_branch:'staging'}]}).decision,'PENDING');
+  // #4580 SC-05: the dispatch's pinned target must be the release SHA. A
+  // staging-targeted Convergence Full shares head_sha and is not a receipt.
+  assert.equal(v({runs:[{...run,event:'workflow_dispatch',display_title:'Convergence Full staging@'+old}]}).decision,'PENDING');
+  assert.equal(v({runs:[{...run,event:'workflow_dispatch',display_title:'Convergence Full staging@'+sha}]}).decision,'PENDING');
+  assert.equal(v({runs:[{...run,event:'workflow_dispatch',display_title:'Convergence Full main@'+old}]}).decision,'PENDING');
+  assert.equal(v({runs:[{...run,event:'workflow_dispatch',display_title:'Convergence Full main@tip'}]}).decision,'PENDING');
+  assert.equal(v({runs:[{...run,event:'workflow_dispatch'}]}).decision,'PENDING');
+  assert.equal(v({runs:[{...run,event:'workflow_dispatch',display_title:'Manual Admission main@'+old}]}).decision,'PENDING');
+  // A newer staging-targeted failed run must not shadow a valid Main receipt.
+  const valid={...admission,id:5401};
+  const shadow={...run,event:'workflow_dispatch',status:'completed',conclusion:'failure',id:5402,
+    display_title:'Convergence Full staging@'+old};
+  const shadowJob={...job,run_id:5401};
+  const shadowArtifact={...artifact,id:5601,name:'full-regression-5401-2',workflow_run:{id:5401}};
+  assert.equal(decideReleaseFull({sha,runs:[valid,shadow],jobs:[shadowJob],artifacts:[shadowArtifact]}).decision,'PASS');
   for (const event of ['push', 'workflow_dispatch']) {
-    assert.equal(v({runs:[{...run,event,repository:{full_name:'Other/nession'}}]}).decision,'PENDING');
-    assert.equal(v({runs:[{...run,event,head_repository:{full_name:'Other/nession'}}]}).decision,'PENDING');
+    const base=event==='push'?run:admission;
+    assert.equal(v({runs:[{...base,event,repository:{full_name:'Other/nession'}}]}).decision,'PENDING');
+    assert.equal(v({runs:[{...base,event,head_repository:{full_name:'Other/nession'}}]}).decision,'PENDING');
   }
   assert.equal(v({runs:[{...run,status:'in_progress'}]}).decision,'PENDING');
   assert.equal(v({runs:[{...run,conclusion:'failure'}]}).decision,'FAIL');
@@ -154,7 +192,7 @@ async function selfTest(){
     reads.push(path);
     if(path.includes('/workflows/')){
       assert.equal(new URLSearchParams(path.split('?')[1]).get('event'),null);
-      return {workflow_runs:[{...run,event:'workflow_dispatch'}]};
+      return {workflow_runs:[{...run,event:'workflow_dispatch',display_title:'Manual Admission main@'+sha}]};
     }
     if(path.includes('/jobs?'))return {jobs:[job]};
     return {artifacts:[artifact]};
