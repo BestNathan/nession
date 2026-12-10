@@ -74,12 +74,27 @@ spec:
               value: "handoff-c"
             - name: NESSION_HANDOFF_TIMEOUT_SECS
               value: "300"
-            # The controller flags below need the pod UID without an env-name
-            # dependency; this neutral name is expanded by the hook shell.
-            - name: POD_UID
+            # The deployed controller reads its own settings from the legacy
+            # `NESSON_HANDOFF_*` spelling, not the canonical names above; the
+            # entrypoint's config renderer consumes only the canonical
+            # `NESSION_RUNTIME_HANDOFF_*` pair values. Supply both spellings
+            # explicitly until the runtime consumes the canonical names.
+            - name: NESSON_HANDOFF_CONFIG
+              value: /etc/nession/config.toml
+            - name: NESSON_HANDOFF_INGRESS_CA
+              value: /etc/nession/handoff-tls/ca.crt
+            - name: NESSON_HANDOFF_INGRESS_SERVER_NAME
+              value: "nession-server-agent-ingress-staging-01-isolated"
+            - name: NESSON_HANDOFF_FRONT_DOOR
+              value: "127.0.0.1:443"
+            - name: NESSON_HANDOFF_POD_UID
               valueFrom:
                 fieldRef:
                   fieldPath: metadata.uid
+            - name: NESSON_HANDOFF_REVISION
+              value: "handoff-c"
+            - name: NESSON_HANDOFF_TIMEOUT_SECS
+              value: "300"
           volumeMounts:
             - name: handoff-tls
               mountPath: /etc/nession/handoff-tls
@@ -87,23 +102,16 @@ spec:
           lifecycle:
             postStart:
               exec:
+                # The controller reads every setting from the legacy
+                # `NESSON_HANDOFF_*` environment above. Keep this command on
+                # one physical line under the YAML emitter's wrap width: the
+                # trusted GitOps writer's owned subset rejects a scalar whose
+                # continuation lines kustomize would emit, so a long command
+                # here fails the whole overlay before any commit.
                 command:
                   - /bin/sh
                   - -ec
-                  # The deployed controller reads its settings from the legacy
-                  # `NESSON_HANDOFF_*` env spelling, while this lane declares
-                  # the canonical `NESSION_HANDOFF_*` block above. Flags win
-                  # over the environment, so pass the same values explicitly
-                  # until the runtime consumes the canonical names.
-                  - >-
-                    exec /usr/local/bin/nession-server --handoff-controller
-                    --config /etc/nession/config.toml
-                    --ingress-ca /etc/nession/handoff-tls/ca.crt
-                    --ingress-server-name nession-server-agent-ingress-staging-01-isolated
-                    --front-door 127.0.0.1:443
-                    --pod-uid "$POD_UID"
-                    --revision handoff-c
-                    --timeout-secs 300
+                  - exec /usr/local/bin/nession-server --handoff-controller
           readinessProbe:
             httpGet:
               path: /api/ready
