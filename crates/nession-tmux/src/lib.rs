@@ -29,6 +29,7 @@ pub mod discover;
 pub mod ops;
 pub mod parser;
 pub mod process;
+pub mod script;
 
 #[cfg(test)]
 pub(crate) mod testing;
@@ -43,3 +44,4 @@ pub use ops::{
 };
 pub use parser::{parse_control_line, parse_control_line_bytes, ControlMessage};
 pub use process::{heal_stale_socket, TmuxCommand};
+pub use script::{EnvTransportLimits, StreamTransportMode, StreamTransportUsed};

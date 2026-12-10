@@ -64,7 +64,11 @@ Three rules make the chain a boundary rather than a directory layout:
    caller-supplied `NewSessionEnvContract` masks (`set-environment -r` and
    pre-start `/usr/bin/env -u`), required future-pane keys, and
    `require_prestart_env` refusal without learning Nession-specific env policy
-   (#4800). `show_environment` treats tmux's `-NAME` removal marker as absent
+   (#4800). `crates/nession-tmux/src/script.rs` owns the single tmux-specific
+   literal argument encoder, payload bounds (`EnvTransportLimits`), stderr
+   redaction, and bounded `source-file -` / private `0600` `O_EXCL` file
+   transport for ENV-bearing creates and oversized `set-environment` mutations
+   (#5237). `show_environment` treats tmux's `-NAME` removal marker as absent
    (`Ok(None)`), and `INHERITED_TMUX_VARS` strips `TMUX`, `TMUX_PANE`, and
    `TMUX_TMPDIR` from every spawned tmux child.
 2. **Only Agent `SessionService` / `SessionRegistry` owns Session lifecycle**

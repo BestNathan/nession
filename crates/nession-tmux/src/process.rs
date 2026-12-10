@@ -172,6 +172,141 @@ impl TmuxCommand {
         retry.output().await
     }
 
+    /// Run `tmux <args>` with `stdin_bytes` piped to stdin (closed on EOF) and
+    /// `kill_on_drop(true)` so timeout/cancellation terminates the child.
+    ///
+    /// Applies the same one-shot stale-socket self-heal (`ECONNREFUSED` only)
+    /// as [`Self::output`].
+    pub async fn output_with_stdin(
+        &self,
+        args: &[&str],
+        stdin_bytes: &[u8],
+    ) -> std::io::Result<std::process::Output> {
+        let out = self.run_once_with_stdin(args, stdin_bytes).await?;
+        if out.status.success() || !heal_stale_socket(&self.socket) {
+            return Ok(out);
+        }
+        self.run_once_with_stdin(args, stdin_bytes).await
+    }
+
+    async fn run_once_with_stdin(
+        &self,
+        args: &[&str],
+        stdin_bytes: &[u8],
+    ) -> std::io::Result<std::process::Output> {
+        use tokio::io::AsyncWriteExt;
+
+        let mut cmd = self.tokio();
+        cmd.args(args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = cmd.spawn()?;
+        let mut stdin = child.stdin.take();
+
+        let write_fut = async {
+            if let Some(mut pipe) = stdin.take() {
+                if let Err(err) = pipe.write_all(stdin_bytes).await {
+                    // BrokenPipe is expected if tmux exits early with an error;
+                    // let `wait_with_output` surface tmux's exit status/stderr.
+                    if err.kind() != std::io::ErrorKind::BrokenPipe {
+                        return Err(err);
+                    }
+                }
+                let _ = pipe.shutdown().await;
+            }
+            Ok::<(), std::io::Error>(())
+        };
+
+        let (write_res, output_res) = tokio::join!(write_fut, child.wait_with_output());
+        let output = output_res?;
+        if output.status.success() {
+            write_res?;
+        }
+        Ok(output)
+    }
+
+    /// Execute a generated tmux command script via explicitly addressed
+    /// `source-file -` (piped stdin) or a private `0600` `O_EXCL` temporary
+    /// file fallback when stdin `-` is unsupported (#5237).
+    ///
+    /// When `start_server` is `true`, invokes `start-server ; source-file ...`
+    /// in a single addressed invocation so a cold server starts with `-f`
+    /// without creating any temporary user pane or mutating global env.
+    pub async fn source_file_script(
+        &self,
+        script: &str,
+        start_server: bool,
+        mode: crate::script::StreamTransportMode,
+    ) -> anyhow::Result<(std::process::Output, crate::script::StreamTransportUsed)> {
+        use crate::script::{
+            is_stdin_source_file_unsupported, PrivateTempScript, StreamTransportMode,
+            StreamTransportUsed,
+        };
+
+        if mode == StreamTransportMode::Auto {
+            let args: &[&str] = if start_server {
+                &["start-server", ";", "source-file", "-"]
+            } else {
+                &["source-file", "-"]
+            };
+            let output = self
+                .output_with_stdin(args, script.as_bytes())
+                .await
+                .map_err(|e| anyhow::anyhow!("failed to spawn tmux source-file -: {e}"))?;
+            if output.status.success() {
+                return Ok((output, StreamTransportUsed::Stdin));
+            }
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if !is_stdin_source_file_unsupported(&stderr) {
+                return Ok((output, StreamTransportUsed::Stdin));
+            }
+            // Only reach here when `source-file -` failed specifically because
+            // tmux could not open `-` (no commands from the stream executed).
+        }
+
+        let temp = PrivateTempScript::create(&self.socket, script.as_bytes())?;
+        let path_str = temp
+            .path()
+            .to_str()
+            .ok_or_else(|| anyhow::anyhow!("private tmux stream path is not valid UTF-8"))?;
+        let mut cmd = self.tokio();
+        if start_server {
+            cmd.args(["start-server", ";", "source-file", path_str]);
+        } else {
+            cmd.args(["source-file", path_str]);
+        }
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let first = cmd
+            .output()
+            .await
+            .map_err(|e| anyhow::anyhow!("failed to spawn tmux source-file (private file): {e}"))?;
+        let output = if first.status.success() || !heal_stale_socket(&self.socket) {
+            first
+        } else {
+            let mut retry = self.tokio();
+            if start_server {
+                retry.args(["start-server", ";", "source-file", path_str]);
+            } else {
+                retry.args(["source-file", path_str]);
+            }
+            retry
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .kill_on_drop(true);
+            retry.output().await.map_err(|e| {
+                anyhow::anyhow!("failed to spawn tmux source-file retry (private file): {e}")
+            })?
+        };
+        drop(temp);
+        Ok((output, StreamTransportUsed::PrivateFile))
+    }
+
     /// Run one command **without** the stale-socket self-heal.
     ///
     /// This is the observation form: discovery must never unlink a candidate
