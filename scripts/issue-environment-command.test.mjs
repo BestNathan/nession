@@ -91,6 +91,36 @@ test('trusted downstream dispatch uses the API receipt Run ID and reauthenticate
     await assert.rejects(readIssueWorkflowRun(workflow, 117, async () => ({ ...run, ...override })), /untrusted/);
 });
 
+test('a freshly dispatched Run read tolerates only bounded pre-consistency 404s', async () => {
+  const { IssueEnvironmentGitHubError, waitIssueWorkflowRun } = await import('./issue-environment-command.mjs');
+  const bot = { id: 41898282 };
+  const repo = { full_name: repository };
+  const run = { id: 117, repository: repo, head_repository: repo, head_branch: 'main',
+    event: 'workflow_dispatch', run_attempt: 1, actor: bot, triggering_actor: bot,
+    path: '.github/workflows/deploy-identity.yml@refs/heads/main' };
+  const notFound = () => new IssueEnvironmentGitHubError(404);
+  const sleeps = [];
+  let reads = 0;
+  const flaky = async () => { reads += 1; if (reads < 3) throw notFound(); return run; };
+  assert.equal(await waitIssueWorkflowRun('deploy-identity.yml', 117, {
+    read: flaky, sleep: async ms => { sleeps.push(ms); },
+  }), run);
+  assert.equal(reads, 3);
+  assert.deepEqual(sleeps, [5000, 5000]);
+
+  reads = 0;
+  const denied = async () => { reads += 1; throw new IssueEnvironmentGitHubError(403); };
+  await assert.rejects(waitIssueWorkflowRun('deploy-identity.yml', 117, { read: denied, sleep: async () => {} }),
+    /failed \(403\)/);
+  assert.equal(reads, 1, 'a non-404 API failure is not retried');
+
+  reads = 0;
+  const absent = async () => { reads += 1; throw notFound(); };
+  await assert.rejects(waitIssueWorkflowRun('deploy-identity.yml', 117, { read: absent, sleep: async () => {} }),
+    /failed \(404\)/);
+  assert.equal(reads, 6, 'a persistent 404 stays bounded');
+});
+
 test('a Publisher request cannot borrow a comment or pass release authorization', async () => {
   const { sourceInputs, verifyIssueEnvironmentSource } = await import('./issue-environment-source.mjs');
   const source = {

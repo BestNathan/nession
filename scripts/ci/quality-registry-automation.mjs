@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {digest,repositoryGit} from '../../gates/lib/impact.mjs';
-import {classifyPolicyCandidate} from './quality-policy-eligibility.mjs';
+import {automaticPolicyClasses,classifyPolicyCandidate,classifyProtectedPolicy,protectedMaintenanceClass} from './quality-policy-eligibility.mjs';
 import {appendAutomaticRecord,appendPolicyHealth,loadRegistry,readProtectedRegistry,stagedPolicyOnMain} from './quality-policy-registry.mjs';
 import {producerFiles} from './quality-impact.mjs';
 import {inspectBundle} from './quality-plan-bundle.mjs';
@@ -155,9 +155,22 @@ export async function recoverCommittedStage({root,state,stage,pr,event,control,m
 
 async function prepareStage(root,state,event,current,env,read) {
   if (!state.enrollment) return null;
-  assert.equal(state.healthy,true,'the active Quality policy needs ordinary Main health');
   const pr=await read('pulls/'+event.number);
   verifyQueueIdentity({pr,event,main:current,control:env.GITHUB_SHA});
+  const maintenance=classifyProtectedPolicy(root,env.GITHUB_SHA,pr.head.sha);
+  if (maintenance.maintenance) {
+    // The protected preflight already owns the merge decision for this class.
+    // A busy or unhealthy Registry only defers the audit record.
+    if (!state.healthy || stagedPolicyOnMain(root,state,env.GITHUB_SHA)) return null;
+    if (state.stages.some(item=>item.control===env.GITHUB_SHA && item.policy.revision===pr.head.sha)) return null;
+    const manifest=inspectBundle(root,pr.head.sha).manifestDigest;
+    const proof=await protectedStageProof({pr,event,control:env.GITHUB_SHA,
+      runId:env.GITHUB_RUN_ID,attempt:env.GITHUB_RUN_ATTEMPT,manifest},read);
+    return {operation:'stage-automatic',classification:protectedMaintenanceClass,control:env.GITHUB_SHA,
+      expectedActive:state.active,policy:{revision:pr.head.sha,manifest},pr:pr.number,
+      run:Number(env.GITHUB_RUN_ID),attempt:Number(env.GITHUB_RUN_ATTEMPT),...proof};
+  }
+  assert.equal(state.healthy,true,'the active Quality policy needs ordinary Main health');
   if (stagedPolicyOnMain(root,state,env.GITHUB_SHA)) {
     throw new Error('a merged automatic policy still needs Main health');
   }
@@ -175,7 +188,7 @@ async function prepareStage(root,state,event,current,env,read) {
     return recoverCommittedStage({root,state,stage:previous,pr,event,control:env.GITHUB_SHA,manifest},read);
   }
   let approval;
-  if (!['receipt-order','strict-input-expansion'].includes(classification)) {
+  if (!automaticPolicyClasses.includes(classification)) {
     const locators=[...String(pr.body??'').matchAll(/^Quality policy exception review: ([1-9][0-9]*)$/gm)];
     if (locators.length) {
       assert.equal(locators.length,1,'expected exactly one owner exception review');

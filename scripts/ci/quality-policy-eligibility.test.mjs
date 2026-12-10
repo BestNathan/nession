@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import fs from 'node:fs';
-import {classifyPolicyEdits,expandableGate,isQualityPolicyFile} from './quality-policy-eligibility.mjs';
+import os from 'node:os';
+import path from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {fileURLToPath} from 'node:url';
+import {classifyPolicyEdits,classifyProtectedPolicy,expandableGate,isQualityPolicyFile} from './quality-policy-eligibility.mjs';
+import {qualityProfiles} from './quality-scope.mjs';
 
 const workflow='.github/workflows/ci-quality.yml';
+const repository=fileURLToPath(new URL('../../',import.meta.url));
 const before="jobs:\n  atomic-receipts:\n    needs: [scope, gate]\n    if: ${{ !cancelled() && needs.scope.result == 'success' }}\n";
 const repaired=before.replace('[scope, gate]','[scope, gate, native-macos-check]');
 const declaration=fs.readFileSync(new URL('../../'+expandableGate,import.meta.url),'utf8');
@@ -146,4 +152,114 @@ test('stage receipt rejects a forged producer, stale control, modified seal, or 
   await assert.rejects(protectedStageProof({...input,event:{sender:{id:99}}},read(),()=>proof),/trigger actor/);
   await assert.rejects(protectedStageProof(input,read(),()=>({...proof,selected:0})),/unsealed/);
   await assert.rejects(protectedStageProof(input,read({attemptJobs:jobs.slice(0,2)}),()=>proof),/Gate jobs differ/);
+});
+
+const fixtureEnv=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('GIT_')));
+const git=(dir,...args)=>execFileSync('git',['-C',dir,...args],{
+  env:{...fixtureEnv,GIT_CONFIG_GLOBAL:os.devNull,GIT_CONFIG_NOSYSTEM:'1'},encoding:'utf8',stdio:'pipe'});
+
+function policyFixture(t) {
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'quality-maintenance-'));
+  t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+  const copy=file=>{
+    fs.mkdirSync(path.dirname(path.join(dir,file)),{recursive:true});
+    fs.copyFileSync(path.join(repository,file),path.join(dir,file));
+  };
+  for(const file of ['scripts/ci/quality-plan.mjs','scripts/ci/quality-scope.mjs',
+    'scripts/ci/quality-impact.mjs','scripts/ci/quality-execution.mjs',
+    'scripts/ci/quality-producers.mjs','scripts/ci/quality-lightweight.sh',
+    'scripts/ci/quality-atomic-receipts.mjs','scripts/ci/quality-impact-receipts.mjs',
+    'scripts/ci/quality-plan-outputs.mjs','scripts/evidence/quality-attempt.mjs',
+    'scripts/evidence/reader.mjs','scripts/evidence/bindings.mjs',
+    'gates/run','gates/lib/common.sh','gates/lib/catalog.mjs','gates/lib/impact.mjs',workflow]) copy(file);
+  fs.cpSync(path.join(repository,'gates/checks'),path.join(dir,'gates/checks'),{recursive:true});
+  fs.cpSync(path.join(repository,'gates/suites'),path.join(dir,'gates/suites'),{recursive:true});
+  git(dir,'init','-q');
+  git(dir,'add','.');
+  git(dir,'-c','user.name=Fixture','-c','user.email=fx@example.invalid','commit','-qm','baseline');
+  const baseline=git(dir,'rev-parse','HEAD').trim();
+  const write=(file,content)=>{
+    fs.mkdirSync(path.dirname(path.join(dir,file)),{recursive:true});
+    fs.writeFileSync(path.join(dir,file),content);
+  };
+  const candidate=()=>{
+    git(dir,'add','.');
+    git(dir,'-c','user.name=Fixture','-c','user.email=fx@example.invalid','commit','-qm','candidate');
+    return git(dir,'rev-parse','HEAD').trim();
+  };
+  const reset=()=>{git(dir,'reset','--hard',baseline);git(dir,'clean','-fdq');};
+  return {dir,baseline,write,candidate,reset};
+}
+
+test('protected maintenance admits isolated gate/test/data edits only',t=>{
+  const {dir,baseline,write,candidate,reset}=policyFixture(t);
+  const classify=()=>classifyProtectedPolicy(dir,baseline,candidate());
+
+  const gate=fs.readFileSync(path.join(repository,expandableGate),'utf8');
+  write(expandableGate,gate.replace('gate_main "$@"','# protected maintenance\ngate_main "$@"'));
+  assert.deepEqual(classify(),{classification:'protected-maintenance',maintenance:true});
+  reset();
+
+  write('scripts/ci/quality-policy-eligibility.test.mjs','// maintenance test edit\n');
+  assert.equal(classify().maintenance,true);
+  reset();
+
+  const suiteFile=qualityProfiles[0]+'.gates';
+  const profile=path.join(dir,'gates/suites',suiteFile);
+  const suiteBefore=fs.readFileSync(profile,'utf8');
+  const gateIds=fs.readdirSync(path.join(repository,'gates/checks'))
+    .filter(name=>name.endsWith('.sh')).map(name=>name.slice(0,-3));
+  const enrolled=new Set(suiteBefore.trimEnd().split('\n'));
+  const extra=gateIds.find(id=>!enrolled.has(id));
+  write('gates/suites/'+suiteFile,suiteBefore.trimEnd()+'\n'+extra+'\n');
+  assert.equal(classify().maintenance,true);
+  reset();
+
+  write('gates/suites/'+suiteFile,suiteBefore.trimEnd()+'\nnot-a-registered-gate\n');
+  assert.equal(classify().maintenance,false);
+  reset();
+
+  write('gates/suites/'+suiteFile,suiteBefore.split('\n').slice(1).join('\n'));
+  assert.equal(classify().maintenance,false);
+  reset();
+
+  write(expandableGate,gate.replace("  'crates/**/*.rs'\n",""));
+  assert.equal(classify().maintenance,false);
+  reset();
+
+  write('scripts/ci/quality-plan.mjs',fs.readFileSync(path.join(repository,'scripts/ci/quality-plan.mjs'),'utf8')+'\n// driver edit\n');
+  assert.equal(classify().maintenance,false);
+  reset();
+
+  write(workflow,fs.readFileSync(path.join(repository,workflow),'utf8')+'\n# workflow edit\n');
+  assert.equal(classify().maintenance,false);
+  reset();
+});
+
+test('bindings admit complete additive entries but not altered baselines',t=>{
+  const {dir,baseline,write,candidate,reset}=policyFixture(t);
+  const classify=()=>classifyProtectedPolicy(dir,baseline,candidate());
+  const file='scripts/evidence/bindings.mjs';
+  const original=fs.readFileSync(path.join(repository,file),'utf8');
+  const entry="  // accepted historical source\n  Object.freeze({\n    repo:'BestNathan/nession', target:'main', prNumber:99999, runId:1, attempt:1,\n"+
+    "    head:'"+'a'.repeat(40)+"', base:'"+'b'.repeat(40)+"',\n"+
+    "    policySha:'"+'c'.repeat(40)+"', preflightRun:'1',\n"+
+    "    digest:'"+'d'.repeat(64)+"',\n  }),\n";
+  const marker='export const HISTORICAL_QUALITY_PR_SOURCES = Object.freeze([\n';
+  write(file,original.replace(marker,marker+entry));
+  assert.equal(classify().maintenance,true);
+  reset();
+
+  write(file,original.replace(marker,marker+entry.replace("runId:1","runId:2")));
+  assert.equal(classify().maintenance,true);
+  reset();
+
+  const firstDigest=original.match(/digest:'([a-f0-9]{64})'/)[1];
+  const altered=firstDigest[0]==='0'?'1':'0';
+  write(file,original.replace(firstDigest,altered+firstDigest.slice(1)));
+  assert.equal(classify().maintenance,false);
+  reset();
+
+  write(file,original+'\n// trailing code change\n');
+  assert.equal(classify().maintenance,false);
 });

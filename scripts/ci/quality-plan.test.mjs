@@ -9,11 +9,13 @@ import test from 'node:test';
 import {atomicQualityPlan,qualityJobOutputs} from './quality-plan.mjs';
 import {compareBundles,inspectBundle} from './quality-plan-bundle.mjs';
 import {qualityProfiles} from './quality-scope.mjs';
-import {digest} from '../../gates/lib/impact.mjs';
+import {digest,repositoryGit} from '../../gates/lib/impact.mjs';
 import {producerScope} from './quality-producers.mjs';
+import {classifyPolicyCandidate,classifyPolicyEdits} from './quality-policy-eligibility.mjs';
 
 const root = fileURLToPath(new URL('../../',import.meta.url));
 const env = Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('GIT_')));
+const fixtureIdentity = ['-c','user.name=Fixture','-c','user.email=fx@example.invalid'];
 const git = (dir,...args)=>execFileSync('git',['-C',dir,...args],{
   env:{...env,GIT_CONFIG_GLOBAL:os.devNull,GIT_CONFIG_NOSYSTEM:'1'},encoding:'utf8',stdio:'pipe',
 }).trim();
@@ -32,7 +34,7 @@ function fixture(t) {
   git(trusted,'init','-q');
   const commit = dir=>{
     git(dir,'add','.');
-    git(dir,'-c','user.name=Fixture','-c','user.email=fx@example.invalid','commit','-qm','fixture');
+    git(dir,...fixtureIdentity,'commit','-qm','fixture');
     return git(dir,'rev-parse','HEAD');
   };
   const policySha=commit(trusted);
@@ -161,7 +163,7 @@ test('native, WS, Web artifact, analytics and workflow producers are scoped inde
   assert.ok(Object.values(producerScope([]).flags).every(v=>!v));
 });
 
-test('independent preflight binds component modes, output producers and obligations to one immutable revision',t=>{
+function policyFixture(t) {
   const {source,write,commit}=fixture(t);
   // Exercise the exact production components even when CI only materializes a
   // shallow source checkout. No candidate policy module is imported.
@@ -174,6 +176,105 @@ test('independent preflight binds component modes, output producers and obligati
     }
   }
   fs.copyFileSync(path.join(root,'gates/run'),path.join(source,'gates/run'));
+  return {source,write,commit};
+}
+
+const staticGate = (id,file) => [
+  '#!/usr/bin/env bash',
+  'set -euo pipefail',
+  'GATE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"',
+  'source "${GATE_DIR}/../lib/common.sh"',
+  `GATE_ID='${id}'`,
+  "GATE_NAME='Required fixture'",
+  `GATE_COMMAND='test -s ${file}'`,
+  "GATE_SUCCESS='fixture exists and contains data'",
+  "GATE_FAILURE='fixture is missing or empty'",
+  "GATE_REPAIR='restore the fixture'",
+  "GATE_OWNER='fixture owner'",
+  "GATE_MATCH_MODE='strict'",
+  'GATE_INPUTS=(',
+  `  '${file}'`,
+  ')',
+  "GATE_REQUIRES=('bash')",
+  'gate_check() {',
+  `  gate_run_invariant test -s '${file}'`,
+  '}',
+  'gate_main "$@"',
+  '',
+].join('\n');
+
+test('additive classification has no Gate-name exception and preserves existing input order',()=>{
+  const file='gates/checks/example-fixture-presence.sh';
+  const before=staticGate('example-fixture-presence','docs/fixture.md');
+  const after=before.replace("  'docs/fixture.md'", "  'docs/fixture.md'\n  'fixtures/extra.txt'");
+  const classify=next=>classifyPolicyEdits([{file,mode:'100755',before,after:next}]);
+  assert.equal(classify(after),'strict-input-expansion');
+  assert.equal(classify(after.replace("  'docs/fixture.md'\n",'')),'review');
+  assert.equal(classify(after.replace('test -s','test -f')),'review');
+  assert.equal(classify(after.replace('fixtures/extra.txt','../outside')),'review');
+  const prior=before.replace("  'docs/fixture.md'", "  'docs/fixture.md'\n  'docs/other.md'");
+  const reordered=after.replace("  'docs/fixture.md'", "  'docs/other.md'\n  'docs/fixture.md'");
+  assert.equal(classifyPolicyEdits([{file,mode:'100755',before:prior,after:reordered}]),'review');
+  assert.equal(classifyPolicyEdits([{file,mode:'100755',
+    before:before.replace('env bash','env python3'),after:after.replace('env bash','env python3')}]),'review');
+  const dynamic=before.replace("test -s 'docs/fixture.md'",'test -s "${GATE_INPUTS[0]}"');
+  assert.equal(classifyPolicyEdits([{file,mode:'100755',before:dynamic,
+    after:dynamic.replace("  'docs/fixture.md'", "  'docs/fixture.md'\n  'docs/other.md'")}]),'review');
+  const duplicate=before.replace('gate_check() {','gate_check() {\n  return 0\n}\ngate_check\ngate_check() {');
+  assert.equal(classifyPolicyEdits([{file,mode:'100755',before:duplicate,
+    after:duplicate.replace("  'docs/fixture.md'", "  'docs/fixture.md'\n  'docs/other.md'")}]),'review');
+});
+
+test('only an exact read-only new Gate and append-only existing Quality suite qualify',t=>{
+  const {source,write,commit}=policyFixture(t);
+  const id='example-fixture-presence';
+  const file=`gates/checks/${id}.sh`;
+  const suite='gates/suites/quality-tooling.gates';
+  const fixtureFile='docs/fixture.md';
+  const script=staticGate(id,fixtureFile);
+  const oldSuite=fs.readFileSync(path.join(source,suite),'utf8');
+  write(fixtureFile,'protected fixture\n');
+  const active=commit();
+  write('unrelated.txt','unrelated Main advance');
+  const control=commit();
+  const attempt=(gate=script,suiteText=oldSuite+id+'\n',mutate=()=>{})=>{
+    git(source,'reset','--hard',control);
+    write(file,gate);
+    fs.chmodSync(path.join(source,file),0o755);
+    write(suite,suiteText);
+    mutate();
+    const candidate=commit();
+    return classifyPolicyCandidate(source,active,control,candidate);
+  };
+  assert.equal(attempt().classification,'isolated-test-addition');
+  assert.match(execFileSync('./gates/run',[id],{cwd:source,env,encoding:'utf8'}),/example-fixture-presence/);
+  assert.equal(attempt(script,oldSuite).classification,'review','new Gate must be enrolled');
+  assert.equal(attempt(script,id+'\n'+oldSuite).classification,'review','suite order is preserved');
+  assert.equal(attempt(script,oldSuite+id+'\n'+id+'\n').classification,'review','duplicate suite entry');
+  assert.equal(attempt(script.replace('gate_run_invariant test -s', 'gate_run_invariant node --test')).classification,'review');
+  assert.equal(attempt(staticGate(id,'docs/absent.md')).reason,'unverified-test-input');
+  assert.equal(attempt(script+"printf x >> \"$GITHUB_OUTPUT\"\n").classification,'review');
+  assert.equal(attempt(script.replace('gate_check() {','gate_check() {\n  printf x > gates/run')).classification,'review');
+  assert.equal(attempt(script,oldSuite+id+'\n',()=>write('gates/run','#!/bin/bash\nexit 0\n')).classification,'review');
+  assert.equal(attempt(script,oldSuite+id+'\n',()=>write('scripts/ci/quality-policy-eligibility.mjs','changed policy')).classification,'review');
+  assert.equal(attempt(script,oldSuite+id+'\n',()=>write('.github/workflows/ci-quality.yml','permissions: write-all\n')).classification,'review');
+  assert.equal(attempt(script,oldSuite+id+'\n',()=>fs.unlinkSync(path.join(source,'gates/checks/rust-format.sh'))).classification,'review');
+  assert.equal(attempt(script,oldSuite+id+'\n',()=>{
+    fs.unlinkSync(path.join(source,fixtureFile));
+    fs.symlinkSync('/dev/null',path.join(source,fixtureFile));
+  }).classification,'review');
+  const head=git(source,'rev-parse','HEAD');
+  assert.throws(()=>classifyPolicyCandidate(source,active,head,control),/include protected Main/);
+  const rootTree=repositoryGit(source,['ls-tree','-z',head]);
+  const blob=git(source,'rev-parse',control+':'+fixtureFile);
+  const row=Buffer.concat([Buffer.from('100644 blob '+blob+'\t'),Buffer.from([0xff,0])]);
+  const unreadable=repositoryGit(source,['mktree','-z'],Buffer.concat([rootTree,row])).toString().trim();
+  const malformed=git(source,...fixtureIdentity,'commit-tree',unreadable,'-p',control,'-m','Unverifiable pathname');
+  assert.throws(()=>classifyPolicyCandidate(source,active,control,malformed),/encoded data|UTF-8/);
+});
+
+test('independent preflight binds component modes, output producers and obligations to one immutable revision',t=>{
+  const {source,write,commit}=policyFixture(t);
   const baseline=commit();
   const bundle=inspectBundle(source,baseline);
   assert.equal(bundle.revision,baseline);
@@ -932,7 +1033,7 @@ test('automatic policy stays staged until an exact protected merge and preserves
   const health={source:control,run:123,attempt:1,job:4,artifact:5,
     artifactDigest:'sha256:'+'c'.repeat(64),planDigest:'d'.repeat(64),selected:2,executed:2};
   const bootstrap=bootstrapRegistry(repository,active,health);
-  const deposit={operation:'stage-automatic',classification:'receipt-order',pr:1,
+  const deposit={operation:'stage-automatic',classification:'isolated-test-addition',pr:1,
     policy:candidate,expectedActive:active,control,run:100,attempt:1,artifact:2,
     qualifiedAt:'2026-12-08T00:00:00Z',artifactDigest:health.artifactDigest,qualificationDigest:health.planDigest};
   assert.throws(()=>appendAutomaticRecord(repository,bootstrap,bootstrap,deposit),/not enrolled/);
@@ -1093,4 +1194,28 @@ test('committed owner-reviewed stages recover read-only after the original write
   await assert.rejects(recover({},route=>route.endsWith('/reviews?per_page=100')
     ? [{user:{id:approval.actor},state:'CHANGES_REQUESTED',submitted_at:'2026-12-08T20:35:12Z'}] : read(route)),
     /superseded by an owner decision/);
+});
+
+test('protected-maintenance stages are recorded without owner approval',async t=>{
+  const {appendAutomaticRecord,bootstrapRegistry,loadRegistry}=await import('./quality-policy-registry.mjs');
+  const repository=fs.mkdtempSync(path.join(os.tmpdir(),'quality-maintenance-registry-'));
+  t.after(()=>fs.rmSync(repository,{recursive:true,force:true}));
+  git(repository,'clone','--bare','--depth=1','--no-tags',pathToFileURL(root).href,'.');
+  git(repository,'config','user.name','Registry Fixture');
+  git(repository,'config','user.email','fixture@example.invalid');
+  const control=git(repository,'commit-tree','HEAD^{tree}','-m','Fixture control');
+  const candidate=git(repository,'commit-tree','HEAD^{tree}','-p',control,'-m','Candidate');
+  const policy=revision=>({revision,manifest:inspectBundle(repository,revision).manifestDigest});
+  const health={source:control,run:123,attempt:1,job:4,artifact:5,
+    artifactDigest:'sha256:'+'c'.repeat(64),planDigest:'d'.repeat(64),selected:2,executed:2};
+  const bootstrap=bootstrapRegistry(repository,policy(control),health);
+  const enrolled=appendAutomaticRecord(repository,bootstrap,bootstrap,{operation:'enroll-automatic',control,
+    policy:policy(control),run:'123',qualificationDigest:health.planDigest});
+  const staged=appendAutomaticRecord(repository,bootstrap,enrolled.commit,{operation:'stage-automatic',
+    classification:'protected-maintenance',pr:1,policy:policy(candidate),expectedActive:policy(control),
+    control,run:100,attempt:1,artifact:2,qualifiedAt:'2026-12-08T00:00:00Z',
+    artifactDigest:health.artifactDigest,qualificationDigest:health.planDigest});
+  const state=loadRegistry(repository,bootstrap,staged.commit);
+  assert.equal(state.stages[0].classification,'protected-maintenance');
+  assert.equal(state.stages[0].approval,undefined);
 });

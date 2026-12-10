@@ -310,7 +310,11 @@ jobs:
             fi
             jq -e 'type == "array" and length < 100' <<<"$comments" >/dev/null ||
               { echo "::error::bounded feedback history exhausted"; exit 1; }
-            jq -er .body <<<"$feedback" > "$RUNNER_TEMP/issue-feedback.md"
+            # The deployed-Case reader authenticates this exact body: it must end
+            # with the marker and equal issueEnvironmentFeedback byte-for-byte.
+            # jq -r appends a newline that breaks both checks; -j writes the
+            # canonical body without a terminator.
+            jq -je .body <<<"$feedback" > "$RUNNER_TEMP/issue-feedback.md"
             gh issue comment "$issue" --repo "$GITHUB_REPOSITORY" --body-file "$RUNNER_TEMP/issue-feedback.md"
           done < "$RUNNER_TEMP/persisted-records.txt"
 
