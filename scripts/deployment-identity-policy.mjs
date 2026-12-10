@@ -11,7 +11,7 @@
 // so `source_sha -> image digests -> observed ready workloads` is one chain.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { artifactName, GHCR, SNAPSHOT_WORKFLOW, snapshotTag, validateManifest } from './ci/snapshot-provenance.mjs';
+import { artifactName, buildIdentity, GHCR, SNAPSHOT_WORKFLOW, snapshotTag, validateManifest } from './ci/snapshot-provenance.mjs';
 import { lookupIssueEnvironmentTopology, requireIssueEnvironmentTopology } from './development-environment-topology.mjs';
 import { ISSUE_ALLOCATION_ID, validateIssueDeploymentEvidence } from './issue-environment-contract.mjs';
 
@@ -168,19 +168,97 @@ function declaredDigest(image, roleName) {
 
 export function snapshotOverlayReference(overlay, text) {
   if (!Object.values(overlay.images).some(image => image.digest)) return null;
-  const artifact = [...text.matchAll(/^  nession\.dev\/snapshot-artifact-id: "([1-9][0-9]*)"$/gm)];
-  if (artifact.length !== 1 || !Number.isSafeInteger(Number(artifact[0][1]))) {
+  const snapshotText = String(text ?? '');
+  const artifacts = [...snapshotText.matchAll(/^  nession\.dev\/snapshot-artifact-id: "([1-9][0-9]*)"$/gm)];
+  if (artifacts.length !== 1 || !Number.isSafeInteger(Number(artifacts[0][1]))) {
     fail('digest-pinned overlay requires one snapshot artifact ID');
   }
-  const images = Object.entries(overlay.images);
-  const matched = images.map(([roleName, image]) => image.tag.slice(roleName.length + 1)
-    .match(/^snapshot-([a-f0-9]{40})-([a-f0-9]{64})$/));
-  if (!images.every(([, image]) => image.digest && image.repository === GHCR) ||
-      matched.some(entry => !entry || entry[0] !== matched[0]?.[0])) {
-    fail('overlay does not pin one snapshot identity across the registered roles');
+  const defaultArtifact = Number(artifacts[0][1]);
+  const roleNames = Object.keys(overlay.images);
+  const overrides = new Map();
+  for (const match of snapshotText.matchAll(
+    /^  nession\.dev\/snapshot-artifact-id-([a-z]+): "([1-9][0-9]*)"$/gm)) {
+    const [, roleName, raw] = match;
+    if (!roleNames.includes(roleName)) fail('snapshot artifact override names an unknown role');
+    if (overrides.has(roleName)) fail(roleName + ' snapshot artifact override is duplicated');
+    if (!Number.isSafeInteger(Number(raw))) fail(roleName + ' snapshot artifact override is invalid');
+    overrides.set(roleName, Number(raw));
   }
-  return { artifact_id: Number(artifact[0][1]), source_sha: matched[0][1],
-    build_config_digest: 'sha256:' + matched[0][2] };
+  const updatedAnnotations = [...snapshotText.matchAll(
+    /^  nession\.dev\/updated-roles: "?([a-z]+(?:,[a-z]+)*)"?$/gm)];
+  if (updatedAnnotations.length > 1) fail('snapshot overlay declares duplicate updated-role annotations');
+  // An updated-roles annotation makes the overlay role-selective even when a
+  // rollback returns every role to one shared snapshot artifact. The explicit
+  // updated/retained selection is what the component receipt must preserve;
+  // the artifact groups alone cannot express it.
+  const selective = updatedAnnotations.length === 1;
+  let updatedRoles = null;
+  if (selective) {
+    updatedRoles = updatedAnnotations[0][1].split(',');
+    if (new Set(updatedRoles).size !== updatedRoles.length ||
+        !updatedRoles.every((roleName) => roleNames.includes(roleName))) {
+      fail('snapshot updated-role annotation is invalid');
+    }
+  }
+  const matched = new Map(roleNames.map((roleName) => {
+    const entry = overlay.images[roleName].tag.slice(roleName.length + 1)
+      .match(/^snapshot-([a-f0-9]{40})-([a-f0-9]{64})$/);
+    if (!entry) fail(roleName + ' overlay tag is not a snapshot identity');
+    if (!overlay.images[roleName].digest || overlay.images[roleName].repository !== GHCR) {
+      fail(roleName + ' overlay does not pin an immutable GHCR snapshot digest');
+    }
+    return [roleName, entry];
+  }));
+  const references = new Map(roleNames.map((roleName) => [roleName, {
+    artifact_id: overrides.get(roleName) ?? defaultArtifact,
+    source_sha: matched.get(roleName)[1],
+    build_config_digest: 'sha256:' + matched.get(roleName)[2],
+  }]));
+  const groups = new Map();
+  for (const [roleName, reference] of references) {
+    const group = groups.get(reference.artifact_id) ?? [];
+    group.push(roleName);
+    groups.set(reference.artifact_id, group);
+  }
+  for (const [artifactId, group] of groups) {
+    const first = references.get(group[0]);
+    if (group.some((roleName) => references.get(roleName).source_sha !== first.source_sha ||
+        references.get(roleName).build_config_digest !== first.build_config_digest)) {
+      fail('artifact ' + artifactId + ' does not pin one snapshot identity across its roles');
+    }
+  }
+  if (updatedRoles === null) {
+    if (overrides.size !== 0) fail('per-role snapshot overrides require an updated-roles annotation');
+    updatedRoles = [...roleNames];
+  } else {
+    if (updatedRoles.length === 0) fail('snapshot updated-role annotation must not be empty');
+    if (updatedRoles.some((roleName) => overrides.has(roleName))) {
+      fail('updated roles must not declare a per-role snapshot override');
+    }
+    if (!updatedRoles.every((roleName) => references.get(roleName).artifact_id === defaultArtifact)) {
+      fail('updated roles must share the primary snapshot artifact');
+    }
+    // Every retained role names its own snapshot artifact explicitly. A
+    // rollback may legitimately return the updated role to that same
+    // authenticated artifact, so the annotation is required but need not
+    // differ from the primary; the receipt records each role independently
+    // instead of inferring identity from the primary artifact.
+    if (!roleNames.every((roleName) => updatedRoles.includes(roleName) || overrides.has(roleName))) {
+      fail('retained roles require an explicit snapshot artifact annotation');
+    }
+    if (!roleNames.some((roleName) => !updatedRoles.includes(roleName))) {
+      fail('a role-selective snapshot requires at least one retained role');
+    }
+  }
+  const primary = references.get(updatedRoles[0]);
+  return {
+    artifact_id: defaultArtifact,
+    source_sha: primary.source_sha,
+    build_config_digest: primary.build_config_digest,
+    updated_roles: [...updatedRoles],
+    selective,
+    roles: Object.fromEntries(references),
+  };
 }
 
 // Caller-nominated environment names are never authority. The trusted GitOps
@@ -511,6 +589,9 @@ export function parseEnvironmentContract({
 // trusted release workflow). A short-SHA tag is only a naming convention, so it
 // is cross-checked against the full source SHA rather than trusted as proof.
 export function validateProvenance(provenance) {
+  if (provenance?.kind === 'nession_component_build_provenance') {
+    return validateComponentProvenance(provenance);
+  }
   if (provenance?.schema_version === 2) return validateManifest(provenance);
   if (!provenance || typeof provenance !== 'object' || Array.isArray(provenance)) {
     fail('build provenance must be an object');
@@ -578,6 +659,76 @@ export function validateProvenance(provenance) {
     }
   }
   return { source_sha: sourceSha, images: result };
+}
+
+// A component provenance document authenticates one snapshot manifest per
+// role. It is the role-selective counterpart of a single snapshot manifest:
+// every role keeps its own immutable source/config/artifact identity, so an
+// update may move the Server while the Agent/UI remain on their prior
+// authenticated snapshot. Each component is fully re-authenticated here; the
+// overlay's per-role tag must match the component manifest.
+export function validateComponentProvenance(provenance) {
+  if (!provenance || typeof provenance !== 'object' || Array.isArray(provenance) ||
+      Number(provenance.schema_version) !== 1 ||
+      provenance.kind !== 'nession_component_build_provenance') {
+    fail('unsupported component build provenance');
+  }
+  const components = provenance.components;
+  if (!components || typeof components !== 'object' || Array.isArray(components)) {
+    fail('component build provenance must contain components');
+  }
+  const roleNames = Object.keys(components);
+  if (roleNames.length === 0 || new Set(roleNames).size !== roleNames.length ||
+      !roleNames.every((roleName) => CORE_ROLES.includes(roleName))) {
+    fail('component build provenance roles are invalid');
+  }
+  const images = {};
+  const validated = {};
+  for (const roleName of roleNames) {
+    const component = components[roleName];
+    if (!component || typeof component !== 'object' || Array.isArray(component)) {
+      fail('component build provenance has an invalid ' + roleName + ' component');
+    }
+    const manifest = validateManifest(component.manifest);
+    const buildSource = validateBuildSource(
+      component.build_source, manifest.source_sha, component.manifest_sha256);
+    if (buildSource.artifact_id !== component.artifact_id ||
+        buildSource.artifact_digest !== component.artifact_digest) {
+      fail(roleName + ' component artifact identity disagrees with its build source');
+    }
+    const image = manifest.images[roleName];
+    if (!image) fail('component manifest is missing the ' + roleName + ' image');
+    images[roleName] = {
+      tag: image.tag,
+      digest: image.digests[GHCR],
+      digests: image.digests,
+      platform_digests: image.platform_digests,
+      source_sha: manifest.source_sha,
+      build_config_digest: manifest.build_config_digest,
+      artifact_id: buildSource.artifact_id,
+    };
+    validated[roleName] = {
+      source_sha: manifest.source_sha,
+      build_config_digest: manifest.build_config_digest,
+      artifact_id: buildSource.artifact_id,
+      build: buildSource,
+    };
+  }
+  for (const coreRole of CORE_ROLES) {
+    if (!validated[coreRole]) fail('component build provenance is missing the ' + coreRole + ' component');
+  }
+  const sourceSha = String(provenance.source_sha ?? '');
+  if (!SHA.test(sourceSha) ||
+      !Object.values(validated).some((entry) => entry.source_sha === sourceSha)) {
+    fail('component build provenance primary source is invalid');
+  }
+  return {
+    schema_version: 3,
+    kind: 'nession_component_build_provenance',
+    source_sha: sourceSha,
+    images,
+    components: validated,
+  };
 }
 
 export function validateRoleContract(contract, environmentId) {
@@ -700,6 +851,7 @@ export function validateBuildSource(build, sourceSha, provenanceSha256) {
 
 export function attestDeployment({
   overlay, provenance, gitopsRevision, observation, buildSource = null, provenanceSha256 = null,
+  updatedRoles: updatedRolesInput = null, storage = null, rolloutObservation = null,
 }) {
   if (!overlay || typeof overlay !== 'object') fail('trusted GitOps overlay is required');
   const roles = Array.isArray(overlay.roles) ? [...overlay.roles] : [...CORE_ROLES];
@@ -722,6 +874,7 @@ export function attestDeployment({
   const gitopsSha = String(gitopsRevision ?? '');
   if (!SHA.test(gitopsSha)) fail('GitOps revision must be a 40-character hex SHA');
   const binding = validateProvenance(provenance);
+  const componentBinding = binding.schema_version === 3;
   for (const roleName of roles) {
     if (!binding.images[roleName]) {
       fail('build provenance is missing the ' + roleName + ' image');
@@ -731,19 +884,83 @@ export function attestDeployment({
     if (declared.tag !== published.tag) {
       fail(roleName + ' deployed tag disagrees with build provenance');
     }
-    if (binding.schema_version === 2 ? !declared.digest || declared.digest !== published.digests[declared.repository] :
-      declared.digest !== undefined) {
+    if ((binding.schema_version === 2 || componentBinding)
+      ? !declared.digest || declared.digest !== published.digests[declared.repository]
+      : declared.digest !== undefined) {
       fail(roleName + ' overlay digest disagrees with build provenance');
     }
   }
-  const build = buildSource === null
-    ? null : validateBuildSource(buildSource, binding.source_sha, provenanceSha256);
-  if (binding.schema_version === 2 && (build?.kind !== 'nession_snapshot_build_source' ||
-      build.build_config_digest !== binding.build_config_digest || build.head_sha !== binding.producer.workflow_sha ||
-      build.run_id !== binding.producer.run_id || build.run_attempt !== binding.producer.run_attempt)) {
-    fail('snapshot manifest disagrees with the authenticated producer');
+  let build = null;
+  let componentRecords = null;
+  if (componentBinding) {
+    if (buildSource !== null) {
+      fail('component provenance must not be combined with a single build source');
+    }
+    if (!roleContract) fail('component attestation requires a versioned role contract');
+    if (!binding.components || !roles.every((roleName) => binding.components[roleName])) {
+      fail('component provenance is missing a registered role');
+    }
+    if (!Array.isArray(updatedRolesInput) || updatedRolesInput.length === 0 ||
+        new Set(updatedRolesInput).size !== updatedRolesInput.length ||
+        !updatedRolesInput.every((roleName) => roles.includes(roleName))) {
+      fail('component attestation requires an explicit updated-role selection');
+    }
+    const updatedRoles = [...updatedRolesInput];
+    if (updatedRoles.length === roles.length) {
+      fail('a component attestation requires at least one retained role');
+    }
+    const primary = binding.components[updatedRoles[0]];
+    for (const roleName of updatedRoles) {
+      const component = binding.components[roleName];
+      if (component.source_sha !== primary.source_sha ||
+          component.build_config_digest !== primary.build_config_digest ||
+          component.artifact_id !== primary.artifact_id) {
+        fail('updated roles must share one primary component identity');
+      }
+    }
+    if (binding.source_sha !== primary.source_sha) {
+      fail('component build provenance primary source disagrees with the updated roles');
+    }
+    build = primary.build;
+    componentRecords = roles.map((roleName) => {
+      const component = binding.components[roleName];
+      return {
+        role: roleName,
+        source_sha: component.source_sha,
+        build_config_digest: component.build_config_digest,
+        artifact_id: component.artifact_id,
+        retained: !updatedRoles.includes(roleName),
+        build: component.build,
+      };
+    });
+    // A role-selective issue-lane receipt must carry the live evidence that
+    // the split actually held: the shared storage identity and the sampled
+    // rollout. The historical isolated snapshot route keeps its legacy shape.
+    const issueLane = lookupIssueEnvironmentTopology(overlay.environment_id)?.overlay_path ===
+      overlay.core_overlay_path;
+    if (issueLane && (storage === null || rolloutObservation === null)) {
+      fail('a role-selective attestation requires the storage identity and sampled rollout');
+    }
+  } else {
+    if (updatedRolesInput !== null) {
+      fail('explicit updated roles require component build provenance');
+    }
+    if (storage !== null || rolloutObservation !== null) {
+      fail('storage and rollout evidence require component build provenance');
+    }
+    build = buildSource === null
+      ? null : validateBuildSource(buildSource, binding.source_sha, provenanceSha256);
+    if (binding.schema_version === 2 && (build?.kind !== 'nession_snapshot_build_source' ||
+        build.build_config_digest !== binding.build_config_digest ||
+        build.head_sha !== binding.producer.workflow_sha ||
+        build.run_id !== binding.producer.run_id ||
+        build.run_attempt !== binding.producer.run_attempt)) {
+      fail('snapshot manifest disagrees with the authenticated producer');
+    }
   }
-  if (roleContract && !build) fail('a versioned deployment identity requires trusted build provenance');
+  if (roleContract && !build && !componentBinding) {
+    fail('a versioned deployment identity requires trusted build provenance');
+  }
   if (!observation || typeof observation !== 'object' || Array.isArray(observation)) {
     fail('cluster observation must be an object');
   }
@@ -818,7 +1035,7 @@ export function attestDeployment({
   for (const roleName of roles) {
     if (!workloads.has(roleName)) fail('cluster observation is missing the ' + roleName + ' workload');
   }
-  return {
+  const receipt = {
     schema_version: roleContract ? 2 : 1,
     kind: 'nession_deployment_attestation',
     status: 'Attested',
@@ -830,6 +1047,7 @@ export function attestDeployment({
     source_sha: binding.source_sha,
     ...(roleContract ? { role_contract: roleContract } : {}),
     ...(build ? { build } : {}),
+    ...(componentRecords ? { components: componentRecords } : {}),
     images: roles.map((roleName) => ({
       role: roleName,
       tag: overlay.images[roleName].tag,
@@ -840,6 +1058,11 @@ export function attestDeployment({
     })),
     workloads: roles.map((roleName) => workloads.get(roleName)),
   };
+  if (storage !== null) receipt.storage = validateStorageObservation(storage, receipt);
+  if (rolloutObservation !== null) {
+    receipt.rollout_observation = validateRolloutObservation(rolloutObservation, receipt);
+  }
+  return receipt;
 }
 
 // Observation-only profile for the already trusted Deploy / Identity job.
@@ -933,6 +1156,258 @@ export function validateRemoteStagingObservation(raw, attestation) {
   };
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const ROLLOUT_PHASES = new Set(['Pending', 'Running', 'Succeeded', 'Failed', 'Unknown']);
+// Container state reasons are Kubernetes enums, but they are free-form
+// strings in the pod status. Bound them to the values the trusted collector
+// can emit so a receipt never carries arbitrary pod text.
+const ROLLOUT_REASONS = new Set([
+  'ContainerCreating', 'PodInitializing', 'ImagePullBackOff', 'ErrImagePull',
+  'InvalidImageName', 'CrashLoopBackOff', 'CreateContainerConfigError',
+  'CreateContainerError', 'RunContainerError', 'OOMKilled', 'Completed',
+  'Error', 'ContainerStatusUnknown', 'Unknown',
+]);
+
+function rejectUnknown(object, allowed, label) {
+  if (!object || typeof object !== 'object' || Array.isArray(object)) {
+    fail(label + ' must be an object');
+  }
+  for (const key of Object.keys(object)) {
+    if (!allowed.includes(key)) fail(label + ' contains forbidden field ' + key);
+  }
+}
+
+function canonicalTimestamp(value, label) {
+  const text = singleLine(value, label);
+  if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(text) || !Number.isFinite(Date.parse(text))) {
+    fail(label + ' requires a canonical UTC timestamp');
+  }
+  return text;
+}
+
+// Bound a pod container state reason to the allowlisted rollout vocabulary so
+// a receipt never carries arbitrary pod text. Absent reasons stay absent;
+// anything unrecognized degrades to the bounded `Unknown` marker.
+export function rolloutReason(value) {
+  if (value === null || value === undefined || value === '') return null;
+  return typeof value === 'string' && ROLLOUT_REASONS.has(value) ? value : 'Unknown';
+}
+
+// The isolated lane's shared PVC identity as measured by the trusted
+// collector. The claim/volume UIDs and names are bound to the registered
+// Issue topology, so a receipt cannot claim any other claim, volume or
+// access mode.
+export function validateStorageObservation(raw, attestation) {
+  rejectUnknown(raw, [
+    'schema_version', 'kind', 'environment_id', 'namespace',
+    'claim', 'claim_uid', 'volume_name', 'volume_uid', 'phase', 'access_modes',
+  ], 'storage observation');
+  if (raw.schema_version !== 1 || raw.kind !== 'nession_issue_storage_observation') {
+    fail('unsupported storage observation');
+  }
+  if ((raw.environment_id !== undefined && raw.environment_id !== attestation.environment_id) ||
+      (raw.namespace !== undefined && raw.namespace !== attestation.namespace)) {
+    fail('storage observation disagrees with the attested environment');
+  }
+  const topology = lookupIssueEnvironmentTopology(attestation.environment_id);
+  if (!topology) fail('storage observation requires a registered Issue environment');
+  if (attestation.namespace !== topology.namespace) {
+    fail('storage observation namespace disagrees with the registered topology');
+  }
+  const claim = singleLine(raw.claim, 'storage claim');
+  const volumeName = singleLine(raw.volume_name, 'storage volume name');
+  if (!UUID.test(String(raw.claim_uid ?? '')) || !UUID.test(String(raw.volume_uid ?? ''))) {
+    fail('storage observation requires the claim and volume UID');
+  }
+  if (claim !== topology.claim || raw.claim_uid !== topology.claim_uid ||
+      volumeName !== topology.volume_name || raw.volume_uid !== topology.volume_uid) {
+    fail('storage observation disagrees with the registered shared claim');
+  }
+  if (raw.phase !== 'Bound') fail('storage observation requires a bound claim');
+  if (!Array.isArray(raw.access_modes) || raw.access_modes.length === 0 ||
+      new Set(raw.access_modes).size !== raw.access_modes.length ||
+      !raw.access_modes.every((mode) => typeof mode === 'string' && /^[A-Z][A-Za-z]+$/.test(mode)) ||
+      !raw.access_modes.includes('ReadWriteMany')) {
+    fail('storage observation requires registered ReadWriteMany access');
+  }
+  return {
+    schema_version: 1, kind: 'nession_issue_storage_observation',
+    environment_id: attestation.environment_id, namespace: attestation.namespace,
+    claim, claim_uid: raw.claim_uid, volume_name: volumeName, volume_uid: raw.volume_uid,
+    phase: 'Bound', access_modes: [...raw.access_modes],
+  };
+}
+
+// A bounded time series of every registered Deployment plus its pods during a
+// role-selective rollout. The wait loop samples read-only Kubernetes metadata
+// before every attestation attempt; the successful receipt carries the series,
+// so overlap, cold-pull, non-ready attempts and the measured availability
+// window are attested rather than assumed. Retained roles must keep the exact
+// same continuously-ready pods for the whole series: a retained pod restart
+// refuses the receipt instead of silently weakening instance continuity.
+export function validateRolloutObservation(raw, attestation) {
+  rejectUnknown(raw, [
+    'schema_version', 'kind', 'environment_id', 'namespace', 'source_sha',
+    'gitops_revision', 'samples',
+  ], 'rollout observation');
+  if (raw.schema_version !== 1 || raw.kind !== 'nession_rollout_observation') {
+    fail('unsupported rollout observation');
+  }
+  if ((raw.environment_id !== undefined && raw.environment_id !== attestation.environment_id) ||
+      (raw.namespace !== undefined && raw.namespace !== attestation.namespace) ||
+      (raw.source_sha !== undefined && raw.source_sha !== attestation.source_sha) ||
+      (raw.gitops_revision !== undefined && raw.gitops_revision !== attestation.gitops_revision)) {
+    fail('rollout observation disagrees with the pinned deployment attestation');
+  }
+  const workloadByRole = new Map(attestation.workloads.map((entry) => [entry.role, entry]));
+  const retainedRoles = new Set((attestation.components ?? [])
+    .filter((entry) => entry.retained === true).map((entry) => entry.role));
+  if (!Array.isArray(raw.samples) || raw.samples.length === 0 || raw.samples.length > 64) {
+    fail('rollout observation requires a bounded non-empty sample series');
+  }
+  const attestationAt = Date.parse(attestation.observed_at);
+  const windowStart = attestationAt - 30 * 60 * 1000;
+  let lastAt = null;
+  const samples = raw.samples.map((sample) => {
+    rejectUnknown(sample, ['at', 'attempt', 'workloads'], 'rollout sample');
+    if (!Number.isSafeInteger(sample.attempt) || sample.attempt < 1 || sample.attempt > 64) {
+      fail('rollout sample attempt is invalid');
+    }
+    const at = canonicalTimestamp(sample.at, 'rollout sample timestamp');
+    const timestamp = Date.parse(at);
+    if (timestamp > attestationAt || timestamp < windowStart ||
+        (lastAt !== null && timestamp <= lastAt)) {
+      fail('rollout sample is unordered, stale, or after the attestation');
+    }
+    lastAt = timestamp;
+    if (!Array.isArray(sample.workloads) || sample.workloads.length !== workloadByRole.size) {
+      fail('rollout sample must cover every registered workload');
+    }
+    const seen = new Set();
+    const workloads = sample.workloads.map((workload) => {
+      rejectUnknown(workload, [
+        'role', 'name', 'uid', 'generation', 'observed_generation', 'replicas',
+        'ready_replicas', 'available_replicas', 'updated_replicas', 'strategy', 'pods',
+      ], 'rollout sample workload');
+      const roleName = role(workload.role, 'rollout sample role');
+      const expected = workloadByRole.get(roleName);
+      if (!expected) fail('rollout sample role is not part of the deployment contract');
+      if (seen.has(roleName)) fail('rollout sample contains a duplicate workload role');
+      seen.add(roleName);
+      if (workload.name !== expected.name || workload.uid !== expected.uid) {
+        fail(roleName + ' rollout sample disagrees with the attested workload');
+      }
+      positiveInt(workload.generation, 'rollout sample generation');
+      if (!Number.isSafeInteger(workload.observed_generation) || workload.observed_generation < 0) {
+        fail('rollout sample observed generation is invalid');
+      }
+      for (const key of ['replicas', 'ready_replicas', 'available_replicas', 'updated_replicas']) {
+        const value = workload[key];
+        if (!Number.isSafeInteger(value) || value < 0 || value > 10) {
+          fail('rollout sample ' + key + ' is invalid');
+        }
+      }
+      rejectUnknown(workload.strategy, ['type', 'max_surge', 'max_unavailable'],
+        'rollout sample strategy');
+      if (!['RollingUpdate', 'Recreate'].includes(workload.strategy.type)) {
+        fail('rollout sample strategy type is invalid');
+      }
+      for (const key of ['max_surge', 'max_unavailable']) {
+        const value = workload.strategy[key];
+        if (!(value === null || (typeof value === 'string' && /^[0-9]+%?$/.test(value)))) {
+          fail('rollout sample ' + key + ' is invalid');
+        }
+      }
+      if (workload.strategy.type === 'Recreate' &&
+          (workload.strategy.max_surge !== null || workload.strategy.max_unavailable !== null)) {
+        fail('recreate rollout sample must not declare surge limits');
+      }
+      if (!Array.isArray(workload.pods) || workload.pods.length > 8) {
+        fail('rollout sample pods are invalid');
+      }
+      const podUids = new Set();
+      const pods = workload.pods.map((pod) => {
+        rejectUnknown(pod, ['name', 'uid', 'created_at', 'deleted_at', 'ready', 'phase', 'reason', 'digest'],
+          'rollout sample pod');
+        const uid = singleLine(pod.uid, 'rollout sample pod UID');
+        if (podUids.has(uid)) fail('rollout sample contains a duplicate pod');
+        podUids.add(uid);
+        const name = singleLine(pod.name, 'rollout sample pod name');
+        const createdAt = canonicalTimestamp(pod.created_at, 'rollout sample pod creation');
+        let deletedAt = null;
+        if (pod.deleted_at !== null) {
+          deletedAt = canonicalTimestamp(pod.deleted_at, 'rollout sample pod deletion');
+          if (Date.parse(deletedAt) < Date.parse(createdAt)) {
+            fail('rollout sample pod deletion predates creation');
+          }
+        }
+        if (typeof pod.ready !== 'boolean') fail('rollout sample pod readiness is invalid');
+        if (!ROLLOUT_PHASES.has(pod.phase)) fail('rollout sample pod phase is invalid');
+        if (pod.reason !== null && !ROLLOUT_REASONS.has(pod.reason)) {
+          fail('rollout sample pod reason is not allowlisted');
+        }
+        if (!(pod.digest === null || DIGEST.test(String(pod.digest)))) {
+          fail('rollout sample pod digest is invalid');
+        }
+        return { name, uid, created_at: createdAt, deleted_at: deletedAt,
+          ready: pod.ready, phase: pod.phase, reason: pod.reason, digest: pod.digest };
+      });
+      return {
+        role: roleName, name: expected.name, uid: expected.uid,
+        generation: workload.generation,
+        observed_generation: workload.observed_generation,
+        replicas: workload.replicas, ready_replicas: workload.ready_replicas,
+        available_replicas: workload.available_replicas,
+        updated_replicas: workload.updated_replicas,
+        strategy: { ...workload.strategy },
+        pods,
+      };
+    });
+    for (const roleName of workloadByRole.keys()) {
+      if (!seen.has(roleName)) fail('rollout sample is missing the ' + roleName + ' workload');
+    }
+    return { at, attempt: sample.attempt, workloads };
+  });
+  // The last sample and the attested workload come from the same read-only
+  // snapshot, so the series must end exactly at the attested generation.
+  const last = samples.at(-1);
+  for (const [roleName, expected] of workloadByRole) {
+    const entry = last.workloads.find((workload) => workload.role === roleName);
+    if (entry.generation !== expected.generation ||
+        entry.observed_generation !== expected.observed_generation) {
+      fail(roleName + ' rollout sample does not end at the attested deployment generation');
+    }
+  }
+  // A retained role is not part of the rollout: its exact pods must stay
+  // Running and Ready across every sample.
+  if (retainedRoles.size > 0) {
+    const first = new Map();
+    for (const roleName of retainedRoles) {
+      const entry = samples[0].workloads.find((workload) => workload.role === roleName);
+      if (entry.pods.length === 0) fail(roleName + ' retained pod is missing from the rollout');
+      first.set(roleName, entry.pods.map((pod) => pod.uid).sort().join(','));
+    }
+    for (const sample of samples) {
+      for (const roleName of retainedRoles) {
+        const entry = sample.workloads.find((workload) => workload.role === roleName);
+        if (entry.pods.map((pod) => pod.uid).sort().join(',') !== first.get(roleName)) {
+          fail(roleName + ' retained pod identity changed during the rollout');
+        }
+        if (!entry.pods.every((pod) =>
+          pod.ready === true && pod.phase === 'Running' && pod.deleted_at === null)) {
+          fail(roleName + ' retained pod was not continuously ready during the rollout');
+        }
+      }
+    }
+  }
+  return {
+    schema_version: 1, kind: 'nession_rollout_observation',
+    environment_id: attestation.environment_id, namespace: attestation.namespace,
+    source_sha: attestation.source_sha, gitops_revision: attestation.gitops_revision,
+    samples,
+  };
+}
+
 // Re-validate a stored attestation receipt without the original overlay,
 // provenance or cluster JSON. This is the durable-store trust boundary: a
 // receipt is only acceptable when its own fields still form one consistent
@@ -965,6 +1440,91 @@ export function validateAttestation(receipt) {
   const build = schemaVersion === 2
     ? validateBuildSource(receipt.build, sourceSha, receipt.build?.provenance_sha256)
     : null;
+  // A role-selective attestation is additive to schema v2: `components`
+  // records the authenticated per-role source/artifact identity and whether
+  // that role was updated or retained. The top-level source/build are the
+  // primary (updated) component, so the historical consumer contract for
+  // `source_sha` and `build` keeps its meaning.
+  let components = null;
+  if (receipt.components !== undefined) {
+    if (schemaVersion !== 2) fail('legacy deployment attestation must not declare components');
+    if (!Array.isArray(receipt.components) || receipt.components.length !== roles.length) {
+      fail('attestation components must name every registered role');
+    }
+    const componentByRole = new Map();
+    for (const raw of receipt.components) {
+      const roleName = role(raw?.role, 'attestation component role');
+      if (!roles.includes(roleName)) {
+        fail(roleName + ' attestation component is not part of the role contract');
+      }
+      if (componentByRole.has(roleName)) {
+        fail('attestation contains duplicate ' + roleName + ' component');
+      }
+      const componentSource = String(raw.source_sha ?? '');
+      if (!SHA.test(componentSource)) fail(roleName + ' component source SHA is invalid');
+      const componentConfig = String(raw.build_config_digest ?? '');
+      if (!DIGEST.test(componentConfig)) fail(roleName + ' component build config digest is invalid');
+      if (raw.retained !== true && raw.retained !== false) {
+        fail(roleName + ' component retained flag is invalid');
+      }
+      const componentBuild = validateBuildSource(
+        raw.build, componentSource, raw.build?.provenance_sha256);
+      if (componentBuild.kind !== 'nession_snapshot_build_source' ||
+          componentBuild.source_sha !== componentSource ||
+          componentBuild.build_config_digest !== componentConfig ||
+          componentBuild.artifact_id !== raw.artifact_id) {
+        fail(roleName + ' component identity disagrees with its build source');
+      }
+      componentByRole.set(roleName, {
+        role: roleName,
+        source_sha: componentSource,
+        build_config_digest: componentConfig,
+        artifact_id: componentBuild.artifact_id,
+        retained: raw.retained,
+        build: componentBuild,
+      });
+    }
+    // An artifact ID is one immutable build identity: roles that share it
+    // must agree on its source and config digest. A rollback may return the
+    // updated role to the artifact the retained roles still hold, so sharing
+    // the primary artifact is valid only with the same identity.
+    const artifacts = new Map();
+    for (const entry of componentByRole.values()) {
+      const known = artifacts.get(entry.artifact_id);
+      if (known && (known.source_sha !== entry.source_sha ||
+          known.build_config_digest !== entry.build_config_digest)) {
+        fail('artifact ' + entry.artifact_id + ' does not pin one component identity across its roles');
+      }
+      artifacts.set(entry.artifact_id, entry);
+    }
+    const updated = [...componentByRole.values()].filter((entry) => entry.retained === false);
+    const retained = [...componentByRole.values()].filter((entry) => entry.retained === true);
+    if (updated.length === 0 || retained.length === 0) {
+      fail('component attestation requires both updated and retained roles');
+    }
+    const primary = updated[0];
+    for (const entry of updated) {
+      if (entry.source_sha !== primary.source_sha ||
+          entry.build_config_digest !== primary.build_config_digest ||
+          entry.artifact_id !== primary.artifact_id) {
+        fail('updated roles must share one primary component identity');
+      }
+    }
+    if (sourceSha !== primary.source_sha) {
+      fail('attestation source SHA disagrees with the updated component');
+    }
+    if (!build || build.source_sha !== primary.build.source_sha ||
+        build.build_config_digest !== primary.build.build_config_digest ||
+        build.artifact_id !== primary.build.artifact_id ||
+        build.artifact_digest !== primary.build.artifact_digest ||
+        build.provenance_sha256 !== primary.build.provenance_sha256 ||
+        build.head_sha !== primary.build.head_sha ||
+        build.run_id !== primary.build.run_id ||
+        build.run_attempt !== primary.build.run_attempt) {
+      fail('attestation build disagrees with the updated component');
+    }
+    components = roles.map((roleName) => componentByRole.get(roleName));
+  }
   const snapshotRoute = roleContract && registeredSnapshotRoute(environmentId, roleContract.overlays[0]);
   if (snapshotRoute && (namespace !== snapshotRoute.namespace || build?.kind !== 'nession_snapshot_build_source')) {
     fail('snapshot attestation requires the registered namespace and authenticated snapshot');
@@ -988,7 +1548,8 @@ export function validateAttestation(receipt) {
     if (!DIGEST.test(digest)) fail(roleName + ' attestation digest is invalid');
     const pinned = image.pinned_digest;
     if (build?.kind === 'nession_snapshot_build_source') {
-      if (declaredRepository !== GHCR || !DIGEST.test(pinned) || tag !== snapshotTag(roleName, build)) {
+      const identity = components?.find((entry) => entry.role === roleName) ?? build;
+      if (declaredRepository !== GHCR || !DIGEST.test(pinned) || tag !== snapshotTag(roleName, identity)) {
         fail(roleName + ' snapshot attestation has invalid pinned image identity');
       }
     } else if (pinned !== undefined) {
@@ -1056,6 +1617,18 @@ export function validateAttestation(receipt) {
   if (workloads.size !== roles.length) {
     fail('attestation contains a workload outside the role contract');
   }
+  // A role-selective rollout on the managed Issue lane is only meaningful
+  // together with the storage it shares and the sampled rollout that actually
+  // happened, so the trusted receipt carries both. They are not optional
+  // extras that a producer could silently omit.
+  const issueLane = Boolean(roleContract) &&
+    lookupIssueEnvironmentTopology(environmentId)?.overlay_path === roleContract.overlays?.[0];
+  if (issueLane && components && receipt.storage === undefined) {
+    fail('role-selective attestation requires the shared storage identity');
+  }
+  if (issueLane && components && receipt.rollout_observation === undefined) {
+    fail('role-selective attestation requires the sampled rollout observation');
+  }
   const item = {
     schema_version: schemaVersion,
     kind: 'nession_deployment_attestation',
@@ -1068,6 +1641,7 @@ export function validateAttestation(receipt) {
     source_sha: sourceSha,
     ...(roleContract ? { role_contract: roleContract } : {}),
     ...(build ? { build } : {}),
+    ...(components ? { components } : {}),
     images: roles.map((roleName) => ({ role: roleName, ...images.get(roleName) })),
     workloads: roles.map((roleName) => workloads.get(roleName)),
     ...(receipt.remote_observation === undefined ? {} : {
@@ -1081,6 +1655,14 @@ export function validateAttestation(receipt) {
       }),
     }),
   };
+  if (receipt.storage !== undefined) {
+    item.storage = validateStorageObservation(receipt.storage, {
+      environment_id: environmentId, namespace,
+    });
+  }
+  if (receipt.rollout_observation !== undefined) {
+    item.rollout_observation = validateRolloutObservation(receipt.rollout_observation, item);
+  }
   if (receipt.issue_deployment !== undefined) {
     item.issue_deployment = validateIssueDeploymentEvidence(receipt.issue_deployment, item);
   }
@@ -1228,6 +1810,148 @@ function buildSourceFixture(sourceSha) {
     artifact_id: 123456,
     artifact_name: 'nession-build-provenance',
     artifact_digest: 'sha256:' + 'e'.repeat(64),
+  };
+}
+
+function snapshotManifestFixture(sourceSha, { recipe = 'a'.repeat(64), runId = 501, configSeed = 0 } = {}) {
+  const identity = buildIdentity(sourceSha, 80 + configSeed, 16, 'sha256:' + recipe);
+  return {
+    schema_version: 2,
+    kind: 'nession_build_provenance',
+    repository: 'BestNathan/nession',
+    ...identity,
+    producer: { workflow_sha: 'c'.repeat(40), run_id: runId, run_attempt: 1 },
+    images: Object.fromEntries(PUBLISHED_ROLES.map((roleName, index) => [roleName, {
+      tag: snapshotTag(roleName, identity),
+      digests: { [GHCR]: 'sha256:' + String(index + 1).repeat(64) },
+      platform_digests: {
+        [GHCR]: {
+          amd64: 'sha256:' + String(index + 1).repeat(64),
+          arm64: 'sha256:' + String(index + 5).repeat(64),
+        },
+      },
+    }])),
+  };
+}
+
+function snapshotBuildSourceFixture(manifest, artifactId, artifactDigest, manifestSha256) {
+  return {
+    schema_version: 1,
+    kind: 'nession_snapshot_build_source',
+    repository: 'BestNathan/nession',
+    source_sha: manifest.source_sha,
+    build_config_digest: manifest.build_config_digest,
+    run_id: manifest.producer.run_id,
+    run_attempt: manifest.producer.run_attempt,
+    workflow_id: 42,
+    head_sha: manifest.producer.workflow_sha,
+    event: 'workflow_dispatch',
+    head_branch: 'main',
+    path: SNAPSHOT_WORKFLOW,
+    artifact_id: artifactId,
+    artifact_name: artifactName(manifest),
+    artifact_digest: artifactDigest,
+    provenance_sha256: manifestSha256,
+  };
+}
+
+function componentProvenanceFixture({ updatedSha, retainedSha, updatedRoles = ['server'], rollback = false }) {
+  // A rollback returns the updated role to the authenticated artifact the
+  // retained roles still hold: the "updated" component is the prior build
+  // identity, not a new one.
+  const updatedManifest = rollback
+    ? snapshotManifestFixture(retainedSha, { recipe: 'b'.repeat(64), runId: 401 })
+    : snapshotManifestFixture(updatedSha, { recipe: 'a'.repeat(64), runId: 501 });
+  const retainedManifest = snapshotManifestFixture(retainedSha, { recipe: 'b'.repeat(64), runId: 401 });
+  const components = {};
+  for (const roleName of CORE_ROLES) {
+    const updated = updatedRoles.includes(roleName);
+    const fresh = updated && !rollback;
+    const manifest = fresh ? updatedManifest : retainedManifest;
+    const artifactId = fresh ? 900 : 800;
+    const artifactDigest = 'sha256:' + (fresh ? 'd' : 'e').repeat(64);
+    const manifestSha256 = (fresh ? '1' : '2').repeat(64);
+    components[roleName] = {
+      artifact_id: artifactId,
+      artifact_digest: artifactDigest,
+      manifest_sha256: manifestSha256,
+      manifest,
+      build_source: snapshotBuildSourceFixture(manifest, artifactId, artifactDigest, manifestSha256),
+    };
+  }
+  return {
+    schema_version: 1,
+    kind: 'nession_component_build_provenance',
+    source_sha: rollback ? retainedSha : updatedSha,
+    components,
+  };
+}
+
+function componentOverlayFixture({
+  updatedSha, retainedSha, updatedRoles = ['server'], rollback = false,
+  namespace = 'nession-staging-01', suffix = '-staging-01', envLabel = 'staging-01',
+  path = 'environments/staging-01/isolated/kustomization.yaml',
+}) {
+  const updatedManifest = rollback
+    ? snapshotManifestFixture(retainedSha, { recipe: 'b'.repeat(64), runId: 401 })
+    : snapshotManifestFixture(updatedSha, { recipe: 'a'.repeat(64), runId: 501 });
+  const retainedManifest = snapshotManifestFixture(retainedSha, { recipe: 'b'.repeat(64), runId: 401 });
+  const updated = new Set(updatedRoles);
+  const image = (roleName) => {
+    const manifest = updated.has(roleName) ? updatedManifest : retainedManifest;
+    return [
+      '  - name: ghcr.io/bestnathan/nession-' + roleName,
+      '    newName: ghcr.io/bestnathan/nession',
+      '    newTag: ' + manifest.images[roleName].tag,
+      '    digest: ' + manifest.images[roleName].digests[GHCR],
+    ];
+  };
+  const lines = [
+    'apiVersion: kustomize.config.k8s.io/v1beta1',
+    'kind: Kustomization',
+    'namespace: ' + namespace,
+    'nameSuffix: ' + suffix,
+    'labels:',
+    '  - pairs:',
+    '      env: ' + envLabel,
+    'resources:',
+    '- ../../../base/nession',
+    'images:',
+    ...CORE_ROLES.flatMap(image),
+  ];
+  const annotation = (key, value) => lines.push('  ' + key + ': ' + value);
+  lines.push('commonAnnotations:');
+  annotation('nession.dev/snapshot-artifact-id', rollback ? '"800"' : '"900"');
+  for (const roleName of CORE_ROLES) {
+    if (updated.has(roleName)) continue;
+    annotation('nession.dev/snapshot-artifact-id-' + roleName, '"800"');
+  }
+  annotation('nession.dev/updated-roles', updatedRoles.join(','));
+  return { path, text: lines.join('\n') };
+}
+
+function componentObservationFixture(overlay, provenance) {
+  return {
+    environment_id: overlay.environment_id,
+    namespace: overlay.namespace,
+    cluster_context: 'home-k8s',
+    observed_at: '2026-10-24T16:00:00Z',
+    workloads: CORE_ROLES.map((roleName) => {
+      const component = provenance.components[roleName];
+      return {
+        role: roleName,
+        name: overlay.expected_workloads[roleName],
+        namespace: overlay.namespace,
+        uid: 'uid-' + roleName,
+        generation: 7,
+        observed_generation: 7,
+        ready: true,
+        image: overlay.images[roleName].repository + ':' + overlay.images[roleName].tag +
+          '@' + overlay.images[roleName].digest,
+        image_id: overlay.images[roleName].repository + '@' + component.manifest.images[roleName].digests[GHCR],
+        labels: { env: overlay.env_label },
+      };
+    }),
   };
 }
 
@@ -1604,6 +2328,302 @@ function selfTest() {
   legacyWithContract.role_contract = stagingContract.role_contract;
   assert.throws(() => validateAttestation(legacyWithContract),
     /legacy deployment attestation must not declare a role contract/);
+
+  // #5169: role-selective component identity. The updated Server is
+  // authenticated from a new snapshot artifact while Agent/UI retain the prior
+  // artifact and are never restarted. Every role keeps its own immutable
+  // source/config/artifact identity in both the overlay annotation and the
+  // receipt; the global annotation stays the primary (updated) artifact.
+  const retainedSha = '0'.repeat(7) + 'd'.repeat(33);
+  const componentOverlayObject = componentOverlayFixture({ updatedSha: sourceSha, retainedSha });
+  const componentProvenance = componentProvenanceFixture({ updatedSha: sourceSha, retainedSha });
+  const componentOverlay = parseEnvironmentContract({
+    coreOverlayPath: componentOverlayObject.path,
+    coreOverlayText: componentOverlayObject.text,
+  });
+  const componentReference = snapshotOverlayReference(componentOverlay, componentOverlayObject.text);
+  assert.equal(componentReference.selective, true);
+  assert.deepEqual(componentReference.updated_roles, ['server']);
+  assert.equal(componentReference.artifact_id, 900);
+  assert.equal(componentReference.source_sha, sourceSha);
+  assert.equal(componentReference.build_config_digest.length, 71);
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(componentReference.roles).map(([role, entry]) => [role, entry.artifact_id])),
+    { agent: 800, server: 900, ui: 800 });
+  assert.equal(componentReference.roles.agent.source_sha, retainedSha);
+
+  const componentObservation = componentObservationFixture(componentOverlay, componentProvenance);
+  const componentReceipt = attestDeployment({
+    overlay: componentOverlay,
+    provenance: componentProvenance,
+    gitopsRevision: 'b'.repeat(40),
+    observation: componentObservation,
+    updatedRoles: componentReference.updated_roles,
+  });
+  assert.equal(componentReceipt.schema_version, 2);
+  assert.equal(componentReceipt.source_sha, sourceSha);
+  assert.equal(componentReceipt.build.artifact_id, 900);
+  assert.deepEqual(componentReceipt.components.map((entry) => [entry.role, entry.retained]),
+    [['agent', true], ['server', false], ['ui', true]]);
+  assert.equal(componentReceipt.components[0].source_sha, retainedSha);
+  assert.equal(componentReceipt.components[0].build.artifact_id, 800);
+  assert.equal(componentReceipt.components[1].artifact_id, 900);
+  const validatedComponent = validateAttestation(componentReceipt);
+  assert.deepEqual(validatedComponent.components, componentReceipt.components);
+  assert.equal(validatedComponent.source_sha, sourceSha);
+  assert.equal(validatedComponent.build.artifact_id, 900);
+
+  // Rollback: the Server returns to the authenticated artifact the retained
+  // Agent/UI still hold. The overlay is still role-selective even though every
+  // role now pins one artifact, and the receipt records the Server's own prior
+  // component identity instead of inferring it from the retained Agent's
+  // source SHA.
+  const rollbackOverlayObject = componentOverlayFixture({
+    updatedSha: sourceSha, retainedSha, rollback: true,
+  });
+  const rollbackProvenance = componentProvenanceFixture({
+    updatedSha: sourceSha, retainedSha, rollback: true,
+  });
+  const rollbackOverlay = parseEnvironmentContract({
+    coreOverlayPath: rollbackOverlayObject.path,
+    coreOverlayText: rollbackOverlayObject.text,
+  });
+  const rollbackReference = snapshotOverlayReference(rollbackOverlay, rollbackOverlayObject.text);
+  assert.equal(rollbackReference.selective, true);
+  assert.deepEqual(rollbackReference.updated_roles, ['server']);
+  assert.equal(rollbackReference.artifact_id, 800);
+  assert.equal(rollbackReference.source_sha, retainedSha);
+  assert.deepEqual(
+    Object.fromEntries(Object.entries(rollbackReference.roles).map(([role, entry]) => [role, entry.artifact_id])),
+    { agent: 800, server: 800, ui: 800 });
+  const rollbackObservation = componentObservationFixture(rollbackOverlay, rollbackProvenance);
+  const rollbackReceipt = attestDeployment({
+    overlay: rollbackOverlay,
+    provenance: rollbackProvenance,
+    gitopsRevision: 'b'.repeat(40),
+    observation: rollbackObservation,
+    updatedRoles: rollbackReference.updated_roles,
+  });
+  assert.equal(rollbackReceipt.schema_version, 2);
+  assert.equal(rollbackReceipt.source_sha, retainedSha);
+  assert.equal(rollbackReceipt.build.artifact_id, 800);
+  assert.deepEqual(rollbackReceipt.components.map((entry) => [entry.role, entry.retained, entry.artifact_id]),
+    [['agent', true, 800], ['server', false, 800], ['ui', true, 800]]);
+  const validatedRollback = validateAttestation(rollbackReceipt);
+  assert.deepEqual(validatedRollback.components, rollbackReceipt.components);
+
+  // The managed Issue lane binds the measured shared claim and every rollout
+  // sample. Durable re-validation must require both and refuse any retained
+  // pod that changed or stopped being ready inside the series.
+  const issueOverlayObject = componentOverlayFixture({
+    updatedSha: sourceSha, retainedSha,
+    namespace: 'nession', suffix: '-staging-01-isolated', envLabel: 'staging-01-isolated',
+    path: 'environments/staging-01/shared-rwx/kustomization.yaml',
+  });
+  const issueOverlay = parseEnvironmentContract({
+    coreOverlayPath: issueOverlayObject.path,
+    coreOverlayText: issueOverlayObject.text,
+  });
+  const issueObservation = componentObservationFixture(issueOverlay, componentProvenance);
+  const issueStorage = {
+    schema_version: 1, kind: 'nession_issue_storage_observation',
+    claim: 'nession-server-data-staging',
+    claim_uid: '1db5c367-f619-4795-b7d8-70230c39c4f7',
+    volume_name: 'nession-nfs-staging-server',
+    volume_uid: '5bb28700-da22-4469-90d7-e304acd2e09e',
+    phase: 'Bound', access_modes: ['ReadWriteMany'],
+  };
+  const issueWorkloads = () => CORE_ROLES.map((roleName) => {
+    const workload = issueObservation.workloads.find((entry) => entry.role === roleName);
+    return {
+      role: roleName, name: workload.name, uid: workload.uid,
+      generation: 7, observed_generation: 7, replicas: 1, ready_replicas: 1,
+      available_replicas: 1, updated_replicas: 1,
+      strategy: { type: 'RollingUpdate', max_surge: '1', max_unavailable: '0' },
+      pods: [{
+        name: 'pod-' + roleName, uid: 'pod-' + roleName,
+        created_at: '2026-10-24T15:59:00.000Z', deleted_at: null,
+        ready: true, phase: 'Running', reason: null,
+        digest: workload.image_id.split('@')[1],
+      }],
+    };
+  });
+  const issueSample = (at, attempt, workloads = issueWorkloads()) => ({ at, attempt, workloads });
+  const issueRollout = (samples) => ({
+    schema_version: 1, kind: 'nession_rollout_observation', samples,
+  });
+  const issueReceipt = attestDeployment({
+    overlay: issueOverlay, provenance: componentProvenance, gitopsRevision: 'b'.repeat(40),
+    observation: issueObservation, updatedRoles: ['server'],
+    storage: issueStorage,
+    rolloutObservation: issueRollout([issueSample('2026-10-24T15:59:30.000Z', 1)]),
+  });
+  assert.equal(issueReceipt.storage.claim_uid, issueStorage.claim_uid);
+  assert.equal(issueReceipt.rollout_observation.samples.length, 1);
+  assert.deepEqual(validateAttestation(issueReceipt).rollout_observation.samples[0].workloads
+    .map((entry) => entry.role), CORE_ROLES);
+  // The additive contract stays closed: a stored selective receipt cannot drop
+  // either live evidence document.
+  const missingStorage = structuredClone(issueReceipt);
+  delete missingStorage.storage;
+  assert.throws(() => validateAttestation(missingStorage),
+    /role-selective attestation requires the shared storage identity/);
+  const missingRollout = structuredClone(issueReceipt);
+  delete missingRollout.rollout_observation;
+  assert.throws(() => validateAttestation(missingRollout),
+    /role-selective attestation requires the sampled rollout observation/);
+  // A retained pod restart anywhere in the series refuses the receipt.
+  const restartedAgent = issueWorkloads();
+  restartedAgent.find((entry) => entry.role === 'agent').pods[0].uid = 'pod-agent-new';
+  assert.throws(() => validateAttestation({
+    ...issueReceipt,
+    rollout_observation: issueRollout([
+      issueSample('2026-10-24T15:59:30.000Z', 1),
+      issueSample('2026-10-24T15:59:50.000Z', 2, restartedAgent),
+    ]),
+  }), /agent retained pod identity changed/);
+  assert.throws(() => attestDeployment({
+    overlay: issueOverlay, provenance: componentProvenance, gitopsRevision: 'b'.repeat(40),
+    observation: issueObservation, updatedRoles: ['server'],
+    rolloutObservation: issueRollout([issueSample('2026-10-24T15:59:30.000Z', 1)]),
+  }), /requires the storage identity and sampled rollout/);
+  assert.throws(() => attestDeployment({
+    overlay: issueOverlay, provenance: componentProvenance, gitopsRevision: 'b'.repeat(40),
+    observation: issueObservation, updatedRoles: ['server'],
+    storage: { ...issueStorage, claim_uid: '00000000-0000-4000-8000-000000000000' },
+    rolloutObservation: issueRollout([issueSample('2026-10-24T15:59:30.000Z', 1)]),
+  }), /disagrees with the registered shared claim/);
+
+  // A baseline single-snapshot receipt stays additive-compatible: no
+  // components, unchanged validation, unchanged execution identity inputs.
+  assert.equal(validateAttestation(fourReceipt).components, undefined);
+
+  const componentReject = (mutate, pattern, options = {}) => {
+    const nextOverlay = structuredClone(componentOverlay);
+    const nextProvenance = structuredClone(componentProvenance);
+    const nextObservation = structuredClone(componentObservation);
+    mutate({ overlay: nextOverlay, provenance: nextProvenance, observation: nextObservation });
+    assert.throws(() => attestDeployment({
+      overlay: nextOverlay,
+      provenance: nextProvenance,
+      gitopsRevision: 'b'.repeat(40),
+      observation: nextObservation,
+      updatedRoles: options.updatedRoles ?? componentReference.updated_roles,
+    }), pattern);
+  };
+  assert.throws(() => attestDeployment({
+    overlay: componentOverlay, provenance: componentProvenance,
+    gitopsRevision: 'b'.repeat(40), observation: componentObservation,
+  }), /explicit updated-role selection/);
+  assert.throws(() => attestDeployment({
+    overlay: componentOverlay, provenance: componentProvenance,
+    gitopsRevision: 'b'.repeat(40), observation: componentObservation,
+    updatedRoles: CORE_ROLES,
+  }), /at least one retained role/);
+  assert.throws(() => attestDeployment({
+    overlay: componentOverlay, provenance: componentProvenance,
+    gitopsRevision: 'b'.repeat(40), observation: componentObservation,
+    updatedRoles: ['server'], buildSource: buildSourceFixture(sourceSha),
+  }), /must not be combined with a single build source/);
+  componentReject(({ provenance: next }) => { next.source_sha = retainedSha; },
+    /primary source disagrees with the updated roles/);
+  componentReject(({ provenance: next }) => {
+    next.components.agent.build_source.artifact_id = 777;
+  }, /agent component artifact identity disagrees/);
+  componentReject(({ observation: next }) => {
+    next.workloads[1].image_id = 'ghcr.io/bestnathan/nession@sha256:' + '9'.repeat(64);
+  }, /imageID does not match/);
+  componentReject(({ overlay: next }) => {
+    next.images.server.digest = 'sha256:' + '9'.repeat(64);
+  }, /overlay digest disagrees with build provenance/);
+  assert.throws(() => attestDeployment({
+    overlay: componentOverlay, provenance: componentProvenance,
+    gitopsRevision: 'b'.repeat(40), observation: componentObservation,
+    updatedRoles: ['server', 'agent'],
+  }), /updated roles must share one primary component identity/);
+
+  // Overlay parser negatives: the annotation is the only authority for which
+  // artifact each role runs, so an ambiguous or contradictory selection must
+  // never be attested.
+  const overlayText = componentOverlayObject.text;
+  const reparse = (text) => snapshotOverlayReference(
+    parseEnvironmentContract({ coreOverlayPath: componentOverlayObject.path, coreOverlayText: text }), text);
+  assert.throws(() => reparse(overlayText.replace('  nession.dev/updated-roles: server', '')),
+    /per-role snapshot overrides require an updated-roles annotation/);
+  assert.throws(() => reparse(overlayText.replace(
+    '  nession.dev/updated-roles: server', '  nession.dev/updated-roles: agent')),
+  /updated roles must not declare a per-role snapshot override/);
+  assert.throws(() => reparse(overlayText.replace(
+    '  nession.dev/snapshot-artifact-id: "900"',
+    '  nession.dev/snapshot-artifact-id: "900"\n  nession.dev/snapshot-artifact-id-extra: "1"')),
+  /override names an unknown role/);
+  assert.throws(() => reparse(overlayText.replace(
+    '  nession.dev/updated-roles: server', '  nession.dev/updated-roles: server,server')),
+  /updated-role annotation is invalid/);
+  const uniformOverlay = componentOverlayFixture({
+    updatedSha: sourceSha, retainedSha: sourceSha, updatedRoles: [...CORE_ROLES],
+  });
+  assert.throws(() => snapshotOverlayReference(
+    parseEnvironmentContract({ coreOverlayPath: uniformOverlay.path, coreOverlayText: uniformOverlay.text }),
+    uniformOverlay.text), /at least one retained role/);
+  const quotedReference = reparse(overlayText.replace(
+    '  nession.dev/updated-roles: server', '  nession.dev/updated-roles: "server"'));
+  assert.deepEqual(quotedReference.updated_roles, ['server']);
+  const roleOverrideRemoved = overlayText.replace('  nession.dev/snapshot-artifact-id-agent: "800"', '');
+  assert.throws(() => reparse(roleOverrideRemoved),
+    /does not pin one snapshot identity across its roles/);
+  // A retained role must name its own artifact explicitly. It may name the
+  // same artifact as the (rollback) primary, but an implicit default would
+  // let a retained role silently ride a newly built primary artifact.
+  const retainedOnPrimary = overlayText
+    .replace('  nession.dev/snapshot-artifact-id-agent: "800"', '')
+    .replace(/newTag: agent-snapshot-[a-f0-9]{40}-[a-f0-9]{64}/,
+      'newTag: ' + componentProvenance.components.server.manifest.images.agent.tag);
+  assert.throws(() => reparse(retainedOnPrimary),
+    /retained roles require an explicit snapshot artifact annotation/);
+  const agentTagMoved = overlayText.replace(
+    /newTag: agent-snapshot-[a-f0-9]{40}-[a-f0-9]{64}/,
+    'newTag: ' + componentProvenance.components.server.manifest.images.agent.tag);
+  assert.throws(() => reparse(agentTagMoved), /does not pin one snapshot identity across its roles/);
+
+  // Receipt negatives: durable-store validation must re-derive the same
+  // per-role chain and reject a forged or ambiguous component selection.
+  const componentReceiptReject = (mutate, pattern) => {
+    const next = structuredClone(componentReceipt);
+    mutate(next);
+    assert.throws(() => validateAttestation(next), pattern);
+  };
+  componentReceiptReject((next) => { next.components = undefined; },
+    /invalid pinned image identity/);
+  componentReceiptReject((next) => { next.components.pop(); },
+    /must name every registered role/);
+  componentReceiptReject((next) => { next.components[0].retained = 'yes'; },
+    /retained flag is invalid/);
+  componentReceiptReject((next) => {
+    next.components[0].artifact_id = 900;
+    next.components[0].build.artifact_id = 900;
+  }, /does not pin one component identity across its roles/);
+  componentReceiptReject((next) => { next.components[1].artifact_id = 800; },
+    /component identity disagrees with its build source/);
+  componentReceiptReject((next) => {
+    const component = next.components[1];
+    component.source_sha = retainedSha;
+    component.build = {
+      ...component.build,
+      source_sha: retainedSha,
+      artifact_name: artifactName({
+        source_sha: retainedSha, build_config_digest: component.build_config_digest,
+      }),
+    };
+  }, /source SHA disagrees with the updated component/);
+  componentReceiptReject((next) => { next.build = { ...next.build, run_id: 999 }; },
+    /build disagrees with the updated component/);
+  componentReceiptReject((next) => { next.components[1].retained = true; },
+    /requires both updated and retained roles/);
+  componentReceiptReject((next) => {
+    next.schema_version = 1;
+    delete next.role_contract;
+  }, /legacy deployment attestation must not declare components/);
 
   console.log('deployment-identity-policy: overlay, provenance and observed-workload scenarios passed');
 }

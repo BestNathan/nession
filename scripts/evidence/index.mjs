@@ -91,6 +91,8 @@ const COMPAT_ARG_OVERRIDES = Object.freeze({
   related_bug_completion_evidence: 'relatedBugCompletion',
   historical_browser_design_regressions: 'historicalBrowserDesignProof',
   verified_knowledge_writer_policy_2358: 'verifiedKnowledgeWriter2358',
+  verified_external_runtime_receipts_5095: 'verifiedExternalRuntimeReceipts5095',
+  verified_external_runtime_receipts_5096: 'verifiedExternalRuntimeReceipts5096',
   verified_knowledge_sandbox_pages_3145: 'verifiedSandbox3145',
   verified_toolchain_4160_readback: 'verifiedToolchain4160',
   verified_toolchain_4241_readback: 'verifiedToolchain4241',

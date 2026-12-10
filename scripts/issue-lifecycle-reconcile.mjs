@@ -940,8 +940,17 @@ export async function verifyDescendantFixtureSource(repository, sourceSha, imple
     pr.base?.repo?.full_name === repository);
   for (const fixture of fixtures) {
     const fixtureHead = fixture.head.sha;
-    // sourceSha must sit inside this exact merged fixture PR (strict ancestry).
-    if (fixtureHead !== sourceSha) {
+    // Normally sourceSha is the fixture PR head or sits inside its ancestry.
+    // A PR-stage acceptance run may instead pin the merged integration PR's own
+    // two-parent merge commit (for example a staging-sync merge). GitHub's
+    // commits/<sha>/pulls association plus the merged PR's exact
+    // merge_commit_sha authenticates that identity; the within-PR ancestry
+    // compare is then meaningless because the merge commit is a descendant of
+    // the head, not an ancestor. The implementing-head containment check below
+    // still applies to the PR head.
+    const fixtureMerge = String(fixture.merge_commit_sha ?? '').toLowerCase() ===
+      String(sourceSha).toLowerCase();
+    if (fixtureHead !== sourceSha && !fixtureMerge) {
       const within = await request(prefix+'/compare/'+sourceSha+'...'+fixtureHead, {token});
       if (within?.base_commit?.sha !== sourceSha ||
           within?.merge_base_commit?.sha !== sourceSha ||
@@ -1754,6 +1763,34 @@ async function selfTest() {
       throw Error('within-compare must be skipped when source equals the fixture head');
     }),descendantFixtureHead,
     'source equal to the merged fixture head is accepted without a within-compare');
+  // A PR-stage dispatch may pin the merged fixture PR's own merge commit; the
+  // commits/<sha>/pulls association and exact merge_commit_sha authenticate that
+  // source, and containment is proved against the PR head instead.
+  const fixtureMergePr={...fixturePr,number:100,merge_commit_sha:sha};
+  assert.equal(await verifyDescendantFixtureSource('BestNathan/nession',sha,[implPr],
+    'fixture-token',async path=>{
+      if(path.includes('/commits/'))return [fixtureMergePr];
+      if(path.includes('/compare/'+successorSha+'...'+descendantFixtureHead))return aheadOf(successorSha);
+      throw Error('within-compare must be skipped when the source is the fixture PR merge commit');
+    }),descendantFixtureHead,
+    'source equal to the merged fixture PR merge commit is accepted without a within-compare');
+  assert.equal(await verifyDescendantFixtureSource('BestNathan/nession',sha,[implPr],
+    'fixture-token',async path=>{
+      if(path.includes('/commits/'))return [{...fixturePr,merge_commit_sha:'d'.repeat(40)}];
+      if(path.includes('/compare/'+sha+'...'))return {base_commit:{sha},
+        merge_base_commit:{sha:descendantFixtureHead},status:'behind',behind_by:1,ahead_by:0};
+      if(path.includes('/compare/'+successorSha+'...'))return aheadOf(successorSha);
+      throw Error('unexpected descendant fixture path '+path);
+    }),null,
+    'a fixture whose merge commit is not the accepted source still requires within-PR ancestry');
+  assert.equal(await verifyDescendantFixtureSource('BestNathan/nession',sha,[implPr],
+    'fixture-token',async path=>{
+      if(path.includes('/commits/'))return [{...fixtureMergePr,number:101}];
+      if(path.includes('/compare/'+successorSha+'...'))return {base_commit:{sha:successorSha},
+        merge_base_commit:{sha:successorSha},status:'diverged',behind_by:1,ahead_by:2};
+      throw Error('within-compare must be skipped for a fixture merge source');
+    }),null,
+    'the merged fixture merge commit does not bypass implementing-head containment');
   assert.equal(await verifyDescendantFixtureSource('BestNathan/nession',sha,
     [{...implPr,head:{sha:successorSha,repo:{full_name:'Unrelated/repository'}}}],
     'fixture-token',async()=>{throw Error('should not query without a same-repo implementing head');}),

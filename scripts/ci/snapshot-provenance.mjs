@@ -241,6 +241,59 @@ export function stageAuthenticatedSnapshot(artifactId, directory, sourceSha) {
   return build;
 }
 
+export const COMPONENT_PROVENANCE = 'component-provenance.json';
+
+// Role-selective deployments authenticate one snapshot artifact per role.
+// Retained roles point at their previously authenticated artifact; the
+// updated roles point at the new snapshot. Each component is re-authenticated
+// from the artifact bytes, producer run/jobs, publication receipt and
+// registry, so a per-role annotation cannot claim an unauthenticated identity.
+export function authenticateComponents(assignments, expectedPrimarySource) {
+  requireThat(assignments && typeof assignments === 'object' && !Array.isArray(assignments),
+    'component artifact assignments must be an object');
+  const roles = Object.keys(assignments);
+  requireThat(roles.length > 0 && roles.every(role => ROLES.includes(role)),
+    'component artifact assignments must name approved image roles');
+  const components = {};
+  for (const role of roles) {
+    const artifactId = Number(assignments[role]);
+    requireThat(id(artifactId), 'invalid component artifact ID');
+    const { manifest, build, text } = authenticateArtifact(artifactId, null);
+    verifyRegistry(manifest);
+    requireThat(manifest.images[role]?.tag === snapshotTag(role, manifest),
+      'component manifest has an invalid role tag');
+    components[role] = {
+      artifact_id: build.artifact_id,
+      artifact_digest: build.artifact_digest,
+      manifest_sha256: createHash('sha256').update(text).digest('hex'),
+      manifest,
+      build_source: build,
+    };
+  }
+  const sources = new Set(Object.values(components).map(component => component.manifest.source_sha));
+  if (expectedPrimarySource != null) {
+    requireThat(exact(expectedPrimarySource, SHA), 'component primary source must be a full commit SHA');
+  } else {
+    requireThat(sources.size === 1, 'component primary source is ambiguous');
+  }
+  const sourceSha = expectedPrimarySource ?? [...sources][0];
+  requireThat(sources.has(sourceSha), 'component primary source is not present in the selection');
+  return {
+    schema_version: 1,
+    kind: 'nession_component_build_provenance',
+    source_sha: sourceSha,
+    components,
+  };
+}
+
+export function stageAuthenticatedComponents(assignments, directory, expectedPrimarySource) {
+  const provenance = authenticateComponents(assignments, expectedPrimarySource);
+  fs.mkdirSync(directory, { recursive: true });
+  fs.writeFileSync(path.join(directory, COMPONENT_PROVENANCE),
+    JSON.stringify(provenance, null, 2) + '\n');
+  return provenance;
+}
+
 function authenticatedDispatch(command) {
   const owner = Number(process.env.GITHUB_ACTOR_ID) === OWNER_ID &&
     process.env.GITHUB_TRIGGERING_ACTOR === 'BestNathan';
@@ -283,6 +336,19 @@ function main([command, ...args]) {
     requireThat(exact(artifactId, /^[1-9][0-9]{0,15}$/), 'invalid manifest artifact ID');
     const build = stageAuthenticatedSnapshot(Number(artifactId), directory, sourceSha);
     console.log('SNAPSHOT_AUTHENTICATED_V1 ' + JSON.stringify(build));
+  } else if (command === 'read-components') {
+    const [directory, sourceSha, assignmentsText] = args;
+    requireThat(typeof directory === 'string' && directory.length > 0, 'invalid component directory');
+    const assignments = {};
+    for (const entry of String(assignmentsText ?? '').split(',')) {
+      const match = /^([a-z]+)=([1-9][0-9]{0,15})$/.exec(entry);
+      requireThat(match, 'invalid component artifact assignment');
+      requireThat(!Object.hasOwn(assignments, match[1]), 'duplicate component artifact assignment');
+      assignments[match[1]] = Number(match[2]);
+    }
+    const provenance = stageAuthenticatedComponents(assignments, directory, sourceSha);
+    console.log('SNAPSHOT_COMPONENTS_AUTHENTICATED_V1 ' + JSON.stringify(Object.fromEntries(
+      Object.entries(provenance.components).map(([role, component]) => [role, component.artifact_id]))));
   } else if (command === 'mirror') {
     const [directory, output] = args;
     const manifest = validateManifest(JSON.parse(fs.readFileSync(path.join(directory, MANIFEST), 'utf8')));
