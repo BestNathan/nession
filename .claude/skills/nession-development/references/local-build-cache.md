@@ -1,218 +1,204 @@
 # Local Build Cache Across Worktrees
 
-This file explains what the local build cache actually shares, and — the part that
-matters — **when it will not give you a hit**. It exists because "sccache is enabled"
-reads like "worktrees share compilation", and they do not. Decided and implemented in
-[#986](https://github.com/BestNathan/nession/issues/986) / PR #988; the dedicated seed
-base was added in [#4469](https://github.com/BestNathan/nession/issues/4469).
+Decided and implemented in [#5192](https://github.com/BestNathan/nession/issues/5192),
+which replaces the "worktrees never share compilation" model of
+[#986](https://github.com/BestNathan/nession/issues/986)/#988. The CoW seed base from
+[#4469](https://github.com/BestNathan/nession/issues/4469) still exists and is **not
+retired**; retiring it requires a separate owner decision based on measured evidence.
 
-## The three layers
+## What is shared
 
-```
-dedicated seed base (.claude/worktrees/_seed-base) --CoW clone--> new worktree target
-main worktree (fallback, normally cold)            --CoW clone--> new worktree target
-
+```text
 worktree A -> private target A ┐
-worktree B -> private target B ├─ one local sccache (shared, machine-wide)
-worktree C -> private target C ┘
+worktree B -> private target B ├─ one pinned private sccache daemon + disk store
+worktree C -> private target C ┘   (per repository identity, OS user and host)
+
+CoW seed base / main -> new worktree target   (optional warm start, unchanged)
 ```
 
-| Layer | Scope | Shared with other worktrees? |
+| Layer | Scope | Shared across worktrees? |
 |---|---|---|
-| `target/` | one per worktree | **No.** Private directory, private Cargo lock, private incremental state |
-| CoW seed | dedicated seed base (main only as fallback) → new worktree, at creation | One-way, one-time. Worktrees never share a target and never seed back |
-| sccache | machine-wide, one cache dir | The *cache* is shared; whether a given compilation can *hit* it is another matter (below) |
+| `target/` | one per worktree | **No.** Private Cargo lock, fingerprints and incremental state |
+| CoW seed | dedicated base (main fallback) → new worktree, at creation | One-way, one-time clone of *unmodified dependency blocks* |
+| sccache | one private daemon + store per repository identity | **Yes**, for cacheable non-incremental compilations |
+| incremental state | inside each private `target/` | **No**, never via the cache |
 
-`target/` staying private is deliberate: a shared target couples Cargo's mutable build
-state, its directory lock, and `cargo clean` across every worktree using it. The seed
-gets you a warm start without that coupling by clone-sharing the *unmodified dependency
-blocks* (APFS `clonefile` / Linux reflink) and then deleting every workspace-member
-artifact with `cargo clean --workspace`, so no stale workspace output is carried across
-a checkout boundary.
+The cache is populated by normal `cargo build/check/test/clippy` and `just` recipes. No
+seed worktree, root checkout build, branch name or commit namespace is required.
 
-The seed is best-effort and **never falls back to a full copy**. It is skipped when the
-source and destination are not on the same CoW-capable volume, when `Cargo.lock` or
-`rust-toolchain.toml` differ, or when the destination already has a `target/`.
+## Layout and identity
 
-### Dedicated seed base (#4469)
+```text
+~/.nession/build-cache/nession/
+├── tool/v0.21.0/sccache           # pinned binary (argv[0] must be exactly `sccache`)
+├── tool/v0.21.0/provenance        # version, platform, asset URL, SHA-256, install time
+└── <scope>/v0.21.0/
+    ├── artifacts/                 # disk backend (bounded, LRU eviction)
+    ├── runtime/config.toml        # project-only disk config (SCCACHE_CONF)
+    └── metrics/
 
-The default seed source is the dedicated warm worktree
-`<main-worktree>/.claude/worktrees/_seed-base`. It is a detached worktree on
-`origin/main` (falling back to `main`/`HEAD` when there is no origin) and is maintained
-with:
-
-```bash
-just seed-worktree-base            # create/update the base and warm its dev target
-just seed-worktree-base-check      # read-only base state (path, target, dirty, ref)
-bash scripts/seed-worktree-base.sh --no-fetch   # refresh from local refs only
-bash scripts/seed-worktree-base.sh --release    # also warm the release profile
+/tmp/nession-build-cache-<uid>/<scope>.sock   # private Unix socket (short path)
 ```
 
-The warm command is `cargo build --workspace --all-targets --locked` inside the base. It
-is intentionally **not** run from WorktreeCreate: a full workspace build does not belong
-on the worktree-creation path. Refresh the base after `main` moves (especially when
-`Cargo.lock` changes), or accept a cold start.
+The scope comes from the **Git common directory** of the worktree's repository, cached in
+`nession-build-cache-scope-v2` inside that common directory. Linked worktrees of one
+repository share the scope and store; unrelated repositories, OS users, hosts and pinned
+tool versions do not. The checkout path and branch are deliberately not part of the
+identity. `NSESSION_BUILD_CACHE_HOME` and `NSESSION_BUILD_CACHE_SOCKET_DIR` are absolute
+test/advanced overrides; a relative value fails closed to plain rustc.
 
-Source resolution (owned by `scripts/seed-worktree-target.sh`) is, first match wins:
+The private socket is used instead of the machine-wide sccache server so that
+cross-worktree normalization cannot leak into unrelated repositories and so the developer's
+global daemon is never started, reset or stopped. The store is user-private (0700), the
+config is 0600, and the wrapper sanitizes inherited remote-backend/daemon variables
+(S3/GCS/Redis/Memcached/Azure/WebDAV/GHA/distributed and `SCCACHE_SERVER_PORT`).
 
-1. `NSESSION_SEED_SOURCE` — an absolute path to an existing warm worktree. An invalid
-   value is a loud `seed_status=failed`, not a silent fallback.
-2. the dedicated base, when it has a `target/`;
-3. the main worktree (historical fallback; normally cold because the root checkout is a
-   read-only latest-main mirror).
+## Setup, version and provenance
 
-A base whose `Cargo.lock`/`rust-toolchain.toml` no longer matches, a base with an active
-Cargo build, or a missing base is an expected `seed_status=skipped` with the
-`just seed-worktree-base` refresh path. Worktree creation still succeeds and never
-publishes a partial target. The base is machine-local state and is never committed; the
-base worktree is reserved for this purpose, not for feature work.
+```bash
+just build-cache-setup          # idempotent install of the pinned release
+just build-cache-setup-check    # read-only version/provenance check
+```
 
-### Seed outcomes
+`scripts/build-cache-setup.sh` is the only command that downloads anything. It selects
+the upstream release asset for the host, downloads it and its `.sha256`, verifies the
+digest, checks that the extracted binary reports `sccache 0.21.0`, keeps any replaced
+binary as `sccache.replaced.<timestamp>`, and writes the provenance file. It never edits
+`PATH`, Homebrew or a global daemon, and it never starts or stops a daemon.
 
-The seed reports one machine-readable outcome on stdout (`seed_status=...`) and keeps
-human diagnostics on stderr. Worktree creation treats all three as non-fatal:
+Normal builds never install or upgrade tools. The wrapper resolves only the pinned path:
+a `sccache` on `PATH` (for example Homebrew 0.16.0) is **not** used.
 
-| Outcome | Meaning | WorktreeCreate |
+If the pinned tool is missing, the wrapper prints one bounded notice per parent Cargo
+process and runs plain `rustc`. Builds succeed; only the caching is absent. Repair with
+`just build-cache-setup`.
+
+## The transparent compiler entry
+
+`.cargo/config.toml` selects `scripts/rustc-wrapper.sh` for every direct `cargo` and
+`just` invocation. The wrapper preserves arguments, spaces, environment, exit codes and
+signals.
+
+- `CI=true` / `GITHUB_ACTIONS=true` → plain rustc. GitHub Actions keeps its existing
+  `rust-cache` path; `RUSTC_WRAPPER=""` at workflow scope remains the reset. The wrapper
+  never starts sccache in CI.
+- `NSESSION_DISABLE_SCCACHE=1` → plain rustc (explicit opt-out/debugging).
+- Invalid `NSESSION_BUILD_CACHE_{SIZE,INCREMENTAL,HOME,SOCKET_DIR,TOOL}` → one notice and
+  plain rustc; never a failed build.
+- `SCCACHE_IGNORE_SERVER_IO_ERROR=1` gives the pinned tool's supported fail-open: a
+  compile that cannot reach its daemon runs the real compiler locally. Compiler errors
+  are never retried or hidden.
+- `NSESSION_BUILD_CACHE_DIAGNOSTICS=1` prints one line per compile with the effective
+  version, scope, store, socket, basedirs and incremental policy.
+
+`.cargo/config.toml` also publishes the canonical checkout through a Cargo `[env]` entry
+(`relative = true, force = true`), because rustc's own cwd can be a registry crate or an
+out-of-tree build directory.
+
+## Cross-worktree keys and correctness
+
+For each compile the wrapper exports:
+
+```text
+SCCACHE_BASEDIRS = <canonical workspace root>[:<absolute CARGO_TARGET_DIR>]
+SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS = CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
+```
+
+sccache 0.21 reads `SCCACHE_BASEDIRS` from **each compile's environment**, so different
+worktrees can use one daemon without a machine-global normalization. Basedirs are the
+actual checkout and an explicitly qualified target, never the common parent. Source
+paths, output paths and dependency paths under those roots normalize to the same key, so
+a byte-identical workspace library can hit in another checkout.
+
+Path-sensitive inputs stay per-checkout. `env!("CARGO_MANIFEST_DIR")` and
+`CARGO_MANIFEST_PATH` values are hashed **verbatim** when listed in
+`SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS`; without that, the basedir stripping would make two
+checkouts share a key even though the compiled binary embeds different absolute paths.
+Build-script generated inputs under `OUT_DIR` are tracked as source inputs and are
+revalidated when they change. The synthetic probe proves both behaviours, including a
+stale-path check after the producer checkout is deleted.
+
+## Incremental policy
+
+The selected default preserves Cargo's dev/test incremental behaviour:
+
+```text
+SCCACHE_ALLOW_INCREMENTAL=1       # default (NSESSION_BUILD_CACHE_INCREMENTAL unset)
+```
+
+Eligible non-incremental units are shared. Workspace crates compiled with
+`-C incremental` stay **uncached** — private, per-checkout incremental state is preserved,
+and the cache never restores an object without its incremental query state. This is the
+main coverage limit in day-to-day `dev` builds.
+
+Optional modes, only with evidence and an explicit owner decision:
+
+| Setting | Effect | Measured on real `nession-common` |
 |---|---|---|
-| `seeded` | A private CoW-backed dependency target was actually published; also prints `seed_source` and `seed_source_kind` | continue; report success |
-| `skipped` | An expected safe condition (missing/stale/busy base, incompatible inputs, existing target, busy/uncertain source, unsupported filesystem) | continue; report the reason and retry path |
-| `failed` | Unexpected classification, clone or cleanup failure, or an invalid explicit `NSESSION_SEED_SOURCE` | continue with an empty target; report the error and repair |
+| default (`SCCACHE_ALLOW_INCREMENTAL=1`) | share non-incremental units | 64 eligible units; B 64 hits, 0 misses |
+| `NSESSION_BUILD_CACHE_INCREMENTAL=cache` | pinned tool's experimental incremental-output caching | 66 units; B 66 hits, 0 misses; a hit restores outputs, not incremental query state |
+| `CARGO_INCREMENTAL=0` | disable incremental to maximize sharing | 66 units; B 66 hits, 0 misses |
 
-`skipped` and `failed` publish nothing and leave the existing target (if any) untouched.
+`cache` and `CARGO_INCREMENTAL=0` are not forced on developers. The default keeps
+repeated-edit behaviour: measured median 0.341 s with the wrapper bypassed vs 0.367 s with
+the cache enabled (+7.6%) on the representative crate.
 
-### macOS APFS classification
+Known non-cacheable work (reported by `sccache --show-stats`): incremental units,
+`crate-type (bin)`, `crate-type (proc-macro)`, linker-invoking steps, metadata-only calls
+and untracked build-script/proc-macro inputs. A cache hit does not mean "nothing
+compiled": Cargo still runs the compiler driver and links.
 
-Current macOS does not resolve an arbitrary subdirectory such as `target/` through
-`diskutil info`; it returns an error plist with no `FilesystemType`. The seed therefore
-resolves the backing BSD device first (`stat -f '%Sd'` → `disk3s5`) and asks `diskutil`
-about that device. It requires **positive APFS classification and the same device**
-before cloning. A missing `diskutil`/`plutil`/`stat`, or a failed extraction, is an
-unexpected `failed` outcome, not a false "not APFS" skip; different devices and real
-non-APFS volumes are expected `skipped` outcomes.
-
-### CoW proof, not a copy
-
-APFS support alone does not prove that `cp -c` cloned every file: `cp -c` falls back to
-`copyfile(2)` when cloning is unavailable. On Darwin the seed measures the destination
-volume's free space around the copy and compares the allocated growth with the source's
-logical size. A fallback that consumes more than `max(64 MiB, 10% of the source)` is
-discarded as `failed`; the volume allocation is the evidence that the published target
-shares blocks. The real-APFS end-to-end receipt for #2735 records the same measurement
-in the Issue report.
-
-On Linux `cp -a --reflink=always` is already strict — it fails instead of copying — so
-the Darwin allocation check is not used there.
-
-### Source quiescence
-
-Cargo holds `target/<profile>/.cargo-lock` open for the duration of a build. The seed
-checks every existing lock with `fuser` before cloning; a busy lock, an unreadable
-`fuser` result, or missing `fuser` tooling all skip rather than risk a mixed target.
-It then creates a timestamp and, after the copy, refuses a snapshot if any source file
-or directory (deletions update directory mtimes too) is newer than that timestamp. This
-is a consistency rule, not a seed-only lock: ordinary Cargo builds keep respecting their
-own lock.
-
-### Existing target and safe retry
-
-An existing `target/` is never replaced or deleted automatically.
-`just seed-worktree-target` skips with the retry path. For an explicit reseed:
+## Status, verification and diagnostics
 
 ```bash
-just seed-worktree-target-replace
+just build-cache-status     # read-only: identity, store, config, budget, tool/provenance,
+                            # store bytes, volume headroom, daemon/stats (never starts one)
+just build-cache-verify     # heavy diagnostic with a private disposable store/socket
+just build-cache-setup-check
 ```
 
-That renames the existing target to a `.target-seed-backup.<timestamp>` sibling (a
-rename, not a copy or deletion), publishes the new seed, and prints the backup path. An
-interrupted attempt restores the backup. Remove the backup only after verifying the
-seeded target; it exists precisely so the worktree's own build state is recoverable.
+`build-cache-status` never starts, resets or stops a daemon and never resets counters. A
+stopped daemon is reported as `daemon: not running`; zero counters are not presented as
+historical evidence.
 
-## When sccache does NOT hit
+`build-cache-verify` uses two byte-identical synthetic worktrees (plus same-path control)
+and a private store/socket/daemon. It checks:
 
-sccache keys on the compiler invocation. Anything that changes that invocation is a
-different key, and a different key is a miss. In practice:
+- cross-checkout hits for a workspace library, with a same-path positive control;
+- a path-sensitive `CARGO_MANIFEST_DIR` crate misses across checkouts and prints the
+  destination's path;
+- changed source, generated build-script input and changed `RUSTFLAGS` recompile;
+- `cargo clean -p` is restored from the cache;
+- deleting the producer checkout and restarting the private daemon keep entries usable;
+- cached and uncached (wrapper-bypass) binaries behave identically;
+- four concurrent checkouts join one store and daemon without corruption.
 
-**1. A different checkout path — i.e. any other worktree.** The absolute paths of the
-crate and its sources are part of the key, so `/repo/crates/x` and
-`/repo/.claude/worktrees/feat-y/crates/x` are different keys.
+It is a diagnostic, not a CI gate, and it only fails on a structural violation or a
+proven stale/incorrect reuse. The fast Gate `rustc-wrapper` runs the hermetic wrapper and
+setup selftests only; the compile probe is not part of the fast PR gate.
 
-> **Concretely: worktree B does not reuse worktree A's compilation**, even for
-> byte-identical sources and the same toolchain.
+## Measured qualification
 
-Upstream sccache 0.20.0 (2026-11-23) added Rust `SCCACHE_BASEDIRS` support, so this
-statement is true of the sccache 0.16 currently installed and of every earlier release,
-not of every future version. This repository deliberately still relies on the dedicated
-CoW seed base; adopting 0.20 needs a repo-scoped server, a per-worktree basedirs list and
-real-build measurement ([#4469](https://github.com/BestNathan/nession/issues/4469)).
-Do not add `SCCACHE_BASEDIRS` to the shared server expecting worktree reuse — it changes
-the cache keys for every build on the machine.
+The current native matrix, commands and limitations are recorded in
+[local-build-cache-qualification.md](../../../../docs/engineering/local-build-cache-qualification.md).
+Headline on macOS arm64 / rustc 1.96.0 / sccache 0.21.0: a full-workspace build populated
+314 cacheable units in 73.7 s; a different checkout with an empty target reused **314 /
+314** eligible units and finished in 52.6 s (28.6% wall reduction under the conservative
+default). With `CARGO_INCREMENTAL=0`, the same full workspace drops from 65.6 s to 21.3 s
+(67.5%), and the representative crate from 23.57 s to 6.96 s (70.5%). The proposed 50%
+wall-time target comes from that full-share mode; the default trades part of it for fast
+repeated edits. No default cutover or seed retirement follows from this measurement
+without an explicit owner decision.
 
-**2. Incremental compilations.** Cargo's `dev` profile enables incremental by default
-and sccache cannot cache incremental units. This is the single largest non-cacheable
-reason in day-to-day work, and it is a deliberate trade: #986 explicitly rejects
-disabling workspace-wide incremental to buy hit rate.
+## Rollback and maintenance
 
-**3. Crate type and invocation shape.** sccache reports the reasons itself; run
-`sccache --show-stats` and read the `Non-cacheable reasons:` block. The common ones are
-`incremental`, `crate-type`, `multiple input files`, and `missing input`.
-
-**4. Different build inputs.** Toolchain, `RUSTFLAGS`, features, and profile all change
-the key. A miss caused by one of these is not a worktree problem — do not attribute it
-to the cache.
-
-**5. CI.** All four workflows set `RUSTC_WRAPPER: ""` at workflow scope, so the wrapper
-is bypassed entirely and GitHub Actions keeps using its existing `rust-cache` path. CI
-never starts sccache. This preserves the decision made in #126 (`c135bc0`).
-
-## Commands
-
-```bash
-just build-cache-status    # base path/target/compatibility, resolved source, sccache stats
-just build-cache-verify    # measures behaviour, incl. cross-checkout hit/miss
-just seed-worktree-base    # create/refresh the dedicated warm base
-just seed-worktree-base-check      # read-only base state
-just seed-worktree-target  # seed this worktree's target by hand (creation does it)
-just seed-worktree-target-replace  # reseed when target/ exists; keeps a backup
-```
-
-`build-cache-status` reports the dedicated base, whether its target exists, whether its
-`Cargo.lock`/`rust-toolchain.toml` match this worktree, and which source the next seed
-would use. **`build-cache-verify` shows what
-happens** — it reports the toolchain, whether the wrapper is active, sccache
-availability, that every worktree keeps its own target, and then runs an identical
-cacheable probe at two different paths plus a same-path control, so a cross-checkout
-miss is distinguishable from "the cache is broken". It is a diagnostic, not a gate
-(#986 §4), and it fails only on a real structural violation — two worktrees resolving
-to the same target.
-
-Interpreting the probe: the **same-path control hitting** is what makes a
-**different-path miss** meaningful. If the control misses too, the run is inconclusive
-rather than evidence about worktrees.
-
-To reset the counters for a clean baseline:
-
-```bash
-sccache --zero-stats
-sccache --stop-server && sccache --start-server   # do NOT have SCCACHE_BASEDIRS
-                                                  # exported when you do this
-```
-
-The server is shared machine-wide. Restarting it while a variable is exported changes
-the configuration every build on the box then inherits — that is how a
-`SCCACHE_BASEDIRS=/tmp` ends up silently applied to everyone.
-
-## What this means in practice
-
-- A fresh worktree starts with dependencies already built (CoW seed from the dedicated
-  base) **when the base exists and its `Cargo.lock`/`rust-toolchain.toml` match** — that
-  is where most of the cold-start win comes from.
-- If the base is missing, stale or busy, creation still succeeds and the worktree starts
-  cold. Run `just seed-worktree-base`; reseed an existing target with
-  `just seed-worktree-target-replace`.
-- `main` is only a fallback: by repository policy it is a read-only latest-main mirror
-  and normally has no `target/`.
-- A worktree does **not** reuse another worktree's compilation of *your* crates, and
-  neither does `main` reuse a worktree's. Expect workspace crates to rebuild per
-  checkout. The installed sccache 0.16 makes this worse: its cross-checkout hit rate is
-  zero even for identical dependency sources.
-- Nothing here promises "a new worktree compiles from zero".
+- Disable locally: `NSESSION_DISABLE_SCCACHE=1` (or CI-style `RUSTC_WRAPPER=""`).
+- The pinned store is bounded by `NSESSION_BUILD_CACHE_SIZE` (default `10G`); sccache
+  evicts LRU entries. The wrapper does not raise the cap automatically.
+- To stop only this project's daemon, use the socket printed by `build-cache-status`:
+  `SCCACHE_SERVER_UDS=<socket> SCCACHE_DIR=<store>/artifacts SCCACHE_CONF=<config> <tool>
+  --stop-server`. Never stop or reset the machine-wide sccache daemon.
+- The store can be removed manually only after that daemon is stopped. The wrapper never
+  deletes private targets, seed data or other caches.
+- Scope identity is versioned (`nession-build-cache-scope-v2`); a future identity change
+  must use a new store generation rather than rewriting an active cache.

@@ -63,12 +63,17 @@ printf 'toolchain\n' >"$base/rust-toolchain.toml"
 printf 'dependency\n' >"$base/target/deps/artifact"
 
 status_base="$base"
+cache_home="$tmp/cache-home"
+cache_sock="$tmp/cache-sock"
 run_status() {
   set +e
   out=$(env PATH="$bin:/usr/bin:/bin" \
     NSESSION_TEST_STATUS_ROOT="$rootdir" \
     NSESSION_TEST_STATUS_MAIN="$maindir" \
     NSESSION_TEST_STATUS_BASE="$status_base" \
+    NSESSION_BUILD_CACHE_HOME="$cache_home" \
+    NSESSION_BUILD_CACHE_SOCKET_DIR="$cache_sock" \
+    TMPDIR="$tmp" \
     bash "$status" 2>"$tmp/stderr")
   rc=$?
   set -e
@@ -80,7 +85,14 @@ assert_eq "$rc" 0 'status exits 0 with a warm base'
 assert_contains "$out" "dedicated seed base: available ($base/target)" 'status reports the warm base'
 assert_contains "$out" "resolved seed source: $base (dedicated seed base)" 'status resolves the base'
 assert_contains "$out" 'seed source compatibility: compatible' 'status reports compatible inputs'
-pass_test 'status reports a warm compatible dedicated base'
+assert_contains "$out" 'local compiler cache (pinned sccache 0.21.0)' 'status reports the pinned cache owner'
+assert_contains "$out" "pinned tool: not installed at $cache_home/tool/v0.21.0/sccache" 'status reports the missing pinned tool'
+assert_contains "$out" 'Fix: just build-cache-setup' 'status names the pinned-tool setup path'
+assert_contains "$out" 'basedirs: per compile' 'status reports dynamic basedirs'
+assert_contains "$out" 'daemon: not running' 'status does not start a daemon'
+[ ! -e "$cache_home" ] || fail_test 'status must be read-only' "status created the cache home $cache_home"
+[ ! -e "$cache_sock" ] || fail_test 'status must be read-only' "status created the socket dir $cache_sock"
+pass_test 'status reports a warm compatible dedicated base and a read-only pinned cache'
 
 rm -rf "$base/target"
 run_status

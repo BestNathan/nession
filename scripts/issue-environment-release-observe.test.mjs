@@ -92,6 +92,38 @@ test('reads only registered resources and merges native visibility with the auth
   assert(!f.calls.some(args => args[0] === 'get' && (args.includes('--all-namespaces') || args.includes('secrets') || args.includes('sealedsecrets.bitnami.com'))));
 });
 
+test('answers identical authority probes once per observer channel and still probes each exact Job', async () => {
+  const f = fixture();
+  const probes = () => f.calls.filter(args => args[0] === 'auth').map(args => JSON.stringify(args));
+  await readIssueEnvironmentReleaseObservations(f.expected, { kubectl: f.kubectl, readPlatformScope: f.platform });
+  const cleanup = probes();
+  assert.equal(new Set(cleanup).size, cleanup.length);
+  f.calls.length = 0;
+  f.expected.job_name = credentialName;
+  await readIssueEnvironmentReleaseObservations(f.expected, { kubectl: f.kubectl, readPlatformScope: f.platform });
+  assert.deepEqual(probes(), [JSON.stringify(
+    ['auth', 'can-i', 'get', 'jobs.batch/' + credentialName, '--namespace', slot.namespace])]);
+});
+
+test('does not share answered authority probes across observer channels or past a failed probe', async () => {
+  const first = fixture();
+  await readIssueEnvironmentReleaseObservations(first.expected, { kubectl: first.kubectl, readPlatformScope: first.platform });
+  const second = fixture();
+  await readIssueEnvironmentReleaseObservations(second.expected, { kubectl: second.kubectl, readPlatformScope: second.platform });
+  assert.equal(second.calls.filter(args => args[0] === 'auth').length,
+    first.calls.filter(args => args[0] === 'auth').length);
+
+  const f = fixture();
+  let unavailable = true;
+  f.changeCheck(args => args[2] === 'watch' && args[3] === 'persistentvolumes' && unavailable
+    ? { status: 1, stdout: '', stderr: 'timeout' } : undefined);
+  const read = () => readIssueEnvironmentReleaseObservations(f.expected, { kubectl: f.kubectl, readPlatformScope: f.platform });
+  await assert.rejects(read(), /could not verify/);
+  unavailable = false;
+  const healed = await read();
+  assert.equal(healed.job.metadata.name, cleanupName);
+});
+
 test('supports an exact credential Job through its Pod status and omits Job reads for quiescence', async () => {
   const f = fixture();
   f.expected.job_name = credentialName;
