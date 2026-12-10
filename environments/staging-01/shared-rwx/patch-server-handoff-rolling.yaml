@@ -1,18 +1,21 @@
 # Phase 2 of the two-phase cooperative Server handoff (#5169).
 #
+# Phase 2 of the two-phase cooperative Server handoff (#5169).
+#
 # Phase 1 (patch-server-handoff-bootstrap.yaml) let revision A
 # (6b1f5c1a-f799-46b8-b048-0959756b69a9) claim a fresh managed root with
 # Recreate. Revision B (798f8bda-edf4-4c1e-87a2-e8bba31259d6) then took over
-# from A. This file now names revision C
-# (334ddb28-00e9-435a-b3cf-4a441b1cdec3), whose peer is the live writer B,
-# under RollingUpdate maxSurge=1/maxUnavailable=0. The incumbent B keeps
-# serving until C's controller proves the candidate front door reaches B, B
-# releases the durable writer journal to C, and C's own front door answers.
+# from A, and revision C (334ddb28-00e9-435a-b3cf-4a441b1cdec3) took over
+# from B; C is the live writer. This revision names revision P
+# (da913e76-ad9a-43d5-bda0-90bf52ea26fa), whose peer is the live writer C,
+# under RollingUpdate maxSurge=1/maxUnavailable=0. The incumbent C keeps
+# serving until P's controller proves the candidate front door reaches C, C
+# releases the durable writer journal to P, and P's own front door answers.
 #
 # A replacement pod must never reuse the active writer's instance UUID: the
 # controller would treat the journal's Active record as its own, publish no
 # request, and the candidate could never open the writer-held build root.
-# C must likewise use a distinct image digest from B; the selective
+# P must likewise use a distinct image digest from C; the selective
 # Issue-environment apply sets that snapshot image and the per-role identity
 # annotations. Keep the pair, controller flags and TLS mount here until the
 # rehearsal ends.
@@ -51,9 +54,9 @@ spec:
             - name: TLS_KEY_PATH
               value: /etc/nession/handoff-tls/tls.key
             - name: NESSION_RUNTIME_HANDOFF_INSTANCE
-              value: "334ddb28-00e9-435a-b3cf-4a441b1cdec3"
+              value: "da913e76-ad9a-43d5-bda0-90bf52ea26fa"
             - name: NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_PEER_INSTANCE
-              value: "798f8bda-edf4-4c1e-87a2-e8bba31259d6"
+              value: "334ddb28-00e9-435a-b3cf-4a441b1cdec3"
             - name: NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_LISTEN
               value: "0.0.0.0:18081"
             - name: NESSION_RUNTIME_HANDOFF_AGENT_INGRESS_PEER_BACKEND
@@ -71,7 +74,7 @@ spec:
                 fieldRef:
                   fieldPath: metadata.uid
             - name: NESSION_HANDOFF_REVISION
-              value: "handoff-c"
+              value: "handoff-p"
             - name: NESSION_HANDOFF_TIMEOUT_SECS
               value: "300"
             # The deployed controller reads its own settings from the legacy
@@ -92,7 +95,7 @@ spec:
                 fieldRef:
                   fieldPath: metadata.uid
             - name: NESSON_HANDOFF_REVISION
-              value: "handoff-c"
+              value: "handoff-p"
             - name: NESSON_HANDOFF_TIMEOUT_SECS
               value: "300"
           volumeMounts:
