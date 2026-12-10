@@ -1,62 +1,28 @@
 # TLS material for the cooperative Server handoff (#5169).
 #
-# The handoff controller and the Agent both verify the Server certificate
-# against a CA bundle (NESSON_HANDOFF_INGRESS_CA / AGENT_SERVER_CA), so the
-# Server Secret must carry a real CA plus a leaf certificate whose SAN is the
-# dedicated ingress Service host. cert-manager issues it in-cluster; no private
-# key is ever committed here.
+# The handoff controller and the Agent verify the Server certificate against
+# a CA bundle (ca.crt), so the Secret carries a private CA plus a leaf with
+# SAN = the dedicated ingress Service host. The material is generated once
+# off-repo and committed only as a SealedSecret; no private key material is
+# present here. cert-manager issuance is owned by nitops, so Nession must
+# not declare Issuer/Certificate resources (gate gitops-tls-contract, #4588).
 #
-# Chain: self-signed Issuer -> CA Certificate (isCA) -> CA Issuer ->
-# server Certificate (dnsName = ingress Service host) in Secret
-# `nession-handoff-tls` (tls.crt, tls.key, ca.crt).
-apiVersion: cert-manager.io/v1
-kind: Issuer
-metadata:
-  name: handoff-selfsigned
-spec:
-  selfSigned: {}
+# The target Secret is `nession-handoff-tls-staging-01-isolated`; the
+# SealedSecret resource itself is named without the lane suffix so that the
+# overlay nameSuffix applies exactly once.
 ---
-apiVersion: cert-manager.io/v1
-kind: Certificate
+apiVersion: bitnami.com/v1alpha1
+kind: SealedSecret
 metadata:
-  name: handoff-ca
+  name: nession-handoff-tls
+  namespace: nession
 spec:
-  isCA: true
-  commonName: nession-staging-01-handoff-ca
-  secretName: nession-handoff-ca
-  privateKey:
-    algorithm: ECDSA
-    size: 256
-  issuerRef:
-    name: handoff-selfsigned
-    kind: Issuer
-    group: cert-manager.io
----
-apiVersion: cert-manager.io/v1
-kind: Issuer
-metadata:
-  name: handoff-ca-issuer
-spec:
-  ca:
-    secretName: nession-handoff-ca
----
-apiVersion: cert-manager.io/v1
-kind: Certificate
-metadata:
-  name: handoff-server
-spec:
-  secretName: nession-handoff-tls
-  duration: 2160h
-  renewBefore: 360h
-  commonName: nession-server-agent-ingress-staging-01-isolated
-  dnsNames:
-    - nession-server-agent-ingress-staging-01-isolated
-  privateKey:
-    algorithm: ECDSA
-    size: 256
-  usages:
-    - server auth
-  issuerRef:
-    name: handoff-ca-issuer
-    kind: Issuer
-    group: cert-manager.io
+  encryptedData:
+    ca.crt: AgBih6fjn9VkT7KgwfjQ8JjVPk2202VJYmThFEbR56ZPdrCL0F33LordkvCIxtgY8v9HnnQjdlJKH5HLtbZUq0gAXsRicxxekL/h1rKsz/7SgoFhzB1+BdKzWdtrkpi9Ft5vYSlf9EAVfoJt2LqQzkhmUo3fJ6LfEw2CPWXxE/6boU18pyhVLMYHUiS1lj0fImG3/jLaZYO/jrWw0U+NuQrCGA4YDQxV33WM/q5OtKbKHDPbxJyvcQ5P0qyOv4nZopTVx466c5j0TJXHqiKKjke4s2pFtjOMhKL2p9QE/BGcU2TP9LJv3G5CdohVGAmTURuKfGiu+cFw8tFSA1ttDt4J5NoVRcK5R3DxgQlNSDzJEufUtqu8du/kFGiBQjzOz49l69DTtSnmXmK98UoVrm8EHCfpJ+I5Tpfkmj0acpUPnHXnS9wHAveJKP5Oj2iddBTA0C7kCsdl2HMx/9Kykw1NAsP6Ni1YcL0UJD+KDppABGdYg+BW6TLR/vfCSRhPVIl9+dQFEeqR06lNEUCkEgp2CD2FO0+qUOgrw6wDpHvtH2MJmhYK5iyTD8+woW9Nq1SvyRh1s2zjZKx22ro2DtRxgXH94ZYQyaiwq+kZ7G/EuZgOH/ljUWPk6z/kiileufXGrT6UM7RbO3arGO8Ieu9us2QxxUKfd5Rukl/0aIr+3fHDrcXkJdonEvUUJI3CZEvHjMr14N9v481y8H6FK1a9a+qZn0whFy4bRq99HBrjvRYaaun983bRg6WCQDpJKcus4Phzu4J8NtF8AzxWjsu5carwjsCSnKC4g0POnBgVFARgP1f10bDG09BzlYZPCegd5dU//dc6R6KlmonXOPq0Q8WYEqL2BUrL/oCot4918L+PppoT9ll931KYaQeKgLzHbJ/T+gLcyq8N4QiTefm8facIVk7bF11+SooS8KqLCFKUGGbv5m8SMq40uoscOoiWAFfLgciPJCnnEk5MtIBM4Zv3xBuqpEND1B/u1jC4i89eV4sigyJcXrHqTNENmY0jqFXqJ4PlzjZ+F40ZUoZV0DMmANJQvJZ5f6QLJ1lVIzTgUnSKghawTg8MNxLq+B9CC0zZmSl8nH3+OzB9D9YA3Kl0CNJeMib393LCpd0tNIAz/USqHdS1Z6GpzZR1mnzCExVrgtJfiEs4tRu4UCSYH6GjJmF0Tci5xWtvVgyPOrvQzfcIGx0sKJi9XbWHk7RWlbOkOT5g2Kzwf43OkbGPMWQlPShrJ/Jq4l1b6IOYtxgLjLqG5lbbD/Z3aTaqoX/33Mgtk1/mj/4cQi+oagNJ7vBwv2KI51dCkfwcR+4SZSqciFr9r6SrUIxj9DlaMAp/u4tWz8NhEcbtVdFLzjgZkPdVn9dzVtnDWREHVpn0+cIFHF3ERJu/CDcIJL/qbgvt9EDaY5mhAcYmoSyuCXvd63iHz/Q0MfcDzf24+fUqE6g++sTpwr/iDgnNFWK3vaMEwadebPqYw4Vden8kSInd8sgYldWgjyaaf1icY/mp
+    tls.crt: AgBD6BVyXyzAcFBJrECnXmjgjzrLDkgFJYRE+Trey2kLq2kU3Momi8cYCfu/VoCuTAuB8RK5m8ChT2nH1BhFJdBgrJVvby/Dq3ea1yUHWe+SbH2CTJZTSS+2oBU1EKCIO8LcCBQ9wmWO1kUg/Hef7uA7Q2Aw+PGIi/hiZMcNoBqpjj8RXM6xbWm6pLk+ZHY594DTSXF1NToriUC+L1D6SGflS0wwlyN5PTnPwtO4gPqbtbYFDKgphYSGAVKVkNUTCaXBo5tYpOqrdYGkdrMreLwatzSrQPiqA9jfcmfnCQn7W8qiWpprc0/BlJsygM43PAa2ZnxnC6/TiJhsuY7PuaEn7mo47jfBqOyKrasCo3tWXLnQnTHZijoWdDmyS/woHCStpKG/qco4CaXBzn9e1LRNfC7+bY3EiaYYdjqlPXdwpEtQ1dX+ZFUpZl5JABlcdPuNk5c/68vRdWR/6YdaVMUpd7k8mYAaVwRuIw/cRkfb1Q4zNRATPntdorfU+145WBh9gFlB5qxabRF0trh84MGcubjOcOohDR/mVgI5egBwKlWa2yhQGKEtxyf6F9BwTJ2S+Zs0O/ym2QpbSewlAlrmYjT8J3zk4vYZXkJWeC+gZCn/uySBa557NzHE5V8kA7UP0Sbac07OVUHv+4d/5pn2xNhA5HQ4oT7DqON2rV4ViSuOjDRjv5BdWbMlpS2xAwZ6KFZ+Y8VlGNFbylAuS9r/IYZE5zEbeGbiZJygELBGzHbw6f3ZIbEHgfHoRum27PZGWRHzJF0a1ypCvBxB8CyQxVFkMKkJmV4Z6wDAvBVwsp1ZqCnOpGwxncl+1F6XULWWZ5nour5BO+fdS4demuUgcS87sI7ZnwDGziKflgh3WLBfXVu9EqAK3Rc5eBLrR4E8M34d8UrZ+c6wnPgTAVn4/5LgJZ21toUDdlcrKJigiJBkrQ18ae9od57/hytl65mrT8FhGDve2TugZgQnTCBKrPQfqsFgYPFZo2B2AyqAkhuX3jKYhQ+6O5+OVeJLtrw4kMcXeBSMFDsPXP83eNpEU+iac0lGpMXw4zPpRPi5a7R6GcFl2TRR4xWJGUdadUM9Vkjsynz6Mc76rsEAJzSvcxdEofvKC00kKeEufoMfLDJxXDyJkVXW0JSMi79kf5HwkRa3cHkYC6C93ajaCl2EpsvrJUAYMttWO9ReofB0fVDm2c1T/gTGvsjK37yDrAZz60R4Jq924VzvBAQNhsEe9KtIS4NRvl7w9Py13bWFxfqC48ZZRp4D54kl8U3NOO1oD07kKLmfGoDpumOT2eXR+3iDvhexm0kUq2LwxrqclS6Vl+/CWn6bicLjgzdC2FP7yjjk7XkLqPd18nm6p2q4BbfWs4V0638Q1/JSorTWHJ58jnhf93cwaNm0TqPsZXfUkzj4KGDZVQ4KH/5g9TgjUyDNPEQmGmyKKk6JbHD6BILXWOn1km7ArOvahpoq9nUG0deMWFPK9HLV7JaDVmBPWK4Vmlli4aVODO8QwmUCB0IQhJhCrDRS6K9kZOtXrxenrAYCvesmfQIYTQD/3dH1/zBpUwJx8TOnzmhfW3Js8LHaYFP9LmDRbYAdaWHFVsJuObeTxal0NYK+wupxXrxnLyRtQeV1TzteaN2m
+    tls.key: AgAOukfhBvfUztLwEgalYiK33EPlem8qqfVNpXqL8gT58TyS1Hsd6S2sInprcR3O5qyKzJ7ZqnhQZTvVKd1oKtfAytvCTnu5+iziShG0IJk3X2/svMUHmafk9V/9QhpZiZZdF8hUaVJx8n9IlmEG0D6Wh6F23EwY0WNltanzdll12pgTPSDs0koTS6MgzqNYPLUBg6/vZhHczV8OBPKHKoQhwjJYlOjlRTFAaxJUT2jZRlZNaR9GDRsXmkl7NuHZP/sdH3fBDSg6DKppdbiLaEey13mMwfEG4rt7fZVdvOv/aKinkSoQ6+YC52uISTOOYWx0c0LWbHtFnRL1yps+xGn/44EDKOZFmI08MdfK3C9lifYr08YlovwpPC0eVRIIOFQkaQb1Mvc4qBZ1ra6pLufpFYvDHXssAId9+a4DqFypldzQnoDmsuxuNu6qGASUFjbhHiApuzr45eEDRxpvNKrlz2iKZf1UnPfo5KcAUIbsWIETn52RWL6IfMDwF1Aa6kUJTYjVskpqVFeHQOE1c80zU/tvR7UpwrBuTxLEEopqSBfktlvk4+jOAi52zYnwGpc5L0SADL8QIBtACjKf64h01YUek9rdt2ewxyWi0hokX9QYeRkQ8wWh3RL6MSUK+4Sr3ZlHTkyuhR1ToYhzSbtRY5atuLLyYB68aa/Mr5t4ussYDdalI9Ghcy5A7EZkIXecGLg/ulWb3ieKIvk4TWd5CIJvYx3QJXii7nHg18f3azOY5iVJd0AEfhu3ksYKlBVNCVMlUJ8uYGk+foHFniNuiv9MBMzmzl1oHY2y6alHfwLlwymZtmZsGVxdmvkq9TIseDsuqTHPMf+Wyz/rypOgPrPk+WlXwOMFzzWGXkJz7HXYXV//slvLZAtdDaC8xpa5HAuWaq7c9T1ffkOIHtCqxyi1MEFhWMQUWeoXBVAliu3UMuGt4z3SxkwqNKfe0QM+2d+bOMoETJteNh1tcgw9rJO8KCMlCbMAtOkBgH7ofbG2Ew==
+  template:
+    metadata:
+      name: nession-handoff-tls-staging-01-isolated
+      namespace: nession
+    type: kubernetes.io/tls
