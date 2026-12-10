@@ -84,7 +84,7 @@ function completeFixture() {
   const pod = {
     apiVersion: 'v1', kind: 'Pod',
     metadata: {
-      name: job.metadata.name + '-xyz', namespace: topology.namespace, uid: podUid,
+      name: (job.metadata.name + '-').slice(0, 58) + 'vwlsx', namespace: topology.namespace, uid: podUid,
       annotations: { ...job.spec.template.metadata.annotations }, labels,
       ownerReferences: [{ apiVersion: 'batch/v1', kind: 'Job', controller: true, name: job.metadata.name, uid: jobUid }],
     },
@@ -159,6 +159,24 @@ test('verifies exact native Job and Pod evidence with no digest disclosure', () 
   assert.equal(verifyIssueEnvironmentCredentialProofManifest({ ...input, job: manifest }), input.job.metadata.name);
   assert.equal(issueEnvironmentCredentialProofJobName(input) + topology.name_suffix, input.job.metadata.name);
   assert.deepEqual(verifyIssueEnvironmentCredentialProof(input), input.message);
+});
+
+test('binds the Pod to the API generateName rule at the 58-character Job-name boundary', () => {
+  const accepted = completeFixture();
+  assert.equal(accepted.job.metadata.name.length, 58);
+  assert.equal(accepted.pods[0].metadata.name, accepted.job.metadata.name + 'vwlsx');
+  assert.deepEqual(verifyIssueEnvironmentCredentialProof(accepted), accepted.message);
+  for (const mutate of [
+    f => { f.pods[0].metadata.name = f.job.metadata.name; },
+    f => { f.pods[0].metadata.name = f.job.metadata.name + '-vwlsx'; },
+    f => { f.pods[0].metadata.name = f.job.metadata.name + 'vwlsxz'; },
+    f => { f.pods[0].metadata.name = f.job.metadata.name + 'vwlsa'; },
+    f => { f.pods[0].metadata.name = 'other-' + 'e'.repeat(32) + 'vwlsx'; },
+  ]) {
+    const input = completeFixture();
+    mutate(input);
+    assert.throws(() => verifyIssueEnvironmentCredentialProof(input), /no unique successful Pod/);
+  }
 });
 
 test('rejects stale allocation, release revision, missing cleanup and unstaged rotation', () => {
