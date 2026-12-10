@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "450e117ab4f1ebea11e711fd636c8543402141f318481896b1490ff218684f51",
+  "run_id": 48503714563,
+  "run_attempt": 1,
+  "issue": 5028,
+  "criterion": "SC-03",
+  "criterion_text": "A real Issue close releases its allocated test slot, removes/resets only owned test resources and temporary access, retains historical deployment proof, and enables a later Issue to reuse the slot; failed cleanup is not treated as free.",
+  "stage": "post-merge",
+  "target_sha": "7390fba9315d86ef810f3cedca477d766bf4970b",
+  "contract_sha256": "36953b5b7e8838874b6f69a60ad4bbb7d35483fce4d82c02ea0af3abc1739308",
+  "case_revision": "7390fba9315d86ef810f3cedca477d766bf4970b",
+  "case_tree_sha": "bebab4111bc7e4092133ce30a7e3505fc1a93b7d",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-10T08:25:04.935Z",
+  "finished_at": "2026-12-10T08:25:10.885Z",
+  "duration_ms": 5949,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "The closed Issue was released after verified cleanup, and a different Issue successfully reused staging-01",
+      "evidence": [
+        {
+          "type": "runtime",
+          "value": "https://github.com/BestNathan/nession/issues/5175 closed at 2026-12-10T07:56:07Z"
+        },
+        {
+          "type": "runtime",
+          "value": "https://github.com/BestNathan/nession/actions/runs/48501039277/attempts/1 authenticated exact cleanup and credential Job/Pod readback"
+        },
+        {
+          "type": "runtime",
+          "value": "https://github.com/BestNathan/nession/blob/b98eca4df38ed8183643fc81a64b07fc29a0aea9/environments/issue-environment-releases/30a6d370-9207-474b-ac6c-162aaba66119.json preserves execution bd68f57130cca3d23c38712fdc7ad18cced7892b43bfc98b15ea919790ccaa22"
+        },
+        {
+          "type": "runtime",
+          "value": "https://github.com/BestNathan/nession/actions/runs/48503303153/attempts/1 proves successful staging-01 reuse with allocation 333a198a-c882-41bf-bff7-966b3a6f2d7b"
+        }
+      ],
+      "duration_ms": 34,
+      "exit_code": 0
+    }
+  ],
+  "deployment": {
+    "environment_id": "staging-01",
+    "deployed_source_sha": "7390fba9315d86ef810f3cedca477d766bf4970b",
+    "attestation_execution_id": "6424cb866450a5290231f73c0c08851c4fff08b7040b0ca610c207203405adae",
+    "gitops_revision": "b98eca4df38ed8183643fc81a64b07fc29a0aea9",
+    "identity_schema": 2,
+    "roles": [
+      "agent",
+      "server",
+      "ui"
+    ],
+    "image_digests": {
+      "agent": "sha256:c8176199df50fa1642ccfaa7e016e914fa87968d97eff22c958f934cfb9fc45f",
+      "server": "sha256:f51a2b09547da5ac310ffc702a3b0d8163b8e151790de9744466585b7b958252",
+      "ui": "sha256:bac6bc098ecd581b5c35b2ac3af91c59cdb0b0f534a35effecd280802a50364d"
+    }
+  },
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 48503714563,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "940497dca5217169455c67f2b9566d743986266a",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/48503714563",
+    "record_path": "runs/2026-12-10/48503714563-1/5028/SC-03.json",
+    "source_result_sha256": "23fb7b213eb4aa7861217f764f4de24fbb85b03e550b308082e81126a36de06f"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-48503714563-1",
+    "sha256": "23fb7b213eb4aa7861217f764f4de24fbb85b03e550b308082e81126a36de06f",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/48503714563",
+    "durability": "time-limited; object archival not configured"
+  }
+}
