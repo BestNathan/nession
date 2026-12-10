@@ -1,0 +1,125 @@
+{
+  "schema_version": 1,
+  "kind": "acceptance_case_result",
+  "execution_id": "3a84fb485878972864f842a3f3a73c6d00358f255815917ffbb708eec0de8cd7",
+  "run_id": 48643043111,
+  "run_attempt": 1,
+  "issue": 5169,
+  "criterion": "SC-02",
+  "criterion_text": ": GitOps Server uses RollingUpdate, maxSurge=1 and maxUnavailable=0, shared durable data retained; a real staging cold-pull update keeps old service available until new service is ready, without rollout deadlock, lost sessions or duplicate mutation. Include continuous HTTP/WS/MCP and agent/session read/write evidence with exact deployed identity.",
+  "stage": "post-merge",
+  "target_sha": "81527faad6de188f5710b45db777ee9419b5c3ef",
+  "contract_sha256": "e3a04b86eb9833ac4150266ef8a23e91ac14a13a4b3d04bc61c40a637cd210b0",
+  "case_revision": "81527faad6de188f5710b45db777ee9419b5c3ef",
+  "case_tree_sha": "4c2709d9942cbd7b3a2cb86483405b007f3a71c2",
+  "runtime_profile": "full-stack-local",
+  "result_policy": "all-pass",
+  "result": "Pass",
+  "infrastructure_status": "ready",
+  "infrastructure_error": null,
+  "started_at": "2026-12-10T20:47:45.568Z",
+  "finished_at": "2026-12-10T20:48:03.255Z",
+  "duration_ms": 17687,
+  "verifiers": [
+    {
+      "type": "runtime",
+      "entry": "verify.cjs",
+      "result": "Pass",
+      "summary": "Role-selective Server RollingUpdate on staging-01 with a retained Agent/UI, Bound ReadWriteMany shared claim and measured cold-pull overlap; the exact target SHA also rehearsed the real cooperative handoff: the journal moved active -> released -> active, frontend HTTP/MCP measured a 3954ms interruption through the stable Agent ingress and succeeded again afterwards, and the Agent reconnected with the same durable Session instance round-tripping terminal input",
+      "evidence": [
+        {
+          "type": "provenance",
+          "value": "agent retained source=1d760199e38803f0cf3c3552ad794f87ae25b4a6 artifact=16436255469 build=sha256:1399ec20bfbc17da8cc2225a797711f3e512f711b241f4e14e63a1bf0a4bfa72"
+        },
+        {
+          "type": "provenance",
+          "value": "server updated source=81527faad6de188f5710b45db777ee9419b5c3ef artifact=16444828316 build=sha256:84569e91a68999a454232fc5dfefb9d8ce3b625242b235e1bf292c22123f6009"
+        },
+        {
+          "type": "provenance",
+          "value": "ui retained source=1d760199e38803f0cf3c3552ad794f87ae25b4a6 artifact=16436255469 build=sha256:1399ec20bfbc17da8cc2225a797711f3e512f711b241f4e14e63a1bf0a4bfa72"
+        },
+        {
+          "type": "runtime",
+          "value": "Server pod 28d9defd-1f1c-42b4-8caa-f81be83e8c9d digest sha256:9e34caaec998be36a7bd6b5e1095f515e736fb8ff755b9f1d314a20f1de0f0d6 served in the measured series; converged to pod df6ecb1b-1c68-4592-a4f6-65f87a67a869 digest sha256:e1f8a41958164f4eb5ab6ff76160e9efe9f90f5a24b00e282991604b56c54452"
+        },
+        {
+          "type": "runtime",
+          "value": "retained Agent pods 0f25b922-443f-4858-9a0b-a019fc182353 digest sha256:df8af0bb04f288f5cf170d881b8c349a681ca3c0784d0010f3e6ddfc10b83a90 remained across primary sources 1d760199e38803f0cf3c3552ad794f87ae25b4a6 -> 81527faad6de188f5710b45db777ee9419b5c3ef"
+        },
+        {
+          "type": "storage",
+          "value": "shared claim nession-server-data-staging uid 1db5c367-f619-4795-b7d8-70230c39c4f7 volume nession-nfs-staging-server uid 5bb28700-da22-4469-90d7-e304acd2e09e Bound ReadWriteMany"
+        },
+        {
+          "type": "runtime",
+          "value": "Server Deployment RollingUpdate maxSurge=1 maxUnavailable=0 across 4 measured samples; no zero-ready Server sample"
+        },
+        {
+          "type": "runtime",
+          "value": "retained Agent pods 0f25b922-443f-4858-9a0b-a019fc182353 and UI pods 900b517c-590d-45ca-b742-7b029eebf96a stayed Running/Ready with unchanged digests"
+        },
+        {
+          "type": "runtime",
+          "value": "real-binary forward handoff at the exact target SHA: journal active:a -> released:b -> active:b; controller exit 0 outcome completed; 8 Service-shaped ingress connections"
+        },
+        {
+          "type": "runtime",
+          "value": "frontend HTTP sampled across the transition: 13/53 succeeded, statuses 204/503, measured interruption window 3954ms; 5 successful samples after writer recovery"
+        },
+        {
+          "type": "runtime",
+          "value": "MCP sampled across the transition: 7/34 succeeded, measured interruption window 3945ms; 3 successful samples after writer recovery"
+        },
+        {
+          "type": "session",
+          "value": "Agent reconnected online through the surviving ingress; Session 11d2f4b4-6550-4d41-bd6b-1103588983ad kept its durable instance and round-tripped HANDOFF-CONTINUITY-BEFORE -> HANDOFF-CONTINUITY-AFTER with exactly one listed Session"
+        }
+      ],
+      "duration_ms": 11714,
+      "exit_code": 0
+    }
+  ],
+  "deployment": {
+    "environment_id": "staging-01",
+    "deployed_source_sha": "81527faad6de188f5710b45db777ee9419b5c3ef",
+    "attestation_execution_id": "e31896384dc3907f3b2649d7669f0ec083d9cf82f8b4d687ba3901f3b0145942",
+    "gitops_revision": "7e26702a69746e467a8ba46b450a35f0b9b1ff8c",
+    "identity_schema": 2,
+    "roles": [
+      "agent",
+      "server",
+      "ui"
+    ],
+    "image_digests": {
+      "agent": "sha256:df8af0bb04f288f5cf170d881b8c349a681ca3c0784d0010f3e6ddfc10b83a90",
+      "server": "sha256:e1f8a41958164f4eb5ab6ff76160e9efe9f90f5a24b00e282991604b56c54452",
+      "ui": "sha256:f7dd1c5c73edd4c832488d0a40f2ee1e23d02684c7a5f00254cd6ea4ad83d80f"
+    }
+  },
+  "provenance": {
+    "verified_source": {
+      "repository": "BestNathan/nession",
+      "run_id": 48643043111,
+      "run_attempt": 1,
+      "event": "workflow_dispatch",
+      "head_sha": "135f20ecb6098f314ace9bd2fb59fb40620026a4",
+      "head_branch": "main",
+      "workflow_id": 378275235
+    },
+    "workflow_url": "https://github.com/BestNathan/nession/actions/runs/48643043111",
+    "record_path": "runs/2026-12-10/48643043111-1/5169/SC-02.json",
+    "source_result_sha256": "44e3ad322a20767d5ba01ffb28c221c47e7312d29bab04078cac9cabdbcbaec3"
+  },
+  "evidence": {
+    "schema_version": 1,
+    "mode": "acceptance",
+    "provider": "github-actions-artifact",
+    "artifact_name": "acceptance-case-results-48643043111-1",
+    "sha256": "44e3ad322a20767d5ba01ffb28c221c47e7312d29bab04078cac9cabdbcbaec3",
+    "digest_scope": "validated-source-record-json",
+    "retention_days": 90,
+    "retrieval_url": "https://github.com/BestNathan/nession/actions/runs/48643043111",
+    "durability": "time-limited; object archival not configured"
+  }
+}
