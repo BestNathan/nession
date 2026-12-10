@@ -332,8 +332,8 @@ function optionalRemoteHead(branch) {
 const COMPOSED_INVENTORY = 'docs/engineering/test-runtime-inventory.json';
 const INVENTORY_GENERATOR = 'scripts/test-runtime-inventory.mjs';
 
-function gitAt(repo, args, options = {}) {
-  return shell('git', ['-C', repo, ...args], options);
+function gitAt(gitDir, args, options = {}) {
+  return shell('git', ['-C', gitDir, ...args], options);
 }
 
 // Parse `git merge-tree --write-tree [--name-only]` output. A clean merge
@@ -359,11 +359,13 @@ export function parseMergeTreeOutput(output, status) {
   return { tree, conflict: true, paths: [...new Set(paths)] };
 }
 
-function mergeTreeResult(repo, laneSha, mainSha) {
+function mergeTreeResult(gitDir, laneSha, mainSha) {
+  if (typeof gitDir !== 'string' || !fs.existsSync(gitDir))
+    reject('invalid local Git checkout for composed merge-tree');
   if (!SHA.test(laneSha) || !SHA.test(mainSha)) reject('invalid Git merge-tree parent');
   let output, status = 0;
   try {
-    output = gitAt(repo, ['merge-tree', '--write-tree', '--name-only', laneSha, mainSha]);
+    output = gitAt(gitDir, ['merge-tree', '--write-tree', '--name-only', laneSha, mainSha]);
   } catch (error) {
     if (error.status !== 1) throw error;
     status = 1;
@@ -372,8 +374,8 @@ function mergeTreeResult(repo, laneSha, mainSha) {
   return parseMergeTreeOutput(output, status);
 }
 
-function treeEntry(repo, treeish, file) {
-  const entry = gitAt(repo, ['ls-tree', treeish, '--', file]);
+function treeEntry(gitDir, treeish, file) {
+  const entry = gitAt(gitDir, ['ls-tree', treeish, '--', file]);
   if (!entry) return null;
   const match = /^(100644|100755|120000) (blob|commit) ([0-9a-f]{40})\t(.+)$/.exec(entry);
   if (!match || match[4] !== file) reject('unrecognized Git tree entry for ' + file);
@@ -415,11 +417,11 @@ function assertContainedSymlinks(dir) {
   }
 }
 
-function resolveGeneratedInventory(repo, merge, laneSha, mainSha) {
+function resolveGeneratedInventory(gitDir, merge, laneSha, mainSha) {
   if (merge.paths.length !== 1 || merge.paths[0] !== COMPOSED_INVENTORY) return null;
-  const laneEntry = treeEntry(repo, laneSha, COMPOSED_INVENTORY);
-  const mainEntry = treeEntry(repo, mainSha, COMPOSED_INVENTORY);
-  const mergedEntry = treeEntry(repo, merge.tree, COMPOSED_INVENTORY);
+  const laneEntry = treeEntry(gitDir, laneSha, COMPOSED_INVENTORY);
+  const mainEntry = treeEntry(gitDir, mainSha, COMPOSED_INVENTORY);
+  const mergedEntry = treeEntry(gitDir, merge.tree, COMPOSED_INVENTORY);
   if (laneEntry?.mode !== '100644' || laneEntry.type !== 'blob' ||
       mainEntry?.mode !== '100644' || mainEntry.type !== 'blob' ||
       mergedEntry?.mode !== '100644' || mergedEntry.type !== 'blob')
@@ -427,8 +429,8 @@ function resolveGeneratedInventory(repo, merge, laneSha, mainSha) {
   // The composed tree must carry exactly the trusted Main generator. Executing
   // a lane-authored script here would run branch code in the credentialed
   // controller, and a divergent generator has no single current catalog.
-  const composedGenerator = treeEntry(repo, merge.tree, INVENTORY_GENERATOR);
-  const trustedGenerator = treeEntry(repo, mainSha, INVENTORY_GENERATOR);
+  const composedGenerator = treeEntry(gitDir, merge.tree, INVENTORY_GENERATOR);
+  const trustedGenerator = treeEntry(gitDir, mainSha, INVENTORY_GENERATOR);
   if (composedGenerator?.mode !== '100644' || composedGenerator.type !== 'blob' ||
       trustedGenerator?.mode !== '100644' || trustedGenerator.type !== 'blob' ||
       composedGenerator.blob !== trustedGenerator.blob)
@@ -441,11 +443,11 @@ function resolveGeneratedInventory(repo, merge, laneSha, mainSha) {
     // the generator observes the real composed tree, not either parent.
     execFileSync('bash', ['-c',
       'git -C "$1" archive --format=tar "$2" | tar -x -C "$3"',
-      'bash', repo, merge.tree, dir], { stdio: ['ignore', 'ignore', 'pipe'] });
+      'bash', gitDir, merge.tree, dir], { stdio: ['ignore', 'ignore', 'pipe'] });
     assertContainedSymlinks(dir);
     // Execute only the byte-identical trusted Main generator, with a minimal
     // environment that carries no repository, workflow or dispatch credential.
-    const generator = execFileSync('git', ['-C', repo, 'show',
+    const generator = execFileSync('git', ['-C', gitDir, 'show',
       mainSha + ':' + INVENTORY_GENERATOR], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
     fs.mkdirSync(path.dirname(path.join(dir, INVENTORY_GENERATOR)), { recursive: true });
     fs.writeFileSync(path.join(dir, INVENTORY_GENERATOR), generator);
@@ -470,18 +472,18 @@ function resolveGeneratedInventory(repo, merge, laneSha, mainSha) {
       reject('composed test-runtime inventory is not a settled generated catalog');
     if (JSON.stringify(parsed, null, 2) + '\n' !== generated)
       reject('composed test-runtime inventory is not canonical');
-    const blob = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'],
+    const blob = execFileSync('git', ['-C', gitDir, 'hash-object', '-w', '--stdin'],
       { input: generated, encoding: 'utf8' }).trim();
     if (!SHA.test(blob)) reject('invalid generated inventory blob');
     const indexEnv = { ...process.env, GIT_INDEX_FILE: indexFile };
-    gitAt(repo, ['read-tree', merge.tree], { env: indexEnv });
-    gitAt(repo, ['update-index', '--add', '--cacheinfo',
+    gitAt(gitDir, ['read-tree', merge.tree], { env: indexEnv });
+    gitAt(gitDir, ['update-index', '--add', '--cacheinfo',
       '100644,' + blob + ',' + COMPOSED_INVENTORY], { env: indexEnv });
-    const resolved = gitAt(repo, ['write-tree'], { env: indexEnv });
+    const resolved = gitAt(gitDir, ['write-tree'], { env: indexEnv });
     if (!SHA.test(resolved)) reject('invalid resolved composed tree');
     // The resolution may replace only the one generated blob: every authored
     // path must remain byte-identical to the trusted merge-tree composition.
-    const changed = gitAt(repo, ['diff-tree', '--no-commit-id', '--name-status',
+    const changed = gitAt(gitDir, ['diff-tree', '--no-commit-id', '--name-status',
       '-r', merge.tree, resolved]).split('\n').filter(Boolean);
     if (changed.length !== 1 || changed[0] !== 'M\t' + COMPOSED_INVENTORY)
       reject('composed inventory resolution changed unrelated paths');
@@ -492,12 +494,19 @@ function resolveGeneratedInventory(repo, merge, laneSha, mainSha) {
   }
 }
 
-function integrationTree(repo, laneSha, mainSha) {
-  const merge = mergeTreeResult(repo, laneSha, mainSha);
+function integrationTree(gitDir, laneSha, mainSha) {
+  const merge = mergeTreeResult(gitDir, laneSha, mainSha);
   if (!merge.conflict) return { tree: merge.tree };
-  const resolved = resolveGeneratedInventory(repo, merge, laneSha, mainSha);
+  const resolved = resolveGeneratedInventory(gitDir, merge, laneSha, mainSha);
   if (resolved === null) return { conflict: true, paths: merge.paths };
   return { tree: resolved, resolved_generated_inventory: true };
+}
+
+// The trusted controller composes against its own Main checkout. The `repo`
+// value in reconcile is the GitHub owner/name slug used for API calls, never
+// a filesystem path.
+function trustedIntegrationTree(laneSha, mainSha) {
+  return integrationTree(ROOT, laneSha, mainSha);
 }
 
 function ensureIntegrationBranch(repo, plan, lane) {
@@ -506,7 +515,9 @@ function ensureIntegrationBranch(repo, plan, lane) {
   const currentLane=gitRemoteHead(lane.branch);
   if(currentMain!==plan.main_sha||currentLane!==lane.sha)
     reject('source refs moved during integration branch preparation');
-  const integration=integrationTree(repo,lane.sha,plan.main_sha);
+  // Git operations run in the trusted local checkout; `repo` above is only
+  // the GitHub owner/name slug used for API calls.
+  const integration=trustedIntegrationTree(lane.sha,plan.main_sha);
   if(integration.conflict)return {conflict:true,branch,paths:integration.paths};
   const tree=integration.tree;
   const resolved=integration.resolved_generated_inventory?{resolved_generated_inventory:true}:{};
@@ -619,7 +630,9 @@ function pendingSyncIntegration(repo,lane,liveMainSha) {
   }
   if(!pinnedSyncIdentity(pr,repo,lane.branch,lane.sha,remote,parents,mainIsAncestor))
     reject('active sync PR has invalid pinned ancestry or identity');
-  const integration=integrationTree(repo,lane.sha,pinnedMain);
+  // Git operations run in the trusted local checkout; `repo` above is only
+  // the GitHub owner/name slug used for API calls.
+  const integration=trustedIntegrationTree(lane.sha,pinnedMain);
   if(integration.conflict)
     reject('active sync integration pair no longer composes cleanly: '+
       integration.paths.join(', '));
@@ -1814,6 +1827,29 @@ function selfTest() {
       assert.throws(() => integrationTree(f.repo, lane, f.main),
         /symlink escaping the tree/);
     } finally { fs.rmSync(f.repo, { recursive: true, force: true }); }
+  }
+
+  // The controller runs with GITHUB_REPOSITORY set to the owner/name slug and
+  // cwd inside the trusted checkout. Composition must use the real checkout,
+  // never the slug (the #5226 production regression); these assertions cover
+  // the reconcile wiring without network or GitHub API calls.
+  {
+    const source = fs.readFileSync(fileURLToPath(import.meta.url), 'utf8');
+    assert.doesNotMatch(source, /integrationTree\(\s*repo\s*,/,
+      'the GitHub owner/name slug must never be used as a Git checkout path');
+    assert.match(source, /trustedIntegrationTree\(lane\.sha,plan\.main_sha\)/);
+    assert.match(source, /trustedIntegrationTree\(lane\.sha,pinnedMain\)/);
+    const prevRepo = process.env.GITHUB_REPOSITORY;
+    process.env.GITHUB_REPOSITORY = 'BestNathan/nession';
+    try {
+      const head = shell('git', ['rev-parse', 'HEAD']);
+      const selfMerge = trustedIntegrationTree(head, head);
+      assert.equal(selfMerge.conflict, undefined);
+      assert.equal(selfMerge.tree, shell('git', ['rev-parse', 'HEAD^{tree}']));
+    } finally {
+      if (prevRepo === undefined) delete process.env.GITHUB_REPOSITORY;
+      else process.env.GITHUB_REPOSITORY = prevRepo;
+    }
   }
   process.stdout.write('staging convergence self-test: PASS\n');
 }
