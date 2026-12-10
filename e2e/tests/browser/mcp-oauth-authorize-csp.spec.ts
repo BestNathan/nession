@@ -270,6 +270,8 @@ test.describe('MCP OAuth authorize CSP form-action in real Chromium', () => {
   let harness: HarnessEnv;
 
   test.beforeAll(async () => {
+    // Allow first-time cold compile of `oauth_browser_harness` on CI runners.
+    test.setTimeout(180_000);
     harness = await startOAuthHarness();
   });
 
