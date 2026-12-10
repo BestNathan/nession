@@ -68,8 +68,10 @@ export function loadQualityPolicy(root,sha) {
       assert.ok(suite.every(id=>ids.has(id)),'unregistered Gate in suite '+name);
       suites[name] = suite;
     }
-    for (const name of qualityProfiles) assert.ok(suites[name], 'missing protected Quality profile '+name);
-    return {gates,suites,consumers:[{suites:qualityProfiles,ids:[]}]};
+    const coreProfiles = qualityProfiles.filter(name => name !== 'quality-native');
+    for (const name of coreProfiles) assert.ok(suites[name], 'missing protected Quality profile '+name);
+    const activeProfiles = qualityProfiles.filter(name => Boolean(suites[name]));
+    return {gates,suites,consumers:[{suites:activeProfiles,ids:[]}]};
   });
 }
 

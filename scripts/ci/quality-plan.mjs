@@ -42,7 +42,7 @@ export function planFromRevisions({policyRoot,sourceRoot,policySha,base,head,rep
   const planFor = (root,sha,policy) => {
     const ids = policy.gates.filter(g=>definitions.has('gates/checks/'+g.id+'.sh')).map(g=>g.id);
     return planFromTree({policyRoot:root,policySha:sha,sourceRoot,repo,context:event,
-      base,head,suites:qualityProfiles,ids});
+      base,head,suites:policy.consumers.flatMap(c=>c.suites),ids});
   };
   const baseline = planFor(policyRoot,policySha,original);
   const candidate = planFor(sourceRoot,head,target);
@@ -53,7 +53,7 @@ export function planFromRevisions({policyRoot,sourceRoot,policySha,base,head,rep
     comparison.changes.push(...allIds.map(id=>({id,reason:'quality-dispatch-change'})));
   }
   const {selectedIds,groups} = qualifyPlans(baseline,candidate,comparison,target);
-  const registered = new Set(qualityProfiles.flatMap(name=>original.suites[name]));
+  const registered = new Set(qualityProfiles.flatMap(name=>original.suites[name] ?? []));
   const dispatch = git(policyRoot,'show',policySha+':'+workflow);
   const matrix = scheduleGateJobs(groups,registered,approvedGroupSteps(dispatch));
   assert.ok(matrix.include.length<=256,'plan exceeds GitHub matrix capacity');
