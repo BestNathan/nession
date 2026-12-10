@@ -4,7 +4,7 @@
   "issue": 4597,
   "summary": {
     "crates": 19,
-    "entries": 2095,
+    "entries": 2096,
     "references": 1247,
     "unresolved": 0
   },
@@ -8309,6 +8309,11 @@
     },
     {
       "file": "scripts/audit-live-run-stores-selftest.mjs",
+      "owner": "scripts tooling",
+      "disposition": "tooling"
+    },
+    {
+      "file": "scripts/build-cache-setup-selftest.sh",
       "owner": "scripts tooling",
       "disposition": "tooling"
     },
