@@ -435,12 +435,15 @@ overlay; for Sandbox image-root compositions, an unmapped host custom `ZDOTDIR`
 outside `/workspace`, `/home`, `/tmp`, `/opt` degrades safely to target `$HOME`
 without expanding mounts or falling back to Native.
 
-**Pre-start tmux delivery, allowed launch versions, and stale-global masking.**
-Session creation calls `TmuxOps::new_session_with_contract`:
+**Pre-start tmux delivery, stream/file transport, allowed launch versions, and stale-global masking (#4800, #5237).**
+Session creation calls `TmuxOps::new_session_with_contract`. To avoid tmux's client-to-server IPC packet limit (`MAX_IMSGSIZE`, ~16 KiB on tmux 3.5a/3.6b -> `command too long`) and keep user environment values out of process `argv`, `nession-tmux` (`crates/nession-tmux/src/script.rs`) owns a single literal tmux command-stream encoder and delivers ENV-bearing `new-session` creates, batched future-pane replays, and oversized `set-environment` mutations over explicitly addressed `tmux -S <socket> [-f <config>] [start-server ;] source-file -` with piped stdin closed on EOF (falling back to a private `0600` `O_EXCL` `O_NOFOLLOW` temporary script file inside a `0700` runtime directory only when tmux explicitly reports that stdin `-` cannot be opened, unlinked on drop/error/cancel/timeout).
+
+- **Literal encoder & redaction:** Every generated argument is encoded by `encode_tmux_arg` using tmux single-quoted literals plus fixed `"'"` / `"\n"` / `"\r"` tokens (no `$`, `${...}`, `#{...}`, `~`, `\`, `;`, `#`, or `%if` interpretation). NUL bytes, invalid keys, and over-budget payloads are rejected before any tmux spawn or Session creation. Stderr diagnostics are redacted via `redact_tmux_stderr` so secret values never leak into errors or logs.
+- **Measured limits (`EnvTransportLimits`):** Legacy `set-environment` / `new-session -e` argv fails at ~16,333 value bytes on tmux 3.6b (macOS arm64). Default stream bounds are 2 MiB total encoded stream, 128 KiB per value (aligned with Linux `MAX_ARG_STRLEN`), 4,096 env vars, 512 `-r`/`env -u` masks, 64 KiB launch command argv, and a 4 KiB argv threshold for single `set_environment` calls.
 
 | Launch path | Minimum tmux version | Pre-start `-e` & `-r` contract | Fallback behavior |
 |---|---|---|---|
-| Bound Session, Sandbox Session, shell-adapter Session, or explicit ENV overlay | tmux >= 3.0 (`new-session -e` + `set-environment -r`) | `require_prestart_env = true`; required identity, adapter, mask (`-r`), and overlay keys must succeed | Refuses safely before user code; **never** falls back to post-start `send-keys export` |
+| Bound Session, Sandbox Session, shell-adapter Session, or explicit ENV overlay | tmux >= 3.0 (`source-file -` / private file + `new-session -e` + `set-environment -r`) | `require_prestart_env = true`; required identity, adapter, mask (`-r`), and overlay keys must succeed | Refuses safely before user code; **never** falls back to post-start `send-keys export` |
 | Bare unbound generic Session (no binding, no Sandbox, no adapter, empty overlay) | tmux >= 3.0 preferred; legacy tmux < 3.0 compatibility | Best-effort `-r` masking; `INSTANCE_ID_ENV` still required post-create | Legacy stage-2 fallback runs **only** after proving no session was created by stage 1 (ambiguous stage-1 outcomes refuse retry) |
 
 Stale tmux global canaries (e.g., `NESSION_MCP_TOKEN` when not explicitly bound,

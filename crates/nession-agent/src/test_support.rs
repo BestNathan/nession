@@ -240,6 +240,14 @@ impl FakeTmux {
                  done\n\
                  printf '%s\\n' \"$@\" \"{sep}\" > \"{dir}/{prefix}$n/{record}.tmp\" &&\n\
                  mv \"{dir}/{prefix}$n/{record}.tmp\" \"{dir}/{prefix}$n/{record}\" || exit 1\n\
+                 FAKE_STDIN_FILE=\"\"\n\
+                 if [ \"$1\" = \"source-file\" ] && [ \"$2\" = \"-\" ]; then\n\
+                   FAKE_STDIN_FILE=\"{dir}/{prefix}$n/stdin\"\n\
+                   cat > \"$FAKE_STDIN_FILE\"\n\
+                 elif [ \"$1\" = \"start-server\" ] && [ \"$3\" = \"source-file\" ] && [ \"$4\" = \"-\" ]; then\n\
+                   FAKE_STDIN_FILE=\"{dir}/{prefix}$n/stdin\"\n\
+                   cat > \"$FAKE_STDIN_FILE\"\n\
+                 fi\n\
                  {script}\n",
                 dir = dir.display(),
                 prefix = CALL_FILE_PREFIX,
@@ -258,6 +266,21 @@ impl FakeTmux {
     /// The path of the fake, for a test that needs to name it.
     pub(crate) fn bin(&self) -> &str {
         &self.bin
+    }
+
+    /// Recorded stdin payloads for `source-file -` calls, in call order.
+    pub(crate) fn stdins(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for n in 0.. {
+            let claimed = self.dir.join(format!("{CALL_FILE_PREFIX}{n}"));
+            if !claimed.is_dir() {
+                break;
+            }
+            if let Ok(text) = std::fs::read_to_string(claimed.join("stdin")) {
+                out.push(text);
+            }
+        }
+        out
     }
 
     /// The dependency these tests inject: this binary, on a socket no server

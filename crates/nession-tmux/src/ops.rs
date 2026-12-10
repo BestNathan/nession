@@ -62,6 +62,11 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 
 use crate::process::TmuxCommand;
+use crate::script::{
+    encode_env_contract_script, encode_new_session_script, encode_set_environment_script,
+    redact_tmux_stderr, validate_env_entry, validate_env_key, validate_tmux_arg,
+    EnvTransportLimits, StreamTransportMode,
+};
 
 /// The settle delay between a literal text burst and its Enter in
 /// [`TmuxOps::send_literal_line`] (#4665).
@@ -644,6 +649,8 @@ pub struct TmuxOps {
     list_timeout: Duration,
     kill_timeout: Duration,
     create_timeout: Duration,
+    transport_limits: EnvTransportLimits,
+    transport_mode: StreamTransportMode,
 }
 
 /// Default budget for a quick tmux query (`list-sessions`, `display-message`).
@@ -1039,6 +1046,8 @@ impl TmuxOps {
             list_timeout: DEFAULT_LIST_TIMEOUT,
             kill_timeout: DEFAULT_KILL_TIMEOUT,
             create_timeout: DEFAULT_CREATE_TIMEOUT,
+            transport_limits: EnvTransportLimits::default(),
+            transport_mode: StreamTransportMode::Auto,
         }
     }
 
@@ -1048,6 +1057,23 @@ impl TmuxOps {
         self.kill_timeout = kill;
         self.create_timeout = create;
         self
+    }
+
+    /// Override environment stream/file transport payload limits (#5237).
+    pub fn with_transport_limits(mut self, limits: EnvTransportLimits) -> Self {
+        self.transport_limits = limits;
+        self
+    }
+
+    /// Override stream/file transport mode (#5237).
+    pub fn with_stream_transport_mode(mut self, mode: StreamTransportMode) -> Self {
+        self.transport_mode = mode;
+        self
+    }
+
+    /// Active environment transport payload limits.
+    pub fn transport_limits(&self) -> EnvTransportLimits {
+        self.transport_limits
     }
 
     /// Run one query with or without the stale-socket heal.
@@ -1077,6 +1103,38 @@ impl TmuxOps {
     /// different problems and a summary that dropped the difference is what made
     /// #980 unreadable even in the logs that had it.
     pub async fn set_environment(&self, session: &str, name: &str, value: &str) -> Result<()> {
+        validate_tmux_arg(session, "session name")?;
+        validate_env_entry(name, value, &self.transport_limits)?;
+
+        let approx_argv_bytes = session
+            .len()
+            .saturating_add(name.len())
+            .saturating_add(value.len());
+        if approx_argv_bytes > self.transport_limits.argv_env_threshold_bytes {
+            let script =
+                encode_set_environment_script(session, name, value, &self.transport_limits)?;
+            let (output, _transport) = tokio::time::timeout(
+                self.create_timeout,
+                self.command
+                    .source_file_script(&script, false, self.transport_mode),
+            )
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "tmux set-environment stream for {name} on session {session} timed out after {:?}",
+                    self.create_timeout
+                )
+            })??;
+            if output.status.success() {
+                return Ok(());
+            }
+            anyhow::bail!(
+                "tmux set-environment -t {session} {name} failed: {} ({})",
+                output.status,
+                redact_tmux_stderr(&String::from_utf8_lossy(&output.stderr))
+            );
+        }
+
         // `TmuxCommand::output` captures stderr: tmux's message is the only thing
         // that says *why* a mutation failed.
         let output = self
@@ -1092,7 +1150,7 @@ impl TmuxOps {
         anyhow::bail!(
             "tmux set-environment -t {session} {name} failed: {} ({})",
             output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
+            redact_tmux_stderr(&String::from_utf8_lossy(&output.stderr))
         )
     }
 
@@ -1841,34 +1899,66 @@ impl TmuxOps {
         request: &NewSession,
         contract: &NewSessionEnvContract,
     ) -> Result<NewSessionOutcome> {
-        let options = new_session_args(request);
+        if contract.env_remove.len() > self.transport_limits.max_env_remove_vars {
+            anyhow::bail!(
+                "environment removal mask count exceeds limit ({} > {})",
+                contract.env_remove.len(),
+                self.transport_limits.max_env_remove_vars
+            );
+        }
+        for key in &contract.env_remove {
+            validate_env_key(key)?;
+        }
+
         let launch_command = build_masked_launch_command(&request.command, &contract.env_remove);
-        // `-e` is a `new-session` flag, so it must come before the command:
-        // anything after the command belongs to that process.
-        let output = tokio::time::timeout(
-            self.create_timeout,
-            self.command.output_with(|cmd| {
-                cmd.args(&options).stderr(std::process::Stdio::piped());
-                for (key, value) in &request.env {
-                    cmd.arg("-e").arg(format!("{key}={value}"));
-                }
-                cmd.args(&launch_command);
-            }),
-        )
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!(
-                "tmux create-session timed out after {:?}",
-                self.create_timeout
+        // Validate and encode the complete `new-session` command before any
+        // mutation so invalid NULs, keys, or over-budget payloads fail closed
+        // without creating a Session (#5237).
+        let create_script =
+            encode_new_session_script(request, &launch_command, &self.transport_limits)?;
+
+        let use_stream = !request.env.is_empty()
+            || !contract.env_remove.is_empty()
+            || contract.require_prestart_env;
+
+        let output = if use_stream {
+            let (output, _transport) = tokio::time::timeout(
+                self.create_timeout,
+                self.command
+                    .source_file_script(&create_script, true, self.transport_mode),
             )
-        })??;
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "tmux create-session timed out after {:?}",
+                    self.create_timeout
+                )
+            })??;
+            output
+        } else {
+            let options = new_session_args(request);
+            tokio::time::timeout(
+                self.create_timeout,
+                self.command.output_with(|cmd| {
+                    cmd.args(&options).stderr(std::process::Stdio::piped());
+                    cmd.args(&launch_command);
+                }),
+            )
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!(
+                    "tmux create-session timed out after {:?}",
+                    self.create_timeout
+                )
+            })??
+        };
 
         if output.status.success() {
             self.apply_session_env_contract(request, contract).await?;
             return Ok(NewSessionOutcome { used_e: true });
         }
 
-        let stage1_err = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let stage1_err = redact_tmux_stderr(&String::from_utf8_lossy(&output.stderr));
         if contract.require_prestart_env {
             anyhow::bail!(
                 "Failed to create session {} with required pre-start environment (`new-session -e`): {} ({})",
@@ -1912,12 +2002,12 @@ impl TmuxOps {
             )
         })??;
         if !output2.status.success() {
-            let stage2_err = String::from_utf8_lossy(&output2.stderr);
+            let stage2_err = redact_tmux_stderr(&String::from_utf8_lossy(&output2.stderr));
             anyhow::bail!(
                 "Failed to create session {}: stage1 stderr: {}; stage2 stderr: {}",
                 request.name,
                 stage1_err,
-                stage2_err.trim()
+                stage2_err
             );
         }
 
@@ -1948,11 +2038,53 @@ impl TmuxOps {
     /// panes. Any failure on a key in `contract.env_remove` or
     /// `contract.required_session_env_keys` fails explicitly; non-required keys
     /// remain best-effort with a warning.
+    ///
+    /// Uses a bounded `source-file` batch for multi-key or oversized payloads
+    /// so 1,000+ variable profiles complete in one round-trip with no values in
+    /// argv (#5237). If the batch fails, falls back to per-key application so
+    /// exact required-vs-best-effort failure attribution is preserved.
     async fn apply_session_env_contract(
         &self,
         request: &NewSession,
         contract: &NewSessionEnvContract,
     ) -> Result<()> {
+        let total_ops = contract.env_remove.len().saturating_add(request.env.len());
+        if total_ops == 0 {
+            return Ok(());
+        }
+
+        let has_oversized = request.env.iter().any(|(k, v)| {
+            request
+                .name
+                .len()
+                .saturating_add(k.len())
+                .saturating_add(v.len())
+                > self.transport_limits.argv_env_threshold_bytes
+        });
+
+        // Batch via stream/file transport when multiple keys or oversized
+        // values are present, and only when the batch can preserve failure
+        // attribution (on any batch error we fall through to per-key replay).
+        if total_ops > 1 || has_oversized {
+            let batch_script = encode_env_contract_script(
+                &request.name,
+                &contract.env_remove,
+                &request.env,
+                &self.transport_limits,
+            )?;
+            let batch_res = tokio::time::timeout(
+                self.create_timeout,
+                self.command
+                    .source_file_script(&batch_script, false, self.transport_mode),
+            )
+            .await;
+            if let Ok(Ok((output, _))) = batch_res {
+                if output.status.success() {
+                    return Ok(());
+                }
+            }
+        }
+
         for key in &contract.env_remove {
             if let Err(e) = self.remove_environment(&request.name, key).await {
                 if contract.require_prestart_env {
