@@ -12,7 +12,7 @@ spec:
   destination:
     server: https://kubernetes.default.svc
     namespace: nession
-  syncPolicy:
-    automated:
-      prune: false
-      selfHeal: true
+  # #5169 owner-authorized phase-2 rehearsal: automated sync is paused so the
+  # Server-only snapshot apply is reconciled inside the trusted Identity
+  # sampling window instead of as soon as the apply commit lands. Restore the
+  # automated block when the rehearsal ends.
