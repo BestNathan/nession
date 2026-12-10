@@ -32,6 +32,19 @@ const positive = value => Number.isSafeInteger(value) && value > 0;
 const zero = value => value === undefined || value === 0;
 const sha256 = text => 'sha256:' + createHash('sha256').update(text).digest('hex');
 
+// The API server names a controller-created Pod from `jobName + '-'`, truncating
+// that base to 58 characters before appending a 5-character random suffix. A
+// 58-character Job name (n-crd-<32 hex><slot suffix>) therefore yields a 63-char
+// Pod name whose suffix follows the Job name directly, without the hyphen.
+// Model the exact rule instead of assuming the separator survives truncation.
+const GENERATED_NAME_MAX = 58;
+const GENERATED_SUFFIX = /^[bcdfghjklmnpqrstvwxz2456789]{5}$/;
+function generatedPodName(name, jobName) {
+  const base = (jobName + '-').slice(0, GENERATED_NAME_MAX);
+  return typeof name === 'string' && name.length === base.length + 5 &&
+    name.startsWith(base) && GENERATED_SUFFIX.test(name.slice(base.length));
+}
+
 function requireProof(condition, message) {
   if (!condition) throw new Error('Issue credential proof: ' + message);
 }
@@ -284,7 +297,7 @@ function successfulPod(input, context, jobName) {
   const owners = meta?.ownerReferences ?? [];
   requireProof(candidates.length === 1 && pod.apiVersion === 'v1' && pod.kind === 'Pod' &&
     UID.test(meta.uid ?? '') && meta.uid !== jobUid && !meta.deletionTimestamp &&
-    typeof meta.name === 'string' && meta.name.startsWith(jobName + '-') &&
+    generatedPodName(meta.name, jobName) &&
     matchFence(meta, context) && meta.labels?.[CONTROLLER_UID] === jobUid &&
     owners.length === 1 && owners[0].apiVersion === 'batch/v1' && owners[0].kind === 'Job' &&
     owners[0].name === jobName && owners[0].uid === jobUid && owners[0].controller === true &&
