@@ -92,12 +92,25 @@ export function isNativePromotionPr(pr){
 export function promotionE2ESelection(pr,repoRoot,baseSha,targetSha=pr?.head?.sha){
   const originallyPinnedMain=pr?.body?.match(/^- Planned main SHA: ([a-f0-9]{40})$/m)?.[1];
   const originallyPinnedLane=pr?.body?.match(/^- Planned lane SHA: ([a-f0-9]{40})$/m)?.[1];
+  // A merged promotion binds the same source batch to the protected merge
+  // commit. The target must be GitHub's recorded promotion merge: first
+  // parent the exact still-valid Main base, second parent the exact Staging
+  // source head pinned in the body. No other merged target is trusted.
+  const mergedTarget=targetSha!==pr?.head?.sha;
+  if(mergedTarget){
+    if(!SHA.test(targetSha??'')||pr?.merged_at==null||pr?.merge_commit_sha!==targetSha)
+      throw Error('untrusted or stale Staging promotion merge source');
+    const merged=git(repoRoot,'rev-list','--parents','-n','1',targetSha).split(/\s+/);
+    if(merged.length!==3||merged[0]!==targetSha||merged[1]!==baseSha||
+        merged[2]!==pr?.head?.sha)
+      throw Error('untrusted or stale Staging promotion merge source');
+  }
   if(!isNativePromotionPr(pr)||!SHA.test(baseSha??'')||
       // A PR webhook may carry the previous protected Main SHA while the
       // planner independently reads its live tip. Trust ancestry, never the
       // event timestamp: both must still be reachable verified Git objects.
       !ancestors(repoRoot,pr.base.sha,baseSha)||
-      targetSha!==pr.head.sha||git(repoRoot,'rev-parse','HEAD')!==targetSha||
+      git(repoRoot,'rev-parse','HEAD')!==targetSha||
       !ancestors(repoRoot,baseSha,targetSha)||baseSha===targetSha||
       !ancestors(repoRoot,originallyPinnedMain,baseSha)||
       !ancestors(repoRoot,originallyPinnedLane,targetSha))
@@ -115,8 +128,8 @@ export function promotionE2ESelection(pr,repoRoot,baseSha,targetSha=pr?.head?.sh
   if(ids.some(id=>!liveIds.has(id)))
     throw Error('promotion touched E2E ID absent from exact target');
   const identity={
-    type:'promotion',source_head_sha:targetSha,main_sha:baseSha,
-    lane_sha:targetSha,risk:'staging-to-main',
+    type:'promotion',source_head_sha:pr.head.sha,main_sha:baseSha,
+    lane_sha:pr.head.sha,risk:'staging-to-main',
     selection_digest:sha256({baseSha,targetSha,ids}),
   };
   return promotionE2EPlan({baseSha,targetSha,ids,convergence:identity});
@@ -658,6 +671,49 @@ export function selfTest(){
     assert.notEqual(promoter.plan_digest,sha256(promoter),
       '#3311 promotion provenance must not be hashed into the plan digest');
     assert.deepEqual(promotionE2ESelection(promotion,root,main),promoter);
+    // #5252: a merged promotion binds the same source batch to GitHub's
+    // recorded merge commit. The plan target is the merge; provenance stays
+    // the exact pinned Staging source head.
+    const promotionMerge=run('commit-tree',run('rev-parse',promoteSha+'^{tree}'),
+      '-p',main,'-p',promoteSha,'-m','merge promotion into main');
+    run('checkout','--detach',promotionMerge);
+    const mergedPromotion={...promotion,merged_at:'2026-12-10T16:26:11Z',
+      merge_commit_sha:promotionMerge};
+    const mergedPromoter=promotionE2ESelection(mergedPromotion,root,main,promotionMerge);
+    assert.equal(mergedPromoter.target_sha,promotionMerge);
+    assert.equal(mergedPromoter.mode,'selected');
+    assert.deepEqual(mergedPromoter.selected,promoter.selected);
+    assert.equal(mergedPromoter.plan_digest,planDigest(mergedPromoter));
+    assert.notEqual(mergedPromoter.plan_digest,promoter.plan_digest);
+    assert.equal(mergedPromoter.convergence.type,'promotion');
+    assert.equal(mergedPromoter.convergence.source_head_sha,promoteSha);
+    assert.equal(mergedPromoter.convergence.main_sha,main);
+    assert.equal(mergedPromoter.convergence.lane_sha,promoteSha);
+    assert.notEqual(mergedPromoter.convergence.selection_digest,
+      promoter.convergence.selection_digest);
+    // Only a two-parent merge of the exact base and exact source head is a
+    // promotion target. A child commit, wrong parent order, unrecorded merge
+    // or mismatched recorded merge SHA stays fail-closed.
+    const wrongOrder=run('commit-tree',run('rev-parse',promoteSha+'^{tree}'),
+      '-p',promoteSha,'-p',main,'-m','wrong parent order');
+    run('checkout','--detach',wrongOrder);
+    assert.throws(()=>promotionE2ESelection({...mergedPromotion,
+      merge_commit_sha:wrongOrder},root,main,wrongOrder),
+      /merge source/,'promotion merge parents must be exactly base then source head');
+    const childCommit=run('commit-tree',run('rev-parse',promoteSha+'^{tree}'),
+      '-p',promotionMerge,'-m','advance main after promotion');
+    run('checkout','--detach',childCommit);
+    assert.throws(()=>promotionE2ESelection({...mergedPromotion,
+      merge_commit_sha:childCommit},root,main,childCommit),
+      /merge source/,'a post-merge main child is not the promotion merge');
+    run('checkout','--detach',promotionMerge);
+    assert.throws(()=>promotionE2ESelection({...mergedPromotion,
+      merged_at:null},root,main,promotionMerge),
+      /merge source/,'an unrecorded merge cannot authorize promotion E2E');
+    assert.throws(()=>promotionE2ESelection({...mergedPromotion,
+      merge_commit_sha:promoteSha},root,main,promotionMerge),
+      /merge source/,'a mismatched recorded merge commit stays fail-closed');
+    run('checkout','--detach',promoteSha);
     // The real #3208 kept its bot-authored creation SHA while protected
     // Staging advanced. New PR head is permitted ONLY as a descendant of
     // that pinned lane, and receives a new exact-head plan and digest.
