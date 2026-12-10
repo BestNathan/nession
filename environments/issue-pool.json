@@ -3,7 +3,7 @@
   "slots": [
     {
       "environment_id": "staging-01",
-      "state": "allocated",
+      "state": "releasing",
       "owner_issue": 5175,
       "allocation_id": "30a6d370-9207-474b-ac6c-162aaba66119",
       "issue_epoch": null,
@@ -29,7 +29,8 @@
       "desired_request_id": "github:comment:7579001680",
       "applied_sources": [
         "7390fba9315d86ef810f3cedca477d766bf4970b"
-      ]
+      ],
+      "revocation_digest": "sha256:36aff958e4cf10d9860e49007680011da20c5b9192d92c73266a201f8c296bb1"
     },
     {
       "environment_id": "staging-02",
