@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "issue_e2e_run",
+  "target_sha": "167c69453b8cdbecd5e9256551ec417b7d0217ce",
+  "run_id": 48591676197,
+  "run_attempt": 1,
+  "plan_digest": "ab2e514ef5b2032f0d4aa241ff086952647879769986666b81035b9cbb6ca3fc",
+  "artifact_digest": "sha256:17fe1f37dd8bb10f938eae87e4edde7d54eaeb192c65da0244c9d102da012b48",
+  "results": [
+    {
+      "id": "mcp-oauth-authorize-csp",
+      "result": "Pass",
+      "discovered": 3,
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "flaky": 0,
+      "assertions": 44
+    }
+  ]
+}
