@@ -2889,7 +2889,7 @@ mod legacy_stage_two_tests {
             dir,
             &format!(
                 "case \"$1\" in\n\
-                 new-session)\n\
+                 new-session|start-server)\n\
                    if [ -f \"{s1}\" ]; then exit 0; else : > \"{s1}\"; exit 1; fi;;\n\
                  {failures}\
                  *) exit 0;;\n\
@@ -2986,7 +2986,7 @@ mod legacy_stage_two_tests {
             "and it says which create it was: {message}"
         );
         assert_eq!(
-            calls_of(&fake, "new-session").len(),
+            calls_of(&fake, "start-server").len() + calls_of(&fake, "new-session").len(),
             2,
             "the create really took the stage-2 path: {:#?}",
             fake.calls()
@@ -3150,11 +3150,32 @@ mod injected_tmux_tests {
             .expect("create");
 
         let calls = fake.calls();
-        let create = calls
+        let stdins = fake.stdins();
+        let create_stream = stdins
             .iter()
-            .find(|args| args.first().map(String::as_str) == Some("new-session"))
-            .expect("the create ran");
-        let argv = create.join("\n");
+            .find(|s| s.starts_with("new-session "))
+            .expect("the create ran via source-file stream");
+        // Extract each `-e '<KEY>=<VALUE>'` token into lines for the assertions
+        // below, while also proving no env payload leaked into process argv.
+        let argv = create_stream
+            .split(" -e ")
+            .skip(1)
+            .filter_map(|part| {
+                part.strip_prefix('\'')
+                    .and_then(|rest| rest.split('\'').next())
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for call in &calls {
+            let joined = call.join(" ");
+            assert!(
+                !joined.contains(&format!(
+                    "{}=",
+                    nession_claude_code::binding::BINDING_FILE_ENV
+                )),
+                "env values must not appear in tmux argv: {joined}"
+            );
+        }
 
         let id_var = nession_claude_code::binding::SESSION_ID_ENV;
         let file_var = nession_claude_code::binding::BINDING_FILE_ENV;
@@ -3327,8 +3348,10 @@ mod injected_tmux_tests {
         let fake = crate::test_support::FakeTmux::new(
             dir.path(),
             "case \"$1\" in \
+             source-file) echo 'batch refused by fake' >&2; exit 1;; \
              set-environment) case \"$*\" in *NESSION_RUNTIME_SESSION_INSTANCE_ID*) exit 0;; \
              *) echo 'unknown flag -e' >&2; exit 1;; esac;; \
+             start-server) echo 'no -e support' >&2; exit 1;; \
              *) case \"$*\" in *' -e '*) echo 'no -e support' >&2; exit 1;; \
              *) exit 0;; esac;; esac",
         );
@@ -3489,6 +3512,15 @@ mod create_recovery_tests {
                if [ -f \"$state/$name\" ]; then\n\
                  printf '%s||||1700000000|1|0|200|60|/tmp|bash\\n' \"$name\"\n\
                fi\n\
+               exit 0;;\n\
+             start-server)\n\
+               if [ -f \"$state/$name\" ]; then echo \"duplicate session: $name\" >&2; exit 1; fi\n\
+               if [ -n \"$FAKE_STDIN_FILE\" ] && [ -f \"$FAKE_STDIN_FILE\" ]; then\n\
+                 tok=$(sed -n \"s/.*'{token_var}=\\([^']*\\)'.*/\\1/p\" \"$FAKE_STDIN_FILE\" | head -n 1)\n\
+                 if [ -n \"$tok\" ]; then printf '%s' \"$tok\" > \"$state/$name.token\"; fi\n\
+               fi\n\
+               : > \"$state/$name\"\n\
+               {tail}\n\
                exit 0;;\n\
              new-session)\n\
                if [ -f \"$state/$name\" ]; then echo \"duplicate session: $name\" >&2; exit 1; fi\n\
@@ -3792,7 +3824,7 @@ mod create_recovery_tests {
             r#"mkdir -p "{state_dir}"
 case "$1" in
 list-sessions) if [ -f "{state}" ]; then printf '%s||||1700000000|1|0|200|60|/tmp|bash\n' "{name}"; fi; exit 0;;
-new-session) : > "{state}"; i=0; while [ -f "{hold}" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; exit 0;;
+new-session|start-server) : > "{state}"; i=0; while [ -f "{hold}" ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done; exit 0;;
 show-environment) echo "unknown variable: $4" >&2; exit 1;;
 kill-session) : > "{killed}"; exit 0;;
 *) exit 0;;
@@ -3845,6 +3877,7 @@ esac"#,
             r#"mkdir -p "{state_dir}"
 case "$1" in
 list-sessions) if [ -f "{state}" ]; then printf '%s||||1700000000|1|0|200|60|/tmp|bash\n' "{name}"; fi; exit 0;;
+start-server) echo "unknown flag -e" >&2; exit 1;;
 new-session)
   for arg in "$@"; do
     if [ "$arg" = "-e" ]; then echo "unknown flag -e" >&2; exit 1; fi
