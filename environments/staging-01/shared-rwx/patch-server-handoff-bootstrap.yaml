@@ -63,6 +63,12 @@ spec:
               value: "handoff-a"
             - name: NESSION_HANDOFF_TIMEOUT_SECS
               value: "300"
+            # The controller flags below need the pod UID without an env-name
+            # dependency; this neutral name is expanded by the hook shell.
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
           volumeMounts:
             - name: handoff-tls
               mountPath: /etc/nession/handoff-tls
@@ -71,10 +77,22 @@ spec:
             postStart:
               exec:
                 command:
-                  - /usr/local/bin/nession-server
-                  - --handoff-controller
-                  - --config
-                  - /etc/nession/config.toml
+                  - /bin/sh
+                  - -ec
+                  # The deployed controller reads its settings from the legacy
+                  # `NESSON_HANDOFF_*` env spelling, while this lane declares
+                  # the canonical `NESSION_HANDOFF_*` block above. Flags win
+                  # over the environment, so pass the same values explicitly
+                  # until the runtime consumes the canonical names.
+                  - >-
+                    exec /usr/local/bin/nession-server --handoff-controller
+                    --config /etc/nession/config.toml
+                    --ingress-ca /etc/nession/handoff-tls/ca.crt
+                    --ingress-server-name nession-server-agent-ingress-staging-01-isolated
+                    --front-door 127.0.0.1:443
+                    --pod-uid "$POD_UID"
+                    --revision handoff-a
+                    --timeout-secs 300
           readinessProbe:
             httpGet:
               path: /api/ready
@@ -86,4 +104,4 @@ spec:
       volumes:
         - name: handoff-tls
           secret:
-            secretName: nession-handoff-tls
+            secretName: nession-handoff-tls-staging-01-isolated

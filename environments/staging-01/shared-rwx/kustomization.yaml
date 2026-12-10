@@ -3,8 +3,6 @@ kind: Kustomization
 
 namespace: nession
 nameSuffix: -staging-01-isolated
-configurations:
-- name-references.yaml
 labels:
 - includeTemplates: true
   pairs:
