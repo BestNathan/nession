@@ -129,6 +129,15 @@ export const HISTORICAL_QUALITY_PR_SOURCES = Object.freeze([
     policySha:'799fe91e16d938e766e31353eb0133ac3cc6e149',
     digest:'f71203813c30f7d9012e3f941dfd8b81c15d0debb17be0b928ac661e89a45c51',
   }),
+  // #5197 accepted PR-stage source. GitHub clears a merged PR's Actions
+  // mapping; run 48294824135 is the accepted intermediate head on merged
+  // PR #5199's protected two-parent merge lineage.
+  Object.freeze({
+    repo:'BestNathan/nession', target:'main', prNumber:5199, runId:48294824135, attempt:1,
+    head:'473e2e3c7e59f6af6653984c15d2935229b89967', base:'e39a30f5d6a5452110d7321d4beb03249e5b445f',
+    policySha:'2c0373ca4eab473fc5efe086930693f5a9641558',
+    digest:'8c63ccc4ebb47e3b025633c6c5b965a2ebfa7b9566b9ee2cea52a33e6e9f4b29',
+  }),
 ]);
 
 function binding(spec) {
