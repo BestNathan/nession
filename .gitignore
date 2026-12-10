@@ -5,9 +5,6 @@
 # `cargo test` runs a test binary with the crate directory as cwd, so a test
 # that writes "target/..." lands in a crate-local build directory.
 crates/*/target/
-# Transient worktree target seed and its explicit --replace backup.
-/.target-seed.*
-/.target-seed-backup.*
 **/*.rs.bk
 Cargo.lock.bak
 

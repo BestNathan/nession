@@ -2,18 +2,50 @@
 // #2926: deterministic, fail-closed gate for two-hour convergence merge proposals.
 // The model is never allowed to issue or certify this verdict.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {execFileSync} from 'node:child_process';
 import {parsePreMergeIssueNumbers,parseClosingIssueNumbers,validateRequirementBody,isAcceptanceIssue}
   from './requirement-acceptance.mjs';
 import {isNativeConvergencePr,isNativePromotionPr,verifiedConvergenceBatch,convergenceApproval,
   convergenceBatchDigest}
   from './staging-convergence-pr.mjs';
+import {integrationTree}
+  from './staging-convergence-composition.mjs';
 import {collectPromotionIdentity,evaluateCollectedPromotionIdentity,revalidatePromotionIdentity,
   promotionIdentityTestEvidence,PROMOTION_ENVIRONMENT}
   from './deployment-promotion-identity.mjs';
 
 const SHA=/^[0-9a-f]{40}$/;
 const REPO='BestNathan/nession';
+const OWNER='BestNathan';
+// Immutable numeric account id: a login can be renamed, an account id cannot.
+const OWNER_ID=26139217;
+// #4140 one-time migration (owner decision 2026-12-10): exactly one historical
+// manual checked-head sync needs promotion provenance reconstructed. This is a
+// pinned record, not a reusable manual-sync exception: only this merge can use
+// the historical proof, and every pinned fact is re-verified against immutable
+// Git/API facts before anything is granted. The record is the owner approval;
+// a future manual sync requires its own explicit decision and record.
+export const HISTORICAL_MANUAL_SYNC_MIGRATION=Object.freeze({
+  merge_sha:'8de934732c5297b5a6275ce9e4166036b6a2ad0a',
+  source_pr:5224,
+  integration_head:'34334a14869483bdcc5a63f1dfab9fb63eb2c4a2',
+  lane_sha:'855534d19e68a49b1880085f8bb7e15c7440f8aa',
+  main_sha:'d2a346474c35aff852f5217d30ed0f9c436e2178',
+  composed_tree:'a947754b658fac202ca2649ef2f4f266f27c3b42',
+  e2e_run_id:48473033819,
+  e2e_run_attempt:4,
+  e2e_plan_digest:
+    'cb3ebe49105cfd45903be15d59660dc5d67355df717d5acdf8cf2f32c81950ef',
+});
+export function pinnedHistoricalMigration({pr,mergeSha}){
+  const migration=HISTORICAL_MANUAL_SYNC_MIGRATION;
+  return migration&&Number.isSafeInteger(pr?.number)&&
+    pr.number===migration.source_pr&&pr?.head?.sha===migration.integration_head&&
+    mergeSha===migration.merge_sha?migration:null;
+}
 const REQUIRED=[
   '.github/workflows/ci-quality.yml',
   '.github/workflows/acceptance-case-smoke.yml',
@@ -23,11 +55,14 @@ const DEPLOY='.github/workflows/deploy-staging-ghcr.yml';
 const fail=reason=>({ready:false,reason});
 const okay=details=>({ready:true,reason:'QUALIFIED',...details});
 
-// GitHub may empty workflow run.pull_requests after a native sync PR merges.
-// Only a separately Git-verified historic native source may use immutable
+// GitHub may empty workflow run.pull_requests after a convergence sync PR
+// merges. Only a separately Git-verified historic source may use immutable
 // source SHA/branch/repository and creation-to-merge-time identity instead.
-function historicalNativeRunAssociation(run,pr,expectedHead){
-  if(!pr||!isNativeConvergencePr(pr)||!pr.merged_at||
+// `nativeRequired` keeps the native marker requirement for every caller that
+// has not independently certified a historical manual checked-head sync
+// (#4140); the certifier below is the only non-native caller.
+function historicalRunAssociation(run,pr,expectedHead,{nativeRequired=true}={}){
+  if(!pr||(nativeRequired&&!isNativeConvergencePr(pr))||!pr.merged_at||
      pr.head?.sha!==expectedHead||pr.head?.repo?.full_name!==REPO||
      pr.base?.ref!=='staging'||pr.base?.repo?.full_name!==REPO||
      !Array.isArray(run.pull_requests)||run.pull_requests.length!==0||
@@ -44,7 +79,7 @@ function historicalNativeRunAssociation(run,pr,expectedHead){
 // later main promotion. A merged PR never inherits a status from its newer
 // branch tip, and skipped/missing/failed source jobs cannot authorize release.
 export function requiredSourceRuns(prNumber,expectedHead,workflowRuns=[],
-  historicalNativePr=null){
+  historicalPr=null,{nativeRequired=true,verifyFailedRun=null}={}){
   if(!Number.isSafeInteger(prNumber)||prNumber<=0||!SHA.test(expectedHead)||
       !Array.isArray(workflowRuns)||workflowRuns.length>100)
     return fail('INVALID_RUN_INVENTORY');
@@ -55,11 +90,19 @@ export function requiredSourceRuns(prNumber,expectedHead,workflowRuns=[],
       run.head_repository?.full_name===REPO&&
       (Array.isArray(run.pull_requests)&&
         run.pull_requests.some(p=>p.number===prNumber)||
-        historicalNativePr?.number===prNumber&&
-        historicalNativeRunAssociation(run,historicalNativePr,expectedHead)));
+        historicalPr?.number===prNumber&&
+        historicalRunAssociation(run,historicalPr,expectedHead,{nativeRequired})));
     const newest=matches.sort((a,b)=>(b.run_number??0)-(a.run_number??0)||
       (b.run_attempt??0)-(a.run_attempt??0)||(b.id??0)-(a.id??0))[0];
-    if(!newest||newest.status!=='completed'||newest.conclusion!=='success'||
+    // #4140 owner decision (2026-12-10, recorded on #5177): the ONLY way a
+    // non-success newest run can still satisfy its obligation is an explicit
+    // caller-supplied proof for that exact run. The historical manual-sync
+    // certifier is the only caller that supplies one, and it accepts only an
+    // exact-head selected-E2E run whose artifact shows zero failures/skips.
+    const proven=!!newest&&newest.conclusion!=='success'&&
+      typeof verifyFailedRun==='function'&&verifyFailedRun({path,run:newest})===true;
+    if(!newest||newest.status!=='completed'||
+       (newest.conclusion!=='success'&&!proven)||
        !Number.isSafeInteger(newest.id)||newest.id<=0||
        !Number.isSafeInteger(newest.run_attempt)||newest.run_attempt<=0)
       return fail('MISSING_EXACT_HEAD_PR_CHECK:'+path);
@@ -115,7 +158,8 @@ export function evaluatePull({pr,action,plan,baseSha,workflowRuns=[],nativeAuto=
 }
 
 export function evaluatePromotion({firstParentCommits=[],associations=[],issues=[],
-  authenticatedNative=[],deployRuns=[],laneSha,branch='staging',
+  authenticatedNative=[],authenticatedHistoricalMigrations=[],deployRuns=[],laneSha,
+  branch='staging',
   deployment_workflows=['deploy-staging-ghcr.yml'],identityCollected=null}) {
   if(!SHA.test(laneSha)||!Array.isArray(firstParentCommits)||
       firstParentCommits.length===0)
@@ -141,7 +185,15 @@ export function evaluatePromotion({firstParentCommits=[],associations=[],issues=
      authenticatedNative.some(x=>!SHA.test(x)||!commitSet.has(x))||
      new Set(authenticatedNative).size!==authenticatedNative.length)
     return fail('INVALID_NATIVE_PROMOTION_PROOF');
-  const native=new Set(authenticatedNative),referenced=new Set();
+  // #4140: the pinned one-time manual-sync migration is authenticated by the
+  // separately Git/composition/run/artifact-verified certifier, never by PR text.
+  if(!Array.isArray(authenticatedHistoricalMigrations)||
+     authenticatedHistoricalMigrations.some(x=>!SHA.test(x)||!commitSet.has(x))||
+     new Set(authenticatedHistoricalMigrations).size!==
+       authenticatedHistoricalMigrations.length)
+    return fail('INVALID_HISTORICAL_MIGRATION_PROOF');
+  const native=new Set(authenticatedNative),
+    historical=new Set(authenticatedHistoricalMigrations),referenced=new Set();
   for(let n=0;n<firstParentCommits.length;n++){
     const item=firstParentCommits[n],pairs=associations[n];
     if(!SHA.test(item)||!Array.isArray(pairs))return fail('INVALID_PR_PROVENANCE');
@@ -164,13 +216,24 @@ export function evaluatePromotion({firstParentCommits=[],associations=[],issues=
         return fail('NATIVE_STAGING_SYNC_HAS_CLOSING_ISSUE_ASSOCIATION:'+item);
       continue;
     }
+    // The pinned historical migration may be admitted only when the certifier
+    // proved the exact composition and source/artifact bindings from immutable
+    // facts. It cannot close an Issue (same rule as a native sync); without
+    // that proof the ordinary Issue-reference obligation below applies unchanged.
+    if(historical.has(item)){
+      if(parseClosingIssueNumbers(pr.body,'BestNathan','nession').length||
+         parseClosingIssueNumbers(pr.title,'BestNathan','nession').length)
+        return fail('HISTORICAL_MIGRATION_HAS_CLOSING_ISSUE_ASSOCIATION:'+item);
+      continue;
+    }
     // Ordinary feature/legacy sync Issues still require their exact source
     // acceptance. No source PR may inherit a newer unrelated Issue result.
     const numbers=parsePreMergeIssueNumbers(pr.body, 'BestNathan','nession',pr.title);
     if(numbers.length===0)return fail('UNASSOCIATED_STAGING_CHANGE:'+item);
     for(const number of numbers)referenced.add(number);
   }
-  if(referenced.size===0&&native.size===0)return fail('NO_ACCEPTANCE_ISSUES');
+  if(referenced.size===0&&native.size===0&&historical.size===0)
+    return fail('NO_ACCEPTANCE_ISSUES');
   for(const n of referenced){
     const issue=issues.find(x=>x.number===n);
     if(!issue||!isAcceptanceIssue(issue)||issue.state_reason==='not_planned')
@@ -194,7 +257,8 @@ export function evaluatePromotion({firstParentCommits=[],associations=[],issues=
      identity.evidence.environment_id!==PROMOTION_ENVIRONMENT)
     return fail('DEPLOYMENT_IDENTITY_MISMATCH:IDENTITY_TARGET_DRIFT');
   return okay({issueNumbers:[...referenced].sort((a,b)=>a-b),
-    nativeMergeShas:[...native].sort(),identity:identity.evidence});
+    nativeMergeShas:[...native].sort(),
+    historicalMigrationShas:[...historical].sort(),identity:identity.evidence});
 }
 
 function read(route){
@@ -290,6 +354,227 @@ export function certifyNativeMerge({pr,mergeSha,repoRoot=process.cwd(),
   }
   return okay({integrationHead:batch.integration_head,
     sourceBatchDigest:convergenceBatchDigest(batch)});
+}
+
+// #4140: a historical manual checked-head sync
+// predates the native convergence marker (e.g. the emergency #5224 sync merged
+// while the controller conflict path was being repaired). The controller
+// explicitly refuses to adopt manual sync PRs, so promotion may authenticate
+// one ONLY from immutable Git and GitHub facts, never from its own text:
+//   - the owner (not a bot) merged the PR and it closes no Issue (a sync is
+//     never an acceptance shortcut);
+//   - the merge commit's second parent is the checked integration head and
+//     its tree is exactly that head's tree (the checked head is what merged);
+//   - the integration head's parents are [staging base, main commit] and that
+//     main commit is an ancestor of the current trusted Main;
+//   - the shared composition owner regenerates exactly that head tree from
+//     the same lane/main pair (no marker, branch name or PR text is trusted);
+//   - every required exact-head Quality/Case/E2E source run succeeded, except
+//     that the exact-head selected-E2E run may satisfy its obligation through
+//     the owner-approved zero-failure flaky proof below (a head predating a
+//     harness fix can never produce a clean replay).
+// A failure here grants nothing: the ordinary Issue-reference obligation in
+// evaluatePromotion still applies unchanged.
+function isTrustedMainAncestor(repoRoot,sha){
+  try{
+    execFileSync('git',['merge-base','--is-ancestor',sha,'refs/remotes/origin/main'],
+      {cwd:repoRoot,stdio:'ignore'});
+    return true;
+  }catch{return false;}
+}
+function gitParents(repoRoot,sha){
+  return execFileSync('git',['rev-list','--parents','-n','1',sha],{
+    cwd:repoRoot,encoding:'utf8',maxBuffer:4_000_000,stdio:['ignore','pipe','pipe'],
+  }).trim().split(/\s+/);
+}
+function gitTree(repoRoot,rev){
+  return execFileSync('git',['rev-parse',rev+'^{tree}'],{
+    cwd:repoRoot,encoding:'utf8',maxBuffer:1_000_000,stdio:['ignore','pipe','pipe'],
+  }).trim();
+}
+// The actual owner actor, not any `User` account: both the source PR author
+// and the merger must be the repository owner account itself (login and
+// immutable numeric id), never a same-login lookalike or any other User.
+function isOwnerActor(actor){
+  return actor?.login===OWNER&&actor?.type==='User'&&actor?.id===OWNER_ID;
+}
+export function historicalManualSyncGitProof({pr,mergeSha,repoRoot=process.cwd(),
+  branch='staging',migration}){
+  if(!migration||!SHA.test(migration.merge_sha??'')||
+     !SHA.test(migration.integration_head??'')||
+     !SHA.test(migration.lane_sha??'')||!SHA.test(migration.main_sha??'')||
+     !SHA.test(migration.composed_tree??''))
+    return fail('INVALID_HISTORICAL_MIGRATION');
+  if(!pr||pr.number!==migration.source_pr||mergeSha!==migration.merge_sha||
+     pr.head?.sha!==migration.integration_head)
+    return fail('HISTORICAL_MANUAL_SYNC_MIGRATION_MISMATCH');
+  if(isNativeConvergencePr(pr)||!pr.merged_at||pr.merge_commit_sha!==mergeSha||
+     pr.base?.ref!==branch||pr.base?.repo?.full_name!==REPO||
+     pr.head?.repo?.full_name!==REPO||!isOwnerActor(pr.user)||
+     !isOwnerActor(pr.merged_by)||
+     parseClosingIssueNumbers(pr.body,'BestNathan','nession').length||
+     parseClosingIssueNumbers(pr.title,'BestNathan','nession').length)
+    return fail('INVALID_HISTORICAL_MANUAL_SYNC');
+  let parents,headParents;
+  try{
+    parents=gitParents(repoRoot,mergeSha);
+    headParents=gitParents(repoRoot,pr.head.sha);
+  }catch{
+    return fail('HISTORICAL_MANUAL_SYNC_GIT_UNAVAILABLE');
+  }
+  if(parents.length!==3||parents[0]!==mergeSha||parents[2]!==pr.head.sha)
+    return fail('HISTORICAL_MANUAL_SYNC_MERGE_PARENTS_MISMATCH');
+  const lane=parents[1];
+  if(headParents.length!==3||headParents[0]!==pr.head.sha||
+     headParents[1]!==lane||!SHA.test(headParents[2]))
+    return fail('HISTORICAL_MANUAL_SYNC_INTEGRATION_PARENTS_MISMATCH');
+  const main=headParents[2];
+  if(lane!==migration.lane_sha||main!==migration.main_sha)
+    return fail('HISTORICAL_MANUAL_SYNC_MIGRATION_MISMATCH');
+  if(!isTrustedMainAncestor(repoRoot,main))
+    return fail('HISTORICAL_MANUAL_SYNC_MAIN_NOT_TRUSTED');
+  let mergeTree,headTree;
+  try{
+    mergeTree=gitTree(repoRoot,mergeSha);
+    headTree=gitTree(repoRoot,pr.head.sha);
+  }catch{
+    return fail('HISTORICAL_MANUAL_SYNC_GIT_UNAVAILABLE');
+  }
+  if(!SHA.test(mergeTree)||!SHA.test(headTree)||mergeTree!==headTree)
+    return fail('HISTORICAL_MANUAL_SYNC_CONTENT_MISMATCH');
+  if(headTree!==migration.composed_tree)
+    return fail('HISTORICAL_MANUAL_SYNC_MIGRATION_MISMATCH');
+  let composed;
+  try{
+    composed=integrationTree(repoRoot,lane,main);
+  }catch(error){
+    return fail('HISTORICAL_MANUAL_SYNC_COMPOSITION_UNAVAILABLE:'+
+      String(error?.message??error).slice(0,160));
+  }
+  if(!composed?.tree||composed.tree!==migration.composed_tree)
+    return fail('HISTORICAL_MANUAL_SYNC_COMPOSITION_MISMATCH');
+  return okay({integrationHead:pr.head.sha,composedTree:headTree,
+    laneSha:lane,mainSha:main});
+}
+export const HISTORICAL_E2E_PROOF_STEP=
+  'Enforce authenticated selected-E2E execution result';
+// Owner decision 2026-12-10 (recorded on #5177): the one historical checked
+// head in the pinned migration predates a test-harness fix, so its
+// selected-E2E replay is deterministically pass-on-retry flaky on every attempt
+// (it cold-compiles oauth_browser_harness inside a 30s beforeAll, fixed later
+// by 2936f1190). For the pinned migration ONLY, such a run satisfies the E2E
+// obligation when its immutable artifact proves the plan ran to completion with
+// zero failed and zero skipped tests for every selected ID AND the run failed
+// only that flaky-projection enforcer. A real failure or skip, a different
+// plan/head/PR, a replaced attempt, or any other failed step never qualifies.
+export function zeroFailureSelectedE2E({run,plan,results,head,prNumber}){
+  if(!run||run.path?.split('@')[0]!=='.github/workflows/e2e-tests.yml'||
+     run.event!=='pull_request'||run.head_sha!==head||
+     run.status!=='completed'||run.conclusion!=='failure')return false;
+  if(!plan||plan.schema_version!==1||plan.kind!=='issue_e2e_selection'||
+     plan.mode!=='selected'||plan.target_sha!==head||plan.pr_number!==prNumber||
+     typeof plan.plan_digest!=='string'||
+     !/^[0-9a-f]{64}$/.test(plan.plan_digest)||
+     !Array.isArray(plan.selected)||plan.selected.length===0)return false;
+  const ids=plan.selected.map(item=>item?.id);
+  if(ids.some(id=>typeof id!=='string'||id.length===0)||
+     new Set(ids).size!==ids.length)return false;
+  // The artifact metadata must itself name the exact run/attempt/head/plan it
+  // was produced for; a stale or replaced artifact never qualifies.
+  if(!results||results.status!=='Unproven'||
+     results.run_id!==run.id||results.run_attempt!==run.run_attempt||
+     results.target_sha!==head||results.plan_digest!==plan.plan_digest||
+     !Array.isArray(results.results)||results.results.length!==ids.length)
+    return false;
+  const selected=new Set(ids),seen=new Set();
+  let flaky=0;
+  for(const item of results.results){
+    // Exactly one result per selected ID: a duplicate would otherwise hide a
+    // selected ID that never ran.
+    if(!item||!selected.has(item.id)||seen.has(item.id)||
+       item.result!=='Pending'||
+       !Number.isSafeInteger(item.discovered)||item.discovered<=0||
+       !Number.isSafeInteger(item.passed)||item.passed<0||
+       !Number.isSafeInteger(item.flaky)||item.flaky<0||
+       item.failed!==0||item.skipped!==0||
+       item.passed+item.flaky!==item.discovered)return false;
+    seen.add(item.id);
+    flaky+=item.flaky;
+  }
+  return seen.size===selected.size&&flaky>0;
+}
+export function historicalE2EFlakyRun({runPath,run},pr,{migration=null}={}){
+  if(runPath!=='.github/workflows/e2e-tests.yml'||!run||
+     !Number.isSafeInteger(run.id)||run.id<=0||
+     !Number.isSafeInteger(run.run_attempt)||run.run_attempt<=0||
+     run.event!=='pull_request'||run.head_sha!==pr?.head?.sha||
+     (migration&&(run.id!==migration.e2e_run_id||
+       run.run_attempt!==migration.e2e_run_attempt)))return false;
+  const token=process.env.READ_GITHUB_TOKEN;
+  if(!token)return false;
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nession-historical-e2e-'));
+  let plan,results,failedSteps,failedJobs;
+  try{
+    // The artifact must exist for this run. GitHub serves run-level artifacts
+    // from the current attempt; the artifact's own run/attempt metadata and the
+    // post-download re-read below bind it to the exact pinned attempt.
+    const artifacts=read('actions/runs/'+run.id+'/artifacts?per_page=100').artifacts;
+    if(!Array.isArray(artifacts)||!artifacts.some(artifact=>
+      artifact.name==='issue-e2e-verification'&&artifact.expired===false))
+      return false;
+    execFileSync('gh',['run','download',String(run.id),'--repo',REPO,
+      '--name','issue-e2e-verification','--dir',dir],{
+      env:{...process.env,GH_TOKEN:token},
+      encoding:'utf8',stdio:['ignore','pipe','pipe'],maxBuffer:8_000_000});
+    plan=JSON.parse(fs.readFileSync(path.join(dir,'plan.json'),'utf8'));
+    results=JSON.parse(fs.readFileSync(path.join(dir,'results.json'),'utf8'));
+    // gh downloads the latest attempt; re-read the run to prove the attempt
+    // (and head) did not change between the listing and the download.
+    const current=read('actions/runs/'+run.id);
+    if(current?.id!==run.id||current?.run_attempt!==run.run_attempt||
+       current?.head_sha!==run.head_sha||current?.status!=='completed'||
+       current?.conclusion!=='failure')return false;
+    if(migration&&plan?.plan_digest!==migration.e2e_plan_digest)return false;
+    // Every job of the exact attempt, with complete accounting: a truncated
+    // page must not hide a second failure.
+    const jobPage=read('actions/runs/'+run.id+'/attempts/'+run.run_attempt+
+      '/jobs?per_page=100');
+    const jobs=jobPage?.jobs;
+    if(!Number.isSafeInteger(jobPage?.total_count)||!Array.isArray(jobs)||
+       jobPage.total_count!==jobs.length)return false;
+    const allowed=new Set(['success','failure','skipped']);
+    if(jobs.some(job=>!allowed.has(job?.conclusion)))return false;
+    failedJobs=jobs.filter(job=>job?.conclusion==='failure');
+    failedSteps=jobs.flatMap(job=>(Array.isArray(job.steps)?job.steps:[])
+      .filter(step=>step.conclusion==='failure').map(step=>step.name));
+  }catch{return false;}
+  finally{fs.rmSync(dir,{recursive:true,force:true});}
+  return zeroFailureSelectedE2E({run,plan,results,head:pr.head.sha,
+    prNumber:pr.number}) && failedJobs.length===1 &&
+    failedSteps.length===1 && failedSteps[0]===HISTORICAL_E2E_PROOF_STEP;
+}
+export function certifyHistoricalManualSyncMigration({pr,mergeSha,migration,
+  repoRoot=process.cwd(),branch='staging',sourceRuns=[],verifyFailedRun=null}){
+  const gitProof=historicalManualSyncGitProof({pr,mergeSha,repoRoot,branch,
+    migration});
+  if(!gitProof.ready)return gitProof;
+  const source=requiredSourceRuns(pr.number,pr.head.sha,sourceRuns,pr,
+    {nativeRequired:false,verifyFailedRun});
+  if(!source.ready)return fail('HISTORICAL_MANUAL_SYNC_'+source.reason);
+  return okay({integrationHead:gitProof.integrationHead,
+    composedTree:gitProof.composedTree,laneSha:gitProof.laneSha,
+    mainSha:gitProof.mainSha});
+}
+// Production entry point: only the single pinned migration may use the
+// historical proof, and its E2E obligation is bound to the pinned run/attempt
+// artifact. There is no general reusable manual-sync path.
+export function certifyHistoricalManualSync({pr,mergeSha,repoRoot=process.cwd(),
+  branch='staging',sourceRuns=[]}){
+  const migration=pinnedHistoricalMigration({pr,mergeSha});
+  if(!migration)return fail('NOT_PINNED_HISTORICAL_SYNC_MIGRATION');
+  return certifyHistoricalManualSyncMigration({pr,mergeSha,migration,repoRoot,
+    branch,sourceRuns,verifyFailedRun:({path,run})=>
+      historicalE2EFlakyRun({runPath:path,run},pr,{migration})});
 }
 
 // Optional owner-triggered Full evidence remains independently authenticated
@@ -505,16 +790,41 @@ export function qualify({action,prNumber,mainSha,laneSha,branch,
     }
   }
   const issues=[...numberSet].map(n=>read('issues/'+n));
-  const authenticatedNative=[];
+  const authenticatedNative=[],authenticatedHistoricalMigrations=[];
   for(let i=0;i<commits.length;i++){
     const matches=associations[i].filter(pr=>pr.merge_commit_sha===commits[i]&&
       pr.merged_at&&pr.base?.ref===branch&&pr.base?.repo?.full_name===REPO);
-    if(matches.length!==1||!isNativeConvergencePr(matches[0]))continue;
-    const nativePr=matches[0];
-    const runs=getRuns('head_sha='+nativePr.head.sha+'&event=pull_request');
+    if(matches.length!==1)continue;
+    const sourcePr=matches[0];
+    if(!isNativeConvergencePr(sourcePr)){
+      // #4140: only the single pinned migration may use the historical proof.
+      // The commit-pulls association omits merged_by, so re-read the full PR
+      // (the authoritative actor/merge payload) before certifying anything.
+      // When the proof fails, the ordinary Issue-reference obligation applies
+      // unchanged; absence of this proof never grants anything.
+      const migration=pinnedHistoricalMigration({pr:sourcePr,
+        mergeSha:commits[i]});
+      if(migration){
+        let fullPr=null;
+        try{fullPr=read('pulls/'+sourcePr.number);}catch{}
+        const runs=fullPr?
+          getRuns('head_sha='+fullPr.head.sha+'&event=pull_request'):[];
+        const proof=fullPr?certifyHistoricalManualSync({pr:fullPr,
+          mergeSha:commits[i],branch,sourceRuns:runs}):fail('FULL_PR_UNAVAILABLE');
+        if(proof.ready)
+          authenticatedHistoricalMigrations.push(commits[i]);
+        else
+          console.error('staging convergence historical migration diagnostic: '+
+            JSON.stringify({source_pr:sourcePr.number,
+              source_head:sourcePr.head?.sha??null,merge_sha:commits[i],
+              reason:proof.reason}));
+      }
+      continue;
+    }
+    const runs=getRuns('head_sha='+sourcePr.head.sha+'&event=pull_request');
     // The original immutable Git source, exact-head Quality/Case/E2E and
     // merge-commit parents are independently checked here, regardless of Full.
-    const proof=certifyNativeMerge({pr:nativePr,mergeSha:commits[i],
+    const proof=certifyNativeMerge({pr:sourcePr,mergeSha:commits[i],
       branch,sourceRuns:runs});
     if(!proof.ready)return proof;
     authenticatedNative.push(commits[i]);
@@ -524,7 +834,8 @@ export function qualify({action,prNumber,mainSha,laneSha,branch,
     laneSha,environmentId:branch,readFn:read,gitFn:git});
   if(identityCollected.ready===false)return identityCollected;
   return evaluatePromotion({firstParentCommits:commits,associations,issues,
-    authenticatedNative,deployRuns,laneSha,branch,deployment_workflows,identityCollected});
+    authenticatedNative,authenticatedHistoricalMigrations,deployRuns,laneSha,
+    branch,deployment_workflows,identityCollected});
 }
 
 function selfTest(){
@@ -723,6 +1034,28 @@ function selfTest(){
   assert.equal(proven.ready,true,'authenticated native source needs no fake Issue');
   assert.deepEqual(proven.issueNumbers,[]);
   assert.deepEqual(proven.nativeMergeShas,[a]);
+  // #4140: the pinned historical migration can satisfy provenance only when
+  // it is separately certified; its PR text is never trusted.
+  const manual={...forged,merged_by:{login:OWNER,type:'User'},
+    body:'Staging Convergence sync proposal resolving a generated conflict'};
+  assert.equal(evaluatePromotion({firstParentCommits:[a],
+    associations:[[manual]],issues:[],deployRuns:[deployed],laneSha:b}).reason,
+    'UNASSOCIATED_STAGING_CHANGE:'+a,
+    'manual sync text alone is not provenance');
+  const manualProven=evaluatePromotion({firstParentCommits:[a],
+    associations:[[manual]],issues:[],authenticatedHistoricalMigrations:[a],
+    deployRuns:[deployed],laneSha:b,identityCollected:identity});
+  assert.equal(manualProven.ready,true,
+    'certified historical migration needs no fake Issue');
+  assert.deepEqual(manualProven.historicalMigrationShas,[a]);
+  assert.deepEqual(manualProven.issueNumbers,[]);
+  assert.equal(evaluatePromotion({firstParentCommits:[a],
+    associations:[[manual]],issues:[],authenticatedHistoricalMigrations:[b],
+    deployRuns:[deployed],laneSha:b}).reason,'INVALID_HISTORICAL_MIGRATION_PROOF');
+  assert.equal(evaluatePromotion({firstParentCommits:[a],
+    associations:[[{...manual,body:manual.body+'\nCloses #123'}]],issues:[],
+    authenticatedHistoricalMigrations:[a],deployRuns:[deployed],laneSha:b}).reason,
+    'HISTORICAL_MIGRATION_HAS_CLOSING_ISSUE_ASSOCIATION:'+a);
   assert.equal(proven.identity.source_sha,b);
   assert.deepEqual(proven.identity.roles,['agent','server','ui','mcp']);
   // GHCR success is not deployment proof. A fully accepted native source with
@@ -897,6 +1230,258 @@ function selfTest(){
   assert.equal(requiredSourceRuns(3176,syncHead,
     orphanRuns.map(r=>({...r,conclusion:'failure'})),nativePrFixture).ready,false,
     'optional Full evidence never waives historical native source PR checks');
+
+  // #4140 real-Git fixture: only an owner-merged manual sync whose checked
+  // head is byte-identical to the trusted composition is certified, and an
+  // orphaned historical run association requires that certification.
+  {
+    const repo=fs.mkdtempSync(path.join(os.tmpdir(),'nession-manual-sync-'));
+    const run=(...args)=>execFileSync('git',['-C',repo,...args],{
+      encoding:'utf8',maxBuffer:4_000_000,stdio:['ignore','pipe','pipe'],
+    }).trim();
+    const commit=message=>{
+      run('add','-A');
+      run('-c','user.name=fixture','-c','user.email=fixture@example.invalid',
+        'commit','-q','-m',message);
+      return run('rev-parse','HEAD');
+    };
+    const generate=()=>execFileSync(process.execPath,[path.join(
+      repo,'scripts/test-runtime-inventory.mjs')],{
+      cwd:repo,encoding:'utf8',stdio:['ignore','pipe','pipe'],
+      env:{PATH:process.env.PATH||'/usr/local/bin:/usr/bin:/bin',HOME:repo,TMPDIR:repo}});
+    try{
+      run('init','-q','-b','main');
+      run('config','user.name','fixture');
+      run('config','user.email','fixture@example.invalid');
+      fs.mkdirSync(path.join(repo,'scripts'));
+      fs.mkdirSync(path.join(repo,'inputs'));
+      fs.writeFileSync(path.join(repo,'scripts/test-runtime-inventory.mjs'),[
+        "import fs from 'node:fs';",
+        "import path from 'node:path';",
+        "import {fileURLToPath} from 'node:url';",
+        "const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');",
+        "const entries=fs.readdirSync(path.join(root,'inputs')).sort().map(n=>'inputs/'+n);",
+        "const body={schema_version:1,generated_by:'scripts/test-runtime-inventory.mjs',issue:4597,",
+        "summary:{crates:0,entries:entries.length,references:0,unresolved:0},",
+        "crates:[],entries,references:[]};",
+        "fs.mkdirSync(path.join(root,'docs/engineering'),{recursive:true});",
+        "fs.writeFileSync(path.join(root,'docs/engineering/test-runtime-inventory.json'),",
+        "  JSON.stringify(body,null,2)+'\\n');",
+        '',
+      ].join('\n'));
+      fs.writeFileSync(path.join(repo,'inputs/base.txt'),'base\n');
+      generate();
+      commit('base');
+      run('checkout','-qb','lane');
+      fs.writeFileSync(path.join(repo,'inputs/lane.txt'),'lane\n');
+      generate();
+      const lane=commit('lane');
+      run('checkout','-q','main');
+      fs.writeFileSync(path.join(repo,'inputs/main.txt'),'main\n');
+      generate();
+      const main=commit('main');
+      run('update-ref','refs/remotes/origin/main',main);
+      // Both parents regenerate a different catalog, so this exercises the
+      // generated-inventory conflict resolution, not a clean merge.
+      const composed=integrationTree(repo,lane,main);
+      assert.equal(composed.resolved_generated_inventory,true,
+        'fixture exercises the generated-catalog conflict resolution');
+      const head=run('-c','user.name=fixture','-c','user.email=fixture@example.invalid',
+        'commit-tree',composed.tree,'-p',lane,'-p',main,'-m','manual integration head');
+      const merge=run('-c','user.name=fixture','-c','user.email=fixture@example.invalid',
+        'commit-tree',run('rev-parse',head+'^{tree}'),'-p',lane,'-p',head,
+        '-m','merge manual head');
+      const manualPr={number:5224,state:'closed',
+        created_at:'2026-12-10T04:20:00Z',merged_at:'2026-12-10T04:57:15Z',
+        merge_commit_sha:merge,user:{login:OWNER,id:OWNER_ID,type:'User'},
+        merged_by:{login:OWNER,id:OWNER_ID,type:'User'},
+        base:{ref:'staging',repo:{full_name:REPO}},
+        head:{ref:'chore/staging-sync-main-aaaaaaaaaaaa',sha:head,
+          repo:{full_name:REPO}},
+        body:'Staging sync proposal resolving the generated catalog conflict.',
+        title:'chore(release): integrate main into staging'};
+      const fixtureDigest='f'.repeat(64);
+      const fixtureMigration={merge_sha:merge,source_pr:5224,
+        integration_head:head,lane_sha:lane,main_sha:main,
+        composed_tree:composed.tree,e2e_run_id:902,e2e_run_attempt:1,
+        e2e_plan_digest:fixtureDigest};
+      const sourceRuns=REQUIRED.map((p,n)=>({id:900+n,path:p,head_sha:head,
+        event:'pull_request',status:'completed',conclusion:'success',
+        run_number:n+1,run_attempt:1,pull_requests:[],
+        head_branch:manualPr.head.ref,created_at:'2026-12-10T04:25:00Z',
+        repository:{full_name:REPO},head_repository:{full_name:REPO}}));
+      assert.equal(certifyHistoricalManualSyncMigration({pr:manualPr,
+        mergeSha:merge,migration:fixtureMigration,repoRoot:repo,sourceRuns})
+        .ready,true,'exact composed owner-merged migration is certified');
+      assert.equal(certifyHistoricalManualSync({pr:manualPr,mergeSha:merge,
+        repoRoot:repo,sourceRuns}).reason,'NOT_PINNED_HISTORICAL_SYNC_MIGRATION',
+        'the production entry point only accepts the pinned #5224 migration');
+      assert.equal(requiredSourceRuns(5224,head,sourceRuns,manualPr).ready,false,
+        'orphaned run association without certification cannot authorize');
+      assert.equal(requiredSourceRuns(5224,head,sourceRuns,manualPr,
+        {nativeRequired:false}).ready,true,
+        'the certifier alone may relax the historical marker requirement');
+      assert.equal(requiredSourceRuns(5224,head,sourceRuns.map((r,i)=>i===2?
+        {...r,head_branch:'another-branch'}:r),manualPr,
+        {nativeRequired:false}).reason,
+        'MISSING_EXACT_HEAD_PR_CHECK:'+REQUIRED[2],
+        'a run from another branch cannot associate with the source PR');
+      assert.equal(requiredSourceRuns(5224,head,sourceRuns.map((r,i)=>i===2?
+        {...r,created_at:'2026-12-10T05:10:00Z'}:r),manualPr,
+        {nativeRequired:false}).reason,
+        'MISSING_EXACT_HEAD_PR_CHECK:'+REQUIRED[2],
+        'a run created after the merge cannot associate with the source PR');
+      assert.equal(certifyHistoricalManualSyncMigration({pr:{...manualPr,
+        user:{login:'someone-else',type:'User'}},mergeSha:merge,
+        migration:fixtureMigration,repoRoot:repo,sourceRuns}).reason,
+        'INVALID_HISTORICAL_MANUAL_SYNC',
+        'a non-owner author cannot use the pinned migration');
+      assert.equal(certifyHistoricalManualSyncMigration({pr:{...manualPr,
+        merged_by:{login:'someone-else',type:'User'}},mergeSha:merge,
+        migration:fixtureMigration,repoRoot:repo,sourceRuns}).reason,
+        'INVALID_HISTORICAL_MANUAL_SYNC',
+        'a non-owner merger cannot use the pinned migration');
+      assert.equal(certifyHistoricalManualSyncMigration({pr:{...manualPr,
+        merged_by:{login:'nession-publisher[bot]',type:'Bot'}},mergeSha:merge,
+        migration:fixtureMigration,repoRoot:repo,sourceRuns}).reason,
+        'INVALID_HISTORICAL_MANUAL_SYNC',
+        'a bot merge cannot mint a historical manual sync');
+      assert.equal(certifyHistoricalManualSyncMigration({pr:{...manualPr,
+        merged_by:{login:OWNER,type:'User',id:1}},mergeSha:merge,
+        migration:fixtureMigration,repoRoot:repo,sourceRuns}).reason,
+        'INVALID_HISTORICAL_MANUAL_SYNC',
+        'a same-login lookalike with the wrong immutable id cannot merge');
+      assert.equal(certifyHistoricalManualSyncMigration({pr:{...manualPr,
+        merged_by:undefined},mergeSha:merge,
+        migration:fixtureMigration,repoRoot:repo,sourceRuns}).reason,
+        'INVALID_HISTORICAL_MANUAL_SYNC',
+        'the commit-pulls association without merged_by can never certify');
+      assert.equal(certifyHistoricalManualSyncMigration({pr:{...manualPr,
+        body:manualPr.body+'\nCloses #123'},mergeSha:merge,
+        migration:fixtureMigration,repoRoot:repo,sourceRuns}).reason,
+        'INVALID_HISTORICAL_MANUAL_SYNC','a sync cannot close an Issue');
+      assert.equal(certifyHistoricalManualSyncMigration({pr:manualPr,mergeSha:merge,
+        migration:fixtureMigration,repoRoot:repo,
+        sourceRuns:sourceRuns.map((r,i)=>i===2?{...r,conclusion:'failure'}:r)})
+        .reason,'HISTORICAL_MANUAL_SYNC_MISSING_EXACT_HEAD_PR_CHECK:'+REQUIRED[2],
+        'exact-head E2E must be green');
+      // #4140 owner decision (2026-12-10, recorded on #5177): only the pinned
+      // exact-head zero-failure flaky E2E artifact satisfies the historical
+      // E2E obligation, and only through the explicit proof callback.
+      const e2eRun={...sourceRuns[2],conclusion:'failure'};
+      const e2ePlan={schema_version:1,kind:'issue_e2e_selection',mode:'selected',
+        target_sha:head,pr_number:5224,plan_digest:fixtureDigest,
+        selected:[{id:'mcp-oauth-authorize-csp'}]};
+      const e2eResults={status:'Unproven',run_id:e2eRun.id,run_attempt:1,
+        target_sha:head,plan_digest:fixtureDigest,
+        results:[{id:'mcp-oauth-authorize-csp',result:'Pending',discovered:3,
+          passed:2,failed:0,skipped:0,flaky:1,assertions:44}]};
+      assert.equal(zeroFailureSelectedE2E({run:e2eRun,plan:e2ePlan,
+        results:e2eResults,head,prNumber:5224}),true,
+        'zero-failure pass-on-retry flake satisfies the historical E2E proof');
+      assert.equal(zeroFailureSelectedE2E({run:e2eRun,plan:e2ePlan,
+        results:{...e2eResults,status:'Fail'},head,prNumber:5224}),false,
+        'a Fail projection never qualifies');
+      assert.equal(zeroFailureSelectedE2E({run:e2eRun,plan:e2ePlan,
+        results:{...e2eResults,results:[{...e2eResults.results[0],
+          result:'Fail'}]},head,prNumber:5224}),false,
+        'a per-ID Fail result never qualifies');
+      assert.equal(zeroFailureSelectedE2E({run:e2eRun,plan:e2ePlan,
+        results:{...e2eResults,results:[{...e2eResults.results[0],
+          failed:1,flaky:0,passed:2}]},head,prNumber:5224}),false,
+        'a real E2E failure never qualifies');
+      assert.equal(zeroFailureSelectedE2E({run:e2eRun,plan:e2ePlan,
+        results:{...e2eResults,results:[{...e2eResults.results[0],
+          skipped:1,discovered:3,passed:2,flaky:0}]},head,prNumber:5224}),false,
+        'an E2E skip never qualifies');
+      assert.equal(zeroFailureSelectedE2E({run:e2eRun,plan:e2ePlan,
+        results:{...e2eResults,results:[{...e2eResults.results[0],
+          flaky:0,passed:3}]},head,prNumber:5224}),false,
+        'a clean pass belongs to the ordinary success path, not this proof');
+      assert.equal(zeroFailureSelectedE2E({run:e2eRun,
+        plan:{...e2ePlan,target_sha:lane},results:e2eResults,head,prNumber:5224}),
+        false,'the plan must target the checked head');
+      assert.equal(zeroFailureSelectedE2E({run:e2eRun,plan:e2ePlan,
+        results:e2eResults,head,prNumber:5232}),false,
+        'the plan must belong to the source PR');
+      assert.equal(zeroFailureSelectedE2E({run:e2eRun,plan:e2ePlan,
+        results:{...e2eResults,run_attempt:2},head,prNumber:5224}),false,
+        'the artifact must name the exact attempt it was produced for');
+      assert.equal(zeroFailureSelectedE2E({run:e2eRun,plan:e2ePlan,
+        results:{...e2eResults,plan_digest:'e'.repeat(64)},head,prNumber:5224}),
+        false,'the artifact must name the exact plan digest it was produced for');
+      assert.equal(zeroFailureSelectedE2E({run:e2eRun,plan:e2ePlan,
+        results:{...e2eResults,target_sha:lane},head,prNumber:5224}),false,
+        'the artifact must name the checked head');
+      assert.equal(zeroFailureSelectedE2E({run:e2eRun,
+        plan:{...e2ePlan,selected:[{id:'mcp-oauth-authorize-csp'},
+          {id:'mcp-oauth-authorize-csp-2'}]},
+        results:{...e2eResults,results:[e2eResults.results[0],
+          e2eResults.results[0]]},head,prNumber:5224}),false,
+        'a duplicate result cannot hide a selected ID that never ran');
+      assert.equal(historicalE2EFlakyRun({runPath:'.github/workflows/e2e-tests.yml',
+        run:{...e2eRun,id:999}},manualPr,{migration:fixtureMigration}),false,
+        'a run outside the pinned migration cannot supply the E2E proof');
+      assert.equal(historicalE2EFlakyRun({runPath:'.github/workflows/e2e-tests.yml',
+        run:{...e2eRun,run_attempt:2}},manualPr,{migration:fixtureMigration}),false,
+        'a later attempt cannot inherit the pinned attempt evidence');
+      const flakyRuns=sourceRuns.map((r,i)=>i===2?e2eRun:r);
+      assert.equal(certifyHistoricalManualSyncMigration({pr:manualPr,
+        mergeSha:merge,migration:fixtureMigration,repoRoot:repo,
+        sourceRuns:flakyRuns,
+        verifyFailedRun:({path,run:failed})=>path===REQUIRED[2]&&
+          failed.id===e2eRun.id}).ready,true,
+        'the explicit zero-failure proof admits the flaky exact-head E2E run');
+      assert.equal(certifyHistoricalManualSyncMigration({pr:manualPr,
+        mergeSha:merge,migration:fixtureMigration,repoRoot:repo,
+        sourceRuns:flakyRuns}).reason,
+        'HISTORICAL_MANUAL_SYNC_MISSING_EXACT_HEAD_PR_CHECK:'+REQUIRED[2],
+        'without the explicit proof a failed E2E never certifies');
+      assert.equal(certifyHistoricalManualSyncMigration({pr:manualPr,
+        mergeSha:merge,migration:fixtureMigration,repoRoot:repo,
+        sourceRuns:flakyRuns,
+        verifyFailedRun:({path})=>path!==REQUIRED[2]}).reason,
+        'HISTORICAL_MANUAL_SYNC_MISSING_EXACT_HEAD_PR_CHECK:'+REQUIRED[2],
+        'a proof for another path cannot admit the E2E failure');
+      const otherTree=run('rev-parse',lane+'^{tree}');
+      const otherHead=run('-c','user.name=fixture','-c','user.email=fixture@example.invalid',
+        'commit-tree',otherTree,'-p',lane,'-p',main,'-m','wrong head');
+      const otherMerge=run('-c','user.name=fixture','-c','user.email=fixture@example.invalid',
+        'commit-tree',otherTree,'-p',lane,'-p',otherHead,'-m','merge wrong head');
+      assert.equal(historicalManualSyncGitProof({pr:{...manualPr,
+        merge_commit_sha:otherMerge},mergeSha:otherMerge,repoRoot:repo,
+        migration:fixtureMigration}).reason,
+        'HISTORICAL_MANUAL_SYNC_MIGRATION_MISMATCH',
+        'a merge outside the pinned record cannot authorize');
+      const otherMigration={...fixtureMigration,merge_sha:otherMerge,
+        integration_head:head,composed_tree:otherTree};
+      assert.equal(historicalManualSyncGitProof({pr:{...manualPr,
+        merge_commit_sha:otherMerge},mergeSha:otherMerge,repoRoot:repo,
+        migration:otherMigration}).reason,
+        'HISTORICAL_MANUAL_SYNC_MERGE_PARENTS_MISMATCH',
+        'a merge of another head cannot authorize');
+      const divergentMigration={...fixtureMigration,merge_sha:otherMerge,
+        integration_head:otherHead,composed_tree:otherTree};
+      assert.equal(historicalManualSyncGitProof({pr:{...manualPr,
+        head:{...manualPr.head,sha:otherHead},merge_commit_sha:otherMerge},
+        mergeSha:otherMerge,repoRoot:repo,migration:divergentMigration}).reason,
+        'HISTORICAL_MANUAL_SYNC_COMPOSITION_MISMATCH',
+        'a divergent checked head can never authorize promotion');
+      assert.equal(historicalManualSyncGitProof({pr:manualPr,mergeSha:merge,
+        repoRoot:repo,migration:{...fixtureMigration,
+          lane_sha:'d'.repeat(40)}}).reason,
+        'HISTORICAL_MANUAL_SYNC_MIGRATION_MISMATCH',
+        'the integration parents must equal the pinned lane/main');
+      run('update-ref','refs/remotes/origin/main',lane);
+      assert.equal(historicalManualSyncGitProof({pr:manualPr,mergeSha:merge,
+        repoRoot:repo,migration:fixtureMigration}).reason,
+        'HISTORICAL_MANUAL_SYNC_MAIN_NOT_TRUSTED',
+        'the integration main parent must remain trusted-Main ancestry');
+      run('update-ref','refs/remotes/origin/main',main);
+    } finally {
+      fs.rmSync(repo,{recursive:true,force:true});
+    }
+  }
   console.log('staging convergence readiness self-test: PASS');
 }
 if(process.argv[1]?.endsWith('/staging-convergence-readiness.mjs')){
