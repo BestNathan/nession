@@ -48,6 +48,10 @@ on:
       execute_gates:
         type: boolean
         required: true
+    outputs:
+      maintenance:
+        description: The exact candidate qualified the protected maintenance surface
+        value: ${{ jobs.inspect.outputs.maintenance }}
 
 permissions:
   contents: read
@@ -60,6 +64,7 @@ jobs:
       matrix: ${{ steps.exercise.outputs.matrix }}
       has_gates: ${{ steps.exercise.outputs.has_gates }}
       digest: ${{ steps.exercise.outputs.digest }}
+      maintenance: ${{ steps.classify.outputs.maintenance }}
     steps:
       - name: Validate immutable revisions
         env:
@@ -135,6 +140,19 @@ jobs:
             test -s "$RUNNER_TEMP/quality-preflight-with-registry.json"
             mv "$RUNNER_TEMP/quality-preflight-with-registry.json" "$RUNNER_TEMP/quality-preflight.json"
           fi
+      - name: Classify the protected maintenance surface
+        id: classify
+        if: github.event_name == 'pull_request_target'
+        env:
+          BASELINE: ${{ inputs.baseline || github.sha }}
+          CANDIDATE: ${{ inputs.candidate }}
+        run: |
+          set -euo pipefail
+          test "$BASELINE" = "$GITHUB_SHA"
+          result="$RUNNER_TEMP/quality-policy-classification.json"
+          node control/scripts/ci/quality-policy-eligibility.mjs classify objects \
+            "$BASELINE" "$CANDIDATE" > "$result"
+          echo "maintenance=$(jq -r '.maintenance == true' "$result")" >> "$GITHUB_OUTPUT"
       - name: Validate workflow expressions with protected contract fixtures
         env:
           CANDIDATE: ${{ inputs.candidate }}
