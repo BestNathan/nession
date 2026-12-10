@@ -1321,6 +1321,16 @@ function selfTest(){
       assert.equal(requiredSourceRuns(5224,head,sourceRuns,manualPr,
         {nativeRequired:false}).ready,true,
         'the certifier alone may relax the historical marker requirement');
+      assert.equal(requiredSourceRuns(5224,head,sourceRuns.map((r,i)=>i===2?
+        {...r,head_branch:'another-branch'}:r),manualPr,
+        {nativeRequired:false}).reason,
+        'MISSING_EXACT_HEAD_PR_CHECK:'+REQUIRED[2],
+        'a run from another branch cannot associate with the source PR');
+      assert.equal(requiredSourceRuns(5224,head,sourceRuns.map((r,i)=>i===2?
+        {...r,created_at:'2026-12-10T05:10:00Z'}:r),manualPr,
+        {nativeRequired:false}).reason,
+        'MISSING_EXACT_HEAD_PR_CHECK:'+REQUIRED[2],
+        'a run created after the merge cannot associate with the source PR');
       assert.equal(certifyHistoricalManualSyncMigration({pr:{...manualPr,
         user:{login:'someone-else',type:'User'}},mergeSha:merge,
         migration:fixtureMigration,repoRoot:repo,sourceRuns}).reason,
