@@ -234,7 +234,7 @@ test('serialized release pairs native Jobs across GitOps revisions before persis
     const container = template.spec.containers[0];
     input.pods.push({
       apiVersion: 'v1', kind: 'Pod',
-      metadata: { name: job.metadata.name + '-test', namespace, uid: pod_uid,
+      metadata: { name: (job.metadata.name + '-').slice(0, 58) + 'vwlsx', namespace, uid: pod_uid,
         annotations: template.metadata.annotations, labels,
         ownerReferences: [{ apiVersion: 'batch/v1', kind: 'Job', name: job.metadata.name, uid: job_uid, controller: true }] },
       spec: { ...template.spec, nodeName: 'test-node' },
