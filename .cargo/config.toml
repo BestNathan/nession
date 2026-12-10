@@ -2,10 +2,19 @@
 #
 # Local Cargo invocations use the repository wrapper so `cargo check/test/clippy`
 # and `just ...` follow the same cache path. The wrapper is deliberately
-# optional: if sccache is missing it execs rustc directly.
+# optional: if the pinned sccache is not installed or cannot run, it execs rustc
+# directly. `just build-cache-setup` installs the pinned release.
+#
+# NSESSION_BUILD_CACHE_WORKSPACE_ROOT is resolved by Cargo relative to this
+# config file, so the wrapper gets the canonical checkout even when rustc's own
+# cwd is a registry crate or an out-of-tree build directory. force=true prevents
+# an inherited value from pointing the cache at another checkout.
 #
 # GitHub Actions sets RUSTC_WRAPPER="" at workflow scope. Cargo documents an
 # empty RUSTC_WRAPPER as an explicit reset, so CI keeps using its existing
 # rust-cache / target-cache path and never starts the local sccache wrapper.
 [build]
 rustc-wrapper = "scripts/rustc-wrapper.sh"
+
+[env]
+NSESSION_BUILD_CACHE_WORKSPACE_ROOT = { value = ".", relative = true, force = true }

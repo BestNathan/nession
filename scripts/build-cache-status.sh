@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # Show Nession's local Rust build-cache state without modifying it.
+#
+# Read-only: this command never starts, restarts or zeroes the private daemon,
+# never touches the global sccache daemon, and never resets counters. A missing
+# daemon is reported as missing; zero counters are not presented as history.
 set -euo pipefail
 
-script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
+script_dir=$( cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P )
 # shellcheck source=lib/seed-worktree.sh
 . "$script_dir/lib/seed-worktree.sh"
+# shellcheck source=lib/local-build-cache.sh
+. "$script_dir/lib/local-build-cache.sh"
 seed_target="$script_dir/seed-worktree-target.sh"
 
 root=$(git rev-parse --show-toplevel 2>/dev/null) || {
@@ -93,15 +99,110 @@ else
   echo "resolved seed source: unavailable (scripts/seed-worktree-target.sh is missing)"
 fi
 
-if command -v sccache >/dev/null 2>&1; then
-  echo "sccache: $(command -v sccache)"
-  echo "note: cross-worktree sccache reuse requires sccache >= 0.20 with SCCACHE_BASEDIRS; the seed base is the default warm path (see #4469)"
-  sccache --show-stats || {
-    echo "build-cache-status: sccache stats unavailable" >&2
-    echo "  Fix: run 'sccache --start-server' or build once with cargo" >&2
-    exit 1
-  }
+echo
+echo "local compiler cache (pinned sccache $NSESSION_BUILD_CACHE_VERSION)"
+wrapper_cfg=$(sed -n 's/^rustc-wrapper *= *"\(.*\)"/\1/p' "$root/.cargo/config.toml" 2>/dev/null || true)
+if [ -n "$wrapper_cfg" ] && [ -x "$root/$wrapper_cfg" ]; then
+  echo "wrapper: .cargo/config.toml selects $wrapper_cfg (executable)"
+elif [ -n "$wrapper_cfg" ]; then
+  echo "wrapper: .cargo/config.toml selects $wrapper_cfg (MISSING or not executable)"
 else
-  echo "sccache: not installed (Cargo transparently falls back to rustc)"
-  echo "  Optional: install sccache to enable compiler-result caching"
+  echo "wrapper: .cargo/config.toml does not select a rustc-wrapper"
+fi
+if [ -n "${RUSTC_WRAPPER:-}" ]; then
+  echo "RUSTC_WRAPPER: set in this shell ($RUSTC_WRAPPER) — it overrides the repository wrapper"
+else
+  echo "RUSTC_WRAPPER: not set in this shell (the repository config decides)"
+fi
+if [ "${CI:-}" = "true" ] || [ "${GITHUB_ACTIONS:-}" = "true" ]; then
+  echo "CI: set — the wrapper deliberately execs rustc directly here"
+fi
+
+base_root=''
+if base_root=$( ns_cache_base ); then
+  common=''
+  common=$( ns_cache_common_dir "$root" 2>/dev/null || true )
+  scope=$( NSESSION_BUILD_CACHE_SCOPE_READONLY=1 ns_cache_scope "$root" "$common" 2>/dev/null || true )
+  store=''
+  if [ -n "$scope" ]; then store=$( ns_cache_store "$base_root" "$scope" ); fi
+  socket_dir=$( ns_cache_socket_dir 2>/dev/null || true )
+  socket=''
+  if [ -n "$socket_dir" ] && [ -n "$scope" ]; then socket=$( ns_cache_socket "$socket_dir" "$scope" ); fi
+  tool=$( ns_cache_tool "$base_root" 2>/dev/null || true )
+  config=''
+  if [ -n "$store" ]; then config=$( ns_cache_config "$store" ); fi
+
+  echo "cache home: $base_root"
+  echo "scope: ${scope:-unavailable} (repository common dir identity)"
+  echo "store: ${store:-unavailable}"
+  echo "config: ${config:-unavailable} (disk backend only)"
+  echo "budget: $( ns_cache_size 2>/dev/null || echo invalid ) (NSESSION_BUILD_CACHE_SIZE overrides)"
+  if [ -n "${CARGO_TARGET_DIR:-}" ]; then
+    echo "basedirs: per compile — workspace root + CARGO_TARGET_DIR ($CARGO_TARGET_DIR)"
+  else
+    echo "basedirs: per compile — canonical workspace root only (no global parent)"
+  fi
+  echo "verbatim env deps: CARGO_MANIFEST_DIR, CARGO_MANIFEST_PATH (path-sensitive crates stay per-checkout)"
+  echo "incremental policy: $( ns_cache_incremental_policy 2>/dev/null || echo invalid ) (1 = share non-incremental units; cache = experimental)"
+  if [ -n "${CARGO_INCREMENTAL:-}" ]; then
+    echo "CARGO_INCREMENTAL: $CARGO_INCREMENTAL in this shell (Cargo's own incremental setting)"
+  fi
+
+  if [ -n "$tool" ] && [ -x "$tool" ]; then
+    echo "pinned tool: $tool"
+    echo "pinned version: $("$tool" --version 2>/dev/null | head -1 || echo unavailable)"
+    provenance="$(dirname "$tool")/$NSESSION_BUILD_CACHE_PROVENANCE_NAME"
+    if [ -f "$provenance" ]; then
+      echo "provenance: $provenance"
+      while IFS= read -r line; do
+        case "$line" in
+          sha256=*|asset_url=*|installed_at=*|platform=*) echo "  $line" ;;
+        esac
+      done < "$provenance"
+    else
+      echo "provenance: MISSING — run: just build-cache-setup"
+    fi
+  else
+    echo "pinned tool: not installed at $tool"
+    echo "  Fix: just build-cache-setup   (then the next local build starts the private daemon lazily)"
+  fi
+
+  if [ -n "$store" ] && [ -d "$store" ]; then
+    store_kb=$( du -sk "$store" 2>/dev/null | awk '{print $1}' )
+    if [ -n "$store_kb" ]; then
+      echo "store bytes: $( awk -v k="$store_kb" 'BEGIN { printf "%.1f MiB", k/1024 }' )"
+    fi
+  fi
+  free_kb=$( df -Pk "$root" 2>/dev/null | awk 'NR==2 {print $4}' )
+  if [ -n "$free_kb" ]; then
+    echo "volume free: $( awk -v k="$free_kb" 'BEGIN { printf "%.1f GiB", k/1048576 }' )"
+  fi
+
+  if [ -n "$tool" ] && [ -x "$tool" ]; then
+    if [ -n "$socket" ] && [ -S "$socket" ]; then
+      echo "daemon socket: $socket (present)"
+      echo "sccache stats (current process counters; not historical):"
+      stats_env=( SCCACHE_SERVER_UDS="$socket" SCCACHE_DIR="$store/artifacts" SCCACHE_CACHE_SIZE="$( ns_cache_size 2>/dev/null || echo 10G )" )
+      [ -n "$config" ] && stats_env+=( SCCACHE_CONF="$config" )
+      if env "${stats_env[@]}" "$tool" --show-stats 2>/dev/null | sed 's/^/  /'; then
+        :
+      else
+        echo "  unavailable (the socket may be stale; the next compile starts a fresh daemon)"
+      fi
+    else
+      echo "daemon: not running (no private socket at ${socket:-<unavailable>})"
+      echo "  The on-disk store is retained; the next local compile starts the daemon lazily."
+      echo "  Counters are not shown because a zero here would not be historical evidence."
+    fi
+  else
+    echo "daemon: not running (the pinned tool is not installed; no private socket at ${socket:-<unavailable>})"
+  fi
+else
+  echo "cache home: unavailable (NSESSION_BUILD_CACHE_HOME must be an absolute path)"
+fi
+
+if command -v sccache >/dev/null 2>&1; then
+  echo "PATH sccache: $(command -v sccache) ($(sccache --version 2>/dev/null | head -1 || echo unknown)) — NOT used by the repository wrapper"
+else
+  echo "PATH sccache: not installed — the repository wrapper uses the pinned tool only"
 fi
