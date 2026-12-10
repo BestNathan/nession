@@ -1,0 +1,36 @@
+# Strategic-merge patch for the isolated staging-01 Agent pod (#5169).
+#
+# Not applied by this repository PR. Compose it with the Server patch on an
+# owner-authorized lane allocation, with the Secret and the Service host
+# replaced by the pinned revision pair's values. The Agent pod is replaced by
+# the lane writer's three-role apply anyway; this patch only makes the new
+# Agent reach the ingress.
+#
+# The Agent must dial the dedicated ingress Service, not the readiness-gated
+# Server Service: the ingress accepts the Agent connection while the candidate
+# runtime is unready and forwards it to the serving writer. The certificate
+# presented through that path is the Server's (the ingress is TLS-transparent),
+# has the ingress Service host as a SAN, and is issued by the handoff CA the
+# Secret carries.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: nession-agent
+spec:
+  template:
+    spec:
+      containers:
+        - name: nession-agent
+          env:
+            - name: AGENT_SERVER_URL
+              value: "wss://nession-server-agent-ingress-staging-01-isolated:18081"
+            - name: AGENT_SERVER_CA
+              value: /etc/nession/handoff-tls/ca.crt
+          volumeMounts:
+            - name: handoff-tls
+              mountPath: /etc/nession/handoff-tls
+              readOnly: true
+      volumes:
+        - name: handoff-tls
+          secret:
+            secretName: "<handoff-tls-secret>"

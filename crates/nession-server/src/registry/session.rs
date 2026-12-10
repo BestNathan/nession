@@ -253,29 +253,24 @@ impl SessionRegistry {
         lock.lock_owned().await
     }
 
-    pub async fn load_from_db(&self) {
-        match self.db.list_all_sessions().await {
-            Ok(rows) => {
-                let mut sessions = self.sessions.write().await;
-                for row in rows {
-                    let info = session_info_from_row(row);
-                    tracing::info!(
-                        "Loaded session {} (agent: {}, status: {:?})",
-                        info.session_id,
-                        info.agent_id,
-                        info.status
-                    );
-                    sessions.insert(info.session_id.clone(), info);
-                }
-                tracing::info!(
-                    "Loaded {} sessions from database (recovering)",
-                    sessions.len()
-                );
-            }
-            Err(e) => {
-                tracing::error!("Failed to load sessions from database: {:#}", e);
-            }
+    pub async fn load_from_db(&self) -> anyhow::Result<()> {
+        let rows = self.db.list_all_sessions().await?;
+        let mut sessions = self.sessions.write().await;
+        for row in rows {
+            let info = session_info_from_row(row);
+            tracing::info!(
+                "Loaded session {} (agent: {}, status: {:?})",
+                info.session_id,
+                info.agent_id,
+                info.status
+            );
+            sessions.insert(info.session_id.clone(), info);
         }
+        tracing::info!(
+            "Loaded {} sessions from database (recovering)",
+            sessions.len()
+        );
+        Ok(())
     }
 
     /// The live Session→Project membership map for a Web projection (#3082).
@@ -2100,7 +2095,7 @@ mod tests {
         replace(&reg, "a1", vec![make_session("a1", "live")]).await;
 
         let reloaded = SessionRegistry::new(db);
-        reloaded.load_from_db().await;
+        reloaded.load_from_db().await.unwrap();
 
         assert_eq!(sorted_ids(&reloaded).await, vec!["a1:live"]);
     }
@@ -2151,7 +2146,7 @@ mod tests {
 
         // A Server restart must not lose or regress the newer report.
         let reloaded = SessionRegistry::new(Arc::clone(&reg.db));
-        reloaded.load_from_db().await;
+        reloaded.load_from_db().await.unwrap();
         let persisted = reloaded
             .get("a1:new")
             .await
@@ -2232,7 +2227,7 @@ mod tests {
         assert_eq!(row.window_count, 7);
 
         let reloaded = SessionRegistry::new(Arc::clone(&reg.db));
-        reloaded.load_from_db().await;
+        reloaded.load_from_db().await.unwrap();
         let persisted = reloaded
             .get("a1:new")
             .await
@@ -2266,7 +2261,7 @@ mod tests {
         assert_eq!(sorted_ids(&reg).await, vec!["a1:replacement", "a2:keep"]);
 
         let reloaded = SessionRegistry::new(Arc::clone(&reg.db));
-        reloaded.load_from_db().await;
+        reloaded.load_from_db().await.unwrap();
         assert_eq!(
             sorted_ids(&reloaded).await,
             vec!["a1:replacement", "a2:keep"],

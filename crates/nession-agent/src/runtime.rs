@@ -639,6 +639,20 @@ pub async fn run(
         // #4869: one filesystem view, shared with the P2P listener, so the
         // Server can relay bounded directory navigation to this Agent.
         .with_file_ops(shared_file_ops);
+        // A cooperative handoff ingress presents a private-CA certificate;
+        // `AgentConfig::validate` already refused an unusable bundle before
+        // readiness, so this only builds the connector the connection uses.
+        let server_client = match config
+            .server_ca_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+        {
+            Some(path) => server_client
+                .with_server_ca(path)
+                .context("load the Agent's Server CA bundle")?,
+            None => server_client,
+        };
         #[cfg(unix)]
         let server_client = match &discovery_registry {
             Some(registry) => server_client.with_discovery(Arc::clone(registry)),

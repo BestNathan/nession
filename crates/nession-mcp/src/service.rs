@@ -47,6 +47,8 @@ use serde_json::json;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{broadcast, Semaphore};
 use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::{task_tracker::TaskTrackerToken, TaskTracker};
 use tower_service::Service;
 use tracing::{info, warn};
 
@@ -208,9 +210,19 @@ pub struct McpService {
     catalog_changes: broadcast::Sender<u64>,
     /// The authenticated, path-scoped tower service in front of rmcp.
     endpoint: AuthorizedMcp,
+    stop: CancellationToken,
+    workers: TaskTracker,
 }
 
 impl McpService {
+    /// After the host stops admitting HTTP and its requests settle, retire the
+    /// legacy MCP transport sessions and wait for their tool handlers to exit.
+    pub async fn quiesce(&self) {
+        self.stop.cancel();
+        self.workers.close();
+        self.workers.wait().await;
+    }
+
     /// Build a service with the baseline Tool catalog.
     pub fn new(
         config: ServiceConfig,
@@ -271,9 +283,13 @@ impl McpService {
             tool_timeout: config.tool_timeout,
             page_size: config.page_size,
             peer: Arc::new(std::sync::RwLock::new(None)),
+            _worker: None,
         };
 
+        let stop = CancellationToken::new();
+        let workers = TaskTracker::new();
         let mut transport = StreamableHttpServerConfig::default()
+            .with_cancellation_token(stop.clone())
             // Dual-era: `initialize` sessions for legacy versions, stateless
             // per-request metadata for `2026-07-28`.
             .with_legacy_session_mode(true)
@@ -299,28 +315,38 @@ impl McpService {
                 {
                     let template = handler;
                     let session_changes = catalog_changes.clone();
+                    let stop = stop.clone();
+                    let workers = workers.clone();
                     move || {
                         let mut session = template.clone();
+                        session._worker = Some(workers.token());
                         // One peer slot per MCP session; the template's is
                         // never written. A watcher forwards every explicit
                         // catalog change to that session's legacy peer.
                         session.peer = Arc::new(std::sync::RwLock::new(None));
                         let peer_slot = Arc::clone(&session.peer);
                         let mut changes = session_changes.subscribe();
-                        tokio::spawn(async move {
-                            while changes.recv().await.is_ok() {
-                                let peer = match peer_slot.read() {
-                                    Ok(peer) => peer.clone(),
-                                    Err(poisoned) => poisoned.into_inner().clone(),
-                                };
-                                let Some(peer) = peer else { continue };
-                                // A closed session is not a failure worth
-                                // logging: the notification simply has no
-                                // recipient, and a later request carries the
-                                // fresh generation anyway.
-                                if peer.notify_tool_list_changed().await.is_err() {
-                                    break;
+                        let stop = stop.clone();
+                        workers.spawn(async move {
+                            let notify = async {
+                                while changes.recv().await.is_ok() {
+                                    let peer = match peer_slot.read() {
+                                        Ok(peer) => peer.clone(),
+                                        Err(poisoned) => poisoned.into_inner().clone(),
+                                    };
+                                    let Some(peer) = peer else { continue };
+                                    // A closed session is not a failure worth
+                                    // logging: the notification simply has no
+                                    // recipient, and a later request carries the
+                                    // fresh generation anyway.
+                                    if peer.notify_tool_list_changed().await.is_err() {
+                                        break;
+                                    }
                                 }
+                            };
+                            tokio::select! {
+                                _ = stop.cancelled() => {}
+                                _ = notify => {}
                             }
                         });
                         Ok(session)
@@ -334,6 +360,8 @@ impl McpService {
             catalog,
             context,
             catalog_changes,
+            stop,
+            workers,
             endpoint: AuthorizedMcp {
                 inner,
                 path: Arc::from(config.path.as_str()),
@@ -440,6 +468,8 @@ struct RegistryServer {
     /// request so catalog-change notifications have a recipient. The factory
     /// installs a fresh slot per session; the template's is never written.
     peer: Arc<std::sync::RwLock<Option<Peer<RoleServer>>>>,
+    // rmcp may keep a handler alive after its HTTP response or stream ends.
+    _worker: Option<TaskTrackerToken>,
 }
 
 impl RegistryServer {

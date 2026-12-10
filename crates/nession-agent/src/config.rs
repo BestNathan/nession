@@ -613,6 +613,15 @@ pub struct AgentConfig {
     /// Path to TLS private key PEM file (optional).
     #[serde(default)]
     pub tls_key_path: Option<String>,
+    /// PEM trust anchors for the Server's outbound TLS certificate.
+    ///
+    /// Empty means the compiled-in public roots. A deployment whose Server
+    /// endpoint presents a private-CA certificate — the cooperative handoff
+    /// Agent ingress — sets this to the CA bundle, and the bundle's certificate
+    /// must cover the host in `server_url`. When set, only these anchors are
+    /// used for the Server connection; a missing or empty bundle fails startup.
+    #[serde(default)]
+    pub server_ca_path: Option<String>,
     /// Heartbeat interval in seconds.
     #[serde(default = "default_heartbeat_interval")]
     pub heartbeat_interval_secs: u64,
@@ -752,6 +761,7 @@ impl Default for AgentConfig {
             listen_address: default_listen_address(),
             tls_cert_path: None,
             tls_key_path: None,
+            server_ca_path: None,
             heartbeat_interval_secs: default_heartbeat_interval(),
             session_poll_interval_secs: default_session_poll_interval(),
             advertise_address: None,
@@ -820,6 +830,12 @@ impl AgentConfig {
         self.tmux.discovery.validate()?;
         self.git.validate()?;
         self.session_env.validate()?;
+        if let Some(raw) = &self.server_ca_path {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() {
+                validate_server_ca(trimmed)?;
+            }
+        }
         // Advertised endpoints are returned to clients verbatim during attach
         // (#4588). Refuse a non-WebSocket scheme or a hostless/credentialed URL
         // before the runtime starts, so a misconfiguration cannot downgrade the
@@ -876,6 +892,32 @@ impl AgentConfig {
             explicit: false,
         })
     }
+}
+
+/// Refuse an unusable outbound Server CA bundle before the runtime starts.
+///
+/// The cooperative Agent ingress presents a private-CA certificate; a missing,
+/// unreadable or certificate-free bundle would otherwise surface only inside
+/// the reconnect loop, after readiness was announced.
+fn validate_server_ca(path: &str) -> anyhow::Result<()> {
+    let path = Path::new(path);
+    if !path.is_absolute() {
+        anyhow::bail!("server_ca_path must be absolute");
+    }
+    let file = std::fs::File::open(path)
+        .map_err(|error| anyhow::anyhow!("server_ca_path {path:?} is not readable: {error}"))?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut count = 0usize;
+    for cert in rustls_pemfile::certs(&mut reader) {
+        cert.map_err(|error| {
+            anyhow::anyhow!("server_ca_path {path:?} is not a PEM certificate bundle: {error}")
+        })?;
+        count += 1;
+    }
+    if count == 0 {
+        anyhow::bail!("server_ca_path {path:?} contains no certificates");
+    }
+    Ok(())
 }
 
 /// Refuse an advertised client endpoint that is not a host-bearing WebSocket
@@ -944,6 +986,57 @@ mod tests {
     #[test]
     fn test_default_listen_address() {
         assert_eq!(default_listen_address(), "0.0.0.0:8080");
+    }
+
+    #[test]
+    fn server_ca_path_is_optional_and_parsed_when_set() {
+        assert!(AgentConfig::default().server_ca_path.is_none());
+        let config: AgentConfig = toml::from_str(
+            "server_url = \"wss://nession-server-agent-ingress:18081\"\n\
+             auth_token = \"token\"\n\
+             server_ca_path = \"/etc/nession/handoff-tls/ca.crt\"\n",
+        )
+        .expect("parse an Agent config with a Server CA");
+        assert_eq!(
+            config.server_ca_path.as_deref(),
+            Some("/etc/nession/handoff-tls/ca.crt")
+        );
+    }
+
+    #[test]
+    fn server_ca_path_must_be_an_absolute_certificate_bundle() {
+        let mut config = AgentConfig {
+            server_ca_path: Some("relative/ca.pem".to_string()),
+            ..Default::default()
+        };
+        assert!(
+            config.validate().is_err(),
+            "a relative path must be refused"
+        );
+
+        config.server_ca_path = Some("/nonexistent/nession-test/ca.pem".to_string());
+        assert!(
+            config.validate().is_err(),
+            "an unreadable bundle must be refused"
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let empty = dir.path().join("empty.pem");
+        std::fs::write(&empty, "not a certificate").expect("write the invalid bundle");
+        config.server_ca_path = Some(empty.to_string_lossy().into_owned());
+        assert!(
+            config.validate().is_err(),
+            "a certificate-free bundle must be refused"
+        );
+
+        let key = rcgen::KeyPair::generate().expect("generate a test CA key");
+        let params =
+            rcgen::CertificateParams::new(Vec::<String>::new()).expect("empty CA SAN list");
+        let ca = params.self_signed(&key).expect("self-sign the test CA");
+        let valid = dir.path().join("ca.pem");
+        std::fs::write(&valid, ca.pem()).expect("write the CA bundle");
+        config.server_ca_path = Some(valid.to_string_lossy().into_owned());
+        config.validate().expect("a CA PEM bundle is accepted");
     }
 
     /// Embedded MCP still refuses an empty inbound token, but the refusal
