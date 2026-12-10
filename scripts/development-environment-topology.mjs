@@ -10,13 +10,18 @@ const SHARED_RWX_CLAIM = Object.freeze({
 function sharedRwxSlot(environmentId, inodes) {
   const root = 'nession-issue-environments/' + environmentId;
   const envLabel = environmentId + '-isolated';
+  const nameSuffix = '-' + envLabel;
   return Object.freeze({
     ...SHARED_RWX_CLAIM,
     environment_id: environmentId,
     overlay_path: 'environments/' + environmentId + '/shared-rwx/kustomization.yaml',
-    name_suffix: '-' + envLabel,
+    name_suffix: nameSuffix,
     env_label: envLabel,
     argo_app: 'nession-' + environmentId + '-shared-rwx',
+    // #5169: the cooperative Server handoff TLS Secret. The Server mounts its
+    // serving material and the Agent mounts the same CA to verify that
+    // certificate; it is the only non-claim volume these roles may mount.
+    handoff_tls_secret: 'nession-handoff-tls' + nameSuffix,
     subpath_inodes: Object.freeze(inodes),
     subpaths: Object.freeze({ server_data: root + '/server-data', claude_home: root + '/claude-home' }),
   });

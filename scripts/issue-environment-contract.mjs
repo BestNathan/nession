@@ -40,6 +40,34 @@ export function verifyIssueStorageClaim(claims, topology = SHARED_RWX_STAGING_01
   'registered Issue storage claim is not Bound RWX to its approved PV');
 }
 
+// #5169: the registered cooperative-handoff TLS Secret volume. It is not a
+// storage claim: only the roles that participate in the handoff (Server and
+// Agent) may mount it, at one fixed path, read-only, and the volume must name
+// exactly the lane's registered Secret. Every other unregistered volume or
+// mount stays rejected.
+const HANDOFF_TLS_NAME = 'handoff-tls';
+const HANDOFF_TLS_PATH = '/etc/nession/handoff-tls';
+const HANDOFF_TLS_ROLES = ['agent', 'server'];
+
+function verifyHandoffTls(mounts, volumes, secretName) {
+  const liveMounts = mounts.filter(candidate => candidate?.name === HANDOFF_TLS_NAME);
+  const liveVolumes = volumes.filter(candidate => candidate?.name === HANDOFF_TLS_NAME);
+  if (liveMounts.length + liveVolumes.length === 0) return false;
+  const liveMount = liveMounts[0];
+  const volume = liveVolumes[0];
+  const secret = volume?.secret ?? {};
+  check(liveMounts.length === 1 && liveVolumes.length === 1 && Boolean(secretName) &&
+    liveMount?.mountPath === HANDOFF_TLS_PATH && liveMount.readOnly === true &&
+    liveMount.subPath === undefined && liveMount.subPathExpr === undefined &&
+    [undefined, 'None'].includes(liveMount.mountPropagation) &&
+    Object.keys(volume).length === 2 && Object.keys(secret).length <= 2 &&
+    Object.keys(secret).every(key => ['secretName', 'defaultMode'].includes(key)) &&
+    secret.secretName === secretName &&
+    (secret.defaultMode === undefined || secret.defaultMode === 420),
+  'Issue workload storage differs from the registered claim and subPaths');
+  return true;
+}
+
 export function verifyIssueWorkloadStorage(spec, container, role, topology = SHARED_RWX_STAGING_01) {
   check(spec?.automountServiceAccountToken === false &&
     spec.serviceAccountName === 'nession-slot' + topology.name_suffix &&
@@ -57,8 +85,11 @@ export function verifyIssueWorkloadStorage(spec, container, role, topology = SHA
   }[role];
   const mounts = container.volumeMounts ?? [];
   const volumes = spec.volumes ?? [];
-  check(expected && !container.volumeDevices?.length && mounts.length === expected.length &&
-    volumes.length === expected.length && expected.every(mount => {
+  const handoff = verifyHandoffTls(mounts, volumes,
+    HANDOFF_TLS_ROLES.includes(role) ? topology.handoff_tls_secret : undefined);
+  const expectedCount = (expected?.length ?? 0) + (handoff ? 1 : 0);
+  check(expected && !container.volumeDevices?.length && mounts.length === expectedCount &&
+    volumes.length === expectedCount && expected.every(mount => {
       const liveMount = mounts.find(candidate => candidate.name === mount.name);
       const volume = volumes.find(candidate => candidate.name === mount.name);
       return matches(liveMount, mount) && !liveMount.subPathExpr &&
