@@ -3,7 +3,7 @@
   "slots": [
     {
       "environment_id": "staging-01",
-      "state": "allocated",
+      "state": "releasing",
       "owner_issue": 5028,
       "allocation_id": "333a198a-c882-41bf-bff7-966b3a6f2d7b",
       "issue_epoch": null,
@@ -29,7 +29,8 @@
       "desired_request_id": "github:comment:7579694801",
       "applied_sources": [
         "7390fba9315d86ef810f3cedca477d766bf4970b"
-      ]
+      ],
+      "revocation_digest": "sha256:7934ce5f6a969708fcdb76160e08af06cd0b67cc7f60b63df1ffc89f6f1bebd3"
     },
     {
       "environment_id": "staging-02",
@@ -38,8 +39,8 @@
   ],
   "last_requests": {
     "5028": {
-      "id": "github:comment:7579694801",
-      "created_at": "2026-12-10T08:15:33Z",
+      "id": "github:comment:7579951919",
+      "created_at": "2026-12-10T08:26:41Z",
       "allocation_id": "333a198a-c882-41bf-bff7-966b3a6f2d7b"
     },
     "5175": {
