@@ -148,14 +148,28 @@ Quality jobs below are expanded from the literal invocations in `.github/workflo
 
 ## Inline Quality obligations at the baseline
 
-| Former owner | Additional proof or artifact |
-| --- | --- |
-| scope | Protected-main selector, event-specific exact Git diff and empty-integration policy |
-| workflow-check | Pinned actionlint over changed Actions YAML and trusted controller/start and Store negative fixtures |
-| rust-check | Exact-head `nession-runtime` WebSocket baseline test, JSON artifact and summary |
-| native-macos-check | ARM64 OS check, release-mode process-discovery regression, 30 independent first attempts, release binary build, real runtime fixture and failure diagnostics |
-| tooling-check | Locked native analytics grammars, independent cloc/scc comparison and verification artifact when analytics applies |
-| web-check | Stable required aggregate bound to the applicable tooling and Web job results |
-| web-dist | Verified protected-main build, pack and upload of the exact-SHA Web distribution for existing consumers |
+| Former owner | Additional proof or artifact | Migration status (#5230) |
+| --- | --- | --- |
+| scope | Protected-main selector, event-specific exact Git diff and empty-integration policy | Explicit authority exception (workflow orchestration/policy pin) |
+| workflow-check | Pinned actionlint over changed Actions YAML and trusted controller/start and Store negative fixtures | Migrated to `workflow-actionlint`, `controller-dispatch-selftest`, `dispatch-intent-selftest`, `worker-preflight-selftest`, `controller-request-selftest`, `controller-bug-dispatch-selftest` in `quality-workflow-ci` (legacy inline retained until #5231 cutover) |
+| rust-check | Exact-head `nession-runtime` WebSocket baseline test, JSON artifact and summary | Migrated to `ws-runtime-baseline` in `quality-rust` (artifact/summary transport remains workflow-owned; legacy inline retained until #5231 cutover) |
+| native-macos-check | ARM64 OS check, release-mode process-discovery regression, 30 independent first attempts, release binary build, real runtime fixture and failure diagnostics | Migrated to `native-macos-compile`, `native-macos-process-discovery`, `native-macos-process-stress`, `native-macos-runtime` in `quality-native` (`release-production.yml` invokes `--suite quality-native` unconditionally; legacy `ci-quality.yml` inline lane retained until #5231 cutover) |
+| tooling-check | Locked native analytics grammars, independent cloc/scc comparison and verification artifact when analytics applies | Migrated to `repository-analytics-grammar` and `repository-analytics-verification` in `quality-tooling` (tool setup and artifact upload remain workflow-owned; legacy inline retained until #5231 cutover) |
+| web-check | Stable required aggregate bound to the applicable tooling and Web job results | Explicit authority exception (stable required GitHub status projection) |
+| web-dist | Verified protected-main build, pack and upload of the exact-SHA Web distribution for existing consumers | Explicit transport/artifact exception (exact-SHA downstream artifact production) |
+
+## Explicit non-check and authority exceptions (#5230)
+
+The following workflow/hook/Just surfaces are deliberately **not** Gates because they own setup, transport, release/deployment actions, Acceptance/E2E runtime authority, or non-blocking diagnostics rather than reusable deterministic repository invariants:
+
+- **Git hook maintenance**: `.githooks/pre-commit` screenshot relocation (`scripts/move-screenshots.sh`) before index pinning.
+- **Justfile setup/generators/diagnostics**: `build-cache-setup`, `build-cache-setup-check`, `build-cache-status`, `build-cache-verify`, `protocol-list`, `codegen`, `protocol-schema`, `tokens-gen`, `contracts-gen`, `design-inventory`, `design-inventory-json`, `check-test-concurrency`.
+- **Quality CI authority/transport**: `scope` (protected policy pin/diff/plan), `atomic-receipts` (GitHub attempt/job/step receipt verification), `web-check` (required status projection), `web-dist` (exact-SHA Web dist build/pack/upload), and capability provisioning steps (`setup-node`, `setup-rust-toolchain`, `actionlint`, `analytics-deps`, `analytics-tools`, `tmux`, Chromium).
+- **Acceptance / E2E / Release / Deployment / Store authority**: `acceptance-event-*`, `acceptance-postrun-waker`, `acceptance-verified-stage`, `acceptance-cases`, `acceptance-case-smoke`, `e2e-tests`, `e2e-full-regression`, `e2e-staging-lanes`, `agent-*` model execution/canary/resume workflows, `deploy-*`, `release-staging`, `release-production` (version reservation, cross-compile/packaging, Docker/GHCR/ACR mirroring, GitHub Release, GitOps promotion), `release-toolchains`, `release-agent-plugins`, `ci-quality-policy-preflight`, `ci-quality-policy-review`, `ci-quality-policy-registry`, and `store-*` orphan Store writers.
+
+## Native macOS Cargo dependency closure (#5230)
+
+- **17-crate release binary closure** (`native-macos-compile`, `native-macos-runtime`): `nession-agent`, `nession-agy`, `nession-claude-code`, `nession-cli`, `nession-client`, `nession-codex`, `nession-coding-agent`, `nession-common`, `nession-erofs`, `nession-git`, `nession-github`, `nession-mcp`, `nession-protocol`, `nession-runtime`, `nession-sandbox`, `nession-server`, `nession-tmux`, plus `skills/nession/**` (embedded via `include_bytes!` in `crates/nession-mcp/src/skill_assets.rs`), Cargo workspace manifests, `Cargo.lock`, `rust-toolchain*`, `.cargo/**`, and `scripts/rustc-wrapper.sh`. Excludes `nession-persistence-probes` and `nession-protocol-codegen`.
+- **16-crate process-discovery test closure** (`native-macos-process-discovery`, `native-macos-process-stress`): same closure excluding `nession-cli` (not in `nession-agent`'s lib/dev-dependency graph).
 
 Case Smoke, E2E selection, Full E2E and acceptance remain separate consumers. Their direct Gate invocations retain their own runtime, report and artifact obligations.

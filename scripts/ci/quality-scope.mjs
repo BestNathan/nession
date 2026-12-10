@@ -10,7 +10,7 @@ import {producerScope,qualityFlags} from './quality-producers.mjs';
 
 const root = fileURLToPath(new URL('../../',import.meta.url));
 export const qualityProfiles = ['quality-rust','quality-tooling','quality-web-ci',
-  'quality-workflow-ci','quality-instruction-ci'];
+  'quality-workflow-ci','quality-instruction-ci','quality-native'];
 
 let cachedGates;
 export function selectQualityFamilies(paths) {
