@@ -78,7 +78,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_tungstenite::{
-    connect_async, tungstenite::protocol::Message as WsMessage, MaybeTlsStream, WebSocketStream,
+    connect_async, connect_async_tls_with_config, tungstenite::protocol::Message as WsMessage,
+    Connector, MaybeTlsStream, WebSocketStream,
 };
 use tracing::{debug, error, info, warn};
 
@@ -305,6 +306,9 @@ pub struct ServerClient {
     server_url: String,
     /// Total budget for one attempt (see [`DEFAULT_CONNECT_ATTEMPT_TIMEOUT`]).
     connect_attempt_timeout: Duration,
+    /// Verifies the Server certificate against a deployment-supplied CA bundle
+    /// instead of only the compiled-in public roots. `None` keeps the default.
+    tls_connector: Option<Connector>,
     /// Authentication token for the server.
     auth_token: String,
     /// Agent identifier.
@@ -415,6 +419,36 @@ pub struct SessionInventory<'a> {
     pub attached_clients: u32,
     pub foreground_command: Option<&'a str>,
     pub identity: SessionUpdateIdentity<'a>,
+}
+
+/// Build the outbound WebSocket TLS connector for a Server CA bundle.
+///
+/// Every certificate in the PEM bundle becomes a trust anchor for the Server
+/// connection. The bundle replaces the compiled-in public roots for this
+/// connection only; the cooperative handoff ingress is a private-CA endpoint,
+/// so a public root would not authenticate it and a mixed store would hide a
+/// misconfigured bundle.
+fn server_tls_connector(path: &str) -> Result<Connector> {
+    let file =
+        std::fs::File::open(path).with_context(|| format!("open the Server CA bundle {path:?}"))?;
+    let mut reader = std::io::BufReader::new(file);
+    let mut roots = rustls::RootCertStore::empty();
+    let mut count = 0usize;
+    for cert in rustls_pemfile::certs(&mut reader) {
+        let cert = cert.with_context(|| format!("read the Server CA bundle {path:?}"))?;
+        roots
+            .add(cert)
+            .with_context(|| format!("add a Server CA trust anchor from {path:?}"))?;
+        count += 1;
+    }
+    anyhow::ensure!(
+        count > 0,
+        "the Server CA bundle {path:?} contains no certificates"
+    );
+    let client = rustls::ClientConfig::builder()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(Connector::Rustls(Arc::new(client)))
 }
 
 /// Handle to a running [`ServerClient`] for sending messages and shutdown.
@@ -786,6 +820,7 @@ impl ServerClient {
         Self {
             server_url: server_url.into(),
             connect_attempt_timeout: DEFAULT_CONNECT_ATTEMPT_TIMEOUT,
+            tls_connector: None,
             auth_token: auth_token.into(),
             agent_id: agent_id.into(),
             hostname: hostname.into(),
@@ -875,6 +910,18 @@ impl ServerClient {
     pub fn with_session_metadata(mut self, store: Arc<SessionMetadataStore>) -> Self {
         self.session_metadata = store;
         self
+    }
+
+    /// Verify the Server's TLS certificate against `path` (a PEM CA bundle)
+    /// instead of only the compiled-in public roots.
+    ///
+    /// The cooperative handoff Agent ingress presents a private-CA certificate
+    /// whose SAN covers the configured `server_url` host; the deployment
+    /// supplies that CA here. The bundle replaces the public roots for this
+    /// connection only, and an unusable bundle fails closed.
+    pub fn with_server_ca(mut self, path: &str) -> Result<Self> {
+        self.tls_connector = Some(server_tls_connector(path)?);
+        Ok(self)
     }
 
     /// Override the total connect-attempt budget (#4072). Tests use a short
@@ -1106,9 +1153,16 @@ impl ServerClient {
     async fn connect_once(&self) -> Result<(WsSink, WsStreamHalf, Option<u64>)> {
         info!("Connecting to server at {}", self.server_url);
 
-        let (ws_stream, _) = connect_async(&self.server_url)
-            .await
-            .context("failed to connect to server")?;
+        let (ws_stream, _) = match self.tls_connector.clone() {
+            Some(connector) => {
+                connect_async_tls_with_config(&self.server_url, None, false, Some(connector))
+                    .await
+                    .context("failed to connect to server")?
+            }
+            None => connect_async(&self.server_url)
+                .await
+                .context("failed to connect to server")?,
+        };
 
         let (mut sink, mut stream) = ws_stream.split();
 
@@ -1815,6 +1869,86 @@ mod tests {
         let port = listener.local_addr().expect("local_addr").port();
         drop(listener);
         port
+    }
+
+    /// The deployment-supplied CA bundle is what authenticates a private
+    /// Server certificate; the compiled-in public roots cannot.
+    #[tokio::test]
+    async fn the_server_ca_bundle_authenticates_a_private_certificate() {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+
+        let ca_key = rcgen::KeyPair::generate().expect("generate the test CA key");
+        let mut ca_params =
+            rcgen::CertificateParams::new(Vec::<String>::new()).expect("empty CA SAN list");
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = ca_params
+            .self_signed(&ca_key)
+            .expect("self-sign the test CA");
+
+        let leaf_key = rcgen::KeyPair::generate().expect("generate the test leaf key");
+        let mut leaf_params =
+            rcgen::CertificateParams::new(vec!["127.0.0.1".to_string()]).expect("valid SAN");
+        leaf_params
+            .extended_key_usages
+            .push(rcgen::ExtendedKeyUsagePurpose::ServerAuth);
+        let leaf = leaf_params
+            .signed_by(&leaf_key, &ca, &ca_key)
+            .expect("sign the test leaf");
+
+        let certs: Vec<CertificateDer<'static>> = vec![leaf.der().clone()];
+        let key = PrivateKeyDer::Pkcs8(leaf_key.serialize_der().into());
+        let server_config = tokio_rustls::rustls::ServerConfig::builder()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .expect("build the test TLS server config");
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind the TLS listener");
+        let addr = listener.local_addr().expect("TLS listener addr");
+        let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(server_config));
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    let Ok(tls) = acceptor.accept(stream).await else {
+                        return;
+                    };
+                    let Ok(ws) = accept_async(tls).await else {
+                        return;
+                    };
+                    // Hold the upgraded connection until the client drops it.
+                    let (_sink, mut stream) = ws.split();
+                    while stream.next().await.is_some() {}
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ca_path = dir.path().join("ca.pem");
+        std::fs::write(&ca_path, ca.pem()).expect("write the test CA");
+        let ca_path = ca_path.to_str().expect("UTF-8 temp path");
+        let url = format!("wss://{addr}");
+
+        let connector = server_tls_connector(ca_path).expect("build the CA connector");
+        tokio_tungstenite::connect_async_tls_with_config(
+            url.as_str(),
+            None,
+            false,
+            Some(connector),
+        )
+        .await
+        .expect("the deployment CA authenticates the private certificate");
+
+        assert!(
+            tokio_tungstenite::connect_async_tls_with_config(url.as_str(), None, false, None)
+                .await
+                .is_err(),
+            "the compiled-in public roots must not trust the private CA"
+        );
     }
 
     async fn start_mock_server() -> (

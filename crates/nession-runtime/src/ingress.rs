@@ -277,10 +277,43 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = io::Result<TcpOrTls>>,
 {
+    serve_until(
+        connect,
+        router,
+        slot,
+        deadline,
+        header_read_timeout,
+        identity,
+        std::future::pending(),
+    )
+    .await
+}
+
+/// Stop reading new HTTP requests at shutdown, allowing an admitted response
+/// to finish. Once HTTP hands a socket to an upgrade, the upgrade owner must
+/// drain it separately.
+pub async fn serve_until<F, Fut>(
+    connect: F,
+    router: Router,
+    slot: AdmissionSlot,
+    deadline: Duration,
+    header_read_timeout: Duration,
+    identity: Option<MetricsIdentity>,
+    shutdown: impl std::future::Future<Output = ()>,
+) -> io::Result<()>
+where
+    F: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = io::Result<TcpOrTls>>,
+{
     let _active = ActiveConnection::new(identity);
     let served = async move {
-        let io = connect().await?;
-        hyper::server::conn::http1::Builder::new()
+        tokio::pin!(shutdown);
+        let io = tokio::select! {
+            biased;
+            _ = &mut shutdown => return Ok(()),
+            result = connect() => result?,
+        };
+        let connection = hyper::server::conn::http1::Builder::new()
             // The pre-authentication deadline below bounds the first head; the
             // header-read timer bounds every later head (and the idle wait for
             // one) without touching a body that is still streaming.
@@ -288,9 +321,17 @@ where
             .timer(TokioTimer::new())
             .header_read_timeout(header_read_timeout)
             .serve_connection(TokioIo::new(io), TowerToHyperService::new(router))
-            .with_upgrades()
-            .await
-            .map_err(io::Error::other)
+            .with_upgrades();
+        tokio::pin!(connection);
+        let result = tokio::select! {
+            biased;
+            _ = &mut shutdown => {
+                connection.as_mut().graceful_shutdown();
+                connection.await
+            }
+            result = &mut connection => result,
+        };
+        result.map_err(io::Error::other)
     };
     tokio::pin!(served);
 

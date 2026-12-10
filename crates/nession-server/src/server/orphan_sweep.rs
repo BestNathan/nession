@@ -197,7 +197,7 @@ mod tests {
     async fn sc01_a_restored_session_and_its_binding_survive_a_stale_selection() {
         let (db, registry, env) = fixture().await;
         let session_id = seed_persisted(&db, "agent-a", "restored", "recovering", 48 * HOUR).await;
-        registry.load_from_db().await;
+        registry.load_from_db().await.unwrap();
         bind(&env, &session_id, "agent-a").await;
 
         // The sweep has selected the row; pause here.
@@ -255,7 +255,7 @@ mod tests {
         let (db, registry, env) = fixture().await;
         let stale = seed_persisted(&db, "agent-a", "stale", "recovering", 48 * HOUR).await;
         let live = seed_persisted(&db, "agent-a", "live", "active", 48 * HOUR).await;
-        registry.load_from_db().await;
+        registry.load_from_db().await.unwrap();
         bind(&env, &stale, "agent-a").await;
         bind(&env, &live, "agent-a").await;
 
@@ -308,7 +308,7 @@ mod tests {
     async fn delete_failure_keeps_the_stale_session_in_the_live_registry() {
         let (db, registry, env) = fixture().await;
         let session_id = seed_persisted(&db, "agent-a", "stale", "recovering", 48 * HOUR).await;
-        registry.load_from_db().await;
+        registry.load_from_db().await.unwrap();
         bind(&env, &session_id, "agent-a").await;
 
         let (cutoff, selected) =
@@ -361,7 +361,7 @@ mod tests {
         let (db, registry, env) = fixture().await;
         let stale = seed_persisted(&db, "agent-a", "stale", "recovering", 48 * HOUR).await;
         let active = seed_persisted(&db, "agent-a", "active", "active", 48 * HOUR).await;
-        registry.load_from_db().await;
+        registry.load_from_db().await.unwrap();
         bind(&env, &stale, "agent-a").await;
         bind(&env, &active, "agent-a").await;
 

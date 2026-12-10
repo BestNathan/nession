@@ -593,7 +593,8 @@ impl ImagePullManager {
         let op_id_task = operation_id.clone();
         let local_repo_owned = local_repo.to_string();
         let local_tag_owned = local_tag.to_string();
-        tokio::spawn(async move {
+        let workers = manager.workers.clone();
+        workers.spawn(async move {
             this.execute_pull(
                 manager,
                 &op_id_task,

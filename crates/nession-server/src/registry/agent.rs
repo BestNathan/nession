@@ -151,62 +151,57 @@ impl AgentRegistry {
     /// Restore agents persisted to SQLite. Their addresses are loaded with
     /// status reset to `Unknown` (the probe task re-establishes reachability),
     /// and status is `Offline` until the agent reconnects and re-registers.
-    pub async fn load_from_db(&self) {
-        match self.db.list_agents().await {
-            Ok(rows) => {
-                let mut agents = self.agents.write().await;
-                for row in rows {
-                    let registered_at =
-                        DateTime::from_timestamp(row.registered_at, 0).unwrap_or_else(Utc::now);
-                    let last_heartbeat =
-                        DateTime::from_timestamp(row.last_heartbeat, 0).unwrap_or_else(Utc::now);
-                    let metadata: AgentMetadata =
-                        serde_json::from_str(&row.metadata).unwrap_or(AgentMetadata {
-                            tmux_version: String::new(),
-                            os_version: String::new(),
-                            nession_version: String::new(),
-                            image_tag: String::new(),
-                            architecture: String::new(),
-                            os: String::new(),
-                            variant: None,
-                        });
-                    let addresses = decode_addresses(&row.addresses);
-                    let info = AgentInfo {
-                        agent_id: row.agent_id.clone(),
-                        hostname: row.hostname,
-                        ip_address: row.ip_address,
-                        port: row.port,
-                        display_name: row.display_name,
-                        connect_url: row.connect_url,
-                        addresses,
-                        registered_at,
-                        last_heartbeat,
-                        // Persisted agents start Offline until they reconnect.
-                        status: AgentStatus::Offline,
-                        metadata,
-                        session_count: 0,
-                        active_sessions: 0,
-                        // Restored agents have no manifest until they register
-                        // again — see the field's note on why it is not stored.
-                        protocol_manifest: None,
-                        // A restored Agent has no token state until it
-                        // re-registers; attach refuses P2P until then.
-                        agent_token: None,
-                        // Zero until the first live registration; a restored
-                        // Agent is not a registration a stale probe could
-                        // overwrite.
-                        probe_generation: 0,
-                        // No offline episode has been opened in this process.
-                        offline_generation: 0,
-                    };
-                    agents.insert(row.agent_id, info);
-                }
-                tracing::info!("Loaded {} agents from database", agents.len());
-            }
-            Err(e) => {
-                tracing::error!("Failed to load agents from database: {:#}", e);
-            }
+    pub async fn load_from_db(&self) -> anyhow::Result<()> {
+        let rows = self.db.list_agents().await?;
+        let mut agents = self.agents.write().await;
+        for row in rows {
+            let registered_at =
+                DateTime::from_timestamp(row.registered_at, 0).unwrap_or_else(Utc::now);
+            let last_heartbeat =
+                DateTime::from_timestamp(row.last_heartbeat, 0).unwrap_or_else(Utc::now);
+            let metadata: AgentMetadata =
+                serde_json::from_str(&row.metadata).unwrap_or(AgentMetadata {
+                    tmux_version: String::new(),
+                    os_version: String::new(),
+                    nession_version: String::new(),
+                    image_tag: String::new(),
+                    architecture: String::new(),
+                    os: String::new(),
+                    variant: None,
+                });
+            let addresses = decode_addresses(&row.addresses);
+            let info = AgentInfo {
+                agent_id: row.agent_id.clone(),
+                hostname: row.hostname,
+                ip_address: row.ip_address,
+                port: row.port,
+                display_name: row.display_name,
+                connect_url: row.connect_url,
+                addresses,
+                registered_at,
+                last_heartbeat,
+                // Persisted agents start Offline until they reconnect.
+                status: AgentStatus::Offline,
+                metadata,
+                session_count: 0,
+                active_sessions: 0,
+                // Restored agents have no manifest until they register
+                // again — see the field's note on why it is not stored.
+                protocol_manifest: None,
+                // A restored Agent has no token state until it
+                // re-registers; attach refuses P2P until then.
+                agent_token: None,
+                // Zero until the first live registration; a restored
+                // Agent is not a registration a stale probe could
+                // overwrite.
+                probe_generation: 0,
+                // No offline episode has been opened in this process.
+                offline_generation: 0,
+            };
+            agents.insert(row.agent_id, info);
         }
+        tracing::info!("Loaded {} agents from database", agents.len());
+        Ok(())
     }
 
     /// Evict the cached Agent Token for one Agent (#3440).
