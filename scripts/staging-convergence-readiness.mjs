@@ -53,7 +53,7 @@ function historicalRunAssociation(run,pr,expectedHead,{nativeRequired=true}={}){
 // later main promotion. A merged PR never inherits a status from its newer
 // branch tip, and skipped/missing/failed source jobs cannot authorize release.
 export function requiredSourceRuns(prNumber,expectedHead,workflowRuns=[],
-  historicalPr=null,{nativeRequired=true}={}){
+  historicalPr=null,{nativeRequired=true,verifyFailedRun=null}={}){
   if(!Number.isSafeInteger(prNumber)||prNumber<=0||!SHA.test(expectedHead)||
       !Array.isArray(workflowRuns)||workflowRuns.length>100)
     return fail('INVALID_RUN_INVENTORY');
@@ -68,7 +68,15 @@ export function requiredSourceRuns(prNumber,expectedHead,workflowRuns=[],
         historicalRunAssociation(run,historicalPr,expectedHead,{nativeRequired})));
     const newest=matches.sort((a,b)=>(b.run_number??0)-(a.run_number??0)||
       (b.run_attempt??0)-(a.run_attempt??0)||(b.id??0)-(a.id??0))[0];
-    if(!newest||newest.status!=='completed'||newest.conclusion!=='success'||
+    // #4140 owner decision (2026-12-10, recorded on #5177): the ONLY way a
+    // non-success newest run can still satisfy its obligation is an explicit
+    // caller-supplied proof for that exact run. The historical manual-sync
+    // certifier is the only caller that supplies one, and it accepts only an
+    // exact-head selected-E2E run whose artifact shows zero failures/skips.
+    const proven=!!newest&&newest.conclusion!=='success'&&
+      typeof verifyFailedRun==='function'&&verifyFailedRun({path,run:newest})===true;
+    if(!newest||newest.status!=='completed'||
+       (newest.conclusion!=='success'&&!proven)||
        !Number.isSafeInteger(newest.id)||newest.id<=0||
        !Number.isSafeInteger(newest.run_attempt)||newest.run_attempt<=0)
       return fail('MISSING_EXACT_HEAD_PR_CHECK:'+path);
@@ -334,7 +342,10 @@ export function certifyNativeMerge({pr,mergeSha,repoRoot=process.cwd(),
 //     main commit is an ancestor of the current trusted Main;
 //   - the shared composition owner regenerates exactly that head tree from
 //     the same lane/main pair (no marker, branch name or PR text is trusted);
-//   - every required exact-head Quality/Case/E2E source run succeeded.
+//   - every required exact-head Quality/Case/E2E source run succeeded, except
+//     that the exact-head selected-E2E run may satisfy its obligation through
+//     the owner-approved zero-failure flaky proof below (a head predating a
+//     harness fix can never produce a clean replay).
 // A failure here grants nothing: the ordinary Issue-reference obligation in
 // evaluatePromotion still applies unchanged.
 function isTrustedMainAncestor(repoRoot,sha){
@@ -401,12 +412,72 @@ export function historicalManualSyncGitProof({pr,mergeSha,repoRoot=process.cwd()
   return okay({integrationHead:pr.head.sha,composedTree:headTree,
     laneSha:lane,mainSha:main});
 }
+export const HISTORICAL_E2E_PROOF_STEP=
+  'Enforce authenticated selected-E2E execution result';
+// Owner decision 2026-12-10 (recorded on #5177): a historical checked head can
+// predate a test-harness fix, so its selected-E2E replay may be deterministically
+// pass-on-retry flaky on every attempt (e.g. #5224's head cold-compiles
+// oauth_browser_harness inside a 30s beforeAll, fixed later by 2936f1190).
+// For the historical manual-sync certifier ONLY, such a run satisfies the E2E
+// obligation when its immutable artifact proves the plan ran to completion with
+// zero failed and zero skipped tests for every selected ID AND the run failed
+// only that flaky-projection enforcer. A real failure or skip, a different
+// plan/head/PR, or any other failed step never qualifies.
+export function zeroFailureSelectedE2E({run,plan,results,head,prNumber}){
+  if(!run||run.path?.split('@')[0]!=='.github/workflows/e2e-tests.yml'||
+     run.event!=='pull_request'||run.head_sha!==head||
+     run.status!=='completed'||run.conclusion!=='failure')return false;
+  if(!plan||plan.schema_version!==1||plan.kind!=='issue_e2e_selection'||
+     plan.mode!=='selected'||plan.target_sha!==head||plan.pr_number!==prNumber||
+     !Array.isArray(plan.selected)||plan.selected.length===0)return false;
+  const ids=plan.selected.map(item=>item?.id);
+  if(ids.some(id=>typeof id!=='string'||id.length===0)||
+     new Set(ids).size!==ids.length)return false;
+  if(!results||results.status!=='Unproven'||
+     !Array.isArray(results.results)||results.results.length!==ids.length)
+    return false;
+  const selected=new Set(ids);
+  let flaky=0;
+  for(const item of results.results){
+    if(!item||!selected.has(item.id)||
+       !Number.isSafeInteger(item.discovered)||item.discovered<=0||
+       !Number.isSafeInteger(item.passed)||item.passed<0||
+       !Number.isSafeInteger(item.flaky)||item.flaky<0||
+       item.failed!==0||item.skipped!==0||
+       item.passed+item.flaky!==item.discovered)return false;
+    flaky+=item.flaky;
+  }
+  return flaky>0;
+}
+export function historicalE2EFlakyRun({runPath,run},pr){
+  if(runPath!=='.github/workflows/e2e-tests.yml'||!run||
+     !Number.isSafeInteger(run.id)||run.id<=0||
+     !process.env.READ_GITHUB_TOKEN)return false;
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'nession-historical-e2e-'));
+  let plan,results,failedSteps;
+  try{
+    execFileSync('gh',['run','download',String(run.id),'--repo',REPO,
+      '--name','issue-e2e-verification','--dir',dir],{
+      env:{...process.env,GH_TOKEN:process.env.READ_GITHUB_TOKEN},
+      encoding:'utf8',stdio:['ignore','pipe','pipe'],maxBuffer:8_000_000});
+    plan=JSON.parse(fs.readFileSync(path.join(dir,'plan.json'),'utf8'));
+    results=JSON.parse(fs.readFileSync(path.join(dir,'results.json'),'utf8'));
+    const jobs=read('actions/runs/'+run.id+'/jobs?filter=latest&per_page=100').jobs;
+    failedSteps=(Array.isArray(jobs)?jobs:[]).flatMap(job=>
+      (Array.isArray(job.steps)?job.steps:[])
+        .filter(step=>step.conclusion==='failure').map(step=>step.name));
+  }catch{return false;}
+  finally{fs.rmSync(dir,{recursive:true,force:true});}
+  return zeroFailureSelectedE2E({run,plan,results,head:pr.head.sha,
+    prNumber:pr.number}) && failedSteps.length===1 &&
+    failedSteps[0]===HISTORICAL_E2E_PROOF_STEP;
+}
 export function certifyHistoricalManualSync({pr,mergeSha,repoRoot=process.cwd(),
-  branch='staging',sourceRuns=[]}){
+  branch='staging',sourceRuns=[],verifyFailedRun=null}){
   const gitProof=historicalManualSyncGitProof({pr,mergeSha,repoRoot,branch});
   if(!gitProof.ready)return gitProof;
   const source=requiredSourceRuns(pr.number,pr.head.sha,sourceRuns,pr,
-    {nativeRequired:false});
+    {nativeRequired:false,verifyFailedRun});
   if(!source.ready)return fail('HISTORICAL_MANUAL_SYNC_'+source.reason);
   return okay({integrationHead:gitProof.integrationHead,
     composedTree:gitProof.composedTree,laneSha:gitProof.laneSha,
@@ -643,7 +714,9 @@ export function qualify({action,prNumber,mainSha,laneSha,branch,
         branch}).ready){
         const runs=getRuns('head_sha='+sourcePr.head.sha+'&event=pull_request');
         const proof=certifyHistoricalManualSync({pr:sourcePr,
-          mergeSha:commits[i],branch,sourceRuns:runs});
+          mergeSha:commits[i],branch,sourceRuns:runs,
+          verifyFailedRun:({path,run})=>
+            historicalE2EFlakyRun({runPath:path,run},sourcePr)});
         if(proof.ready)
           authenticatedHistoricalSyncs.push(commits[i]);
         else
@@ -1158,6 +1231,54 @@ function selfTest(){
           {...r,conclusion:'failure'}:r)}).reason,
         'HISTORICAL_MANUAL_SYNC_MISSING_EXACT_HEAD_PR_CHECK:'+REQUIRED[2],
         'exact-head E2E must be green');
+      // #4140 owner decision (2026-12-10, recorded on #5177): only the
+      // exact-head zero-failure flaky E2E artifact satisfies the historical
+      // E2E obligation, and only through the explicit proof callback.
+      const e2eRun={...sourceRuns[2],conclusion:'failure'};
+      const e2ePlan={schema_version:1,kind:'issue_e2e_selection',mode:'selected',
+        target_sha:head,pr_number:5224,
+        selected:[{id:'mcp-oauth-authorize-csp'}]};
+      const e2eResults={status:'Unproven',results:[{id:'mcp-oauth-authorize-csp',
+        discovered:3,passed:2,failed:0,skipped:0,flaky:1,assertions:44}]};
+      assert.equal(zeroFailureSelectedE2E({run:e2eRun,plan:e2ePlan,
+        results:e2eResults,head,prNumber:5224}),true,
+        'zero-failure pass-on-retry flake satisfies the historical E2E proof');
+      assert.equal(zeroFailureSelectedE2E({run:e2eRun,plan:e2ePlan,
+        results:{...e2eResults,status:'Fail'},head,prNumber:5224}),false,
+        'a Fail projection never qualifies');
+      assert.equal(zeroFailureSelectedE2E({run:e2eRun,plan:e2ePlan,
+        results:{...e2eResults,results:[{...e2eResults.results[0],
+          failed:1,flaky:0,passed:2}]},head,prNumber:5224}),false,
+        'a real E2E failure never qualifies');
+      assert.equal(zeroFailureSelectedE2E({run:e2eRun,plan:e2ePlan,
+        results:{...e2eResults,results:[{...e2eResults.results[0],
+          skipped:1,discovered:3,passed:2,flaky:0}]},head,prNumber:5224}),false,
+        'an E2E skip never qualifies');
+      assert.equal(zeroFailureSelectedE2E({run:e2eRun,plan:e2ePlan,
+        results:{...e2eResults,results:[{...e2eResults.results[0],
+          flaky:0,passed:3}]},head,prNumber:5224}),false,
+        'a clean pass belongs to the ordinary success path, not this proof');
+      assert.equal(zeroFailureSelectedE2E({run:e2eRun,
+        plan:{...e2ePlan,target_sha:lane},results:e2eResults,head,prNumber:5224}),
+        false,'the plan must target the checked head');
+      assert.equal(zeroFailureSelectedE2E({run:e2eRun,plan:e2ePlan,
+        results:e2eResults,head,prNumber:5232}),false,
+        'the plan must belong to the source PR');
+      const flakyRuns=sourceRuns.map((r,i)=>i===2?e2eRun:r);
+      assert.equal(certifyHistoricalManualSync({pr:manualPr,mergeSha:merge,
+        repoRoot:repo,sourceRuns:flakyRuns,
+        verifyFailedRun:({path,run:failed})=>path===REQUIRED[2]&&
+          failed.id===e2eRun.id}).ready,true,
+        'the explicit zero-failure proof admits the flaky exact-head E2E run');
+      assert.equal(certifyHistoricalManualSync({pr:manualPr,mergeSha:merge,
+        repoRoot:repo,sourceRuns:flakyRuns}).reason,
+        'HISTORICAL_MANUAL_SYNC_MISSING_EXACT_HEAD_PR_CHECK:'+REQUIRED[2],
+        'without the explicit proof a failed E2E never certifies');
+      assert.equal(certifyHistoricalManualSync({pr:manualPr,mergeSha:merge,
+        repoRoot:repo,sourceRuns:flakyRuns,
+        verifyFailedRun:({path})=>path!==REQUIRED[2]}).reason,
+        'HISTORICAL_MANUAL_SYNC_MISSING_EXACT_HEAD_PR_CHECK:'+REQUIRED[2],
+        'a proof for another path cannot admit the E2E failure');
       const otherTree=run('rev-parse',lane+'^{tree}');
       const otherHead=run('-c','user.name=fixture','-c','user.email=fixture@example.invalid',
         'commit-tree',otherTree,'-p',lane,'-p',main,'-m','wrong head');
