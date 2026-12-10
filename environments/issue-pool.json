@@ -3,56 +3,7 @@
   "slots": [
     {
       "environment_id": "staging-01",
-      "state": "releasing",
-      "owner_issue": 5028,
-      "allocation_id": "a17e65e1-5ceb-4ebe-96f8-8e14a67682e9",
-      "issue_epoch": null,
-      "intent": {
-        "source_sha": "7390fba9315d86ef810f3cedca477d766bf4970b",
-        "request": {
-          "id": "github:comment:7560947101",
-          "created_at": "2026-12-09T18:04:41Z"
-        }
-      },
-      "credential_digest": "sha256:cd7d058b5ac7214d11740e20c92b208523a3ec48f8df7860b1436738323a7430",
-      "desired": {
-        "source_sha": "7390fba9315d86ef810f3cedca477d766bf4970b",
-        "manifest_artifact_id": 16303879746,
-        "manifest_artifact_digest": "sha256:2e2471e4dd9dc511f9c0ce0da7bcdcc13c4d9cb329f413f161cfaa294a301aa2",
-        "build_config_digest": "sha256:4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3",
-        "image_digests": {
-          "agent": "sha256:c8176199df50fa1642ccfaa7e016e914fa87968d97eff22c958f934cfb9fc45f",
-          "server": "sha256:f51a2b09547da5ac310ffc702a3b0d8163b8e151790de9744466585b7b958252",
-          "ui": "sha256:bac6bc098ecd581b5c35b2ac3af91c59cdb0b0f534a35effecd280802a50364d"
-        }
-      },
-      "desired_request_id": "github:comment:7560947101",
-      "applied_sources": [
-        "4413d4bfa6a82264b4f4e308195a9c137e19e5b1",
-        "7390fba9315d86ef810f3cedca477d766bf4970b"
-      ],
-      "revocation_digest": "sha256:fd9228893f1b254349930cc90c3fe29fad5cbca94137fc091f7548ff4baeff5d",
-      "release": {
-        "revision": "29d7b1d4a3b87ee3d9e87640e3fc8b529bc222bc",
-        "cleanup_attempt": 48496898239,
-        "cleanup_deadline": 1796888226,
-        "cleanup_platform_proof": {
-          "repository": "BestNathan/nession",
-          "workflow_id": 447117537,
-          "run_id": 48496898239,
-          "run_attempt": 1,
-          "actor_id": 26139217,
-          "head_sha": "67ff440dd103c0c03ffbba545f86d3a260e6d285",
-          "dispatched_at": "2026-12-10T07:35:10Z",
-          "receipt_sha256": "f15e73488cf6936d2ebcc6ac886519069a78efcf6ba337d6e2afe3c135fc88e5",
-          "observed_at": "2026-12-10T07:35:06Z"
-        },
-        "cleanup": {
-          "job_uid": "846a97d9-3cb2-4269-9bcd-1f43250a3b46",
-          "pod_uid": "99797cf0-7413-45da-93dd-317657ff6d3a"
-        },
-        "credential_attempt": 48497215471
-      }
+      "state": "free"
     },
     {
       "environment_id": "staging-02",
