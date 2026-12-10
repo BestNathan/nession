@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -5,6 +7,129 @@ use nession_protocol::{IdentityError, ProtocolDescriptor};
 use serde_json::Value;
 
 use crate::session_activity::SessionActivityProvider;
+
+/// Host-injected durable storage context for one embedded runtime extension (#5238).
+///
+/// The host allocates `$NESSION_HOME/{agent,server}/plugins/<stable-identity>/`
+/// from the extension's authoritative registration identity before startup and
+/// injects this typed handle directly into the extension constructor — never
+/// via shell ENV or an externally supplied path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionContext {
+    identity: String,
+    data_dir: PathBuf,
+}
+
+impl ExtensionContext {
+    /// Construct a host-injected context. Callers should obtain this through
+    /// [`crate::paths::ExtensionDataRootAllocator`] so identity validation,
+    /// collision checks, ownership verification, and `0700` permissions are
+    /// enforced once.
+    pub fn new(identity: impl Into<String>, data_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            identity: identity.into(),
+            data_dir: data_dir.into(),
+        }
+    }
+
+    /// Stable authoritative registration identity (e.g. `"agy"`).
+    pub fn identity(&self) -> &str {
+        &self.identity
+    }
+
+    /// Private durable data root allocated for this extension (`0700`).
+    pub fn data_dir(&self) -> &Path {
+        &self.data_dir
+    }
+}
+
+/// Sensitivity classification for a user-configurable plugin ENV variable (#5238).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtensionEnvSensitivity {
+    /// Non-secret configuration or opaque selector (e.g. `NESSION_AGY_ACCOUNT`).
+    NonSecret,
+    /// Secret material; never logged or exposed in non-redacted metadata.
+    Secret,
+}
+
+/// Value type hint for a user-configurable plugin ENV variable (#5238).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExtensionEnvValueType {
+    OpaqueString,
+    Boolean,
+    Enum,
+}
+
+/// A vendor/native tool default environment variable contributed to every newly
+/// created Nession Session (#5238).
+///
+/// Vendor-owned variable names (e.g. `AGY_CLI_FORCE_FILE_TOKEN_STORAGE`) keep
+/// their upstream names and are never mislabelled as `NESSION_*` config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionNativeEnvDefault {
+    pub key: String,
+    pub value: String,
+    pub description: String,
+    /// When `true`, this default participates in the pre-start / required
+    /// future-pane Session environment contract (no legacy post-start `export`
+    /// fallback).
+    pub required_prestart: bool,
+}
+
+/// A user-configurable plugin-owned variable under `NESSION_<NAMESPACE>_<KEY>`
+/// (#5238).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExtensionUserEnvConfig {
+    pub key: String,
+    pub value_type: ExtensionEnvValueType,
+    pub sensitivity: ExtensionEnvSensitivity,
+    pub description: String,
+}
+
+/// Declarative Session environment contribution from an [`AgentExtension`]
+/// (#5238).
+///
+/// Listing contributions performs no async I/O and mutates no process or
+/// filesystem state. Registration is independent of whether a vendor CLI
+/// binary is installed on the host.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtensionSessionEnvContribution {
+    /// Explicit stable uppercase namespace segment (e.g. `"AGY"` for
+    /// `NESSION_AGY_*`). Required whenever `user_configs` is non-empty.
+    pub config_namespace: Option<String>,
+    /// Native tool defaults contributed to every newly created Session.
+    pub native_defaults: Vec<ExtensionNativeEnvDefault>,
+    /// User-configurable plugin variables under `NESSION_<NAMESPACE>_<KEY>`.
+    pub user_configs: Vec<ExtensionUserEnvConfig>,
+}
+
+/// Read-only pre-start Session context handed to an extension's optional
+/// [`AgentExtension::prepare_session_env`] hook (#5238).
+#[derive(Debug, Clone)]
+pub struct SessionEnvPrepareRequest {
+    pub session_name: String,
+    pub session_instance_id: String,
+    pub working_dir: String,
+    pub is_sandbox: bool,
+    /// Effective environment values resolved prior to RuntimeControls
+    /// (sanitized baseline < image defaults < plugin defaults < explicit
+    /// Session overlay).
+    pub effective_env: BTreeMap<String, String>,
+    /// Keys explicitly set by the Session's user ENV overlay; derived plugin
+    /// variables must not silently override unrelated user-owned keys.
+    pub user_overlay_keys: Vec<String>,
+}
+
+/// Derived pre-start environment variables returned by
+/// [`AgentExtension::prepare_session_env`] (#5238).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionEnvPrepareOutcome {
+    /// Additional derived `(KEY, VALUE)` pairs validated by the host before
+    /// shell launch.
+    pub derived_env: Vec<(String, String)>,
+    /// Derived keys that must succeed in the pre-start / future-pane contract.
+    pub required_keys: Vec<String>,
+}
 
 /// How a provider asks the runtime to schedule one of its Protocol Units
 /// (#974).
@@ -83,5 +208,58 @@ pub trait AgentExtension: Send + Sync {
     /// registry without splitting ownership of the extension.
     fn session_activity_provider(&self) -> Option<Arc<dyn SessionActivityProvider>> {
         None
+    }
+
+    /// Declarative Session environment defaults and user-configurable plugin
+    /// variable declarations (#5238). Default is empty so existing extensions
+    /// keep prior behavior untouched.
+    fn session_env_contribution(&self) -> ExtensionSessionEnvContribution {
+        ExtensionSessionEnvContribution::default()
+    }
+
+    /// Narrowly scoped pre-start Session environment preparation hook (#5238).
+    ///
+    /// Runs once before `new-session` when creating a new Session. May return
+    /// typed derived ENV or fail closed with a redacted error before user code
+    /// starts. Never called on Session attach.
+    fn prepare_session_env(
+        &self,
+        _request: &SessionEnvPrepareRequest,
+    ) -> anyhow::Result<SessionEnvPrepareOutcome> {
+        Ok(SessionEnvPrepareOutcome::default())
+    }
+}
+
+#[async_trait]
+impl<T: AgentExtension + ?Sized> AgentExtension for Arc<T> {
+    fn name(&self) -> &'static str {
+        (**self).name()
+    }
+
+    fn descriptors(&self) -> Result<Vec<ProtocolDescriptor>, IdentityError> {
+        (**self).descriptors()
+    }
+
+    fn execution_policies(&self) -> Vec<(&'static str, ExtensionUnitPolicy)> {
+        (**self).execution_policies()
+    }
+
+    async fn handle_command(&self, command: &str, payload: Value) -> anyhow::Result<Value> {
+        (**self).handle_command(command, payload).await
+    }
+
+    fn session_activity_provider(&self) -> Option<Arc<dyn SessionActivityProvider>> {
+        (**self).session_activity_provider()
+    }
+
+    fn session_env_contribution(&self) -> ExtensionSessionEnvContribution {
+        (**self).session_env_contribution()
+    }
+
+    fn prepare_session_env(
+        &self,
+        request: &SessionEnvPrepareRequest,
+    ) -> anyhow::Result<SessionEnvPrepareOutcome> {
+        (**self).prepare_session_env(request)
     }
 }

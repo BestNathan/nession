@@ -62,6 +62,228 @@ pub fn agent_dir() -> io::Result<PathBuf> {
     nession_home().map(|h| h.join("agent"))
 }
 
+/// Agent-side extension durable data root: `$NESSION_HOME/agent/plugins` (#5238).
+pub fn agent_plugins_dir() -> io::Result<PathBuf> {
+    agent_dir().map(|d| agent_plugins_dir_under(&d))
+}
+
+/// Agent-side extension durable data root under an explicit Agent directory (#5238).
+pub fn agent_plugins_dir_under(agent_dir: &Path) -> PathBuf {
+    agent_dir.join("plugins")
+}
+
+/// Server-side extension durable data root: `$NESSION_HOME/server/plugins` (#5238).
+pub fn server_plugins_dir() -> io::Result<PathBuf> {
+    server_dir().map(|d| server_plugins_dir_under(&d))
+}
+
+/// Server-side extension durable data root under an explicit Server directory (#5238).
+pub fn server_plugins_dir_under(server_dir: &Path) -> PathBuf {
+    server_dir.join("plugins")
+}
+
+/// Validate a canonical embedded extension identity for durable directory
+/// allocation (#5238).
+///
+/// Only lowercase ASCII slugs (`^[a-z0-9][a-z0-9._-]*$`, max 64 chars, no
+/// `..` traversal) are permitted so case-insensitive filesystems (macOS APFS)
+/// cannot fold two identities onto one directory and no path traversal or
+/// separator can escape the plugins root.
+pub fn validate_extension_identity(identity: &str) -> io::Result<()> {
+    if identity.is_empty() || identity.len() > 64 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("extension identity {identity:?} must be 1..=64 ASCII characters"),
+        ));
+    }
+    if identity == "." || identity == ".." || identity.contains("..") {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("extension identity {identity:?} must not contain path traversal"),
+        ));
+    }
+    let mut bytes = identity.bytes();
+    let Some(first) = bytes.next() else {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "extension identity must not be empty",
+        ));
+    };
+    let valid_first = first.is_ascii_lowercase() || first.is_ascii_digit();
+    let valid_rest = bytes.all(|b| {
+        b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'_' || b == b'-'
+    });
+    if !valid_first || !valid_rest {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "extension identity {identity:?} must be a lowercase slug matching ^[a-z0-9][a-z0-9._-]*$"
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// Create and verify a private (`0700`) durable data root for one extension
+/// under `plugins_root` (`$NESSION_HOME/{agent,server}/plugins/<identity>/`)
+/// (#5238).
+///
+/// Refuses relative roots, symlinks, symlink escapes, foreign owners, and
+/// unavailable/unwritable durable roots without falling back to `cwd` or
+/// ephemeral storage.
+pub fn ensure_extension_data_dir(plugins_root: &Path, identity: &str) -> io::Result<PathBuf> {
+    validate_extension_identity(identity)?;
+    if !plugins_root.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!(
+                "extension plugins root must be an absolute path, got {}",
+                plugins_root.display()
+            ),
+        ));
+    }
+
+    ensure_private_owned_dir(plugins_root, "extension plugins root")?;
+    let canonical_root = std::fs::canonicalize(plugins_root)?;
+
+    let ext_dir = plugins_root.join(identity);
+    ensure_private_owned_dir(&ext_dir, "extension data directory")?;
+    let canonical_ext = std::fs::canonicalize(&ext_dir)?;
+
+    if canonical_ext.parent() != Some(canonical_root.as_path()) {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!(
+                "extension data directory {} escapes plugins root {}",
+                ext_dir.display(),
+                plugins_root.display()
+            ),
+        ));
+    }
+
+    Ok(ext_dir)
+}
+
+fn ensure_private_owned_dir(path: &Path, label: &str) -> io::Result<()> {
+    // Reject symlinked existing components before creating anything.
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    format!("{label} {} is not a real directory", path.display()),
+                ));
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if let Some(parent) = path.parent() {
+                if !parent.as_os_str().is_empty() && !parent.exists() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                let mut builder = std::fs::DirBuilder::new();
+                builder.mode(0o700);
+                match builder.create(path) {
+                    Ok(()) => {}
+                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::create_dir_all(path)?;
+            }
+        }
+        Err(err) => return Err(err),
+    }
+
+    let meta = std::fs::symlink_metadata(path)?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            format!("{label} {} is not a real directory", path.display()),
+        ));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        let euid = unsafe { libc::geteuid() };
+        if meta.uid() != euid {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "{label} {} is owned by uid {}, expected {euid}",
+                    path.display(),
+                    meta.uid()
+                ),
+            ));
+        }
+        if meta.permissions().mode() & 0o077 != 0 {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Host-side allocator for per-extension durable data roots (#5238).
+///
+/// Tracks allocated identities (case-folded) within a single host composition
+/// pass so duplicate or case-colliding extension names are rejected
+/// deterministically before any extension starts.
+#[derive(Debug)]
+pub struct ExtensionDataRootAllocator {
+    plugins_root: PathBuf,
+    allocated_folded: std::collections::BTreeMap<String, String>,
+}
+
+impl ExtensionDataRootAllocator {
+    /// Create an allocator rooted at `$NESSION_HOME/agent/plugins`.
+    pub fn for_agent() -> io::Result<Self> {
+        Ok(Self::with_plugins_root(agent_plugins_dir()?))
+    }
+
+    /// Create an allocator rooted at `$NESSION_HOME/server/plugins`.
+    pub fn for_server() -> io::Result<Self> {
+        Ok(Self::with_plugins_root(server_plugins_dir()?))
+    }
+
+    /// Create an allocator under an explicit plugins root (e.g. a temp root in
+    /// isolated tests or a component's configured state directory).
+    pub fn with_plugins_root(plugins_root: PathBuf) -> Self {
+        Self {
+            plugins_root,
+            allocated_folded: std::collections::BTreeMap::new(),
+        }
+    }
+
+    pub fn plugins_root(&self) -> &Path {
+        &self.plugins_root
+    }
+
+    /// Allocate and verify the durable data directory for `identity`, returning
+    /// the typed [`crate::extension::ExtensionContext`] to inject into the
+    /// extension constructor.
+    pub fn allocate(&mut self, identity: &str) -> io::Result<crate::extension::ExtensionContext> {
+        let folded = identity.to_ascii_lowercase();
+        if let Some(existing) = self.allocated_folded.get(&folded) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!(
+                    "extension data root identity {identity:?} collides with already-allocated {existing:?}"
+                ),
+            ));
+        }
+        let data_dir = ensure_extension_data_dir(&self.plugins_root, identity)?;
+        self.allocated_folded.insert(folded, identity.to_string());
+        Ok(crate::extension::ExtensionContext::new(identity, data_dir))
+    }
+}
+
 /// Server database path: ~/.nession/server/server.db
 pub fn server_db_path() -> io::Result<PathBuf> {
     nession_home().map(|home| server_db_path_under(&home))
@@ -1202,5 +1424,88 @@ mod tests {
         ensure_component_dirs().expect("ensure_component_dirs should succeed");
         assert!(server_dir().unwrap().exists());
         assert!(agent_dir().unwrap().exists());
+    }
+
+    #[test]
+    fn extension_data_root_allocator_resolves_persists_and_rejects_collisions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins_root = tmp.path().join("agent").join("plugins");
+
+        // First startup: allocate `agy` and persist a marker file.
+        let data_dir = {
+            let mut alloc = ExtensionDataRootAllocator::with_plugins_root(plugins_root.clone());
+            let ctx = alloc.allocate("agy").expect("allocate agy root");
+            assert_eq!(ctx.identity(), "agy");
+            assert_eq!(ctx.data_dir(), plugins_root.join("agy"));
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = std::fs::symlink_metadata(ctx.data_dir())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777;
+                assert_eq!(mode, 0o700);
+            }
+            std::fs::write(ctx.data_dir().join("state.json"), b"{}").unwrap();
+
+            // Duplicate and case-colliding identities fail deterministically.
+            assert!(alloc.allocate("agy").is_err());
+            assert!(alloc.allocate("AGY").is_err());
+            ctx.data_dir().to_path_buf()
+        };
+
+        // Restart: re-allocating `agy` reuses the durable root and preserves files.
+        let mut alloc2 = ExtensionDataRootAllocator::with_plugins_root(plugins_root);
+        let ctx2 = alloc2.allocate("agy").expect("re-allocate agy on restart");
+        assert_eq!(ctx2.data_dir(), data_dir);
+        assert!(ctx2.data_dir().join("state.json").exists());
+    }
+
+    #[test]
+    fn extension_data_root_rejects_traversal_uppercase_relative_and_unavailable_root() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugins_root = tmp.path().join("plugins");
+
+        for bad in [
+            "",
+            ".",
+            "..",
+            "../escape",
+            "a/b",
+            "a\\b",
+            "Agy",
+            "-lead",
+            "bad space",
+        ] {
+            assert!(
+                ensure_extension_data_dir(&plugins_root, bad).is_err(),
+                "must reject invalid extension identity {bad:?}"
+            );
+        }
+
+        // Relative plugins root must be refused (no cwd fallback).
+        assert!(ensure_extension_data_dir(Path::new("relative/plugins"), "agy").is_err());
+
+        // Unavailable durable root (regular file where directory is required) fails visibly.
+        let blocker = tmp.path().join("not-a-dir");
+        std::fs::write(&blocker, b"file").unwrap();
+        assert!(ensure_extension_data_dir(&blocker, "agy").is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extension_data_root_rejects_symlink_escape() {
+        let tmp = tempfile::tempdir().unwrap();
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+
+        let plugins_root = tmp.path().join("plugins");
+        std::fs::create_dir_all(&plugins_root).unwrap();
+        std::os::unix::fs::symlink(&outside, plugins_root.join("agy")).unwrap();
+
+        let err = ensure_extension_data_dir(&plugins_root, "agy")
+            .expect_err("symlinked extension dir must be refused");
+        assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
     }
 }
