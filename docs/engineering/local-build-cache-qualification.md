@@ -127,9 +127,59 @@ The default policy deliberately preserves incremental workspace compilation; tha
 19 workspace members and non-cacheable link/bin work remain per-checkout. The full-share
 mode exceeds the wall-time target on the representative crate, but it either disables
 incremental or relies on the pinned tool's experimental incremental-output caching, whose
-hit restores outputs but not incremental query state. **No default cutover and no seed
-retirement follow from this record**; both require an explicit owner decision. The seed
-base remains available.
+hit restores outputs but not incremental query state. **No default cutover follows from
+this record alone**; it still requires an explicit owner decision. The matched #5193
+retirement qualification below records the seed-vs-sccache tradeoff. The owner explicitly
+accepted the seed retirement on 2026-12-10 (Issue comment 7584358587); that is a
+measured-tradeoff decision, not a numeric gate pass. Default Cargo incremental remains
+unchanged.
+
+## #5193 retirement qualification (2026-12-10)
+
+Matched comparison at source `940497dca5217169455c67f2b9566d743986266a` on the same
+macOS host, with a private disposable sccache store/socket, a private warm seed source
+and a private target per destination. "New worktree" = `git worktree add --detach` +
+optional seed step + `cargo build --workspace --locked`. Five samples for the gate rows;
+medians reported.
+
+| Mode | Build median | New-worktree median | Cache per run |
+|---|---|---|---|
+| Warm seed-only | 41.971 s | 46.521 s | — |
+| sccache-only, default incremental | 51.111 s | 51.986 s | 314 hits / 0 misses / 99 non-cacheable |
+| sccache-only, `CARGO_INCREMENTAL=0` | 23.808 s | 24.585 s | 332 / 0 / 81 |
+| seed + sccache, default | 41.057 s | 45.300 s | 0 / 0 / 32 |
+| seed + sccache, `CARGO_INCREMENTAL=0` | 9.201 s | 13.414 s | first 1/17/14, then 18/0/14 |
+
+Gate: sccache-only median new-worktree ≤ 1.10 × warm seed-only.
+
+- Default: `51.986 / 46.521 = 1.1175` — 11.7% slower; **absolute median delta 5.465 s**.
+  Build-only: `51.111 / 41.971 = 1.2178` — 9.140 s. **Gate unmet.**
+- Seed clone physical allocation: median 7,480 KiB for 4,348,644 KiB logical; seed step
+  median 3.799 s.
+- `CARGO_INCREMENTAL=0` meets the number (0.5285) but is not the default and regressed
+  steady-state repeated edits to 0.561 s vs 0.378 s (+48–55%). The combined default
+  gives no material gain (0.9738, 0 hits). The experimental
+  `NSESSION_BUILD_CACHE_INCREMENTAL=cache` policy was not adopted or re-measured for the
+  retirement because it changes #5192's cache policy and remains experimental.
+- Correctness: `build-cache-verify` all probes ✓; producer deletion and daemon restart
+  314 hits / 0 misses; CI bypass 0 cache requests; canonical test runtime 156 passed /
+  0 failed in both modes.
+- Disk: seed clone median 7.3 MiB physical; worktree targets ~4.17 GiB (seed), ~4.02 GiB
+  (sccache default), ~2.47 GiB (full share); private sccache store ~700 MiB.
+
+**Decision status: owner accepted the measured tradeoff on 2026-12-10 (Issue comment
+7584358587); SC-01 remains Pending until the merged-main Agent acceptance records the
+retirement.** The gate itself is numerically **unmet**: sccache-only default is 1.1175x
+warm seed-only (+5.465 s median; build-only 1.2178x). The owner accepted that tradeoff for
+maintenance/simplicity. Default Cargo incremental remains unchanged. No machine cleanup is
+part of the source change; `_seed-base`, targets, backups and dirty worktrees are
+preserved. The protected Quality catalog retains the `worktree-target-seed` Gate ID as a
+retirement guard; it no longer invokes a seed script and fails if a retired seed
+entrypoint or hook seed block returns.
+
+**Limits:** single host under ambient load; 5 samples for gate rows, 3 for other rows;
+macOS APFS only; repeated edits covered `nession-common`; CoW physical allocation is a
+`df`-delta approximation.
 
 ## Limits and non-claims
 
