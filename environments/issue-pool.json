@@ -19,13 +19,13 @@
       },
       "credential_digest": "sha256:7ed14af201cb506c3ed5b05ced909fc0bb2c19cd5a567ddb2572d4dd809c8702",
       "desired": {
-        "source_sha": "81527faad6de188f5710b45db777ee9419b5c3ef",
-        "manifest_artifact_id": 16444828316,
-        "manifest_artifact_digest": "sha256:84569e91a68999a454232fc5dfefb9d8ce3b625242b235e1bf292c22123f6009",
+        "source_sha": "7390fba9315d86ef810f3cedca477d766bf4970b",
+        "manifest_artifact_id": 16303879746,
+        "manifest_artifact_digest": "sha256:2e2471e4dd9dc511f9c0ce0da7bcdcc13c4d9cb329f413f161cfaa294a301aa2",
         "build_config_digest": "sha256:4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3",
         "image_digests": {
           "agent": "sha256:df8af0bb04f288f5cf170d881b8c349a681ca3c0784d0010f3e6ddfc10b83a90",
-          "server": "sha256:e1f8a41958164f4eb5ab6ff76160e9efe9f90f5a24b00e282991604b56c54452",
+          "server": "sha256:f51a2b09547da5ac310ffc702a3b0d8163b8e151790de9744466585b7b958252",
           "ui": "sha256:f7dd1c5c73edd4c832488d0a40f2ee1e23d02684c7a5f00254cd6ea4ad83d80f"
         },
         "updated_roles": [
@@ -41,12 +41,12 @@
             "image_tag": "agent-snapshot-1d760199e38803f0cf3c3552ad794f87ae25b4a6-4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3"
           },
           "server": {
-            "source_sha": "81527faad6de188f5710b45db777ee9419b5c3ef",
+            "source_sha": "7390fba9315d86ef810f3cedca477d766bf4970b",
             "build_config_digest": "sha256:4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3",
-            "artifact_id": 16444828316,
-            "artifact_digest": "sha256:84569e91a68999a454232fc5dfefb9d8ce3b625242b235e1bf292c22123f6009",
-            "image_digest": "sha256:e1f8a41958164f4eb5ab6ff76160e9efe9f90f5a24b00e282991604b56c54452",
-            "image_tag": "server-snapshot-81527faad6de188f5710b45db777ee9419b5c3ef-4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3"
+            "artifact_id": 16303879746,
+            "artifact_digest": "sha256:2e2471e4dd9dc511f9c0ce0da7bcdcc13c4d9cb329f413f161cfaa294a301aa2",
+            "image_digest": "sha256:f51a2b09547da5ac310ffc702a3b0d8163b8e151790de9744466585b7b958252",
+            "image_tag": "server-snapshot-7390fba9315d86ef810f3cedca477d766bf4970b-4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3"
           },
           "ui": {
             "source_sha": "1d760199e38803f0cf3c3552ad794f87ae25b4a6",
@@ -58,7 +58,7 @@
           }
         }
       },
-      "desired_request_id": "github:comment:7600072059",
+      "desired_request_id": "github:comment:7601179808",
       "applied_sources": [
         "1d760199e38803f0cf3c3552ad794f87ae25b4a6",
         "81527faad6de188f5710b45db777ee9419b5c3ef",

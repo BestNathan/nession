@@ -25,10 +25,10 @@ images:
   name: ghcr.io/bestnathan/nession-agent
   newName: ghcr.io/bestnathan/nession
   newTag: agent-snapshot-1d760199e38803f0cf3c3552ad794f87ae25b4a6-4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3
-- digest: sha256:e1f8a41958164f4eb5ab6ff76160e9efe9f90f5a24b00e282991604b56c54452
+- digest: sha256:f51a2b09547da5ac310ffc702a3b0d8163b8e151790de9744466585b7b958252
   name: ghcr.io/bestnathan/nession-server
   newName: ghcr.io/bestnathan/nession
-  newTag: server-snapshot-81527faad6de188f5710b45db777ee9419b5c3ef-4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3
+  newTag: server-snapshot-7390fba9315d86ef810f3cedca477d766bf4970b-4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3
 - digest: sha256:f7dd1c5c73edd4c832488d0a40f2ee1e23d02684c7a5f00254cd6ea4ad83d80f
   name: ghcr.io/bestnathan/nession-ui
   newName: ghcr.io/bestnathan/nession
@@ -38,6 +38,36 @@ images:
             # The base images start nginx as root. It owns its temporary
             # directories and switches worker UID/GID during startup.
             # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
           # The base images start nginx as root. It owns its temporary
           # directories and switches worker UID/GID during startup.
           # Debian's packaged log files require access beyond this Pod's capabilities.
@@ -540,7 +570,7 @@ patches:
 - path: patch-server-handoff-rolling.yaml
 - path: credential-references.yaml
 commonAnnotations:
-  nession.dev/snapshot-artifact-id: "16444828316"
+  nession.dev/snapshot-artifact-id: "16303879746"
   nession.dev/snapshot-artifact-id-agent: "16436255469"
   nession.dev/snapshot-artifact-id-ui: "16436255469"
   nession.dev/updated-roles: server
