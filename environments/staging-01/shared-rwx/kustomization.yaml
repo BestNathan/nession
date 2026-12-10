@@ -387,7 +387,7 @@ patches:
 - path: patch-agent.yaml
 - path: patch-server.yaml
 - path: patch-agent-handoff.yaml
-- path: patch-server-handoff-bootstrap.yaml
+- path: patch-server-handoff-rolling.yaml
 - path: credential-references.yaml
 commonAnnotations:
   nession.dev/snapshot-artifact-id: "16436255469"
