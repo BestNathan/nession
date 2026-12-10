@@ -126,19 +126,62 @@ write_issue_environment() {
     env="$(jq -er '.slot.environment_id' "$transaction")"
     artifact_id="$(jq -er '.slot.desired.manifest_artifact_id' "$transaction")"
     ref="$(jq -er '.slot.desired.source_sha' "$transaction")"
+    updated_roles="$(jq -r '.slot.desired.updated_roles // empty | join(",")' "$transaction")"
     snapshot_manifest="$directory/nession-build-provenance.json"
     overlay_path="$(node "$policy_script" issue-environment-overlay-path "$env")"
+    set_desired_role_image() {
+      local role="$1" tag digest
+      tag="$(jq -er --arg role "$role" '.slot.desired.components[$role].image_tag | select(test("^[a-z]+-snapshot-[a-f0-9]{40}-[a-f0-9]{64}$"))' "$transaction")"
+      digest="$(jq -er --arg role "$role" '.slot.desired.components[$role].image_digest | select(test("^sha256:[0-9a-f]{64}$"))' "$transaction")"
+      kustomize edit set image "ghcr.io/${OWNER}/nession-$role=$TARGET_IMAGE:$tag@$digest"
+    }
     (
       cd "${overlay_path%/*}"
       node "$policy_script" check-snapshot-route "$overlay_path" kustomization.yaml
-      kustomize build . | node "$script_dir/issue-environment-credential.mjs" "$transaction"
-      kustomize edit add annotation --force "nession.dev/snapshot-artifact-id:$artifact_id"
+      kustomize build . > "$tmp/.git/issue-environment-render-before.yaml"
+      node "$script_dir/issue-environment-credential.mjs" "$transaction" \
+        < "$tmp/.git/issue-environment-render-before.yaml"
       local role
+      # A previous role-selective update may have left per-role overrides.
+      # Always rebuild the full selection from the transaction so no stale
+      # annotation can claim a role the new desired state no longer retains.
       for role in server agent ui; do
-        set_role_image "$role"
+        kustomize edit remove annotation -i "nession.dev/snapshot-artifact-id-$role"
       done
-      kustomize edit set replicas nession-server=1 nession-agent=1 nession-ui=1
+      kustomize edit remove annotation -i "nession.dev/updated-roles"
+      kustomize edit add annotation --force "nession.dev/snapshot-artifact-id:$artifact_id"
+      if [[ -n "$updated_roles" ]]; then
+        kustomize edit add annotation --force "nession.dev/updated-roles:$updated_roles"
+        local replicas=()
+        for role in server agent ui; do
+          if [[ ",$updated_roles," == *",$role,"* ]]; then
+            set_desired_role_image "$role"
+            replicas+=("nession-$role=1")
+          else
+            local override
+            override="$(jq -er --arg role "$role" '.slot.desired.components[$role].artifact_id | numbers | select(. > 0)' "$transaction")"
+            kustomize edit add annotation --force "nession.dev/snapshot-artifact-id-$role:$override"
+          fi
+        done
+        # Retained roles are never scaled or restarted by a selective apply.
+        kustomize edit set replicas "${replicas[@]}"
+      else
+        for role in server agent ui; do
+          set_role_image "$role"
+        done
+        kustomize edit set replicas nession-server=1 nession-agent=1 nession-ui=1
+      fi
       node "$policy_script" check-snapshot-overlay "$overlay_path" kustomization.yaml
+      if [[ -n "$updated_roles" ]]; then
+        # Prove the render moved only the selected roles' PodTemplates. The
+        # overlay must scope identity annotations out of PodTemplates or this
+        # fails closed before any commit.
+        kustomize build . > "$tmp/.git/issue-environment-render-after.yaml"
+        /usr/bin/python3 -c 'import json,sys,yaml; json.dump({"before": list(yaml.safe_load_all(open(sys.argv[1]))), "after": list(yaml.safe_load_all(open(sys.argv[2])))}, sys.stdout)' \
+          "$tmp/.git/issue-environment-render-before.yaml" \
+          "$tmp/.git/issue-environment-render-after.yaml" |
+          node "$script_dir/issue-environment-writer.mjs" "$tmp" verify-render-invariance "$transaction"
+      fi
     )
     git add -- "$overlay_path"
   fi

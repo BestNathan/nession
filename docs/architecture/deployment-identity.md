@@ -49,7 +49,14 @@ Version 2 (`schema_version: 2`) receipts bind:
   provenance artifact id/name/digest and the SHA-256 of the exact provenance
   bytes used; and
 - optional `remote_observation`: two bounded, monotonic read-only samples with
-  zero Acceptance verdict.
+  zero Acceptance verdict; and
+- optional `components[]`: per-role authenticated source/config/artifact
+  identity for a role-selective snapshot lane (see below);
+- optional `storage`: the managed Issue lane's registered shared claim,
+  bound to the exact claim/volume names and UIDs and to `Bound`
+  `ReadWriteMany` (see below); and
+- optional `rollout_observation`: the bounded, strictly increasing rollout
+  sample series for every registered workload (see below).
 
 Legacy version 1 receipts with exactly `agent`/`server`/`ui` remain readable
 as historical evidence under their original three-role contract. They are
@@ -204,3 +211,72 @@ their identities independently of the Actions archive.
 The existing staging release and automatic deployment path retains its
 version 1 provenance. Production remains in the qualified, versioned
 release flow and the snapshot writer rejects it before any GitOps change.
+
+## Role-selective component identity (#5169)
+
+A role-selective update moves selected components (normally `server`) to a new
+snapshot while every retained role keeps the exact artifact it already runs.
+The GitOps overlay expresses this additively:
+
+- `nession.dev/snapshot-artifact-id` remains the primary (updated) artifact;
+- `nession.dev/snapshot-artifact-id-<role>` pins each retained role's own
+  artifact;
+- `nession.dev/updated-roles` names the roles that move.
+
+`snapshotOverlayReference()` in `scripts/deployment-identity-policy.mjs` is
+the single parser/validator for that annotation set. It returns the primary
+identity plus a per-role artifact/source/config map, and rejects a partial
+selection: every retained role must declare its own explicit artifact
+annotation (it may equal the primary after a legitimate rollback), updated
+roles must share one primary identity, and at least one role must be retained.
+`nession.dev/updated-roles` is a literal list, not a sparse override: every
+registered role is either updated or explicitly retained. The returned
+`selective` flag distinguishes an explicit updated/retained split from a
+uniform snapshot even when every role happens to pin the same artifact.
+
+The authenticated component provenance document
+(`kind: nession_component_build_provenance`, `schema_version: 1`) records one
+manifest, artifact id/digest, manifest SHA-256 and snapshot build source per
+role. `Deploy / Identity` stages it through
+`issue-environment-snapshot.mjs stage-components` (Issue lane) or
+`snapshot-provenance.mjs read-components` (owner lane), and the collector
+authenticates every artifact independently before attesting. It never
+combines component provenance with a single build source.
+
+A role-selective receipt remains `schema_version: 2` but adds `components[]`:
+`{role, source_sha, build_config_digest, artifact_id, retained, build}` for
+every registered role. Top-level `source_sha`/`build`/`images[]` remain the
+primary updated identity, so existing readers keep their meaning. A receipt is
+valid only when at least one role is retained; promotion identity rejects
+component receipts because a staging release must remain one build. Deployed
+Case bindings expose the same `components` projection.
+
+The Issue command `/env deploy <sha> roles=server` records the selective
+intent. The lifecycle carries each retained role's prior authenticated
+component forward, and the GitOps writer sets images and replicas only for
+updated roles. A first deployment must be all-role because there is no prior
+component identity to retain. Before committing, the writer renders the
+overlay before and after its edits and fails closed unless every retained
+role's PodTemplate is byte-identical and every updated role's template differs
+only in its one component image. Identity annotations are scoped out of
+PodTemplates, because Kustomize `commonAnnotations` would otherwise change the
+PodTemplate hash and restart the retained pods the update must preserve.
+
+A role-selective receipt on the managed Issue lane additionally binds the
+measured live state. `storage` is the registered shared claim from
+`development-environment-topology.mjs`, re-verified Bound/ReadWriteMany with
+its exact claim and volume UIDs. `rollout_observation` is at most 64 strictly
+increasing read-only samples taken by the trusted `Deploy / Identity` wait
+loop; each sample covers every registered workload with Deployment
+name/UID/generation/observed generation/replica counts, the effective
+strategy, and the owned pods' UID/creation/deletion time/readiness/phase/
+reason/digest. Every sample must agree with the attested workload identities,
+the last sample must equal the attested generation, and retained roles must
+show the same continuously Running/Ready pod instances in every sample. The
+receipt is evidence of what was observed, not an assumption of zero downtime:
+the deployed Cases read the series to prove cold-pull overlap, failed
+readiness retraction and measured availability, and report a missing
+observation as Pending rather than inferring it.
+
+Nothing in this section changes the staging release flow: staging promotion
+and production continue to require a uniform build.

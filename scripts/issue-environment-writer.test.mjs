@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   assertIssueEnvironmentPool, planBoundCommentTransaction, planCommentTransaction, planQuiescence, planReconcileTransaction,
-  retryingGithubReader, stageReleaseCredentialRevocations,
+  retryingGithubReader, stageReleaseCredentialRevocations, verifyRenderInvariance,
 } from './issue-environment-writer.mjs';
 import { bindIssueEnvironmentRelease, issueEnvironmentReleaseFence, planIssueEnvironmentReleaseStep } from './issue-environment-release.mjs';
 import { readIssueEnvironmentReleaseObservations } from './issue-environment-release-observe.mjs';
@@ -214,4 +214,87 @@ test('release reads retry only bounded fetch transport failures', async () => {
 
   assert.throws(() => retryingGithubReader('not a reader'), /retry policy/);
   assert.throws(() => retryingGithubReader(async () => {}, { attempts: 0 }), /retry policy/);
+});
+
+test('a selective apply may move only updated PodTemplates and must scope identity annotations', () => {
+  const sha = 'a'.repeat(40);
+  const config = 'sha256:' + 'b'.repeat(64);
+  const tag = (role) => role + '-snapshot-' + sha + '-' + 'b'.repeat(64);
+  const digest = (role) => 'sha256:' + (role === 'server' ? '1' : role === 'agent' ? '2' : '3').repeat(64);
+  const transaction = {
+    slot: {
+      environment_id: 'staging-01',
+      desired: {
+        updated_roles: ['server'],
+        components: Object.fromEntries(['agent', 'server', 'ui'].map((role) => [role, {
+          source_sha: sha, build_config_digest: config,
+          image_tag: tag(role), image_digest: digest(role),
+        }])),
+      },
+    },
+  };
+  const deployment = (role, image, { templateAnnotations = {}, templateEnv = [] } = {}) => ({
+    apiVersion: 'apps/v1',
+    kind: 'Deployment',
+    metadata: {
+      name: 'nession-' + role + '-staging-01-isolated',
+      namespace: 'nession',
+      annotations: { 'nession.dev/snapshot-artifact-id': '900' },
+    },
+    spec: {
+      replicas: 1,
+      template: {
+        metadata: {
+          annotations: { 'nession.dev/slot-workload': 'true', ...templateAnnotations },
+          labels: { env: 'staging-01-isolated' },
+        },
+        spec: {
+          containers: [{ name: 'nession-' + role, image, env: templateEnv }],
+          serviceAccountName: 'nession-slot-staging-01-isolated',
+        },
+      },
+    },
+  });
+  const render = (images, options = {}) => ['agent', 'server', 'ui']
+    .map((role) => deployment(role, images[role], options[role]));
+  const oldImages = {
+    agent: 'ghcr.io/bestnathan/nession:' + tag('agent') + '@' + '4'.repeat(64),
+    server: 'ghcr.io/bestnathan/nession:' + tag('server') + '@' + '4'.repeat(64),
+    ui: 'ghcr.io/bestnathan/nession:' + tag('ui') + '@' + '4'.repeat(64),
+  };
+  const newImages = {
+    ...oldImages,
+    server: 'ghcr.io/bestnathan/nession:' + tag('server') + '@' + digest('server'),
+  };
+  const before = render(oldImages);
+  const after = render(newImages);
+
+  assert.doesNotThrow(() => verifyRenderInvariance(transaction, before, after));
+  // Deployment-level identity annotations are allowed; PodTemplate ones are not.
+  const leaking = render(newImages);
+  leaking[2].spec.template.metadata.annotations['nession.dev/updated-roles'] = 'server';
+  assert.throws(() => verifyRenderInvariance(transaction, before, leaking),
+    /PodTemplate carries the deployment identity annotation nession\.dev\/updated-roles/);
+  // A retained role's PodTemplate must be byte-identical.
+  const drifted = render(newImages, { agent: { templateEnv: [{ name: 'EXTRA', value: '1' }] } });
+  assert.throws(() => verifyRenderInvariance(transaction, before, drifted),
+    /retained agent PodTemplate changed during a selective apply/);
+  // The updated role's image must be exactly the desired component identity.
+  const wrongImage = render({ ...newImages, server: oldImages.server });
+  assert.throws(() => verifyRenderInvariance(transaction, before, wrongImage),
+    /must change exactly one container image/);
+  const wrongDigest = render({
+    ...newImages,
+    server: 'ghcr.io/bestnathan/nession:' + tag('server') + '@' + '9'.repeat(64),
+  });
+  assert.throws(() => verifyRenderInvariance(transaction, before, wrongDigest),
+    /does not match the desired component/);
+  // The updated template may not change beyond its image.
+  const extraEnv = render(newImages, { server: { templateEnv: [{ name: 'EXTRA', value: '1' }] } });
+  assert.throws(() => verifyRenderInvariance(transaction, before, extraEnv),
+    /updated server PodTemplate changed beyond its image/);
+  // Only role-selective applies render-prove retained PodTemplates.
+  assert.throws(() => verifyRenderInvariance({
+    slot: { environment_id: 'staging-01', desired: { updated_roles: [] } },
+  }, before, after), /requires a role-selective deploy/);
 });

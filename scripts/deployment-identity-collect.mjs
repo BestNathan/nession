@@ -12,7 +12,11 @@ import fs from 'node:fs';
 import crypto from 'node:crypto';
 import assert from 'node:assert/strict';
 
-import { lookupIssueEnvironmentTopology } from './development-environment-topology.mjs';
+import {
+  SHARED_RWX_STAGING_01, lookupIssueEnvironmentTopology, requireIssueEnvironmentTopology,
+} from './development-environment-topology.mjs';
+import { verifyIssueStorageClaim } from './issue-environment-contract.mjs';
+import { artifactName, buildIdentity, GHCR, SNAPSHOT_WORKFLOW, snapshotTag } from './ci/snapshot-provenance.mjs';
 
 import {
   CORE_ROLES,
@@ -24,6 +28,7 @@ import {
   snapshotOverlayReference,
   parseEnvironmentOverlay,
   requiredRolesForEnvironment,
+  rolloutReason,
   validateProvenance,
   validateRoleContract,
 } from './deployment-identity-policy.mjs';
@@ -67,6 +72,14 @@ const SAFE_REJECTION_PREFIXES = [
   /^no ready pod reports the (agent|server|ui|mcp) deployment image$/,
   /^missing (agent|server|ui|mcp) deployment nession-(agent|server|ui|mcp)-(staging|staging-01)$/,
   /^missing --[a-z-]+$/,
+  /^missing --provenance or --component-provenance$/,
+  /^a role-selective snapshot /,
+  /^role-selective snapshot /,
+  /^component provenance /,
+  /^component attestation /,
+  /^a component attestation /,
+  /^updated roles /,
+  /^explicit updated roles /,
   /^usage: attest /,
   /^(provenance|deployments|pods) is (not valid JSON|unreadable)$/,
   /^deployment attestation receipt /,
@@ -351,6 +364,33 @@ function workloadImage(container, overlay, roleName) {
   return expected;
 }
 
+function roleContainer(deployment, overlay, roleName) {
+  const containers = list(deployment.spec?.template?.spec?.containers, roleName + ' deployment containers');
+  const expected = overlay.images[roleName].repository + ':';
+  const roleContainers = containers.filter((container) => {
+    return String(container?.image ?? '').startsWith(expected);
+  });
+  if (roleContainers.length !== 1) {
+    fail(roleName + ' deployment must have exactly one role container');
+  }
+  return roleContainers[0];
+}
+
+function podsForDeployment(deploymentName, pods) {
+  // A deployment's ReplicaSet is `<deployment-name>-<pod-template-hash>`, and
+  // the hash never contains a dash. Matching by plain prefix adopted a sibling
+  // lane whose name extends this one (nession-agent-staging vs
+  // nession-agent-staging-01), and the sibling's env label then rejected this
+  // lane's attestation (#2523).
+  const escapedName = deploymentName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const replicaSetName = new RegExp('^' + escapedName + '-[^-]+$');
+  return pods.filter((pod) => {
+    const owner = pod?.metadata?.ownerReferences?.[0];
+    return owner?.kind === 'ReplicaSet' &&
+      typeof owner.name === 'string' && replicaSetName.test(owner.name);
+  });
+}
+
 function deploymentFor(overlay, roleName, deployments, requireIssueProbes, verifyStorage) {
   const expectedName = overlay.expected_workloads[roleName];
   const matches = deployments.filter((deployment) => deployment?.metadata?.name === expectedName);
@@ -368,20 +408,12 @@ function deploymentFor(overlay, roleName, deployments, requireIssueProbes, verif
   if (deployment.metadata.namespace !== overlay.namespace) {
     fail(roleName + ' deployment namespace does not match the trusted overlay');
   }
-  const containers = list(deployment.spec?.template?.spec?.containers, roleName + ' deployment containers');
-  const roleContainers = containers.filter((container) => {
-    const expected = overlay.images[roleName].repository + ':';
-    return String(container?.image ?? '').startsWith(expected);
-  });
-  if (roleContainers.length !== 1) {
-    fail(roleName + ' deployment must have exactly one role container');
-  }
-  const roleContainer = roleContainers[0];
-  if (verifyStorage) verifyStorage(deployment.spec.template.spec, roleContainer, roleName);
-  if (requireIssueProbes && (!roleContainer.startupProbe || !roleContainer.readinessProbe)) {
+  const roleContainerSpec = roleContainer(deployment, overlay, roleName);
+  if (verifyStorage) verifyStorage(deployment.spec.template.spec, roleContainerSpec, roleName);
+  if (requireIssueProbes && (!roleContainerSpec.startupProbe || !roleContainerSpec.readinessProbe)) {
     fail(roleName + ' deployment is missing its startup or readiness probe');
   }
-  const image = workloadImage(roleContainer, overlay, roleName);
+  const image = workloadImage(roleContainerSpec, overlay, roleName);
   const generation = deployment.metadata?.generation;
   const observedGeneration = deployment.status?.observedGeneration;
   if (!Number.isSafeInteger(generation) || generation < 1) fail(roleName + ' deployment generation is invalid');
@@ -411,7 +443,7 @@ function deploymentFor(overlay, roleName, deployments, requireIssueProbes, verif
   return {
     deployment,
     image,
-    containerName: nonEmptyLine(roleContainers[0].name, roleName + ' deployment container name'),
+    containerName: nonEmptyLine(roleContainerSpec.name, roleName + ' deployment container name'),
     generation,
     observedGeneration,
     replicas: desiredReplicas,
@@ -426,18 +458,7 @@ function imageIdFor(overlay, roleName, deploymentName, containerName, desiredRep
   // string as an alias or digest. The immutable imageID digest is independently
   // bound to the verified release provenance by attestDeployment().
 
-  // A deployment's ReplicaSet is `<deployment-name>-<pod-template-hash>`, and
-  // the hash never contains a dash. Matching by plain prefix adopted a sibling
-  // lane whose name extends this one (nession-agent-staging vs
-  // nession-agent-staging-01), and the sibling's env label then rejected this
-  // lane's attestation (#2523).
-  const escapedName = deploymentName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const replicaSetName = new RegExp('^' + escapedName + '-[^-]+$');
-  const matching = pods.filter((pod) => {
-    const owner = pod?.metadata?.ownerReferences?.[0];
-    return owner?.kind === 'ReplicaSet' &&
-      typeof owner.name === 'string' && replicaSetName.test(owner.name);
-  });
+  const matching = podsForDeployment(deploymentName, pods);
   if (matching.length === 0) fail('missing running pod for ' + roleName + ' deployment');
   // #4354: cross-check the observed pod set against the converged replica
   // count. A surge or terminating straggler owned by the previous ReplicaSet
@@ -521,10 +542,151 @@ export function observationFromKubernetes({
   };
 }
 
+// The approved shared claim as measured by kubectl. The claim must be the
+// registered Bound ReadWriteMany claim; its live UIDs/names are projected into
+// the receipt and re-bound to the topology by the policy.
+export function storageObservationFromClaim(claims, environmentId) {
+  const topology = requireIssueEnvironmentTopology(environmentId);
+  verifyIssueStorageClaim(claims, topology);
+  const claim = claims.items.find((entry) => entry?.metadata?.name === topology.claim);
+  return {
+    schema_version: 1,
+    kind: 'nession_issue_storage_observation',
+    claim: claim.metadata.name,
+    claim_uid: claim.metadata.uid,
+    volume_name: claim.spec?.volumeName,
+    volume_uid: topology.volume_uid,
+    phase: claim.status?.phase,
+    access_modes: [...(claim.status?.accessModes ?? [])],
+  };
+}
+
+function canonicalObservationTime(value) {
+  const text = nonEmptyLine(value, 'observation timestamp');
+  const parsed = Date.parse(text);
+  if (!Number.isFinite(parsed)) fail('observation timestamp is not ISO-8601');
+  return new Date(parsed).toISOString();
+}
+
+function boundedCount(value, label) {
+  if (value === undefined || value === null) return 0;
+  if (!Number.isSafeInteger(value) || value < 0 || value > 10) {
+    fail(label + ' is not a bounded replica count');
+  }
+  return value;
+}
+
+function rolloutStrategy(deployment, roleName) {
+  const strategy = deployment.spec?.strategy ?? {};
+  const type = strategy.type ?? 'RollingUpdate';
+  if (!['RollingUpdate', 'Recreate'].includes(type)) {
+    fail(roleName + ' deployment strategy is invalid');
+  }
+  const limit = (value) => (value === undefined || value === null ? null : String(value));
+  return {
+    type,
+    max_surge: limit(strategy.rollingUpdate?.maxSurge),
+    max_unavailable: limit(strategy.rollingUpdate?.maxUnavailable),
+  };
+}
+
+// A mid-rollout Deployment is deliberately not required to be converged or
+// Available: the sample must capture exactly those states. Only the stable
+// object identity (name, namespace, UID, generation) and the role container
+// are required.
+function sampleDeploymentFor(overlay, roleName, deployments) {
+  const expectedName = overlay.expected_workloads[roleName];
+  const matches = deployments.filter((entry) => entry?.metadata?.name === expectedName);
+  if (matches.length === 0) return null;
+  if (matches.length > 1) fail('duplicate ' + roleName + ' deployment ' + expectedName);
+  const deployment = matches[0];
+  if (deployment.metadata.namespace !== overlay.namespace) {
+    fail(roleName + ' deployment namespace does not match the trusted overlay');
+  }
+  const generation = deployment.metadata?.generation;
+  if (!Number.isSafeInteger(generation) || generation < 1) {
+    fail(roleName + ' deployment generation is invalid');
+  }
+  return {
+    deployment,
+    container: roleContainer(deployment, overlay, roleName),
+    generation,
+    uid: nonEmptyLine(deployment.metadata?.uid, roleName + ' deployment UID'),
+  };
+}
+
+// One read-only sample of every registered Deployment and its pods. Missing
+// deployments mean the lane has not been created yet; the caller skips the
+// sample instead of inventing a state. Pods are matched by the ReplicaSet
+// owner, so a surge candidate and the terminating incumbent both appear.
+export function rolloutSampleFromKubernetes({ overlay, observedAt, attempt, deployments, pods }) {
+  if (!Number.isSafeInteger(attempt) || attempt < 1 || attempt > 64) {
+    fail('rollout sample attempt is invalid');
+  }
+  const deploymentItems = list(deployments?.items, 'deployment items');
+  const podItems = list(pods?.items, 'pod items');
+  const roles = Array.isArray(overlay.roles) ? overlay.roles : CORE_ROLES;
+  for (const roleName of roles) {
+    if (sampleDeploymentFor(overlay, roleName, deploymentItems) === null) return null;
+  }
+  const at = canonicalObservationTime(observedAt);
+  return {
+    at,
+    attempt,
+    workloads: roles.map((roleName) => {
+      const selected = sampleDeploymentFor(overlay, roleName, deploymentItems);
+      const container = selected.container;
+      const matching = podsForDeployment(selected.deployment.metadata.name, podItems);
+      const seen = new Set();
+      const sampledPods = matching.map((pod) => {
+        const uid = nonEmptyLine(pod.metadata?.uid, roleName + ' sample pod UID');
+        if (seen.has(uid)) fail(roleName + ' sample contains a duplicate pod');
+        seen.add(uid);
+        if (pod.metadata?.namespace !== overlay.namespace) {
+          fail(roleName + ' sample pod namespace does not match the trusted overlay');
+        }
+        const status = (pod.status?.containerStatuses ?? []).find((entry) => entry?.name === container.name);
+        const state = status?.state ?? {};
+        const imageId = String(status?.imageID ?? '');
+        const digest = imageId.match(/@(sha256:[0-9a-f]{64})$/)?.[1] ?? null;
+        const deletedAt = pod.metadata?.deletionTimestamp;
+        return {
+          name: nonEmptyLine(pod.metadata?.name, roleName + ' sample pod name'),
+          uid,
+          created_at: canonicalObservationTime(
+            pod.metadata?.creationTimestamp ?? fail(roleName + ' sample pod has no creation timestamp')),
+          deleted_at: deletedAt === undefined || deletedAt === null
+            ? null : canonicalObservationTime(deletedAt),
+          ready: status?.ready === true,
+          phase: pod.status?.phase ?? 'Unknown',
+          reason: rolloutReason(state.waiting?.reason ?? state.terminated?.reason ?? null),
+          digest,
+        };
+      });
+      return {
+        role: roleName,
+        name: selected.deployment.metadata.name,
+        uid: selected.uid,
+        generation: selected.generation,
+        observed_generation: selected.deployment.status?.observedGeneration ?? 0,
+        replicas: boundedCount(selected.deployment.status?.replicas, roleName + ' replicas'),
+        ready_replicas: boundedCount(selected.deployment.status?.readyReplicas, roleName + ' ready replicas'),
+        available_replicas: boundedCount(
+          selected.deployment.status?.availableReplicas, roleName + ' available replicas'),
+        updated_replicas: boundedCount(
+          selected.deployment.status?.updatedReplicas, roleName + ' updated replicas'),
+        strategy: rolloutStrategy(selected.deployment, roleName),
+        pods: sampledPods,
+      };
+    }),
+  };
+}
+
 export function attestFromObservations({
   overlayPath, overlayText, supplementalOverlays = [], gitopsRevision, provenance,
-  buildSource = null, provenanceSha256 = null, environmentId,
+  componentProvenance = null, buildSource = null, provenanceSha256 = null, environmentId,
   clusterContext, observedAt, deployments, pods, requireIssueProbes = false, verifyStorage,
+  storage = null, rolloutObservation = null,
 }) {
   const overlay = parseEnvironmentContract({
     coreOverlayPath: overlayPath,
@@ -532,6 +694,49 @@ export function attestFromObservations({
     supplementalOverlays,
   });
   const snapshot = snapshotOverlayReference(overlay, overlayText);
+  if (snapshot?.selective) {
+    // A role-selective overlay declares an explicit updated/retained split and
+    // one authenticated snapshot identity per role. The single build source
+    // cannot represent that, so the trusted caller must supply the component
+    // provenance document instead, and the overlay's per-role
+    // artifact/source/config must agree with it exactly.
+    if (componentProvenance === null) {
+      fail('a role-selective snapshot requires component build provenance');
+    }
+    if (buildSource !== null || provenance !== null) {
+      fail('component provenance must not be combined with a single build source');
+    }
+    const binding = validateProvenance(componentProvenance);
+    if (binding.schema_version !== 3) fail('role-selective snapshot requires component build provenance');
+    for (const [roleName, reference] of Object.entries(snapshot.roles)) {
+      const component = binding.components?.[roleName];
+      if (!component || component.source_sha !== reference.source_sha ||
+          component.build_config_digest !== reference.build_config_digest ||
+          component.artifact_id !== reference.artifact_id) {
+        fail(roleName + ' overlay snapshot does not match the authenticated component');
+      }
+    }
+    if (binding.source_sha !== snapshot.source_sha) {
+      fail('overlay snapshot does not match the authenticated component primary source');
+    }
+    const observation = observationFromKubernetes({
+      overlay, environmentId, clusterContext, observedAt, deployments, pods, requireIssueProbes, verifyStorage,
+    });
+    const issueLane = lookupIssueEnvironmentTopology(environmentId)?.overlay_path === overlay.core_overlay_path;
+    if (issueLane && (storage === null || rolloutObservation === null)) {
+      fail('a role-selective Issue lane requires the verified claim and sampled rollout');
+    }
+    return attestDeployment({
+      overlay, provenance: componentProvenance, gitopsRevision, observation,
+      updatedRoles: snapshot.updated_roles, storage, rolloutObservation,
+    });
+  }
+  if (componentProvenance !== null) {
+    fail('component build provenance requires a role-selective snapshot overlay');
+  }
+  if (storage !== null || rolloutObservation !== null) {
+    fail('storage and rollout evidence require a role-selective snapshot overlay');
+  }
   if (snapshot && (buildSource?.artifact_id !== snapshot.artifact_id ||
       buildSource.source_sha !== snapshot.source_sha ||
       buildSource.build_config_digest !== snapshot.build_config_digest)) {
@@ -605,32 +810,94 @@ function main(args) {
     process.stdout.write(JSON.stringify(snapshotOverlayReference(overlay, overlayText)) + '\n');
     return;
   }
-  if (args[0] !== 'attest') fail('usage: attest --overlay-path ... --overlay ... [--mcp-overlay-path ... --mcp-overlay ... --mcp-deployment-path ... --mcp-deployment ...] --gitops-revision ... --provenance ... [--build-source ...] --deployments ... --pods ... --cluster-context ... --observed-at ... [--out ...]');
-  const environmentId = arg(args, 'environment');
-  const provenancePath = arg(args, 'provenance');
-  const provenanceText = fs.readFileSync(provenancePath, 'utf8');
-  let provenance;
-  try {
-    provenance = JSON.parse(provenanceText);
-  } catch {
-    fail('provenance is not valid JSON');
+  if (args[0] === 'rollout-sample') {
+    const environmentId = arg(args, 'environment');
+    const overlayText = fs.readFileSync(arg(args, 'overlay'), 'utf8');
+    const overlay = parseEnvironmentContract({
+      coreOverlayPath: arg(args, 'overlay-path'),
+      coreOverlayText: overlayText,
+      supplementalOverlays: supplementalArgs(args, environmentId),
+    });
+    if (!snapshotOverlayReference(overlay, overlayText)?.selective) {
+      fail('rollout sampling requires a role-selective snapshot overlay');
+    }
+    const sample = rolloutSampleFromKubernetes({
+      overlay,
+      observedAt: arg(args, 'observed-at'),
+      attempt: Number(arg(args, 'attempt')),
+      deployments: readJson(arg(args, 'deployments'), 'deployments'),
+      pods: readJson(arg(args, 'pods'), 'pods'),
+    });
+    if (sample === null) {
+      process.stdout.write('ROLLOUT_SAMPLE_SKIPPED_V1 missing deployment\n');
+      return;
+    }
+    const samplesPath = arg(args, 'samples');
+    let samples = [];
+    if (fs.existsSync(samplesPath)) {
+      samples = readJson(samplesPath, 'rollout samples');
+      if (!Array.isArray(samples)) fail('rollout samples are not an array');
+    }
+    if (samples.length >= 64) fail('rollout sample series is full');
+    samples.push(sample);
+    fs.writeFileSync(samplesPath, JSON.stringify(samples, null, 2) + '\n');
+    process.stdout.write('ROLLOUT_SAMPLE_V1 attempt=' + sample.attempt +
+      ' at=' + sample.at + ' count=' + samples.length + '\n');
+    return;
   }
+  if (args[0] !== 'attest') fail('usage: attest --overlay-path ... --overlay ... [--mcp-overlay-path ... --mcp-overlay ... --mcp-deployment-path ... --mcp-deployment ...] --gitops-revision ... (--provenance ... [--build-source ...] | --component-provenance ... [--persistentvolumeclaims ... --rollout-samples ...]) --deployments ... --pods ... --cluster-context ... --observed-at ... [--out ...]');
+  const environmentId = arg(args, 'environment');
+  const provenancePath = optionalArg(args, 'provenance');
+  const componentProvenancePath = optionalArg(args, 'component-provenance');
+  if (provenancePath === null && componentProvenancePath === null) {
+    fail('missing --provenance or --component-provenance');
+  }
+  let provenance = null;
+  if (provenancePath !== null) {
+    const provenanceText = fs.readFileSync(provenancePath, 'utf8');
+    try {
+      provenance = JSON.parse(provenanceText);
+    } catch {
+      fail('provenance is not valid JSON');
+    }
+  }
+  const componentProvenance = componentProvenancePath === null
+    ? null : readJson(componentProvenancePath, 'component-provenance');
   const buildSourcePath = optionalArg(args, 'build-source');
   const buildSource = buildSourcePath ? readJson(buildSourcePath, 'build-source') : null;
+  const claimsPath = optionalArg(args, 'persistentvolumeclaims');
+  const samplesPath = optionalArg(args, 'rollout-samples');
+  if ((claimsPath === null) !== (samplesPath === null)) {
+    fail('storage and sampled rollout evidence must be supplied together');
+  }
+  let storage = null;
+  let rolloutObservation = null;
+  if (claimsPath !== null) {
+    storage = storageObservationFromClaim(
+      readJson(claimsPath, 'persistentvolumeclaims'), environmentId);
+    const samples = readJson(samplesPath, 'rollout samples');
+    if (!Array.isArray(samples) || samples.length === 0) fail('rollout samples are empty');
+    rolloutObservation = {
+      schema_version: 1, kind: 'nession_rollout_observation', samples,
+    };
+  }
   const receipt = attestFromObservations({
     overlayPath: arg(args, 'overlay-path'),
     overlayText: fs.readFileSync(arg(args, 'overlay'), 'utf8'),
     supplementalOverlays: supplementalArgs(args, environmentId),
     gitopsRevision: arg(args, 'gitops-revision'),
     provenance,
+    componentProvenance,
     buildSource,
-    provenanceSha256: buildSource
-      ? crypto.createHash('sha256').update(provenanceText).digest('hex') : null,
+    provenanceSha256: buildSource && provenancePath
+      ? crypto.createHash('sha256').update(fs.readFileSync(provenancePath, 'utf8')).digest('hex') : null,
     environmentId,
     clusterContext: arg(args, 'cluster-context'),
     observedAt: arg(args, 'observed-at'),
     deployments: readJson(arg(args, 'deployments'), 'deployments'),
     pods: readJson(arg(args, 'pods'), 'pods'),
+    storage,
+    rolloutObservation,
   });
   const json = JSON.stringify(receipt, null, 2) + '\n';
   const outIndex = args.indexOf('--out');
@@ -788,6 +1055,150 @@ function staging01Fixtures(options = {}) {
   });
 }
 
+// Role-selective staging-01 fixture: the Server moves to a new snapshot
+// artifact while Agent/UI keep the prior artifact. The overlay and the
+// component provenance carry the same per-role identity.
+function componentSnapshotManifest(sourceSha, recipe, runId) {
+  const identity = buildIdentity(sourceSha, 80, 16, 'sha256:' + recipe);
+  return {
+    schema_version: 2,
+    kind: 'nession_build_provenance',
+    repository: 'BestNathan/nession',
+    ...identity,
+    producer: { workflow_sha: 'c'.repeat(40), run_id: runId, run_attempt: 1 },
+    images: Object.fromEntries([...CORE_ROLES, 'mcp'].map((roleName, index) => [roleName, {
+      tag: snapshotTag(roleName, identity),
+      digests: { [GHCR]: 'sha256:' + String(index + 1).repeat(64) },
+      platform_digests: { [GHCR]: {
+        amd64: 'sha256:' + String(index + 1).repeat(64),
+        arm64: 'sha256:' + String(index + 5).repeat(64),
+      } },
+    }])),
+  };
+}
+
+function componentSnapshotBuildSource(manifest, artifactId, artifactDigest, manifestSha256) {
+  return {
+    schema_version: 1,
+    kind: 'nession_snapshot_build_source',
+    repository: 'BestNathan/nession',
+    source_sha: manifest.source_sha,
+    build_config_digest: manifest.build_config_digest,
+    run_id: manifest.producer.run_id,
+    run_attempt: manifest.producer.run_attempt,
+    workflow_id: 42,
+    head_sha: manifest.producer.workflow_sha,
+    event: 'workflow_dispatch',
+    head_branch: 'main',
+    path: SNAPSHOT_WORKFLOW,
+    artifact_id: artifactId,
+    artifact_name: artifactName(manifest),
+    artifact_digest: artifactDigest,
+    provenance_sha256: manifestSha256,
+  };
+}
+
+function componentProvenanceFixture(updatedSha, retainedSha) {
+  const updatedManifest = componentSnapshotManifest(updatedSha, 'a'.repeat(64), 501);
+  const retainedManifest = componentSnapshotManifest(retainedSha, 'b'.repeat(64), 401);
+  const components = {};
+  for (const roleName of CORE_ROLES) {
+    const updated = roleName === 'server';
+    const manifest = updated ? updatedManifest : retainedManifest;
+    const artifactId = updated ? 900 : 800;
+    const artifactDigest = 'sha256:' + (updated ? 'd' : 'e').repeat(64);
+    const manifestSha256 = (updated ? '1' : '2').repeat(64);
+    components[roleName] = {
+      artifact_id: artifactId,
+      artifact_digest: artifactDigest,
+      manifest_sha256: manifestSha256,
+      manifest,
+      build_source: componentSnapshotBuildSource(manifest, artifactId, artifactDigest, manifestSha256),
+    };
+  }
+  return {
+    schema_version: 1,
+    kind: 'nession_component_build_provenance',
+    source_sha: updatedSha,
+    components,
+  };
+}
+
+function componentOverlayText(provenance, {
+  namespace = 'nession-staging-01', suffix = '-staging-01', envLabel = 'staging-01',
+} = {}) {
+  const lines = [
+    'apiVersion: kustomize.config.k8s.io/v1beta1',
+    'kind: Kustomization',
+    'namespace: ' + namespace,
+    'nameSuffix: ' + suffix,
+    'labels:',
+    '  - pairs:',
+    '      env: ' + envLabel,
+    'resources:',
+    '- ../../../base/nession',
+    'images:',
+  ];
+  for (const roleName of CORE_ROLES) {
+    const image = provenance.components[roleName].manifest.images[roleName];
+    lines.push(
+      '  - name: ghcr.io/bestnathan/nession-' + roleName,
+      '    newName: ghcr.io/bestnathan/nession',
+      '    newTag: ' + image.tag,
+      '    digest: ' + image.digests[GHCR],
+    );
+  }
+  lines.push(
+    'commonAnnotations:',
+    '  nession.dev/snapshot-artifact-id: "900"',
+    '  nession.dev/snapshot-artifact-id-agent: "800"',
+    '  nession.dev/snapshot-artifact-id-ui: "800"',
+    '  nession.dev/updated-roles: server',
+  );
+  return lines.join('\n');
+}
+
+function componentKubernetesFixtures(provenance, {
+  namespace = 'nession-staging-01', suffix = '-staging-01', envLabel = 'staging-01',
+} = {}) {
+  const deployments = { items: [] };
+  const pods = { items: [] };
+  for (const roleName of CORE_ROLES) {
+    const image = provenance.components[roleName].manifest.images[roleName];
+    const name = workloadName(roleName, suffix);
+    const imageId = 'ghcr.io/bestnathan/nession@' + image.digests[GHCR];
+    deployments.items.push({
+      metadata: {
+        name, namespace, uid: 'uid-' + roleName,
+        generation: 9, labels: { app: 'nession', env: envLabel },
+      },
+      spec: { replicas: 1, template: { spec: { containers: [{
+        name: roleName, image: 'ghcr.io/bestnathan/nession:' + image.tag + '@' + image.digests[GHCR],
+      }] } } },
+      status: {
+        observedGeneration: 9, replicas: 1, updatedReplicas: 1, availableReplicas: 1,
+        conditions: [{ type: 'Available', status: 'True' }],
+      },
+    });
+    pods.items.push({
+      metadata: {
+        name: name + '-abc12', namespace,
+        uid: 'pod-uid-' + roleName, creationTimestamp: '2026-10-24T15:00:00Z',
+        labels: { app: 'nession', env: envLabel },
+        ownerReferences: [{ kind: 'ReplicaSet', name: name + '-abc12' }],
+      },
+      status: {
+        phase: 'Running',
+        containerStatuses: [{
+          name: roleName, image: 'ghcr.io/bestnathan/nession:' + image.tag + '@' + image.digests[GHCR],
+          imageID: imageId, ready: true,
+        }],
+      },
+    });
+  }
+  return { deployments, pods };
+}
+
 function selfTest() {
   const base = {
     overlayPath: OVERLAY_PATH,
@@ -857,6 +1268,188 @@ function selfTest() {
   const staging01Receipt = deploymentAttestationReceipt(staging01);
   assert.equal(staging01Receipt.images.length, 3);
   assert.deepEqual(staging01Receipt.role_contract.roles, CORE_ROLES);
+
+  // #5169: role-selective component attestation through the collector. The
+  // selective overlay must be bound to authenticated component provenance; a
+  // missing or mismatched component fails closed before any receipt.
+  const componentUpdatedSha = 'abcdef1' + 'a'.repeat(33);
+  const componentRetainedSha = '0'.repeat(7) + 'd'.repeat(33);
+  const componentProvenance = componentProvenanceFixture(componentUpdatedSha, componentRetainedSha);
+  const componentOverlay = componentOverlayText(componentProvenance);
+  const componentBase = {
+    overlayPath: 'environments/staging-01/isolated/kustomization.yaml',
+    overlayText: componentOverlay,
+    gitopsRevision: 'b'.repeat(40),
+    provenance: null,
+    componentProvenance,
+    environmentId: 'staging-01',
+    clusterContext: 'home-k8s',
+    observedAt: '2026-10-24T16:00:00Z',
+    ...componentKubernetesFixtures(componentProvenance),
+  };
+  const componentReceipt = attestFromObservations(componentBase);
+  assert.equal(componentReceipt.schema_version, 2);
+  assert.equal(componentReceipt.source_sha, componentUpdatedSha);
+  assert.deepEqual(componentReceipt.components.map((entry) => [entry.role, entry.retained]),
+    [['agent', true], ['server', false], ['ui', true]]);
+  assert.equal(componentReceipt.components[0].source_sha, componentRetainedSha);
+  assert.equal(componentReceipt.components[1].artifact_id, 900);
+  assert.throws(() => attestFromObservations({ ...componentBase, componentProvenance: null }),
+    /role-selective snapshot requires component build provenance/);
+  assert.throws(() => attestFromObservations({
+    ...componentBase,
+    overlayText: componentOverlay.replace(
+      'nession.dev/snapshot-artifact-id-agent: "800"', 'nession.dev/snapshot-artifact-id-agent: "801"'),
+  }), /agent overlay snapshot does not match the authenticated component/);
+  assert.throws(() => attestFromObservations({
+    ...componentBase,
+    overlayText: componentOverlay.replace(
+      /newTag: server-snapshot-[a-f0-9]{40}-[a-f0-9]{64}/,
+      'newTag: ' + componentProvenance.components.agent.manifest.images.server.tag),
+  }), /server overlay snapshot does not match the authenticated component/);
+  assert.throws(() => attestFromObservations({
+    overlayPath: OVERLAY_PATH,
+    overlayText: OVERLAY_TEXT,
+    supplementalOverlays: [MCP_SUPPLEMENTAL],
+    gitopsRevision: 'b'.repeat(40),
+    provenance: provenanceFixture(),
+    componentProvenance,
+    environmentId: 'staging',
+    clusterContext: 'home-k8s',
+    observedAt: '2026-10-24T16:00:00Z',
+    ...kubernetesFixtures(),
+  }), /component build provenance requires a role-selective snapshot overlay/);
+
+  // #5169: the managed Issue lane adds the measured live evidence. The
+  // collector samples every Deployment and pod on every attempt, verifies the
+  // registered shared claim, and the policy re-binds both to the topology and
+  // refuses any retained-pod restart or storage drift.
+  const issueOverlayText = componentOverlayText(componentProvenance, {
+    namespace: 'nession', suffix: '-staging-01-isolated', envLabel: 'staging-01-isolated',
+  });
+  const issueLanePath = 'environments/staging-01/shared-rwx/kustomization.yaml';
+  const issueContract = parseEnvironmentContract({
+    coreOverlayPath: issueLanePath, coreOverlayText: issueOverlayText,
+  });
+  const issueFixtures = (provenance = componentProvenance) => componentKubernetesFixtures(provenance, {
+    namespace: 'nession', suffix: '-staging-01-isolated', envLabel: 'staging-01-isolated',
+  });
+  const issueClaims = () => ({ items: [{
+    metadata: {
+      name: SHARED_RWX_STAGING_01.claim, namespace: SHARED_RWX_STAGING_01.namespace,
+      uid: SHARED_RWX_STAGING_01.claim_uid,
+    },
+    spec: { volumeName: SHARED_RWX_STAGING_01.volume_name, accessModes: ['ReadWriteMany'] },
+    status: { phase: 'Bound', accessModes: ['ReadWriteMany'] },
+  }] });
+  const firstIssueState = issueFixtures();
+  const firstIssueSample = rolloutSampleFromKubernetes({
+    overlay: issueContract, observedAt: '2026-10-24T16:00:00Z', attempt: 1,
+    deployments: firstIssueState.deployments, pods: firstIssueState.pods,
+  });
+  assert.deepEqual(firstIssueSample.workloads.map((entry) => entry.role), CORE_ROLES);
+  // A lane whose Deployment does not exist yet is skipped, never invented.
+  assert.equal(rolloutSampleFromKubernetes({
+    overlay: issueContract, observedAt: '2026-10-24T16:00:01Z', attempt: 2,
+    deployments: { items: firstIssueState.deployments.items.slice(1) },
+    pods: firstIssueState.pods,
+  }), null);
+  // Mid-rollout: a surge candidate is present and not yet ready. Sampling must
+  // accept it even though attestation-time convergence would reject it.
+  const midRollout = structuredClone(firstIssueState);
+  midRollout.pods.items.push({
+    metadata: {
+      name: 'nession-server-staging-01-isolated-def34', namespace: 'nession',
+      uid: 'pod-uid-server-candidate', creationTimestamp: '2026-10-24T16:00:05Z',
+      labels: { app: 'nession', env: 'staging-01-isolated' },
+      ownerReferences: [{ kind: 'ReplicaSet', name: 'nession-server-staging-01-isolated-def34' }],
+    },
+    status: {
+      phase: 'Pending',
+      containerStatuses: [{
+        name: 'server', ready: false, state: { waiting: { reason: 'ContainerCreating' } },
+      }],
+    },
+  });
+  const midRolloutSample = rolloutSampleFromKubernetes({
+    overlay: issueContract, observedAt: '2026-10-24T16:00:06Z', attempt: 2,
+    deployments: midRollout.deployments, pods: midRollout.pods,
+  });
+  const midServer = midRolloutSample.workloads.find((entry) => entry.role === 'server');
+  assert.equal(midServer.pods.length, 2);
+  assert.equal(midServer.pods.find((pod) => pod.uid === 'pod-uid-server-candidate').reason,
+    'ContainerCreating');
+  assert.equal(midServer.pods.find((pod) => pod.uid === 'pod-uid-server-candidate').ready, false);
+  const secondIssueState = structuredClone(firstIssueState);
+  const serverPod = secondIssueState.pods.items.find(
+    (pod) => pod.metadata.name.startsWith('nession-server-staging-01-isolated-'));
+  serverPod.metadata.uid = 'pod-uid-server-forward';
+  serverPod.metadata.creationTimestamp = '2026-10-24T16:00:07Z';
+  const secondIssueSample = rolloutSampleFromKubernetes({
+    overlay: issueContract, observedAt: '2026-10-24T16:00:10Z', attempt: 3,
+    deployments: secondIssueState.deployments, pods: secondIssueState.pods,
+  });
+  const issueStorage = storageObservationFromClaim(issueClaims(), 'staging-01');
+  const issueReceipt = attestFromObservations({
+    overlayPath: issueLanePath, overlayText: issueOverlayText,
+    gitopsRevision: 'b'.repeat(40), provenance: null, componentProvenance,
+    environmentId: 'staging-01', clusterContext: 'home-k8s',
+    observedAt: '2026-10-24T16:00:10Z',
+    ...secondIssueState, storage: issueStorage,
+    rolloutObservation: { schema_version: 1, kind: 'nession_rollout_observation',
+      samples: [firstIssueSample, secondIssueSample] },
+  });
+  assert.equal(issueReceipt.storage.claim_uid, SHARED_RWX_STAGING_01.claim_uid);
+  assert.equal(issueReceipt.storage.volume_uid, SHARED_RWX_STAGING_01.volume_uid);
+  assert.equal(issueReceipt.rollout_observation.samples.length, 2);
+  assert.equal(issueReceipt.rollout_observation.samples[1].workloads
+    .find((entry) => entry.role === 'server').pods[0].uid, 'pod-uid-server-forward');
+  const issueBase = {
+    overlayPath: issueLanePath, overlayText: issueOverlayText,
+    gitopsRevision: 'b'.repeat(40), provenance: null, componentProvenance,
+    environmentId: 'staging-01', clusterContext: 'home-k8s',
+    observedAt: '2026-10-24T16:00:10Z', ...secondIssueState,
+  };
+  assert.throws(() => attestFromObservations({ ...issueBase }), /verified claim and sampled rollout/);
+  const driftedAgent = structuredClone(secondIssueSample);
+  driftedAgent.workloads.find((entry) => entry.role === 'agent').pods[0].uid = 'pod-uid-agent-other';
+  assert.throws(() => attestFromObservations({
+    ...issueBase, storage: issueStorage,
+    rolloutObservation: { schema_version: 1, kind: 'nession_rollout_observation',
+      samples: [firstIssueSample, driftedAgent] },
+  }), /agent retained pod identity changed/);
+  const unreadyAgent = structuredClone(secondIssueSample);
+  unreadyAgent.workloads.find((entry) => entry.role === 'agent').pods[0].ready = false;
+  assert.throws(() => attestFromObservations({
+    ...issueBase, storage: issueStorage,
+    rolloutObservation: { schema_version: 1, kind: 'nession_rollout_observation',
+      samples: [firstIssueSample, unreadyAgent] },
+  }), /agent retained pod was not continuously ready/);
+  const wrongClaim = structuredClone(issueStorage);
+  wrongClaim.claim_uid = '00000000-0000-4000-8000-000000000000';
+  assert.throws(() => attestFromObservations({
+    ...issueBase, storage: wrongClaim,
+    rolloutObservation: { schema_version: 1, kind: 'nession_rollout_observation',
+      samples: [firstIssueSample, secondIssueSample] },
+  }), /disagrees with the registered shared claim/);
+
+  // A failed role-selective observation still emits the bounded, sanitized
+  // diagnostic with each role's own component identity.
+  const componentDiagnostic = deploymentIdentityFailureObservation({
+    overlayPath: componentBase.overlayPath,
+    overlayText: componentBase.overlayText,
+    gitopsRevision: componentBase.gitopsRevision,
+    provenance: componentProvenance,
+    deployments: componentBase.deployments,
+    pods: componentBase.pods,
+    error: new Error('server workload is not ready'),
+  });
+  assert.equal(componentDiagnostic.source_sha, componentUpdatedSha);
+  assert.deepEqual(componentDiagnostic.roles.map((entry) => entry.role), CORE_ROLES);
+  assert.equal(componentDiagnostic.roles[1].expected_tag,
+    componentProvenance.components.server.manifest.images.server.tag);
+  assert.equal(componentDiagnostic.roles[0].expected_tag,
+    componentProvenance.components.agent.manifest.images.agent.tag);
 
   // A legacy schema-v1 three-role receipt (no role contract) remains readable
   // as historical evidence and is never upgraded into four-role proof.
@@ -1307,12 +1900,16 @@ if (process.argv[1]?.endsWith('deployment-identity-collect.mjs')) {
     if (process.argv[2] === 'attest') {
       try {
         const args = process.argv.slice(2);
+        // A role-selective lane carries component provenance instead of one
+        // build source; the diagnostic supports both shapes.
+        const provenanceFile = optionalArg(args, 'provenance') ??
+          optionalArg(args, 'component-provenance');
         const diagnostic = deploymentIdentityFailureObservation({
           overlayPath: arg(args, 'overlay-path'),
           overlayText: fs.readFileSync(arg(args, 'overlay'), 'utf8'),
           supplementalOverlays: supplementalArgs(args, arg(args, 'environment')),
           gitopsRevision: arg(args, 'gitops-revision'),
-          provenance: readJson(arg(args, 'provenance'), 'provenance'),
+          provenance: readJson(provenanceFile, 'provenance'),
           deployments: readJson(arg(args, 'deployments'), 'deployments'),
           pods: readJson(arg(args, 'pods'), 'pods'),
           error,
