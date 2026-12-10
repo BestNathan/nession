@@ -2,7 +2,7 @@
 // and treat a Run as a wake signal. The manifest reader authenticates the bytes.
 import { appendFileSync } from 'node:fs';
 import { setTimeout } from 'node:timers/promises';
-import { buildIdentity, readReuse, stageAuthenticatedSnapshot } from './ci/snapshot-provenance.mjs';
+import { buildIdentity, readReuse, stageAuthenticatedComponents, stageAuthenticatedSnapshot } from './ci/snapshot-provenance.mjs';
 import { ISSUE_ENVIRONMENT_REPO, dispatchIssueWorkflow, waitIssueWorkflowRun } from './issue-environment-command.mjs';
 import { sourceInputs, verifyIssueEnvironmentSource } from './issue-environment-source.mjs';
 
@@ -22,6 +22,15 @@ async function main() {
   if (action === 'authorize') return;
   if (action === 'stage' && directory && /^[1-9][0-9]{0,15}$/.test(manifestId ?? '')) {
     stageAuthenticatedSnapshot(Number(manifestId), directory, plan.target_sha);
+    return;
+  }
+  if (action === 'stage-components' && directory &&
+      /^[a-z]+=[1-9][0-9]{0,15}(,[a-z]+=[1-9][0-9]{0,15})*$/.test(manifestId ?? '')) {
+    const assignments = Object.fromEntries(manifestId.split(',').map((entry) => {
+      const [role, id] = entry.split('=');
+      return [role, Number(id)];
+    }));
+    stageAuthenticatedComponents(assignments, directory, plan.target_sha);
     return;
   }
   if (action !== 'ensure' || !directory) throw new Error('invalid snapshot ensure operation');

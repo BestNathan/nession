@@ -8,7 +8,8 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 import { prepare, pathsCannotAffectE2E } from './issue-e2e-selection-entry.mjs';
-import {isNativeConvergencePr,convergenceE2ESelection} from './staging-convergence-pr.mjs';
+import {isNativeConvergencePr,convergenceE2ESelection,isNativePromotionPr,
+  promotionE2ESelection} from './staging-convergence-pr.mjs';
 import { parsePreMergeIssueNumbers } from './requirement-acceptance.mjs';
 import { planVerification } from './verification-tier-policy.mjs';
 
@@ -30,11 +31,12 @@ export function mergeIdentity(event,commit,prs) {
   if(matching.length>1)throw Error('ambiguous exact merge PR identity');
   return {targetSha:commit.sha,baseSha:commit.parents[0],pr:matching[0]??null};
 }
-// A PR-native staging sync owns an immutable Git/E2E batch, not a disposable
-// Requirement Issue. Its optional "Refs #..." links are informational only.
-// Source authenticity is still proven by convergenceE2ESelection below.
+// A PR-native staging sync or staging -> main promotion owns an immutable
+// Git/E2E batch, not a disposable Requirement Issue. Its optional "Refs #..."
+// links are informational only. Source authenticity is still proven by
+// convergenceE2ESelection / promotionE2ESelection below.
 export function referencedIssuesForMergedPr(pr) {
-  if(isNativeConvergencePr(pr))return [];
+  if(isNativeConvergencePr(pr)||isNativePromotionPr(pr))return [];
   return parsePreMergeIssueNumbers(pr.body,'BestNathan','nession',pr.title);
 }
 export function mergedSelection(event,commit,prs,issues,repoRoot) {
@@ -44,7 +46,8 @@ export function mergedSelection(event,commit,prs,issues,repoRoot) {
   // Renames expose both paths: moving runtime code into docs never skips E2E.
   const paths=git(repoRoot,'diff','--no-renames','--name-only',target.baseSha,target.targetSha)
     .split('\n').filter(Boolean);
-  if(!paths.length&&!isNativeConvergencePr(target.pr)) throw Error('empty merge change scope');
+  if(!paths.length&&!isNativeConvergencePr(target.pr)&&!isNativePromotionPr(target.pr))
+    throw Error('empty merge change scope');
   if(!target.pr) {
     if(!pathsCannotAffectE2E(paths))
       throw Error('non-PR runtime push requires trusted risk audit; full E2E is not the fallback');
@@ -58,6 +61,16 @@ export function mergedSelection(event,commit,prs,issues,repoRoot) {
     const plan=convergenceE2ESelection(target.pr,repoRoot,target.baseSha,target.targetSha);
     return {...plan,source_event:'push',merge_sha:target.targetSha,
       source_pr:target.pr.number,reason:'authenticated-source-bound-convergence'};
+  }
+  // A merged native promotion has no Requirement Issue either. Its source
+  // batch is proven by the recorded promotion merge itself (exact Main base
+  // first parent, exact Staging head second parent), so the same promotion
+  // plan is bound to the merge SHA instead of the PR head.
+  if(isNativePromotionPr(target.pr)){
+    if(issues.length)throw Error('native promotion push cannot consume Issue contracts');
+    const plan=promotionE2ESelection(target.pr,repoRoot,target.baseSha,target.targetSha);
+    return {...plan,source_event:'push',merge_sha:target.targetSha,
+      source_pr:target.pr.number,reason:'authenticated-source-bound-promotion'};
   }
   const numbers=parsePreMergeIssueNumbers(target.pr.body, 'BestNathan','nession',target.pr.title);
   if(numbers.length!==issues.length || !issues.every(i=>numbers.includes(i.number)))
@@ -112,6 +125,15 @@ function selfTest(){
     title:'chore(release): integrate main into staging',
     body:nativeBody.replace('nession-convergence-pr:v1','invalid-convergence-pr:v1'),
   }),[3399],'a proposal without the canonical convergence marker cannot skip contracts');
+  // Native promotions likewise own a source-bound batch, not a disposable Issue.
+  const promotionBody='Staging Convergence automated proposal (source: Release / Staging Convergence).\n'+
+    '\n- Direction: staging -> main\n- Planned main SHA: '+base+
+    '\n- Planned lane SHA: '+head+'\n';
+  assert.deepEqual(referencedIssuesForMergedPr({number:2,
+    title:'release: promote staging to main',user:{login:'nession-publisher[bot]'},
+    base:{ref:'main',sha:base,repo:{full_name:REPO}},
+    head:{ref:'staging',sha:head,repo:{full_name:REPO}},body:promotionBody}),
+  [],'native promotion links must not fetch Requirement contracts');
   const squash={sha,parents:[base]};
   assert.equal(mergeIdentity(event,squash,[pr]).pr.number,1,
     'GitHub-attested squash merge PR must not be mistaken for an unassociated push');
@@ -165,6 +187,52 @@ function selfTest(){
     assert.equal(plan.base_sha,parent,
       'merged push must bind the merge first parent, not the pushed tip');
     assert.equal(plan.mode,'not-required');
+    // #5252: the native staging -> main promotion merge has no Requirement
+    // Issue. Selection must recognize the exact Publisher PR and bind the
+    // same source batch to the merge SHA; provenance stays the Staging head.
+    const promotionPr={number:8,title:'release: promote staging to main',
+      user:{login:'nession-publisher[bot]'},
+      body:'Staging Convergence automated proposal (source: Release / Staging Convergence).\n'+
+        '\n- Direction: staging -> main\n- Planned main SHA: '+parent+
+        '\n- Planned lane SHA: '+topic+'\n',
+      merged_at:'2026-12-10T16:26:11Z',merge_commit_sha:merged,
+      base:{ref:'main',repo:{full_name:REPO},sha:parent},
+      head:{ref:'staging',repo:{full_name:REPO},sha:topic}};
+    assert.deepEqual(referencedIssuesForMergedPr(promotionPr),[],
+      'a merged native promotion must not fetch Issue contracts');
+    const promotionPlan=mergedSelection(push,mergeCommit,[promotionPr],[],tmp);
+    assert.equal(promotionPlan.source_event,'push');
+    assert.equal(promotionPlan.target_sha,merged);
+    assert.equal(promotionPlan.merge_sha,merged);
+    assert.equal(promotionPlan.base_sha,parent);
+    assert.equal(promotionPlan.source_pr,8);
+    assert.equal(promotionPlan.reason,'authenticated-source-bound-promotion');
+    assert.equal(promotionPlan.mode,'not-required');
+    assert.deepEqual(promotionPlan.selected,[]);
+    assert.equal(promotionPlan.convergence.type,'promotion');
+    assert.equal(promotionPlan.convergence.source_head_sha,topic);
+    assert.equal(promotionPlan.convergence.main_sha,parent);
+    assert.equal(promotionPlan.convergence.lane_sha,topic);
+    assert.throws(()=>mergedSelection(push,mergeCommit,[promotionPr],[issue],tmp),
+      /cannot consume Issue contracts/,
+      'a native promotion must not depend on fetched Issue contracts');
+    // A forged Publisher identity must not unlock promotion selection: the
+    // ordinary merged-PR path still requires a verified scoped contract.
+    git('checkout','-q','-b','topic2',parent);
+    fs.writeFileSync(join(tmp,'crates-runtime.rs'),'runtime\n');
+    git('add','.'); git('commit','-qm','runtime');
+    const topic2=git('rev-parse','HEAD');
+    git('checkout','-q','-');
+    git('merge','-q','--no-ff','-m','merge runtime','topic2');
+    const merged2=git('rev-parse','HEAD');
+    const push2={repository:{full_name:REPO},ref:'refs/heads/main',after:merged2};
+    const mergeCommit2={sha:merged2,parents:[merged,topic2]};
+    const forgedPr={...promotionPr,number:9,user:{login:'attacker'},
+      merge_commit_sha:merged2,head:{...promotionPr.head,sha:topic2},
+      base:{...promotionPr.base,sha:merged}};
+    assert.throws(()=>mergedSelection(push2,mergeCommit2,[forgedPr],[],tmp),
+      /no verified scoped E2E contract/,
+      'a forged Publisher identity must not unlock promotion selection');
   } finally {
     fs.rmSync(tmp,{recursive:true,force:true});
   }
