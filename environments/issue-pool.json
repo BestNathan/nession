@@ -45,7 +45,12 @@
           "dispatched_at": "2026-12-10T07:58:47Z",
           "receipt_sha256": "4a7474bc89e203287559c920bd557d8948694c5b769ec11191c1bd61875403bf",
           "observed_at": "2026-12-10T07:58:41Z"
-        }
+        },
+        "cleanup": {
+          "job_uid": "84978a65-64fa-43cc-8eb3-44f8bb8e1e1a",
+          "pod_uid": "27ba2332-35be-4ced-b60c-b0438d4d90f9"
+        },
+        "credential_attempt": 48500662572
       }
     },
     {
