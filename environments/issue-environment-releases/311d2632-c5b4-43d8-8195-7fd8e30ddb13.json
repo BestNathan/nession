@@ -1,0 +1,51 @@
+{
+  "schema_version": 1,
+  "kind": "nession_issue_environment_release",
+  "environment_id": "staging-02",
+  "owner_issue": 5176,
+  "allocation_id": "311d2632-c5b4-43d8-8195-7fd8e30ddb13",
+  "release_revision": "f6cb8e38c9f4edf831ce0c7e711731ae794b73aa",
+  "observed_gitops_revision": "bb1fcfcab53c5e612f99cba9b3f711663d0ddc86",
+  "claim_uid": "1db5c367-f619-4795-b7d8-70230c39c4f7",
+  "volume_name": "nession-nfs-staging-server",
+  "volume_uid": "5bb28700-da22-4469-90d7-e304acd2e09e",
+  "cleanup_job_uid": "c1fed925-afdc-4f09-b4ff-c55c2928d2fb",
+  "cleanup_pod_uid": "3cec6cf0-6338-4dd3-91e1-005f7c21c40a",
+  "credential_job_uid": "626e0c0c-819d-426f-b2ba-c0a1ac952099",
+  "credential_pod_uid": "f3f22132-8c2f-4e9d-bb0b-b80294805000",
+  "credential_transition_id": "sha256:4d1e6e7310ad637795f98b51ad1ed3483cc15e8ccb66fccb9e78998dfbbe29e8",
+  "workloads_removed": true,
+  "data_reset": true,
+  "access_revoked": true,
+  "evidence_retained": true,
+  "platform_proof": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 447117537,
+    "run_id": 48494703542,
+    "run_attempt": 1,
+    "actor_id": 26139217,
+    "head_sha": "67ff440dd103c0c03ffbba545f86d3a260e6d285",
+    "dispatched_at": "2026-12-10T07:19:49Z",
+    "receipt_sha256": "a8429537f48711329d5ce26f71018351abb81a50035c2ebc648b2584e5614d92",
+    "observed_at": "2026-12-10T07:19:45Z"
+  },
+  "cleanup_platform_proof": {
+    "repository": "BestNathan/nession",
+    "workflow_id": 447117537,
+    "run_id": 48379969318,
+    "run_attempt": 1,
+    "actor_id": 26139217,
+    "head_sha": "4c6f98a78f3350eda551acc19fbf5d5f31eb5f32",
+    "dispatched_at": "2026-12-09T18:56:54Z",
+    "receipt_sha256": "e2bb7eb9d34378f9d42b9f2ec2a3ebd9b34785e35fe4e67c9dec067bb248a60c",
+    "observed_at": "2026-12-09T18:56:52Z"
+  },
+  "cleanup_deadline": 1796842732,
+  "retained_deployments": [
+    {
+      "execution_id": "c570d31d68b6f54f915a8a4a75c1ef75dd0b8db93e8e56fb9fc59fca11c0b969",
+      "source_sha": "7390fba9315d86ef810f3cedca477d766bf4970b",
+      "gitops_revision": "81102fb59dc2a141118621fa4d8b1ddc420e4b69"
+    }
+  ]
+}

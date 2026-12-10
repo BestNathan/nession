@@ -34,55 +34,7 @@
     },
     {
       "environment_id": "staging-02",
-      "state": "releasing",
-      "owner_issue": 5176,
-      "allocation_id": "311d2632-c5b4-43d8-8195-7fd8e30ddb13",
-      "issue_epoch": null,
-      "credential_digest": "sha256:f6a1fc9b5740bb4acc23fb0e31512a9c7f5596e86587251565ed08cac50fce74",
-      "intent": {
-        "source_sha": "7390fba9315d86ef810f3cedca477d766bf4970b",
-        "request": {
-          "id": "github:comment:7558801792",
-          "created_at": "2026-12-09T16:48:18Z"
-        }
-      },
-      "desired": {
-        "source_sha": "7390fba9315d86ef810f3cedca477d766bf4970b",
-        "manifest_artifact_id": 16303879746,
-        "manifest_artifact_digest": "sha256:2e2471e4dd9dc511f9c0ce0da7bcdcc13c4d9cb329f413f161cfaa294a301aa2",
-        "build_config_digest": "sha256:4758c154d5fbabb451b0fe00a8b74d3882577046203e281d894eaa2e790bdcd3",
-        "image_digests": {
-          "agent": "sha256:c8176199df50fa1642ccfaa7e016e914fa87968d97eff22c958f934cfb9fc45f",
-          "server": "sha256:f51a2b09547da5ac310ffc702a3b0d8163b8e151790de9744466585b7b958252",
-          "ui": "sha256:bac6bc098ecd581b5c35b2ac3af91c59cdb0b0f534a35effecd280802a50364d"
-        }
-      },
-      "desired_request_id": "github:comment:7558801792",
-      "applied_sources": [
-        "7390fba9315d86ef810f3cedca477d766bf4970b"
-      ],
-      "revocation_digest": "sha256:6412b36d1d78ffa331110a61b5d118e050bad3e5d8bd7e0c6739a3124f66359c",
-      "release": {
-        "revision": "f6cb8e38c9f4edf831ce0c7e711731ae794b73aa",
-        "cleanup_attempt": 48379969318,
-        "cleanup_deadline": 1796842732,
-        "cleanup_platform_proof": {
-          "repository": "BestNathan/nession",
-          "workflow_id": 447117537,
-          "run_id": 48379969318,
-          "run_attempt": 1,
-          "actor_id": 26139217,
-          "head_sha": "4c6f98a78f3350eda551acc19fbf5d5f31eb5f32",
-          "dispatched_at": "2026-12-09T18:56:54Z",
-          "receipt_sha256": "e2bb7eb9d34378f9d42b9f2ec2a3ebd9b34785e35fe4e67c9dec067bb248a60c",
-          "observed_at": "2026-12-09T18:56:52Z"
-        },
-        "cleanup": {
-          "job_uid": "c1fed925-afdc-4f09-b4ff-c55c2928d2fb",
-          "pod_uid": "3cec6cf0-6338-4dd3-91e1-005f7c21c40a"
-        },
-        "credential_attempt": 48455435258
-      }
+      "state": "free"
     }
   ],
   "last_requests": {
