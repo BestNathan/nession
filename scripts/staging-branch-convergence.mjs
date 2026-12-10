@@ -12,6 +12,7 @@ import {planBatch,findBatchIssue,issueApproval} from './staging-convergence-batc
 import {isNativeConvergencePr,convergencePrMarker,convergenceBatchDigest,
   revisedNativeConvergenceRisk,convergenceApproval} from './staging-convergence-pr.mjs';
 import fs from 'node:fs';
+import os from 'node:os';
 import vm from 'node:vm';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -321,21 +322,157 @@ function optionalRemoteHead(branch) {
   return sha;
 }
 
+// #4140: a two-parent integration head composes two independently regenerated
+// copies of the machine-owned test-runtime catalog, so the union tree can never
+// be a textual merge of them: Git reports exactly one content conflict on that
+// generated path while every authored path merges cleanly. The controller may
+// resolve only that conflict, deterministically, by regenerating the catalog
+// from the exact composed tree with the trusted Main-pinned generator. Every
+// other situation stays a real conflict for the Agent repair path.
+const COMPOSED_INVENTORY = 'docs/engineering/test-runtime-inventory.json';
+const INVENTORY_GENERATOR = 'scripts/test-runtime-inventory.mjs';
+
+function gitAt(repo, args, options = {}) {
+  return shell('git', ['-C', repo, ...args], options);
+}
+
+// Parse `git merge-tree --write-tree [--name-only]` output. A clean merge
+// prints the result tree. A conflicted merge prints the result tree (with
+// conflict markers), one conflicted path per line, a blank line, then the
+// conflict messages; any other shape is rejected rather than guessed at.
+export function parseMergeTreeOutput(output, status) {
+  const lines = String(output ?? '').split('\n');
+  const tree = (lines[0] ?? '').trim().split(/\s+/)[0];
+  if (!SHA.test(tree)) reject('invalid Git merge-tree result');
+  if (status === 0) return { tree, conflict: false, paths: [] };
+  if (status !== 1) reject('Git merge-tree failed without a conflict status');
+  const paths = [];
+  for (let i = 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (line === '') break;
+    if (!line || /^(Auto-merging |CONFLICT \(|error:)/.test(line))
+      reject('unrecognized Git merge-tree conflict listing');
+    paths.push(line);
+    if (paths.length > 32) reject('unbounded Git merge-tree conflict inventory');
+  }
+  if (!paths.length) reject('Git merge-tree reported a conflict without conflict paths');
+  return { tree, conflict: true, paths: [...new Set(paths)] };
+}
+
+function mergeTreeResult(repo, laneSha, mainSha) {
+  if (!SHA.test(laneSha) || !SHA.test(mainSha)) reject('invalid Git merge-tree parent');
+  let output, status = 0;
+  try {
+    output = gitAt(repo, ['merge-tree', '--write-tree', '--name-only', laneSha, mainSha]);
+  } catch (error) {
+    if (error.status !== 1) throw error;
+    status = 1;
+    output = String(error.stdout ?? '').trim();
+  }
+  return parseMergeTreeOutput(output, status);
+}
+
+function treeEntry(repo, treeish, file) {
+  const entry = gitAt(repo, ['ls-tree', treeish, '--', file]);
+  if (!entry) return null;
+  const match = /^(100644|100755|120000) (blob|commit) ([0-9a-f]{40})\t(.+)$/.exec(entry);
+  if (!match || match[4] !== file) reject('unrecognized Git tree entry for ' + file);
+  return { mode: match[1], type: match[2], blob: match[3] };
+}
+
+function resolveGeneratedInventory(repo, merge, laneSha, mainSha) {
+  if (merge.paths.length !== 1 || merge.paths[0] !== COMPOSED_INVENTORY) return null;
+  const laneEntry = treeEntry(repo, laneSha, COMPOSED_INVENTORY);
+  const mainEntry = treeEntry(repo, mainSha, COMPOSED_INVENTORY);
+  const mergedEntry = treeEntry(repo, merge.tree, COMPOSED_INVENTORY);
+  if (laneEntry?.mode !== '100644' || laneEntry.type !== 'blob' ||
+      mainEntry?.mode !== '100644' || mainEntry.type !== 'blob' ||
+      mergedEntry?.mode !== '100644' || mergedEntry.type !== 'blob')
+    return null; // delete/modify, add/add type or mode conflicts are not regenerable
+  // The composed tree must carry exactly the trusted Main generator. Executing
+  // a lane-authored script here would run branch code in the credentialed
+  // controller, and a divergent generator has no single current catalog.
+  const composedGenerator = treeEntry(repo, merge.tree, INVENTORY_GENERATOR);
+  const trustedGenerator = treeEntry(repo, mainSha, INVENTORY_GENERATOR);
+  if (composedGenerator?.mode !== '100644' || composedGenerator.type !== 'blob' ||
+      trustedGenerator?.mode !== '100644' || trustedGenerator.type !== 'blob' ||
+      composedGenerator.blob !== trustedGenerator.blob)
+    return null;
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-composed-inventory-'));
+  const indexDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-composed-index-'));
+  const indexFile = path.join(indexDir, 'index');
+  try {
+    // Materialize the exact merge-tree result (conflict markers included) so
+    // the generator observes the real composed tree, not either parent.
+    execFileSync('bash', ['-c',
+      'git -C "$1" archive --format=tar "$2" | tar -x -C "$3"',
+      'bash', repo, merge.tree, dir], { stdio: ['ignore', 'ignore', 'pipe'] });
+    // Execute only the byte-identical trusted Main generator, with a minimal
+    // environment that carries no repository, workflow or dispatch credential.
+    const generator = execFileSync('git', ['-C', repo, 'show',
+      mainSha + ':' + INVENTORY_GENERATOR], { encoding: 'utf8', maxBuffer: 8 * 1024 * 1024 });
+    fs.mkdirSync(path.dirname(path.join(dir, INVENTORY_GENERATOR)), { recursive: true });
+    fs.writeFileSync(path.join(dir, INVENTORY_GENERATOR), generator);
+    execFileSync(process.execPath, [path.join(dir, INVENTORY_GENERATOR)], {
+      cwd: dir,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      env: { PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin', HOME: dir, TMPDIR: dir },
+    });
+    const generated = fs.readFileSync(path.join(dir, COMPOSED_INVENTORY), 'utf8');
+    let parsed;
+    try {
+      parsed = JSON.parse(generated);
+    } catch {
+      reject('composed test-runtime inventory is not valid JSON');
+    }
+    if (!parsed || typeof parsed !== 'object' ||
+        parsed.generated_by !== INVENTORY_GENERATOR ||
+        !parsed.summary || !Number.isSafeInteger(parsed.summary.unresolved) ||
+        parsed.summary.unresolved !== 0)
+      reject('composed test-runtime inventory is not a settled generated catalog');
+    if (JSON.stringify(parsed, null, 2) + '\n' !== generated)
+      reject('composed test-runtime inventory is not canonical');
+    const blob = execFileSync('git', ['-C', repo, 'hash-object', '-w', '--stdin'],
+      { input: generated, encoding: 'utf8' }).trim();
+    if (!SHA.test(blob)) reject('invalid generated inventory blob');
+    const indexEnv = { ...process.env, GIT_INDEX_FILE: indexFile };
+    gitAt(repo, ['read-tree', merge.tree], { env: indexEnv });
+    gitAt(repo, ['update-index', '--add', '--cacheinfo',
+      '100644,' + blob + ',' + COMPOSED_INVENTORY], { env: indexEnv });
+    const resolved = gitAt(repo, ['write-tree'], { env: indexEnv });
+    if (!SHA.test(resolved)) reject('invalid resolved composed tree');
+    // The resolution may replace only the one generated blob: every authored
+    // path must remain byte-identical to the trusted merge-tree composition.
+    const changed = gitAt(repo, ['diff-tree', '--no-commit-id', '--name-status',
+      '-r', merge.tree, resolved]).split('\n').filter(Boolean);
+    if (changed.length !== 1 || changed[0] !== 'M\t' + COMPOSED_INVENTORY)
+      reject('composed inventory resolution changed unrelated paths');
+    return resolved;
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.rmSync(indexDir, { recursive: true, force: true });
+  }
+}
+
+function integrationTree(repo, laneSha, mainSha) {
+  const merge = mergeTreeResult(repo, laneSha, mainSha);
+  if (!merge.conflict) return { tree: merge.tree };
+  const resolved = resolveGeneratedInventory(repo, merge, laneSha, mainSha);
+  if (resolved === null) return { conflict: true, paths: merge.paths };
+  return { tree: resolved, resolved_generated_inventory: true };
+}
+
 function ensureIntegrationBranch(repo, plan, lane) {
   const branch=integrationBranchName(lane.branch,plan.main_sha,lane.sha);
   const currentMain=gitRemoteHead('main');
   const currentLane=gitRemoteHead(lane.branch);
   if(currentMain!==plan.main_sha||currentLane!==lane.sha)
     reject('source refs moved during integration branch preparation');
-  let output;
-  try {
-    output=shell('git',['merge-tree','--write-tree',lane.sha,plan.main_sha]);
-  } catch(error) {
-    if(error.status===1)return {conflict:true,branch};
-    throw error;
-  }
-  const tree=output.trim().split(/\s+/)[0];
-  if(!SHA.test(tree))reject('invalid Git merge-tree result');
+  const integration=integrationTree(repo,lane.sha,plan.main_sha);
+  if(integration.conflict)return {conflict:true,branch,paths:integration.paths};
+  const tree=integration.tree;
+  const resolved=integration.resolved_generated_inventory?{resolved_generated_inventory:true}:{};
   const existing=optionalRemoteHead(branch);
   if(existing) {
     shell('git',['fetch','--no-tags','origin',
@@ -344,7 +481,7 @@ function ensureIntegrationBranch(repo, plan, lane) {
     const actualTree=shell('git',['rev-parse',existing+'^{tree}']);
     if(JSON.stringify(parents)!==JSON.stringify([lane.sha,plan.main_sha])||
        actualTree!==tree)reject('integration branch already exists with wrong parents/tree');
-    return {branch,sha:existing,created:false};
+    return {branch,sha:existing,created:false,...resolved};
   }
   // Re-read actual pinned source diff; do not trust webhook or plan claims.
   const workflowChanges = workflowSourceDiff(lane.sha, plan.main_sha);
@@ -381,7 +518,7 @@ function ensureIntegrationBranch(repo, plan, lane) {
     if(optionalRemoteHead(branch)!==commit)throw error;
   }
   if(optionalRemoteHead(branch)!==commit)reject('integration branch push readback mismatch');
-  return {branch,sha:commit,created:true};
+  return {branch,sha:commit,created:true,...resolved};
 }
 
 function existingPr(repo, owner, head, base) {
@@ -445,11 +582,16 @@ function pendingSyncIntegration(repo,lane,liveMainSha) {
   }
   if(!pinnedSyncIdentity(pr,repo,lane.branch,lane.sha,remote,parents,mainIsAncestor))
     reject('active sync PR has invalid pinned ancestry or identity');
-  const tree=shell('git',['merge-tree','--write-tree',lane.sha,pinnedMain]).split(/\s+/)[0];
+  const integration=integrationTree(repo,lane.sha,pinnedMain);
+  if(integration.conflict)
+    reject('active sync integration pair no longer composes cleanly: '+
+      integration.paths.join(', '));
+  const tree=integration.tree;
   if(!SHA.test(tree)||shell('git',['rev-parse',remote+'^{tree}'])!==tree)
     reject('active sync integration tree differs from trusted source');
   return {branch:pr.head.ref,sha:remote,main_sha:pinnedMain,created:false,reused:true,
-    pr,native:isNativeConvergencePr(pr)};
+    pr,native:isNativeConvergencePr(pr),
+    ...(integration.resolved_generated_inventory?{resolved_generated_inventory:true}:{})};
 }
 
 function closeSupersededSyncPrs(repo,lane,currentHead,policyRetirement=null) {
@@ -890,6 +1032,7 @@ function reconcile(plan) {
         ...(sync?{integration_head:integration.sha,
           batch_digest:convergenceBatchDigest(batch),
           approval_source:legacy?'legacy_issue':'native_pr',
+          ...(integration.resolved_generated_inventory?{resolved_generated_inventory:true}:{}),
           ...(legacy?{issue_number:batchIssueNumber}:{}),
           superseded_prs:superseded,
           ...(legacyRetirement?.issue?{retired_legacy_issue:legacyRetirement.issue.number}:{})}: {})};
@@ -1016,6 +1159,69 @@ function reconcile(plan) {
     }
   }
   return results;
+}
+
+// Real-git fixtures for the composed-inventory resolution. The fixture
+// generator is intentionally tiny: the controller contract is behavioral (run
+// the Main-pinned generator blob against the exact composed tree), not tied to
+// the production catalog's scan patterns.
+function convergenceFixtureEnv() {
+  const env = { ...process.env };
+  for (const key of Object.keys(env)) if (key.startsWith('GIT_')) delete env[key];
+  return env;
+}
+function fixtureGit(repo, args) {
+  return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8',
+    env: convergenceFixtureEnv(), stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+}
+function fixtureGenerator({ unresolved = 0, prepend = '' } = {}) {
+  return [
+    "import fs from 'node:fs';",
+    "import path from 'node:path';",
+    "import {fileURLToPath} from 'node:url';",
+    "const root=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');",
+    prepend,
+    "const entries=fs.readdirSync(path.join(root,'inputs')).sort().map(n=>'inputs/'+n);",
+    "const body={schema_version:1,generated_by:'scripts/test-runtime-inventory.mjs',issue:4597,",
+    "summary:{crates:0,entries:entries.length,references:0,unresolved:" + unresolved + "},",
+    "crates:[],entries,references:[]};",
+    "fs.mkdirSync(path.join(root,'docs/engineering'),{recursive:true});",
+    "fs.writeFileSync(path.join(root,'docs/engineering/test-runtime-inventory.json'),",
+    "  JSON.stringify(body,null,2)+'\\n');",
+    '',
+  ].join('\n');
+}
+function fixtureGenerate(repo) {
+  execFileSync(process.execPath, [path.join(repo, 'scripts/test-runtime-inventory.mjs')],
+    { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...convergenceFixtureEnv(), HOME: repo, TMPDIR: repo } });
+}
+function fixtureCommit(repo, message) {
+  fixtureGit(repo, ['add', '-A']);
+  fixtureGit(repo, ['-c', 'user.name=fixture',
+    '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', message]);
+  return fixtureGit(repo, ['rev-parse', 'HEAD']);
+}
+function composedInventoryFixture() {
+  const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'nession-convergence-compose-'));
+  fixtureGit(repo, ['init', '-q', '-b', 'main']);
+  fixtureGit(repo, ['config', 'user.name', 'fixture']);
+  fixtureGit(repo, ['config', 'user.email', 'fixture@example.invalid']);
+  fs.mkdirSync(path.join(repo, 'scripts'));
+  fs.mkdirSync(path.join(repo, 'inputs'));
+  fs.writeFileSync(path.join(repo, 'scripts/test-runtime-inventory.mjs'), fixtureGenerator());
+  fs.writeFileSync(path.join(repo, 'inputs/base.txt'), 'base\n');
+  fixtureGenerate(repo);
+  const base = fixtureCommit(repo, 'base catalog');
+  fixtureGit(repo, ['checkout', '-q', '-b', 'lane']);
+  fs.writeFileSync(path.join(repo, 'inputs/lane.txt'), 'lane\n');
+  fixtureGenerate(repo);
+  const lane = fixtureCommit(repo, 'lane catalog');
+  fixtureGit(repo, ['checkout', '-q', 'main']);
+  fs.writeFileSync(path.join(repo, 'inputs/main.txt'), 'main\n');
+  fixtureGenerate(repo);
+  const main = fixtureCommit(repo, 'main catalog');
+  return { repo, base, lane, main };
 }
 
 function selfTest() {
@@ -1447,6 +1653,114 @@ function selfTest() {
   } finally {
     if (prevToken === undefined) delete process.env.DISPATCH_GITHUB_TOKEN;
     else process.env.DISPATCH_GITHUB_TOKEN = prevToken;
+  }
+  // #4140: deterministic composed-inventory resolution. A two-parent sync head
+  // cannot textually merge two independently regenerated catalogs, so only the
+  // exact generated-path content conflict is regenerated from the composed tree
+  // with the trusted Main generator; everything else stays conflict-blocked.
+  {
+    const sha = 'a'.repeat(40);
+    assert.deepEqual(parseMergeTreeOutput(sha + '\n', 0),
+      { tree: sha, conflict: false, paths: [] });
+    assert.deepEqual(parseMergeTreeOutput(sha + '\nb.txt\nc.txt\n\n' +
+      'CONFLICT (content): Merge conflict in b.txt\n', 1),
+    { tree: sha, conflict: true, paths: ['b.txt', 'c.txt'] });
+    assert.throws(() => parseMergeTreeOutput('garbage\n', 0),
+      /invalid Git merge-tree result/);
+    assert.throws(() => parseMergeTreeOutput(sha + '\n\n', 1),
+      /without conflict paths/);
+    assert.throws(() => parseMergeTreeOutput(sha +
+      '\nCONFLICT (content): Merge conflict in b.txt\n', 1), /unrecognized/);
+
+    const f = composedInventoryFixture();
+    try {
+      const merge = mergeTreeResult(f.repo, f.lane, f.main);
+      assert.deepEqual(merge.paths, [COMPOSED_INVENTORY]);
+      const integration = integrationTree(f.repo, f.lane, f.main);
+      assert.equal(integration.conflict, undefined,
+        'the single generated-path conflict must resolve');
+      assert.equal(integration.resolved_generated_inventory, true);
+      const status = fixtureGit(f.repo, ['diff-tree', '--no-commit-id',
+        '--name-status', '-r', merge.tree, integration.tree]).split('\n');
+      assert.deepEqual(status, ['M\t' + COMPOSED_INVENTORY],
+        'resolution may change only the generated catalog');
+      const catalog = JSON.parse(fixtureGit(f.repo, ['show',
+        integration.tree + ':' + COMPOSED_INVENTORY]));
+      assert.deepEqual(catalog.entries,
+        ['inputs/base.txt', 'inputs/lane.txt', 'inputs/main.txt']);
+      assert.equal(catalog.summary.unresolved, 0);
+      assert.match(fixtureGit(f.repo, ['show', merge.tree + ':' + COMPOSED_INVENTORY]),
+        /<<<<<<< /, 'the raw merge tree must really carry conflict markers');
+      const commit = fixtureGit(f.repo, ['commit-tree', integration.tree,
+        '-p', f.lane, '-p', f.main, '-m', 'integration']);
+      assert.equal(fixtureGit(f.repo, ['show', '-s', '--format=%P', commit]),
+        f.lane + ' ' + f.main);
+      assert.equal(fixtureGit(f.repo, ['rev-parse', commit + '^{tree}']),
+        integration.tree);
+    } finally { fs.rmSync(f.repo, { recursive: true, force: true }); }
+  }
+
+  // Any other authored conflict path is never part of the resolution.
+  {
+    const f = composedInventoryFixture();
+    try {
+      fixtureGit(f.repo, ['checkout', '-q', 'lane']);
+      fs.writeFileSync(path.join(f.repo, 'other.txt'), 'lane\n');
+      const lane = fixtureCommit(f.repo, 'lane other');
+      fixtureGit(f.repo, ['checkout', '-q', 'main']);
+      fs.writeFileSync(path.join(f.repo, 'other.txt'), 'main\n');
+      const main = fixtureCommit(f.repo, 'main other');
+      const integration = integrationTree(f.repo, lane, main);
+      assert.equal(integration.conflict, true);
+      assert.deepEqual([...integration.paths].sort(),
+        [COMPOSED_INVENTORY, 'other.txt'].sort());
+    } finally { fs.rmSync(f.repo, { recursive: true, force: true }); }
+  }
+
+  // A delete/modify conflict on the generated path is not regenerable.
+  {
+    const f = composedInventoryFixture();
+    try {
+      fixtureGit(f.repo, ['checkout', '-q', 'lane']);
+      fs.rmSync(path.join(f.repo, COMPOSED_INVENTORY));
+      const lane = fixtureCommit(f.repo, 'lane deletes catalog');
+      const integration = integrationTree(f.repo, lane, f.main);
+      assert.equal(integration.conflict, true);
+      assert.deepEqual(integration.paths, [COMPOSED_INVENTORY]);
+    } finally { fs.rmSync(f.repo, { recursive: true, force: true }); }
+  }
+
+  // A generator that leaves any unresolved reference fails closed.
+  {
+    const f = composedInventoryFixture();
+    try {
+      fixtureGit(f.repo, ['checkout', '-q', 'main']);
+      fs.writeFileSync(path.join(f.repo, 'scripts/test-runtime-inventory.mjs'),
+        fixtureGenerator({ unresolved: 1 }));
+      fixtureGenerate(f.repo);
+      const main = fixtureCommit(f.repo, 'main unresolved');
+      assert.throws(() => integrationTree(f.repo, f.lane, main),
+        /settled generated catalog/);
+    } finally { fs.rmSync(f.repo, { recursive: true, force: true }); }
+  }
+
+  // A lane-authored generator is never executed: divergence between the
+  // composed generator and the trusted Main generator declines resolution.
+  {
+    const f = composedInventoryFixture();
+    const marker = path.join(f.repo, 'lane-generator-executed');
+    try {
+      fixtureGit(f.repo, ['checkout', '-q', 'lane']);
+      fs.writeFileSync(path.join(f.repo, 'scripts/test-runtime-inventory.mjs'),
+        fixtureGenerator({ prepend: "fs.writeFileSync(" +
+          JSON.stringify(marker) + ",'executed');" }));
+      const lane = fixtureCommit(f.repo, 'lane generator');
+      const integration = integrationTree(f.repo, lane, f.main);
+      assert.equal(integration.conflict, true,
+        'a divergent lane generator must not be resolved');
+      assert.equal(fs.existsSync(marker), false,
+        'lane-authored code must never execute in the controller');
+    } finally { fs.rmSync(f.repo, { recursive: true, force: true }); }
   }
   process.stdout.write('staging convergence self-test: PASS\n');
 }
