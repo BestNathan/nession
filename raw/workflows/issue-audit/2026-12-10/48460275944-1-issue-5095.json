@@ -1,0 +1,83 @@
+{
+  "schema_version": 1,
+  "kind": "agent_workflow_run",
+  "identity": {
+    "workflow_id": "issue-audit",
+    "github_workflow": "Agent / Issue Audit",
+    "github_run_id": 48460275944,
+    "github_run_attempt": 1,
+    "job": "agent",
+    "repository": "BestNathan/nession",
+    "event": "issues",
+    "unique_run_name": "48460275944-1-issue-5095"
+  },
+  "task": {
+    "id": "issue-5095",
+    "type": "issue-audit",
+    "issue": 5095
+  },
+  "agent": {
+    "provider": "claude-code",
+    "id": "audit-qwen-01",
+    "role": "auditor",
+    "harness_sha256": null,
+    "checkpoint_id": null,
+    "model": {
+      "id": "qwen3.7-plus",
+      "request_model": "qwen3.7-plus",
+      "backend_mapping": "qwen-configured-gateway"
+    },
+    "run_id": "1b0b3bf5-a9f4-4bb3-b588-2953ff41eb2f",
+    "request_id": null,
+    "status": "error",
+    "prompt": {
+      "id": "issue-audit",
+      "version": "v1",
+      "sha256": "ab44b4d88bca3c8fea6c034215a8a21533b1a3958d31f982a6a4d937f8c77f1a"
+    }
+  },
+  "execution": {
+    "turns": 6,
+    "model_requests": 2,
+    "tools": {
+      "observed": false,
+      "total": null,
+      "unique": null,
+      "by_name": null
+    }
+  },
+  "tokens": {
+    "input": 30,
+    "output": 15670,
+    "cache_read": 73603,
+    "cache_write": 25749,
+    "reasoning": null,
+    "total": 115052
+  },
+  "cost": {
+    "raw_usd": null,
+    "charged_usd": null,
+    "estimated_usd": null
+  },
+  "timing": {
+    "started_at": "2026-12-10T02:58:33.051Z",
+    "finished_at": "2026-12-10T03:05:59.844Z",
+    "agent_duration_ms": 286418,
+    "workflow_duration_ms": null
+  },
+  "result": {
+    "status": "agent-error",
+    "preflight_validation": {
+      "observed": true,
+      "calls": 3,
+      "passed": 0,
+      "final_candidate_checked": false,
+      "codes": [
+        "ISSUE_AUDIT_E2E_PROTECTED",
+        "ISSUE_AUDIT_E2E_PROTECTED",
+        "ISSUE_AUDIT_E2E_PROTECTED"
+      ],
+      "evidence_kind": "local-readonly-mcp-proposal-checks"
+    }
+  }
+}
