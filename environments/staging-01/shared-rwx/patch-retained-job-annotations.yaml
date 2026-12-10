@@ -17,3 +17,7 @@ patch: |-
       metadata:
         annotations:
           nession.dev/snapshot-artifact-id: null
+          nession.dev/updated-roles: null
+          nession.dev/snapshot-artifact-id-agent: null
+          nession.dev/snapshot-artifact-id-server: null
+          nession.dev/snapshot-artifact-id-ui: null

@@ -343,6 +343,9 @@ replicas:
   name: nession-ui
 
 # The snapshot annotation is added by the writer. Remove it from immutable
-# storage Job templates after Kustomize applies the common annotations.
+# storage Job templates and from every Deployment PodTemplate after Kustomize
+# applies the common annotations; retained roles must keep byte-identical
+# PodTemplates across a role-selective apply.
 transformers:
 - patch-retained-job-annotations.yaml
+- patch-retained-deployment-annotations.yaml
