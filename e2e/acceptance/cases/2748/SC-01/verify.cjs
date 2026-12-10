@@ -23,7 +23,7 @@ run(({ evidence }) => {
   const replay = `
 import { assessChangedPaths } from './scripts/verification-tier-policy.mjs';
 const ignore = assessChangedPaths(['.gitignore']);
-const tooling = assessChangedPaths(['.gitignore', 'scripts/seed-worktree-target.sh']);
+const tooling = assessChangedPaths(['.gitignore', 'scripts/rustc-wrapper.sh']);
 const unknown = assessChangedPaths(['terraform/main.tf']);
 const fail = (message) => { throw new Error(message); };
 if (ignore.needsAudit || ignore.floor !== 'verification:scoped' || ignore.components.length !== 0) fail('a .gitignore-only diff did not classify as metadata');
