@@ -16,8 +16,6 @@ resources:
 - storage-bootstrap.yaml
 - storage-mount-diagnostic.yaml
 - storage-mount-proof.yaml
-- issue-environment-cleanup.json
-- issue-environment-credential.json
 
 # Reuse the running legacy lane's source as the bootstrap baseline.
 images:
@@ -38,6 +36,12 @@ images:
             # The base images start nginx as root. It owns its temporary
             # directories and switches worker UID/GID during startup.
             # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
+          # The base images start nginx as root. It owns its temporary
+          # directories and switches worker UID/GID during startup.
+          # Debian's packaged log files require access beyond this Pod's capabilities.
           # The base images start nginx as root. It owns its temporary
           # directories and switches worker UID/GID during startup.
           # Debian's packaged log files require access beyond this Pod's capabilities.
