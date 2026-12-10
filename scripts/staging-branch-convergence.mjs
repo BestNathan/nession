@@ -380,6 +380,41 @@ function treeEntry(repo, treeish, file) {
   return { mode: match[1], type: match[2], blob: match[3] };
 }
 
+// The generator reads its inputs from the materialized tree. A symlink whose
+// real target leaves that tree would let lane-controlled content read runner
+// files (including checkout credentials) into the catalog we publish, so the
+// resolution is refused before the generator runs. Relative in-tree links are
+// normal in this repository.
+function assertContainedSymlinks(dir) {
+  const root = fs.realpathSync(dir);
+  const pending = [dir];
+  let seen = 0;
+  while (pending.length) {
+    const current = pending.pop();
+    for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
+      if (entry.name === 'node_modules' || entry.name === '.git') continue;
+      const full = path.join(current, entry.name);
+      if (entry.isSymbolicLink()) {
+        let resolved;
+        try {
+          resolved = fs.realpathSync(full);
+        } catch {
+          reject('composed tree contains a dangling symlink: ' +
+            path.relative(dir, full));
+        }
+        const rel = path.relative(root, resolved);
+        if (rel === '..' || rel.startsWith('..' + path.sep) || path.isAbsolute(rel))
+          reject('composed tree contains a symlink escaping the tree: ' +
+            path.relative(dir, full));
+        seen += 1;
+        if (seen > 4096) reject('unbounded symlink inventory in composed tree');
+      } else if (entry.isDirectory()) {
+        pending.push(full);
+      }
+    }
+  }
+}
+
 function resolveGeneratedInventory(repo, merge, laneSha, mainSha) {
   if (merge.paths.length !== 1 || merge.paths[0] !== COMPOSED_INVENTORY) return null;
   const laneEntry = treeEntry(repo, laneSha, COMPOSED_INVENTORY);
@@ -407,6 +442,7 @@ function resolveGeneratedInventory(repo, merge, laneSha, mainSha) {
     execFileSync('bash', ['-c',
       'git -C "$1" archive --format=tar "$2" | tar -x -C "$3"',
       'bash', repo, merge.tree, dir], { stdio: ['ignore', 'ignore', 'pipe'] });
+    assertContainedSymlinks(dir);
     // Execute only the byte-identical trusted Main generator, with a minimal
     // environment that carries no repository, workflow or dispatch credential.
     const generator = execFileSync('git', ['-C', repo, 'show',
@@ -417,6 +453,7 @@ function resolveGeneratedInventory(repo, merge, laneSha, mainSha) {
       cwd: dir,
       encoding: 'utf8',
       stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: 120000,
       env: { PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin', HOME: dir, TMPDIR: dir },
     });
     const generated = fs.readFileSync(path.join(dir, COMPOSED_INVENTORY), 'utf8');
@@ -1211,6 +1248,8 @@ function composedInventoryFixture() {
   fs.mkdirSync(path.join(repo, 'inputs'));
   fs.writeFileSync(path.join(repo, 'scripts/test-runtime-inventory.mjs'), fixtureGenerator());
   fs.writeFileSync(path.join(repo, 'inputs/base.txt'), 'base\n');
+  fs.writeFileSync(path.join(repo, 'AGENTS.md'), 'fixture instructions\n');
+  fs.symlinkSync('AGENTS.md', path.join(repo, 'CLAUDE.md'));
   fixtureGenerate(repo);
   const base = fixtureCommit(repo, 'base catalog');
   fixtureGit(repo, ['checkout', '-q', '-b', 'lane']);
@@ -1760,6 +1799,20 @@ function selfTest() {
         'a divergent lane generator must not be resolved');
       assert.equal(fs.existsSync(marker), false,
         'lane-authored code must never execute in the controller');
+    } finally { fs.rmSync(f.repo, { recursive: true, force: true }); }
+  }
+
+  // A symlink leaving the composed tree is refused before the generator runs.
+  {
+    const f = composedInventoryFixture();
+    try {
+      fixtureGit(f.repo, ['checkout', '-q', 'lane']);
+      fs.mkdirSync(path.join(f.repo, 'crates', 'fixture', 'tests'), { recursive: true });
+      fs.symlinkSync('/etc/hosts',
+        path.join(f.repo, 'crates', 'fixture', 'tests', 'leak.rs'));
+      const lane = fixtureCommit(f.repo, 'lane escaping symlink');
+      assert.throws(() => integrationTree(f.repo, lane, f.main),
+        /symlink escaping the tree/);
     } finally { fs.rmSync(f.repo, { recursive: true, force: true }); }
   }
   process.stdout.write('staging convergence self-test: PASS\n');
